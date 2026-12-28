@@ -242,5 +242,30 @@ describe('FlowEditorComponent ID matching', () => {
             expect(afterLocked.Ports[0]!.Side).toBe('right');
             expect(afterFree.Ports[0]!.Side).toBe('top');
         });
+
+        it('skips redundant label-position routing when connections have no labels (R3-M4)', () => {
+            let routeCalls = 0;
+            const spyRegistry = {
+                SetObstacles: () => undefined,
+                GetObstacles: () => [],
+                GetRouteCache: () => ({
+                    SetObstacles: () => undefined,
+                    PruneEdges: () => undefined,
+                    GetOrCompute: () => {
+                        routeCalls++;
+                        return { LabelPosition: 0.5, LabelRect: { X: 0, Y: 0, Width: 20, Height: 20 } };
+                    },
+                }),
+            };
+            (component as unknown as { obstacleRegistry: unknown }).obstacleRegistry = spyRegistry;
+            component.RoutingStyle = 'orthogonal';
+            const manyNodes = Array.from({ length: 50 }, (_, i) => node(`n-${i}`));
+            const unlabeledConns = Array.from({ length: 150 }, (_, i) =>
+                connection(`c-${i}`, `n-${i % 49}`, `n-${(i % 49) + 1}`),
+            );
+            component.Nodes = manyNodes;
+            component.Connections = unlabeledConns;
+            expect(routeCalls).toBe(0);
+        });
     });
 });

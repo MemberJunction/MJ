@@ -11,37 +11,39 @@ import {
   ViewChild,
   inject,
 } from '@angular/core';
-import type {
-  AfterDiagramDeleteEventArgs,
-  AfterDiagramEdgeCreateEventArgs,
-  AfterDiagramGroupAddEventArgs,
-  AfterDiagramGroupMoveEventArgs,
-  AfterDiagramNodeAddEventArgs,
-  AfterDiagramNodeMoveEventArgs,
-  AfterDiagramSelectionChangeEventArgs,
-  BeforeDiagramDeleteEventArgs,
-  BeforeDiagramDocumentMutationEventArgs,
-  BeforeDiagramEdgeCreateEventArgs,
-  BeforeDiagramGroupAddEventArgs,
-  BeforeDiagramGroupMoveEventArgs,
-  BeforeDiagramNodeAddEventArgs,
-  BeforeDiagramNodeMoveEventArgs,
-  BeforeDiagramSelectionChangeEventArgs,
-  DiagramAlignment,
-  DiagramDistributionAxis,
-  DiagramDocument,
-  DiagramDocumentChangedEventArgs,
-  DiagramEdgeRouting,
-  DiagramElementActivatedEventArgs,
-  DiagramLayoutDirection,
-  DiagramSelection,
-  DiagramSvgExportOptions,
-  DiagramViewport,
-  DiagramViewportChangedEventArgs,
+import {
+  DiagramIdsEqual,
+  type AfterDiagramDeleteEventArgs,
+  type AfterDiagramEdgeCreateEventArgs,
+  type AfterDiagramGroupAddEventArgs,
+  type AfterDiagramGroupMoveEventArgs,
+  type AfterDiagramNodeAddEventArgs,
+  type AfterDiagramNodeMoveEventArgs,
+  type AfterDiagramSelectionChangeEventArgs,
+  type BeforeDiagramDeleteEventArgs,
+  type BeforeDiagramDocumentMutationEventArgs,
+  type BeforeDiagramEdgeCreateEventArgs,
+  type BeforeDiagramGroupAddEventArgs,
+  type BeforeDiagramGroupMoveEventArgs,
+  type BeforeDiagramNodeAddEventArgs,
+  type BeforeDiagramNodeMoveEventArgs,
+  type BeforeDiagramSelectionChangeEventArgs,
+  type DiagramAlignment,
+  type DiagramDistributionAxis,
+  type DiagramDocument,
+  type DiagramDocumentChangedEventArgs,
+  type DiagramEdgeRouting,
+  type DiagramElementActivatedEventArgs,
+  type DiagramLayoutDirection,
+  type DiagramSelection,
+  type DiagramSvgExportOptions,
+  type DiagramViewport,
+  type DiagramViewportChangedEventArgs,
 } from '@memberjunction/diagram-core';
 import {
   DEFAULT_DIAGRAM_STENCILS,
   MJDiagramCanvasController,
+  type DiagramCanvasOptions,
   type DiagramNodeCustomRenderer,
   type DiagramStencilDefinition,
 } from '@memberjunction/diagram-core/dom';
@@ -116,8 +118,9 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
     this._document = next;
     this.lastEmittedDocument = null;
     if (this.controller && !this.controller.IsDestroyed) {
+      const sameDocument = DiagramIdsEqual(this.controller.Document.ID, this._document.ID);
       this.controller.SetDocument(this._document, {
-        PreserveHistory: this._controlled,
+        PreserveHistory: this._controlled && sameDocument,
         AutoFit: this._autoFitOnDocumentChange,
       });
     }
@@ -130,7 +133,7 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   }
   public set Controlled(value: boolean) {
     this._controlled = Boolean(value);
-    this.syncOptions();
+    this.updateOption({ Controlled: this._controlled });
   }
 
   private _readOnly = false;
@@ -140,7 +143,7 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   }
   public set ReadOnly(value: boolean) {
     this._readOnly = Boolean(value);
-    this.syncOptions();
+    this.updateOption({ ReadOnly: this._readOnly });
   }
 
   private _showToolbar = true;
@@ -150,7 +153,7 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   }
   public set ShowToolbar(value: boolean) {
     this._showToolbar = Boolean(value);
-    this.syncOptions();
+    this.updateOption({ ShowToolbar: this._showToolbar });
   }
 
   private _showPalette = true;
@@ -160,7 +163,7 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   }
   public set ShowPalette(value: boolean) {
     this._showPalette = Boolean(value);
-    this.syncOptions();
+    this.updateOption({ ShowPalette: this._showPalette });
   }
 
   private _showMinimap = true;
@@ -170,7 +173,7 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   }
   public set ShowMinimap(value: boolean) {
     this._showMinimap = Boolean(value);
-    this.syncOptions();
+    this.updateOption({ ShowMinimap: this._showMinimap });
   }
 
   private _showGrid = true;
@@ -180,7 +183,7 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   }
   public set ShowGrid(value: boolean) {
     this._showGrid = Boolean(value);
-    this.syncOptions();
+    this.updateOption({ ShowGrid: this._showGrid });
   }
 
   private _showStatusBar = true;
@@ -190,7 +193,7 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   }
   public set ShowStatusBar(value: boolean) {
     this._showStatusBar = Boolean(value);
-    this.syncOptions();
+    this.updateOption({ ShowStatusBar: this._showStatusBar });
   }
 
   private _gridSize: number | undefined;
@@ -200,7 +203,7 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   }
   public set GridSize(value: number | undefined) {
     this._gridSize = value !== undefined && Number.isFinite(value) && value > 0 ? value : undefined;
-    this.syncOptions();
+    this.updateOption({ GridSize: this._gridSize });
   }
 
   private _routingStyle: DiagramEdgeRouting | undefined;
@@ -210,7 +213,7 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   }
   public set RoutingStyle(value: DiagramEdgeRouting | undefined) {
     this._routingStyle = value;
-    this.syncOptions();
+    this.updateOption({ RoutingStyle: this._routingStyle });
   }
 
   private _layoutDirection: DiagramLayoutDirection | undefined;
@@ -220,7 +223,7 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   }
   public set LayoutDirection(value: DiagramLayoutDirection | undefined) {
     this._layoutDirection = value;
-    this.syncOptions();
+    this.updateOption({ LayoutDirection: this._layoutDirection });
   }
 
   private _autoFitOnMount = true;
@@ -248,7 +251,7 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   }
   public set AriaLabel(value: string | undefined) {
     this._ariaLabel = value?.trim() || undefined;
-    this.syncOptions();
+    this.updateOption({ AriaLabel: this._ariaLabel });
   }
 
   private _stencils: readonly DiagramStencilDefinition[] = DEFAULT_DIAGRAM_STENCILS;
@@ -258,7 +261,7 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   }
   public set Stencils(value: readonly DiagramStencilDefinition[]) {
     this._stencils = value ?? DEFAULT_DIAGRAM_STENCILS;
-    this.syncOptions();
+    this.updateOption({ Stencils: this._stencils });
   }
 
   private _renderCustomNode?: DiagramNodeCustomRenderer;
@@ -268,7 +271,7 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   }
   public set RenderCustomNode(value: DiagramNodeCustomRenderer | undefined) {
     this._renderCustomNode = value;
-    this.syncOptions();
+    this.updateOption({ RenderCustomNode: this._renderCustomNode });
   }
 
   // ── Outputs (Before*/After* cancelable + informational) ─────
@@ -462,22 +465,8 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
     ctrl.On('ElementActivated', (args) => this.ElementActivated.emit(args));
   }
 
-  private syncOptions(): void {
+  private updateOption(partial: Partial<Omit<DiagramCanvasOptions, 'Document'>>): void {
     if (!this.mounted || !this.controller || this.controller.IsDestroyed) return;
-    this.controller.UpdateOptions({
-      Controlled: this._controlled,
-      ReadOnly: this._readOnly,
-      ShowToolbar: this._showToolbar,
-      ShowPalette: this._showPalette,
-      ShowMinimap: this._showMinimap,
-      ShowGrid: this._showGrid,
-      ShowStatusBar: this._showStatusBar,
-      GridSize: this._gridSize,
-      RoutingStyle: this._routingStyle,
-      LayoutDirection: this._layoutDirection,
-      AriaLabel: this._ariaLabel,
-      Stencils: this._stencils,
-      RenderCustomNode: this._renderCustomNode,
-    });
+    this.controller.UpdateOptions(partial);
   }
 }

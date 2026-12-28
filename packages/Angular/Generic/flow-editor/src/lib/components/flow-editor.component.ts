@@ -370,6 +370,9 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
     this.labelPositions.clear();
     if (this.RoutingStyle !== 'orthogonal' || !this.obstacleRegistry) return;
 
+    const labeledConnections = this._connections.filter((conn) => Boolean(conn.Label));
+    if (labeledConnections.length === 0) return;
+
     const fallbackSize = {
       Width: FlowEditorComponent.FALLBACK_OBSTACLE_WIDTH,
       Height: FlowEditorComponent.FALLBACK_OBSTACLE_HEIGHT,
@@ -389,7 +392,7 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
         Label: p.Label,
       })),
     }));
-    const diagramEdges: DiagramEdge[] = this._connections.map((conn) => ({
+    const diagramEdges: DiagramEdge[] = labeledConnections.map((conn) => ({
       ID: conn.ID,
       SourceNodeID: conn.SourceNodeID,
       SourcePortID: conn.SourcePortID,
@@ -418,8 +421,7 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
       },
     );
 
-    for (const conn of this._connections) {
-      if (!conn.Label) continue;
+    for (const conn of labeledConnections) {
       const routed = routes.Get(conn.ID);
       if (routed) {
         this.labelPositions.set(conn.ID, routed.LabelPosition);

@@ -160,21 +160,27 @@ export function ComputeHierarchicalLayout(
     });
     graph.setDefaultEdgeLabel(() => ({}));
 
+    // Prefix internal Dagre keys so valid opaque IDs like "constructor" or "__proto__" never collide with JS Object.prototype
+    const dagreIdByKey = new Map<string, string>();
+    let dagreIdx = 0;
     for (const [key, sz] of sizeByKey.entries()) {
-        graph.setNode(key, { width: sz.Width, height: sz.Height });
+        const safeDagreId = `dg_${dagreIdx++}`;
+        dagreIdByKey.set(key, safeDagreId);
+        graph.setNode(safeDagreId, { width: sz.Width, height: sz.Height });
     }
     for (const edge of edges) {
-        const srcKey = CanonicalDiagramKey(edge.SourceNodeID);
-        const tgtKey = CanonicalDiagramKey(edge.TargetNodeID);
-        if (!graph.hasNode(srcKey) || !graph.hasNode(tgtKey)) continue;
-        graph.setEdge(srcKey, tgtKey);
+        const srcDagre = dagreIdByKey.get(CanonicalDiagramKey(edge.SourceNodeID));
+        const tgtDagre = dagreIdByKey.get(CanonicalDiagramKey(edge.TargetNodeID));
+        if (!srcDagre || !tgtDagre) continue;
+        graph.setEdge(srcDagre, tgtDagre);
     }
 
     dagre.layout(graph);
 
     const keyPositions = new Map<string, DiagramPoint>();
     for (const [key, sz] of sizeByKey.entries()) {
-        const laid = graph.node(key);
+        const safeDagreId = dagreIdByKey.get(key);
+        const laid = safeDagreId ? graph.node(safeDagreId) : undefined;
         if (laid) {
             keyPositions.set(key, {
                 X: Math.round(laid.x - sz.Width / 2),
@@ -581,20 +587,27 @@ export function AutoLayoutDiagramDocument(
     let shiftX = 0;
     let shiftY = 0;
     if (lockedNodes.length > 0 && movableNodes.length > 0) {
+        const sizeOf = (n: DiagramNode): DiagramSize => {
+            const measured = options?.MeasuredSizes?.Get(n.ID);
+            return {
+                Width: measured?.Width ?? n.Size.Width,
+                Height: measured?.Height ?? n.Size.Height,
+            };
+        };
         const overlapsAnyLocked = (): boolean => {
             for (const m of movableNodes) {
                 const pos = laid.Positions.get(m.ID);
                 if (!pos) continue;
                 const mx = pos.X + shiftX;
                 const my = pos.Y + shiftY;
-                const mw = m.Size.Width;
-                const mh = m.Size.Height;
+                const ms = sizeOf(m);
                 for (const l of lockedNodes) {
+                    const ls = sizeOf(l);
                     if (
-                        mx < l.Position.X + l.Size.Width + 24 &&
-                        mx + mw + 24 > l.Position.X &&
-                        my < l.Position.Y + l.Size.Height + 24 &&
-                        my + mh + 24 > l.Position.Y
+                        mx < l.Position.X + ls.Width + 24 &&
+                        mx + ms.Width + 24 > l.Position.X &&
+                        my < l.Position.Y + ls.Height + 24 &&
+                        my + ms.Height + 24 > l.Position.Y
                     ) {
                         return true;
                     }
@@ -606,7 +619,7 @@ export function AutoLayoutDiagramDocument(
             let maxLockedBottom = Number.NEGATIVE_INFINITY;
             let minMovableTop = Number.POSITIVE_INFINITY;
             for (const l of lockedNodes) {
-                maxLockedBottom = Math.max(maxLockedBottom, l.Position.Y + l.Size.Height);
+                maxLockedBottom = Math.max(maxLockedBottom, l.Position.Y + sizeOf(l).Height);
             }
             for (const m of movableNodes) {
                 const pos = laid.Positions.get(m.ID);

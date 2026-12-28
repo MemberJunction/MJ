@@ -183,13 +183,13 @@ function updateNodeElement(
 
 function computeNodeBodySignature(node: DiagramNode, customRenderer?: DiagramNodeCustomRenderer): string {
     if (node.Kind === 'custom' && customRenderer) {
-        let dataKey = '';
+        const { Position: _pos, Ports: _ports, ...visualState } = node;
         try {
-            dataKey = node.Data ? JSON.stringify(node.Data) : '';
+            return `custom:${getCustomRendererSignature(customRenderer)}|${JSON.stringify(visualState)}`;
         } catch {
-            dataKey = '';
+            // Non-serializable custom payloads force a fresh render rather than displaying stale DOM
+            return `custom:${getCustomRendererSignature(customRenderer)}|non-serializable:${Math.random()}`;
         }
-        return `custom:${getCustomRendererSignature(customRenderer)}|${node.Label}|${node.Subtitle ?? ''}|${node.Status ?? ''}|${dataKey}`;
     }
     const badgesKey = node.Badges?.map((b) => `${b.Label}:${b.Value}:${b.Tone ?? ''}`).join(',') ?? '';
     return `${node.Kind}|${node.Label}|${node.Subtitle ?? ''}|${node.Size.Width}x${node.Size.Height}|${badgesKey}`;

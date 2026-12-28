@@ -754,4 +754,174 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
             host.remove();
         }
     });
+
+    it('isolates reentrant mutations and SetDocument inside Before* hooks, rolls back throwing move listeners, and supports key-order-independent async controlled Undo (R3-H3, R3-H4, R3-M1, R3-M2)', () => {
+        // R3-H3: Vetoed keyboard nudge running DeleteSelected() keeps 2 nodes and never resurrects deleted node
+        const h1 = document.createElement('div');
+        const c1 = new MJDiagramCanvasController(h1, { Document: createFixtureDocument(), AutoFitOnMount: false });
+        try {
+            c1.Select({ NodeIDs: ['n1'] });
+            c1.On('BeforeNodeMove', (e) => {
+                e.Cancel = true;
+                c1.DeleteSelected();
+            });
+            h1.firstElementChild!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+            expect(c1.Document.Nodes).toHaveLength(2);
+        } finally {
+            c1.Destroy();
+        }
+
+        // R3-H4: Synchronous SetDocument inside BeforeDelete & paste BeforeDocumentMutation never mutates replacement diagram B
+        const c2 = new MJDiagramCanvasController(document.createElement('div'), {
+            Document: createFixtureDocument(),
+            AutoFitOnMount: false,
+        });
+        try {
+            c2.Select({ NodeIDs: ['n1'] });
+            c2.On('BeforeDelete', () => c2.SetDocument({ ...createFixtureDocument(), ID: 'B' }));
+            c2.DeleteSelected();
+            expect(c2.Document.ID).toBe('B');
+            expect(c2.Document.Nodes).toHaveLength(3);
+        } finally {
+            c2.Destroy();
+        }
+
+        const c3 = new MJDiagramCanvasController(document.createElement('div'), {
+            Document: createFixtureDocument(),
+            AutoFitOnMount: false,
+        });
+        try {
+            c3.Select({ NodeIDs: ['n1'] });
+            const nEl = c3['nodesLayerEl' as never] as HTMLElement;
+            c3.On('BeforeDocumentMutation', (e) => {
+                if (e.Reason === 'paste') c3.SetDocument({ ...createFixtureDocument(), ID: 'REPLACEMENT' });
+            });
+            nEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }));
+            nEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true }));
+            expect(c3.Document.ID).toBe('REPLACEMENT');
+            expect(c3.Document.Nodes).toHaveLength(3);
+        } finally {
+            c3.Destroy();
+        }
+
+        // R3-M1: Async controlled Undo acknowledgement with differently ordered object keys preserves redo stack
+        const c4 = new MJDiagramCanvasController(document.createElement('div'), {
+            Document: createFixtureDocument(),
+            Controlled: true,
+            AutoFitOnMount: false,
+        });
+        try {
+            let queuedUndoDoc: DiagramDocument | null = null;
+            c4.On('BeforeDocumentMutation', (e) => {
+                if (e.Reason === 'auto-layout') {
+                    c4.SetDocument(e.ProposedDocument, { PreserveHistory: true });
+                } else if (e.Reason === 'undo') {
+                    const p = e.ProposedDocument;
+                    // Reorder top-level keys deliberately while preserving every property
+                    queuedUndoDoc = Object.fromEntries(Object.entries(p).reverse()) as DiagramDocument;
+                }
+            });
+            c4.AutoLayout('vertical');
+            expect(c4.Undo()).toBe(true);
+            expect(queuedUndoDoc).not.toBeNull();
+            c4.SetDocument(queuedUndoDoc!, { PreserveHistory: true });
+            expect(c4.Document.Direction).toBe('horizontal');
+            expect(c4.CanRedo).toBe(true);
+        } finally {
+            c4.Destroy();
+        }
+
+        // R3-M2: Throwing BeforeNodeMove listener rolls back transaction so subsequent palette additions persist
+        const h5 = document.createElement('div');
+        const c5 = new MJDiagramCanvasController(h5, { Document: createFixtureDocument(), AutoFitOnMount: false });
+        let caughtError: unknown = null;
+        const onWindowError = (ev: ErrorEvent) => {
+            ev.preventDefault();
+            caughtError = ev.error;
+        };
+        window.addEventListener('error', onWindowError);
+        try {
+            c5.Select({ NodeIDs: ['n1'] });
+            c5.On('BeforeNodeMove', () => {
+                throw new Error('listener boom');
+            });
+            h5.firstElementChild!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+            expect(caughtError).toBeInstanceOf(Error);
+            expect(c5.Document.Nodes[0]!.Position.X).toBe(60);
+            h5.querySelector<HTMLButtonElement>('.mj-diagram-palette-item')!.click();
+            expect(c5.Document.Nodes).toHaveLength(4);
+            h5.querySelector<HTMLElement>('[data-node-id="n1"]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+            window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+            expect(c5.Document.Nodes).toHaveLength(4);
+        } finally {
+            window.removeEventListener('error', onWindowError);
+            c5.Destroy();
+        }
+    });
+
+    it('keeps duplicate-kind custom stencils distinct, re-renders on StatusMessage/Badges change, ignores button pointerdown, and keeps explicit AutoLayout direction consistent (R3-M12..M14, R3-L2)', () => {
+        const host = document.createElement('div');
+        const doc = createFixtureDocument();
+        doc.Nodes[0]!.Kind = 'custom';
+        doc.Nodes[0]!.StatusMessage = 'Idle';
+        const c = new MJDiagramCanvasController(host, {
+            Document: doc,
+            LayoutDirection: 'vertical',
+            AutoFitOnMount: false,
+            Stencils: [
+                { Kind: 'custom', Label: 'Alpha', DefaultLabel: 'Alpha Node', DefaultSize: { Width: 160, Height: 70 } },
+                { Kind: 'custom', Label: 'Beta', DefaultLabel: 'Beta Node', DefaultSize: { Width: 160, Height: 70 } },
+            ],
+            RenderCustomNode: (node, container) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'inner-action';
+                btn.textContent = node.StatusMessage ?? 'None';
+                container.appendChild(btn);
+            },
+        });
+        try {
+            // R3-M12: Two custom stencils survive re-render and dropping the second creates Beta Node
+            c.Render();
+            const items = host.querySelectorAll<HTMLButtonElement>('.mj-diagram-palette-item');
+            expect(items).toHaveLength(2);
+            const secondKey = items[1]!.dataset['stencilKey']!;
+            const stage = host.querySelector<HTMLElement>('.mj-diagram-stage')!;
+            const dropEv = new Event('drop', { bubbles: true, cancelable: true }) as DragEvent;
+            Object.defineProperty(dropEv, 'dataTransfer', {
+                value: { types: ['application/x-mj-diagram-stencil'], getData: () => secondKey },
+            });
+            stage.dispatchEvent(dropEv);
+            expect(c.Document.Nodes[c.Document.Nodes.length - 1]!.Label).toBe('Beta Node');
+
+            // R3-M13: Updating StatusMessage re-renders custom node body
+            const updatedDoc = JSON.parse(c.ExportJson(false)) as DiagramDocument;
+            updatedDoc.Nodes[0]!.StatusMessage = 'Running';
+            c.SetDocument(updatedDoc, { PreserveHistory: true });
+            expect(host.querySelector('.inner-action')?.textContent).toBe('Running');
+
+            // R3-M14: Pointerdown on native button inside custom node does not start a drag or complete keyboard connect
+            const n2El = host.querySelector<HTMLElement>('[data-node-id="n2"]')!;
+            n2El.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }));
+            const edgesBefore = c.Document.Edges.length;
+            host.querySelector<HTMLButtonElement>('.inner-action')!.dispatchEvent(
+                new MouseEvent('pointerdown', { bubbles: true, clientX: 0, clientY: 0 }),
+            );
+            window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 80, clientY: 0 }));
+            window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 80, clientY: 0 }));
+            expect(c.Document.Edges).toHaveLength(edgesBefore);
+            expect(c.Document.Nodes[0]!.Position.X).toBe(60);
+
+            // R3-L2: Explicit AutoLayout('horizontal') stays LR across unrelated UpdateOptions and Undo/Redo
+            c.AutoLayout('horizontal');
+            expect(c.ExportMermaid()).toContain('flowchart LR');
+            c.UpdateOptions({ ShowGrid: false });
+            expect(c.ExportMermaid()).toContain('flowchart LR');
+            c.Undo();
+            c.Redo();
+            expect(c.ExportMermaid()).toContain('flowchart LR');
+        } finally {
+            c.Destroy();
+        }
+    });
 });

@@ -147,12 +147,17 @@ interface GlobalWithStructuredClone {
 
 /**
  * Deeply clones a plain serializable diagram value using native `structuredClone`
- * when available, falling back to JSON round-trip in restricted environments.
+ * when available, falling back cleanly to JSON round-trip when encountering
+ * Proxy-backed or non-structured-cloneable host metadata.
  */
 export function CloneDiagramValue<T>(value: T): T {
     const cloneFn = (globalThis as GlobalWithStructuredClone).structuredClone;
     if (typeof cloneFn === 'function') {
-        return cloneFn(value);
+        try {
+            return cloneFn(value);
+        } catch {
+            // Fall through to JSON round-trip for Proxy-wrapped host Data payloads
+        }
     }
     return JSON.parse(JSON.stringify(value)) as T;
 }

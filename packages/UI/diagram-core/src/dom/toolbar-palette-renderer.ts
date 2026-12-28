@@ -14,6 +14,8 @@ import { CreateHtmlElement, CreateSvgElement } from './dom-helpers.js';
 
 /** Stencil catalog entry shown in the optional diagram palette sidebar. */
 export interface DiagramStencilDefinition {
+    /** Optional unique stencil key (disambiguates multiple stencils sharing `Kind`, e.g. `'custom'`). */
+    ID?: string;
     Kind: DiagramShapeKind;
     Label: string;
     DefaultLabel: string;
@@ -21,6 +23,11 @@ export interface DiagramStencilDefinition {
     DefaultSize: DiagramSize;
     AccentColor?: string;
     Description?: string;
+}
+
+/** Computes a stable unique stencil key for palette reconciliation and drag-and-drop. */
+export function GetDiagramStencilKey(stencil: DiagramStencilDefinition, index: number): string {
+    return stencil.ID ?? `${stencil.Kind}::${index}`;
 }
 
 /** Built-in generic Lucidchart/Visio stencil set (domain-agnostic). */
@@ -248,7 +255,7 @@ export function RenderDiagramToolbar(
     reconcileChildrenOrder(container, orderedTop);
 }
 
-/** Reconciles the stencil palette sidebar in place by `data-stencil-kind`, preserving focus. */
+/** Reconciles the stencil palette sidebar in place by unique stencil key, preserving focus. */
 export function RenderDiagramPalette(
     doc: Document,
     container: HTMLElement,
@@ -264,18 +271,21 @@ export function RenderDiagramPalette(
     }
 
     const existingBtns = new Map<string, HTMLButtonElement>();
-    for (const el of Array.from(container.querySelectorAll<HTMLButtonElement>(':scope > button[data-stencil-kind]'))) {
-        const k = el.dataset['stencilKind'];
+    for (const el of Array.from(container.querySelectorAll<HTMLButtonElement>(':scope > button[data-stencil-key]'))) {
+        const k = el.dataset['stencilKey'];
         if (k) existingBtns.set(k, el);
     }
 
     const ordered: HTMLElement[] = [heading];
-    for (const stencil of stencils) {
-        let btn = existingBtns.get(stencil.Kind);
+    for (let i = 0; i < stencils.length; i++) {
+        const stencil = stencils[i]!;
+        const key = GetDiagramStencilKey(stencil, i);
+        let btn = existingBtns.get(key);
         if (!btn) {
             btn = CreateHtmlElement(doc, 'button', 'mj-diagram-palette-item');
             btn.type = 'button';
             btn.draggable = true;
+            btn.dataset['stencilKey'] = key;
             btn.dataset['stencilKind'] = stencil.Kind;
             btn.append(createStencilGlyph(doc, stencil.Kind), CreateHtmlElement(doc, 'span', '', stencil.Label));
             btn.addEventListener('click', () => {
@@ -285,13 +295,15 @@ export function RenderDiagramPalette(
             btn.addEventListener('dragstart', (ev) => {
                 const entry = paletteStencilMap.get(btn!);
                 if (entry) {
-                    ev.dataTransfer?.setData('application/x-mj-diagram-stencil', entry.Stencil.Kind);
+                    ev.dataTransfer?.setData('application/x-mj-diagram-stencil', btn!.dataset['stencilKey'] ?? entry.Stencil.Kind);
                 }
             });
         }
         paletteStencilMap.set(btn, { Stencil: stencil, Handler: onAddStencil });
+        btn.dataset['stencilKind'] = stencil.Kind;
         btn.setAttribute('aria-label', `Add ${stencil.Label} shape`);
         if (stencil.Description) btn.title = stencil.Description;
+        else btn.removeAttribute('title');
         const labelSpan = btn.querySelector('span:last-child');
         if (labelSpan && labelSpan.textContent !== stencil.Label) {
             labelSpan.textContent = stencil.Label;

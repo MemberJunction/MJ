@@ -173,6 +173,36 @@ describe('Label-Aware Hierarchical Layout, Align, Distribute, Snap & Groups (L0)
         const arranged = AutoLayoutDiagramDocument(doc, { Direction: 'horizontal' });
         expect(arranged.Groups[0]!.Size.Width).toBeGreaterThan(400);
     });
+
+    it('lays out prototype-colliding opaque IDs like constructor and honors MeasuredSizes for locked-node clearance (R3-M9, R3-M10)', () => {
+        const nodes = [makeNode('constructor', 0, 0), makeNode('__proto__', 0, 0), makeNode('toString', 0, 0)];
+        const edges = [
+            { SourceNodeID: 'constructor', TargetNodeID: '__proto__' },
+            { SourceNodeID: '__proto__', TargetNodeID: 'toString' },
+        ];
+        const laid = ComputeHierarchicalLayout(nodes, edges, { Direction: 'horizontal' });
+        expect(laid.Positions.get('constructor')).toBeDefined();
+        expect(laid.Positions.get('__proto__')).toBeDefined();
+        expect(laid.Positions.get('toString')!.X).toBeGreaterThan(laid.Positions.get('constructor')!.X);
+
+        // R3-M10: Locked card stored at 60px high but measured at 300px high must clear movable nodes cleanly
+        const lockedDoc: DiagramDocument = {
+            ID: 'locked-measured',
+            Direction: 'horizontal',
+            Nodes: [
+                { ...makeNode('locked', 48, 48, 180, 60), Locked: true },
+                makeNode('free', 60, 60, 180, 80),
+            ],
+            Edges: [],
+            Groups: [],
+        };
+        const arranged = AutoLayoutDiagramDocument(lockedDoc, {
+            Direction: 'horizontal',
+            MeasuredSizes: { Get: (id) => (id === 'locked' ? { Width: 180, Height: 300 } : undefined) },
+        });
+        const freeAfter = arranged.Nodes.find((n) => n.ID === 'free')!;
+        expect(freeAfter.Position.Y).toBeGreaterThanOrEqual(48 + 300);
+    });
 });
 
 describe('Viewport Math & Marquee Selection (L0)', () => {

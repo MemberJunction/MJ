@@ -797,22 +797,38 @@ function buildSvgStencilShape(
     }
 }
 
+/** Complete lowercase set of Mermaid 11 flowchart lexer keyword tokens. */
 const MERMAID_RESERVED_KEYWORDS: ReadonlySet<string> = new Set<string>([
     'end',
     'graph',
     'subgraph',
     'flowchart',
+    'flowchart_elk',
     'direction',
     'style',
     'class',
     'classdef',
     'click',
     'linkstyle',
+    'interpolate',
     'default',
     'call',
     'href',
     'acctitle',
     'accdescr',
+    '_self',
+    '_blank',
+    '_parent',
+    '_top',
+    'lr',
+    'rl',
+    'tb',
+    'bt',
+    'td',
+    'br',
+    'v',
+    'o',
+    'x',
 ]);
 
 function allocateMermaidId(raw: string, fallbackPrefix: string, fallbackIdx: number, used: Set<string>): string {

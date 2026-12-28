@@ -117,4 +117,40 @@ describe('DiagramCanvasComponent (<mj-diagram-canvas>)', () => {
 
     fixture.destroy();
   });
+
+  it('resets controlled history on document ID switch and preserves toolbar toggles on unrelated input changes (R3-H1, R3-L1)', () => {
+    TestBed.configureTestingModule({
+      imports: [DiagramCanvasComponent],
+    });
+
+    const fixture = TestBed.createComponent(DiagramCanvasComponent);
+    const cmp = fixture.componentInstance;
+    cmp.Controlled = true;
+    cmp.Document = { ...buildTestDocument(), ID: 'A' };
+    fixture.detectChanges();
+
+    // Same-document edit records history in controlled mode
+    const editedA: DiagramDocument = { ...buildTestDocument(), ID: 'A', Title: 'Updated A' };
+    cmp.Document = editedA;
+    expect(cmp.CanUndo).toBe(true);
+
+    // Switching to a different document ID resets controlled history cleanly (R3-H1)
+    cmp.Document = { ...buildTestDocument(), ID: 'B' };
+    expect(cmp.CanUndo).toBe(false);
+
+    // Toggling ShowStatusBar must NOT clobber toolbar-selected grid visibility or routing style (R3-L1)
+    const el = fixture.nativeElement as HTMLElement;
+    const gridBtn = el.querySelector<HTMLButtonElement>('[data-tool-id="grid"]')!;
+    const routeBtn = el.querySelector<HTMLButtonElement>('[data-tool-id="routing"]')!;
+    gridBtn.click();
+    routeBtn.click();
+    expect(el.querySelector('.mj-diagram-stage')?.classList.contains('mj-diagram-stage--grid')).toBe(false);
+    expect(cmp.ExportSvg()).toContain(' C ');
+
+    cmp.ShowStatusBar = false;
+    expect(el.querySelector('.mj-diagram-stage')?.classList.contains('mj-diagram-stage--grid')).toBe(false);
+    expect(cmp.ExportSvg()).toContain(' C ');
+
+    fixture.destroy();
+  });
 });

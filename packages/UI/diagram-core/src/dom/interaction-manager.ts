@@ -22,7 +22,6 @@ import type {
     DiagramPoint,
     DiagramRect,
     DiagramSelection,
-    DiagramShapeKind,
     DiagramSide,
     DiagramSnapGuide,
     DiagramViewport,
@@ -66,7 +65,7 @@ export interface DiagramInteractionHost {
         targetPortID: string | undefined,
         targetSide: DiagramSide,
     ) => void;
-    OnRequestDropStencil: (kind: DiagramShapeKind, canvasPoint: DiagramPoint) => void;
+    OnRequestDropStencil: (stencilKeyOrKind: string, canvasPoint: DiagramPoint) => void;
     OnKeyboardConnectStateChanged: (sourceNodeID: string | null) => void;
     OnRequestDeleteSelected: () => void;
     OnRequestUndo: () => void;
@@ -230,6 +229,10 @@ export class DiagramInteractionManager {
         if (!target) return;
         if (IsEditableEventTarget(target)) return;
         if (target.closest('.mj-diagram-toolbar, .mj-diagram-minimap, .mj-diagram-palette, .mj-diagram-statusbar')) {
+            return;
+        }
+        const nativeInteractive = target.closest('button, a');
+        if (nativeInteractive && !nativeInteractive.hasAttribute('data-port-id') && !nativeInteractive.hasAttribute('data-node-id')) {
             return;
         }
 
@@ -697,6 +700,8 @@ export class DiagramInteractionManager {
     private handleDoubleClick(event: MouseEvent): void {
         const target = event.target as HTMLElement | null;
         if (!target || IsEditableEventTarget(target)) return;
+        const nativeInteractive = target.closest('button, a');
+        if (nativeInteractive && !nativeInteractive.hasAttribute('data-node-id')) return;
         const nodeEl = target.closest<HTMLElement>('[data-node-id]');
         if (nodeEl?.dataset['nodeId']) {
             this.host.OnElementActivated('node', nodeEl.dataset['nodeId']);
@@ -725,12 +730,12 @@ export class DiagramInteractionManager {
 
     private handleDrop(event: DragEvent): void {
         if (this.host.IsReadOnly()) return;
-        const kind = event.dataTransfer?.getData('application/x-mj-diagram-stencil');
-        if (!kind) return;
+        const stencilKeyOrKind = event.dataTransfer?.getData('application/x-mj-diagram-stencil');
+        if (!stencilKeyOrKind) return;
         event.preventDefault();
         const canvasPt = ScreenToCanvasPoint(this.stageLocalPoint(event.clientX, event.clientY), this.host.GetViewport());
         const snapped = this.host.GetShowGrid() ? SnapPointToGrid(canvasPt, this.host.GetGridSize()) : canvasPt;
-        this.host.OnRequestDropStencil(kind as DiagramShapeKind, snapped);
+        this.host.OnRequestDropStencil(stencilKeyOrKind, snapped);
     }
 
     private handleKeyDown(event: KeyboardEvent): void {

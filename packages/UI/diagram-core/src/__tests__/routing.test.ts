@@ -720,4 +720,80 @@ describe('Diagram Edge Routing Engine (L0)', () => {
         expect(polylineHitsBox(wpRoute.Points, rectBox(obs))).toBe(false);
         expect(wpRoute.Points.some((p) => Math.abs(p.X - 190) < 1 && Math.abs(p.Y - 50) < 1)).toBe(true);
     });
+
+    it('resolves ResolveDiagramPortPoint auto targets toward source, aligns auto-port handles, shortens opposite-card stubs, and clamps rounded elbows outside obstacles (R3-M5..M8)', () => {
+        // R3-M5: Target at X=250..350 with source at X=0..100 must land on X=250 (left), NOT X=350 (right)
+        const targetPt = ResolveDiagramPortPoint(
+            { X: 250, Y: 0, Width: 100, Height: 60 },
+            'auto',
+            0.5,
+            { X: 0, Y: 0, Width: 100, Height: 60 },
+            false,
+        );
+        expect(targetPt).toEqual({ X: 250, Y: 30 });
+
+        // R3-M6: Declared Side:'auto' port stays attached to rendered handle even if edge has a stale explicit side
+        const autoPortNode: DiagramNode = {
+            ID: 'auto-p',
+            Kind: 'process',
+            Label: 'Auto',
+            Position: { X: 0, Y: 0 },
+            Size: { Width: 100, Height: 60 },
+            Ports: [{ ID: 'p-out', Direction: 'output', Side: 'auto' }],
+        };
+        const geom = ResolveEdgeEndpointGeometry(
+            autoPortNode,
+            { X: 0, Y: 0, Width: 100, Height: 60 },
+            'p-out',
+            'bottom',
+            'output',
+            'horizontal',
+        );
+        expect(geom.Side).toBe('right');
+        expect(geom.Point).toEqual({ X: 100, Y: 30 });
+
+        // R3-M7: 10px gap right-to-top connection shortens source stub so wire never enters target card
+        const srcCard: DiagramObstacleRect = { ID: 's', X: 0, Y: 0, Width: 100, Height: 100 };
+        const tgtCard: DiagramObstacleRect = { ID: 't', X: 110, Y: 0, Width: 100, Height: 100 };
+        const tightGapRoute = ComputeOrthogonalRoute({
+            Source: { X: 100, Y: 50 },
+            SourceSide: 'right',
+            Target: { X: 160, Y: 0 },
+            TargetSide: 'top',
+            SourceObstacleID: 's',
+            TargetObstacleID: 't',
+            Obstacles: [srcCard, tgtCard],
+        });
+        expect(tightGapRoute.Degraded).toBe(false);
+        expect(polylineHitsBox(tightGapRoute.Points, rectBox(tgtCard))).toBe(false);
+
+        // R3-M8: Rounded SVG elbows around clearance-margin waypoints (250,-1),(301,-1) must NOT clip (200,0,100,100)
+        const card: DiagramObstacleRect = { ID: 'c', X: 200, Y: 0, Width: 100, Height: 100 };
+        const roundedRoute = ComputeOrthogonalRoute({
+            Source: { X: 0, Y: 50 },
+            SourceSide: 'right',
+            Target: { X: 450, Y: 50 },
+            TargetSide: 'left',
+            Obstacles: [card],
+            Waypoints: [
+                { X: 250, Y: -1 },
+                { X: 301, Y: -1 },
+            ],
+        });
+        expect(roundedRoute.Degraded).toBe(false);
+        // Check every Q quadratic curve segment in PathD stays outside card interior (200..300, 0..100)
+        const qMatches = roundedRoute.PathD.matchAll(/L\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+Q\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g);
+        for (const m of qMatches) {
+            const p0 = { X: Number(m[1]), Y: Number(m[2]) };
+            const p1 = { X: Number(m[3]), Y: Number(m[4]) };
+            const p2 = { X: Number(m[5]), Y: Number(m[6]) };
+            for (const t of [0.25, 0.5, 0.75]) {
+                const mt = 1 - t;
+                const bx = mt * mt * p0.X + 2 * mt * t * p1.X + t * t * p2.X;
+                const by = mt * mt * p0.Y + 2 * mt * t * p1.Y + t * t * p2.Y;
+                const inside = bx > 200.1 && bx < 299.9 && by > 0.1 && by < 99.9;
+                expect(inside).toBe(false);
+            }
+        }
+    });
 });

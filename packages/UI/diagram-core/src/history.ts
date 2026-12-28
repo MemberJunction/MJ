@@ -14,6 +14,7 @@ import {
     DistributeDiagramNodes,
     type DiagramHierarchicalLayoutOptions,
 } from './layout.js';
+import { GetEffectiveNodePorts } from './routing.js';
 import type {
     DiagramAlignment,
     DiagramDistributionAxis,
@@ -523,11 +524,20 @@ export class DiagramDocumentStore {
         for (const n of this.clipboard.Nodes) {
             const newNodeID = CreateDiagramId('node');
             nodeIdMap.Set(n.ID, newNodeID);
-            for (const p of n.Ports) {
-                portKeyMap.set(
-                    scopedPortKey(n.ID, p.ID),
-                    `${newNodeID}-${p.Side}-${p.Direction}-${CreateDiagramId('p').slice(-6)}`,
-                );
+            if (n.Ports.length > 0) {
+                for (const p of n.Ports) {
+                    portKeyMap.set(
+                        scopedPortKey(n.ID, p.ID),
+                        `${newNodeID}-${p.Side}-${p.Direction}-${CreateDiagramId('p').slice(-6)}`,
+                    );
+                }
+            } else {
+                // Remap generated cardinal handles (e.g. "n1-right" -> "<newNodeID>-right")
+                const oldEffective = GetEffectiveNodePorts(n);
+                const newEffective = GetEffectiveNodePorts({ ID: newNodeID, Ports: [] });
+                for (let i = 0; i < oldEffective.length && i < newEffective.length; i++) {
+                    portKeyMap.set(scopedPortKey(n.ID, oldEffective[i]!.ID), newEffective[i]!.ID);
+                }
             }
         }
 

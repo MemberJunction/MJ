@@ -409,28 +409,23 @@ function computeFacingGap(
 }
 
 /**
- * Shortens an exit stub if any real (un-inflated) sibling obstacle sits closer than
- * `requestedOffset` directly in front of the port along `side`, preventing `s1`/`t1`
- * from landing inside an adjacent card's real rectangle.
+ * Shortens an exit stub if any real (un-inflated) obstacle — including the opposite
+ * endpoint card — sits closer than `initialOffset` directly in front of the port
+ * along `side`, preventing `s1`/`t1` from landing inside another card's real rectangle.
  */
 function shortenStubForRealObstacles(
     port: DiagramPoint,
     side: ConcreteSide,
     initialOffset: number,
     obstacles: readonly DiagramObstacleRect[],
-    source: DiagramPoint,
-    target: DiagramPoint,
-    srcSide: ConcreteSide,
-    tgtSide: ConcreteSide,
-    sourceObstacleID?: string,
-    targetObstacleID?: string,
+    ownObstacleID?: string,
 ): number {
     let offset = initialOffset;
+    const ownKey = ownObstacleID ? CanonicalDiagramKey(ownObstacleID) : null;
     for (const rect of obstacles) {
         if (rect.Width <= 0 || rect.Height <= 0) continue;
-        if (isEndpointObstacle(rect, source, target, srcSide, tgtSide, sourceObstacleID, targetObstacleID)) {
-            continue;
-        }
+        if (ownKey && rect.ID && CanonicalDiagramKey(rect.ID) === ownKey) continue;
+        if (!ownKey && pointOnOutgoingBorder(port, side, rect, ENDPOINT_TOLERANCE_PX)) continue;
         const gap = forwardGapToRect(port, side, rect);
         if (gap !== null && gap < offset + REAL_OBSTACLE_STUB_GAP_PX) {
             const safeGap = gap <= REAL_OBSTACLE_STUB_GAP_PX ? 0 : Math.min(gap - REAL_OBSTACLE_STUB_GAP_PX, gap * 0.5);
@@ -782,9 +777,14 @@ function polylineLength(pts: readonly DiagramPoint[]): number {
 }
 
 /**
- * Emits a crisp SVG path string with quadratic Bézier rounded elbows at each 90-degree bend.
+ * Emits a crisp SVG path string with quadratic Bézier rounded elbows at each 90-degree bend,
+ * tightening any corner radius whose rounded curve would cut into a real obstacle box.
  */
-export function BuildRoundedOrthogonalPath(points: readonly DiagramPoint[], radius: number): string {
+export function BuildRoundedOrthogonalPath(
+    points: readonly DiagramPoint[],
+    radius: number,
+    avoidBoxes?: readonly DiagramInflatedBox[],
+): string {
     if (points.length === 0) return '';
     if (points.length === 1) return `M ${points[0]!.X} ${points[0]!.Y}`;
     if (points.length === 2) {
@@ -804,7 +804,10 @@ export function BuildRoundedOrthogonalPath(points: readonly DiagramPoint[], radi
         const next = points[i + 1]!;
         const len1 = Math.hypot(curr.X - prev.X, curr.Y - prev.Y);
         const len2 = Math.hypot(next.X - curr.X, next.Y - curr.Y);
-        const r = Math.min(rMax, len1 * 0.45, len2 * 0.45);
+        let r = Math.min(rMax, len1 * 0.45, len2 * 0.45);
+        if (r >= 0.5 && len1 >= 0.5 && len2 >= 0.5 && avoidBoxes && avoidBoxes.length > 0) {
+            r = clampCornerRadiusForObstacles(prev, curr, next, len1, len2, r, avoidBoxes);
+        }
         if (r < 0.5 || len1 < 0.5 || len2 < 0.5) {
             d += ` L ${curr.X} ${curr.Y}`;
             continue;
@@ -818,6 +821,48 @@ export function BuildRoundedOrthogonalPath(points: readonly DiagramPoint[], radi
 
     const last = points[points.length - 1]!;
     return `${d} L ${round2(last.X)} ${round2(last.Y)}`;
+}
+
+function clampCornerRadiusForObstacles(
+    prev: DiagramPoint,
+    curr: DiagramPoint,
+    next: DiagramPoint,
+    len1: number,
+    len2: number,
+    maxRadius: number,
+    avoidBoxes: readonly DiagramInflatedBox[],
+): number {
+    const ux1 = (curr.X - prev.X) / len1;
+    const uy1 = (curr.Y - prev.Y) / len1;
+    const ux2 = (next.X - curr.X) / len2;
+    const uy2 = (next.Y - curr.Y) / len2;
+
+    const cornerHits = (rad: number): boolean => {
+        const enterX = curr.X - ux1 * rad;
+        const enterY = curr.Y - uy1 * rad;
+        const exitX = curr.X + ux2 * rad;
+        const exitY = curr.Y + uy2 * rad;
+        const minX = Math.min(enterX, curr.X, exitX);
+        const maxX = Math.max(enterX, curr.X, exitX);
+        const minY = Math.min(enterY, curr.Y, exitY);
+        const maxY = Math.max(enterY, curr.Y, exitY);
+        for (const box of avoidBoxes) {
+            if (maxX > box.Left + 0.05 && minX < box.Right - 0.05 && maxY > box.Top + 0.05 && minY < box.Bottom - 0.05) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    if (!cornerHits(maxRadius)) return maxRadius;
+    let lo = 0;
+    let hi = maxRadius;
+    for (let iter = 0; iter < 10; iter++) {
+        const mid = (lo + hi) * 0.5;
+        if (cornerHits(mid)) hi = mid;
+        else lo = mid;
+    }
+    return lo >= 0.5 ? round2(lo) : 0;
 }
 
 function rectsOverlap(a: DiagramRect, b: DiagramInflatedBox): boolean {
@@ -1043,23 +1088,13 @@ export function ComputeOrthogonalRoute(request: DiagramRouteRequest): DiagramRou
         srcSide,
         baseOffset,
         request.Obstacles,
-        request.Source,
-        request.Target,
-        srcSide,
-        tgtSide,
         request.SourceObstacleID,
-        request.TargetObstacleID,
     );
     const tgtOffset = shortenStubForRealObstacles(
         request.Target,
         tgtSide,
         baseOffset,
         request.Obstacles,
-        request.Source,
-        request.Target,
-        srcSide,
-        tgtSide,
-        request.SourceObstacleID,
         request.TargetObstacleID,
     );
 
@@ -1113,7 +1148,7 @@ export function ComputeOrthogonalRoute(request: DiagramRouteRequest): DiagramRou
         points = simplifyPolyline(rawPoints, request.Waypoints);
     }
 
-    const pathD = BuildRoundedOrthogonalPath(points, radius);
+    const pathD = BuildRoundedOrthogonalPath(points, radius, allRealBoxes);
     const label = SelectDiagramLabelAnchor(
         points,
         inflatedBoxes,
@@ -1351,13 +1386,17 @@ export function ResolveDiagramPortPoint(
     isSource: boolean = true,
 ): DiagramPoint {
     const t = Math.max(0, Math.min(1, Number.isFinite(offsetRatio) ? offsetRatio : 0.5));
+    const selfCenter: DiagramPoint = { X: rect.X + rect.Width / 2, Y: rect.Y + rect.Height / 2 };
+    const oppCenter: DiagramPoint | null = oppositeRect
+        ? { X: oppositeRect.X + oppositeRect.Width / 2, Y: oppositeRect.Y + oppositeRect.Height / 2 }
+        : null;
     const concreteSide: ConcreteSide = side !== 'auto'
         ? side
-        : oppositeRect
+        : oppCenter
           ? resolveSide(
                 'auto',
-                { X: rect.X + rect.Width / 2, Y: rect.Y + rect.Height / 2 },
-                { X: oppositeRect.X + oppositeRect.Width / 2, Y: oppositeRect.Y + oppositeRect.Height / 2 },
+                isSource ? selfCenter : oppCenter,
+                isSource ? oppCenter : selfCenter,
                 isSource,
             )
           : (isSource ? 'right' : 'left');
@@ -1607,14 +1646,7 @@ export function ResolveEdgeEndpointGeometry(
         : undefined;
 
     if (matched) {
-        // When a matched port declares a concrete side, the live port side is authoritative
-        // (keeps wires attached to rendered handles when layout direction changes).
-        if (matched.Port.Side === 'auto' && explicitSide && explicitSide !== 'auto') {
-            return {
-                Point: ResolveDiagramPortPoint(rect, explicitSide, matched.Ratio),
-                Side: explicitSide,
-            };
-        }
+        // Rendered handle placement is always authoritative for matched ports (both concrete and 'auto')
         return {
             Point: matched.Point,
             Side: matched.Side,

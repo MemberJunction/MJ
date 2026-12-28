@@ -328,4 +328,48 @@ describe('Validation, Versioned JSON, SVG & Mermaid Export (L0)', () => {
         expect(reimported.Edges[0]!.SourcePortID).toBe('graph-right');
         expect(reimported.Edges[0]!.TargetPortID).toBe('end-left');
     });
+
+    it('remaps generated cardinal ports on paste, clones Proxy-backed Data safely, and escapes Mermaid keyword interpolate (R3-H2, R3-M3, R3-M11)', () => {
+        // R3-H2: Pasting connected bare nodes (Ports: []) remaps generated cardinal port IDs cleanly
+        const bareDoc: DiagramDocument = {
+            ID: 'bare-copy',
+            Direction: 'horizontal',
+            Groups: [],
+            Nodes: [
+                { ID: 'n1', Kind: 'process', Label: 'A', Position: { X: 0, Y: 0 }, Size: { Width: 160, Height: 80 }, Ports: [] },
+                { ID: 'n2', Kind: 'process', Label: 'B', Position: { X: 280, Y: 0 }, Size: { Width: 160, Height: 80 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', SourceNodeID: 'n1', SourcePortID: 'n1-right', TargetNodeID: 'n2', TargetPortID: 'n2-left' }],
+        };
+        const store = new DiagramDocumentStore(bareDoc);
+        store.Select({ NodeIDs: ['n1', 'n2'], EdgeIDs: ['e1'], GroupIDs: [] });
+        store.CopySelection();
+        store.PasteClipboard();
+        expect(store.Document.Nodes).toHaveLength(4);
+        expect(store.Document.Edges).toHaveLength(2);
+        expect(() => ImportDiagramFromJson(ExportDiagramToJson(store.Document))).not.toThrow();
+
+        // R3-M3: Proxy-backed Data payload must clone cleanly without throwing DataCloneError
+        const proxyPayload = new Proxy({ step: 'alpha', count: 3 }, {});
+        const proxyDoc = createSampleDocument();
+        proxyDoc.Nodes[0]!.Data = proxyPayload;
+        const proxyStore = new DiagramDocumentStore(proxyDoc);
+        expect(proxyStore.Document.Nodes[0]!.Data).toEqual({ step: 'alpha', count: 3 });
+
+        // R3-M11: Mermaid flowchart lexer keywords like interpolate, v, LR are escaped cleanly
+        const kwDoc: DiagramDocument = {
+            ID: 'kw-mermaid',
+            Direction: 'horizontal',
+            Groups: [],
+            Nodes: [
+                { ID: 'interpolate', Kind: 'process', Label: 'Curve', Position: { X: 0, Y: 0 }, Size: { Width: 100, Height: 60 }, Ports: [] },
+                { ID: 'v', Kind: 'process', Label: 'Down', Position: { X: 200, Y: 0 }, Size: { Width: 100, Height: 60 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', SourceNodeID: 'interpolate', TargetNodeID: 'v' }],
+        };
+        const mmd = ExportDiagramToMermaid(kwDoc);
+        expect(mmd).toContain('n_interpolate["Curve"]');
+        expect(mmd).toContain('n_v["Down"]');
+        expect(mmd).toContain('n_interpolate --> n_v');
+    });
 });
