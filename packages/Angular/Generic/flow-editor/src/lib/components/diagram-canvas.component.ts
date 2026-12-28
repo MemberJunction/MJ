@@ -1,0 +1,451 @@
+import {
+  AfterViewInit,
+  ChangeDetectionStrategy,
+  ChangeDetectorRef,
+  Component,
+  ElementRef,
+  EventEmitter,
+  Input,
+  OnDestroy,
+  Output,
+  ViewChild,
+  inject,
+} from '@angular/core';
+import type {
+  AfterDiagramDeleteEventArgs,
+  AfterDiagramEdgeCreateEventArgs,
+  AfterDiagramNodeAddEventArgs,
+  AfterDiagramNodeMoveEventArgs,
+  AfterDiagramSelectionChangeEventArgs,
+  BeforeDiagramDeleteEventArgs,
+  BeforeDiagramEdgeCreateEventArgs,
+  BeforeDiagramNodeAddEventArgs,
+  BeforeDiagramNodeMoveEventArgs,
+  BeforeDiagramSelectionChangeEventArgs,
+  DiagramAlignment,
+  DiagramDistributionAxis,
+  DiagramDocument,
+  DiagramDocumentChangedEventArgs,
+  DiagramEdgeRouting,
+  DiagramElementActivatedEventArgs,
+  DiagramLayoutDirection,
+  DiagramSelection,
+  DiagramSvgExportOptions,
+  DiagramViewport,
+  DiagramViewportChangedEventArgs,
+} from '@memberjunction/diagram-core';
+import {
+  DEFAULT_DIAGRAM_STENCILS,
+  MJDiagramCanvasController,
+  type DiagramNodeCustomRenderer,
+  type DiagramStencilDefinition,
+} from '@memberjunction/diagram-core/dom';
+
+const EMPTY_DIAGRAM_DOCUMENT: DiagramDocument = {
+  ID: 'empty-diagram',
+  Nodes: [],
+  Edges: [],
+  Groups: [],
+};
+
+/**
+ * Generic, domain-agnostic Angular wrapper (`<mj-diagram-canvas>`) mounting the
+ * framework-free L1 `MJDiagramCanvasController` from `@memberjunction/diagram-core/dom`.
+ *
+ * Reusable across any Angular surface (Explorer dashboards, Data Explorer ERDs,
+ * Architecture Docs, Org Charts, Workflows, BizApps) with zero Router or entity coupling.
+ * Load `@memberjunction/diagram-core/diagram-canvas.css` in the host stylesheet (already
+ * imported globally by MJExplorer).
+ */
+@Component({
+  selector: 'mj-diagram-canvas',
+  standalone: true,
+  host: { 'data-mj-ui-layer': 'L2A', 'data-mj-ui-name': 'mj-diagram-canvas' },
+  template: `<div #canvasHost class="mj-diagram-canvas-host"></div>`,
+  styles: [
+    `
+      :host {
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        height: 100%;
+        min-width: 0;
+        min-height: 0;
+      }
+      .mj-diagram-canvas-host {
+        flex: 1 1 auto;
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        height: 100%;
+        min-width: 0;
+        min-height: 0;
+      }
+    `,
+  ],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
+  private readonly cdr = inject(ChangeDetectorRef);
+
+  @ViewChild('canvasHost', { static: true })
+  private canvasHost?: ElementRef<HTMLDivElement>;
+
+  private controller: MJDiagramCanvasController | null = null;
+  private mounted = false;
+
+  // ── Inputs (getter/setter pattern — zero ngOnChanges) ───────
+
+  private _document: DiagramDocument = EMPTY_DIAGRAM_DOCUMENT;
+  @Input()
+  public get Document(): DiagramDocument {
+    return this._document;
+  }
+  public set Document(value: DiagramDocument | null | undefined) {
+    this._document = value ?? EMPTY_DIAGRAM_DOCUMENT;
+    if (this.controller && !this.controller.IsDestroyed) {
+      this.controller.SetDocument(this._document, { AutoFit: this._autoFitOnDocumentChange });
+    }
+  }
+
+  private _controlled = false;
+  @Input()
+  public get Controlled(): boolean {
+    return this._controlled;
+  }
+  public set Controlled(value: boolean) {
+    this._controlled = Boolean(value);
+    this.syncOptions();
+  }
+
+  private _readOnly = false;
+  @Input()
+  public get ReadOnly(): boolean {
+    return this._readOnly;
+  }
+  public set ReadOnly(value: boolean) {
+    this._readOnly = Boolean(value);
+    this.syncOptions();
+  }
+
+  private _showToolbar = true;
+  @Input()
+  public get ShowToolbar(): boolean {
+    return this._showToolbar;
+  }
+  public set ShowToolbar(value: boolean) {
+    this._showToolbar = Boolean(value);
+    this.syncOptions();
+  }
+
+  private _showPalette = true;
+  @Input()
+  public get ShowPalette(): boolean {
+    return this._showPalette;
+  }
+  public set ShowPalette(value: boolean) {
+    this._showPalette = Boolean(value);
+    this.syncOptions();
+  }
+
+  private _showMinimap = true;
+  @Input()
+  public get ShowMinimap(): boolean {
+    return this._showMinimap;
+  }
+  public set ShowMinimap(value: boolean) {
+    this._showMinimap = Boolean(value);
+    this.syncOptions();
+  }
+
+  private _showGrid = true;
+  @Input()
+  public get ShowGrid(): boolean {
+    return this._showGrid;
+  }
+  public set ShowGrid(value: boolean) {
+    this._showGrid = Boolean(value);
+    this.syncOptions();
+  }
+
+  private _showStatusBar = true;
+  @Input()
+  public get ShowStatusBar(): boolean {
+    return this._showStatusBar;
+  }
+  public set ShowStatusBar(value: boolean) {
+    this._showStatusBar = Boolean(value);
+    this.syncOptions();
+  }
+
+  private _gridSize = 20;
+  @Input()
+  public get GridSize(): number {
+    return this._gridSize;
+  }
+  public set GridSize(value: number) {
+    this._gridSize = Number.isFinite(value) && value > 0 ? value : 20;
+    this.syncOptions();
+  }
+
+  private _routingStyle: DiagramEdgeRouting = 'orthogonal';
+  @Input()
+  public get RoutingStyle(): DiagramEdgeRouting {
+    return this._routingStyle;
+  }
+  public set RoutingStyle(value: DiagramEdgeRouting) {
+    this._routingStyle = value ?? 'orthogonal';
+    this.syncOptions();
+  }
+
+  private _layoutDirection: DiagramLayoutDirection = 'horizontal';
+  @Input()
+  public get LayoutDirection(): DiagramLayoutDirection {
+    return this._layoutDirection;
+  }
+  public set LayoutDirection(value: DiagramLayoutDirection) {
+    this._layoutDirection = value ?? 'horizontal';
+    this.syncOptions();
+  }
+
+  private _autoFitOnMount = true;
+  @Input()
+  public get AutoFitOnMount(): boolean {
+    return this._autoFitOnMount;
+  }
+  public set AutoFitOnMount(value: boolean) {
+    this._autoFitOnMount = Boolean(value);
+  }
+
+  private _autoFitOnDocumentChange = false;
+  @Input()
+  public get AutoFitOnDocumentChange(): boolean {
+    return this._autoFitOnDocumentChange;
+  }
+  public set AutoFitOnDocumentChange(value: boolean) {
+    this._autoFitOnDocumentChange = Boolean(value);
+  }
+
+  private _ariaLabel = 'Interactive diagram canvas';
+  @Input()
+  public get AriaLabel(): string {
+    return this._ariaLabel;
+  }
+  public set AriaLabel(value: string) {
+    this._ariaLabel = value || 'Interactive diagram canvas';
+    this.syncOptions();
+  }
+
+  private _stencils: readonly DiagramStencilDefinition[] = DEFAULT_DIAGRAM_STENCILS;
+  @Input()
+  public get Stencils(): readonly DiagramStencilDefinition[] {
+    return this._stencils;
+  }
+  public set Stencils(value: readonly DiagramStencilDefinition[]) {
+    this._stencils = value ?? DEFAULT_DIAGRAM_STENCILS;
+    this.syncOptions();
+  }
+
+  private _renderCustomNode?: DiagramNodeCustomRenderer;
+  @Input()
+  public get RenderCustomNode(): DiagramNodeCustomRenderer | undefined {
+    return this._renderCustomNode;
+  }
+  public set RenderCustomNode(value: DiagramNodeCustomRenderer | undefined) {
+    this._renderCustomNode = value;
+    this.syncOptions();
+  }
+
+  // ── Outputs (Before*/After* cancelable + informational) ─────
+
+  @Output() public BeforeSelectionChange = new EventEmitter<BeforeDiagramSelectionChangeEventArgs<MJDiagramCanvasController>>();
+  @Output() public AfterSelectionChange = new EventEmitter<AfterDiagramSelectionChangeEventArgs<MJDiagramCanvasController>>();
+  @Output() public BeforeNodeMove = new EventEmitter<BeforeDiagramNodeMoveEventArgs<MJDiagramCanvasController>>();
+  @Output() public AfterNodeMove = new EventEmitter<AfterDiagramNodeMoveEventArgs<MJDiagramCanvasController>>();
+  @Output() public BeforeEdgeCreate = new EventEmitter<BeforeDiagramEdgeCreateEventArgs<MJDiagramCanvasController>>();
+  @Output() public AfterEdgeCreate = new EventEmitter<AfterDiagramEdgeCreateEventArgs<MJDiagramCanvasController>>();
+  @Output() public BeforeNodeAdd = new EventEmitter<BeforeDiagramNodeAddEventArgs<MJDiagramCanvasController>>();
+  @Output() public AfterNodeAdd = new EventEmitter<AfterDiagramNodeAddEventArgs<MJDiagramCanvasController>>();
+  @Output() public BeforeDelete = new EventEmitter<BeforeDiagramDeleteEventArgs<MJDiagramCanvasController>>();
+  @Output() public AfterDelete = new EventEmitter<AfterDiagramDeleteEventArgs<MJDiagramCanvasController>>();
+  @Output() public DocumentChanged = new EventEmitter<DiagramDocumentChangedEventArgs<MJDiagramCanvasController>>();
+  @Output() public ViewportChanged = new EventEmitter<DiagramViewportChangedEventArgs<MJDiagramCanvasController>>();
+  @Output() public ElementActivated = new EventEmitter<DiagramElementActivatedEventArgs<MJDiagramCanvasController>>();
+
+  /** Underlying pure L1 `MJDiagramCanvasController` instance once mounted. */
+  public get Controller(): MJDiagramCanvasController | null {
+    return this.controller;
+  }
+
+  public get CanUndo(): boolean {
+    return this.controller?.CanUndo ?? false;
+  }
+
+  public get CanRedo(): boolean {
+    return this.controller?.CanRedo ?? false;
+  }
+
+  public ngAfterViewInit(): void {
+    this.mounted = true;
+    this.mountController();
+  }
+
+  public ngOnDestroy(): void {
+    this.mounted = false;
+    if (this.controller) {
+      this.controller.Destroy();
+      this.controller = null;
+    }
+  }
+
+  // ── Imperative Public API ───────────────────────────────────
+
+  public ZoomIn(): void {
+    this.controller?.ZoomIn();
+  }
+
+  public ZoomOut(): void {
+    this.controller?.ZoomOut();
+  }
+
+  public FitToView(): void {
+    this.controller?.FitToView(true);
+  }
+
+  public ResetViewport(): void {
+    this.controller?.ResetViewport();
+  }
+
+  public CenterOnNode(nodeID: string): void {
+    this.controller?.CenterOnNode(nodeID);
+  }
+
+  public SetViewport(viewport: DiagramViewport): void {
+    this.controller?.SetViewport(viewport, true);
+  }
+
+  public Select(selection: Partial<DiagramSelection>): boolean {
+    return this.controller?.Select(selection) ?? false;
+  }
+
+  public ClearSelection(): boolean {
+    return this.controller?.ClearSelection() ?? false;
+  }
+
+  public AutoLayout(direction?: DiagramLayoutDirection): void {
+    this.controller?.AutoLayout(direction);
+  }
+
+  public AlignSelected(alignment: DiagramAlignment): void {
+    this.controller?.AlignSelected(alignment);
+  }
+
+  public DistributeSelected(axis: DiagramDistributionAxis): void {
+    this.controller?.DistributeSelected(axis);
+  }
+
+  public Undo(): boolean {
+    return this.controller?.Undo() ?? false;
+  }
+
+  public Redo(): boolean {
+    return this.controller?.Redo() ?? false;
+  }
+
+  public DeleteSelected(): boolean {
+    return this.controller?.DeleteSelected() ?? false;
+  }
+
+  public ExportSvg(options?: DiagramSvgExportOptions): string {
+    return this.controller?.ExportSvg(options) ?? '';
+  }
+
+  public ExportMermaid(): string {
+    return this.controller?.ExportMermaid() ?? '';
+  }
+
+  public ExportJson(pretty: boolean = true): string {
+    return this.controller?.ExportJson(pretty) ?? '{}';
+  }
+
+  // ── Private L1 Controller Wiring ────────────────────────────
+
+  private mountController(): void {
+    const hostEl = this.canvasHost?.nativeElement;
+    if (!hostEl) return;
+
+    const ctrl = new MJDiagramCanvasController(hostEl, {
+      Document: this._document,
+      Controlled: this._controlled,
+      ReadOnly: this._readOnly,
+      ShowToolbar: this._showToolbar,
+      ShowPalette: this._showPalette,
+      ShowMinimap: this._showMinimap,
+      ShowGrid: this._showGrid,
+      ShowStatusBar: this._showStatusBar,
+      GridSize: this._gridSize,
+      RoutingStyle: this._routingStyle,
+      LayoutDirection: this._layoutDirection,
+      AutoFitOnMount: this._autoFitOnMount,
+      AriaLabel: this._ariaLabel,
+      Stencils: this._stencils,
+      RenderCustomNode: this._renderCustomNode,
+    });
+    this.controller = ctrl;
+
+    ctrl.On('BeforeSelectionChange', (args) => this.BeforeSelectionChange.emit(args));
+    ctrl.On('AfterSelectionChange', (args) => {
+      this.AfterSelectionChange.emit(args);
+      this.cdr.markForCheck();
+    });
+    ctrl.On('BeforeNodeMove', (args) => this.BeforeNodeMove.emit(args));
+    ctrl.On('AfterNodeMove', (args) => {
+      this.AfterNodeMove.emit(args);
+      this.cdr.markForCheck();
+    });
+    ctrl.On('BeforeEdgeCreate', (args) => this.BeforeEdgeCreate.emit(args));
+    ctrl.On('AfterEdgeCreate', (args) => {
+      this.AfterEdgeCreate.emit(args);
+      this.cdr.markForCheck();
+    });
+    ctrl.On('BeforeNodeAdd', (args) => this.BeforeNodeAdd.emit(args));
+    ctrl.On('AfterNodeAdd', (args) => {
+      this.AfterNodeAdd.emit(args);
+      this.cdr.markForCheck();
+    });
+    ctrl.On('BeforeDelete', (args) => this.BeforeDelete.emit(args));
+    ctrl.On('AfterDelete', (args) => {
+      this.AfterDelete.emit(args);
+      this.cdr.markForCheck();
+    });
+    ctrl.On('DocumentChanged', (args) => {
+      this._document = args.Document;
+      this.DocumentChanged.emit(args);
+      this.cdr.markForCheck();
+    });
+    ctrl.On('ViewportChanged', (args) => {
+      this.ViewportChanged.emit(args);
+      this.cdr.markForCheck();
+    });
+    ctrl.On('ElementActivated', (args) => this.ElementActivated.emit(args));
+  }
+
+  private syncOptions(): void {
+    if (!this.mounted || !this.controller || this.controller.IsDestroyed) return;
+    this.controller.UpdateOptions({
+      Controlled: this._controlled,
+      ReadOnly: this._readOnly,
+      ShowToolbar: this._showToolbar,
+      ShowPalette: this._showPalette,
+      ShowMinimap: this._showMinimap,
+      ShowGrid: this._showGrid,
+      ShowStatusBar: this._showStatusBar,
+      GridSize: this._gridSize,
+      RoutingStyle: this._routingStyle,
+      LayoutDirection: this._layoutDirection,
+      AriaLabel: this._ariaLabel,
+      Stencils: this._stencils,
+      RenderCustomNode: this._renderCustomNode,
+    });
+  }
+}

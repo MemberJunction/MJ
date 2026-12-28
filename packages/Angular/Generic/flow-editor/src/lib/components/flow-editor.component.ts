@@ -19,19 +19,20 @@ import {
   FlowBeforeContextMenuEventArgs, FlowAfterContextMenuActionEventArgs,
   FlowToolbarAlign, FlowToolbarVisibility,
 } from '../interfaces/flow-types';
+import {
+  BuildDiagramObstacleRects,
+  EstimateDiagramEdgeLabelSize,
+  ResolveEdgeEndpointGeometry,
+  type DiagramNode,
+  type DiagramRect,
+} from '@memberjunction/diagram-core';
 import { FlowStateService } from '../services/flow-state.service';
 import { FlowLayoutService } from '../services/flow-layout.service';
-import { EstimateEdgeLabelSize } from '../services/flow-layout.util';
 import {
   CreateObstacleAvoidingOrthogonalBuilder,
   FLOW_ORTHOGONAL_CONNECTION_TYPE,
   FlowObstacleRegistryService,
 } from '../services/orthogonal-connection-builder.service';
-import {
-  ComputeObstacleAvoidingOrthogonalRoute,
-  type FlowObstacleRect,
-  type OrthogonalSide,
-} from '../services/orthogonal-router.util';
 import {
   ComputeCappedFitViewport,
   FlowViewportStore,
@@ -276,18 +277,22 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
     private obstacleRegistry?: FlowObstacleRegistryService
   ) {}
 
+  /** Fallback node footprint (px) used for flow-editor obstacle geometry prior to DOM measurement. */
+  private static readonly FALLBACK_OBSTACLE_WIDTH = 232;
+  /** Fallback node height (px) used for flow-editor obstacle geometry prior to DOM measurement. */
+  private static readonly FALLBACK_OBSTACLE_HEIGHT = 96;
+
   private syncObstacleRects(): void {
     if (!this.obstacleRegistry) return;
-    const rects: FlowObstacleRect[] = this._nodes.map((node) => {
-      const measured = this.measuredSizes.get(node.ID);
-      return {
+    const rects = BuildDiagramObstacleRects(
+      this._nodes.map((node) => ({
         ID: node.ID,
-        X: node.Position.X,
-        Y: node.Position.Y,
-        Width: measured?.Width ?? node.Size?.Width ?? 232,
-        Height: measured?.Height ?? node.Size?.Height ?? 96,
-      };
-    });
+        Position: node.Position,
+        Size: { Width: node.Size?.Width ?? 0, Height: node.Size?.Height ?? 0 },
+      })),
+      { Get: (id) => this.measuredSizes.get(id) },
+      { Width: FlowEditorComponent.FALLBACK_OBSTACLE_WIDTH, Height: FlowEditorComponent.FALLBACK_OBSTACLE_HEIGHT },
+    );
     this.obstacleRegistry.SetObstacles(rects);
     this.recomputeLabelPositions();
   }
@@ -362,18 +367,11 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
     const obstacles = this.obstacleRegistry.GetObstacles();
     if (obstacles.length === 0) return;
 
+    const routeCache = this.obstacleRegistry.GetRouteCache();
     const nodeByID = IndexByUUID(this._nodes);
-    const rectByID = new UUIDMap<FlowObstacleRect>();
+    const rectByID = new UUIDMap<DiagramRect>();
     for (const r of obstacles) rectByID.Set(r.ID, r);
-
-    const portSideByNode = new UUIDMap<UUIDMap<OrthogonalSide>>();
-    for (const node of this._nodes) {
-      const sideMap = new UUIDMap<OrthogonalSide>();
-      for (const port of node.Ports) {
-        if (port.Side) sideMap.Set(port.ID, port.Side);
-      }
-      portSideByNode.Set(node.ID, sideMap);
-    }
+    const occupiedLabels: DiagramRect[] = [];
 
     for (const conn of this._connections) {
       if (!conn.Label) continue;
@@ -383,33 +381,43 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
       const tgtRect = tgtNode ? rectByID.Get(tgtNode.ID) : undefined;
       if (!srcNode || !tgtNode || !srcRect || !tgtRect) continue;
 
-      const srcSide: OrthogonalSide = portSideByNode.Get(srcNode.ID)?.Get(conn.SourcePortID)
-        ?? (this.AutoLayoutDirection === 'horizontal' ? 'right' : 'bottom');
-      const tgtSide: OrthogonalSide = portSideByNode.Get(tgtNode.ID)?.Get(conn.TargetPortID)
-        ?? (this.AutoLayoutDirection === 'horizontal' ? 'left' : 'top');
-      const sourcePt = this.portPoint(srcRect, srcSide);
-      const targetPt = this.portPoint(tgtRect, tgtSide);
+      const srcDiag = this.toDiagramNode(srcNode, srcRect);
+      const tgtDiag = this.toDiagramNode(tgtNode, tgtRect);
+      const src = ResolveEdgeEndpointGeometry(srcDiag, srcRect, conn.SourcePortID, undefined, 'output', this.AutoLayoutDirection);
+      const tgt = ResolveEdgeEndpointGeometry(tgtDiag, tgtRect, conn.TargetPortID, undefined, 'input', this.AutoLayoutDirection);
+      const labelSize = EstimateDiagramEdgeLabelSize(conn.Label);
 
-      const routed = ComputeObstacleAvoidingOrthogonalRoute({
-        Source: sourcePt,
-        SourceSide: srcSide,
-        Target: targetPt,
-        TargetSide: tgtSide,
-        Obstacles: obstacles,
-        LabelWidth: EstimateEdgeLabelSize(conn.Label).Width,
+      const routed = routeCache.GetOrCompute(conn.ID, srcNode.ID, tgtNode.ID, {
+        Source: src.Point,
+        SourceSide: src.Side,
+        Target: tgt.Point,
+        TargetSide: tgt.Side,
+        Routing: 'orthogonal',
+        LabelWidth: labelSize.Width,
+        LabelHeight: labelSize.Height || undefined,
+        OccupiedLabelRects: occupiedLabels,
       });
       this.labelPositions.set(conn.ID, routed.LabelPosition);
+      occupiedLabels.push(routed.LabelRect);
     }
   }
 
-  private portPoint(rect: FlowObstacleRect, side: OrthogonalSide): { X: number; Y: number } {
-    switch (side) {
-      case 'left': return { X: rect.X, Y: rect.Y + rect.Height / 2 };
-      case 'right': return { X: rect.X + rect.Width, Y: rect.Y + rect.Height / 2 };
-      case 'top': return { X: rect.X + rect.Width / 2, Y: rect.Y };
-      case 'bottom': return { X: rect.X + rect.Width / 2, Y: rect.Y + rect.Height };
-      default: return { X: rect.X + rect.Width / 2, Y: rect.Y + rect.Height / 2 };
-    }
+  private toDiagramNode(node: FlowNode, rect: DiagramRect): DiagramNode {
+    return {
+      ID: node.ID,
+      Kind: 'process',
+      Label: node.Label,
+      Position: { X: rect.X, Y: rect.Y },
+      Size: { Width: rect.Width, Height: rect.Height },
+      Ports: node.Ports.map((p) => ({
+        ID: p.ID,
+        Direction: p.Direction,
+        Side: p.Side ?? 'auto',
+        Multiple: p.Multiple,
+        Disabled: p.Disabled,
+        Label: p.Label,
+      })),
+    };
   }
 
   protected getConnectionLabelPosition(conn: FlowConnection): number {

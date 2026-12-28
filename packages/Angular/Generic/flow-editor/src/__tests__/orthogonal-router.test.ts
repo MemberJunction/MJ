@@ -119,6 +119,8 @@ describe('ComputeObstacleAvoidingOrthogonalRoute', () => {
     assertOrthogonal(res.Points);
     expect(res.Points[0]).toEqual({ X: 200, Y: 155 });
     expect(res.Points[res.Points.length - 1]).toEqual({ X: 1600, Y: 155 });
+    const tightBox = { Left: 220, Right: 400, Top: 110, Bottom: 200 };
+    expect(res.Points.slice(1).some((p, i) => SegmentIntersectsBox(res.Points[i], p, tightBox))).toBe(false);
   });
 
   it('draws a clean direct connector with zero hairpin loop for closely spaced facing cards (30px gap)', () => {
