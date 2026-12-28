@@ -360,7 +360,7 @@
             "true"
           ],
           "defaultValue": false,
-          "description": "Applies .is-selected state styling (ignored when sunken).",
+          "description": "Applies .is-selected state styling only (ignored when sunken). Bind Pressed for a toggle, since Selected never sets aria-pressed.",
           "kind": "boolean",
           "name": "Selected",
           "openAxis": false
@@ -1076,7 +1076,7 @@
             "true"
           ],
           "defaultValue": false,
-          "description": "Applies selected card styling.",
+          "description": "Applies selected card styling only. Bind Pressed for a toggle, since Selected never sets aria-pressed.",
           "kind": "boolean",
           "name": "Selected",
           "openAxis": false

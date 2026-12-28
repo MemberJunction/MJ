@@ -61,8 +61,14 @@ function matches(element: TmplAstElement, selector: string): boolean {
 function targetsOf(selector: string): TmplAstElement[] {
   const parts = selector.trim().split(/\s+/);
   const compound = parts[parts.length - 1];
-  const templates = parts.length > 1 ? [COMPONENT_TEMPLATES[parts[0]]] : PAGE_TEMPLATES;
-  return elementsIn(templates).filter((element) => matches(element, compound));
+  if (parts.length === 1) {
+    return elementsIn(PAGE_TEMPLATES).filter((element) => matches(element, compound));
+  }
+  const template = COMPONENT_TEMPLATES[parts[0]];
+  if (!template) {
+    throw new Error(`"${selector}" is scoped to <${parts[0]}>, which has no entry in COMPONENT_TEMPLATES. Add its template path.`);
+  }
+  return elementsIn([template]).filter((element) => matches(element, compound));
 }
 
 const { NavigationSelector, CardSelector } = EXPLORER_TAB_NAVIGATION_POLICY;

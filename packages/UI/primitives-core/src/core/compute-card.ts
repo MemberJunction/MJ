@@ -163,10 +163,8 @@ export function ComputeCardProps(input: CardInputProps = {}): ComputedCardProps 
 
   const ariaRole: 'button' | 'region' | null = isInteractive ? 'button' : ariaLabel ? 'region' : null;
   const tabIndex: 0 | null = isInteractive && !isDisabled ? 0 : null;
-  // aria-pressed turns a button into a toggle, so an unset, unselected card stays a plain button.
-  const ariaPressedState = pressed ?? (isSelected ? true : null);
-  const ariaPressed: 'true' | 'false' | null =
-    isInteractive && ariaPressedState !== null ? (ariaPressedState ? 'true' : 'false') : null;
+  // aria-pressed turns a button into a toggle, so only Pressed sets it; Selected is styling alone, as on mj-row.
+  const ariaPressed: 'true' | 'false' | null = isInteractive && pressed !== null ? (pressed ? 'true' : 'false') : null;
   const ariaDisabled: 'true' | null = isInteractive && isDisabled ? 'true' : null;
 
   return {

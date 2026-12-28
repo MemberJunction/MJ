@@ -474,8 +474,10 @@ describe('Gate G3 Cross-Surface Parity (Angular, Web React, ComponentSpec primit
     expect(ngIcon.getAttribute('role')).toBe('img');
     expect(reactView.getByTestId('react-icon').getAttribute('role')).toBe('img');
     expect(reactView.getByTestId('spec-icon').getAttribute('aria-label')).toBe('Verified');
-    expect(ngCard.getAttribute('aria-pressed')).toBe('true');
-    expect(reactView.getByTestId('react-card').getAttribute('aria-pressed')).toBe('true');
+    // Selected is visual only: aria-pressed comes from Pressed alone, as on mj-row.
+    expect(ngCard.classList.contains('is-selected')).toBe(true);
+    expect(ngCard.hasAttribute('aria-pressed')).toBe(false);
+    expect(reactView.getByTestId('react-card').hasAttribute('aria-pressed')).toBe(false);
 
     // React Native parity checks
     expect(ResolveNativeBadgeStyle({ Tone: 'success', Variant: 'solid', Size: 'md', Pill: true }).ContainerStyle.borderRadius).toBe(9999);
@@ -511,8 +513,13 @@ class AngularKeyboardHostComponent {
 }
 
 /** Dispatches a cancelable key event and reports whether a handler prevented its default action. */
-function pressKey(target: HTMLElement, type: 'keydown' | 'keyup', key: string): boolean {
-  const event = new KeyboardEvent(type, { key, bubbles: true, cancelable: true });
+function pressKey(
+  target: HTMLElement,
+  type: 'keydown' | 'keyup',
+  key: string,
+  modifiers: KeyboardEventInit = {},
+): boolean {
+  const event = new KeyboardEvent(type, { key, bubbles: true, cancelable: true, ...modifiers });
   target.dispatchEvent(event);
   return event.defaultPrevented;
 }
@@ -561,6 +568,76 @@ describe.each(['mj-card', 'mj-stat-tile'])('Angular %s keyboard activation', (se
     expect(pressKey(nested, 'keydown', ' ')).toBe(false);
     expect(pressKey(nested, 'keyup', ' ')).toBe(false);
     expect(pressKey(nested, 'keydown', 'Enter')).toBe(false);
+    expect(activations).toEqual([]);
+  });
+
+  it('leaves Enter with a modifier key to the browser', () => {
+    const { host, activations } = setup();
+    expect(pressKey(host, 'keydown', 'Enter', { metaKey: true })).toBe(false);
+    expect(pressKey(host, 'keydown', 'Enter', { ctrlKey: true })).toBe(false);
+    expect(activations).toEqual([]);
+  });
+});
+
+describe.each(['Card', 'StatTile'] as const)('React %s keyboard activation', (name) => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  function setup(state: { Interactive?: boolean; Disabled?: boolean } = {}) {
+    const activations: string[] = [];
+    const props = {
+      'data-testid': 'host',
+      Interactive: state.Interactive ?? true,
+      Disabled: state.Disabled ?? false,
+      OnAfterActivate: () => activations.push(name),
+    };
+    const nestedButton = createElement('button', { type: 'button', onClick: (event: { stopPropagation(): void }) => event.stopPropagation() }, 'Nested');
+    const view = renderReact(
+      name === 'Card'
+        ? createElement(Card, props, nestedButton)
+        : createElement(StatTile, { ...props, Label: 'Saved Views', Value: 4, FooterSlot: nestedButton }),
+    );
+    const host = view.getByTestId('host');
+    return { host, nested: host.querySelector('button') as HTMLButtonElement, activations };
+  }
+
+  it('prevents the page scroll on Space keydown and activates once on keyup', () => {
+    const { host, activations } = setup();
+    expect(pressKey(host, 'keydown', ' ')).toBe(true);
+    expect(activations).toEqual([]);
+    pressKey(host, 'keyup', ' ');
+    expect(activations).toEqual([name]);
+  });
+
+  it('activates on Enter keydown', () => {
+    const { host, activations } = setup();
+    expect(pressKey(host, 'keydown', 'Enter')).toBe(true);
+    expect(activations).toEqual([name]);
+  });
+
+  it.each([
+    ['passive', { Interactive: false }],
+    ['disabled', { Disabled: true }],
+  ])('leaves Space alone when %s', (_name, state) => {
+    const { host, activations } = setup(state);
+    expect(pressKey(host, 'keydown', ' ')).toBe(false);
+    expect(pressKey(host, 'keyup', ' ')).toBe(false);
+    expect(activations).toEqual([]);
+  });
+
+  it('leaves Space and Enter on a nested control to that control', () => {
+    const { nested, activations } = setup();
+    expect(pressKey(nested, 'keydown', ' ')).toBe(false);
+    expect(pressKey(nested, 'keyup', ' ')).toBe(false);
+    expect(pressKey(nested, 'keydown', 'Enter')).toBe(false);
+    expect(activations).toEqual([]);
+  });
+
+  it('leaves Enter with a modifier key to the browser', () => {
+    const { host, activations } = setup();
+    expect(pressKey(host, 'keydown', 'Enter', { metaKey: true })).toBe(false);
+    expect(pressKey(host, 'keydown', 'Enter', { ctrlKey: true })).toBe(false);
     expect(activations).toEqual([]);
   });
 });

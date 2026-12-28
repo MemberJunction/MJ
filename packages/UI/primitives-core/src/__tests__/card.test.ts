@@ -53,7 +53,8 @@ describe('ComputeCardProps', () => {
     expect(interactive.AppRegion).toBe('no-drag');
     expect(interactive.AriaRole).toBe('button');
     expect(interactive.TabIndex).toBe(0);
-    expect(interactive.AriaPressed).toBe('true');
+    expect(interactive.IsSelected).toBe(true);
+    expect(interactive.AriaPressed).toBeNull();
     expect(interactive.AriaDisabled).toBeNull();
     expect(interactive.CssVars['--_mj-card-explicit-radius']).toBe('0px');
     expect(interactive.CssVars['--_mj-card-explicit-gap']).toBe('var(--mj-space-2)');
@@ -73,7 +74,8 @@ describe('ComputeCardProps', () => {
     { Pressed: null, Selected: false, ariaPressed: null, isSelected: false },
     { Pressed: false, Selected: false, ariaPressed: 'false', isSelected: false },
     { Pressed: true, Selected: false, ariaPressed: 'true', isSelected: true },
-    { Pressed: null, Selected: true, ariaPressed: 'true', isSelected: true },
+    { Pressed: null, Selected: true, ariaPressed: null, isSelected: true },
+    { Pressed: true, Selected: true, ariaPressed: 'true', isSelected: true },
     { Pressed: false, Selected: true, ariaPressed: 'false', isSelected: true },
   ])('maps Pressed=$Pressed and Selected=$Selected to aria-pressed=$ariaPressed', (row) => {
     const { Pressed, Selected, ariaPressed, isSelected } = row;
