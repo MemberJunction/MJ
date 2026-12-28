@@ -168,3 +168,16 @@ export function BrowserWorkspaceJournalStorage(): WorkspaceJournalStorage | null
         return null; // accessing localStorage throws when site data is blocked
     }
 }
+
+/**
+ * `window.sessionStorage` when it exists and can be touched, else null. For sessions whose
+ * user ID is shared by several people (anonymous magic-link visitors): the snapshot lives only
+ * as long as the browser tab, so another visitor using the same browser later never sees it.
+ */
+export function BrowserSessionWorkspaceJournalStorage(): WorkspaceJournalStorage | null {
+    try {
+        return typeof sessionStorage !== 'undefined' ? sessionStorage : null;
+    } catch {
+        return null; // accessing sessionStorage throws when site data is blocked
+    }
+}

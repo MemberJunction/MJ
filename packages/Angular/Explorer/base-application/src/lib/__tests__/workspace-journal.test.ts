@@ -22,6 +22,7 @@ vi.mock('@memberjunction/core', () => ({
   EntitySaveOptions: class { SkipOldValuesCheck = false; },
   LogError: vi.fn(),
   LogStatus: vi.fn(),
+  SHARED_ANONYMOUS_USER_ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
 }));
 
 /** A minimal stand-in for MJWorkspaceEntity: Save() stamps a new server __mj_UpdatedAt. */
@@ -381,5 +382,71 @@ describe('WorkspaceStateManager.Initialize — PrepareConfiguration', () => {
     await m.Initialize('user-1', { PrepareConfiguration: () => { throw new Error('boom'); } });
     expect(m.GetConfiguration()?.activeTabId).toBe('a');
     err.mockRestore();
+  });
+});
+
+describe('WorkspaceStateManager — anonymous magic-link sessions', () => {
+  const anonymousUserId = '273910df-28f1-45c1-a8f8-6e9ad8e5f008';
+
+  beforeEach(() => {
+    engineState.constrained = false;
+    engineState.workspaces = [];
+  });
+
+  function anonymousManager(local: MemoryStorage, tab: MemoryStorage): { m: WorkspaceStateManager; getEntityObject: ReturnType<typeof vi.fn> } {
+    const m = managerWith(local);
+    m.SharedUserJournal = new WorkspaceJournal(() => tab);
+    const getEntityObject = vi.fn(async () => new FakeWorkspace());
+    m.Provider = {
+      CurrentUser: { ID: anonymousUserId },
+      GetEntityObject: getEntityObject,
+    } as unknown as WorkspaceStateManager['Provider'];
+    return { m, getEntityObject };
+  }
+
+  it('never creates a workspace row, and boots with a default configuration', async () => {
+    const { m, getEntityObject } = anonymousManager(new MemoryStorage(), new MemoryStorage());
+    await m.Initialize(anonymousUserId);
+    expect(getEntityObject).not.toHaveBeenCalled();
+    expect(m.GetConfiguration()?.tabs).toEqual([]);
+  });
+
+  it('ignores a workspace row another visitor saved under the shared user, and never saves it', async () => {
+    const shared = new FakeWorkspace();
+    shared.UserID = anonymousUserId;
+    shared.Configuration = JSON.stringify(config(['someone-elses-record'], 'someone-elses-record'));
+    engineState.workspaces = [shared];
+    const { m } = anonymousManager(new MemoryStorage(), new MemoryStorage());
+
+    await m.Initialize(anonymousUserId);
+    m.UpdateConfiguration(config(['mine'], 'mine'));
+    await m.FlushPendingSave();
+
+    expect(m.GetConfiguration()?.tabs.map(t => t.id)).toEqual(['mine']);
+    expect(shared.Save).not.toHaveBeenCalled();
+  });
+
+  it('keeps its tabs in the tab-scoped journal only, so a refresh restores them and the shared browser journal stays empty', async () => {
+    const local = new MemoryStorage();
+    const tab = new MemoryStorage();
+    const first = anonymousManager(local, tab).m;
+    await first.Initialize(anonymousUserId);
+    first.UpdateConfiguration(config(['mine'], 'mine'));
+
+    expect(local.data.size, 'nothing written to the browser-wide journal').toBe(0);
+    const reloaded = anonymousManager(local, tab).m;
+    await reloaded.Initialize(anonymousUserId);
+    expect(reloaded.GetConfiguration()?.tabs.map(t => t.id)).toEqual(['mine']);
+  });
+
+  it('a named user still loads and saves their own workspace row', async () => {
+    const ws = new FakeWorkspace();
+    ws.Configuration = JSON.stringify(config(['a'], 'a'));
+    engineState.workspaces = [ws];
+    const m = managerWith(new MemoryStorage());
+    await m.Initialize('user-1');
+    m.UpdateConfiguration(config(['a', 'b'], 'b'));
+    await m.FlushPendingSave();
+    expect(ws.Save).toHaveBeenCalledTimes(1);
   });
 });
