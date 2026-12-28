@@ -2,4 +2,4 @@
 "@memberjunction/integration-test-suite": patch
 ---
 
-Unpack inner action invocations from `Pipeline` composite run steps in `chief-of-staff-live` (`CollectRunActionRecords`) with `Action Execution Logs` resolution and standalone child-step deduplication, preventing false `COSL1` `model-noncompliance` flakes and ensuring `AssertNoForbiddenRawTools` catches raw SQL/CRUD tools nested inside pipelines.
+Unpack inner action invocations from `Pipeline` composite run steps in `chief-of-staff-live` (`CollectRunActionRecords`) with `Action Execution Logs` resolution, standalone child-step deduplication, and runtime execution-evidence tracking (`Executed: true | false | 'unknown'`). Expected-tool checks (`COSL1`, `COSL2`, `COSL4`) now require confirmed execution evidence (preventing false passes from `map(0)`, failed `map`/`let`, or pre-execution rejected pipelines with `steps: []`), while `AssertNoForbiddenRawTools` still inspects all attempted pipeline actions so forbidden raw SQL/CRUD tools are always caught.

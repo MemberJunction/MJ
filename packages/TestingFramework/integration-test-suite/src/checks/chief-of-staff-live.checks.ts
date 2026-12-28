@@ -56,25 +56,19 @@ import {
 import {
     ActionNameMatchesAny,
     COSL1_EXPECTED_BRIEFING_TOOLS,
+    COSL2_EXPECTED_TOOLS,
+    COSL4_CHANNEL_TOOLS,
     CollectRunActionRecords,
     FindForbiddenRawTools,
+    FormatActionRecordLabels,
+    HasExecutedActionMatchingAny,
     type ActionStepRecord,
 } from './chief-of-staff-live.helpers';
 
 const CHIEF_OF_STAFF_NAME = 'Chief of Staff';
 
-const COSL2_EXPECTED_TOOLS: ReadonlySet<string> = new Set([
-    'manage agent suggestions',
-    'list available rhythms',
-]);
-
 const COSL3_EMAIL_TOOLS: ReadonlySet<string> = new Set([
     'manage my email inbox and drafts',
-]);
-
-const COSL4_CHANNEL_TOOLS: ReadonlySet<string> = new Set([
-    'get agent channel',
-    'reply in agent channel',
 ]);
 
 interface ChiefOfStaffLiveFixture {
@@ -163,11 +157,10 @@ export const ChiefOfStaffLiveChecks: NamedCheck[] = [
                 );
                 AssertNoForbiddenRawTools(actions, 'COSL1');
 
-                const invokedNames = actions.map((a) => a.ActionName.trim().toLowerCase());
-                const hitTypedBriefing = actions.some((a) => ActionNameMatchesAny(a.ActionName, COSL1_EXPECTED_BRIEFING_TOOLS));
+                const hitTypedBriefing = HasExecutedActionMatchingAny(actions, COSL1_EXPECTED_BRIEFING_TOOLS);
                 if (!hitTypedBriefing) {
                     throw new ModelNonCompliance(
-                        `Expected Chief of Staff to invoke a typed briefing/context action, got: [${invokedNames.join(', ')}]`,
+                        `Expected Chief of Staff to invoke a typed briefing/context action, got: [${FormatActionRecordLabels(actions)}]`,
                     );
                 }
             });
@@ -190,10 +183,9 @@ export const ChiefOfStaffLiveChecks: NamedCheck[] = [
                 );
                 AssertNoForbiddenRawTools(actions, 'COSL2');
 
-                const invokedNames = actions.map((a) => a.ActionName.trim().toLowerCase());
-                if (!actions.some((a) => ActionNameMatchesAny(a.ActionName, COSL2_EXPECTED_TOOLS))) {
+                if (!HasExecutedActionMatchingAny(actions, COSL2_EXPECTED_TOOLS)) {
                     throw new ModelNonCompliance(
-                        `Expected Manage Agent Suggestions or List Available Rhythms, got: [${invokedNames.join(', ')}]`,
+                        `Expected Manage Agent Suggestions or List Available Rhythms, got: [${FormatActionRecordLabels(actions)}]`,
                     );
                 }
 
@@ -209,7 +201,7 @@ export const ChiefOfStaffLiveChecks: NamedCheck[] = [
                 );
                 if (!persisted.Success || persisted.Results.length === 0) {
                     throw new ModelNonCompliance(
-                        `Manage Agent Suggestions did not persist TargetKey='${targetKey}' (actions invoked: ${invokedNames.join(', ')})`,
+                        `Manage Agent Suggestions did not persist TargetKey='${targetKey}' (actions invoked: ${FormatActionRecordLabels(actions)})`,
                     );
                 }
             });
@@ -292,11 +284,10 @@ export const ChiefOfStaffLiveChecks: NamedCheck[] = [
                 );
                 AssertNoForbiddenRawTools(actions, 'COSL4');
 
-                const invokedNames = actions.map((a) => a.ActionName.trim().toLowerCase());
-                const usedChannelAction = actions.some((a) => ActionNameMatchesAny(a.ActionName, COSL4_CHANNEL_TOOLS));
+                const usedChannelAction = HasExecutedActionMatchingAny(actions, COSL4_CHANNEL_TOOLS);
                 if (!usedChannelAction) {
                     throw new ModelNonCompliance(
-                        `Expected Get Agent Channel or Reply In Agent Channel, got: [${invokedNames.join(', ')}]`,
+                        `Expected Get Agent Channel or Reply In Agent Channel, got: [${FormatActionRecordLabels(actions)}]`,
                     );
                 }
 
