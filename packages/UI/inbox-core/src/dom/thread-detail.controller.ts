@@ -75,6 +75,7 @@ import {
   ExtractInitials,
   FormatAttachmentSize,
   FormatCleanQuotedText,
+  FormatDiscrepancyConflictCountLabel,
   CreateInboxIconButton,
   FormatFriendlyThreadSourceLabel,
   FormatShortTime,
@@ -229,6 +230,7 @@ export class MJInboxThreadDetailController {
   private lastRenderedThreadId: string | null = null;
   private lastDetailRenderFingerprint: string | null = null;
   private lastInspectorHost: HTMLElement | null = null;
+  private pendingFocusRailDiscrepancies = false;
   private themeObserver: MutationObserver | null = null;
 
   constructor(options: InboxThreadDetailControllerOptions) {
@@ -327,6 +329,7 @@ export class MJInboxThreadDetailController {
       this.tagInputDraft = '';
       this.isSavingTags = false;
       this.openMessageActionsMenuId = null;
+      this.pendingFocusRailDiscrepancies = false;
       this.clearPerMessageOffersCache();
       this.actionPopoverCtrl?.Close(true);
       this.optimisticReactionsByMsgId.clear();
@@ -549,6 +552,10 @@ export class MJInboxThreadDetailController {
     wrapper.appendChild(this.buildMessagesSection(doc, thread));
     this.contentHostEl.appendChild(wrapper);
     if (!this.options.InspectorHost) this.renderInspector(doc, thread, records);
+    if (this.pendingFocusRailDiscrepancies && !this.options.InspectorCollapsed) {
+      this.pendingFocusRailDiscrepancies = false;
+      this.focusRailDiscrepanciesElement();
+    }
 
     this.previewHost?.ReconcileActiveTrigger(this.links);
     if (scrollEl) {
@@ -571,6 +578,7 @@ export class MJInboxThreadDetailController {
     this.actionPopoverHost?.remove();
     this.actionPopoverHost = null;
     this.openMessageActionsMenuId = null;
+    this.pendingFocusRailDiscrepancies = false;
     this.clearPerMessageOffersCache();
     this.listeners.Clear();
     this.discardingMessageIds.clear();
@@ -1019,14 +1027,9 @@ export class MJInboxThreadDetailController {
     }
 
     // Phase 1 Deterministic Front Door ($0, <150ms, 0px when unverified/resolved):
-    const frontDoor = thread.FrontDoorContext;
-    if (frontDoor?.SenderDisambiguation && frontDoor.SenderDisambiguation.Candidates.length >= 1) {
-      header.appendChild(this.buildSenderDisambiguationPicker(doc, thread, frontDoor.SenderDisambiguation));
-    } else if (frontDoor?.SenderFactStrip) {
-      header.appendChild(this.buildSenderFactStrip(doc, frontDoor.SenderFactStrip));
-    }
-    if (frontDoor?.Discrepancies && frontDoor.Discrepancies.length > 0) {
-      header.appendChild(this.buildDiscrepancyBadges(doc, frontDoor.Discrepancies, 'inbox-discrepancy-badges'));
+    const frontDoorSection = this.buildFrontDoorHeaderSection(doc, thread);
+    if (frontDoorSection) {
+      header.appendChild(frontDoorSection);
     }
 
     header.appendChild(this.buildMetadata(doc, thread));
@@ -1360,6 +1363,91 @@ export class MJInboxThreadDetailController {
     }
   }
 
+  private buildFrontDoorHeaderSection(doc: Document, thread: InboxThreadModel): HTMLElement | null {
+    const frontDoor = thread.FrontDoorContext;
+    if (!frontDoor) return null;
+    const hasDisambiguation = Boolean(
+      frontDoor.SenderDisambiguation && frontDoor.SenderDisambiguation.Candidates.length >= 1,
+    );
+    const discrepancies = frontDoor.Discrepancies ?? [];
+    if (!hasDisambiguation && !frontDoor.SenderFactStrip && discrepancies.length === 0) {
+      return null;
+    }
+
+    if (hasDisambiguation) {
+      const stack = CreateEl(doc, 'div', 'mj-inbox-front-door-stack');
+      stack.appendChild(
+        this.buildSenderDisambiguationPicker(doc, thread, frontDoor.SenderDisambiguation!),
+      );
+      if (discrepancies.length > 0) {
+        const pillRow = CreateEl(doc, 'div', 'mj-inbox-front-door-row');
+        pillRow.appendChild(this.buildDiscrepancySummaryPill(doc, discrepancies));
+        stack.appendChild(pillRow);
+      }
+      return stack;
+    }
+
+    const row = CreateEl(doc, 'div', 'mj-inbox-front-door-row');
+    if (frontDoor.SenderFactStrip) {
+      row.appendChild(this.buildSenderFactStrip(doc, frontDoor.SenderFactStrip));
+    }
+    if (discrepancies.length > 0) {
+      row.appendChild(this.buildDiscrepancySummaryPill(doc, discrepancies));
+    }
+    return row;
+  }
+
+  private buildDiscrepancySummaryPill(
+    doc: Document,
+    discrepancies: ReadonlyArray<InboxCrossSystemDiscrepancyModel>,
+  ): HTMLButtonElement {
+    const count = discrepancies.length;
+    const label = FormatDiscrepancyConflictCountLabel(count);
+    const pill = CreateBtn(doc, 'mj-inbox-discrepancy-pill', '', 'inbox-discrepancy-pill');
+    pill.dataset['conflictCount'] = String(count);
+    pill.setAttribute(
+      'aria-label',
+      `${label} — ${this.options.InspectorCollapsed ? 'open' : 'inspect in'} Connected Records`,
+    );
+    pill.title = `${label} — inspect in Connected Records`;
+
+    const icon = CreateEl(doc, 'i', 'fa-solid fa-triangle-exclamation');
+    icon.setAttribute('aria-hidden', 'true');
+    const text = CreateEl(doc, 'span', 'mj-inbox-discrepancy-pill-label', label);
+    const caret = CreateEl(doc, 'i', 'fa-solid fa-chevron-right mj-inbox-discrepancy-pill-caret');
+    caret.setAttribute('aria-hidden', 'true');
+
+    pill.append(icon, text, caret);
+    this.listeners.Add(pill, 'click', () => {
+      this.openAndFocusRailDiscrepancies();
+    });
+    return pill;
+  }
+
+  private openAndFocusRailDiscrepancies(): void {
+    if (this.options.InspectorCollapsed) {
+      this.toggleInspector(false);
+      if (this.options.InspectorCollapsed) {
+        // Host opens the inspector asynchronously; focus once Render() runs uncollapsed.
+        this.pendingFocusRailDiscrepancies = true;
+        return;
+      }
+    }
+    this.pendingFocusRailDiscrepancies = false;
+    this.focusRailDiscrepanciesElement();
+  }
+
+  private focusRailDiscrepanciesElement(): void {
+    const host = this.options.InspectorHost ?? this.contentHostEl;
+    const railDiscrepancies =
+      host?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]') ?? null;
+    if (!railDiscrepancies) return;
+    if (typeof railDiscrepancies.scrollIntoView === 'function') {
+      railDiscrepancies.scrollIntoView({ block: 'nearest' });
+    }
+    railDiscrepancies.focus();
+  }
+
   private buildDiscrepancyBadges(
     doc: Document,
     discrepancies: ReadonlyArray<InboxCrossSystemDiscrepancyModel>,
@@ -1367,6 +1455,9 @@ export class MJInboxThreadDetailController {
   ): HTMLElement {
     const wrap = CreateEl(doc, 'div', 'mj-inbox-discrepancies');
     wrap.dataset['testid'] = testId;
+    wrap.tabIndex = -1;
+    wrap.setAttribute('role', 'region');
+    wrap.setAttribute('aria-label', FormatDiscrepancyConflictCountLabel(discrepancies.length));
     for (const d of discrepancies) {
       const badge = CreateEl(doc, 'div', 'mj-inbox-discrepancy-badge');
       badge.dataset['testid'] = `inbox-discrepancy-${d.FieldKey}`;

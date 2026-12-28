@@ -2,6 +2,7 @@ import { MJInboxUserViewsModalController } from '../views-advanced-modal.control
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import {
+  FormatDiscrepancyConflictCountLabel,
   MJInboxThreadDetailController,
   MJInboxWorkspaceController,
   MJInboxUserViewsModalController,
@@ -159,9 +160,18 @@ describe('Phase 1 & Phase 2 UI — Deterministic Front Door, Disambiguation, Dis
     expect(host.querySelector('[data-testid="inbox-sender-fact-strip"]')).toBeNull();
     const picker = host.querySelector('[data-testid="inbox-sender-disambiguation"]');
     expect(picker?.textContent).toContain('Which Maya Chen?');
-    // 2. Discrepancy badges rendered in BOTH reading pane header AND docked right rail
-    expect(host.querySelector('[data-testid="inbox-discrepancy-badges"]')?.textContent).toContain('LMS says "8" vs AMS says "12"');
+    // 2. Center header renders a compact single-line warning pill (no duplicate multi-line cards),
+    // while full detailed amber discrepancy cards stay cleanly inside the docked right rail.
+    expect(host.querySelector('[data-testid="inbox-discrepancy-badges"]')).toBeNull();
+    expect(host.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(0);
+    const centerPill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-discrepancy-pill"]');
+    expect(centerPill).not.toBeNull();
+    expect(centerPill?.tagName).toBe('BUTTON');
+    expect(centerPill?.type).toBe('button');
+    expect(centerPill?.textContent).toContain('1 cross-system conflict');
+    expect(centerPill?.textContent).not.toContain('conflicts');
     expect(inspectorHost.querySelector('[data-testid="inbox-rail-discrepancies"]')?.textContent).toContain('LMS says "8" vs AMS says "12"');
+    expect(inspectorHost.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(1);
 
     // 3. Click Maya #1 -> confirms and swaps picker for 1-line verified sender fact strip!
     const maya1Btn = host.querySelector('[data-testid="inbox-disambiguate-maya-1"]') as HTMLButtonElement;
@@ -905,6 +915,262 @@ describe('Phase 1 & Phase 2 UI — Deterministic Front Door, Disambiguation, Dis
     const thrAfterClear = (ctrl as unknown as { data: { Threads: Array<{ TriageSummary?: string | null; TriageProvenance?: unknown }> } }).data.Threads[0]!;
     expect(thrAfterClear.TriageSummary).toBeNull();
     expect(thrAfterClear.TriageProvenance).toBeNull();
+
+    ctrl.Destroy();
+    wsHost.remove();
+  });
+
+  it('FormatDiscrepancyConflictCountLabel handles singular, plural, and boundary values', () => {
+    expect(FormatDiscrepancyConflictCountLabel(1)).toBe('1 cross-system conflict');
+    expect(FormatDiscrepancyConflictCountLabel(2)).toBe('2 cross-system conflicts');
+    expect(FormatDiscrepancyConflictCountLabel(5)).toBe('5 cross-system conflicts');
+    expect(FormatDiscrepancyConflictCountLabel(0)).toBe('0 cross-system conflicts');
+    expect(FormatDiscrepancyConflictCountLabel(-3)).toBe('0 cross-system conflicts');
+    expect(FormatDiscrepancyConflictCountLabel(Number.NaN)).toBe('0 cross-system conflicts');
+  });
+
+  it('renders a compact single-line warning pill in center header (1 vs N singular/plural), keeps full cards only in right rail, and opens/focuses the right rail on click', () => {
+    const host = document.createElement('div');
+    const inspectorHost = document.createElement('div');
+    document.body.append(host, inspectorHost);
+
+    const makeDiscrepancies = (count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        FieldKey: idx === 0 ? 'title_role' : `field_${idx}`,
+        Label: idx === 0 ? 'Title / Role conflict' : `Field ${idx} conflict`,
+        Summary:
+          idx === 0
+            ? 'Title / Role conflict: Users says "Events Director" vs People says "Director of Congress Operations"'
+            : `Field ${idx} conflict: Source A says "Val ${idx}A" vs Source B says "Val ${idx}B"`,
+        Severity: 'Warning' as const,
+        Sources: [
+          {
+            EntityID: 'ent-users',
+            EntityName: 'Users',
+            RecordID: `usr-${idx}`,
+            DisplayName: 'Claire Moreau',
+            FieldName: 'Title',
+            Value: idx === 0 ? 'Events Director' : `Val ${idx}A`,
+          },
+          {
+            EntityID: 'ent-people',
+            EntityName: 'People',
+            RecordID: `ppl-${idx}`,
+            DisplayName: 'Claire Moreau',
+            FieldName: 'Title',
+            Value: idx === 0 ? 'Director of Congress Operations' : `Val ${idx}B`,
+          },
+        ],
+      }));
+
+    // Case 1: 2 discrepancies with inspector initially collapsed -> plural pill opens + focuses right rail
+    const toggleCalls: boolean[] = [];
+    const threadWithTwo = makeThread({
+      FrontDoorContext: {
+        ThreadID: 'thr-1',
+        SenderFactStrip: {
+          EntityID: 'ent-people',
+          EntityName: 'People',
+          RecordID: 'ppl-0',
+          DisplayName: 'Claire Moreau',
+          SenderAddress: 'claire@congress.org',
+          VerificationState: 'Matched',
+          Facts: [],
+          SummaryLine: 'Claire Moreau · People',
+        },
+        SenderDisambiguation: null,
+        Discrepancies: makeDiscrepancies(2),
+        EvaluatedAt: '2026-12-28T12:00:00Z',
+      },
+    });
+
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: threadWithTwo,
+      InspectorHost: inspectorHost,
+      InspectorCollapsed: true,
+      OnInspectorToggle: (collapsed) => {
+        toggleCalls.push(collapsed);
+        ctrl.Update({ InspectorCollapsed: collapsed });
+      },
+    });
+    ctrl.Mount(host);
+
+    // Zero duplicate multi-line discrepancy cards in center pane
+    expect(host.querySelector('[data-testid="inbox-discrepancy-badges"]')).toBeNull();
+    expect(host.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(0);
+    expect(host.textContent).not.toContain('Director of Congress Operations');
+
+    const pluralPill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-discrepancy-pill"]');
+    expect(pluralPill).not.toBeNull();
+    expect(pluralPill?.textContent).toBe('2 cross-system conflicts');
+    expect(pluralPill?.dataset['conflictCount']).toBe('2');
+    expect(pluralPill?.getAttribute('aria-label')).toContain('2 cross-system conflicts');
+    expect(pluralPill?.getAttribute('aria-label')).toContain('open Connected Records');
+    // Right rail discrepancies hidden while inspector collapsed
+    expect(inspectorHost.querySelector('[data-testid="inbox-rail-discrepancies"]')).toBeNull();
+
+    // Click compact pill -> expands right rail, renders both full cards in rail, and focuses rail discrepancies region
+    pluralPill!.click();
+    expect(toggleCalls).toEqual([false]);
+    const railDiscrepancies = inspectorHost.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
+    expect(railDiscrepancies).not.toBeNull();
+    expect(railDiscrepancies?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(2);
+    expect(railDiscrepancies?.textContent).toContain('Director of Congress Operations');
+    expect(document.activeElement).toBe(railDiscrepancies);
+    // Still zero multi-line cards in center pane after rail opens
+    expect(host.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(0);
+
+    // Clicking pill again while rail is ALREADY open focuses the rail region without firing a redundant toggle
+    const openPill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-discrepancy-pill"]');
+    expect(openPill?.getAttribute('aria-label')).toContain('inspect in Connected Records');
+    openPill!.focus();
+    expect(document.activeElement).toBe(openPill);
+    openPill!.click();
+    expect(toggleCalls).toEqual([false]);
+    expect(document.activeElement).toBe(railDiscrepancies);
+
+    // Case 2: Update to 1 discrepancy -> singular copy
+    ctrl.Update({
+      Thread: makeThread({
+        FrontDoorContext: {
+          ThreadID: 'thr-1',
+          SenderFactStrip: null,
+          SenderDisambiguation: null,
+          Discrepancies: makeDiscrepancies(1),
+          EvaluatedAt: '2026-12-28T12:01:00Z',
+        },
+      }),
+    });
+    const singularPill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-discrepancy-pill"]');
+    expect(singularPill?.textContent).toBe('1 cross-system conflict');
+    expect(singularPill?.dataset['conflictCount']).toBe('1');
+    expect(host.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(0);
+    expect(inspectorHost.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(1);
+
+    // Case 3: Update to 0 discrepancies -> 0px (neither pill nor rail discrepancies)
+    ctrl.Update({
+      Thread: makeThread({
+        FrontDoorContext: {
+          ThreadID: 'thr-1',
+          SenderFactStrip: null,
+          SenderDisambiguation: null,
+          Discrepancies: [],
+          EvaluatedAt: '2026-12-28T12:02:00Z',
+        },
+      }),
+    });
+    expect(host.querySelector('[data-testid="inbox-discrepancy-pill"]')).toBeNull();
+    expect(inspectorHost.querySelector('[data-testid="inbox-rail-discrepancies"]')).toBeNull();
+
+    ctrl.Destroy();
+    host.remove();
+    inspectorHost.remove();
+  });
+
+  it('MJInboxWorkspaceController: clicking center discrepancy pill opens collapsed right rail, focuses discrepancies, and keeps center pane free of duplicate cards', () => {
+    const wsHost = document.createElement('div');
+    document.body.appendChild(wsHost);
+
+    const layoutEvents: Array<{ InspectorCollapsed: boolean }> = [];
+    const wsData: InboxWorkspaceData = {
+      Accounts: [
+        {
+          ID: 'acct-1',
+          ChannelTypeID: 'ch-1',
+          DisplayName: 'Alice Mail',
+          AddressOrHandle: 'alice@acme.org',
+          Scope: 'Personal',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+      ],
+      ChannelTypes: [],
+      Threads: [
+        makeThread({
+          ID: 'thr-conflict-ws',
+          FrontDoorContext: {
+            ThreadID: 'thr-conflict-ws',
+            SenderFactStrip: null,
+            SenderDisambiguation: null,
+            Discrepancies: [
+              {
+                FieldKey: 'title_role',
+                Label: 'Title / Role conflict',
+                Summary: 'Title / Role conflict: Users says "Events Director" vs People says "Director of Congress Operations"',
+                Severity: 'Warning',
+                Sources: [
+                  { EntityID: 'e-u', EntityName: 'Users', RecordID: 'u-1', DisplayName: 'Claire', FieldName: 'Title', Value: 'Events Director' },
+                  { EntityID: 'e-p', EntityName: 'People', RecordID: 'p-1', DisplayName: 'Claire', FieldName: 'Title', Value: 'Director of Congress Operations' },
+                ],
+              },
+              {
+                FieldKey: 'status',
+                Label: 'Status conflict',
+                Summary: 'Status conflict: CRM says "Active" vs Billing says "Paused"',
+                Severity: 'Warning',
+                Sources: [
+                  { EntityID: 'e-c', EntityName: 'CRM', RecordID: 'c-1', DisplayName: 'Claire', FieldName: 'Status', Value: 'Active' },
+                  { EntityID: 'e-b', EntityName: 'Billing', RecordID: 'b-1', DisplayName: 'Claire', FieldName: 'Status', Value: 'Paused' },
+                ],
+              },
+            ],
+            EvaluatedAt: '2026-12-28T12:00:00Z',
+          },
+        }),
+      ],
+      Rules: [],
+      PromotionSinks: [],
+      PromotionTargets: [],
+      RecipientCandidates: [],
+      TriagePromptOptions: [],
+      DraftPromptOptions: [],
+      SlotContributions: [],
+      Governance: {
+        EffectivePolicy: {
+          EnableAITriage: true,
+          EnableAIDrafts: true,
+          AllowAutoSend: false,
+          AllowAutoDisposition: false,
+          EnableServerUndoOutbox: true,
+          UndoOutboxDelaySeconds: 15,
+          RequireExternalRecipientConfirmation: true,
+          BusyChatCollapseThreshold: 5,
+          InternalDomains: [],
+        },
+        LockedByTier: {},
+        AppliedPolicyIDs: [],
+      },
+      InitialThreadID: 'thr-conflict-ws',
+    };
+
+    const ctrl = new MJInboxWorkspaceController({
+      Data: wsData,
+      LayoutPrefs: { InspectorCollapsed: true },
+      Callbacks: {
+        OnLayoutChange: (prefs) => layoutEvents.push({ InspectorCollapsed: prefs.InspectorCollapsed }),
+      },
+    });
+    ctrl.Mount(wsHost);
+
+    const centerPane = wsHost.querySelector<HTMLElement>('[data-testid="inbox-thread-detail"]');
+    const inspectorPane = wsHost.querySelector<HTMLElement>('[data-testid="inbox-inspector"]');
+    expect(centerPane).not.toBeNull();
+    expect(inspectorPane).not.toBeNull();
+    expect(inspectorPane?.hidden).toBe(true);
+    expect(centerPane?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(0);
+
+    const pill = centerPane?.querySelector<HTMLButtonElement>('[data-testid="inbox-discrepancy-pill"]');
+    expect(pill?.textContent).toBe('2 cross-system conflicts');
+
+    pill!.click();
+
+    expect(inspectorPane?.hidden).toBe(false);
+    expect(layoutEvents).toEqual([{ InspectorCollapsed: false }]);
+    const railDiscrepancies = inspectorPane?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
+    expect(railDiscrepancies).not.toBeNull();
+    expect(railDiscrepancies?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(2);
+    expect(document.activeElement).toBe(railDiscrepancies);
+    expect(centerPane?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(0);
 
     ctrl.Destroy();
     wsHost.remove();

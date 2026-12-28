@@ -1806,4 +1806,172 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     expect(lateLoadedCount).toBe(1);
     fixture2.destroy();
   });
+
+  it('renders a compact cross-system conflict pill in center header that opens/focuses full cards in right Connected Records rail without duplicating cards', async () => {
+    const conflicts = [
+      {
+        FieldKey: 'title_role',
+        Label: 'Title / Role conflict',
+        Summary: 'Title / Role conflict: Users says "Events Director" vs People says "Director of Congress Operations"',
+        Severity: 'Warning',
+        Sources: [
+          { EntityID: 'e-users', EntityName: 'Users', RecordID: 'u-1', DisplayName: 'Claire', FieldName: 'Title', Value: 'Events Director' },
+          { EntityID: 'e-people', EntityName: 'People', RecordID: 'p-1', DisplayName: 'Claire', FieldName: 'Title', Value: 'Director of Congress Operations' },
+        ],
+      },
+      {
+        FieldKey: 'membership',
+        Label: 'Membership conflict',
+        Summary: 'Membership conflict: AMS says "Active" vs Billing says "Grace Period"',
+        Severity: 'Warning',
+        Sources: [
+          { EntityID: 'e-ams', EntityName: 'AMS', RecordID: 'a-1', DisplayName: 'Claire', FieldName: 'Status', Value: 'Active' },
+          { EntityID: 'e-billing', EntityName: 'Billing', RecordID: 'b-1', DisplayName: 'Claire', FieldName: 'Status', Value: 'Grace Period' },
+        ],
+      },
+    ];
+
+    const prov = {
+      CurrentUser: { ID: 'user-conflict-1', Name: 'Alice', Email: 'alice@meridian.example' },
+      Entities: [],
+      EntityByName: () => undefined,
+      RunView: vi.fn(async () => ({ Success: true, Results: [] })),
+      RouteOperation: vi.fn(async (key: string) => {
+        if (key === 'Inbox.ListChannelTypes') {
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ChannelTypesJSON: '[]' } };
+        }
+        if (key === 'Inbox.ListAccounts') {
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              AccountsJSON: JSON.stringify([
+                { ID: 'acct-c1', DisplayName: 'Alice', AddressOrHandle: 'alice@meridian.example', IsActive: true },
+              ]),
+            },
+          };
+        }
+        if (key === 'Inbox.ListThreads') {
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: 'thr-c1',
+                  AccountID: 'acct-c1',
+                  Subject: 'Congress Operations',
+                  Snippet: 'Checking schedule',
+                  Status: 'Open',
+                  LastMessageAt: '2026-12-28T12:00:00.000Z',
+                  MessageCount: 1,
+                },
+              ]),
+              ThreadSummariesJSON: '[]',
+              TotalCount: 1,
+            },
+          };
+        }
+        if (key === 'Inbox.GetThread') {
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: 'thr-c1',
+                AccountID: 'acct-c1',
+                Subject: 'Congress Operations',
+                Status: 'Open',
+                LastMessageAt: '2026-12-28T12:00:00.000Z',
+                MessageCount: 1,
+              }),
+              MessagesJSON: JSON.stringify([
+                {
+                  ID: 'msg-c1',
+                  ThreadID: 'thr-c1',
+                  Direction: 'Inbound',
+                  MessageKind: 'Original',
+                  SenderName: 'Claire Moreau',
+                  SenderAddress: 'claire@congress.org',
+                  BodyPlainText: 'Please confirm congress keynote times.',
+                  OutboxState: 'None',
+                },
+              ]),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              FrontDoorContextJSON: JSON.stringify({
+                ThreadID: 'thr-c1',
+                SenderFactStrip: {
+                  EntityID: 'e-people',
+                  EntityName: 'People',
+                  RecordID: 'p-1',
+                  DisplayName: 'Claire Moreau',
+                  SenderAddress: 'claire@congress.org',
+                  VerificationState: 'Matched',
+                  Facts: [],
+                  SummaryLine: 'Claire Moreau · People',
+                },
+                SenderDisambiguation: null,
+                Discrepancies: conflicts,
+                VerifiedRecords: [],
+                EvaluatedAt: '2026-12-28T12:00:00.000Z',
+              }),
+            },
+          };
+        }
+        if (key === 'Inbox.GetAgentSlotContributions') {
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '[]' } };
+        }
+        return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }),
+    } as unknown as IMetadataProvider;
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: prov, InitialThreadID: 'thr-c1' },
+    });
+    for (let i = 0; i < 6; i++) {
+      await flushMicrotasks();
+    }
+    fixture.detectChanges();
+
+    const hostEl = fixture.nativeElement as HTMLElement;
+    const centerPane = hostEl.querySelector<HTMLElement>('[data-testid="inbox-thread-detail"]');
+    const inspectorPane = hostEl.querySelector<HTMLElement>('[data-testid="inbox-inspector"]');
+    expect(centerPane).not.toBeNull();
+    expect(inspectorPane).not.toBeNull();
+
+    // Center header shows compact single-line warning pill and ZERO duplicate multi-line cards
+    expect(centerPane?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(0);
+    expect(centerPane?.querySelector('[data-testid="inbox-discrepancy-badges"]')).toBeNull();
+    const pill = centerPane?.querySelector<HTMLButtonElement>('[data-testid="inbox-discrepancy-pill"]');
+    expect(pill?.textContent).toBe('2 cross-system conflicts');
+
+    // Right rail holds both full detailed amber discrepancy cards
+    const railDiscrepancies = inspectorPane?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
+    expect(railDiscrepancies?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(2);
+    expect(railDiscrepancies?.textContent).toContain('Director of Congress Operations');
+
+    // Collapse the right rail, then click the compact center pill -> right rail re-opens & focuses discrepancies!
+    const collapseBtn = inspectorPane?.querySelector<HTMLButtonElement>('[data-testid="inbox-collapse-inspector"]');
+    expect(collapseBtn).not.toBeNull();
+    collapseBtn!.click();
+    expect(inspectorPane?.hidden).toBe(true);
+    expect(inspectorPane?.querySelector('[data-testid="inbox-rail-discrepancies"]')).toBeNull();
+
+    const livePill = hostEl.querySelector<HTMLButtonElement>('[data-testid="inbox-discrepancy-pill"]');
+    expect(livePill).not.toBeNull();
+    expect(livePill?.textContent).toBe('2 cross-system conflicts');
+    livePill!.click();
+    expect(inspectorPane?.hidden).toBe(false);
+    const reopenedRailDiscrepancies = inspectorPane?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
+    expect(reopenedRailDiscrepancies).not.toBeNull();
+    expect(reopenedRailDiscrepancies?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(2);
+    expect(document.activeElement).toBe(reopenedRailDiscrepancies);
+    const liveCenterPane = hostEl.querySelector<HTMLElement>('[data-testid="inbox-thread-detail"]');
+    expect(liveCenterPane?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(0);
+
+    fixture.destroy();
+  });
 });

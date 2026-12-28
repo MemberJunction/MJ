@@ -3839,10 +3839,29 @@
    Phase 1 Deterministic Front Door & Custom MJ: User Views (100% Design Tokens)
    ============================================================================ */
 
+.mj-inbox-front-door-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mj-inbox-front-door-stack .mj-inbox-front-door-row {
+  margin-top: 0;
+}
+
+.mj-inbox-front-door-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
 .mj-inbox-sender-fact-strip {
   display: flex;
   align-items: center;
-  margin-top: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .mj-inbox-sender-fact-btn {
@@ -3934,11 +3953,65 @@
   color: var(--mj-inbox-text-secondary);
 }
 
+.mj-inbox-discrepancy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: var(--mj-radius-full);
+  border: 1px solid var(--mj-inbox-warning-border);
+  background: var(--mj-inbox-warning-soft);
+  color: var(--mj-inbox-warning);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--mj-inbox-transition-ms) ease,
+    border-color var(--mj-inbox-transition-ms) ease,
+    color var(--mj-inbox-transition-ms) ease;
+}
+
+.mj-inbox-discrepancy-pill:hover {
+  background: color-mix(in srgb, var(--mj-status-warning) 18%, var(--mj-bg-surface));
+  border-color: var(--mj-status-warning);
+}
+
+.mj-inbox-discrepancy-pill:focus-visible {
+  outline: 2px solid var(--mj-inbox-border-focus);
+  outline-offset: 2px;
+}
+
+.mj-inbox-discrepancy-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mj-inbox-discrepancy-pill-caret {
+  font-size: 10px;
+  opacity: 0.75;
+}
+
 .mj-inbox-discrepancies {
   display: flex;
   flex-direction: column;
   gap: 6px;
   margin-top: 8px;
+  margin-bottom: 10px;
+  border-radius: var(--mj-inbox-radius-sm);
+}
+
+.mj-inbox-records .mj-inbox-discrepancies {
+  margin-top: 0;
+}
+
+.mj-inbox-discrepancies:focus {
+  outline: 2px solid var(--mj-inbox-border-focus);
+  outline-offset: 2px;
 }
 
 .mj-inbox-discrepancy-badge {
