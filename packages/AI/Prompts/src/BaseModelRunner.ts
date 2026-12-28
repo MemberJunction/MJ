@@ -2229,8 +2229,7 @@ export abstract class BaseModelRunner {
 
   /**
    * Awaits all in-flight `MJAIPromptRunEntityExtended` INSERT and UPDATE operations queued on this
-   * runner's internal {@link BaseEntitySaveQueue} (`_promptRunQueue`) and clears the in-flight parent
-   * lookup table.
+   * runner's internal {@link BaseEntitySaveQueue} (`_promptRunQueue`).
    *
    * Normal intra-step prompt execution is non-blocking (fire-and-forget); callers that own the outer
    * lifecycle (such as `BaseAgent` at run completion, failure, cancellation, or compaction) call
@@ -2238,7 +2237,6 @@ export abstract class BaseModelRunner {
    */
   public async FlushPendingSaves(): Promise<void> {
     await this._promptRunQueue.Flush();
-    this._trackedPromptRunsById.clear();
   }
 
   /**

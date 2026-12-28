@@ -845,6 +845,10 @@ async function runVerification() {
                 await page.waitForTimeout(300);
                 await page.screenshot({ path: controlConsentModalPath, animations: 'disabled' });
 
+                // A reload of the main window shows the request that still waits for an answer again
+                await page.reload({ waitUntil: 'load' });
+                await page.waitForSelector('[data-testid="desktop-control-consent-modal"]', { timeout: 10_000 });
+
                 const spawnedControlWindows = [];
                 const onControlWindow = (win) => {
                     spawnedControlWindows.push(win);

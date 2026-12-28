@@ -171,7 +171,8 @@ describe('FeaturePipelineVersionSteward.RunOnce', () => {
 
     it('marks the version backfilled only when no record failed; the failed ones are retried on the next pass', async () => {
         const recordIDs = Array.from({ length: 1308 }, (_v, i) => `r${i}`);
-        plan.mockResolvedValue({ Kind: 'backfill', Version: 2, RecordIDs: recordIDs });
+        plan.mockResolvedValueOnce({ Kind: 'backfill', Version: 2, RecordIDs: recordIDs })
+            .mockResolvedValueOnce({ Kind: 'backfill', Version: 2, RecordIDs: recordIDs.slice(0, 41) });
         runByID.mockResolvedValueOnce({ ProcessRunID: 'PR-1', Status: 'Failed', Total: 1308, Processed: 1308, Success: 1267, Error: 41, Skipped: 0 });
         expect(await steward.RunOnce({ ContextUser: user, Provider: provider })).toMatchObject([{
             Action: 'error', ProcessRunID: 'PR-1',
@@ -249,6 +250,62 @@ describe('FeaturePipelineVersionSteward.RunOnce', () => {
         expect(out.map((o) => [o.RecordProcessID, o.Action])).toEqual([['RP-1', 'error'], ['RP-2', 'none']]);
         expect(out[0]).toMatchObject({ Version: null, Detail: 'boom' });
         expect(heartbeat).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not mark version backfilled when a Completed run skipped deferred stale records', async () => {
+        plan.mockResolvedValue({ Kind: 'backfill', Version: 2, RecordIDs: ['r1', 'r2', 'r3'] });
+        runByID.mockResolvedValue({ ProcessRunID: 'PR-1', Status: 'Completed', Total: 3, Processed: 3, Success: 1, Error: 0, Skipped: 2 });
+        const out = await steward.RunOnce({ ContextUser: user, Provider: provider });
+        expect(out).toMatchObject([{ Action: 'held', Version: 2, ProcessRunID: 'PR-1' }]);
+        expect(markBackfilled).not.toHaveBeenCalled();
+    });
+
+    it('does not mark version backfilled when Success is less than the planned record count', async () => {
+        plan.mockResolvedValue({ Kind: 'backfill', Version: 2, RecordIDs: ['r1', 'r2'] });
+        runByID.mockResolvedValue({ ProcessRunID: 'PR-1', Status: 'Completed', Total: 1, Processed: 1, Success: 1, Error: 0, Skipped: 0 });
+        const out = await steward.RunOnce({ ContextUser: user, Provider: provider });
+        expect(out).toMatchObject([{ Action: 'held', Version: 2, ProcessRunID: 'PR-1' }]);
+        expect(markBackfilled).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['Remaining > 0', { Remaining: 5, Yielded: false, LeaseLost: false }],
+        ['Yielded is true', { Remaining: 0, Yielded: true, LeaseLost: false }],
+        ['LeaseLost is true', { Remaining: 0, Yielded: false, LeaseLost: true }],
+    ])('does not mark version backfilled when ResultSummary.Rederivation reports %s', async (_label, rederivation) => {
+        plan.mockResolvedValue({ Kind: 'backfill', Version: 2, RecordIDs: ['r1', 'r2'] });
+        runByID.mockResolvedValue({
+            ...completedRun,
+            ResultSummary: { Rederivation: rederivation },
+        });
+        const out = await steward.RunOnce({ ContextUser: user, Provider: provider });
+        expect(out).toMatchObject([{ Action: 'held', Version: 2, ProcessRunID: 'PR-1' }]);
+        expect(markBackfilled).not.toHaveBeenCalled();
+    });
+
+    it('guards concurrent backfill launches for the same pipeline so a second caller defers instead of racing', async () => {
+        plan.mockResolvedValue({ Kind: 'backfill', Version: 2, RecordIDs: ['r1', 'r2'] });
+        let releaseFirst!: (r: typeof completedRun) => void;
+        let runStarted!: () => void;
+        const started = new Promise<void>((resolve) => { runStarted = resolve; });
+        runByID.mockImplementationOnce(() => {
+            runStarted();
+            return new Promise((resolve) => { releaseFirst = resolve; });
+        });
+
+        const first = steward.RunOnce({ ContextUser: user, Provider: provider });
+        try {
+            await started;
+            const second = await steward.RunOnce({ ContextUser: user, Provider: provider });
+            expect(second).toMatchObject([{ Action: 'held', Version: 2 }]);
+            expect(runByID).toHaveBeenCalledTimes(1);
+            expect(markBackfilled).not.toHaveBeenCalled();
+        } finally {
+            releaseFirst?.(completedRun);
+        }
+        const firstOut = await first;
+        expect(firstOut).toMatchObject([{ Action: 'backfilled', Version: 2, ProcessRunID: 'PR-1' }]);
+        expect(markBackfilled).toHaveBeenCalledTimes(1);
     });
 });
 

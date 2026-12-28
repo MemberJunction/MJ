@@ -643,6 +643,57 @@ describe('RealtimeSessionRuntime recording shards (MJ#5294)', () => {
         await runtime.EndRealtimeSession();
         expect(transport.Terminals[0].Input.CapturedSamples).toBe(9 * RECORDING_FRAME_SAMPLES);
     });
+
+    it('keepalive-resends a shard sealed by a periodic flush even while storeShards is still awaiting IndexedDB', async () => {
+        const { runtime, store, transport, recorder, log } = await startRecorded();
+        let releasePut: () => void = () => undefined;
+        const originalPut = store.Put.bind(store);
+        store.Put = async (shard) => {
+            await new Promise<void>((resolve) => {
+                releasePut = resolve;
+            });
+            await originalPut(shard);
+        };
+
+        recorder.Capture(WINDOW - 2);
+        // Trigger the 5 s flush tick: seals shard 0 and awaits store.Put before Queue.Flush.
+        await vi.advanceTimersByTimeAsync(FLUSH_MS);
+        expect(transport.Uploads).toHaveLength(0);
+
+        // Page hides while shard 0 is still awaiting IndexedDB Put.
+        const logBefore = log.length;
+        runtime.SendRecordingTerminal({ Final: true });
+
+        expect(transport.Terminals).toHaveLength(1);
+        expect(transport.Terminals[0].Input.LastShardIndex).toBe(0);
+        // Shard 0 MUST be resent with keepalive synchronously so unload cannot lose it.
+        expect(log.slice(logBefore)).toEqual(['terminal:session-1/0', 'upload(keepalive):session-1/0']);
+
+        releasePut();
+        await vi.advanceTimersByTimeAsync(0);
+        await runtime.EndRealtimeSession();
+    });
+
+    it('retries FinalTerminal on EndRealtimeSession and subsequent SendRecordingTerminal after an earlier FinalTerminal failed', async () => {
+        const { runtime, transport, recorder } = await startRecorded();
+        recorder.Capture(7);
+        transport.TerminalAck = false;
+
+        // First pagehide final terminal fails (returns false).
+        runtime.SendRecordingTerminal({ Final: true });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(transport.Terminals).toHaveLength(1);
+
+        // A second SendRecordingTerminal with no new packets must retry instead of reusing the failed promise.
+        runtime.SendRecordingTerminal({ Final: true });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(transport.Terminals).toHaveLength(2);
+
+        // And finishRecording (EndRealtimeSession) must also retry when the previous final terminal failed.
+        transport.TerminalAck = true;
+        await runtime.EndRealtimeSession();
+        expect(transport.Terminals).toHaveLength(3);
+    });
 });
 
 describe('RealtimeSessionRuntime.SendPageHideSignals — closing the tab closes the session (F15)', () => {

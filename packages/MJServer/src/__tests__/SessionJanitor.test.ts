@@ -1159,7 +1159,8 @@ describe('SessionJanitor.RunRecordingRecoverySweep', () => {
             releaseClose();
             await vi.advanceTimersByTimeAsync(0);
 
-            expect(sessionSweepCalls().some((c) => c[0].ExtraFilter.includes('maxSessionDeadlineIso'))).toBe(true);
+            expect(sessionSweepCalls().some((c) => c[0].ExtraFilter.includes('LastActiveAt <'))).toBe(true);
+            expect(sessionSweepCalls().some((c) => c[0].ExtraFilter.includes('maxSessionDeadlineIso'))).toBe(false);
             expect(recoveryQueries()).toBe(0);
         });
 
@@ -1606,5 +1607,70 @@ describe('SessionJanitor.StartWithSettings (agentSessions.janitor)', () => {
             .rejects.toThrow(/sweepIntervalMs must be a finite number greater than 0/);
         expect(sessionSweepCalls()).toHaveLength(0);
         expect(SessionJanitor.Instance.IsSweepScheduled).toBe(false);
+    });
+});
+
+describe('SessionJanitor stop/shutdown concurrency guards', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+        SessionJanitor.Instance.Stop();
+        vi.clearAllTimers();
+        vi.useRealTimers();
+    });
+
+    it('does not arm the periodic sweep timer if Stop() is called while RunStartupRecovery is in flight', async () => {
+        let releaseStartup!: () => void;
+        const startupGate = new Promise<void>((resolve) => { releaseStartup = resolve; });
+        runViewMock.mockImplementationOnce(async () => {
+            await startupGate;
+            return { Success: true, Results: [] };
+        });
+
+        const { provider } = makeProvider(new Map());
+        const startPromise = SessionJanitor.Instance.Start(provider, makeUser(), 60_000);
+        await vi.advanceTimersByTimeAsync(0);
+
+        SessionJanitor.Instance.Stop();
+        releaseStartup();
+        await startPromise;
+
+        expect(SessionJanitor.Instance.IsSweepScheduled).toBe(false);
+        runViewMock.mockClear();
+        await vi.advanceTimersByTimeAsync(180_000);
+        expect(runViewMock).not.toHaveBeenCalled();
+    });
+
+    it('waits for an in-flight periodic staleness sweep during Shutdown() and never runs RunMaxDurationSweep after Stop()', async () => {
+        const { provider } = makeProvider(new Map());
+        await SessionJanitor.Instance.Start(provider, makeUser(), 60_000);
+        runViewMock.mockClear();
+
+        let releaseStaleness!: () => void;
+        const stalenessGate = new Promise<void>((resolve) => { releaseStaleness = resolve; });
+        runViewMock.mockImplementation(async (params: { ExtraFilter?: string }) => {
+            if (params.ExtraFilter?.includes('LastActiveAt <')) {
+                await stalenessGate;
+            }
+            return { Success: true, Results: [] };
+        });
+
+        // Trigger the periodic tick; it pauses inside RunStalenessSweep.
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(sessionSweepCalls().some((c) => c[0].ExtraFilter.includes('LastActiveAt <'))).toBe(true);
+
+        let shutdownDone = false;
+        const shutdownPromise = SessionJanitor.Instance.Shutdown().then(() => { shutdownDone = true; });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(shutdownDone).toBe(false);
+
+        releaseStaleness();
+        await shutdownPromise;
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(shutdownDone).toBe(true);
+        expect(sessionSweepCalls().some((c) => c[0].ExtraFilter.includes('maxSessionDeadlineIso'))).toBe(false);
     });
 });

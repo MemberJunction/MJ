@@ -26,7 +26,7 @@
  * so `document`/`window` are not assumed to exist. The Angular host translates those events into
  * {@link ConversationLiveness.NotifyTabVisible} / {@link ConversationLiveness.NotifyBrowserOnline}.
  */
-import { Observable, Subject, Subscription, throttleTime } from 'rxjs';
+import { Observable, Subject, Subscription } from 'rxjs';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 
 /** What prompted a reconciliation. Carried through for logging and for test assertions. */
@@ -48,8 +48,9 @@ export type ReconciliationReason =
  * reconciliation is idempotent but expensive (a `RunView` plus, per repaired message, a window
  * refresh and an artifact rebuild), so collapse the storm into one pass.
  *
- * Leading-edge, NOT trailing: recovery is user-visible and should start immediately rather than
- * waiting out the window. Subsequent triggers inside the window are absorbed.
+ * Leading-edge with priority-preserving trailing delivery: recovery starts immediately on the
+ * first trigger, while higher-priority transport reconnects and subsequent socket reconnects
+ * arriving inside the window are coalesced into one trailing pass at window expiry.
  */
 export const RECONCILE_THROTTLE_MS = 500;
 
@@ -61,20 +62,19 @@ export const RECONCILE_THROTTLE_MS = 500;
  * the data provider exists; hosts translate DOM events in via the `Notify*` methods.
  */
 export class ConversationLiveness {
-    private readonly triggers$ = new Subject<ReconciliationReason>();
+    private readonly emitted$ = new Subject<ReconciliationReason>();
     private subscriptions = new Subscription();
     private initialized = false;
     private streamWired = false;
+    private throttleTimer?: ReturnType<typeof setTimeout>;
+    private windowMaxPriority = -1;
+    private pendingReason: ReconciliationReason | null = null;
 
     /**
-     * Fires when client state may be stale. Already coalesced — subscribe and reconcile.
-     *
-     * Deliberately does NOT replay: a late subscriber must not be handed a reconciliation
-     * request for an outage that was already resolved.
+     * Fires when client state may be stale. Coalesces bursts with leading-edge delivery while
+     * preserving trailing transport reconnect signals that arrive during an active window.
      */
-    public readonly ReconciliationRequired$: Observable<ReconciliationReason> = this.triggers$.pipe(
-        throttleTime(RECONCILE_THROTTLE_MS, undefined, { leading: true, trailing: false })
-    );
+    public readonly ReconciliationRequired$: Observable<ReconciliationReason> = this.emitted$.asObservable();
 
     /**
      * Wire up the transport-level signals. Idempotent.
@@ -137,14 +137,57 @@ export class ConversationLiveness {
 
     /** Raise a reconciliation request directly. Exposed for hosts with their own signals. */
     public Trigger(reason: ReconciliationReason): void {
-        this.triggers$.next(reason);
+        if (!this.throttleTimer) {
+            this.emitAndStartWindow(reason);
+            return;
+        }
+
+        const priority = ConversationLiveness.reasonPriority(reason);
+        const shouldQueue = priority > this.windowMaxPriority || reason === 'socket-reconnected';
+        if (shouldQueue && (!this.pendingReason || priority > ConversationLiveness.reasonPriority(this.pendingReason))) {
+            this.pendingReason = reason;
+        }
     }
 
-    /** Tear down transport subscriptions. Safe to call more than once. */
+    /** Tear down transport subscriptions and pending coalescing timers. Safe to call more than once. */
     public Dispose(): void {
+        if (this.throttleTimer) {
+            clearTimeout(this.throttleTimer);
+            this.throttleTimer = undefined;
+        }
+        this.pendingReason = null;
+        this.windowMaxPriority = -1;
         this.subscriptions.unsubscribe();
         this.subscriptions = new Subscription();
         this.initialized = false;
         this.streamWired = false;
+    }
+
+    private static reasonPriority(reason: ReconciliationReason): number {
+        switch (reason) {
+            case 'socket-reconnected':
+                return 2;
+            case 'stream-reconnected':
+                return 1;
+            default:
+                return 0;
+        }
+    }
+
+    private emitAndStartWindow(reason: ReconciliationReason): void {
+        this.windowMaxPriority = ConversationLiveness.reasonPriority(reason);
+        this.pendingReason = null;
+        this.throttleTimer = setTimeout(() => this.onWindowExpired(), RECONCILE_THROTTLE_MS);
+        this.emitted$.next(reason);
+    }
+
+    private onWindowExpired(): void {
+        this.throttleTimer = undefined;
+        const pending = this.pendingReason;
+        this.pendingReason = null;
+        this.windowMaxPriority = -1;
+        if (pending) {
+            this.emitAndStartWindow(pending);
+        }
     }
 }

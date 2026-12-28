@@ -77,7 +77,7 @@ export default function EntityRecordsScreen() {
                     <Pressable
                         style={styles.loadMoreBtn}
                         onPress={() => void loadMore()}
-                        disabled={loadingMore}
+                        disabled={loading || loadingMore}
                     >
                         {loadingMore ? (
                             <ActivityIndicator size="small" color={Colors.brand} />

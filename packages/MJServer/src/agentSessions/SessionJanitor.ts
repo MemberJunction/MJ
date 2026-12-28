@@ -262,6 +262,7 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
     private _config: SessionJanitorConfig = DEFAULT_CONFIG;
     private _sweepTimer: ReturnType<typeof setInterval> | null = null;
     private _sweepRunning = false;
+    private _sweepPass: Promise<void> | null = null;
     /**
      * The in-flight recording recovery pass, or null. Separate from {@link _sweepRunning}: slow recovery
      * must never block the close sweeps. Kept as a promise so {@link Shutdown} can wait for it.
@@ -338,6 +339,9 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
         this._stopped = false;
         this.ensureRegistered();
         await this.RunStartupRecovery(provider, systemUser);
+        if (this._stopped) {
+            return;
+        }
         this.scheduleSweep();
     }
 
@@ -404,7 +408,7 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
                 LogError(`SessionJanitor shutdown drain failed: ${err instanceof Error ? err.message : String(err)}`);
             }
         }
-        await this.waitForRecoveryPass();
+        await Promise.all([this.waitForSweepPass(), this.waitForRecoveryPass()]);
     }
 
     /**
@@ -778,7 +782,7 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
 
     /** Schedule the periodic sweep tick (close sweeps + recording recovery), exactly once. Timer is unref'd so it never blocks exit. */
     private scheduleSweep(): void {
-        if (this._sweepTimer) {
+        if (this._stopped || this._sweepTimer) {
             return;
         }
         this._sweepTimer = setInterval(() => void this.periodicSweep(), this._config.sweepIntervalMs);
@@ -795,22 +799,34 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
      * is still running; because every session's attempt is bounded by
      * `recordingRecoveryAttemptTimeoutMinutes`, a hung storage call delays later passes, never stops them.
      */
-    private async periodicSweep(): Promise<void> {
-        if (this._sweepRunning || !this._provider || !this._systemUser) {
-            return;
+    private periodicSweep(): Promise<void> {
+        if (this._stopped || this._sweepRunning || !this._provider || !this._systemUser) {
+            return Promise.resolve();
         }
         this._sweepRunning = true;
-        try {
-            await this.RunStalenessSweep(this._provider, this._systemUser);
-            // Hard wall-clock cap (public web-widget voice). Runs alongside the idle sweep so a capped
-            // session is finalized within one sweep interval of its deadline even if it's still "active".
-            await this.RunMaxDurationSweep(this._provider, this._systemUser);
-        } catch (err) {
-            LogError(`SessionJanitor periodic sweep failed: ${err instanceof Error ? err.message : String(err)}`);
-        } finally {
-            this._sweepRunning = false;
-        }
-        this.startRecoveryPass(this._provider, this._systemUser);
+        const provider = this._provider;
+        const systemUser = this._systemUser;
+        const pass = (async (): Promise<void> => {
+            try {
+                await this.RunStalenessSweep(provider, systemUser);
+                if (this._stopped) {
+                    return;
+                }
+                // Hard wall-clock cap (public web-widget voice). Runs alongside the idle sweep so a capped
+                // session is finalized within one sweep interval of its deadline even if it's still "active".
+                await this.RunMaxDurationSweep(provider, systemUser);
+            } catch (err) {
+                LogError(`SessionJanitor periodic sweep failed: ${err instanceof Error ? err.message : String(err)}`);
+            } finally {
+                this._sweepRunning = false;
+                if (this._sweepPass === pass) {
+                    this._sweepPass = null;
+                }
+            }
+            this.startRecoveryPass(provider, systemUser);
+        })();
+        this._sweepPass = pass;
+        return pass;
     }
 
     /**
@@ -854,6 +870,31 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
             .finally(() => {
                 this._recoveryPass = null;
             });
+    }
+
+    /**
+     * Waits for an in-flight periodic close sweep, if any, for at most {@link RECOVERY_SHUTDOWN_WAIT_MS}.
+     */
+    private async waitForSweepPass(): Promise<void> {
+        const pass = this._sweepPass;
+        if (!pass) {
+            return;
+        }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timedOut = new Promise<'timeout'>(resolve => {
+            timer = setTimeout(() => resolve('timeout'), RECOVERY_SHUTDOWN_WAIT_MS);
+        });
+        try {
+            const outcome = await Promise.race([pass.then(() => 'finished' as const), timedOut]);
+            if (outcome === 'timeout') {
+                LogError(
+                    `SessionJanitor shutdown (host instance ${GetHostInstanceID()}): periodic sweep still running after ` +
+                    `${RECOVERY_SHUTDOWN_WAIT_MS} ms; shutting down without it.`,
+                );
+            }
+        } finally {
+            clearTimeout(timer);
+        }
     }
 
     /**

@@ -589,6 +589,82 @@ describe('BaseModelRunner run record lifecycle', () => {
     expect(runner.TrackedPromptRunCount).toBe(0);
   });
 
+  it('FlushPendingSaves does not evict concurrent in-flight parent runs from _trackedPromptRunsById, preserving InsertAfter FK ordering', async () => {
+    const runner = new TestModelRunner();
+    const prompt = createMockPrompt();
+    const model = createMockModel();
+
+    let resolveRunA!: (ok: boolean) => void;
+    let resolveRunB!: (ok: boolean) => void;
+    const saveOrder: string[] = [];
+
+    const makeDeferredProvider = (label: string, onSaveStart: (resolve: (ok: boolean) => void) => void): IMetadataProvider => ({
+      GetEntityObject: vi.fn(async () => {
+        const run = new FakePromptRun();
+        run.Save = () =>
+          new Promise<boolean>((resolve) => {
+            saveOrder.push(`${label}:start`);
+            onSaveStart((ok) => {
+              (run as Record<string, unknown>)['IsSaved'] = ok;
+              saveOrder.push(`${label}:end`);
+              resolve(ok);
+            });
+          });
+        return run as unknown;
+      }),
+    } as unknown as IMetadataProvider);
+
+    const immediateProvider = (label: string): IMetadataProvider => ({
+      GetEntityObject: vi.fn(async () => {
+        const run = new FakePromptRun();
+        run.Save = async () => {
+          saveOrder.push(`${label}:start`);
+          (run as Record<string, unknown>)['IsSaved'] = true;
+          saveOrder.push(`${label}:end`);
+          return true;
+        };
+        return run as unknown;
+      }),
+    } as unknown as IMetadataProvider);
+
+    // 1. Start runA (queued & paused in flight).
+    await runner.invokeCreateRunRecord(prompt, model, { prompt, provider: makeDeferredProvider('runA', (r) => { resolveRunA = r; }) }, new Date());
+    await new Promise((r) => setTimeout(r, 0));
+
+    // 2. Start FlushPendingSaves() — snapshots only runA.
+    const flushPromise = runner.FlushPendingSaves();
+
+    // 3. Concurrently start runB (queued & paused in flight while flush awaits runA).
+    const runB = await runner.invokeCreateRunRecord(prompt, model, { prompt, provider: makeDeferredProvider('runB', (r) => { resolveRunB = r; }) }, new Date());
+    await new Promise((r) => setTimeout(r, 0));
+
+    // 4. Complete runA so flushPromise finishes while runB is STILL in flight.
+    resolveRunA(true);
+    await flushPromise;
+
+    // runB must STILL be tracked in _trackedPromptRunsById until its own INSERT settles!
+    expect(runner.TrackedPromptRunCount).toBe(1);
+
+    // 5. Create childOfB referencing runB.ID — must chain via InsertAfter and wait for runB to finish.
+    await runner.invokeCreateRunRecord(
+      prompt,
+      model,
+      { prompt, parentPromptRunId: runB.ID, provider: immediateProvider('childOfB') },
+      new Date(),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+
+    // childOfB must NOT have started saving while runB is still in flight.
+    expect(saveOrder).not.toContain('childOfB:start');
+
+    // 6. Now complete runB — childOfB must save strictly after runB completes.
+    resolveRunB(true);
+    await runner.FlushPendingSaves();
+
+    expect(saveOrder.indexOf('runB:end')).toBeLessThan(saveOrder.indexOf('childOfB:start'));
+    expect(runner.TrackedPromptRunCount).toBe(0);
+  });
+
   describe('FinalizeRunRecord dirty baseline restoration with real MJAIPromptRunEntityExtended (P2)', () => {
     const createPromptRunEntityInfo = (): EntityInfo =>
       new EntityInfo({
