@@ -4312,6 +4312,27 @@
     max-width: 100cqi;
   }
 
+  /* Anchor the chat Actions dropdown to the hover pill (not the wrapped trigger button)
+     and clamp width to the container inline size so narrow panes (280px+) never clip left. */
+  .mj-inbox-chat-hover-pill .mj-inbox-msg-actions-wrap {
+    position: static;
+  }
+
+  .mj-inbox-chat-hover-pill .mj-inbox-msg-actions-menu {
+    left: 0;
+    right: auto;
+    box-sizing: border-box;
+    min-width: min(260px, calc(100cqi - 38px));
+    max-width: min(320px, calc(100cqi - 38px));
+  }
+
+  .mj-inbox-chat-row[data-self='true'] .mj-inbox-chat-hover-pill .mj-inbox-msg-actions-menu {
+    left: auto;
+    right: 0;
+    min-width: min(260px, 100cqi);
+    max-width: min(320px, 100cqi);
+  }
+
   .mj-inbox-chat-row:hover .mj-inbox-chat-hover-pill,
   .mj-inbox-chat-row:focus-within .mj-inbox-chat-hover-pill,
   .mj-inbox-chat-row[data-actions-open='true'] .mj-inbox-chat-hover-pill {

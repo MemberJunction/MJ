@@ -2682,8 +2682,8 @@ export class MJInboxThreadDetailController {
   }
 
   private handleCopyMessageText(doc: Document, plainText: string): void {
-    const text = plainText.trim();
-    if (!text) return;
+    if (!plainText.trim()) return;
+    const text = plainText;
     const clipboard = doc.defaultView?.navigator?.clipboard;
     if (clipboard && typeof clipboard.writeText === 'function') {
       void clipboard.writeText(text).then(

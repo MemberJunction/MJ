@@ -1079,12 +1079,112 @@ describe('Adversarial Security, Layout & UX Regressions (DOM Clobbering, Scroll,
     h2.appendChild(deepRes.Fragment);
     expect(h2.textContent).toContain('Deeply nested pavilion note');
 
-    // L6: Copy/Quote PlainTextSummary preserves leading indentation inside <pre> blocks
+    // L6 & R4-L4: Copy/Quote PlainTextSummary preserves leading indentation inside <pre> blocks
+    // AND does not emit extra blank lines for pretty-printed HTML between <p> and <ul>
     const preRes = ParseAndSanitizeChatMessage(document, {
-      BodyHTML: '<pre>def confirm_booth():\n    return "A12"</pre>',
+      BodyHTML: '<pre>    if x:\n        return "A12"</pre>',
       BodyPlainText: '',
     });
-    expect(preRes.PlainTextSummary).toBe('def confirm_booth():\n    return "A12"');
+    expect(preRes.PlainTextSummary).toBe('    if x:\n        return "A12"');
+
+    const prettyListRes = ParseAndSanitizeChatMessage(document, {
+      BodyHTML: '<p>Checklist:</p>\n  <ul>\n    <li>Power drop</li>\n    <li>Signage</li>\n  </ul>',
+      BodyPlainText: '',
+    });
+    expect(prettyListRes.PlainTextSummary).toBe('Checklist:\nPower drop\nSignage');
+
+    // R4-L3: Copying <pre> message preserves first-line leading spaces verbatim in clipboard.writeText
+    const writtenTexts: string[] = [];
+    const origClip = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (txt: string) => {
+          writtenTexts.push(txt);
+        },
+      },
+    });
+    try {
+      const preHost = document.createElement('div');
+      document.body.appendChild(preHost);
+      const preMsg = makeTeamsMessage({
+        ID: 'msg-pre-copy',
+        BodyHTML: '<pre>    if x:\n        return 1</pre>',
+        BodyPlainText: '',
+      });
+      const preCtrl = new MJInboxThreadDetailController({
+        Thread: makeTeamsThread({ Messages: [preMsg] }),
+      });
+      preCtrl.Mount(preHost);
+      preHost.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-action-copy-msg-pre-copy"]')!.click();
+      expect(writtenTexts).toEqual(['    if x:\n        return 1']);
+      preCtrl.Destroy();
+    } finally {
+      if (origClip) Object.defineProperty(navigator, 'clipboard', origClip);
+    }
+  });
+
+  it('keeps separate paragraphs when merging real editor bare-inline HTML + multi-paragraph plain text on failed send, clears IsDraftingAI, and re-reconciles stale recipients (R4 M1, L1, L2)', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    let resolveFail!: (res: { Success: boolean; OutboxState: 'None'; ErrorMessage: string }) => void;
+    const failSend = vi.fn(
+      () =>
+        new Promise<{ Success: boolean; OutboxState: 'None'; ErrorMessage: string }>((r) => {
+          resolveFail = r;
+        }),
+    );
+
+    const baseThread = makeTeamsThread({ ID: 'thr-merge-html' });
+    const ctrl = new MJInboxComposerController({
+      Thread: baseThread,
+      Governance: makeGovernance(),
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      OnSendReply: failSend,
+    });
+    ctrl.Mount(host);
+
+    // Seed bare single-line editor HTML (no <p> wrapper, matching @memberjunction/html-editor-core)
+    ctrl.SetDraftBody('Booth A12 is confirmed', 'Booth A12 is confirmed');
+    const surf = host.querySelector<HTMLElement>('[data-testid="inbox-composer-textarea"]')!;
+    surf.focus();
+    surf.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(failSend).toHaveBeenCalledTimes(1);
+
+    // While send is in flight: (a) type bare-inline follow-up HTML, AND (b) new participant joins chat
+    ctrl.SetDraftBody('Can you send the invoice?', 'Can you send the invoice?');
+    const joinedThread = makeTeamsThread({
+      ID: 'thr-merge-html',
+      Participants: [
+        ...baseThread.Participants,
+        { Name: 'Priya Nair', Address: 'priya@cheese-federation.org', IsExternal: false },
+      ],
+      Messages: [
+        ...baseThread.Messages,
+        makeTeamsMessage({
+          ID: 'msg-joined',
+          ThreadID: 'thr-merge-html',
+          SenderName: 'Priya Nair',
+          SenderAddress: 'priya@cheese-federation.org',
+          BodyPlainText: 'Joining the thread!',
+        }),
+      ],
+    });
+    ctrl.Update({ Thread: joinedThread });
+
+    // Send fails -> MUST keep separate <p> blocks (never "confirmedCan you") AND show stale-recipients banner!
+    resolveFail({ Success: false, OutboxState: 'None', ErrorMessage: 'Timeout' });
+    await flushMicrotasks();
+
+    const merged = ctrl.GetDraftSnapshot()!;
+    expect(merged.BodyHTML).toContain('<p>Booth A12 is confirmed</p>');
+    expect(merged.BodyHTML).toContain('<p>Can you send the invoice?</p>');
+    expect(merged.BodyHTML).not.toContain('confirmedCan');
+    expect(merged.IsDraftingAI).toBe(false);
+    expect(host.querySelector('[data-testid="inbox-composer-recipients-changed"]')).not.toBeNull();
+
+    ctrl.Destroy();
   });
 
   it('refocuses chat editor on Send button click before disabling Send, clears attachment chip, merges original+follow-up on failure, preserves follow-up across thread switch, and syncs external checkbox (R3 H1, H2, M3, M4, L8)', async () => {

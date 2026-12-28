@@ -687,7 +687,7 @@ interface PlainSummaryLine {
 
 function pushSummaryNewline(lines: PlainSummaryLine[], preserveIndent: boolean): void {
   const last = lines[lines.length - 1];
-  if (last && last.Text.length === 0 && !preserveIndent) {
+  if (last && !last.PreserveIndent && last.Text.trim().length === 0 && !preserveIndent) {
     return;
   }
   lines.push({ Text: '', PreserveIndent: preserveIndent });
@@ -711,6 +711,13 @@ function appendNodeToPlainSummary(node: Node, lines: PlainSummaryLine[], inPre: 
       }
     } else {
       const collapsed = raw.replace(/\s+/g, ' ');
+      if (collapsed.trim().length === 0) {
+        // Ignore inter-block pretty-printed indentation whitespace when current line is empty.
+        const last = lines[lines.length - 1];
+        if (!last || last.Text.trim().length === 0) {
+          return;
+        }
+      }
       if (lines.length === 0) {
         lines.push({ Text: '', PreserveIndent: false });
       }
@@ -727,13 +734,13 @@ function appendNodeToPlainSummary(node: Node, lines: PlainSummaryLine[], inPre: 
   }
   const isBlock = PLAIN_SUMMARY_BLOCK_TAGS.has(tag);
   const childInPre = inPre || tag === 'PRE';
-  if (isBlock && lines.length > 0 && lines[lines.length - 1]!.Text.length > 0) {
+  if (isBlock && lines.length > 0 && lines[lines.length - 1]!.Text.trim().length > 0) {
     pushSummaryNewline(lines, childInPre);
   }
   for (let child = el.firstChild; child; child = child.nextSibling) {
     appendNodeToPlainSummary(child, lines, childInPre);
   }
-  if (isBlock && lines.length > 0 && lines[lines.length - 1]!.Text.length > 0) {
+  if (isBlock && lines.length > 0 && lines[lines.length - 1]!.Text.trim().length > 0) {
     pushSummaryNewline(lines, inPre);
   }
 }

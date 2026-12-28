@@ -8,6 +8,10 @@
  */
 
 import {
+  DEFAULT_BLOCK_SPEC,
+  PlainTextToHtml,
+} from '@memberjunction/html-editor-core/dom';
+import {
   BuildReplySubmission,
   BuildSendDraftSubmission,
   CreateThreadReplyDraft,
@@ -1941,6 +1945,7 @@ export class MJInboxComposerController {
       if (!validation.CanSend) {
         this.sendingThreadKeys.delete(targetKey);
         this.restoreOptimisticallyClearedChatDraft(targetThreadId, targetKey, capturedDraft, isChat);
+        this.reconcileRestoredChatDraftIfActive(targetThreadId);
         if (this.isThreadActive(targetThreadId)) {
           this.statusNotice = validation.BlockingReason;
           this.Render();
@@ -1959,6 +1964,7 @@ export class MJInboxComposerController {
     if (before.Cancel) {
       this.sendingThreadKeys.delete(targetKey);
       this.restoreOptimisticallyClearedChatDraft(targetThreadId, targetKey, capturedDraft, isChat);
+      this.reconcileRestoredChatDraftIfActive(targetThreadId);
       if (this.isThreadActive(targetThreadId)) {
         this.Render();
         this.restoreComposerFocusIfAppropriate(
@@ -2042,9 +2048,45 @@ export class MJInboxComposerController {
   }
 
   /**
+   * Ensure a draft fragment renders as its own block element when merging original + follow-up HTML,
+   * so bare single-line editor HTML (`"Line A"` + `"Line B"`) never runs together on one line and
+   * multi-paragraph plain text preserves paragraph breaks.
+   */
+  private toMergedBlockHtml(html: string, plain: string): string {
+    const trimmedHtml = html.trim();
+    if (trimmedHtml) {
+      const startsBlock = /^<(?:p|div|ul|ol|blockquote|pre|h[1-6]|table)\b/i.test(trimmedHtml);
+      const endsBlock = /<\/(?:p|div|ul|ol|blockquote|pre|h[1-6]|table)>\s*$/i.test(trimmedHtml);
+      if (startsBlock && endsBlock) {
+        return trimmedHtml;
+      }
+      return `<p>${trimmedHtml}</p>`;
+    }
+    const trimmedPlain = plain.trim();
+    if (!trimmedPlain) return '';
+    return PlainTextToHtml(trimmedPlain, DEFAULT_BLOCK_SPEC, false);
+  }
+
+  /**
+   * Re-reconcile a restored active draft against the latest thread state so that if new
+   * participants joined while the failed/cancelled send was in flight, the stale-recipients banner appears.
+   */
+  private reconcileRestoredChatDraftIfActive(targetThreadId: string): void {
+    if (!this.isThreadActive(targetThreadId) || !this.options.Thread || !this.draft) {
+      return;
+    }
+    const reconciled = this.reconcileDraftWithThread(this.options.Thread, this.draft);
+    if (reconciled.Changed) {
+      this.draft = reconciled.Draft;
+      this.saveActiveDraft();
+    }
+  }
+
+  /**
    * Restore an optimistically cleared chat draft on failure, cancel, external re-confirm, or
    * pre-send validation block. If the user already typed follow-up text while the send was in flight,
-   * merge BOTH texts cleanly (original first, then follow-up) so neither message is ever lost.
+   * merge BOTH texts cleanly (original first, then follow-up, each in separate block elements)
+   * so neither message is ever lost or run together.
    */
   private restoreOptimisticallyClearedChatDraft(
     targetThreadId: string,
@@ -2054,10 +2096,15 @@ export class MJInboxComposerController {
   ): void {
     const stillActive = this.isThreadActive(targetThreadId);
     const existing = stillActive ? this.draft : (this.draftsByThread.get(targetKey) ?? null);
+    const liveIsDraftingAI = Boolean(existing?.IsDraftingAI);
+    const restoredBase: InboxComposerDraftState = {
+      ...capturedDraft,
+      IsDraftingAI: liveIsDraftingAI,
+    };
     if (!isChat || !existing) {
-      this.draftsByThread.set(targetKey, capturedDraft);
+      this.draftsByThread.set(targetKey, restoredBase);
       if (stillActive) {
-        this.draft = capturedDraft;
+        this.draft = restoredBase;
       }
       return;
     }
@@ -2066,9 +2113,9 @@ export class MJInboxComposerController {
     const followUpHtml = (existing.BodyHTML ?? '').trim();
     const hasFollowUp = Boolean(followUpPlain || followUpHtml || existing.Attachments.length > 0);
     if (!hasFollowUp) {
-      this.draftsByThread.set(targetKey, capturedDraft);
+      this.draftsByThread.set(targetKey, restoredBase);
       if (stillActive) {
-        this.draft = capturedDraft;
+        this.draft = restoredBase;
       }
       return;
     }
@@ -2082,9 +2129,8 @@ export class MJInboxComposerController {
     const origHtml = (capturedDraft.BodyHTML ?? '').trim();
     let mergedHtml: string | null = null;
     if (origHtml || followUpHtml) {
-      const origHtmlPart = origHtml || (origPlain ? `<p>${EscapeInboxHtml(origPlain)}</p>` : '');
-      const followHtmlPart =
-        followUpHtml || (followUpPlain ? `<p>${EscapeInboxHtml(followUpPlain)}</p>` : '');
+      const origHtmlPart = this.toMergedBlockHtml(origHtml, origPlain);
+      const followHtmlPart = this.toMergedBlockHtml(followUpHtml, followUpPlain);
       mergedHtml = `${origHtmlPart}${followHtmlPart}` || null;
     }
 
@@ -2099,7 +2145,7 @@ export class MJInboxComposerController {
     ];
 
     const mergedDraft: InboxComposerDraftState = {
-      ...capturedDraft,
+      ...restoredBase,
       BodyPlainText: mergedPlain,
       BodyHTML: mergedHtml,
       Attachments: mergedAttachments,
@@ -2233,6 +2279,7 @@ export class MJInboxComposerController {
       this.draftsByThread.set(targetKey, updatedDraft);
       if (stillActive) {
         this.draft = updatedDraft;
+        this.reconcileRestoredChatDraftIfActive(targetThreadId);
         this.statusNotice = `${result.ErrorMessage ?? 'Please confirm the verified audience'} — check Confirm external send and click Send again.`;
         this.Render();
         this.restoreComposerFocusIfAppropriate(targetThreadId, true);
@@ -2241,6 +2288,7 @@ export class MJInboxComposerController {
     }
 
     this.restoreOptimisticallyClearedChatDraft(targetThreadId, targetKey, capturedDraft, isChat);
+    this.reconcileRestoredChatDraftIfActive(targetThreadId);
     if (stillActive) {
       this.statusNotice = result.ErrorMessage ?? 'Send failed.';
       this.Render();
