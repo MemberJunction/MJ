@@ -6,8 +6,7 @@
   "mjUILayer": "L0",
   "mjUILayerExports": {
     ".": "L0",
-    "./dom": "L1",
-    "./diagram": "L0"
+    "./dom": "L1"
   },
   "sideEffects": [
     "*.css"
