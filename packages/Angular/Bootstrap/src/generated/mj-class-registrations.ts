@@ -97,7 +97,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (670 classes)
+// @memberjunction/core-entities (671 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -137,6 +137,7 @@ import {
     GraphConceptProvenancePolicy,
     GraphConceptVisibilityRule,
     GraphEdgeCanonMemberAdapter,
+    InboxEntityLinkEdgeProvider,
     GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
@@ -1361,6 +1362,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     GraphConceptProvenancePolicy,
     GraphConceptVisibilityRule,
     GraphEdgeCanonMemberAdapter,
+    InboxEntityLinkEdgeProvider,
     GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
@@ -2418,7 +2420,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1125;
+export const CLASS_REGISTRATIONS_COUNT = 1126;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

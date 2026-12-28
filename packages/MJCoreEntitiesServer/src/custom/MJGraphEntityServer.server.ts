@@ -1,5 +1,6 @@
 import {
     BaseEntity,
+    CompositeKey,
     BaseEntityResult,
     DatabaseProviderBase,
     EntityDeleteOptions,
@@ -24,6 +25,13 @@ import {
     RunInGraphCreatorBootstrapScope,
 } from './graphPermissionGuard';
 import { IsGraphLinkMetadataProvider } from './graphRlsCacheInvalidation';
+import { IsPersonalGraphOwner, IsPersonalUserGraph } from '@memberjunction/core-entities';
+import {
+    EnforcePersonalGraphDirectLoadAsync,
+    ExtractStoredGraphScope,
+    PERSONAL_GRAPH_OWNER_ONLY_DENIED_MESSAGE,
+    ValidatePersonalGraphEntityWriteAsync,
+} from './personalGraphAgentBindingGuard';
 
 const GRAPH_PERMISSIONS_ENTITY = 'MJ: Graph Permissions';
 const GRAPH_TX_VAR_GUARDED_FIELDS = ['Name', 'GraphTypeID', 'Status', 'PublishNonHumanApprovals'] as const;
@@ -124,6 +132,22 @@ export class MJGraphEntityServer extends MJGraphEntity {
         return false;
     }
 
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: Graphs' has single GUID PK 'ID'
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
+    public override async InnerLoad(
+        compositeKey: CompositeKey,
+        EntityRelationshipsToLoad?: string[],
+    ): Promise<boolean> {
+        const loaded = await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+        if (!loaded) {
+            return false;
+        }
+        return EnforcePersonalGraphDirectLoadAsync(this, 'MJ: Graphs');
+    }
+
     public override async ValidateAsync(): Promise<ValidationResult> {
         const result = await super.ValidateAsync();
         if (!result.Success) {
@@ -150,6 +174,12 @@ export class MJGraphEntityServer extends MJGraphEntity {
         }
 
         if (!isCreate) {
+            return super.Save(options);
+        }
+
+        // Personal User-Scoped Graphs are strictly owner-only via ScopeRecordID = user.ID and MUST NOT
+        // create MJ: Graph Permissions rows (sharing is forbidden and UI users cannot write GraphPermission).
+        if (IsGraphLinkMetadataProvider(provider) && IsPersonalUserGraph(this, provider)) {
             return super.Save(options);
         }
 
@@ -226,6 +256,10 @@ export class MJGraphEntityServer extends MJGraphEntity {
                 );
             }
         }
+        const personalErr = await ValidatePersonalGraphEntityWriteAsync(this, this.IsSaved ? 'update' : 'create');
+        if (personalErr) {
+            return personalErr;
+        }
         const d31Err = await this.evaluatePublishNonHumanApprovalsGuardAsync();
         if (d31Err) {
             return d31Err;
@@ -252,6 +286,14 @@ export class MJGraphEntityServer extends MJGraphEntity {
         const user = this.ContextCurrentUser;
         if (!user || !user.ID || user.IsActive === false) {
             return GRAPH_WRITE_DENIED_MESSAGE;
+        }
+        const providerForScope = IsGraphLinkMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        const storedScope = ExtractStoredGraphScope(this);
+        const storedScopeLike = { ScopeEntityID: storedScope.ScopeEntityID, ScopeRecordID: storedScope.ScopeRecordID };
+        if (IsPersonalUserGraph(storedScopeLike, providerForScope)) {
+            return IsPersonalGraphOwner(storedScopeLike, user, providerForScope)
+                ? null
+                : PERSONAL_GRAPH_OWNER_ONLY_DENIED_MESSAGE;
         }
         if (IsGraphOwnerUser(user)) {
             return null;
@@ -382,6 +424,10 @@ export class MJGraphEntityServer extends MJGraphEntity {
             return super.Delete(options);
         }
 
+        const personalDeleteErr = await ValidatePersonalGraphEntityWriteAsync(this, 'delete');
+        if (personalDeleteErr) {
+            return this.refuseOperation('delete', personalDeleteErr.Message);
+        }
         // Finding 393: enforce per-graph Approve (or Owner) on EVERY delete path BEFORE any bypass!
         const deleteDenial = await this.checkPerGraphApproveForWriteAsync();
         if (deleteDenial) {

@@ -74,6 +74,8 @@ interface CachedResolvedPreview {
  */
 export class InboxConnectedRecords {
   private readonly mounted = new Map<string, MountedRecordCard>();
+  private ignoreInlinePreloadedPreviews = false;
+  private readonly invalidatedInlineKeys = new Set<string>();
   private readonly previewCache = new Map<string, CachedResolvedPreview>();
   private callbacks: InboxConnectedRecordsCallbacks | null = null;
   private isDestroyed = false;
@@ -88,6 +90,59 @@ export class InboxConnectedRecords {
       entry.Controller.Destroy();
     }
     this.mounted.clear();
+  }
+
+  /**
+   * Invalidates cached hovercard/record previews so permission revocations or thread reopens
+   * NEVER render stale revoked fields from memory. Optionally targets a single record key.
+   */
+  /** Clears cached previews without re-fetching currently mounted cards (used when switching threads). */
+  public ClearPreviewCache(): void {
+    this.previewCache.clear();
+  }
+
+  public InvalidatePreviewCache(recordKey?: string, rehydrateMounted: boolean = true): void {
+    if (recordKey && recordKey.trim()) {
+      const normalized = NormalizeInboxRecordKey(recordKey).toLowerCase();
+      this.invalidatedInlineKeys.add(normalized);
+      for (const k of [...this.previewCache.keys()]) {
+        if (k === recordKey || k.toLowerCase().includes(normalized)) {
+          this.previewCache.delete(k);
+        }
+      }
+      if (!rehydrateMounted) {
+        return;
+      }
+      for (const entry of this.mounted.values()) {
+        if (entry.Key === recordKey || entry.Key.toLowerCase().includes(normalized)) {
+          entry.RequestSeq++;
+          entry.IsLoading = true;
+          entry.IsAllowed = false;
+          entry.Summary = BuildLoadingInboxRecordPreview(entry.Link, true);
+          this.syncCard(entry);
+          if (this.callbacks) {
+            void this.hydrateCard(entry);
+          }
+        }
+      }
+      return;
+    }
+
+    this.ignoreInlinePreloadedPreviews = true;
+    this.previewCache.clear();
+    if (!rehydrateMounted) {
+      return;
+    }
+    for (const entry of this.mounted.values()) {
+      entry.RequestSeq++;
+      entry.IsLoading = true;
+      entry.IsAllowed = false;
+      entry.Summary = BuildLoadingInboxRecordPreview(entry.Link, true);
+      this.syncCard(entry);
+      if (this.callbacks) {
+        void this.hydrateCard(entry);
+      }
+    }
   }
 
   public Destroy(): void {
@@ -110,7 +165,12 @@ export class InboxConnectedRecords {
     const slot = CreateEl(doc, 'div', 'mj-inbox-record-card-slot');
     slot.dataset['testid'] = `inbox-record-${link.ID}`;
 
+    const normalizedKeyLower = key.toLowerCase();
+    const isKeyInvalidated =
+      this.ignoreInlinePreloadedPreviews ||
+      [...this.invalidatedInlineKeys].some((inv) => normalizedKeyLower.includes(inv));
     const preloaded =
+      !isKeyInvalidated &&
       link.Preview &&
       link.EntityName === link.Preview.EntityName &&
       NormalizeInboxRecordKey(link.RecordID) === NormalizeInboxRecordKey(link.Preview.RecordID)
@@ -118,7 +178,7 @@ export class InboxConnectedRecords {
         : null;
     const cached = preloaded ?? this.previewCache.get(key) ?? null;
 
-    const initialSummary = cached ? cached.Summary : BuildLoadingInboxRecordPreview(link);
+    const initialSummary = cached ? cached.Summary : BuildLoadingInboxRecordPreview(link, isKeyInvalidated);
     const entry: MountedRecordCard = {
       Key: key,
       Link: link,
@@ -186,7 +246,7 @@ export class InboxConnectedRecords {
       entry.IsAllowed = false;
       entry.IsLoading = false;
       entry.Summary = {
-        ...BuildLoadingInboxRecordPreview(entry.Link),
+        ...BuildLoadingInboxRecordPreview(entry.Link, true),
         EntityIcon: 'fa-solid fa-circle-exclamation',
         StatusValue: 'Unavailable',
       };

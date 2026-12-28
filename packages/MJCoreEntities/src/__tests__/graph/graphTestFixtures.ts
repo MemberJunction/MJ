@@ -529,7 +529,16 @@ export class FakeGraphProvider implements IMetadataProvider, IRunViewProvider, I
      */
     public Reset(rows: Record<string, FakeRow[]>, specs: FakeEntitySpec[] = StandardEntitySpecs()): this {
         this.Entities = specs.map(makeEntity);
-        this.Rows = rows;
+        // Simulate SQL table DEFAULT NULL for ScopeEntityID/ScopeRecordID on full MJ: Graphs rows when omitted in mock fixtures
+        const normalizedRows: Record<string, FakeRow[]> = { ...rows };
+        if (Array.isArray(normalizedRows['MJ: Graphs'])) {
+            normalizedRows['MJ: Graphs'] = normalizedRows['MJ: Graphs'].map((g) => ({
+                ScopeEntityID: null,
+                ScopeRecordID: null,
+                ...g,
+            }));
+        }
+        this.Rows = normalizedRows;
         this.HiddenFor = {};
         this.ReadLog = [];
         this.QueryLog = [];

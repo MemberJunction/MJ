@@ -10,8 +10,9 @@ import {
   ViewChild,
   inject,
 } from '@angular/core';
+import { BaseEntity, type BaseEntityEvent } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
-import { UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { MJEventType, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
   ApplyLayoutPrefsToInboxUserSettings,
@@ -37,6 +38,7 @@ import {
   type InboxThreadActionKind,
   type InboxThreadModel,
   type InboxUserSettings,
+  type InboxUserViewModel,
   type InboxViewKey,
   type InboxWorkspaceData,
   type InboxWorkspaceLayoutPrefs,
@@ -50,12 +52,15 @@ export interface InboxWorkspaceNotificationEvent {
 
 /** `MJ: User Settings` key storing Triage Plan rollback snapshots. */
 const INBOX_TRIAGE_PLAN_SNAPSHOTS_SETTING_KEY = 'Inbox/TriagePlanSnapshots';
+/** Global event code raised on `MJGlobal` when a space/source permission grant is revoked. */
+const INBOX_SPACE_GRANT_REVOKED_EVENT_CODE = 'MJ:Inbox:SpaceGrantRevoked';
 import type { InboxWorkspaceControllerCallbacks } from '@memberjunction/inbox-core/dom';
 import { MJInboxWorkspaceComponent } from '@memberjunction/ng-inbox';
 import {
   DEFAULT_INBOX_PAGE_SIZE,
   InboxRemoteDataAdapter,
   RuleModelToServerJson,
+  ScrubRevokedThreadState,
 } from './inbox-remote-adapter';
 
 /**
@@ -100,17 +105,21 @@ export class MJInboxConnectedWorkspaceComponent
   private initialChannelID: string | null = null;
   private initialThreadID: string | null = null;
   private activeView: InboxViewKey = 'inbox';
+  private activeUserViewID: string | null = null;
   private activeChannelID: string | null = null;
   private activeSelectedThreadID: string | null = null;
   private isLoaded = false;
+  private hasEmittedWorkspaceLoaded = false;
   private isDestroyed = false;
   private isSyncingAll = false;
   private autoSyncTimer: ReturnType<typeof setInterval> | null = null;
   private autoSyncTimerIntervalSec = -1;
 
-  // Per-thread hydration sequence & in-flight map prevent cross-thread discards while dropping stale same-thread responses.
+  // Per-thread hydration sequence, global revocation epoch, & in-flight map prevent stale pre-revocation responses.
   private readonly hydrateSeqByThread = new UUIDMap<number>();
   private readonly activeHydrations = new UUIDMap<Promise<void>>();
+  private hydrationRevocationEpoch = 0;
+  private revocationSub: { unsubscribe: () => void } | null = null;
   private slotSeq = 0;
   /** Thread ID that `WorkspaceData.SlotContributions` belong to (`undefined` = none loaded; `null` = no thread selected). */
   private slotContributionsThreadID: string | null | undefined = undefined;
@@ -204,10 +213,48 @@ export class MJInboxConnectedWorkspaceComponent
 
   public async ngOnInit(): Promise<void> {
     this.WorkspaceCallbacks = this.buildCallbacks();
+    this.subscribeToSpaceGrantRevokedEvents();
     void this.loadLayoutPrefsFromUserSettings();
     void this.loadCategoriesForSettings();
     await this.Refresh();
     this.configureAutoSyncTimer();
+  }
+
+  private static readonly REVOCATION_GRANT_ENTITY_NAMES: ReadonlySet<string> = new Set([
+    'mj: inbox accounts',
+    'mj: graph permissions',
+    'mj: resource permissions',
+    'mj: user roles',
+    'mj: entity permissions',
+    'mj: user connected account bindings',
+  ]);
+
+  private subscribeToSpaceGrantRevokedEvents(): void {
+    this.revocationSub?.unsubscribe();
+    this.revocationSub = MJGlobal.Instance.GetEventListener().subscribe((event) => {
+      if (this.isDestroyed || !event || event.event !== MJEventType.ComponentEvent) return;
+      if (event.eventCode === INBOX_SPACE_GRANT_REVOKED_EVENT_CODE) {
+        const args = event.args as { UserID?: string | null } | undefined;
+        const currentUserId = this.resolveProvider()?.CurrentUser?.ID ?? null;
+        if (args?.UserID && currentUserId && !UUIDsEqual(args.UserID, currentUserId)) {
+          return;
+        }
+        this.InvalidatePreviewCache();
+        return;
+      }
+      // Listen to cross-worker / cross-session BaseEntity remote-invalidate, save, and delete push
+      // notifications delivered via MJ GraphQL/Redis subscriptions on grant/permission entities (R2-H10).
+      if (event.eventCode === BaseEntity.BaseEventCode) {
+        const beEvent = event.args as BaseEntityEvent | undefined;
+        if (!beEvent || (beEvent.type !== 'remote-invalidate' && beEvent.type !== 'save' && beEvent.type !== 'delete')) {
+          return;
+        }
+        const entityName = beEvent.baseEntity?.EntityInfo?.Name?.trim().toLowerCase() ?? '';
+        if (entityName && MJInboxConnectedWorkspaceComponent.REVOCATION_GRANT_ENTITY_NAMES.has(entityName)) {
+          this.InvalidatePreviewCache();
+        }
+      }
+    });
   }
 
   private resolveUserInfoEngine(): UserInfoEngine | null {
@@ -347,6 +394,8 @@ export class MJInboxConnectedWorkspaceComponent
 
   public ngOnDestroy(): void {
     this.isDestroyed = true;
+    this.revocationSub?.unsubscribe();
+    this.revocationSub = null;
     this.clearAutoSyncTimer();
   }
 
@@ -434,44 +483,98 @@ export class MJInboxConnectedWorkspaceComponent
    * no-op syncs perform zero state replacements, and coalesces list + selected detail updates
    * into a single `WorkspaceData` update when both change.
    */
-  private async refreshWorkspaceInPlace(): Promise<void> {
+  private async refreshWorkspaceInPlace(
+    replaceCurrentPage = false,
+    forceRehydrateSelected = false,
+  ): Promise<void> {
     const provider = this.resolveProvider();
     if (!provider || this.isDestroyed) return;
     const seq = ++this.viewQuerySeq;
+    const revEpoch = this.hydrationRevocationEpoch;
 
     try {
       const adapter = new InboxRemoteDataAdapter(provider);
-      const page = await adapter.ListThreadsForView(
-        this.activeView,
-        this.activeChannelID,
-        this.WorkspaceData.Accounts,
-        this.WorkspaceData.ChannelTypes,
-        0,
+      const usingUserView = Boolean(this.activeUserViewID);
+      // R7-M1: Refresh the full previously loaded page range (not a fixed 50-row page 0) so authorized
+      // paginated selections on page 2+ are preserved across invalidation!
+      const refreshLimit = Math.max(
         DEFAULT_INBOX_PAGE_SIZE,
+        this.currentPageOffset + DEFAULT_INBOX_PAGE_SIZE,
+        this.WorkspaceData.Threads.length,
       );
-      if (this.isDestroyed || seq !== this.viewQuerySeq) return;
+      const page = this.activeUserViewID
+        ? await adapter.ListThreadsForUserView(
+            this.activeUserViewID,
+            this.WorkspaceData.Accounts,
+            this.WorkspaceData.ChannelTypes,
+            0,
+            refreshLimit,
+            this.activeChannelID,
+          )
+        : await adapter.ListThreadsForView(
+            this.activeView,
+            this.activeChannelID,
+            this.WorkspaceData.Accounts,
+            this.WorkspaceData.ChannelTypes,
+            0,
+            refreshLimit,
+          );
+      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
 
-      this.currentPageOffset = 0;
-      const mergedThreads = this.mergeThreadLists(this.WorkspaceData.Threads, page.Threads);
+      this.currentPageOffset = Math.max(0, page.Threads.length - DEFAULT_INBOX_PAGE_SIZE);
+      const mergedThreads =
+        usingUserView || replaceCurrentPage
+          ? this.mergeOrderedUserViewThreads(this.WorkspaceData.Threads, page.Threads, false)
+          : this.mergeThreadLists(this.WorkspaceData.Threads, page.Threads);
       const selectedId = this.getCurrentSelectedThreadID();
+      // R7-M1: Only enforce list-absence short-circuit for custom MJ: User Views (R2-H3); on standard views
+      // ALWAYS independently revalidate selectedId via FetchThreadByID before ever changing selection!
       const hydratedSelection = selectedId
-        ? await this.resolveSelectedThreadUpdateInPlace(adapter, selectedId, mergedThreads)
+        ? await this.resolveSelectedThreadUpdateInPlace(
+            adapter,
+            selectedId,
+            mergedThreads,
+            usingUserView,
+            forceRehydrateSelected,
+          )
         : { Kind: 'none' as const };
-      if (this.isDestroyed || seq !== this.viewQuerySeq) return;
+      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
 
       if (hydratedSelection.Kind === 'missing') {
-        this.commitThreadsIfChanged(mergedThreads, page.TotalCount);
+        const scrubbedMissing = mergedThreads.map((t) =>
+          selectedId && UUIDsEqual(t.ID, selectedId) ? ScrubRevokedThreadState(t) : t,
+        );
+        this.commitThreadsIfChanged(scrubbedMissing, page.TotalCount);
         this.recoverFromMissingDeepLinkThread(selectedId!);
+        this.settlePendingInitializationIfNeeded(seq, revEpoch);
         return;
       }
 
+      const freshMerged =
+        usingUserView || replaceCurrentPage
+          ? this.mergeOrderedUserViewThreads(this.WorkspaceData.Threads, page.Threads, false)
+          : this.mergeThreadLists(this.WorkspaceData.Threads, page.Threads);
       const finalThreads = this.applyHydratedSelectionToList(
-        this.mergeThreadLists(this.WorkspaceData.Threads, page.Threads),
+        freshMerged,
         hydratedSelection,
+        usingUserView,
       );
       this.commitThreadsIfChanged(finalThreads, page.TotalCount);
-    } catch {
-      // Preserve currently loaded threads on transient silent sync refresh error.
+      if (usingUserView && selectedId && !finalThreads.some((t) => UUIDsEqual(t.ID, selectedId))) {
+        this.recoverFromMissingDeepLinkThread(selectedId);
+      } else if (forceRehydrateSelected && selectedId) {
+        void this.reloadSlotContributions(selectedId);
+      }
+      // R8-M1: Settle pending initialization and clear any stuck loading state once authorized rows commit!
+      this.settlePendingInitializationIfNeeded(seq, revEpoch);
+    } catch (err) {
+      // R8-M1: Never leave IsLoading stranded true if a replacement refresh after invalidation fails!
+      if (!this.isDestroyed && seq === this.viewQuerySeq && this.hydrationRevocationEpoch === revEpoch && this.WorkspaceData.IsLoading) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.LoadError = message;
+        this.WorkspaceData = { ...this.WorkspaceData, IsLoading: false, LoadError: message };
+        this.cdr.markForCheck();
+      }
     }
   }
 
@@ -490,13 +593,20 @@ export class MJInboxConnectedWorkspaceComponent
     adapter: InboxRemoteDataAdapter,
     selectedId: string,
     mergedThreads: ReadonlyArray<InboxThreadModel>,
+    strictViewMembership: boolean = false,
+    forceRehydrate: boolean = false,
   ): Promise<
     | { Kind: 'none' }
     | { Kind: 'missing' }
     | { Kind: 'updated'; Thread: InboxThreadModel }
   > {
     const candidate = mergedThreads.find((t) => UUIDsEqual(t.ID, selectedId));
-    if (!this.threadNeedsHydration(candidate)) {
+    // Under a custom MJ: User View, if the previously selected thread is absent from authoritative
+    // view results, trigger reselection instead of fetching and reinserting it (R2-H3).
+    if (strictViewMembership && !candidate) {
+      return { Kind: 'missing' };
+    }
+    if (!forceRehydrate && !this.threadNeedsHydration(candidate)) {
       return { Kind: 'none' };
     }
 
@@ -541,7 +651,7 @@ export class MJInboxConnectedWorkspaceComponent
       const errMsg = error instanceof Error ? error.message : String(error);
       return {
         Kind: 'updated',
-        Thread: { ...candidate, IsHydrated: false, HydrationError: errMsg },
+        Thread: ScrubRevokedThreadState(candidate, errMsg),
       };
     }
   }
@@ -551,15 +661,21 @@ export class MJInboxConnectedWorkspaceComponent
     selectionResult:
       | { Kind: 'none' }
       | { Kind: 'updated'; Thread: InboxThreadModel },
+    strictViewMembership: boolean = false,
   ): InboxThreadModel[] {
     if (selectionResult.Kind !== 'updated') {
       return threads;
     }
     const updated = selectionResult.Thread;
     const exists = threads.some((t) => UUIDsEqual(t.ID, updated.ID));
-    return exists
-      ? threads.map((t) => (UUIDsEqual(t.ID, updated.ID) ? updated : t))
-      : this.mergeThreadLists(threads, [updated]);
+    if (exists) {
+      return threads.map((t) => (UUIDsEqual(t.ID, updated.ID) ? updated : t));
+    }
+    // Never merge a thread absent from an authoritative custom MJ: User View back into the list (R2-H3).
+    if (strictViewMembership) {
+      return threads;
+    }
+    return this.mergeThreadLists(threads, [updated]);
   }
 
   private commitThreadsIfChanged(
@@ -572,15 +688,38 @@ export class MJInboxConnectedWorkspaceComponent
     );
     const nextFp = ComputeInboxThreadListFingerprint(nextThreads, nextTotalCount);
     if (prevFp === nextFp) {
+      if (this.WorkspaceData.IsLoading) {
+        this.WorkspaceData = { ...this.WorkspaceData, IsLoading: false };
+        this.cdr.markForCheck();
+      }
       return false;
     }
     this.WorkspaceData = {
       ...this.WorkspaceData,
       Threads: nextThreads,
       TotalThreadCount: nextTotalCount,
+      IsLoading: false,
     };
     this.cdr.markForCheck();
     return true;
+  }
+
+  /**
+   * Centralizes initial WorkspaceLoaded settlement and clears stuck IsLoading state whenever the latest
+   * authorized refresh or superseding view request completes after invalidation (R8-M1).
+   */
+  private settlePendingInitializationIfNeeded(seq: number, revEpoch: number): void {
+    if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) {
+      return;
+    }
+    if (this.WorkspaceData.IsLoading) {
+      this.WorkspaceData = { ...this.WorkspaceData, IsLoading: false };
+      this.cdr.markForCheck();
+    }
+    if (this.isLoaded && !this.hasEmittedWorkspaceLoaded) {
+      this.hasEmittedWorkspaceLoaded = true;
+      this.WorkspaceLoaded.emit(this.WorkspaceData);
+    }
   }
 
   /** Reload all channels, accounts, threads, rules, governance, and agent slots via RO-3. */
@@ -593,6 +732,12 @@ export class MJInboxConnectedWorkspaceComponent
       return;
     }
 
+    // R2-H10: Fence full workspace Refresh() against concurrent InvalidatePreviewCache() / view switches!
+    const seq = ++this.viewQuerySeq;
+    const revEpoch = this.hydrationRevocationEpoch;
+    this.slotSeq++;
+
+    this.workspaceComp?.InvalidatePreviewCache();
     this.slotContributionsThreadID = undefined;
     this.discardedThreadIds.Clear();
     this.WorkspaceData = {
@@ -607,6 +752,7 @@ export class MJInboxConnectedWorkspaceComponent
     try {
       const adapter = new InboxRemoteDataAdapter(provider);
       this.activeView = this.initialView;
+      this.activeUserViewID = null;
       this.activeChannelID = this.initialChannelID;
       this.currentPageOffset = 0;
 
@@ -615,6 +761,9 @@ export class MJInboxConnectedWorkspaceComponent
         ChannelTypeID: this.activeChannelID,
         Limit: DEFAULT_INBOX_PAGE_SIZE,
       });
+      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) {
+        return;
+      }
 
       // Determine the ACTUAL effective selected thread (not naively loaded.Threads[0]!)
       const effectiveSelectedId = this.resolveEffectiveSelectedThreadID(loaded.Threads);
@@ -639,10 +788,14 @@ export class MJInboxConnectedWorkspaceComponent
         await this.ensureThreadHydratedAndSlotsLoaded(effectiveSelectedId, false);
       }
 
-      if (!this.isDestroyed) {
+      if (!this.isDestroyed && seq === this.viewQuerySeq && this.hydrationRevocationEpoch === revEpoch) {
+        this.hasEmittedWorkspaceLoaded = true;
         this.WorkspaceLoaded.emit(this.WorkspaceData);
       }
     } catch (error) {
+      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) {
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       this.LoadError = message;
       this.WorkspaceData = {
@@ -667,6 +820,9 @@ export class MJInboxConnectedWorkspaceComponent
     const viewOrChannelChanged =
       nextView !== this.activeView || !UUIDsEqual(nextChannel, this.activeChannelID);
 
+    if (viewOrChannelChanged && nextView !== this.activeView) {
+      this.activeUserViewID = null;
+    }
     this.activeView = nextView;
     this.activeChannelID = nextChannel;
     if (state.SelectedThreadID !== undefined) {
@@ -697,7 +853,8 @@ export class MJInboxConnectedWorkspaceComponent
       this.clearSlotContributions();
     }
     if (effectiveSelectedId) {
-      void this.ensureThreadHydratedAndSlotsLoaded(effectiveSelectedId, false);
+      // Always revalidate live authorization on navigation/reopen instead of trusting stale cache (R2-H10).
+      void this.ensureThreadHydratedAndSlotsLoaded(effectiveSelectedId, true);
     } else {
       void this.reloadSlotContributions(null);
     }
@@ -714,6 +871,7 @@ export class MJInboxConnectedWorkspaceComponent
   public OnWorkspaceViewStateChanged(args: InboxViewStateChangedEventArgs): void {
     const viewOrChannelChanged =
       args.View !== this.activeView || !UUIDsEqual(args.ChannelID, this.activeChannelID);
+    const threadChanged = !UUIDsEqual(args.SelectedThreadID, this.activeSelectedThreadID);
     this.activeView = args.View;
     this.activeChannelID = args.ChannelID;
     this.activeSelectedThreadID = args.SelectedThreadID;
@@ -728,7 +886,8 @@ export class MJInboxConnectedWorkspaceComponent
       void this.loadThreadsForActiveView(false);
     }
     if (args.SelectedThreadID) {
-      void this.ensureThreadHydratedAndSlotsLoaded(args.SelectedThreadID, false);
+      // Re-verify authorization-sensitive Front Door context & record links whenever a thread is opened/reopened (R2-H10).
+      void this.ensureThreadHydratedAndSlotsLoaded(args.SelectedThreadID, threadChanged);
     } else {
       void this.reloadSlotContributions(null);
     }
@@ -797,26 +956,46 @@ export class MJInboxConnectedWorkspaceComponent
     const provider = this.resolveProvider();
     if (!provider) return;
     const seq = ++this.viewQuerySeq;
+    const revEpoch = this.hydrationRevocationEpoch;
     const startRow = append ? this.currentPageOffset + DEFAULT_INBOX_PAGE_SIZE : 0;
 
     try {
       const adapter = new InboxRemoteDataAdapter(provider);
-      const page = await adapter.ListThreadsForView(
-        this.activeView,
-        this.activeChannelID,
-        this.WorkspaceData.Accounts,
-        this.WorkspaceData.ChannelTypes,
-        startRow,
-        DEFAULT_INBOX_PAGE_SIZE,
-      );
-      if (this.isDestroyed || seq !== this.viewQuerySeq) return;
+      const page = this.activeUserViewID
+        ? await adapter.ListThreadsForUserView(
+            this.activeUserViewID,
+            this.WorkspaceData.Accounts,
+            this.WorkspaceData.ChannelTypes,
+            startRow,
+            DEFAULT_INBOX_PAGE_SIZE,
+            this.activeChannelID,
+          )
+        : await adapter.ListThreadsForView(
+            this.activeView,
+            this.activeChannelID,
+            this.WorkspaceData.Accounts,
+            this.WorkspaceData.ChannelTypes,
+            startRow,
+            DEFAULT_INBOX_PAGE_SIZE,
+          );
+      if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
 
       this.currentPageOffset = startRow;
-      const mergedThreads = this.mergeThreadLists(this.WorkspaceData.Threads, page.Threads);
-      this.commitThreadsIfChanged(mergedThreads, page.TotalCount);
+      // For custom MJ: User Views, replace the non-append view collection so unrelated prior-view
+      // threads never leak into the active view; preserve existing hydration only for threads in `page` (R1-H10).
+      const nextThreads = this.activeUserViewID
+        ? this.mergeOrderedUserViewThreads(this.WorkspaceData.Threads, page.Threads, append)
+        : this.mergeThreadLists(this.WorkspaceData.Threads, page.Threads);
+      this.commitThreadsIfChanged(nextThreads, page.TotalCount);
 
       if (!skipAutoHydrate) {
         const effectiveSelected = this.getCurrentSelectedThreadID();
+        if (this.activeUserViewID && effectiveSelected && !nextThreads.some((t) => UUIDsEqual(t.ID, effectiveSelected))) {
+          this.clearSlotContributions();
+          this.recoverFromMissingDeepLinkThread(effectiveSelected);
+          this.settlePendingInitializationIfNeeded(seq, revEpoch);
+          return;
+        }
         if (!this.slotBelongsToThread(effectiveSelected)) {
           this.clearSlotContributions();
         }
@@ -826,8 +1005,15 @@ export class MJInboxConnectedWorkspaceComponent
           await this.reloadSlotContributions(null);
         }
       }
-    } catch {
-      // Preserve currently loaded threads on transient view refresh error.
+      this.settlePendingInitializationIfNeeded(seq, revEpoch);
+    } catch (err) {
+      // R8-M1: Clear stuck loading state and expose error if the latest superseding view request fails!
+      if (!this.isDestroyed && seq === this.viewQuerySeq && this.hydrationRevocationEpoch === revEpoch && this.WorkspaceData.IsLoading) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.LoadError = message;
+        this.WorkspaceData = { ...this.WorkspaceData, IsLoading: false, LoadError: message };
+        this.cdr.markForCheck();
+      }
     }
   }
 
@@ -867,6 +1053,13 @@ export class MJInboxConnectedWorkspaceComponent
       return;
     }
 
+    // R5-M1: Check excluded custom-view membership BEFORE registering in activeHydrations so a
+    // synchronous early return can never leave a settled promise stuck in activeHydrations!
+    if (!existing && this.activeUserViewID) {
+      this.recoverFromMissingDeepLinkThread(threadID);
+      return;
+    }
+
     if (!forceRehydrate) {
       const inFlight = this.activeHydrations.Get(threadID);
       if (inFlight) {
@@ -877,10 +1070,18 @@ export class MJInboxConnectedWorkspaceComponent
 
     const seq = (this.hydrateSeqByThread.Get(threadID) ?? 0) + 1;
     this.hydrateSeqByThread.Set(threadID, seq);
+    const viewSeq = this.viewQuerySeq;
+    const revEpoch = this.hydrationRevocationEpoch;
 
-    const run = this.executeThreadHydration(provider, threadID, existing ?? null, seq);
+    const run = this.executeThreadHydration(provider, threadID, existing ?? null, seq, viewSeq, revEpoch);
     this.activeHydrations.Set(threadID, run);
-    await run;
+    try {
+      await run;
+    } finally {
+      if (this.activeHydrations.Get(threadID) === run) {
+        this.activeHydrations.Delete(threadID);
+      }
+    }
   }
 
   private async executeThreadHydration(
@@ -888,6 +1089,8 @@ export class MJInboxConnectedWorkspaceComponent
     threadID: string,
     existing: InboxThreadModel | null,
     seq: number,
+    capturedViewSeq: number,
+    capturedRevEpoch: number,
   ): Promise<void> {
     const adapter = new InboxRemoteDataAdapter(provider);
     const internalDomains = this.WorkspaceData.Governance.EffectivePolicy.InternalDomains;
@@ -898,16 +1101,29 @@ export class MJInboxConnectedWorkspaceComponent
           this.WorkspaceData.Accounts,
           internalDomains,
         );
-        if (this.isDestroyed || this.hydrateSeqByThread.Get(threadID) !== seq) return;
+        if (
+          this.isDestroyed ||
+          this.hydrateSeqByThread.Get(threadID) !== seq ||
+          this.viewQuerySeq !== capturedViewSeq ||
+          this.hydrationRevocationEpoch !== capturedRevEpoch
+        ) {
+          return;
+        }
         const existsNow = this.WorkspaceData.Threads.some((t) => UUIDsEqual(t.ID, threadID));
+        if (!existsNow) {
+          // Never reinsert a thread that was excluded by a view switch or refresh (R2-H3).
+          return;
+        }
         this.WorkspaceData = {
           ...this.WorkspaceData,
-          Threads: existsNow
-            ? this.WorkspaceData.Threads.map((t) => (UUIDsEqual(t.ID, threadID) ? hydrated : t))
-            : this.mergeThreadLists(this.WorkspaceData.Threads, [hydrated]),
+          Threads: this.WorkspaceData.Threads.map((t) => (UUIDsEqual(t.ID, threadID) ? hydrated : t)),
         };
         this.cdr.markForCheck();
       } else {
+        if (this.activeUserViewID) {
+          this.recoverFromMissingDeepLinkThread(threadID);
+          return;
+        }
         // Deep link or search hit outside the currently loaded page -> fetch directly by ID!
         const fetched = await adapter.FetchThreadByID(
           threadID,
@@ -915,7 +1131,14 @@ export class MJInboxConnectedWorkspaceComponent
           this.WorkspaceData.ChannelTypes,
           internalDomains,
         );
-        if (this.isDestroyed || this.hydrateSeqByThread.Get(threadID) !== seq) return;
+        if (
+          this.isDestroyed ||
+          this.hydrateSeqByThread.Get(threadID) !== seq ||
+          this.viewQuerySeq !== capturedViewSeq ||
+          this.hydrationRevocationEpoch !== capturedRevEpoch
+        ) {
+          return;
+        }
         if (!fetched) {
           this.recoverFromMissingDeepLinkThread(threadID);
           return;
@@ -933,7 +1156,7 @@ export class MJInboxConnectedWorkspaceComponent
         this.WorkspaceData = {
           ...this.WorkspaceData,
           Threads: this.WorkspaceData.Threads.map((t) =>
-            UUIDsEqual(t.ID, threadID) ? { ...t, IsHydrated: false, HydrationError: errMsg } : t,
+            UUIDsEqual(t.ID, threadID) ? ScrubRevokedThreadState(t, errMsg) : t,
           ),
         };
         this.cdr.markForCheck();
@@ -987,10 +1210,11 @@ export class MJInboxConnectedWorkspaceComponent
       this.clearSlotContributions();
     }
     const seq = ++this.slotSeq;
+    const revEpoch = this.hydrationRevocationEpoch;
     try {
       const adapter = new InboxRemoteDataAdapter(provider);
       const nextSlots = await adapter.LoadSlotContributions(threadID);
-      if (this.isDestroyed || seq !== this.slotSeq) return;
+      if (this.isDestroyed || seq !== this.slotSeq || this.hydrationRevocationEpoch !== revEpoch) return;
       if (!this.sameSelectedThread(threadID, this.getCurrentSelectedThreadID())) return;
       this.slotContributionsThreadID = threadID;
       this.WorkspaceData = {
@@ -1000,7 +1224,7 @@ export class MJInboxConnectedWorkspaceComponent
       };
       this.cdr.markForCheck();
     } catch {
-      if (this.isDestroyed || seq !== this.slotSeq) return;
+      if (this.isDestroyed || seq !== this.slotSeq || this.hydrationRevocationEpoch !== revEpoch) return;
       const currentSelected = this.getCurrentSelectedThreadID();
       if (!this.slotBelongsToThread(currentSelected)) {
         this.clearSlotContributions();
@@ -1057,6 +1281,7 @@ export class MJInboxConnectedWorkspaceComponent
                 RecordLinks: existing.RecordLinks,
                 EntityReferences: existing.EntityReferences,
                 AudienceHash: existing.AudienceHash,
+                FrontDoorContext: existing.FrontDoorContext ?? null,
                 IsHydrated: true,
                 HydrationError: null,
               }
@@ -1530,7 +1755,16 @@ export class MJInboxConnectedWorkspaceComponent
         return res;
       },
       OnTriageThread: async (threadID) => {
+        // R2-H10: Fence outstanding triage calls against permission revocation and respect explicit null clears!
+        const revEpoch = this.hydrationRevocationEpoch;
         const res = await getAdapter().TriageThread(threadID);
+        if (this.isDestroyed || this.hydrationRevocationEpoch !== revEpoch) {
+          return {
+            Success: false,
+            ThreadID: threadID,
+            ErrorMessage: 'Discarded stale triage response after permission revocation.',
+          };
+        }
         if (res.Success) {
           this.WorkspaceData = {
             ...this.WorkspaceData,
@@ -1538,10 +1772,10 @@ export class MJInboxConnectedWorkspaceComponent
               UUIDsEqual(t.ID, threadID)
                 ? {
                     ...t,
-                    TriagePriority: res.Priority ?? t.TriagePriority ?? null,
-                    TriageCategoryName: res.CategoryName ?? t.TriageCategoryName ?? null,
-                    TriageSummary: res.Summary ?? t.TriageSummary ?? null,
-                    TriageProvenance: res.Provenance ?? t.TriageProvenance ?? null,
+                    TriagePriority: res.Priority !== undefined ? res.Priority : (t.TriagePriority ?? null),
+                    TriageCategoryName: res.CategoryName !== undefined ? res.CategoryName : (t.TriageCategoryName ?? null),
+                    TriageSummary: res.Summary !== undefined ? res.Summary : (t.TriageSummary ?? null),
+                    TriageProvenance: res.Provenance !== undefined ? res.Provenance : (t.TriageProvenance ?? null),
                     NeedsReply: res.NeedsReply !== undefined ? res.NeedsReply : t.NeedsReply,
                     Tags:
                       res.SuggestedTags && res.SuggestedTags.length > 0
@@ -1686,8 +1920,137 @@ export class MJInboxConnectedWorkspaceComponent
       OnLoadMoreThreads: () => this.loadThreadsForActiveView(true),
       OnRetryLoad: () => this.Refresh(),
       OnRetryHydrateThread: (threadID) => this.ensureThreadHydratedAndSlotsLoaded(threadID, true),
+      OnConfirmSenderCandidate: async (request) => {
+        const res = await getAdapter().ConfirmSenderCandidate(request);
+        if (res.Success) {
+          this.workspaceComp?.InvalidatePreviewCache();
+          await this.ensureThreadHydratedAndSlotsLoaded(request.ThreadID, true);
+        }
+        return res;
+      },
+      OnSelectUserView: async (view: InboxUserViewModel | null) => {
+        this.activeUserViewID = view?.ID ?? null;
+        if (view) {
+          await this.loadThreadsForUserView(view.ID);
+        } else {
+          await this.loadThreadsForActiveView(false);
+        }
+      },
+      OnSaveUserView: async (request) => {
+        const res = await getAdapter().SaveUserView(request);
+        if (res.Success && res.View) {
+          const existing = [...(this.WorkspaceData.UserViews ?? [])];
+          const idx = existing.findIndex((v) => UUIDsEqual(v.ID, res.View!.ID));
+          if (idx >= 0) existing[idx] = res.View;
+          else existing.push(res.View);
+          this.WorkspaceData = { ...this.WorkspaceData, UserViews: existing };
+          this.cdr.markForCheck();
+        }
+        return res;
+      },
+      OnDeleteUserView: async (userViewID) => {
+        const res = await getAdapter().DeleteUserView(userViewID);
+        if (res.Success) {
+          const remaining = (this.WorkspaceData.UserViews ?? []).filter(
+            (v) => !UUIDsEqual(v.ID, userViewID),
+          );
+          const deletedActive = Boolean(this.activeUserViewID && UUIDsEqual(this.activeUserViewID, userViewID));
+          if (deletedActive) {
+            this.activeUserViewID = null;
+          }
+          this.WorkspaceData = { ...this.WorkspaceData, UserViews: remaining };
+          this.cdr.markForCheck();
+          if (deletedActive) {
+            await this.loadThreadsForActiveView(false);
+          }
+        }
+        return res;
+      },
       // Intentionally omit OnRegisterDownstreamPlugin so the Channel Registry hides the unpersisted registration tab (F-16).
     };
+  }
+
+  /**
+   * Full permission-revocation invalidation across the entire client thread model (R1-H20):
+   * evicts browser previewCache, strips cached `IsHydrated`, `FrontDoorContext`, and inline
+   * `link.Preview` snapshots on every thread so reopening a previously hydrated thread ALWAYS
+   * hits the server for live authorization, and immediately re-hydrates the open thread.
+   */
+  public InvalidatePreviewCache(recordKey?: string): void {
+    this.hydrationRevocationEpoch++;
+    // R2-H10: Invalidate ALL outstanding list/refresh AND slot queries so late pre-revocation responses can never restore scrubbed state!
+    this.viewQuerySeq++;
+    this.slotSeq++;
+    for (const key of Array.from(this.hydrateSeqByThread.Keys())) {
+      this.hydrateSeqByThread.Set(key, (this.hydrateSeqByThread.Get(key) ?? 0) + 1);
+    }
+    this.activeHydrations.Clear();
+    this.workspaceComp?.InvalidatePreviewCache(recordKey);
+    const scrubbedThreads = this.WorkspaceData.Threads.map((t) => ScrubRevokedThreadState(t));
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      Threads: scrubbedThreads,
+      SlotContributions: [],
+      SlotContributionsThreadID: undefined,
+    };
+    this.slotContributionsThreadID = undefined;
+    this.cdr.markForCheck();
+    // R8-M1: If invalidation occurred while initial full workspace load was still in flight, start a fresh
+    // full Refresh() under the new revocation epoch so accounts, channels, governance, isLoaded, IsLoading,
+    // and WorkspaceLoaded settle cleanly instead of stranding initialization!
+    if (!this.isLoaded) {
+      void this.Refresh();
+      return;
+    }
+    // R6-M2: Single-flight authorized visible-page refresh + forced selected-thread rehydration & slot reload
+    // (eliminates parallel GetThread races while restoring all still-authorized non-selected rows!).
+    void this.refreshWorkspaceInPlace(true, Boolean(this.activeSelectedThreadID));
+  }
+
+  private mergeOrderedUserViewThreads(
+    existing: ReadonlyArray<InboxThreadModel>,
+    incoming: ReadonlyArray<InboxThreadModel>,
+    append: boolean,
+  ): InboxThreadModel[] {
+    const existingById = new Map<string, InboxThreadModel>();
+    for (const t of existing) {
+      existingById.set(t.ID.toLowerCase(), t);
+    }
+    const hydrateCarry = (next: InboxThreadModel): InboxThreadModel => {
+      const prev = existingById.get(next.ID.toLowerCase());
+      if (!prev) return next;
+      const preserved = this.preserveChannelProvenance(prev, next);
+      if (prev.IsHydrated && !preserved.IsHydrated && prev.LastActivityAt === preserved.LastActivityAt && prev.MessageCount === preserved.MessageCount) {
+        return {
+          ...preserved,
+          Messages: prev.Messages,
+          EntityLinks: prev.EntityLinks,
+          RecordLinks: prev.RecordLinks,
+          EntityReferences: prev.EntityReferences,
+          AudienceHash: prev.AudienceHash,
+          FrontDoorContext: prev.FrontDoorContext ?? null,
+          IsHydrated: true,
+        };
+      }
+      return preserved;
+    };
+    if (!append) {
+      return incoming.map(hydrateCarry);
+    }
+    const out = [...existing];
+    const seen = new Set(out.map((t) => t.ID.toLowerCase()));
+    for (const next of incoming) {
+      const key = next.ID.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(hydrateCarry(next));
+    }
+    return out;
+  }
+
+  private async loadThreadsForUserView(userViewID: string): Promise<void> {
+    this.activeUserViewID = userViewID;
+    await this.loadThreadsForActiveView(false);
   }
 }
 

@@ -75,10 +75,13 @@
       "RoleID": "@lookup:MJ: Roles.Name=UI",
       "Type": "Allow",
       "CanRead": true,
-      "CanCreate": false,
-      "CanUpdate": false,
-      "CanDelete": false,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graphs"
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graphs",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Graphs Only",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Graphs Only",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Graphs Only"
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graphs&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
@@ -136,10 +139,13 @@
       "RoleID": "@lookup:MJ: Roles.Name=UI",
       "Type": "Allow",
       "CanRead": true,
-      "CanCreate": false,
-      "CanUpdate": false,
-      "CanDelete": false,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Concepts"
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Concepts",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Graph Concepts Only",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Graph Concepts Only",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Graph Concepts Only"
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Concepts&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
@@ -197,10 +203,13 @@
       "RoleID": "@lookup:MJ: Roles.Name=UI",
       "Type": "Allow",
       "CanRead": true,
-      "CanCreate": false,
-      "CanUpdate": false,
-      "CanDelete": false,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Edges"
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Edges",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Graph Edges Only",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Graph Edges Only",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Graph Edges Only"
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Edges&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"

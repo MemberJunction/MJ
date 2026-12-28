@@ -33,7 +33,12 @@ import {
 import type {
   InboxAttachmentContentResult,
   InboxAttachmentModel,
+  InboxConfirmSenderCandidateRequest,
+  InboxConfirmSenderCandidateResult,
+  InboxCrossSystemDiscrepancyModel,
   InboxEntityLinkModel,
+  InboxSenderDisambiguationModel,
+  InboxSenderFactStripModel,
   InboxExecuteProviderActionRequest,
   InboxExecuteProviderActionResult,
   InboxExplainThreadTriageResult,
@@ -143,6 +148,10 @@ export interface InboxThreadDetailControllerOptions {
   OnToggleMessageReaction?: (request: InboxToggleReactionRequest) => Promise<InboxToggleReactionResult>;
   /** Lazily resolve a cached external user profile avatar URL for `(accountID, userIdentifier)`. */
   OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
+  /** Optional callback confirming a candidate in the inline sender disambiguation picker ("Which Maya Chen?"). */
+  OnConfirmSenderCandidate?: (
+    request: InboxConfirmSenderCandidateRequest,
+  ) => Promise<InboxConfirmSenderCandidateResult>;
   /** Optional notification hook surfaced when a reaction toggle fails (e.g. missing ChatMessage.Send). */
   OnNotifyError?: (message: string) => void;
 }
@@ -168,6 +177,7 @@ export class MJInboxThreadDetailController {
   private lightCanvasMessageIds = new Set<string>();
   /** Attachment keys (`messageID:attachmentID`) currently downloading bytes from the server. */
   private downloadingAttachmentKeys = new Set<string>();
+  private confirmingSenderCandidateKey: string | null = null;
   /** Per-message expand/collapse overrides for multi-message threads (older messages auto-collapse by default). */
   private messageExpandedOverrides = new Map<string, boolean>();
   private triagingThreadIds = new Set<string>();
@@ -177,6 +187,7 @@ export class MJInboxThreadDetailController {
   private provenancePopoverOpen = false;
   private provenanceLoading = false;
   private explainedThreadResult: InboxExplainThreadTriageResult | null = null;
+  private explainRevocationEpoch = 0;
   private executingActionKey: string | null = null;
   private confirmingActionKey: string | null = null;
   private provenanceActionFeedback: { Text: string; IsError: boolean } | null = null;
@@ -254,7 +265,20 @@ export class MJInboxThreadDetailController {
     const nextId = next.Thread !== undefined ? (next.Thread?.ID ?? null) : prevId;
     const sameThread = prevId === null && nextId === null ? true : InboxIdsEqual(prevId, nextId);
     this.options = { ...this.options, ...next };
+    let clearedExplainCache = false;
+    if (sameThread && next.Thread !== undefined && next.Thread?.TriageProvenance === null) {
+      // R2-H10: Explicit provenance clearing on the active thread invalidates any cached explanation immediately
+      // and forces a DOM re-render even if the underlying thread fingerprint already had null provenance!
+      clearedExplainCache = this.explainedThreadResult !== null || this.provenanceLoading;
+      this.explainRevocationEpoch++;
+      this.explainedThreadResult = null;
+      this.provenanceLoading = false;
+    }
     if (!sameThread) {
+      // Trap 5 defense: switching or reopening a thread must NEVER serve stale cached record previews across permission revocations.
+      this.explainRevocationEpoch++;
+      this.records.ClearPreviewCache();
+      this.confirmingSenderCandidateKey = null;
       this.participantsPopoverOpen = false;
       this.provenancePopoverOpen = false;
       this.provenanceLoading = false;
@@ -270,6 +294,7 @@ export class MJInboxThreadDetailController {
     const nextFingerprint = this.computeDetailRenderFingerprint();
     const nextInspectorHost = this.options.InspectorHost ?? null;
     if (
+      !clearedExplainCache &&
       sameThread &&
       this.contentHostEl &&
       this.lastDetailRenderFingerprint !== null &&
@@ -306,8 +331,52 @@ export class MJInboxThreadDetailController {
       Boolean(this.options.OnOpenTriageSettings),
       Boolean(this.options.OnExecuteProviderAction),
       Boolean(this.options.OnResolveParticipantAvatar),
+      Boolean(this.options.OnConfirmSenderCandidate),
+      this.confirmingSenderCandidateKey ?? '',
       isDarkTheme,
     ]);
+  }
+
+  /** Invalidate cached right-rail record previews (e.g. on refresh or `SpaceGrantRevoked`). */
+  public InvalidatePreviewCache(recordKey?: string): void {
+    // R2-H10: Increment revocation epoch and clear cached triage explanation so withdrawn reasoning NEVER survives!
+    this.explainRevocationEpoch++;
+    const hadExplainCache = this.explainedThreadResult !== null || this.provenancePopoverOpen;
+    this.explainedThreadResult = null;
+    this.provenanceLoading = false;
+    const thread = this.options.Thread;
+    const stripMatchingPreview = (link: InboxEntityLinkModel): InboxEntityLinkModel => {
+      if (!link.Preview) return link;
+      if (recordKey && recordKey.trim()) {
+        const keyLower = `${link.EntityName}|${link.RecordID}`.toLowerCase();
+        if (!keyLower.includes(recordKey.trim().toLowerCase())) {
+          return link;
+        }
+      }
+      const { Preview: _stripped, ...rest } = link;
+      return rest;
+    };
+
+    const willReRender = Boolean(
+      thread && (hadExplainCache || (!recordKey ? thread.FrontDoorContext != null || thread.TriageProvenance != null : false)),
+    );
+    this.records.InvalidatePreviewCache(recordKey, !willReRender);
+    // Clear cached FrontDoorContext, TriageProvenance, and inline preloaded link previews immediately so
+    // withdrawn facts/discrepancies/reasoning vanish before fresh server re-verification completes (R1-H20, R2-H10).
+    if (thread) {
+      const nextThread: InboxThreadModel = {
+        ...thread,
+        ...(!recordKey ? { FrontDoorContext: null, TriageProvenance: null } : {}),
+        EntityLinks: thread.EntityLinks?.map(stripMatchingPreview),
+        Messages: thread.Messages?.map((m) =>
+          m.EntityLinks ? { ...m, EntityLinks: m.EntityLinks.map(stripMatchingPreview) } : m,
+        ),
+      };
+      this.options = { ...this.options, Thread: nextThread };
+      if (willReRender) {
+        this.Render();
+      }
+    }
   }
 
   /** Close the active universal record preview popover and invalidate any in-flight preview loads. */
@@ -506,6 +575,10 @@ export class MJInboxThreadDetailController {
     this.listeners.Add(close, 'click', () => this.toggleInspector(true));
     section.appendChild(head);
     head.appendChild(close);
+    const railDiscrepancies = thread?.FrontDoorContext?.Discrepancies ?? [];
+    if (railDiscrepancies.length > 0 && !this.options.InspectorCollapsed) {
+      section.appendChild(this.buildDiscrepancyBadges(doc, railDiscrepancies, 'inbox-rail-discrepancies'));
+    }
     if (!links.length) {
       const empty = CreateEl(doc, 'div', 'mj-inbox-record-empty');
       empty.append(CreateEl(doc, 'i', 'fa-solid fa-link'), CreateEl(doc, 'span', undefined,
@@ -553,6 +626,18 @@ export class MJInboxThreadDetailController {
     if (participantStack) {
       header.appendChild(participantStack);
     }
+
+    // Phase 1 Deterministic Front Door ($0, <150ms, 0px when unverified/resolved):
+    const frontDoor = thread.FrontDoorContext;
+    if (frontDoor?.SenderDisambiguation && frontDoor.SenderDisambiguation.Candidates.length >= 1) {
+      header.appendChild(this.buildSenderDisambiguationPicker(doc, thread, frontDoor.SenderDisambiguation));
+    } else if (frontDoor?.SenderFactStrip) {
+      header.appendChild(this.buildSenderFactStrip(doc, frontDoor.SenderFactStrip));
+    }
+    if (frontDoor?.Discrepancies && frontDoor.Discrepancies.length > 0) {
+      header.appendChild(this.buildDiscrepancyBadges(doc, frontDoor.Discrepancies, 'inbox-discrepancy-badges'));
+    }
+
     header.appendChild(this.buildMetadata(doc, thread));
 
     const tagBar = this.buildTagBar(doc, thread);
@@ -567,7 +652,9 @@ export class MJInboxThreadDetailController {
       thread.TriageSummary ||
       thread.TriageProvenance
     ) {
-      header.appendChild(this.buildTriageStrip(doc, thread));
+      if (!(thread.HydrationError && !thread.IsHydrated)) {
+        header.appendChild(this.buildTriageStrip(doc, thread));
+      }
     }
 
     // Surface attachments from multi-message threads directly in the header so files on
@@ -761,6 +848,166 @@ export class MJInboxThreadDetailController {
       });
     }
 
+    return wrap;
+  }
+
+  private buildSenderFactStrip(doc: Document, strip: InboxSenderFactStripModel): HTMLElement {
+    const bar = CreateEl(doc, 'div', 'mj-inbox-sender-fact-strip');
+    bar.dataset['testid'] = 'inbox-sender-fact-strip';
+    bar.dataset['verification'] = strip.VerificationState.toLowerCase();
+
+    const icon = CreateEl(
+      doc,
+      'i',
+      strip.VerificationState === 'Confirmed'
+        ? 'fa-solid fa-circle-check mj-inbox-sender-fact-icon'
+        : 'fa-solid fa-user-check mj-inbox-sender-fact-icon',
+    );
+    icon.setAttribute('aria-hidden', 'true');
+
+    const linkBtn = CreateBtn(doc, 'mj-inbox-sender-fact-btn', '', 'inbox-sender-fact-open');
+    linkBtn.title = `Open verified ${strip.EntityName} record`;
+    linkBtn.append(icon, CreateEl(doc, 'span', 'mj-inbox-sender-fact-text', strip.SummaryLine));
+    this.listeners.Add(linkBtn, 'click', (ev) => {
+      const me = ev as MouseEvent;
+      this.options.OnRecordOpenRequested?.(
+        new RecordOpenRequestedEventArgs(
+          strip.EntityName,
+          strip.RecordID,
+          strip.EntityID,
+          Boolean(me.metaKey || me.ctrlKey),
+        ),
+      );
+    });
+    bar.appendChild(linkBtn);
+    return bar;
+  }
+
+  private buildSenderDisambiguationPicker(
+    doc: Document,
+    thread: InboxThreadModel,
+    disambiguation: InboxSenderDisambiguationModel,
+  ): HTMLElement {
+    const box = CreateEl(doc, 'div', 'mj-inbox-disambiguation');
+    box.dataset['testid'] = 'inbox-sender-disambiguation';
+
+    const titleRow = CreateEl(doc, 'div', 'mj-inbox-disambiguation-head');
+    const icon = CreateEl(doc, 'i', 'fa-solid fa-users-viewfinder');
+    icon.setAttribute('aria-hidden', 'true');
+    titleRow.append(
+      icon,
+      CreateEl(doc, 'span', 'mj-inbox-disambiguation-prompt', disambiguation.Prompt),
+      CreateEl(
+        doc,
+        'span',
+        'mj-inbox-disambiguation-hint',
+        disambiguation.Candidates.length === 1 ? 'Confirm sender match' : 'Pick once to confirm',
+      ),
+    );
+    box.appendChild(titleRow);
+
+    const chips = CreateEl(doc, 'div', 'mj-inbox-disambiguation-choices');
+    for (const candidate of disambiguation.Candidates) {
+      const candidateKey = `${candidate.EntityID}:${candidate.RecordID}`;
+      const isBusy = this.confirmingSenderCandidateKey !== null;
+      const chip = CreateBtn(
+        doc,
+        'mj-inbox-disambiguation-chip',
+        '',
+        `inbox-disambiguate-${candidate.RecordID}`,
+      );
+      chip.disabled = isBusy || !this.options.OnConfirmSenderCandidate;
+      chip.append(
+        CreateEl(doc, 'span', 'mj-inbox-disambiguation-name', candidate.DisplayName),
+        CreateEl(
+          doc,
+          'span',
+          'mj-inbox-disambiguation-sub',
+          candidate.Subtitle ? `${candidate.Subtitle} · ${candidate.EntityName}` : candidate.EntityName,
+        ),
+      );
+      this.listeners.Add(chip, 'click', () => {
+        void this.handleConfirmSenderCandidate(thread.ID, disambiguation.MessageID, candidate.EntityID, candidate.RecordID, candidateKey);
+      });
+      chips.appendChild(chip);
+    }
+    box.appendChild(chips);
+    return box;
+  }
+
+  private async handleConfirmSenderCandidate(
+    threadId: string,
+    messageId: string,
+    entityId: string,
+    recordId: string,
+    candidateKey: string,
+  ): Promise<void> {
+    if (!this.options.OnConfirmSenderCandidate || this.confirmingSenderCandidateKey) return;
+    this.confirmingSenderCandidateKey = candidateKey;
+    this.Render();
+    try {
+      const res = await this.options.OnConfirmSenderCandidate({
+        ThreadID: threadId,
+        MessageID: messageId,
+        EntityID: entityId,
+        RecordID: recordId,
+      });
+      if (!res.Success) {
+        this.options.OnNotifyError?.(res.ErrorMessage ?? 'Unable to confirm sender record.');
+      } else if (res.FrontDoorContext && this.options.Thread && InboxIdsEqual(this.options.Thread.ID, threadId)) {
+        this.options = {
+          ...this.options,
+          Thread: { ...this.options.Thread, FrontDoorContext: res.FrontDoorContext },
+        };
+        this.records.InvalidatePreviewCache();
+      }
+    } catch (err) {
+      this.options.OnNotifyError?.(err instanceof Error ? err.message : String(err));
+    } finally {
+      this.confirmingSenderCandidateKey = null;
+      if (!this.isDestroyed) this.Render();
+    }
+  }
+
+  private buildDiscrepancyBadges(
+    doc: Document,
+    discrepancies: ReadonlyArray<InboxCrossSystemDiscrepancyModel>,
+    testId: string,
+  ): HTMLElement {
+    const wrap = CreateEl(doc, 'div', 'mj-inbox-discrepancies');
+    wrap.dataset['testid'] = testId;
+    for (const d of discrepancies) {
+      const badge = CreateEl(doc, 'div', 'mj-inbox-discrepancy-badge');
+      badge.dataset['testid'] = `inbox-discrepancy-${d.FieldKey}`;
+      const icon = CreateEl(doc, 'i', 'fa-solid fa-triangle-exclamation');
+      icon.setAttribute('aria-hidden', 'true');
+      const label = CreateEl(doc, 'span', 'mj-inbox-discrepancy-label', d.Summary);
+      badge.append(icon, label);
+      const sourcesWrap = CreateEl(doc, 'span', 'mj-inbox-discrepancy-sources');
+      for (const src of d.Sources) {
+        const srcBtn = CreateBtn(
+          doc,
+          'mj-inbox-discrepancy-source-btn',
+          `${src.EntityName}: ${src.Value}`,
+          `inbox-discrepancy-src-${src.RecordID}`,
+        );
+        srcBtn.title = `Inspect ${src.DisplayName} in ${src.EntityName}`;
+        this.listeners.Add(srcBtn, 'click', (ev) => {
+          const me = ev as MouseEvent;
+          this.options.OnRecordOpenRequested?.(
+            new RecordOpenRequestedEventArgs(
+              src.EntityName,
+              src.RecordID,
+              src.EntityID,
+              Boolean(me.metaKey || me.ctrlKey),
+            ),
+          );
+        });
+        sourcesWrap.appendChild(srcBtn);
+      }
+      badge.appendChild(sourcesWrap);
+      wrap.appendChild(badge);
+    }
     return wrap;
   }
 
@@ -1259,17 +1506,24 @@ export class MJInboxThreadDetailController {
     if (this.explainedThreadResult && InboxIdsEqual(this.explainedThreadResult.ThreadID, threadID)) {
       return;
     }
+    const revEpoch = this.explainRevocationEpoch;
     this.provenanceLoading = true;
     this.Render();
     try {
       const res = await this.options.OnExplainThreadTriage(threadID);
-      if (!this.isDestroyed && InboxIdsEqual(this.options.Thread?.ID, threadID)) {
+      if (
+        !this.isDestroyed &&
+        revEpoch === this.explainRevocationEpoch &&
+        InboxIdsEqual(this.options.Thread?.ID, threadID)
+      ) {
         this.explainedThreadResult = res;
       }
     } catch {
       // Keep thread-level provenance visible if explain call fails transiently.
     } finally {
-      this.provenanceLoading = false;
+      if (revEpoch === this.explainRevocationEpoch) {
+        this.provenanceLoading = false;
+      }
       if (!this.isDestroyed && this.container) {
         this.Render();
       }
@@ -1406,7 +1660,8 @@ export class MJInboxThreadDetailController {
       }
       errBox.appendChild(row);
       list.appendChild(errBox);
-      if (thread.Messages.length === 0) {
+      // Never render stale previously cached messages when live reauthorization/hydration failed (R2-H10).
+      if (!thread.IsHydrated || thread.Messages.length === 0) {
         return list;
       }
     }
