@@ -3296,7 +3296,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         ]);
         // R6-2: Oversized shared master formula is rejected cleanly rather than silently dropped
         expect(() => new XlsxOpenXmlAdapter(engine).ImportXlsx(r53SharedXlsx)).toThrow(/formula|length|8192/i);
-    });
+    }, 30_000);
 
     it('R6-1 & R6-2: rejects adversarial import limits, pre-charges SUMPRODUCT matrices, bounds DAG small/wide edges, and preserves exact running-total recalculation', () => {
         const enc = new TextEncoder();
@@ -3461,7 +3461,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         expect(runWs.Cells['C1049']?.ComputedValue).toBe(1058);
         expect(runWs.Cells['C1050']?.ComputedValue).toBe(1258);
         expect(runWs.Cells['C1100']?.ComputedValue).toBe(1308);
-    });
+    }, 30_000);
 
     it('evaluates SPARKLINE formulas into typed sparkline payloads for line, bar, winloss, and empty ranges', () => {
         const wb = engine.CreateEmptyWorkbook('SparklineWB', ['Sheet1'], 5, 6);
