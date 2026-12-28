@@ -1267,72 +1267,104 @@ function collectCompatVersionEntries(
 }
 
 /**
- * Partitions sorted versions of one `(name, compat)` group into contiguous upper-bound-compatible
- * bands: whenever a higher version would violate a consumer range satisfied by a lower version in
- * the current band (e.g. `~1.2.0`, `<1.5.0`, exact `1.28.0`), a new band begins instead of lifting
- * the lower consumer past its upper bound (Low #19).
+ * Partitions sorted versions of one `(name, compat)` group while ALWAYS keeping every directly
+ * declared repo version in a single unified voting band (so multi-repo workspaces never install
+ * two runtimes of directly declared packages like `@angular/core` or `type-graphql` side-by-side,
+ * and cross-repo conflicts are still reported to the user).
+ *
+ * Splits are emitted ONLY for transitive-only versions:
+ * - A leading non-voting band when a transitive-only version strictly below the lowest direct
+ *   version has an upper bound incompatible with the unified direct winner (Low #19).
+ * - A trailing blocked band when a higher same-member transitive version would violate a range
+ *   satisfied by the unified direct band or a compatible witness (Med #13 / Low #19).
  */
 function partitionCompatBands(entries: readonly CompatVersionEntry[], activeRanges: ReadonlySet<string>): CompatBand[] {
+  let firstDirectIdx = -1;
+  let lastDirectIdx = -1;
+  for (let i = 0; i < entries.length; i++) {
+    if (entries[i].DirectCandidates.length > 0) {
+      if (firstDirectIdx === -1) firstDirectIdx = i;
+      lastDirectIdx = i;
+    }
+  }
+  if (firstDirectIdx === -1) return [];
+
+  const directBaseWinner = entries[lastDirectIdx].Version;
+  const leadingEntries = entries.slice(0, firstDirectIdx);
+  const hasLeadingIncompatible = leadingEntries.some(
+    (e) => !preservesSatisfiedRanges(e.Version, directBaseWinner, activeRanges)
+  );
+
   const bands: CompatBand[] = [];
-  let current: CompatBand | null = null;
-
-  for (const entry of entries) {
-    const hasDirect = entry.DirectCandidates.length > 0;
-    const isSameMemberTransitive = entry.SameMemberRepos.size > 0;
-    if (current === null) {
-      const ownVersions = hasDirect || isSameMemberTransitive ? [entry.Version] : [];
-      current = {
-        Versions: ownVersions,
-        WitnessVersions: [entry.Version],
-        Candidates: [...entry.DirectCandidates],
-        HasDirectVoter: hasDirect,
-      };
-      continue;
-    }
-
-    const compatible = current.WitnessVersions.every((v) => preservesSatisfiedRanges(v, entry.Version, activeRanges));
-    if (!current.HasDirectVoter) {
-      if (compatible) {
-        if (hasDirect || isSameMemberTransitive) current.Versions.push(entry.Version);
-        current.WitnessVersions.push(entry.Version);
-        for (const c of entry.DirectCandidates) pushUniqueCandidate(current.Candidates, c.Repo, c.Version);
-        if (hasDirect) current.HasDirectVoter = true;
-      } else {
-        bands.push(current);
-        const ownVersions = hasDirect || isSameMemberTransitive ? [entry.Version] : [];
-        current = {
-          Versions: ownVersions,
-          WitnessVersions: [entry.Version],
-          Candidates: [...entry.DirectCandidates],
-          HasDirectVoter: hasDirect,
-        };
-      }
-      continue;
-    }
-
-    if (compatible) {
-      current.WitnessVersions.push(entry.Version);
-      if (hasDirect) {
-        current.Versions.push(entry.Version);
-        for (const c of entry.DirectCandidates) pushUniqueCandidate(current.Candidates, c.Repo, c.Version);
-      } else if (isSameMemberTransitive) {
-        current.Versions.push(entry.Version);
-        for (const repo of entry.SameMemberRepos) pushUniqueCandidate(current.Candidates, repo, entry.Version);
-      }
-      continue;
-    }
-
-    if (!hasDirect && !isSameMemberTransitive) continue;
-    bands.push(current);
-    current = {
-      Versions: [entry.Version],
-      WitnessVersions: [entry.Version],
-      Candidates: [...entry.DirectCandidates],
-      HasDirectVoter: hasDirect,
-    };
+  if (hasLeadingIncompatible) {
+    bands.push({
+      Versions: leadingEntries.filter((e) => e.SameMemberRepos.size > 0).map((e) => e.Version),
+      WitnessVersions: leadingEntries.map((e) => e.Version),
+      Candidates: [],
+      HasDirectVoter: false,
+    });
   }
 
-  if (current !== null) bands.push(current);
+  const directVersions: string[] = [];
+  const directCandidates: Array<{ Repo: string; Version: string }> = [];
+  const directWitnesses: string[] = [];
+  if (!hasLeadingIncompatible) {
+    for (const e of leadingEntries) directWitnesses.push(e.Version);
+  }
+  for (let i = firstDirectIdx; i <= lastDirectIdx; i++) {
+    const entry = entries[i];
+    if (entry.DirectCandidates.length > 0) {
+      directVersions.push(entry.Version);
+      for (const c of entry.DirectCandidates) pushUniqueCandidate(directCandidates, c.Repo, c.Version);
+    }
+    // Keep only witnesses whose ranges are still satisfied by `directBaseWinner` (always includes
+    // `directBaseWinner` itself) so an already-overridden exact peer on a lower direct candidate
+    // (e.g. `@angular/common@21.1.3` -> `@angular/core: 21.1.3`) does not falsely block lifts.
+    if (i === lastDirectIdx || preservesSatisfiedRanges(entry.Version, directBaseWinner, activeRanges)) {
+      directWitnesses.push(entry.Version);
+    }
+  }
+
+  const directBand: CompatBand = {
+    Versions: directVersions,
+    WitnessVersions: directWitnesses,
+    Candidates: directCandidates,
+    HasDirectVoter: true,
+  };
+
+  const trailingVersions: string[] = [];
+  let sealedDirectBand = false;
+  for (let i = lastDirectIdx + 1; i < entries.length; i++) {
+    const entry = entries[i];
+    const isSameMemberTransitive = entry.SameMemberRepos.size > 0;
+    if (!sealedDirectBand) {
+      const compatible = directBand.WitnessVersions.every((v) =>
+        preservesSatisfiedRanges(v, entry.Version, activeRanges)
+      );
+      if (compatible) {
+        directBand.WitnessVersions.push(entry.Version);
+        if (isSameMemberTransitive) {
+          directBand.Versions.push(entry.Version);
+          for (const repo of entry.SameMemberRepos) pushUniqueCandidate(directBand.Candidates, repo, entry.Version);
+        }
+        continue;
+      }
+      sealedDirectBand = true;
+    }
+    if (isSameMemberTransitive) {
+      trailingVersions.push(entry.Version);
+    }
+  }
+
+  bands.push(directBand);
+  if (trailingVersions.length > 0) {
+    bands.push({
+      Versions: trailingVersions,
+      WitnessVersions: [...trailingVersions],
+      Candidates: [],
+      HasDirectVoter: false,
+    });
+  }
   return bands;
 }
 

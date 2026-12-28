@@ -4654,6 +4654,29 @@ def _residual_boolean_int(stmt: exp.Expression) -> list[str]:
                             if has_bool and has_incompatible:
                                 hits.append(node.sql(dialect=MJPostgres))
                                 break
+        elif isinstance(node, exp.Values):
+            # Report any VALUES column mixing BOOLEAN and non-BOOLEAN entries across tuples
+            # (`VALUES types boolean and integer cannot be matched` in PostgreSQL).
+            tuples = [t for t in (node.expressions or []) if isinstance(t, exp.Tuple)]
+            if len(tuples) >= 2 and tuples[0].expressions:
+                width = len(tuples[0].expressions)
+                if all(len(t.expressions) == width for t in tuples):
+                    eval_scope = ctx._enclosing_query_scope(node)
+                    for pos in range(width):
+                        has_bool = False
+                        has_incompatible = False
+                        for tup in tuples:
+                            elem = tup.expressions[pos]
+                            if isinstance(_unwrap_paren(elem), exp.Null):
+                                continue
+                            kind = ctx._expr_type_kind_in_scope(elem, eval_scope)
+                            if kind == "bool":
+                                has_bool = True
+                            elif kind in ("numeric", "other", "mixed"):
+                                has_incompatible = True
+                        if has_bool and has_incompatible:
+                            hits.append(node.sql(dialect=MJPostgres))
+                            break
         elif isinstance(node, exp.Between) and ctx.is_bool(node.this):
             if _has_residual_non_bool_for_bool(node.args.get("low"), ctx) or _has_residual_non_bool_for_bool(
                 node.args.get("high"), ctx

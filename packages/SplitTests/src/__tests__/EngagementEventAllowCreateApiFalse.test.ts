@@ -339,7 +339,7 @@ describe('PG-BUG-06 & Astra Round 3 H2-H7/M1-M3: SplitTestEngine exposure persis
     expect(EngagementSaves[0].Options?.AllowServerInternalCreate).toBe(true);
     // SQL executed is ONLY bounded SET LOCAL lock_timeout + public-granted transaction advisory lock — zero raw table DML!
     expect(AdvisoryLockSQL).toHaveLength(2);
-    expect(AdvisoryLockSQL[0].SQL).toBe("SET LOCAL lock_timeout = '30000ms'");
+    expect(AdvisoryLockSQL[0].SQL).toBe("SET local lock_timeout = '30000ms'");
     expect(AdvisoryLockSQL[1].SQL).toBe('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))');
     expect(AdvisoryLockSQL.every((c) => !/\b(INSERT|UPDATE|DELETE)\b/i.test(c.SQL))).toBe(true);
   });
@@ -669,7 +669,7 @@ describe('PG-BUG-06 & Astra Round 3 H2-H7/M1-M3: SplitTestEngine exposure persis
 
     // Must bound PostgreSQL lock_timeout once, then lock BOTH assignments in ascending canonical UUID order (aaaaaaaa... BEFORE ffffffff...)!
     expect(AdvisoryLockSQL).toHaveLength(3);
-    expect(AdvisoryLockSQL[0].SQL).toBe("SET LOCAL lock_timeout = '30000ms'");
+    expect(AdvisoryLockSQL[0].SQL).toBe("SET local lock_timeout = '30000ms'");
     expect(AdvisoryLockSQL[1].Params[0]).toBe(`mj:splittest:assignment:${visitorAssignId}`);
     expect(AdvisoryLockSQL[2].Params[0]).toBe(`mj:splittest:assignment:${principalAssignId}`);
   });
@@ -940,7 +940,7 @@ describe('PG-BUG-06 & Astra Round 3 H2-H7/M1-M3: SplitTestEngine exposure persis
     expect(result.MergedCount).toBe(1);
     // Must bound PostgreSQL lock_timeout once, then acquire BOTH assignment locks in ascending canonical UUID order (11111111... BEFORE ffffffff...)!
     expect(AdvisoryLockSQL).toHaveLength(3);
-    expect(AdvisoryLockSQL[0].SQL).toBe("SET LOCAL lock_timeout = '30000ms'");
+    expect(AdvisoryLockSQL[0].SQL).toBe("SET local lock_timeout = '30000ms'");
     expect(AdvisoryLockSQL[1].Params[0]).toBe(`mj:splittest:assignment:${secondaryVisitorAssignId}`);
     expect(AdvisoryLockSQL[2].Params[0]).toBe(`mj:splittest:assignment:${principalAssignId}`);
 
@@ -1001,7 +1001,7 @@ describe('PG-BUG-06 & Astra Round 3 H2-H7/M1-M3: SplitTestEngine exposure persis
 
     expect(result.Recorded).toBe(true);
     // Assignment lock call + visitor privacy lock call: each PostgreSQL lock batch must set SET LOCAL lock_timeout = '30000ms' before pg_advisory_xact_lock
-    const lockTimeoutIdx = AdvisoryLockSQL.findIndex((c) => c.SQL === "SET LOCAL lock_timeout = '30000ms'");
+    const lockTimeoutIdx = AdvisoryLockSQL.findIndex((c) => c.SQL === "SET local lock_timeout = '30000ms'");
     const privacyLockIdx = AdvisoryLockSQL.findIndex(
       (c) =>
         c.SQL === 'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))' &&

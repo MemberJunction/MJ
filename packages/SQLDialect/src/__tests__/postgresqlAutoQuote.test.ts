@@ -115,8 +115,8 @@ describe('AutoQuotePostgreSQLIdentifiers', () => {
             expect(AutoQuotePostgreSQLIdentifiers(sql)).toBe(sql);
         });
 
-        it('leaves SET LOCAL lock_timeout bare for transaction-scoped advisory locks', () => {
-            const sql = "SET LOCAL lock_timeout = '30000ms'";
+        it('leaves SET local lock_timeout bare without adding LOCAL to keyword denylist', () => {
+            const sql = "SET local lock_timeout = '30000ms'";
             expect(AutoQuotePostgreSQLIdentifiers(sql)).toBe(sql);
         });
 

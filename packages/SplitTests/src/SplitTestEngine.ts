@@ -1601,9 +1601,10 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     failureMessage: string,
   ): Promise<void> {
     const pKey = md.BuildParameterPlaceholder(0);
-    // `SET LOCAL` scopes the lock wait limit to the active transaction so pooled connections never retain it.
+    // `SET local` (lowercase `local` stays unquoted by PostgreSQL AutoQuoteIdentifiers) scopes the
+    // lock wait limit to the active transaction so pooled connections never retain it.
     await md.ExecuteSQL(
-      `SET LOCAL lock_timeout = '${ASSIGNMENT_LOCK_TIMEOUT_MS}ms'`,
+      `SET local lock_timeout = '${ASSIGNMENT_LOCK_TIMEOUT_MS}ms'`,
       [],
       { isMutation: false },
       options.ContextUser,

@@ -1818,8 +1818,168 @@ describe('TaskGraphDispatcher & WorkflowEnrollmentTaskGraphObserver hardening (M
     }
 
     expect(pauseSaveSpy).not.toHaveBeenCalled();
-    expect(pauseTxEvents).toEqual(['tx-begin', 'atomic-heartbeat-guard', 'tx-rollback']);
+    expect(pauseTxEvents).toEqual([
+      'tx-begin', 'atomic-heartbeat-guard', 'tx-rollback',
+      'tx-begin', 'atomic-heartbeat-guard', 'tx-rollback',
+      'tx-begin', 'atomic-heartbeat-guard', 'tx-rollback',
+    ]);
     expect(retrySaveSpy).not.toHaveBeenCalled();
-    expect(retryTxEvents).toEqual(['tx-begin', 'atomic-heartbeat-guard', 'tx-rollback']);
+    expect(retryTxEvents).toEqual([
+      'tx-begin', 'atomic-heartbeat-guard', 'tx-rollback',
+      'tx-begin', 'atomic-heartbeat-guard', 'tx-rollback',
+      'tx-begin', 'atomic-heartbeat-guard', 'tx-rollback',
+    ]);
+  });
+
+  it('retries transient SQL error inside executeClaimed paused-loop transition and never writes Failed when transient errors exhaust retries (Opus Round 6 Med #2)', async () => {
+    // Part 1: One transient 40P01 deadlock during executeClaimed -> persistPausedLoopTask retries
+    // cleanly on attempt 2, persists Status='Pending' with the loop cursor saved, and NEVER writes Failed.
+    const txEvents: string[] = [];
+    let heartbeatAttempts = 0;
+    const cursorState = { index: 4, completedKeys: ['a', 'b', 'c', 'd'] };
+    const taskRow = {
+      ID: 't-r6-pause-retry-1',
+      Name: 'Paused Loop Step',
+      ParentID: null as string | null,
+      InputPayload: '{}',
+      Configuration: JSON.stringify({ type: 'loop' }),
+      Status: 'In Progress',
+      ClaimedBy: 'inst-r6-pause',
+      ClaimExpiresAt: new Date(Date.now() + 60_000) as Date | null,
+      AttemptCount: 0,
+      NextAttemptAt: null as Date | null,
+      AgentRunID: null as string | null,
+      Load: vi.fn().mockResolvedValue(true),
+    };
+    const savedSnapshots: Array<{ Status: string; Configuration: string | null; ClaimedBy: string | null }> = [];
+    const execProvider = {
+      PlatformKey: 'postgresql',
+      MJCoreSchemaName: '__mj',
+      Dialect: new PostgreSQLDialect(),
+      BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+      SupportsEntityTransactions: true,
+      BeginEntityTransaction: async () => {
+        txEvents.push('tx-begin');
+        return {
+          Commit: async () => { txEvents.push('tx-commit'); },
+          Rollback: async () => { txEvents.push('tx-rollback'); },
+        };
+      },
+      ExecuteSQL: vi.fn(async (sql: string) => {
+        if (sql.includes('spTaskGraphHeartbeat')) {
+          heartbeatAttempts += 1;
+          txEvents.push(`heartbeat-${heartbeatAttempts}`);
+          if (heartbeatAttempts === 1) {
+            throw new Error('deadlock detected (40P01)');
+          }
+          return [{ AffectedRows: 1 }];
+        }
+        return [];
+      }),
+      GetEntityObject: async () => taskRow,
+      RunView: async () => ({ Success: true, Results: [] }),
+    } as unknown as IMetadataProvider;
+
+    const dispatcher = new TaskGraphDispatcher(
+      { CreateProvider: async () => execProvider, ReleaseProvider: async () => undefined },
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'inst-r6-pause', HeartbeatIntervalSeconds: 3600 },
+    );
+    const internal = dispatcher as unknown as {
+      governance: Record<string, unknown>;
+      claims: { CompleteClaimed: (...args: unknown[]) => Promise<boolean> };
+      saveWithRuntimeAuthority: (entity: typeof taskRow) => Promise<boolean>;
+      runTaskBody: () => Promise<{ Success: boolean; Paused: boolean; LoopCursorState: typeof cursorState }>;
+      resolveDependencies: () => Promise<{ Outputs: Record<string, unknown>; Upstream: unknown[] }>;
+      executeClaimed: (taskID: string) => Promise<void>;
+    };
+    internal.saveWithRuntimeAuthority = vi.fn(async (entity: typeof taskRow) => {
+      savedSnapshots.push({ Status: entity.Status, Configuration: entity.Configuration, ClaimedBy: entity.ClaimedBy });
+      return true;
+    });
+    Object.assign(internal.governance, {
+      ResolveOrRecoverNodeSettlementMetrics: async () => null,
+    });
+    internal.resolveDependencies = async () => ({ Outputs: {}, Upstream: [] });
+    internal.runTaskBody = async () => ({ Success: false, Paused: true, LoopCursorState: cursorState });
+    const completeClaimedSpy = vi.spyOn(internal.claims, 'CompleteClaimed').mockResolvedValue(true);
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await internal.executeClaimed('t-r6-pause-retry-1');
+    } finally {
+      errSpy.mockRestore();
+    }
+
+    expect(completeClaimedSpy).not.toHaveBeenCalled();
+    expect(txEvents).toEqual([
+      'tx-begin', 'heartbeat-1', 'tx-rollback',
+      'tx-begin', 'heartbeat-2', 'tx-commit',
+    ]);
+    expect(savedSnapshots).toHaveLength(1);
+    expect(savedSnapshots[0].Status).toBe('Pending');
+    expect(savedSnapshots[0].ClaimedBy).toBeNull();
+    expect(JSON.parse(savedSnapshots[0].Configuration ?? '{}').runtime?.loopCursor).toEqual(cursorState);
+
+    // Part 2: If transient 40P01 persists across all 3 attempts during executeClaimed -> persistPausedLoopTask,
+    // executeClaimed must leave the task In Progress for lease-expiry reclaim and NEVER call CompleteClaimed('Failed').
+    const exhaustedTxEvents: string[] = [];
+    const exhaustedRow = {
+      ...taskRow,
+      ID: 't-r6-pause-exhausted',
+      Status: 'In Progress',
+      ClaimedBy: 'inst-r6-pause',
+      Load: vi.fn().mockResolvedValue(true),
+    };
+    const exhaustedProvider = {
+      ...execProvider,
+      BeginEntityTransaction: async () => {
+        exhaustedTxEvents.push('tx-begin');
+        return {
+          Commit: async () => { exhaustedTxEvents.push('tx-commit'); },
+          Rollback: async () => { exhaustedTxEvents.push('tx-rollback'); },
+        };
+      },
+      ExecuteSQL: vi.fn(async (sql: string) => {
+        if (sql.includes('spTaskGraphHeartbeat')) {
+          exhaustedTxEvents.push('heartbeat-err');
+          throw new Error('deadlock detected (40P01)');
+        }
+        return [];
+      }),
+      GetEntityObject: async () => exhaustedRow,
+    } as unknown as IMetadataProvider;
+
+    const exhaustedDispatcher = new TaskGraphDispatcher(
+      { CreateProvider: async () => exhaustedProvider, ReleaseProvider: async () => undefined },
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'inst-r6-pause', HeartbeatIntervalSeconds: 3600 },
+    );
+    const exhaustedInternal = exhaustedDispatcher as unknown as typeof internal;
+    const exhaustedSaveSpy = vi.fn().mockResolvedValue(true);
+    exhaustedInternal.saveWithRuntimeAuthority = exhaustedSaveSpy;
+    Object.assign(exhaustedInternal.governance, {
+      ResolveOrRecoverNodeSettlementMetrics: async () => null,
+    });
+    exhaustedInternal.resolveDependencies = async () => ({ Outputs: {}, Upstream: [] });
+    exhaustedInternal.runTaskBody = async () => ({ Success: false, Paused: true, LoopCursorState: cursorState });
+    const exhaustedCompleteSpy = vi.spyOn(exhaustedInternal.claims, 'CompleteClaimed').mockResolvedValue(true);
+
+    const errSpy2 = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await exhaustedInternal.executeClaimed('t-r6-pause-exhausted');
+    } finally {
+      errSpy2.mockRestore();
+    }
+
+    expect(exhaustedSaveSpy).not.toHaveBeenCalled();
+    expect(exhaustedCompleteSpy).not.toHaveBeenCalled();
+    expect(exhaustedTxEvents).toEqual([
+      'tx-begin', 'heartbeat-err', 'tx-rollback',
+      'tx-begin', 'heartbeat-err', 'tx-rollback',
+      'tx-begin', 'heartbeat-err', 'tx-rollback',
+    ]);
   });
 });

@@ -75,6 +75,31 @@ import { ActionRunAuthorizer } from './ActionRunAuthorizer';
 import type { MJActionExecutionLogEntity, MJRecordChangeEntity } from '@memberjunction/core-entities';
 import type { MJTaskEntity_ITaskStepConfiguration, MJTaskEntity_ITaskLoopIteration } from '@memberjunction/core-entities';
 import { TaskClaimStore, TERMINAL_PARENT_STATUSES, TERMINAL_PARENT_STATUS_SQL } from './TaskClaimStore';
+
+/**
+ * Maximum attempts for a guarded transition transaction when `spTaskGraphHeartbeat` fails with a
+ * transient SQL/connection error (e.g. PostgreSQL `40P01` deadlock or `40001` serialization failure).
+ */
+const MAX_CLAIM_VERIFICATION_TX_ATTEMPTS = 3;
+
+/**
+ * Base backoff delay (milliseconds) between guarded transition retries after a transient
+ * `spTaskGraphHeartbeat` SQL error; scaled linearly by attempt number.
+ */
+const CLAIM_VERIFICATION_RETRY_BASE_DELAY_MS = 25;
+
+/**
+ * Thrown when `spTaskGraphHeartbeat` inside a guarded transition encounters a transient SQL or
+ * connectivity error (as opposed to genuine claim loss). Caught by retry logic and, if exhausted,
+ * handled in `executeClaimed` by leaving the task `In Progress` for lease-expiry reclaim rather
+ * than permanently marking a healthy or retryable task `Failed`.
+ */
+class TransientClaimVerificationError extends Error {
+    public constructor(message: string) {
+        super(message);
+        this.name = 'TransientClaimVerificationError';
+    }
+}
 import { TaskGraphGovernanceCoordinator } from './TaskGraphGovernanceCoordinator';
 import {
     BuildConditionContext,
@@ -2079,6 +2104,22 @@ export class TaskGraphDispatcher implements IShutdownable {
                 });
             }
         } catch (e) {
+            if (e instanceof TransientClaimVerificationError) {
+                // Transient SQL error while verifying claim ownership during a guarded pause or
+                // retry transition (after bounded retries rolled back cleanly). Do NOT call
+                // CompleteClaimed({ Status: 'Failed' }): leave the task `In Progress` so its lease
+                // expires and another worker reclaims it without destroying a healthy loop or
+                // skipping remaining retries.
+                LogError(`[TaskGraphDispatcher] ${e.message}; leaving task ${taskID} In Progress for lease-expiry reclaim.`);
+                stopHeartbeatTimer();
+                if (provider) {
+                    const failedProvider = provider;
+                    provider = null;
+                    await this.safeReleaseProvider(failedProvider);
+                }
+                await awaitInFlightHeartbeat();
+                return;
+            }
             LogError(`[TaskGraphDispatcher] Execution failed for ${taskID}: ${e instanceof Error ? e.message : String(e)}`);
             // 1) Stop scheduling new heartbeats immediately.
             // 2) Unwind/release the failed execution provider FIRST (rolling back any abandoned
@@ -5899,8 +5940,9 @@ export class TaskGraphDispatcher implements IShutdownable {
      * `spTaskGraphHeartbeat`.
      *
      * Distinguishes a genuine loss of ownership (`false`, 0 rows affected) from a transient
-     * SQL/connection error (throws so any enclosing transaction rolls back cleanly rather than
-     * committing an aborted PostgreSQL transaction or misclassifying the error as claim loss).
+     * SQL/connection error (throws {@link TransientClaimVerificationError} so any enclosing
+     * transaction rolls back cleanly, retries briefly, and if still failing lets the lease expire
+     * without marking the task `Failed`).
      */
     private async verifyClaimOwnershipInTx(
         provider: IMetadataProvider,
@@ -5918,9 +5960,35 @@ export class TaskGraphDispatcher implements IShutdownable {
             return false;
         }
         const detail = this.claims.LastWriteError ?? 'spTaskGraphHeartbeat failed';
-        throw new Error(
+        throw new TransientClaimVerificationError(
             `[TaskGraphDispatcher] Transient SQL error verifying claim ownership during ${transitionLabel} for task ${taskID}: ${detail}`,
         );
+    }
+
+    /**
+     * Retries a guarded transition transaction briefly when `verifyClaimOwnershipInTx` hits a
+     * transient SQL error (each failed attempt rolls back its own transaction before retrying).
+     */
+    private async runWithTransientClaimVerificationRetry<T>(
+        attemptFn: () => Promise<T>,
+    ): Promise<T> {
+        let lastError: TransientClaimVerificationError | null = null;
+        for (let attempt = 1; attempt <= MAX_CLAIM_VERIFICATION_TX_ATTEMPTS; attempt++) {
+            try {
+                return await attemptFn();
+            } catch (e) {
+                if (!(e instanceof TransientClaimVerificationError)) {
+                    throw e;
+                }
+                lastError = e;
+                if (attempt < MAX_CLAIM_VERIFICATION_TX_ATTEMPTS) {
+                    await new Promise<void>((resolve) =>
+                        setTimeout(resolve, CLAIM_VERIFICATION_RETRY_BASE_DELAY_MS * attempt),
+                    );
+                }
+            }
+        }
+        throw lastError!;
     }
 
     /**
@@ -5970,7 +6038,9 @@ export class TaskGraphDispatcher implements IShutdownable {
         };
 
         const txProvider = asTransactionCapableProvider(provider);
-        return txProvider ? RunInEntityTransaction(txProvider, persistLocked) : persistLocked();
+        return this.runWithTransientClaimVerificationRetry(() =>
+            txProvider ? RunInEntityTransaction(txProvider, persistLocked) : persistLocked(),
+        );
     }
 
     /**
@@ -8207,11 +8277,9 @@ export class TaskGraphDispatcher implements IShutdownable {
         };
 
         const txProvider = asTransactionCapableProvider(provider);
-        if (txProvider) {
-            await RunInEntityTransaction(txProvider, commitPausedTransition);
-        } else {
-            await commitPausedTransition();
-        }
+        await this.runWithTransientClaimVerificationRetry(() =>
+            txProvider ? RunInEntityTransaction(txProvider, commitPausedTransition) : commitPausedTransition(),
+        );
     }
 
     private configurationWithRuntime(

@@ -530,7 +530,7 @@ function createConnectionProvider(db: SharedMvccDatabase, connectionName: string
                 db.EventOrder.push(`${connectionName}:lock-acquired:${resourceKey}`);
                 return [{ LockResult: 0 } as unknown as T];
             }
-            if (sql.includes('SET LOCAL lock_timeout')) {
+            if (sql.includes('SET local lock_timeout')) {
                 return [] as T[];
             }
             if (sql.includes('EngagementEvent')) {
@@ -783,7 +783,7 @@ describe('Opus Round 5 Med #5 & Low #15 — shared mj:visitor-privacy lock betwe
             ];
 
             if (dialect === 'postgresql') {
-                expect(db.SqlLog[0].SQL).toBe("SET LOCAL lock_timeout = '30000ms'");
+                expect(db.SqlLog[0].SQL).toBe("SET local lock_timeout = '30000ms'");
                 expect(db.SqlLog[0].Params).toEqual([]);
                 expect(db.SqlLog.slice(1, 4).map((s) => s.SQL)).toEqual([
                     'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',

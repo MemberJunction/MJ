@@ -1041,37 +1041,99 @@ describe('DeriveLockfilePins', () => {
     expect(lowerBoundedPins['foo@^1']).toBeUndefined();
     expect(lowerBoundedPins['foo@>=1.5.0 <2.0.0']).toBe('1.5.0');
 
-    // 2) Two direct importers in the same compat line: one declares ~1.2.0 (1.2.3), another ^1.5.0 (1.5.0).
-    //    Must split into disjoint scoped pins so neither consumer violates its declared range.
-    const pnpmDirectUpperBound = [
+    // 2) Round 6 High #1: directly declared versions across repos MUST unify into ONE pin with
+    //    the conflict reported (NEVER install two @angular/core or two type-graphql runtimes
+    //    side-by-side), even when `@angular/common@21.1.3` declares an exact peer `@angular/core: 21.1.3`.
+    const mjAngularLock = [
       "lockfileVersion: '9.0'",
       'importers:',
-      '  packages/legacy:',
+      '  packages/Angular/Explorer/core:',
       '    dependencies:',
-      '      foo:',
-      '        specifier: ~1.2.0',
-      '        version: 1.2.3',
-      '  packages/modern:',
-      '    dependencies:',
-      '      foo:',
-      '        specifier: ^1.5.0',
-      '        version: 1.5.0',
+      "      '@angular/core':",
+      '        specifier: ^21.2.22',
+      '        version: 21.2.22',
+      "      '@angular/common':",
+      '        specifier: ^21.2.22',
+      '        version: 21.2.22(@angular/core@21.2.22)',
       'packages:',
-      '  foo@1.2.3:',
+      "  '@angular/core@21.2.22':",
       '    resolution: {}',
-      '  foo@1.5.0:',
+      "  '@angular/common@21.2.22':",
       '    resolution: {}',
+      '    peerDependencies:',
+      "      '@angular/core': 21.2.22",
       'snapshots:',
-      '  foo@1.2.3: {}',
-      '  foo@1.5.0: {}',
+      "  '@angular/core@21.2.22': {}",
+      "  '@angular/common@21.2.22(@angular/core@21.2.22)':",
+      '    dependencies:',
+      "      '@angular/core': 21.2.22",
     ].join('\n');
-    const directSplitPins = DeriveLockfilePins(
-      [{ Repo: 'MJ', Lockfile: ParsePnpmLockfile(pnpmDirectUpperBound) as MemberLockfile, IncludedImporters: new Set(['packages/legacy', 'packages/modern']) }],
+    const bizappsAngularLock = [
+      "lockfileVersion: '9.0'",
+      'importers:',
+      '  packages/bizapps-ui:',
+      '    dependencies:',
+      "      '@angular/core':",
+      '        specifier: ^21.1.3',
+      '        version: 21.1.3',
+      "      '@angular/common':",
+      '        specifier: ^21.1.3',
+      '        version: 21.1.3(@angular/core@21.1.3)',
+      'packages:',
+      "  '@angular/core@21.1.3':",
+      '    resolution: {}',
+      "  '@angular/common@21.1.3':",
+      '    resolution: {}',
+      '    peerDependencies:',
+      "      '@angular/core': 21.1.3",
+      'snapshots:',
+      "  '@angular/core@21.1.3': {}",
+      "  '@angular/common@21.1.3(@angular/core@21.1.3)':",
+      '    dependencies:',
+      "      '@angular/core': 21.1.3",
+    ].join('\n');
+    const angularResult = DeriveLockfilePins(
+      [
+        { Repo: 'MJ', Lockfile: ParsePnpmLockfile(mjAngularLock) as MemberLockfile, IncludedImporters: new Set(['packages/Angular/Explorer/core']) },
+        { Repo: 'bizapps-common', Lockfile: ParsePnpmLockfile(bizappsAngularLock) as MemberLockfile, IncludedImporters: new Set(['packages/bizapps-ui']) },
+      ],
       new Set(),
-    ).Pins;
-    expect(directSplitPins['foo']).toBeUndefined();
-    expect(directSplitPins['foo@>=1.0.0 <=1.2.3']).toBe('1.2.3');
-    expect(directSplitPins['foo@>=1.5.0 <2.0.0']).toBe('1.5.0');
+    );
+    const angularCorePinKeys = Object.keys(angularResult.Pins).filter((k) => k === '@angular/core' || k.startsWith('@angular/core@'));
+    expect(angularCorePinKeys).toEqual(['@angular/core']);
+    expect(angularResult.Pins['@angular/core']).toBe('21.2.22');
+    const angularConflict = angularResult.Conflicts.find((c) => c.Package === '@angular/core');
+    expect(angularConflict).toBeDefined();
+    expect(angularConflict?.Winner).toEqual({ Repo: 'MJ', Version: '21.2.22' });
+    expect(angularConflict?.Losers).toEqual([{ Repo: 'bizapps-common', Version: '21.1.3' }]);
+
+    // Also verify prerelease direct versions across two repos (e.g. `type-graphql` beta.3 vs beta.6)
+    // converge to ONE pin with conflict reported so GraphQL schema metadata is never split.
+    const tgRepoA = JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': { dependencies: { 'type-graphql': '2.0.0-beta.3' } },
+        'node_modules/type-graphql': { version: '2.0.0-beta.3' },
+      },
+    });
+    const tgRepoB = JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': { dependencies: { 'type-graphql': '2.0.0-beta.6' } },
+        'node_modules/type-graphql': { version: '2.0.0-beta.6' },
+      },
+    });
+    const tgResult = DeriveLockfilePins(
+      [
+        { Repo: 'AppA', Lockfile: ParseNpmLockfile(tgRepoA) as MemberLockfile, IncludedImporters: new Set(['.']) },
+        { Repo: 'MJ', Lockfile: ParseNpmLockfile(tgRepoB) as MemberLockfile, IncludedImporters: new Set(['.']) },
+      ],
+      new Set(),
+    );
+    const tgPinKeys = Object.keys(tgResult.Pins).filter((k) => k === 'type-graphql' || k.startsWith('type-graphql@'));
+    expect(tgPinKeys).toEqual(['type-graphql']);
+    expect(tgResult.Pins['type-graphql']).toBe('2.0.0-beta.6');
+    expect(tgResult.Conflicts.some((c) => c.Package === 'type-graphql' && c.Winner.Version === '2.0.0-beta.6')).toBe(true);
 
     // 3) Direct ^1.5.0 (1.5.0) alongside a reachable pnpm peer range `<1.5.0` resolved at 1.2.0:
     //    must scope the 1.5.0 override so the `<1.5.0` peer consumer is not lifted past its upper bound.

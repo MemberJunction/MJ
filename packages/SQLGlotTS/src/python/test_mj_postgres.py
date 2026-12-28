@@ -3626,6 +3626,15 @@ check(
 )
 
 check(
+    "Opus R6 Low: VALUES column mixing CAST(1 AS BIT) and integer 0 reports BOOL-INT-RESIDUAL",
+    """
+    SELECT v.ID, v.Flag
+    FROM (VALUES (1, CAST(1 AS BIT)), (2, 0)) v(ID, Flag);
+    """,
+    expect_unhandled=1,
+)
+
+check(
     "Opus R5 Low #25: LEFT JOIN self-update clears schema qualifier when renaming base table to <alias>_mj",
     """
     CREATE TABLE dbo.Item (ID INT, Name NVARCHAR(50));

@@ -4411,9 +4411,10 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         contextUser: UserInfo,
     ): Promise<void> {
         const pKey = provider.BuildParameterPlaceholder(0);
-        // `SET LOCAL` bounds advisory lock waits for this transaction only without modifying pooled session state.
+        // `SET local` (lowercase `local` stays unquoted by PostgreSQL AutoQuoteIdentifiers) bounds
+        // advisory lock waits for this transaction only without modifying pooled session state.
         await provider.ExecuteSQL(
-            `SET LOCAL lock_timeout = '${VISITOR_PRIVACY_LOCK_TIMEOUT_MS}ms'`,
+            `SET local lock_timeout = '${VISITOR_PRIVACY_LOCK_TIMEOUT_MS}ms'`,
             [],
             { isMutation: false },
             contextUser,
