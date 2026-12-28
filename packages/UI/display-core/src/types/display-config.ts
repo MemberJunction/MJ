@@ -467,7 +467,7 @@ export interface KanbanViewConfigSpec {
 }
 
 /** Legend placement options for Chart view types. */
-export type ChartViewLegendPosition = 'right' | 'bottom' | 'hidden';
+export type ChartViewLegendPosition = 'top' | 'right' | 'bottom' | 'hidden';
 
 /** 4. Persisted configuration for `ChartViewType`. */
 export interface ChartViewConfigSpec {
@@ -493,6 +493,16 @@ export interface ChartViewConfigSpec {
   showTrendline?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   hiddenSeries?: string[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   valueFormat?: PivotNumberFormat; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  secondaryValueFormat?: PivotNumberFormat; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  referenceLine?: { // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+    value: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+    label?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+    axis?: 'left' | 'right'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  };
+  /** With no explicit reference, show the mean of the visible primary values. */
+  showReferenceLine?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  showPeakCallouts?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  hideSummaryVisually?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   drilldownTabs?: SerializableDrilldownTab[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   activeDrilldownTabId?: string | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   drilldownSplitSize?: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
@@ -585,6 +595,8 @@ export interface PivotViewConfigSpec {
   blankLabel?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showGrandTotals?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showSubtotals?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  hideEmptyRows?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  hideToolbarTitle?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   cellVisualization?: PivotCellVisualization; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   /** @deprecated Use `cellVisualization` (`'none' | 'heatmap' | 'databars'`). */
   heatmapMode?: PivotHeatmapMode; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key

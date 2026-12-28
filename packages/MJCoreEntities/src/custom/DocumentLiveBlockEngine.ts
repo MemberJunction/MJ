@@ -1465,9 +1465,17 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
         return BuildFrozenSnapshotCacheKey(spec, hostArtifactId, explicitSnapshot);
     }
 
+    /** Compare the whole entity key, including fields fetched solely for record navigation.
+     * Only names are resolved here. Both sets of values must come from viewer-projected rows. */
+    public GetSnapshotPrimaryKeyFields(snapshot: FrozenBlockSnapshot, provider?: IMetadataProvider | null): string[] {
+        const name = snapshot.EntityName?.trim() || boundSnapshotEntityName(snapshot);
+        const entity = name ? provider?.EntityByName(name) : undefined;
+        return entity?.PrimaryKeys?.map(field => field.Name) ?? [];
+    }
+
     /**
      * Projects a frozen snapshot's columns and rows through viewer-scoped FLS.
-     * Resolves entity metadata exclusively from authenticated snapshot identity (`snap.EntityName`),
+     * Resolves entity metadata exclusively from authenticated snapshot identity (name or binding),
      * rejects conflicting outer metadata, and fails closed (returning empty `Columns` and `Rows`)
      * whenever FLS projection cannot be established for an entity-backed block.
      */
@@ -1506,6 +1514,7 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
             Allowed: true,
             Snapshot: {
                 ...snap,
+                ...(projected.EntityName ? { EntityName: projected.EntityName } : {}),
                 Columns: projected.Columns,
                 Rows: projected.Rows
             },
@@ -1946,6 +1955,16 @@ async function resolveEntityViewMetadata(
     };
 }
 
+/** Legacy bindings can carry a bare entity name or an entity-view:<id>|<name> pair.
+ * Query names and view-only identifiers do not identify an entity. */
+function boundSnapshotEntityName(snapshot: FrozenBlockSnapshot): string | undefined {
+    const binding = snapshot.Binding;
+    const target = binding?.SourceTargetID?.trim();
+    if (!target || (binding?.Kind && binding.Kind !== 'EntityView')) return undefined;
+    if (/^entity-view:/i.test(target)) return target.split('|')[1]?.trim();
+    return /^view-name:/i.test(target) || IsValidUUID(target) ? undefined : target;
+}
+
 /**
  * Resolves the authenticated entity name for a frozen snapshot exclusively from signed snapshot
  * metadata (`snap.EntityName` or an entity-authenticated `snap.Binding.SourceTargetID`), rejecting
@@ -2017,7 +2036,7 @@ function scrubFrozenSnapshotForViewer(
     spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID'>,
     provider?: IMetadataProvider | null,
     user?: UserInfo
-): { Allowed: boolean; Columns: DocumentBlockColumn[]; Rows: BlockRecord[]; ErrorMessage?: string } {
+): { Allowed: boolean; EntityName?: string; Columns: DocumentBlockColumn[]; Rows: BlockRecord[]; ErrorMessage?: string } {
     const identity = resolveAuthenticatedFrozenEntityName(snap, spec);
     if (!identity.Valid) {
         return { Allowed: false, Columns: [], Rows: [], ErrorMessage: identity.ErrorMessage };
@@ -2042,13 +2061,14 @@ function scrubFrozenSnapshotForViewer(
             ErrorMessage: `Cannot enforce field-level security: entity metadata for '${identity.EntityName}' could not be resolved.`
         };
     }
+    const visibleSnapshot = { Allowed: true, EntityName: identity.EntityName, Columns: snap.Columns, Rows: snap.Rows };
     if (!entityInfo.FieldLevelSecurityApplies) {
-        return { Allowed: true, Columns: snap.Columns, Rows: snap.Rows };
+        return visibleSnapshot;
     }
     // fls-guard: project FrozenBlockSnapshot rows and columns against viewer FLS before returning
     const deniedFields = new Set(Array.from(entityInfo.GetDeniedReadFields(user)).map((f) => f.trim().toLowerCase()));
     if (deniedFields.size === 0) {
-        return { Allowed: true, Columns: snap.Columns, Rows: snap.Rows };
+        return visibleSnapshot;
     }
     const visibleColumns = snap.Columns.filter((col) => !deniedFields.has(col.Name.trim().toLowerCase()));
     const projected = (ProjectEntityValueRowsForUser(provider, entityInfo, snap.Rows, user) ?? []) as BlockRecord[];
@@ -2061,7 +2081,7 @@ function scrubFrozenSnapshotForViewer(
         }
         return clean;
     });
-    return { Allowed: true, Columns: visibleColumns, Rows: scrubbedRows };
+    return { Allowed: true, EntityName: identity.EntityName, Columns: visibleColumns, Rows: scrubbedRows };
 }
 
 function buildFrozenExecutionResult(

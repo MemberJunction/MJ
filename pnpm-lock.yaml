@@ -7093,6 +7093,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.7
         version: link:../../../MJCoreEntities
+      '@memberjunction/display-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/display-core
       '@memberjunction/excel-addin':
         specifier: 6.3.0-edge.7
         version: link:../../../OfficeAddins/Excel
@@ -7114,6 +7117,9 @@ importers:
       '@memberjunction/ng-base-types':
         specifier: 6.3.0-edge.7
         version: link:../base-types
+      '@memberjunction/ng-charts':
+        specifier: 6.3.0-edge.7
+        version: link:../charts
       '@memberjunction/ng-code-editor':
         specifier: 6.3.0-edge.7
         version: link:../code-editor

@@ -7,6 +7,8 @@
  * and AI agent styling stay in lockstep.
  */
 
+import { TokenizeDocument } from './document-tokenizer.js';
+
 export type DocumentDesignPresetID =
     | 'modern-clean'
     | 'executive-memo'
@@ -454,47 +456,33 @@ export function ApplyDocumentDesignConfigToMarkdown(
  */
 export function ComputeDocumentStats(markdown: string): DocumentStats {
     const { Body } = ParseDocumentFrontmatter(markdown ?? '');
-    const lines = Body.split('\n');
 
-    let inMjBlock = false;
     let liveBlockCount = 0;
     let headingCount = 0;
     let paragraphCount = 0;
     let inParagraph = false;
     const proseLines: string[] = [];
 
-    for (const rawLine of lines) {
-        const trimmed = rawLine.trim();
-        if (!inMjBlock && trimmed.startsWith(':::mj-block')) {
-            inMjBlock = true;
-            liveBlockCount++;
-            inParagraph = false;
-            continue;
-        }
-        if (inMjBlock) {
-            if (trimmed === ':::') {
-                inMjBlock = false;
+    for (const token of TokenizeDocument(Body)) {
+        if (token.Kind === 'mj-block') liveBlockCount++;
+        for (const rawLine of token.VisibleText.split('\n')) {
+            const trimmed = rawLine.trim();
+            if (trimmed.length === 0) {
+                inParagraph = false;
+                continue;
             }
-            continue;
+            if (isMarkdownHeadingLine(trimmed)) {
+                headingCount++;
+                inParagraph = false;
+                proseLines.push(stripLeadingHashes(trimmed));
+                continue;
+            }
+            if (!inParagraph) {
+                paragraphCount++;
+                inParagraph = true;
+            }
+            proseLines.push(trimmed);
         }
-        if (trimmed.startsWith('<!--') && trimmed.endsWith('-->')) {
-            continue;
-        }
-        if (trimmed.length === 0) {
-            inParagraph = false;
-            continue;
-        }
-        if (isMarkdownHeadingLine(trimmed)) {
-            headingCount++;
-            inParagraph = false;
-            proseLines.push(stripLeadingHashes(trimmed));
-            continue;
-        }
-        if (!inParagraph) {
-            paragraphCount++;
-            inParagraph = true;
-        }
-        proseLines.push(trimmed);
     }
 
     const proseText = proseLines.join('\n');

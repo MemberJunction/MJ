@@ -599,30 +599,31 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
         const queryId = this._queryId;
         const awaitedProviderEngine = Boolean(this.Provider);
-        const engine = this.Provider ? await this.loadProviderQueryEngine(this.Provider) : QueryEngine.Instance;
-        if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) {
-            return;
-        }
-        const foundQuery = engine.Queries.find(q => UUIDsEqual(q.ID, queryId)) || null;
-        if (awaitedProviderEngine) {
-            this.runInZoneAndMarkForCheck(() => {
-                this.QueryInfo = foundQuery;
-                if (!this.QueryInfo) {
-                    this.LastError = `Query with ID ${this._queryId} not found`;
-                }
-            });
-        } else {
-            this.QueryInfo = foundQuery;
-            if (!this.QueryInfo) {
-                this.LastError = `Query with ID ${this._queryId} not found`;
-                this.cdr.markForCheck();
+        const sequence = this.runSeq;
+        const isCurrent = (): boolean => !this.destroyed && sequence === this.runSeq && UUIDsEqual(queryId, this._queryId);
+        try {
+            const engine = this.Provider ? await this.loadProviderQueryEngine(this.Provider) : QueryEngine.Instance;
+            if (!isCurrent()) return;
+            const foundQuery = engine.Queries.find(q => UUIDsEqual(q.ID, queryId));
+            if (!foundQuery) {
+                throw new Error(`Query with ID ${queryId} not found`);
             }
-        }
-
-        if (!this.QueryInfo) {
+            if (awaitedProviderEngine) {
+                this.runInZoneAndMarkForCheck(() => { this.QueryInfo = foundQuery; });
+            } else {
+                this.QueryInfo = foundQuery;
+            }
+        } catch (error) {
+            if (!isCurrent()) return;
+            const failure = error instanceof Error ? error : new Error('Failed to load query metadata.');
+            this.runInZoneAndMarkForCheck(() => {
+                this.LastError = failure.message;
+                this.QueryError.emit(failure);
+            });
             return;
         }
 
+        if (!this.QueryInfo) return;
         await this.ensureViewTypesLoaded();
         if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) {
             return;

@@ -1,6 +1,7 @@
 import { NgModule, Type } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { MJChartsModule } from '@memberjunction/ng-charts';
 import { MarkdownModule } from '@memberjunction/ng-markdown';
 import { AgGridModule } from 'ag-grid-angular';
 
@@ -156,6 +157,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     ArtifactTransferDialogComponent,
     CommonModule,
     FormsModule,
+    MJChartsModule,
     MarkdownModule,
     CodeEditorModule,
     ComposerModule,

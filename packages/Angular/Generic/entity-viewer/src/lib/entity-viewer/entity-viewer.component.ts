@@ -847,6 +847,12 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    */
   @Output() RecordOpened = new EventEmitter<RecordOpenedEvent>();
 
+  /** A new server load, including pagination, invalidates the previous page's provenance. */
+  @Output() DataLoadStarted = new EventEmitter<void>();
+
+  /** A failed load clears the page. A successful empty page still emits DataLoaded. */
+  @Output() DataLoadError = new EventEmitter<Error>();
+
   /**
    * Emitted when data is loaded
    */
@@ -1929,16 +1935,13 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * Load data for the current entity with server-side filtering/sorting/pagination
    */
   public async LoadData(): Promise<void> {
+    // Even a cleared entity invalidates an outstanding request for its old page.
+    const loadId = ++this._loadSequence;
     const entity = this.EffectiveEntity;
     if (!entity) {
-      this.InternalRecords = [];
-      this.TotalRecordCount = 0;
-      this.FilteredRecordCount = 0;
+      this.clearFailedLoad('No entity selected.');
       return;
     }
-
-    // Increment sequence to track this load request
-    const loadId = ++this._loadSequence;
 
     // If a load is already in progress, set a flag so we reload once the current
     // load completes. We can't use deferReload() here because the microtask would
@@ -1951,6 +1954,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
     this.IsLoading = true;
     this.Pagination.isLoading = true;
+    this.DataLoadStarted.emit();
     this.LoadingMessage = `Loading ${entity.Name}...`;
     this.cdr.detectChanges();
 
@@ -2021,7 +2025,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       const countResult = runViewResults.length > 1 ? runViewResults[1] : undefined;
 
       // Check if this load is still the current one (detect stale responses)
-      if (loadId !== this._loadSequence) {
+      if (loadId !== this._loadSequence || this.isDestroyed) {
         return;
       }
 
@@ -2090,28 +2094,24 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
           });
         }
       } else {
-        this.InternalRecords = [];
-        this.TotalRecordCount = 0;
-        this.FilteredRecordCount = 0;
-        this.Pagination.totalRecords = 0;
+        this.clearFailedLoad(result.ErrorMessage || 'The view could not be run.');
         if (result.ErrorMessage) {
           LogError(`[EntityViewer] Failed to load data for "${entity.Name}": ${result.ErrorMessage}`);
           MJNotificationService.Instance?.CreateSimpleNotification(result.ErrorMessage, 'error', 5000);
         }
       }
     } catch (error) {
-      this.ViewRunError = this.ViewHasProperties ? (error instanceof Error ? error.message : String(error)) : null;
-      this.InternalRecords = [];
-      this.TotalRecordCount = 0;
-      this.FilteredRecordCount = 0;
-      this.Pagination.totalRecords = 0;
+      if (loadId !== this._loadSequence || this.isDestroyed) return;
       const errMsg = error instanceof Error ? error.message : String(error);
+      this.ViewRunError = this.ViewHasProperties ? errMsg : null;
+      this.clearFailedLoad(errMsg);
       LogError(`[EntityViewer] Exception loading data for "${entity.Name}": ${errMsg}`);
     } finally {
       // Use ngZone.run() to ensure state changes trigger change detection.
       // With es2022 native async/await + zone.js 0.16, the await resumes
       // outside Angular's zone, so detectChanges() alone may not flush properly.
       this.ngZone.run(() => {
+        if (this.isDestroyed) return;
         this.IsLoading = false;
         this.IsLoadingAggregates = false;
         this.Pagination.isLoading = false;
@@ -2122,7 +2122,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
       // If a reload was requested while we were loading, trigger it now.
       // isLoading is false at this point so loadData() won't re-enter the pending path.
-      if (this._pendingReload) {
+      if (!this.isDestroyed && this._pendingReload) {
         const keepPage = this._pendingReloadKeepsPage;
         this._pendingReload = false;
         this._pendingReloadKeepsPage = false;
@@ -2130,6 +2130,14 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         this.LoadData();
       }
     }
+  }
+
+  private clearFailedLoad(message: string): void {
+    this.InternalRecords = [];
+    this.TotalRecordCount = 0;
+    this.FilteredRecordCount = 0;
+    this.Pagination.totalRecords = 0;
+    this.DataLoadError.emit(new Error(message));
   }
 
   /**

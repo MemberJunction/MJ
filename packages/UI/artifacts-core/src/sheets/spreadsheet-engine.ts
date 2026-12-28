@@ -1447,6 +1447,36 @@ export interface SpreadsheetCellStyleSpec {
 export type SpreadsheetCellValue = string | number | boolean | null;
 
 /**
+ * Parse a single user-edit or clipboard field, using the same accounting notation
+ * as FormatCellValue. A malformed number stays text (never silently drop digits).
+ * Bare numbers are raw values even on percent cells, so edits round-trip precisely.
+ */
+export function ParseSpreadsheetScalarInput(
+    raw: string,
+    style?: SpreadsheetCellStyleSpec
+): { Value: SpreadsheetCellValue; Formula: string | null } {
+    const text = raw.trim();
+    if (text.startsWith('=')) return { Formula: text, Value: null };
+    if (!text) return { Formula: null, Value: null };
+    const literal = { Formula: null, Value: raw };
+    if (style?.FormatType === 'text' || style?.NumberFormatPattern === '@') return literal;
+    if (/^(true|false)$/i.test(text)) return { Formula: null, Value: text.toLowerCase() === 'true' };
+
+    const accounting = text.startsWith('(') && text.endsWith(')');
+    const amount = accounting ? text.slice(1, -1).trim() : text;
+    const match = /^([+-]?)\s*(?:([$€£¥])\s*)?([+-]?)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)([eE][+-]?\d+)?(%)?$/.exec(amount);
+    if (!match) return literal;
+    const [, leadingSign, currency, innerSign, digits, exponent, percent] = match;
+    if ((leadingSign && innerSign) || (accounting && (leadingSign || innerSign)) || (currency && percent)) {
+        return literal;
+    }
+    const negative = accounting || (leadingSign || innerSign) === '-';
+    const number = Number(digits.replace(/,/g, '') + (exponent ?? ''));
+    if (!Number.isFinite(number)) return literal;
+    return { Formula: null, Value: (negative ? -number : number) / (percent ? 100 : 1) };
+}
+
+/**
  * Specification for a single populated cell in a worksheet (`§ 6.2`).
  *
  * Formulas are stored both in human-readable A1 notation (`Formula`) and against
@@ -1777,7 +1807,7 @@ export interface SpreadsheetChartDataset {
     SheetID: string;
     SourceRange: string;
     Categories: string[];
-    Series: Array<{ Name: string; Values: number[]; ColumnIndex?: number }>;
+    Series: Array<{ Name: string; Values: number[]; ColumnIndex?: number; IsCurrency?: boolean }>;
     Columns: DocumentBlockColumn[];
     Rows: Array<Record<string, string | number>>;
     RevisionHash: string;
@@ -4551,6 +4581,18 @@ export class SpreadsheetEngine {
             return resolveTokenAgainst(localLookup, r.trim(), c.trim());
         });
         return out.trim().startsWith('=') ? out : `=${out.trim()}`;
+    }
+
+    /** Only certify an actual reference whose stable IDs still resolve in this workbook. */
+    public HasResolvedStableReference(sheet: WorksheetSpec, cell: SpreadsheetCellSpec | undefined, workbook: WorkbookSpec): boolean {
+        if (!cell?.FormulaStable || !cell.Formula) return false;
+        const reference = /@(?:SHEET_)?(?:CELL|RANGE|COLS|ROWS)\(/;
+        const withoutLiterals = cell.FormulaStable.replace(/"(?:[^"]|"")*"/g, '');
+        if (!reference.test(withoutLiterals)) return false;
+        const resolved = this.ResolveFormulaFromStableIds(sheet, withoutLiterals, workbook);
+        const broken = /#(?:REF!|NAME\?)/i;
+        return !reference.test(resolved) &&
+            ![resolved, cell.Formula, cell.ComputedValue, cell.DisplayValue].some(value => typeof value === 'string' && broken.test(value));
     }
 
     private assertProtectedRangesAllowStructuralEdit(
@@ -11387,12 +11429,7 @@ export class SpreadsheetEngine {
         if (typeof value === 'number') {
             switch (formatType) {
                 case 'currency':
-                    return new Intl.NumberFormat('en-US', {
-                        style: 'currency',
-                        currency: 'USD',
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2
-                    }).format(value);
+                    return this.formatAccountingCurrency(value, style?.NumberFormatPattern);
                 case 'percent':
                     return `${(value * 100).toFixed(1)}%`;
                 case 'integer':
@@ -11413,6 +11450,20 @@ export class SpreadsheetEngine {
             }
         }
         return String(value);
+    }
+
+    private formatAccountingCurrency(value: number, pattern?: string): string {
+        const section = pattern?.split(';', 1)[0];
+        const decimals = section && /[0#]/.test(section) ? /\.([0#]+)/.exec(section)?.[1] ?? '' : '00';
+        // Keep imported patterns within Intl.NumberFormat's portable fraction digit range.
+        const maximum = Math.min(decimals.length, 20);
+        return new Intl.NumberFormat('en-US', {
+            style: 'currency',
+            currency: 'USD',
+            currencySign: 'accounting',
+            minimumFractionDigits: Math.min(decimals.lastIndexOf('0') + 1, maximum),
+            maximumFractionDigits: maximum
+        }).format(value);
     }
 
     private formatValueWithCustomPattern(value: SpreadsheetCellValue, pattern: string): string {
@@ -13711,6 +13762,11 @@ export class SpreadsheetEngine {
         }
     }
 
+    private liveResultColumns(result: DocumentBlockExecutionResult): DocumentBlockColumn[] {
+        if (result.Columns?.length) return result.Columns;
+        return Object.keys(result.Rows[0] ?? {}).map(name => ({ Name: name, DisplayName: name }));
+    }
+
     private populateSheetCellsFromLiveTable(
         sheet: WorksheetSpec,
         table: SpreadsheetLiveTableSpec,
@@ -13734,12 +13790,7 @@ export class SpreadsheetEngine {
         const liveTableStamp = table.TableID;
         const anchor = ParseCellAddress(table.AnchorCell || 'A1') ?? { row: 1, col: 1 };
         const includeHeaders = table.IncludeHeaders !== false;
-        const columns: DocumentBlockColumn[] =
-            result.Columns && result.Columns.length > 0
-                ? result.Columns
-                : result.Rows[0]
-                  ? Object.keys(result.Rows[0]).map((k) => ({ Name: k, DisplayName: k }))
-                  : [];
+        const columns = this.liveResultColumns(result);
         const calcCols = table.CalculatedColumns ?? [];
         table.LastRowCount = result.Rows.length;
         table.LastColumnCount = columns.length + calcCols.length;
@@ -13931,12 +13982,16 @@ export class SpreadsheetEngine {
 
     /**
      * Unfreezes a frozen table back to `'Live'` viewer-scoped mode.
+     * Supply a successful, viewer-scoped live result to replace the frozen cells
+     * immediately. A rejected refresh leaves the original snapshot intact.
      */
     public UnfreezeLiveTable(
         workbook: WorkbookSpec,
         sheetIdOrName: string,
         tableId: string,
-        recalculate = true
+        recalculate = true,
+        liveResult?: DocumentBlockExecutionResult,
+        editContext: SpreadsheetCellEditContext = {}
     ): SpreadsheetLiveTableSpec {
         const sheet = this.GetWorksheet(workbook, sheetIdOrName);
         if (!sheet) {
@@ -13946,53 +14001,156 @@ export class SpreadsheetEngine {
         if (!table) {
             throw new Error(`Live table '${tableId}' not found on worksheet '${sheet.Name}'.`);
         }
-        const prevSnapCols = table.FrozenSnapshot?.Columns?.length ?? 0;
-        const prevSnapRows = table.FrozenSnapshot?.Rows?.length ?? 0;
-        const anchor = ParseCellAddress(table.AnchorCell || 'A1');
-        const colCount = Math.max(
-            1,
-            table.LastColumnCount ??
-                (prevSnapCols + (table.CalculatedColumns?.length ?? 0) ||
-                    (table.Fields?.length ?? 0) + (table.CalculatedColumns?.length ?? 0))
-        );
-        const rowCount =
-            (table.IncludeHeaders !== false ? 1 : 0) + Math.max(table.LastRowCount ?? 0, prevSnapRows);
-
-        // Purge every cell tagged with this LiveTableID OR sitting within its frozen footprint
-        this.clearPreviousLiveTableCells(sheet, tableId);
-        if (anchor && rowCount > 0) {
-            for (let r = anchor.row; r < anchor.row + rowCount; r++) {
-                for (let c = anchor.col; c < anchor.col + colCount; c++) {
-                    const addr = FormatCellAddress(r, c);
-                    const cell = sheet.Cells[addr];
-                    if (cell && (!cell.LiveTableID || cell.LiveTableID === tableId)) {
-                        this.removeCellFromVirtualAxisIndex(sheet, cell);
-                        delete sheet.Cells[addr];
-                    }
-                }
-            }
+        if (liveResult && (!liveResult.Success || liveResult.AccessDenied || liveResult.Mode !== 'Live' || liveResult.BlockID !== tableId)) {
+            throw new Error('Cannot unfreeze without a successful live result for the same table.');
         }
+        const removals = this.validateUnfreezeFootprint(sheet, table, liveResult, editContext);
+        // Formula evaluation and promotion of sparse references can edit cells on other
+        // sheets. Otherwise only the target cell map and its growing axes need staging.
+        const isolateCells = recalculate || this.workbooksWithVirtualAxisIds.has(workbook);
+        const draft = this.stageUnfreezeWorkbook(workbook, sheet, isolateCells);
+        const stagedSheet = draft.Worksheets[workbook.Worksheets.indexOf(sheet)];
+        const stagedTable = { ...table, LastRowCount: 0, LastColumnCount: 0 };
+        stagedSheet.LiveTables = sheet.LiveTables.map(item => item === table ? stagedTable : item);
+        for (const address of removals) delete stagedSheet.Cells[address];
+        if (liveResult) {
+            stagedTable.LastRefreshedAt = new Date().toISOString();
+            stagedTable.AccessDenied = false;
+            stagedTable.LastError = null;
+            this.populateSheetCellsFromLiveTable(stagedSheet, stagedTable, liveResult);
+        }
+        stagedTable.Mode = 'Live';
+        delete stagedTable.FrozenSnapshot;
+        if (recalculate) this.EvaluateWorkbook(draft, editContext);
 
-        table.Mode = 'Live';
+        this.commitUnfreezeCells(workbook, draft);
+        Object.assign(table, stagedTable);
         delete table.FrozenSnapshot;
-        table.LastRowCount = 0;
-        table.LastColumnCount = 0;
-        this.workbookDagCache.delete(workbook);
-        if (recalculate) {
-            this.EvaluateWorkbook(workbook);
-        }
         workbook.UpdatedAt = new Date().toISOString();
         return table;
+    }
+
+    /** Stage each eligible replacement independently, then publish the batch only
+     * after isolated recalculation succeeds, including formulas on other sheets. */
+    public async UnfreezeLiveTablesIsolated(
+        workbook: WorkbookSpec, sheet: WorksheetSpec, results: DocumentBlockExecutionResult[],
+        editContext: SpreadsheetCellEditContext = {}
+    ): Promise<DocumentBlockExecutionResult[]> {
+        if (!results.length) return [];
+        const draft = this.stageUnfreezeWorkbook(workbook, sheet, true);
+        const target = draft.Worksheets[workbook.Worksheets.indexOf(sheet)];
+        target.LiveTables = sheet.LiveTables.map(table => ({ ...table }));
+        const replacements = new Map<SpreadsheetLiveTableSpec, SpreadsheetLiveTableSpec>();
+        const switched: DocumentBlockExecutionResult[] = [];
+        for (const live of results) {
+            const table = sheet.LiveTables.find(item => item.TableID === live.BlockID);
+            if (table?.Mode !== 'Frozen') continue;
+            try {
+                const staged = this.UnfreezeLiveTable(draft, sheet.SheetID, live.BlockID, false, live, editContext);
+                replacements.set(table, staged);
+                switched.push(live);
+            } catch (error) {
+                this.hostAdapter?.LogError?.(error instanceof Error ? error.message : String(error));
+            }
+        }
+        if (!switched.length) return [];
+        const revision = workbook.UpdatedAt;
+        await this.EvaluateWorkbookIsolated(draft, editContext);
+        if (workbook.UpdatedAt !== revision || !workbook.Worksheets.includes(sheet)) {
+            throw new Error('Workbook changed during recalculation.');
+        }
+        this.commitUnfreezeCells(workbook, draft);
+        for (const [table, staged] of replacements) {
+            Object.assign(table, staged);
+            delete table.FrozenSnapshot;
+        }
+        workbook.UpdatedAt = draft.UpdatedAt;
+        return switched;
+    }
+
+    /** Validate both rectangles and any stale table stamps outside the previous bounds. */
+    private validateUnfreezeFootprint(
+        sheet: WorksheetSpec, table: SpreadsheetLiveTableSpec, live: DocumentBlockExecutionResult | undefined,
+        editContext: SpreadsheetCellEditContext
+    ): string[] {
+        const anchor = ParseCellAddress(table.AnchorCell);
+        if (!anchor) throw new Error('Invalid live table anchor.');
+        const headers = table.IncludeHeaders === false ? 0 : 1;
+        const calculated = table.CalculatedColumns?.length ?? 0;
+        const previousRows = headers + Math.max(table.LastRowCount ?? 0, table.FrozenSnapshot?.Rows.length ?? 0);
+        const previousCols = Math.max(1, table.LastColumnCount ?? 0,
+            (table.FrozenSnapshot?.Columns.length || table.Fields?.length || 0) + calculated);
+        const rows = live ? headers + live.Rows.length : 0;
+        const cols = live ? this.liveResultColumns(live).length + calculated : 0;
+        if (anchor.row + rows - 1 > MAX_DENSE_ROWS || anchor.col + cols - 1 > MAX_DENSE_COLS) {
+            throw new Error('Live table exceeds worksheet capacity.');
+        }
+        const startRow = anchor.row;
+        const startCol = anchor.col;
+        const endRow = startRow + rows - 1;
+        const endCol = startCol + cols - 1;
+        if (rows && cols) {
+            this.assertProtectedRangesAllowStructuralEdit(sheet, { startRow, startCol, endRow, endCol }, 'populate live table', editContext);
+        }
+        const removals: string[] = [];
+        for (const [address, cell] of Object.entries(sheet.Cells)) {
+            const pos = ParseCellAddress(address);
+            const anchored = pos && pos.row >= startRow && pos.col >= startCol;
+            if (cell.LiveTableID && cell.LiveTableID !== table.TableID) {
+                if (anchored && pos.row <= endRow && pos.col <= endCol) throw new Error('Live tables would overlap.');
+                continue;
+            }
+            if (cell.LiveTableID === table.TableID || (anchored && pos.row < startRow + previousRows && pos.col < startCol + previousCols)) {
+                const check = this.CheckCellWritePermission(sheet, address, editContext);
+                if (!check.Allowed) throw new Error(check.Reason);
+                removals.push(address);
+            } else if (anchored && pos.row <= endRow && pos.col <= endCol &&
+                (cell.Formula || (cell.RawValue != null && cell.RawValue !== ''))) {
+                throw new Error(`Live table expansion would overwrite cell ${address}.`);
+            }
+        }
+        return removals;
+    }
+
+    private stageUnfreezeWorkbook(workbook: WorkbookSpec, target: WorksheetSpec, isolateCells: boolean): WorkbookSpec {
+        const worksheets = workbook.Worksheets.map(sheet => {
+            if (!isolateCells && sheet !== target) return sheet;
+            const cells = { ...sheet.Cells };
+            if (isolateCells) {
+                for (const address of Object.keys(cells)) cells[address] = { ...cells[address] };
+            }
+            return { ...sheet, Rows: [...sheet.Rows], Columns: [...sheet.Columns], Cells: cells };
+        });
+        const draft = { ...workbook, Worksheets: worksheets };
+        if (isolateCells) this.bindSheetsToWorkbook(draft);
+        else this.sheetToWorkbook.set(worksheets[workbook.Worksheets.indexOf(target)], draft);
+        return draft;
+    }
+
+    private commitUnfreezeCells(workbook: WorkbookSpec, draft: WorkbookSpec): void {
+        this.workbookVirtualAxisIndex.delete(workbook);
+        this.workbooksWithVirtualAxisIds.delete(workbook);
+        for (const [index, sheet] of workbook.Worksheets.entries()) {
+            const staged = draft.Worksheets[index];
+            if (sheet === staged) continue;
+            sheet.Rows = staged.Rows;
+            sheet.Columns = staged.Columns;
+            sheet.Cells = staged.Cells;
+            this.sheetLookupCache.delete(sheet);
+            this.sheetAxisIdSets.delete(sheet);
+            this.indexedSheets.delete(sheet);
+            this.sheetsWithVirtualAxisIds.delete(sheet);
+            this.sheetUnboundVirtualAxisIndex.delete(sheet);
+        }
+        this.bindSheetsToWorkbook(workbook);
+        this.workbookCellCountCache.delete(workbook);
+        this.workbookDagCache.delete(workbook);
     }
 
     // -----------------------------------------------------------------------
     // Range Charts & Cross-Artifact Sheet-to-Slide / Sheet-to-Doc Extraction (§ 6.3, Accept #5)
     // -----------------------------------------------------------------------
 
-    /**
-     * Extracts a live {@link SpreadsheetChartDataset} from a chart spec (or ad-hoc range) on `workbook`.
-     * Always evaluates the workbook first so formula cells in the chart range reflect latest values (`Accept #5`).
-     */
     /**
      * Reads one or more comma-separated A1 ranges (supporting optional `'SheetName'!` prefixes)
      * into a single aligned 2D cell grid for chart dataset extraction.
@@ -14094,12 +14252,13 @@ export class SpreadsheetEngine {
         return transposed;
     }
 
+    /** Renderers reading an evaluated model can skip evaluation and, for transient previews, omit the revision hash. */
     public ExtractChartDataset(
         workbook: WorkbookSpec,
         sheetIdOrName: string,
         chartIdOrRange: string,
         overrideSpec?: Partial<SpreadsheetChartSpec>,
-        options?: { SkipEvaluate?: boolean }
+        options?: { SkipEvaluate?: boolean; SkipRevisionHash?: boolean }
     ): SpreadsheetChartDataset | null {
         if (!options?.SkipEvaluate) {
             this.EvaluateWorkbook(workbook);
@@ -14246,7 +14405,7 @@ export class SpreadsheetEngine {
         }
         const usedColumnKeys = new Set<string>([categoryColName]);
 
-        const series: Array<{ Name: string; Values: number[]; ColumnIndex?: number }> = activeSeriesIndices.map((c) => {
+        const series: SpreadsheetChartDataset['Series'] = activeSeriesIndices.map((c) => {
             const colMeta = detectedColumns[c];
             const baseName = colMeta ? colMeta.Name : `Series ${c}`;
             const hasCollision = (rawSeriesNameCounts.get(baseName) ?? 0) > 1 || usedColumnKeys.has(baseName);
@@ -14263,7 +14422,11 @@ export class SpreadsheetEngine {
                 const raw = r[c]?.ComputedValue ?? r[c]?.RawValue;
                 return parseChartNumericValue(raw) ?? 0;
             });
-            return { Name: sName, Values: vals, ColumnIndex: c };
+            const isCurrency = dataRows.some(row => {
+                const style = row[c]?.Style;
+                return (style?.FormatType ?? this.InferFormatTypeFromPattern(style?.NumberFormatPattern)) === 'currency';
+            });
+            return { Name: sName, Values: vals, ColumnIndex: c, ...(isCurrency ? { IsCurrency: true } : {}) };
         });
 
         const columns: DocumentBlockColumn[] = [
@@ -14301,7 +14464,7 @@ export class SpreadsheetEngine {
             Series: series,
             Columns: columns,
             Rows: rows,
-            RevisionHash: this.ComputeRevisionHash(workbook),
+            RevisionHash: options?.SkipRevisionHash ? '' : this.ComputeRevisionHash(workbook),
             DetectedColumns: detectedColumns,
             EffectiveHasHeaderRow: hasHeaderRow
         };

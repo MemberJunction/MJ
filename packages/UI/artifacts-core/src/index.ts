@@ -10,6 +10,8 @@ export * from './common/global-store.js';
 export * from './diff/line-diff.js';
 export * from './docs/document-design-presets.js';
 export * from './docs/document-blocks.js';
+export * from './docs/document-tokenizer.js';
+export * from './docs/snapshot-comparison.js';
 export * from './docs/docx-ooxml.util.js';
 export * from './docs/artifact-suggestion-normalizer.util.js';
 export * from './docs/doc-record-link.util.js';
