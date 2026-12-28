@@ -1,13 +1,60 @@
 /**
  * @fileoverview Shared file storage helper for MemberJunction Video Studio Engine.
  *
+ * Security & persistence invariants:
+ * - Authorizes the calling `ContextUser` BEFORE any upload or link creation (fail-closed):
+ *   1. Caller must hold BOTH `'Write'` and `'Read'` access on the target storage account
+ *      (`StorageAccessEvaluator`), because the Video Studio pipeline reads back its own assets
+ *      during staging, rendering, critic review, and playback.
+ *   2. Rejects ambiguous multi-account provider configurations where the target storage account
+ *      differs from the provider's primary resolved account (`GetAccountsByProviderID(providerID)[0]`),
+ *      preventing uploads that playback/ResolveFileObject would read from the wrong account.
+ *   3. When `ArtifactID` is specified, caller must hold `CanEdit` on that `MJ: Artifacts` record
+ *      (`ArtifactPermissionEngine`).
+ *   4. Otherwise, caller must hold `CanCreate` on `MJ: Artifacts`.
+ *   5. When `AgentRunID` is specified, awaits any queued child-run INSERT via
+ *      `ActiveAgentRunTreeRegistry` / `AgentRunPersistenceCoordinator.WaitForRunInsert`, then
+ *      verifies the run exists, is readable, and belongs to `ContextUser` (unless caller is system user).
+ * - Executes `FileStorageEngine.UploadFile` and `MJ: File Entity Record Links` creation under
+ *   the MJ system user strictly after caller authorization succeeds so `UI`-role users (who
+ *   intentionally have `CanCreate: false` on `MJ: Files` and `MJ: File Entity Record Links`)
+ *   can store >2 MiB rendered videos, posters, captions, and audio stems cleanly.
+ * - Compensates newly created links, `MJ: Files` row, and uploaded storage object on post-upload
+ *   link failure before re-throwing.
+ * - Returns `undefined` ONLY when an authoritative check confirms zero file storage accounts are
+ *   configured (and no explicit `StorageAccountID` was requested); never swallows errors.
+ *
  * @module @memberjunction/video-studio
  */
 
 import { randomUUID } from 'node:crypto';
-import { IMetadataProvider, IRunViewProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, IsValidUUID } from '@memberjunction/global';
-import { FileStorageEngine, StorageFileLocation } from '@memberjunction/storage';
+import { ActiveAgentRunTreeRegistry } from '@memberjunction/ai-agents';
+import {
+    IMetadataProvider,
+    IRunViewProvider,
+    LogError,
+    Metadata,
+    RunView,
+    UserInfo,
+    WellKnownUserSource,
+} from '@memberjunction/core';
+import {
+    ArtifactPermissionEngine,
+    MJFileEntity,
+    MJFileEntityRecordLinkEntity,
+} from '@memberjunction/core-entities';
+import {
+    EscapeSQLString,
+    IndexByUUID,
+    IsValidUUID,
+    UUIDSet,
+    UUIDsEqual,
+} from '@memberjunction/global';
+import {
+    FileStorageEngine,
+    StorageAccessEvaluator,
+    StorageFileLocation,
+} from '@memberjunction/storage';
 
 /**
  * Prefix applied to ephemeral in-process file identifiers minted when no
@@ -15,7 +62,8 @@ import { FileStorageEngine, StorageFileLocation } from '@memberjunction/storage'
  */
 export const INLINE_EPHEMERAL_FILE_PREFIX = 'inline:' as const;
 
-const MAX_EPHEMERAL_FILES = 256;
+/** In-process FIFO cap for ephemeral fallback files when no persistent storage account is configured. */
+const MAX_EPHEMERAL_FILES = 256; // bounded fallback buffer for unconfigured local dev environments
 
 /**
  * Metadata and content stored in the bounded in-process ephemeral file store.
@@ -105,41 +153,797 @@ export interface StoreFileInput {
     MimeType: string;
     /** Optional provenance or human-readable description stored on the `MJ: Files` row. */
     Description?: string;
-    /** Server-side user context governing storage access and entity creation. */
+    /** Server-side calling user context authorized prior to governed upload. */
     ContextUser: UserInfo;
     /** Optional `MJ: File Storage Accounts` ID to target; falls back to the engine's default account. */
     StorageAccountID?: string;
+    /** Optional project `MJ: Artifacts` ID to authorize (`CanEdit`) and link via `MJ: File Entity Record Links`. */
+    ArtifactID?: string;
+    /** Optional originating `MJ: AI Agent Runs` ID to authorize (owned by caller) and link for mid-run reads. */
+    AgentRunID?: string;
     /** Optional metadata provider override for multi-provider environments. */
     Provider?: IMetadataProvider;
 }
 
 /**
- * Uploads a buffer to `FileStorageEngine` and returns the created `MJ: Files` ID.
+ * Parameters for {@link LinkFileToEntityRecord}.
+ */
+export interface LinkFileToEntityRecordInput {
+    FileID: string;
+    EntityName: string;
+    RecordID: string;
+    ContextUser: UserInfo;
+    Provider?: IMetadataProvider;
+}
+
+/**
+ * Parameters for {@link SyncArtifactFileLinks}.
+ */
+export interface SyncArtifactFileLinksInput {
+    ArtifactID: string;
+    FileIDs: ReadonlyArray<string>;
+    PreviousFileIDs?: ReadonlyArray<string>;
+    ContextUser: UserInfo;
+    Provider?: IMetadataProvider;
+}
+
+/**
+ * Outcome returned by {@link SyncArtifactFileLinks}.
+ */
+export interface SyncArtifactFileLinksResult {
+    LinkedFileIDs: string[];
+    RemovedFileIDs: string[];
+}
+
+/**
+ * Authorizes `input.ContextUser`, uploads a buffer to `FileStorageEngine` via the governed server
+ * system user (so `UI`-role callers can persist >2 MiB files without direct `MJ: Files` `CanCreate`),
+ * and writes `MJ: File Entity Record Links` rows when `ArtifactID` and/or `AgentRunID` are supplied.
  *
- * Returns `undefined` when no storage accounts are configured or when `Config` / `UploadFile`
- * throws. Never throws so callers can fall back to inline payloads or emit non-fatal warnings.
+ * Returns `undefined` ONLY when an authoritative check confirms zero storage accounts are configured
+ * (and no explicit `StorageAccountID` was requested). Compensates newly created objects on post-upload
+ * link failure and throws actionable errors on authorization, storage, or linking failures.
  */
 export async function StoreFile(input: StoreFileInput): Promise<string | undefined> {
     try {
-        await FileStorageEngine.Instance.Config(false, input.ContextUser, input.Provider);
-        if (!FileStorageEngine.Instance.HasStorageAccounts) {
+        if (!input.ContextUser?.ID) {
+            throw new Error('Authentication required to store Video Studio files.');
+        }
+
+        const md = input.Provider ?? Metadata.Provider; // global-provider-ok: caller-supplied provider preferred; global is documented fallback
+        const systemUser = await resolveSystemUserSafe(md);
+        const configUser = systemUser ?? input.ContextUser;
+
+        await FileStorageEngine.Instance.Config(false, configUser, md);
+        const accountId = await resolveTargetStorageAccountId(input.StorageAccountID, systemUser, md);
+        if (!accountId) {
             return undefined;
         }
+
+        // Fail-closed caller authorization BEFORE any storage write or system-context mutation.
+        await authorizeCallerForUpload(input, accountId, systemUser, md);
+
+        const uploadActor = resolveGovernedUploadActor(input, systemUser, md);
         const result = await FileStorageEngine.Instance.UploadFile({
             content: input.Content,
             fileName: input.FileName,
             mimeType: input.MimeType,
             description: input.Description,
-            contextUser: input.ContextUser,
-            storageAccountId: input.StorageAccountID,
-            provider: input.Provider,
+            contextUser: uploadActor,
+            storageAccountId: accountId,
+            provider: md,
         });
+
+        const createdLinks: MJFileEntityRecordLinkEntity[] = [];
+        try {
+            await linkUploadedFileToTargets(result.FileID, input, uploadActor, md, createdLinks);
+        } catch (linkError) {
+            await compensateFailedPostUploadLinks(
+                result.FileID,
+                result.StoragePath,
+                accountId,
+                createdLinks,
+                uploadActor,
+                md,
+            );
+            throw linkError;
+        }
+
         return result.FileID;
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         LogError(`VideoStudio StoreFile failed for "${input.FileName}": ${message}`);
+        throw error instanceof Error ? error : new Error(message);
+    }
+}
+
+async function resolveSystemUserSafe(provider: IMetadataProvider): Promise<UserInfo | null> {
+    const source = WellKnownUserSource?.Instance;
+    if (!source || typeof source.GetSystemUser !== 'function') {
+        return null;
+    }
+    return await source.GetSystemUser(provider);
+}
+
+function isCallerSystemUser(caller: UserInfo, systemUser: UserInfo | null): boolean {
+    if (WellKnownUserSource?.Instance?.IsSystemUser?.(caller)) {
+        return true;
+    }
+    return Boolean(systemUser && UUIDsEqual(systemUser.ID, caller.ID));
+}
+
+async function resolveTargetStorageAccountId(
+    requestedAccountId: string | undefined,
+    systemUser: UserInfo | null,
+    provider: IMetadataProvider,
+): Promise<string | undefined> {
+    const engine = FileStorageEngine.Instance;
+    const requested = requestedAccountId?.trim() || undefined;
+    let resolved = typeof engine.ResolveStorageAccount === 'function'
+        ? engine.ResolveStorageAccount(requested)
+        : null;
+
+    if (!resolved && typeof engine.RefreshAfterMiss === 'function') {
+        await engine.RefreshAfterMiss(provider);
+        resolved = typeof engine.ResolveStorageAccount === 'function'
+            ? engine.ResolveStorageAccount(requested)
+            : null;
+    }
+
+    if (resolved?.account?.ID) {
+        // Reject inactive storage providers (M2): FileStorageEngine.ResolveStorageAccount falls
+        // back to the first account when every provider is inactive; never treat an inactive
+        // provider as a valid upload target.
+        if (resolved.provider && resolved.provider.IsActive === false) {
+            throw new Error(
+                `Storage provider "${resolved.provider.Name || resolved.provider.ID}" for account "${resolved.account.ID}" is inactive.`,
+            );
+        }
+
+        // Guard against ambiguous multi-account provider configuration (H5): MJ: Files records
+        // ProviderID + ProviderKey, and playback/ResolveFileObject resolves the first account for
+        // that ProviderID. Reject non-primary accounts sharing a provider rather than stranding reads.
+        const accountsForProvider =
+            Array.isArray(engine.Accounts) && resolved.provider?.ID
+                ? engine.Accounts.filter((acct) => UUIDsEqual(acct.ProviderID, resolved.provider.ID))
+                : null;
+        if (
+            Array.isArray(accountsForProvider) &&
+            accountsForProvider.length > 1 &&
+            accountsForProvider[0]?.ID &&
+            !UUIDsEqual(accountsForProvider[0].ID, resolved.account.ID)
+        ) {
+            throw new Error(
+                `Ambiguous storage account "${resolved.account.ID}": provider "${resolved.provider.ID}" has multiple storage accounts and playback resolves to primary account "${accountsForProvider[0].ID}". Configure a dedicated provider or target the primary account.`,
+            );
+        }
+        return resolved.account.ID;
+    }
+    if (requested) {
+        throw new Error(
+            `Storage account "${requested}" was not found for Video Studio file upload.`,
+        );
+    }
+
+    // Reserve `undefined` strictly for a verified zero-account installation (M2).
+    const cachedAccounts = Array.isArray(engine.Accounts) ? engine.Accounts : [];
+    if (cachedAccounts.length > 0) {
+        throw new Error(
+            'File storage accounts exist, but no active file storage provider resolved for Video Studio upload.',
+        );
+    }
+    if (!systemUser) {
+        throw new Error(
+            'Video Studio file storage configuration could not be authoritatively verified because the MJ system user is not configured.',
+        );
+    }
+    if (!engine.HasStorageAccounts) {
         return undefined;
     }
+    throw new Error('No active file storage account resolved for Video Studio file upload.');
+}
+
+async function authorizeCallerForUpload(
+    input: StoreFileInput,
+    accountId: string,
+    systemUser: UserInfo | null,
+    provider: IMetadataProvider,
+): Promise<void> {
+    const canWriteAccount = await StorageAccessEvaluator.Instance.UserCanAccessAccount(
+        accountId,
+        input.ContextUser,
+        'Write',
+        provider,
+    );
+    if (!canWriteAccount) {
+        throw new Error(
+            `Access denied: user does not have write access to storage account "${accountId}".`,
+        );
+    }
+
+    // Producer reads back uploaded assets during staging, Render, Critic, and playback (H5).
+    const canReadAccount = await StorageAccessEvaluator.Instance.UserCanAccessAccount(
+        accountId,
+        input.ContextUser,
+        'Read',
+        provider,
+    );
+    if (!canReadAccount) {
+        throw new Error(
+            `Access denied: user does not have read access to storage account "${accountId}".`,
+        );
+    }
+
+    const artifactId = input.ArtifactID?.trim();
+    if (artifactId) {
+        if (!IsValidUUID(artifactId)) {
+            throw new Error(`Invalid target ArtifactID for Video Studio upload: "${artifactId}".`);
+        }
+        const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
+            provider,
+            artifactId,
+            input.ContextUser,
+        );
+        if (!perms.CanEdit) {
+            throw new Error(
+                `Access denied: user does not hold Edit permission on artifact "${artifactId}".`,
+            );
+        }
+    } else {
+        const artifactsEntity = provider?.EntityByName?.('MJ: Artifacts');
+        if (!artifactsEntity || !artifactsEntity.GetUserPermisions(input.ContextUser).CanCreate) {
+            throw new Error(
+                'Access denied: user does not have permission to create Video Production artifacts.',
+            );
+        }
+    }
+
+    const agentRunId = input.AgentRunID?.trim();
+    if (agentRunId) {
+        if (!IsValidUUID(agentRunId)) {
+            throw new Error(`Invalid AgentRunID for Video Studio upload: "${agentRunId}".`);
+        }
+        // Await queued child-run INSERT before checking DB ownership (M1).
+        const coordinator = ActiveAgentRunTreeRegistry?.Instance?.Find?.(agentRunId);
+        if (coordinator) {
+            await coordinator.WaitForRunInsert(agentRunId);
+        }
+
+        const rv = RunView.FromMetadataProvider(provider);
+        const runCheck = await rv.RunView<{ ID: string; UserID?: string | null }>(
+            {
+                EntityName: 'MJ: AI Agent Runs',
+                ExtraFilter: `ID = '${EscapeSQLString(agentRunId)}'`,
+                Fields: ['ID', 'UserID'],
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+            },
+            input.ContextUser,
+        );
+        const runRow = runCheck.Success && Array.isArray(runCheck.Results) ? runCheck.Results[0] : null;
+        if (!runRow) {
+            throw new Error(
+                `Access denied: agent run "${agentRunId}" was not found or is not accessible to the caller.`,
+            );
+        }
+        if (
+            !isCallerSystemUser(input.ContextUser, systemUser) &&
+            (!runRow.UserID || !UUIDsEqual(runRow.UserID, input.ContextUser.ID))
+        ) {
+            throw new Error(
+                `Access denied: caller does not own agent run "${agentRunId}".`,
+            );
+        }
+    }
+}
+
+function resolveGovernedUploadActor(
+    input: StoreFileInput,
+    systemUser: UserInfo | null,
+    provider: IMetadataProvider,
+): UserInfo {
+    if (systemUser) {
+        return systemUser;
+    }
+    const filesEntity = provider?.EntityByName?.('MJ: Files');
+    const linksEntity = provider?.EntityByName?.('MJ: File Entity Record Links');
+    const callerCanCreateFiles = filesEntity
+        ? filesEntity.GetUserPermisions(input.ContextUser).CanCreate
+        : false;
+    const needsLink = Boolean(input.ArtifactID?.trim() || input.AgentRunID?.trim());
+    const callerCanCreateLinks = linksEntity
+        ? linksEntity.GetUserPermisions(input.ContextUser).CanCreate
+        : false;
+
+    if (callerCanCreateFiles && (!needsLink || callerCanCreateLinks)) {
+        return input.ContextUser;
+    }
+    throw new Error(
+        'Video Studio file upload is unavailable: system user is not configured for governed storage persistence.',
+    );
+}
+
+async function linkUploadedFileToTargets(
+    fileId: string,
+    input: StoreFileInput,
+    uploadActor: UserInfo,
+    provider: IMetadataProvider,
+    createdLinks: MJFileEntityRecordLinkEntity[],
+): Promise<void> {
+    const artifactId = input.ArtifactID?.trim();
+    if (artifactId) {
+        const created = await createEntityRecordLinkInternal({
+            FileID: fileId,
+            EntityName: 'MJ: Artifacts',
+            RecordID: artifactId,
+            ContextUser: uploadActor,
+            Provider: provider,
+        });
+        if (created) {
+            createdLinks.push(created);
+        }
+    }
+    const agentRunId = input.AgentRunID?.trim();
+    if (agentRunId) {
+        const created = await createEntityRecordLinkInternal({
+            FileID: fileId,
+            EntityName: 'MJ: AI Agent Runs',
+            RecordID: agentRunId,
+            ContextUser: uploadActor,
+            Provider: provider,
+        });
+        if (created) {
+            createdLinks.push(created);
+        }
+    }
+}
+
+async function compensateFailedPostUploadLinks(
+    fileId: string,
+    storagePath: string | undefined,
+    accountId: string,
+    createdLinks: ReadonlyArray<MJFileEntityRecordLinkEntity>,
+    uploadActor: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    for (const link of createdLinks) {
+        try {
+            const deletedLink = await link.Delete();
+            if (!deletedLink) {
+                LogError(
+                    `VideoStudio StoreFile compensation: link Delete() returned false for file "${fileId}": ${
+                        link.LatestResult?.CompleteMessage ?? 'unknown error'
+                    }`,
+                );
+            }
+        } catch (err) {
+            LogError(
+                `VideoStudio StoreFile compensation failed deleting link for file "${fileId}": ${
+                    err instanceof Error ? err.message : String(err)
+                }`,
+            );
+        }
+    }
+
+    let fileRowDeleted = false;
+    try {
+        const fileEntity = await provider.GetEntityObject<MJFileEntity>('MJ: Files', uploadActor);
+        if (typeof fileEntity?.Load !== 'function') {
+            LogError(
+                `VideoStudio StoreFile compensation: MJ: Files entity object unavailable for "${fileId}"; preserving storage object.`,
+            );
+        } else {
+            const loaded = await fileEntity.Load(fileId);
+            if (!loaded) {
+                LogError(
+                    `VideoStudio StoreFile compensation: failed loading MJ: Files row "${fileId}"; preserving storage object.`,
+                );
+            } else {
+                const deletedFile = await fileEntity.Delete();
+                if (!deletedFile) {
+                    LogError(
+                        `VideoStudio StoreFile compensation: MJ: Files Delete() returned false for "${fileId}": ${
+                            fileEntity.LatestResult?.CompleteMessage ?? 'unknown error'
+                        }; preserving storage object.`,
+                    );
+                } else {
+                    fileRowDeleted = true;
+                }
+            }
+        }
+    } catch (err) {
+        LogError(
+            `VideoStudio StoreFile compensation failed deleting MJ: Files row "${fileId}": ${
+                err instanceof Error ? err.message : String(err)
+            }`,
+        );
+    }
+
+    // Only delete the backing storage object when the MJ: Files row was confirmed deleted (M3).
+    if (fileRowDeleted && storagePath && typeof FileStorageEngine.Instance.GetDriver === 'function') {
+        try {
+            const driver = await FileStorageEngine.Instance.GetDriver(accountId, uploadActor);
+            if (driver && typeof driver.DeleteObject === 'function') {
+                const deletedObj = await driver.DeleteObject(storagePath);
+                if (deletedObj === false) {
+                    LogError(
+                        `VideoStudio StoreFile compensation: DeleteObject returned false for "${storagePath}".`,
+                    );
+                }
+            }
+        } catch (err) {
+            LogError(
+                `VideoStudio StoreFile compensation failed deleting storage object "${storagePath}": ${
+                    err instanceof Error ? err.message : String(err)
+                }`,
+            );
+        }
+    }
+}
+
+/**
+ * Idempotently creates an `MJ: File Entity Record Links` row associating `FileID` with
+ * `(EntityName, RecordID)` using `input.ContextUser` directly (no privilege escalation — callers
+ * must pass an authorized server/system actor after validating caller permissions). Resolves
+ * concurrent unique-constraint insert races idempotently and throws on genuine persistence failures.
+ */
+export async function LinkFileToEntityRecord(
+    input: LinkFileToEntityRecordInput,
+): Promise<boolean> {
+    const created = await createEntityRecordLinkInternal(input);
+    return created !== null;
+}
+
+async function createEntityRecordLinkInternal(
+    input: LinkFileToEntityRecordInput,
+): Promise<MJFileEntityRecordLinkEntity | null> {
+    if (!IsValidUUID(input.FileID)) {
+        throw new Error(`Invalid FileID for entity record link: "${input.FileID}".`);
+    }
+    const trimmedRecordId = input.RecordID?.trim() ?? '';
+    if (!trimmedRecordId) {
+        throw new Error(`RecordID is required to link file "${input.FileID}" to "${input.EntityName}".`);
+    }
+
+    const md = input.Provider ?? Metadata.Provider; // global-provider-ok: caller-supplied provider preferred; global is documented fallback
+    const targetEntity = md.EntityByName(input.EntityName);
+    if (!targetEntity?.ID) {
+        throw new Error(
+            `Entity "${input.EntityName}" was not found in metadata; cannot link file "${input.FileID}".`,
+        );
+    }
+
+    const linkFilter = `FileID = '${EscapeSQLString(input.FileID)}' AND EntityID = '${EscapeSQLString(targetEntity.ID)}' AND RecordID = '${EscapeSQLString(trimmedRecordId)}'`;
+    const rv = RunView.FromMetadataProvider(md);
+    const existing = await rv.RunView<{ ID: string }>(
+        {
+            EntityName: 'MJ: File Entity Record Links',
+            ExtraFilter: linkFilter,
+            Fields: ['ID'],
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        },
+        input.ContextUser,
+    );
+    if (!existing.Success) {
+        throw new Error(
+            `Failed checking existing MJ: File Entity Record Links for file "${input.FileID}": ${
+                existing.ErrorMessage ?? 'RunView failed'
+            }`,
+        );
+    }
+    if (Array.isArray(existing.Results) && existing.Results.length > 0) {
+        return null;
+    }
+
+    const link = await md.GetEntityObject<MJFileEntityRecordLinkEntity>(
+        'MJ: File Entity Record Links',
+        input.ContextUser,
+    );
+    link.NewRecord();
+    link.FileID = input.FileID;
+    link.EntityID = targetEntity.ID;
+    link.RecordID = trimmedRecordId;
+
+    let saved = false;
+    let saveError = '';
+    try {
+        saved = await link.Save();
+        if (!saved) {
+            saveError = link.LatestResult?.CompleteMessage ?? 'Save() returned false';
+        }
+    } catch (err) {
+        saveError = err instanceof Error ? err.message : String(err);
+    }
+
+    if (saved) {
+        return link;
+    }
+
+    // Handle concurrent unique-constraint race idempotently (H2).
+    const recheck = await rv.RunView<{ ID: string }>(
+        {
+            EntityName: 'MJ: File Entity Record Links',
+            ExtraFilter: linkFilter,
+            Fields: ['ID'],
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        },
+        input.ContextUser,
+    );
+    if (recheck.Success && Array.isArray(recheck.Results) && recheck.Results.length > 0) {
+        return null;
+    }
+
+    throw new Error(
+        `Failed to create MJ: File Entity Record Links row for file "${input.FileID}" -> ${input.EntityName} (${trimmedRecordId}): ${saveError}`,
+    );
+}
+
+/**
+ * Authorizes `input.ContextUser` (`CanEdit` on `ArtifactID` + caller readability of newly linked
+ * `MJ: Files` rows, unless the caller is already the system user) and reconciles
+ * `MJ: File Entity Record Links` rows for a project `MJ: Artifacts` record using the governed
+ * system actor:
+ * - Creates missing links for valid UUID entries in `FileIDs` (idempotent).
+ * - Deletes stale links for IDs present in `PreviousFileIDs` ONLY when no remaining
+ *   `MJ: Artifact Versions` row (`Content` JSON or `FileID` column) still references them,
+ *   leaving unrelated attachments untouched.
+ */
+export async function SyncArtifactFileLinks(
+    input: SyncArtifactFileLinksInput,
+): Promise<SyncArtifactFileLinksResult> {
+    if (!input.ContextUser?.ID) {
+        throw new Error('Authentication required to synchronize artifact file links.');
+    }
+    if (!IsValidUUID(input.ArtifactID)) {
+        throw new Error(`Invalid ArtifactID for SyncArtifactFileLinks: "${input.ArtifactID}".`);
+    }
+
+    const md = input.Provider ?? Metadata.Provider; // global-provider-ok: caller-supplied provider preferred; global is documented fallback
+    const artifactsEntity = md.EntityByName('MJ: Artifacts');
+    if (!artifactsEntity?.ID) {
+        throw new Error("Entity 'MJ: Artifacts' was not found in metadata.");
+    }
+
+    const systemUser = await resolveSystemUserSafe(md);
+    const isSystemCaller = isCallerSystemUser(input.ContextUser, systemUser);
+
+    if (!isSystemCaller) {
+        const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
+            md,
+            input.ArtifactID,
+            input.ContextUser,
+        );
+        if (!perms.CanEdit) {
+            throw new Error(
+                `Access denied: user does not hold Edit permission on artifact "${input.ArtifactID}".`,
+            );
+        }
+    }
+
+    const linkActor = resolveGovernedLinkActor(input.ContextUser, systemUser, md);
+    const desiredIds = dedupeValidFileIds(input.FileIDs);
+    const previousIds = dedupeValidFileIds(input.PreviousFileIDs ?? []);
+
+    const rv = RunView.FromMetadataProvider(md);
+    const existingRes = await rv.RunView<MJFileEntityRecordLinkEntity>(
+        {
+            EntityName: 'MJ: File Entity Record Links',
+            ExtraFilter: `EntityID = '${EscapeSQLString(artifactsEntity.ID)}' AND RecordID = '${EscapeSQLString(input.ArtifactID)}'`,
+            IgnoreMaxRows: true,
+            ResultType: 'entity_object',
+        },
+        linkActor,
+    );
+    if (!existingRes.Success) {
+        throw new Error(
+            `Failed loading MJ: File Entity Record Links for artifact "${input.ArtifactID}": ${
+                existingRes.ErrorMessage ?? 'RunView failed'
+            }`,
+        );
+    }
+
+    const existingByFileId = IndexByUUID(existingRes.Results ?? [], (row) => row.FileID);
+    const missingIds = desiredIds.filter((fileId) => !existingByFileId.Has(fileId));
+    if (missingIds.length > 0 && !isSystemCaller) {
+        const readableIds = await loadCallerReadableFileIds(missingIds, input.ContextUser, md);
+        for (const fileId of missingIds) {
+            if (!readableIds.Has(fileId)) {
+                throw new Error(
+                    `Access denied: caller cannot read MJ: Files record "${fileId}" to link to artifact "${input.ArtifactID}".`,
+                );
+            }
+        }
+    }
+
+    const linkedFileIds: string[] = [];
+    for (const fileId of missingIds) {
+        const created = await createEntityRecordLinkInternal({
+            FileID: fileId,
+            EntityName: 'MJ: Artifacts',
+            RecordID: input.ArtifactID,
+            ContextUser: linkActor,
+            Provider: md,
+        });
+        if (created) {
+            linkedFileIds.push(fileId);
+        }
+    }
+
+    const desiredSet = new UUIDSet(desiredIds);
+    const candidateRemovals = previousIds.filter(
+        (prevId) => !desiredSet.Has(prevId) && existingByFileId.Has(prevId),
+    );
+    const removedFileIds: string[] = [];
+    if (candidateRemovals.length > 0) {
+        // Check all retained artifact versions (`Content` + `FileID`) AND persisted managed-link
+        // provenance (`Configuration.managedVideoFileIds`) before deleting any link (H3).
+        const { Retained: retained, Managed: managed } = await loadRetainedAndManagedArtifactFileIds(
+            input.ArtifactID,
+            desiredIds,
+            linkActor,
+            md,
+        );
+        for (const prevId of candidateRemovals) {
+            if (!managed.Has(prevId) || retained.Has(prevId)) {
+                continue;
+            }
+            const staleLink = existingByFileId.Get(prevId);
+            if (!staleLink) {
+                continue;
+            }
+            if (!(await staleLink.Delete())) {
+                throw new Error(
+                    `Failed to delete stale file link "${prevId}" on artifact "${input.ArtifactID}": ${
+                        staleLink.LatestResult?.CompleteMessage ?? 'Delete() returned false'
+                    }`,
+                );
+            }
+            removedFileIds.push(prevId);
+        }
+    }
+
+    return {
+        LinkedFileIDs: linkedFileIds,
+        RemovedFileIDs: removedFileIds,
+    };
+}
+
+async function loadRetainedAndManagedArtifactFileIds(
+    artifactId: string,
+    desiredIds: ReadonlyArray<string>,
+    linkActor: UserInfo,
+    provider: IMetadataProvider,
+): Promise<{ Retained: UUIDSet; Managed: UUIDSet }> {
+    const retained = new UUIDSet(desiredIds);
+    const managed = new UUIDSet();
+    const rv = RunView.FromMetadataProvider(provider);
+    const verRes = await rv.RunView<{
+        Content?: string | null;
+        FileID?: string | null;
+        Configuration?: string | null;
+    }>(
+        {
+            EntityName: 'MJ: Artifact Versions',
+            ExtraFilter: `ArtifactID = '${EscapeSQLString(artifactId)}'`,
+            Fields: ['Content', 'FileID', 'Configuration'],
+            IgnoreMaxRows: true,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        },
+        linkActor,
+    );
+    if (!verRes.Success || !Array.isArray(verRes.Results)) {
+        throw new Error(
+            `Failed checking retained artifact versions for "${artifactId}" before deleting stale links: ${
+                verRes.ErrorMessage ?? 'RunView failed'
+            }`,
+        );
+    }
+    const uuidRe = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/g;
+    for (const row of verRes.Results) {
+        if (typeof row?.FileID === 'string' && IsValidUUID(row.FileID.trim())) {
+            retained.Add(row.FileID.trim());
+        }
+        if (typeof row?.Content === 'string' && row.Content.length > 0) {
+            const matches = row.Content.match(uuidRe);
+            if (matches) {
+                for (const id of matches) {
+                    retained.Add(id);
+                }
+            }
+        }
+        if (typeof row?.Configuration === 'string' && row.Configuration.trim().startsWith('{')) {
+            try {
+                const parsed: unknown = JSON.parse(row.Configuration);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    const managedList = (parsed as { managedVideoFileIds?: unknown }).managedVideoFileIds;
+                    if (Array.isArray(managedList)) {
+                        for (const entry of managedList) {
+                            if (typeof entry === 'string' && IsValidUUID(entry.trim())) {
+                                managed.Add(entry.trim());
+                            }
+                        }
+                    }
+                }
+            } catch {
+                // Ignore malformed Configuration JSON on non-managed versions
+            }
+        }
+    }
+    return { Retained: retained, Managed: managed };
+}
+
+function resolveGovernedLinkActor(
+    contextUser: UserInfo,
+    systemUser: UserInfo | null,
+    provider: IMetadataProvider,
+): UserInfo {
+    if (systemUser) {
+        return systemUser;
+    }
+    const linksEntity = provider?.EntityByName?.('MJ: File Entity Record Links');
+    const perms = linksEntity ? linksEntity.GetUserPermisions(contextUser) : null;
+    if (perms?.CanCreate && perms?.CanDelete) {
+        return contextUser;
+    }
+    throw new Error(
+        'Artifact file link synchronization is unavailable: system user is not configured.',
+    );
+}
+
+async function loadCallerReadableFileIds(
+    fileIds: ReadonlyArray<string>,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<UUIDSet> {
+    const readable = new UUIDSet();
+    if (fileIds.length === 0) {
+        return readable;
+    }
+    const inList = fileIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<{ ID: string }>(
+        {
+            EntityName: 'MJ: Files',
+            ExtraFilter: `ID IN (${inList})`,
+            Fields: ['ID'],
+            MaxRows: fileIds.length,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        },
+        contextUser,
+    );
+    if (!res.Success || !Array.isArray(res.Results)) {
+        throw new Error(
+            `Failed verifying caller read access on MJ: Files: ${
+                res.ErrorMessage ?? 'RunView returned Success=false'
+            }`,
+        );
+    }
+    for (const row of res.Results) {
+        if (row?.ID && IsValidUUID(row.ID)) {
+            readable.Add(row.ID);
+        }
+    }
+    return readable;
+}
+
+function dedupeValidFileIds(ids: ReadonlyArray<string>): string[] {
+    const seen = new UUIDSet();
+    const out: string[] = [];
+    for (const raw of ids) {
+        const trimmed = raw?.trim();
+        if (trimmed && IsValidUUID(trimmed) && !seen.Has(trimmed)) {
+            seen.Add(trimmed);
+            out.push(trimmed);
+        }
+    }
+    return out;
 }
 
 /**

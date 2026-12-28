@@ -1,7 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
 import { renderComponentFixture } from '@memberjunction/ng-test-utils';
-import { IMetadataProvider } from '@memberjunction/core';
+import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { MJStorageMediaPlayerComponent } from './storage-media-player.component';
+
+type StubMediaProvider = IMetadataProvider & {
+  ExecuteGQL: ReturnType<typeof vi.fn>;
+  CurrentUser?: UserInfo;
+};
 
 /**
  * Builds a stub provider whose `ExecuteGQL` returns a scripted `CreateMediaAccessToken`
@@ -9,12 +14,11 @@ import { MJStorageMediaPlayerComponent } from './storage-media-player.component'
  */
 function stubProvider(
   byFileId: Record<string, { Success: boolean; Url?: string; MimeType?: string; Peaks?: number[]; ErrorMessage?: string }>,
-): IMetadataProvider {
+): StubMediaProvider {
   const ExecuteGQL = vi.fn(async (_query: string, vars: { fileId: string }) => ({
     CreateMediaAccessToken: byFileId[vars.fileId] ?? { Success: false, ErrorMessage: 'unknown' },
   }));
-  // Only ExecuteGQL is exercised by the wrapper; cast through unknown for the stub.
-  return { ExecuteGQL } as unknown as IMetadataProvider;
+  return { ExecuteGQL } as Partial<StubMediaProvider> as StubMediaProvider;
 }
 
 /** Waits for the component's async ngOnInit/resolveTracks chain to settle. */
@@ -243,6 +247,134 @@ describe('MJStorageMediaPlayerComponent — streaming-URL resolution', () => {
     expect(executeGql.mock.calls.map((c: unknown[]) => (c[1] as { fileId: string }).fileId)).toEqual([
       'FILE-V1',
     ]);
+  });
+
+  it('mints CaptionsFileID in parallel and attaches CaptionsUrl, CaptionsLang, and CaptionsDefault onto the first video track while skipping inline: IDs', async () => {
+    const provider = stubProvider({
+      'FILE-V1': { Success: true, Url: 'http://localhost:4000/media/FILE-V1?token=v1', MimeType: 'video/mp4' },
+      'CAPTIONS-1': { Success: true, Url: 'http://localhost:4000/media/CAPTIONS-1/captions.vtt?token=c1', MimeType: 'text/vtt' },
+    });
+    const fixture = renderComponentFixture(MJStorageMediaPlayerComponent, {
+      inputs: {
+        Provider: provider,
+        FileID: 'FILE-V1',
+        CaptionsFileID: 'CAPTIONS-1',
+        CaptionsLang: 'en-US',
+        CaptionsDefault: true,
+      },
+    });
+    await flush();
+
+    const tracks = fixture.componentInstance.ResolvedTracks;
+    expect(tracks).toHaveLength(1);
+    expect(tracks[0].CaptionsUrl).toBe('http://localhost:4000/media/CAPTIONS-1/captions.vtt?token=c1');
+    expect(tracks[0].CaptionsLang).toBe('en-US');
+    expect(tracks[0].CaptionsDefault).toBe(true);
+
+    // Reactive CaptionsDefault / CaptionsLang update modifies resolved track WITHOUT re-minting URLs (M9)
+    const callCountBeforeMetaChange = provider.ExecuteGQL.mock.calls.length;
+    fixture.componentInstance.CaptionsDefault = false;
+    fixture.componentInstance.CaptionsLang = 'fr';
+    fixture.detectChanges();
+    expect(fixture.componentInstance.ResolvedTracks[0].CaptionsDefault).toBe(false);
+    expect(fixture.componentInstance.ResolvedTracks[0].CaptionsLang).toBe('fr');
+    expect(provider.ExecuteGQL.mock.calls.length).toBe(callCountBeforeMetaChange);
+
+    // Ephemeral inline: captions ID should be skipped cleanly without calling ExecuteGQL
+    fixture.componentInstance.CaptionsFileID = 'inline:22222222-2222-4222-8222-222222222222';
+    await flush();
+    expect(fixture.componentInstance.ResolvedTracks[0].CaptionsUrl).toBeUndefined();
+  });
+
+  it('scopes URL caches to Provider identity and bounds caption error recovery to a single independent re-mint without disrupting video playback (H5, H6, M9)', async () => {
+    const providerA = stubProvider({
+      'FILE-V1': { Success: true, Url: 'http://provider-a/media/FILE-V1?token=a1', MimeType: 'video/mp4' },
+      'CAPTIONS-1': { Success: true, Url: 'http://provider-a/media/CAPTIONS-1?token=ca1', MimeType: 'text/vtt' },
+    });
+    const providerB = stubProvider({
+      'FILE-V1': { Success: true, Url: 'http://provider-b/media/FILE-V1?token=b1', MimeType: 'video/mp4' },
+      'CAPTIONS-1': { Success: true, Url: 'http://provider-b/media/CAPTIONS-1?token=cb1', MimeType: 'text/vtt' },
+    });
+
+    const fixture = renderComponentFixture(MJStorageMediaPlayerComponent, {
+      inputs: {
+        Provider: providerA,
+        FileID: 'FILE-V1',
+        CaptionsFileID: 'CAPTIONS-1',
+      },
+    });
+    await flush();
+    expect(fixture.componentInstance.ResolvedTracks[0].Url).toBe('http://provider-a/media/FILE-V1?token=a1');
+
+    // H6: 3 caption errors produce at most 1 retry (total 2 caption mints on providerA: initial + 1 retry)
+    const execA = providerA.ExecuteGQL;
+    const initialCaptionCalls = execA.mock.calls.filter((c: unknown[]) => (c[1] as { fileId: string }).fileId === 'CAPTIONS-1').length;
+    expect(initialCaptionCalls).toBe(1);
+    fixture.componentInstance.OnPlayerCaptionsError();
+    await flush();
+    fixture.componentInstance.OnPlayerCaptionsError();
+    await flush();
+    fixture.componentInstance.OnPlayerCaptionsError();
+    await flush();
+    const finalCaptionCalls = execA.mock.calls.filter((c: unknown[]) => (c[1] as { fileId: string }).fileId === 'CAPTIONS-1').length;
+    expect(finalCaptionCalls).toBe(2);
+
+    // H5: switching Provider invalidates tracks and NEVER reuses providerA's cached URL!
+    fixture.componentRef.setInput('Provider', providerB);
+    fixture.detectChanges();
+    await flush();
+    expect(fixture.componentInstance.ResolvedTracks[0].Url).toBe('http://provider-b/media/FILE-V1?token=b1');
+    expect(fixture.componentInstance.ResolvedTracks[0].CaptionsUrl).toBe('http://provider-b/media/CAPTIONS-1?token=cb1');
+  });
+
+  it('rejects a mint completed after the principal changes on the same Provider (Round 3 H6)', async () => {
+    const provider = stubProvider({
+      V: {
+        Success: true,
+        Url: 'https://stub/video-for-A',
+        MimeType: 'video/mp4',
+      },
+    });
+    provider.CurrentUser = new UserInfo(undefined, { ID: 'A', Name: 'User A', Email: 'a@example.com' });
+
+    const fixture = renderComponentFixture(MJStorageMediaPlayerComponent, {
+      inputs: { Provider: provider, FileID: 'V' },
+    });
+
+    provider.CurrentUser = new UserInfo(undefined, { ID: 'B', Name: 'User B', Email: 'b@example.com' });
+    await flush();
+
+    expect(fixture.componentInstance.ResolvedTracks.map((t) => t.Url)).not.toContain('https://stub/video-for-A');
+  });
+
+  it('updates CaptionsFileID in-place without entering loading state or replacing the active video element (Round 3 M9)', async () => {
+    const provider = stubProvider({
+      'FILE-V1': { Success: true, Url: 'http://localhost:4000/media/FILE-V1?token=v1', MimeType: 'video/mp4' },
+      'CAPTIONS-1': { Success: true, Url: 'http://localhost:4000/media/CAPTIONS-1?token=c1', MimeType: 'text/vtt' },
+      'CAPTIONS-2': { Success: true, Url: 'http://localhost:4000/media/CAPTIONS-2?token=c2', MimeType: 'text/vtt' },
+    });
+    const fixture = renderComponentFixture(MJStorageMediaPlayerComponent, {
+      inputs: { Provider: provider, FileID: 'FILE-V1', CaptionsFileID: 'CAPTIONS-1' },
+    });
+    await flush();
+    fixture.detectChanges();
+
+    const videoElBefore = fixture.nativeElement.querySelector('video');
+    expect(videoElBefore).not.toBeNull();
+    expect(fixture.componentInstance.IsLoading).toBe(false);
+
+    fixture.componentInstance.CaptionsFileID = 'CAPTIONS-2';
+    // Must stay out of loading branch while refreshing auxiliary captions track
+    expect(fixture.componentInstance.IsLoading).toBe(false);
+    fixture.detectChanges();
+    await flush();
+    fixture.detectChanges();
+
+    const videoElAfter = fixture.nativeElement.querySelector('video');
+    expect(videoElAfter).toBe(videoElBefore);
+    expect(fixture.componentInstance.ResolvedTracks[0].CaptionsUrl).toBe(
+      'http://localhost:4000/media/CAPTIONS-2?token=c2',
+    );
   });
 });
 

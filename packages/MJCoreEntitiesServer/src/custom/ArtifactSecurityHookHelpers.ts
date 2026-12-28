@@ -20,6 +20,7 @@ import {
     type RunViewParameters,
     RunViewParams,
     RunViewResult,
+    type TransactionGroupBase,
     UserInfo,
     WellKnownUserSource
 } from '@memberjunction/core';
@@ -1548,7 +1549,8 @@ export async function CascadeDeleteArtifactGuestShareLinks(
     provider: IMetadataProvider | null,
     extraFilter: string,
     actor: UserInfo | undefined,
-    filterParameters?: RunViewParameters
+    filterParameters?: RunViewParameters,
+    transactionGroup?: TransactionGroupBase | null
 ): Promise<{ Success: boolean; ErrorMessage?: string }> {
     if (!provider || typeof (provider as { RunView?: object }).RunView !== 'function') {
         return { Success: true };
@@ -1587,6 +1589,9 @@ export async function CascadeDeleteArtifactGuestShareLinks(
                 if (inviteEntity && (await inviteEntity.Load(row.MagicLinkInviteID))) {
                     if (inviteEntity.Status === 'Active' || inviteEntity.Status === 'Consumed') {
                         inviteEntity.Status = 'Revoked';
+                        if (transactionGroup) {
+                            inviteEntity.TransactionGroup = transactionGroup;
+                        }
                         const savedInvite = await inviteEntity.Save();
                         if (!savedInvite) {
                             const msg =
@@ -1610,6 +1615,9 @@ export async function CascadeDeleteArtifactGuestShareLinks(
                 systemUser
             );
             if (linkEntity && (await linkEntity.Load(row.ID))) {
+                if (transactionGroup) {
+                    linkEntity.TransactionGroup = transactionGroup;
+                }
                 const deleted = await linkEntity.Delete();
                 if (!deleted) {
                     const msg = linkEntity.LatestResult?.Message ?? `Failed to delete referencing guest share link '${row.ID}'.`;
@@ -1629,7 +1637,8 @@ export async function CascadeDeleteArtifactGuestShareLinks(
 export async function CascadeDeleteArtifactVersionAttributes(
     provider: IMetadataProvider | null,
     artifactVersionId: string,
-    actor: UserInfo | undefined
+    actor: UserInfo | undefined,
+    transactionGroup?: TransactionGroupBase | null
 ): Promise<{ Success: boolean; ErrorMessage?: string }> {
     if (
         !provider ||
@@ -1669,6 +1678,9 @@ export async function CascadeDeleteArtifactVersionAttributes(
                 systemUser
             );
             if (attrEntity && (await attrEntity.Load(row.ID))) {
+                if (transactionGroup) {
+                    attrEntity.TransactionGroup = transactionGroup;
+                }
                 const deleted = await attrEntity.Delete();
                 if (!deleted) {
                     const msg =

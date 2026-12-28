@@ -1,6 +1,11 @@
 import { ParseWorkflowDraftContent } from '@memberjunction/ai-core-plus';
 import { HasWorkflowDraftRolePrivilege, IsWorkflowReceipt } from './MJRecordArtifactEntityServer.server';
 import {
+    IsVideoProductionArtifact,
+    PrepareVideoProductionVersionSaveConfig,
+    ReconcileVideoProductionArtifactFileLinks,
+} from './videoProductionFileLinks.js';
+import {
     BaseEntity,
     BaseEntityResult,
     CompositeKey,
@@ -622,6 +627,11 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
         const token = db?.CapturePostCommitToken();
         const group = this.TransactionGroup;
         let workflow = false;
+        let videoProduction = IsVideoProductionArtifact(
+            null,
+            this.hasInitializedFields() ? this.MimeType : null,
+            null
+        );
         const saveType: 'create' | 'update' = this.IsSaved ? 'update' : 'create';
         const actor = this.ContextCurrentUser;
         const trustedRestoreSet = getGlobalWeakSet(GLOBAL_KEY_TRUSTED_RESTORE);
@@ -745,6 +755,9 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     }
                     const artRow = artRes.Results?.[0];
                     workflow = artRow?.Type === 'Workflow';
+                    if (IsVideoProductionArtifact(artRow?.Type, this.hasInitializedFields() ? this.MimeType : null)) {
+                        videoProduction = true;
+                    }
                     if (artRow?.UserID && UUIDsEqual(artRow.UserID, actor.ID)) {
                         isArtifactOwner = true;
                     }
@@ -1055,6 +1068,8 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
             const configurationField = this.safeGetField('Configuration');
             const previousContentValue =
                 typeof contentField?.OldValue === 'string' ? contentField.OldValue : null;
+            const previousConfigValue =
+                typeof configurationField?.OldValue === 'string' ? configurationField.OldValue : null;
             const contentDirty = this.IsSaved === false || contentField?.Dirty;
             const configDirty = this.IsSaved === false || configurationField?.Dirty;
             const currentContentMode = this.hasInitializedFields() ? this.ContentMode : null;
@@ -1068,6 +1083,9 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     }, actor);
                     if (!parent.Success) return this.recordPermissionFailure(saveType, 'Cannot verify artifact type.');
                     workflow = parent.Results[0]?.Type === 'Workflow';
+                    if (IsVideoProductionArtifact(parent.Results[0]?.Type, this.hasInitializedFields() ? this.MimeType : null)) {
+                        videoProduction = true;
+                    }
                 }
                 if (workflow && (currentContentMode === 'File' || !ParseWorkflowDraftContent(this.safeReadStringProp('Content') ?? '')))
                     return this.recordPermissionFailure(saveType, 'Invalid Workflow draft content. No version was saved.');
@@ -1138,7 +1156,90 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                 }
             }
 
-            const saveResult = await super.Save(options);
+            let preVerifiedVideoFileIDs: string[] | undefined;
+            const needsVideoProductionReconcile = Boolean(
+                videoProduction && contentDirty && currentContentMode !== 'File' && provider && IsValidUUID(this.ArtifactID),
+            );
+            if (needsVideoProductionReconcile && provider) {
+                const effectiveContent = this.safeReadStringProp('Content') ?? '';
+                const prep = await PrepareVideoProductionVersionSaveConfig({
+                    ArtifactID: this.ArtifactID,
+                    RawConfiguration: this.safeReadStringProp('Configuration'),
+                    PreviousConfiguration: previousConfigValue,
+                    Content: effectiveContent,
+                    Provider: provider,
+                    Actor: actor,
+                    IsSystemActor: isServerSystemUser(actor),
+                    TransactionGroup: group ?? null,
+                    InternalVersionQueryGuard: (q) => getGlobalWeakSet(GLOBAL_KEY_INTERNAL_VERSION_PARAMS).add(q),
+                });
+                if (!prep.Success) {
+                    return this.recordPermissionFailure(
+                        saveType,
+                        prep.ErrorMessage ?? 'Failed preparing Video Production file links and poster configuration.',
+                    );
+                }
+                preVerifiedVideoFileIDs = prep.DesiredFileIDs;
+                if (prep.Configuration !== this.safeReadStringProp('Configuration') && this.hasInitializedFields()) {
+                    this.Configuration = prep.Configuration;
+                }
+            }
+
+            // Enclose standalone Video Production persistence + link reconciliation in a single
+            // atomic transaction so failed linking rolls back BOTH the DB transaction AND the
+            // entity's in-memory IsSaved/Dirty state for safe retry (H1).
+            const ownVideoTx =
+                needsVideoProductionReconcile && !group && db
+                    ? await db.BeginEntityTransaction()
+                    : null;
+            const preSaveSnapshot = ownVideoTx && this.hasInitializedFields() ? this.CaptureSaveRollbackSnapshot() : null;
+            let saveResult = false;
+            try {
+                saveResult = await super.Save(options);
+
+                if (saveResult && needsVideoProductionReconcile && provider) {
+                    const reconcileResult = await ReconcileVideoProductionArtifactFileLinks({
+                        ArtifactID: this.ArtifactID,
+                        CurrentContent: typeof this.Content === 'string' ? this.Content : null,
+                        PreviousContent: previousContentValue,
+                        CurrentConfiguration: this.safeReadStringProp('Configuration'),
+                        PreviousConfiguration: previousConfigValue,
+                        CurrentVersionID: this.safeReadId(),
+                        CurrentVersionFileID: this.safeReadStringProp('FileID'),
+                        Provider: provider,
+                        Actor: actor,
+                        IsSystemActor: isServerSystemUser(actor),
+                        TransactionGroup: group ?? null,
+                        PreVerifiedAuthorizedFileIDs: preVerifiedVideoFileIDs,
+                        InternalVersionQueryGuard: (q) => getGlobalWeakSet(GLOBAL_KEY_INTERNAL_VERSION_PARAMS).add(q),
+                    });
+                    if (!reconcileResult.Success) {
+                        if (ownVideoTx) {
+                            await ownVideoTx.Rollback();
+                            this.RestoreSaveRollbackSnapshot(preSaveSnapshot);
+                        }
+                        return this.recordPermissionFailure(
+                            saveType,
+                            reconcileResult.ErrorMessage ?? 'Failed reconciling MJ: File Entity Record Links for Video Production.',
+                        );
+                    }
+                }
+
+                if (ownVideoTx) {
+                    if (saveResult) {
+                        await ownVideoTx.Commit();
+                    } else {
+                        await ownVideoTx.Rollback();
+                        this.RestoreSaveRollbackSnapshot(preSaveSnapshot);
+                    }
+                }
+            } catch (txErr) {
+                if (ownVideoTx) {
+                    await ownVideoTx.Rollback();
+                    this.RestoreSaveRollbackSnapshot(preSaveSnapshot);
+                }
+                throw txErr;
+            }
 
             // Notify ArtifactCollaborationServer when a version's content is saved so active Yjs rooms
             // or persisted working states reconcile out-of-band version writes (REST save, Restore, Library edit).
@@ -1221,6 +1322,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
      * and cleans up referencing `MJ: Artifact Guest Share Links` before deleting the version (`S8`).
      */
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        let deletedArtifactType: string | null = null;
         const actor = this.ContextCurrentUser;
         const provider = resolveMetadataProvider(this.ProviderToUse, actor);
         if (provider?.ProviderType === 'Database' && !HasWorkflowDraftRolePrivilege(this) &&
@@ -1277,14 +1379,14 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     EntityName: 'MJ: Artifacts',
                     ExtraFilter: 'ID=@id',
                     Parameters: { id: authArtifactId },
-                    Fields: ['ID', 'UserID'],
+                    Fields: ['ID', 'UserID', 'Type'],
                     MaxRows: 1,
                     SkipTotalRowCount: true,
                     ResultType: 'simple'
                 };
                 getGlobalWeakSet(GLOBAL_KEY_INTERNAL_VERSION_PARAMS).add(artParams);
                 ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(artParams);
-                const artRes = await RunView.FromMetadataProvider(provider).RunView<{ ID?: string; UserID?: string | null }>(
+                const artRes = await RunView.FromMetadataProvider(provider).RunView<{ ID?: string; UserID?: string | null; Type?: string | null }>(
                     artParams,
                     systemActor
                 );
@@ -1295,6 +1397,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     );
                 }
                 const artRow = artRes.Results?.[0];
+                deletedArtifactType = artRow?.Type ?? null;
                 if (artRow?.UserID && UUIDsEqual(artRow.UserID, actor.ID)) {
                     isArtifactOwner = true;
                 }
@@ -1368,33 +1471,199 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
         }
 
         const versionIdForCascade = this.safeReadId();
-        if (versionIdForCascade && IsValidUUID(versionIdForCascade)) {
-            const cascadeRes = await CascadeDeleteArtifactGuestShareLinks(
-                provider,
-                'ArtifactVersionID=@artifactVersionId',
-                actor,
-                { artifactVersionId: versionIdForCascade }
-            );
-            if (!cascadeRes.Success) {
-                return this.recordPermissionFailure(
-                    'delete',
-                    cascadeRes.ErrorMessage ?? 'Failed to clean up guest share links before deleting artifact version.'
-                );
+        let deletedContentForCleanup = this.safeReadStringProp('Content');
+        let deletedConfigForCleanup = this.safeReadStringProp('Configuration');
+        let artifactIdForCleanup = this.ArtifactID ? this.ArtifactID.trim() : '';
+        let mimeForCleanup = this.hasInitializedFields() ? this.MimeType : null;
+        const canQueryDbForCleanup = Boolean(
+            provider && typeof (provider as { RunView?: unknown }).RunView === 'function',
+        );
+        const cleanupSystemActor =
+            provider && canQueryDbForCleanup
+                ? (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? actor
+                : actor;
+
+        // Validate persisted before-image and parent artifact type BEFORE running any dependent
+        // cascade deletions so a failed check never deletes guest links or version attributes (H2, M1).
+        if (
+            canQueryDbForCleanup &&
+            provider &&
+            versionIdForCascade &&
+            IsValidUUID(versionIdForCascade)
+        ) {
+            if (!cleanupSystemActor) {
+                if (provider.ProviderType === 'Database' || IsVideoProductionArtifact(deletedArtifactType, mimeForCleanup)) {
+                    return this.recordPermissionFailure(
+                        'delete',
+                        'Unable to resolve system user to load persisted artifact version before-image prior to delete.',
+                    );
+                }
+            } else {
+                const persistedParams: RunViewParams = {
+                    EntityName: ARTIFACT_VERSION_ENTITY_NAME,
+                    ExtraFilter: 'ID=@id',
+                    Parameters: { id: versionIdForCascade },
+                    Fields: ['ID', 'ArtifactID', 'Content', 'Configuration', 'MimeType'],
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                };
+                getGlobalWeakSet(GLOBAL_KEY_INTERNAL_VERSION_PARAMS).add(persistedParams);
+                ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(persistedParams);
+                const persistedRes = await RunView.FromMetadataProvider(provider).RunView<{
+                    ArtifactID?: string | null;
+                    Content?: string | null;
+                    Configuration?: string | null;
+                    MimeType?: string | null;
+                }>(persistedParams, cleanupSystemActor);
+                if (!persistedRes.Success || !persistedRes.Results?.[0]) {
+                    if (provider.ProviderType === 'Database' || IsVideoProductionArtifact(deletedArtifactType, mimeForCleanup)) {
+                        return this.recordPermissionFailure(
+                            'delete',
+                            persistedRes.ErrorMessage ??
+                                'Unable to load persisted artifact version before-image prior to delete.',
+                        );
+                    }
+                } else {
+                    const row = persistedRes.Results[0];
+                    if (row.ArtifactID && IsValidUUID(row.ArtifactID.trim())) {
+                        artifactIdForCleanup = row.ArtifactID.trim();
+                    }
+                    deletedContentForCleanup = row.Content ?? null;
+                    deletedConfigForCleanup = row.Configuration ?? null;
+                    if (row.MimeType) {
+                        mimeForCleanup = row.MimeType;
+                    }
+                }
             }
-            const attrCascadeRes = await CascadeDeleteArtifactVersionAttributes(
-                provider,
-                versionIdForCascade,
-                actor
+        }
+        if (
+            !IsVideoProductionArtifact(deletedArtifactType, mimeForCleanup) &&
+            canQueryDbForCleanup &&
+            provider &&
+            cleanupSystemActor &&
+            IsValidUUID(artifactIdForCleanup)
+        ) {
+            const artParams: RunViewParams = {
+                EntityName: 'MJ: Artifacts',
+                ExtraFilter: 'ID=@id',
+                Parameters: { id: artifactIdForCleanup },
+                Fields: ['Type'],
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+            };
+            getGlobalWeakSet(GLOBAL_KEY_INTERNAL_VERSION_PARAMS).add(artParams);
+            ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(artParams);
+            const artRes = await RunView.FromMetadataProvider(provider).RunView<Pick<MJArtifactEntity, 'Type'>>(
+                artParams,
+                cleanupSystemActor,
             );
-            if (!attrCascadeRes.Success) {
-                return this.recordPermissionFailure(
-                    'delete',
-                    attrCascadeRes.ErrorMessage ?? 'Failed to clean up artifact version attributes before deleting artifact version.'
-                );
+            if (!artRes.Success || !artRes.Results?.[0]) {
+                if (provider.ProviderType === 'Database') {
+                    return this.recordPermissionFailure(
+                        'delete',
+                        artRes.ErrorMessage ?? 'Unable to verify parent artifact type prior to delete.',
+                    );
+                }
+            } else {
+                deletedArtifactType = artRes.Results[0].Type ?? null;
             }
         }
 
-        return super.Delete(options);
+        const deleteGroup = this.TransactionGroup;
+        const needsVideoDeleteCleanup = Boolean(
+            provider &&
+                IsValidUUID(artifactIdForCleanup) &&
+                IsVideoProductionArtifact(deletedArtifactType, mimeForCleanup),
+        );
+        const deleteDb = this.ProviderToUse instanceof DatabaseProviderBase ? this.ProviderToUse : undefined;
+        // Enclose dependent cascade deletes, version delete, and Video Production file-link cleanup
+        // in one atomic transaction so failure at any step rolls back every mutation (H2).
+        const ownDeleteTx =
+            !deleteGroup && deleteDb && (needsVideoDeleteCleanup || Boolean(versionIdForCascade && IsValidUUID(versionIdForCascade)))
+                ? await deleteDb.BeginEntityTransaction()
+                : null;
+        const preDeleteSnapshot =
+            ownDeleteTx && this.hasInitializedFields() ? this.CaptureSaveRollbackSnapshot() : null;
+        try {
+            if (versionIdForCascade && IsValidUUID(versionIdForCascade)) {
+                const cascadeRes = await CascadeDeleteArtifactGuestShareLinks(
+                    provider,
+                    'ArtifactVersionID=@artifactVersionId',
+                    actor,
+                    { artifactVersionId: versionIdForCascade },
+                    deleteGroup ?? null
+                );
+                if (!cascadeRes.Success) {
+                    if (ownDeleteTx) {
+                        await ownDeleteTx.Rollback();
+                        this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
+                    }
+                    return this.recordPermissionFailure(
+                        'delete',
+                        cascadeRes.ErrorMessage ?? 'Failed to clean up guest share links before deleting artifact version.'
+                    );
+                }
+                const attrCascadeRes = await CascadeDeleteArtifactVersionAttributes(
+                    provider,
+                    versionIdForCascade,
+                    actor,
+                    deleteGroup ?? null
+                );
+                if (!attrCascadeRes.Success) {
+                    if (ownDeleteTx) {
+                        await ownDeleteTx.Rollback();
+                        this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
+                    }
+                    return this.recordPermissionFailure(
+                        'delete',
+                        attrCascadeRes.ErrorMessage ?? 'Failed to clean up artifact version attributes before deleting artifact version.'
+                    );
+                }
+            }
+
+            const deleted = await super.Delete(options);
+            if (deleted && needsVideoDeleteCleanup && provider) {
+                const cleanupResult = await ReconcileVideoProductionArtifactFileLinks({
+                    ArtifactID: artifactIdForCleanup,
+                    CurrentContent: null,
+                    PreviousContent: deletedContentForCleanup,
+                    PreviousConfiguration: deletedConfigForCleanup,
+                    Provider: provider,
+                    Actor: actor,
+                    IsSystemActor: isServerSystemUser(actor),
+                    DeletedVersionID: versionIdForCascade,
+                    TransactionGroup: deleteGroup ?? null,
+                    InternalVersionQueryGuard: (q) => getGlobalWeakSet(GLOBAL_KEY_INTERNAL_VERSION_PARAMS).add(q),
+                });
+                if (!cleanupResult.Success) {
+                    if (ownDeleteTx) {
+                        await ownDeleteTx.Rollback();
+                        this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
+                    }
+                    return this.recordPermissionFailure(
+                        'delete',
+                        cleanupResult.ErrorMessage ?? 'Failed cleaning up Video Production file links after version delete.',
+                    );
+                }
+            }
+            if (ownDeleteTx) {
+                if (deleted) {
+                    await ownDeleteTx.Commit();
+                } else {
+                    await ownDeleteTx.Rollback();
+                    this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
+                }
+            }
+            return deleted;
+        } catch (txErr) {
+            if (ownDeleteTx) {
+                await ownDeleteTx.Rollback();
+                this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
+            }
+            throw txErr;
+        }
     }
 
     private hasInitializedFields(): boolean {

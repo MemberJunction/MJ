@@ -1,11 +1,10 @@
 import { Component, Input, Output, EventEmitter, OnInit, ChangeDetectorRef } from '@angular/core';
-import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 
 import { FormsModule } from '@angular/forms';
 import { MJWindowComponent, MJButtonDirective, MJEmptyStateComponent, MJConfirmService } from '@memberjunction/ng-ui-components';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { UserInfo } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { IMetadataProvider, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
     CreateGuestShareLinkOperation,
     type CreateGuestShareLinkInput,
@@ -61,6 +60,146 @@ interface ExecuteGQLProvider {
     ) => Promise<ListGuestLinksGraphQLResponse | null | undefined>;
 }
 
+/** Canonical `MJ: Artifact Types.ID` for `Video Production` artifacts. */
+const VIDEO_PRODUCTION_ARTIFACT_TYPE_ID = '2E23F219-E790-4A77-9C86-CB19C711B71E';
+
+/**
+ * Summary of author-captured query/view/artifact data detected in a `Video Production` artifact,
+ * surfaced as a warning before sharing so owners verify recipients are entitled to the data.
+ */
+export interface VideoProductionCapturedDataSummary {
+    BindingCount: number;
+    HasInlineSnapshot: boolean;
+    HasFileSnapshot: boolean;
+    HasCapturedSnapshot: boolean;
+    AsOf: string | null;
+    Sources: string[];
+    AffectedVersionNumbers: number[];
+}
+
+export type CapturedDataCheckState = 'idle' | 'loading' | 'clear' | 'captured' | 'unavailable';
+
+interface ParsedVideoDataSpec {
+    DataBindings?: unknown;
+    DataSnapshot?: unknown;
+}
+
+type VideoProductionContentInspectionResult =
+    | { Status: 'uninspectable' }
+    | { Status: 'clear' }
+    | { Status: 'captured'; Summary: VideoProductionCapturedDataSummary };
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function inspectVideoProductionVersionContent(
+    content: string | null | undefined,
+): VideoProductionContentInspectionResult {
+    if (typeof content !== 'string') {
+        return { Status: 'uninspectable' };
+    }
+    const trimmed = content.trim();
+    if (!trimmed.startsWith('{')) {
+        return { Status: 'uninspectable' };
+    }
+    let parsed: ParsedVideoDataSpec;
+    try {
+        const raw: unknown = JSON.parse(trimmed);
+        if (!isPlainRecord(raw)) {
+            return { Status: 'uninspectable' };
+        }
+        parsed = raw as ParsedVideoDataSpec;
+    } catch {
+        return { Status: 'uninspectable' };
+    }
+
+    // Strict structural validation on recognized data-capture fields (M6):
+    // malformed nested shapes (e.g., DataSnapshot.Inline as an array) must be treated as uninspectable
+    // rather than silently discarded as 'clear'.
+    let bindings: unknown[] = [];
+    if (parsed.DataBindings !== undefined && parsed.DataBindings !== null) {
+        if (!Array.isArray(parsed.DataBindings) || !parsed.DataBindings.every((item) => isPlainRecord(item))) {
+            return { Status: 'uninspectable' };
+        }
+        bindings = parsed.DataBindings;
+    }
+
+    let snapshot: Record<string, unknown> | null = null;
+    if (parsed.DataSnapshot !== undefined && parsed.DataSnapshot !== null) {
+        if (!isPlainRecord(parsed.DataSnapshot)) {
+            return { Status: 'uninspectable' };
+        }
+        snapshot = parsed.DataSnapshot;
+    }
+
+    let hasInlineSnapshot = false;
+    let hasFileSnapshot = false;
+    let sources: string[] = [];
+    let asOf: string | null = null;
+
+    if (snapshot) {
+        if (snapshot['Inline'] !== undefined && snapshot['Inline'] !== null) {
+            if (!isPlainRecord(snapshot['Inline'])) {
+                return { Status: 'uninspectable' };
+            }
+            hasInlineSnapshot = Object.keys(snapshot['Inline']).length > 0;
+        }
+        if (snapshot['FileID'] !== undefined && snapshot['FileID'] !== null) {
+            if (typeof snapshot['FileID'] !== 'string') {
+                return { Status: 'uninspectable' };
+            }
+            hasFileSnapshot = snapshot['FileID'].trim().length > 0;
+        }
+        if (snapshot['Sources'] !== undefined && snapshot['Sources'] !== null) {
+            if (
+                !Array.isArray(snapshot['Sources']) ||
+                !snapshot['Sources'].every((entry) => typeof entry === 'string')
+            ) {
+                return { Status: 'uninspectable' };
+            }
+            sources = snapshot['Sources']
+                .map((s) => s.trim())
+                .filter((s) => s.length > 0);
+        }
+        if (snapshot['AsOf'] !== undefined && snapshot['AsOf'] !== null) {
+            if (typeof snapshot['AsOf'] !== 'string') {
+                return { Status: 'uninspectable' };
+            }
+            asOf = snapshot['AsOf'].trim().length > 0 ? snapshot['AsOf'].trim() : null;
+        }
+    }
+
+    const hasCapturedSnapshot = hasInlineSnapshot || hasFileSnapshot || sources.length > 0;
+    if (bindings.length === 0 && !hasCapturedSnapshot) {
+        return { Status: 'clear' };
+    }
+
+    return {
+        Status: 'captured',
+        Summary: {
+            BindingCount: bindings.length,
+            HasInlineSnapshot: hasInlineSnapshot,
+            HasFileSnapshot: hasFileSnapshot,
+            HasCapturedSnapshot: hasCapturedSnapshot,
+            AsOf: asOf,
+            Sources: sources,
+            AffectedVersionNumbers: [],
+        },
+    };
+}
+
+/**
+ * Inspects a `Video Production` artifact version's `Content` JSON and returns a summary when
+ * the production embeds author-captured query/view/artifact data; returns `null` otherwise.
+ */
+export function DetectVideoProductionCapturedData(
+    content: string | null | undefined,
+): VideoProductionCapturedDataSummary | null {
+    const inspection = inspectVideoProductionVersionContent(content);
+    return inspection.Status === 'captured' ? inspection.Summary : null;
+}
+
 const LIST_ARTIFACT_GUEST_SHARE_LINKS_GQL = `
   query ListArtifactGuestShareLinks($artifactId: String!) {
     ListArtifactGuestShareLinks(artifactId: $artifactId) {
@@ -96,6 +235,68 @@ const LIST_ARTIFACT_GUEST_SHARE_LINKS_GQL = `
                 (Close)="onCancel()"
             >
                 <div class="share-modal-content">
+                    <!-- Author-Captured Data Share Assessment for Video Production artifacts (H6, L2) -->
+                    @if (CapturedDataCheckState === 'loading') {
+                        <div class="video-data-share-warning" role="status" data-testid="video-production-data-share-loading">
+                            <i class="fa-solid fa-spinner fa-spin video-data-share-warning__icon" aria-hidden="true"></i>
+                            <div class="video-data-share-warning__body">
+                                <div class="video-data-share-warning__title">
+                                    Checking Video Production versions for author-captured data&hellip;
+                                </div>
+                                <p class="video-data-share-warning__desc">
+                                    Sharing actions will enable as soon as the version assessment completes.
+                                </p>
+                            </div>
+                        </div>
+                    } @else if (CapturedDataCheckState === 'unavailable') {
+                        <div class="video-data-share-warning" role="alert" data-testid="video-production-data-share-unavailable">
+                            <i class="fa-solid fa-triangle-exclamation video-data-share-warning__icon" aria-hidden="true"></i>
+                            <div class="video-data-share-warning__body">
+                                <div class="video-data-share-warning__title">
+                                    Unable to verify whether this Video Production contains author-captured data
+                                </div>
+                                <p class="video-data-share-warning__desc">
+                                    Version inspection did not complete. Because Video Productions can embed author-captured query values across any saved version, verify recipients are authorized to see the underlying data before sharing.
+                                </p>
+                            </div>
+                        </div>
+                    } @else if (CapturedDataCheckState === 'captured' && CapturedDataWarning; as dataWarning) {
+                        <div class="video-data-share-warning" role="alert" data-testid="video-production-data-share-warning">
+                            <i class="fa-solid fa-triangle-exclamation video-data-share-warning__icon" aria-hidden="true"></i>
+                            <div class="video-data-share-warning__body">
+                                <div class="video-data-share-warning__title">
+                                    @if (dataWarning.HasCapturedSnapshot) {
+                                        This Video Production contains author-captured data
+                                    } @else {
+                                        This Video Production configures data bindings
+                                    }
+                                </div>
+                                <p class="video-data-share-warning__desc">
+                                    @if (dataWarning.HasInlineSnapshot) {
+                                        Anyone you share this artifact with will be able to view the captured values in the rendered video and Data tab, regardless of their individual database or query permissions. Verify recipients are authorized to see this data before sharing.
+                                    } @else if (dataWarning.HasFileSnapshot || dataWarning.HasCapturedSnapshot) {
+                                        Anyone you share this artifact with will be able to view the rendered video and linked author-captured data snapshot regardless of their individual database or query permissions. Verify recipients are authorized to see this data before sharing.
+                                    } @else {
+                                        This production defines data bindings. Verify recipients are authorized to view any data rendered into this video before sharing.
+                                    }
+                                </p>
+                                @if (dataWarning.Sources.length > 0 || dataWarning.AsOf || dataWarning.AffectedVersionNumbers.length > 0) {
+                                    <div class="video-data-share-warning__meta">
+                                        @if (dataWarning.AffectedVersionNumbers.length > 0) {
+                                            <span>Versions: {{ dataWarning.AffectedVersionNumbers.map(v => 'v' + v).join(', ') }}</span>
+                                        }
+                                        @if (dataWarning.Sources.length > 0) {
+                                            <span>Sources: {{ dataWarning.Sources.join(', ') }}</span>
+                                        }
+                                        @if (dataWarning.AsOf) {
+                                            <span>Captured: {{ FormatGuestTimestamp(dataWarning.AsOf) }}</span>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        </div>
+                    }
+
                     <!-- Add User Section -->
                     @if (canModifyPermissions) {
                         <div class="add-user-section" data-testid="artifact-share-add-section">
@@ -107,6 +308,7 @@ const LIST_ARTIFACT_GUEST_SHARE_LINKS_GQL = `
                             <mj-user-picker
                                 [currentUser]="currentUser"
                                 [excludeUserIds]="getExcludedUserIds()"
+                                [Provider]="ProviderToUse"
                                 (userSelected)="onUserSelected($event)"
                             ></mj-user-picker>
 
@@ -156,7 +358,7 @@ const LIST_ARTIFACT_GUEST_SHARE_LINKS_GQL = `
                                     </div>
 
                                     <div class="form-actions">
-                                        <button mjButton variant="primary" (click)="onAddUser()" [disabled]="!selectedUser">
+                                        <button mjButton variant="primary" (click)="onAddUser()" [disabled]="!selectedUser || IsShareMutationDisabled">
                                             <i class="fa-solid fa-plus"></i>
                                             Add User
                                         </button>
@@ -242,14 +444,14 @@ const LIST_ARTIFACT_GUEST_SHARE_LINKS_GQL = `
                                         @if (canModifyPermissions) {
                                             <div class="permission-actions">
                                                 @if (!permission.isEditing) {
-                                                    <button mjButton variant="flat" size="sm" (click)="onEditPermission(permission)" title="Edit">
+                                                    <button mjButton variant="flat" size="sm" [disabled]="IsShareMutationDisabled" (click)="onEditPermission(permission)" title="Edit">
                                                         <i class="fa-solid fa-pen"></i>
                                                     </button>
-                                                    <button mjButton variant="danger" size="sm" (click)="onRevokePermission(permission)" title="Remove">
+                                                    <button mjButton variant="danger" size="sm" [disabled]="IsShareMutationDisabled" (click)="onRevokePermission(permission)" title="Remove">
                                                         <i class="fa-solid fa-xmark"></i>
                                                     </button>
                                                 } @else {
-                                                    <button mjButton variant="success" size="sm" (click)="onSavePermission(permission)" title="Save">
+                                                    <button mjButton variant="success" size="sm" [disabled]="IsShareMutationDisabled" (click)="onSavePermission(permission)" title="Save">
                                                         <i class="fa-solid fa-check"></i>
                                                     </button>
                                                     <button mjButton variant="flat" size="sm" (click)="onCancelEdit(permission)" title="Cancel">
@@ -271,6 +473,11 @@ const LIST_ARTIFACT_GUEST_SHARE_LINKS_GQL = `
                                 <i class="fa-solid fa-link"></i>
                                 External Guest Share Links ({{ GuestLinks.length }})
                             </h3>
+                            @if (IsVideoProductionArtifact) {
+                                <p class="guest-links-hint" data-testid="guest-links-unsupported-notice">
+                                    External guest share links are not yet supported for Video Production artifacts. Share directly with MemberJunction users above.
+                                </p>
+                            } @else {
                             <p class="guest-links-hint">
                                 Create a read-only frozen snapshot link for external guests without MemberJunction accounts.
                             </p>
@@ -299,7 +506,7 @@ const LIST_ARTIFACT_GUEST_SHARE_LINKS_GQL = `
                                     mjButton
                                     variant="primary"
                                     size="sm"
-                                    [disabled]="IsCreatingGuestLink"
+                                    [disabled]="IsCreatingGuestLink || IsShareMutationDisabled"
                                     (click)="CreateGuestShareLink()"
                                     data-testid="create-guest-link-btn"
                                 >
@@ -392,6 +599,7 @@ const LIST_ARTIFACT_GUEST_SHARE_LINKS_GQL = `
                                     }
                                 </div>
                             }
+                            }
                         </div>
                     }
                 </div>
@@ -404,16 +612,44 @@ const LIST_ARTIFACT_GUEST_SHARE_LINKS_GQL = `
     `,
     styleUrls: ['./artifact-share-modal.component.css']
 })
-export class ArtifactShareModalComponent extends BaseAngularComponent implements OnInit {
+export class ArtifactShareModalComponent implements OnInit {
     private _isOpen = false;
     private _artifact: MJArtifactEntity | null = null;
+    private _provider: IMetadataProvider | null = null;
+    private _currentUser!: UserInfo;
     private isInitialized = false;
+    private modalLoadToken = 0;
     private readonly sessionCreatedUrls = new Map<string, string>();
+    private readonly providerIds = new WeakMap<object, number>();
+    private nextProviderId = 1;
+
+    @Input()
+    public set Provider(value: IMetadataProvider | null) {
+        const changed = this._provider !== value;
+        this._provider = value;
+        if (changed) {
+            this.resetArtifactScopedState(Boolean(this._artifact));
+            if (this.isInitialized && this._artifact && this._isOpen) {
+                void this.reloadModalData();
+            }
+        }
+    }
+    public get Provider(): IMetadataProvider | null {
+        return this._provider;
+    }
+
+    public get ProviderToUse(): IMetadataProvider {
+        return this._provider ?? Metadata.Provider;
+    }
 
     @Input()
     public set IsOpen(value: boolean) {
         const wasOpen = this._isOpen;
         this._isOpen = Boolean(value);
+        if (wasOpen && !this._isOpen) {
+            // Invalidate any in-flight modal loads or pending mutations when closed (H4).
+            this.modalLoadToken++;
+        }
         if (this.isInitialized && this._isOpen && !wasOpen && this._artifact) {
             void this.reloadModalData();
         }
@@ -435,12 +671,13 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
     public set Artifact(value: MJArtifactEntity | null) {
         const prevId = this._artifact?.ID ?? null;
         const nextId = value?.ID ?? null;
+        const changed = !UUIDsEqual(prevId, nextId);
         this._artifact = value;
-        if (prevId !== nextId) {
-            this.NewlyCreatedGuestLinkUrl = null;
-            this.GuestLinksError = null;
+        if (changed) {
+            // Synchronously clear all previous-artifact state so stale rows/buttons can never fire on transition (H5).
+            this.resetArtifactScopedState(Boolean(value));
         }
-        if (this.isInitialized && this._artifact && (this._isOpen || prevId !== nextId)) {
+        if (this.isInitialized && this._artifact && (this._isOpen || changed)) {
             void this.reloadModalData();
         }
     }
@@ -456,7 +693,23 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
     get artifact(): MJArtifactEntity | null {
         return this.Artifact;
     }
-    @Input() CurrentUser!: UserInfo;
+
+    @Input()
+    public set CurrentUser(value: UserInfo) {
+        const prevId = this._currentUser?.ID ?? null;
+        const nextId = value?.ID ?? null;
+        const changed = !UUIDsEqual(prevId, nextId) && (prevId !== null || nextId !== null);
+        this._currentUser = value;
+        if (changed) {
+            this.resetArtifactScopedState(Boolean(this._artifact));
+            if (this.isInitialized && this._artifact && this._isOpen) {
+                void this.reloadModalData();
+            }
+        }
+    }
+    public get CurrentUser(): UserInfo {
+        return this._currentUser;
+    }
 
     /** @deprecated Use {@link CurrentUser}. */
     @Input() set currentUser(value: UserInfo) {
@@ -538,19 +791,32 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
     GuestLinkLabel = '';
     GuestLinkExpiryHours = 168;
     IsCreatingGuestLink = false;
+    IsLoadingPermissions = false;
     IsLoadingGuestLinks = false;
     GuestLinks: GuestShareLinkRow[] = [];
     NewlyCreatedGuestLinkUrl: string | null = null;
     GuestLinksError: string | null = null;
     RevokingGuestLinkId: string | null = null;
+    CapturedDataWarning: VideoProductionCapturedDataSummary | null = null;
+    CapturedDataCheckState: CapturedDataCheckState = 'idle';
+
+    public get IsVideoProductionArtifact(): boolean {
+        return Boolean(this.Artifact && this.isVideoProductionArtifact(this.Artifact));
+    }
+
+    public get IsCapturedDataCheckPending(): boolean {
+        return this.IsVideoProductionArtifact && this.CapturedDataCheckState === 'loading';
+    }
+
+    public get IsShareMutationDisabled(): boolean {
+        return this.IsLoadingPermissions || this.IsCapturedDataCheckPending;
+    }
 
     constructor(
         private permissionService: ArtifactPermissionService,
         private cdr: ChangeDetectorRef,
         private confirmService: MJConfirmService
-    ) {
-        super();
-    }
+    ) {}
 
     async ngOnInit(): Promise<void> {
         this.isInitialized = true;
@@ -559,22 +825,242 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
         }
     }
 
+    private resetArtifactScopedState(hasTargetArtifact: boolean): void {
+        this.modalLoadToken++;
+        this.Permissions = [];
+        this.CanModifyPermissions = false;
+        this.AvailablePermissions = [];
+        this.SelectedUser = null;
+        this.NewPermissions = {
+            canRead: true,
+            canShare: false,
+            canEdit: false,
+        };
+        this.GuestLinks = [];
+        this.NewlyCreatedGuestLinkUrl = null;
+        this.GuestLinksError = null;
+        this.IsLoadingGuestLinks = false;
+        this.RevokingGuestLinkId = null;
+        this.CapturedDataWarning = null;
+        this.CapturedDataCheckState = 'idle';
+        this.IsLoadingPermissions = hasTargetArtifact;
+        this.cdr.markForCheck();
+    }
+
+    private getProviderIdentity(provider: IMetadataProvider): number {
+        let id = this.providerIds.get(provider);
+        if (id === undefined) {
+            id = this.nextProviderId++;
+            this.providerIds.set(provider, id);
+        }
+        return id;
+    }
+
+    private getContextScope(
+        provider: IMetadataProvider = this.ProviderToUse,
+        currentUser: UserInfo | undefined = this._currentUser,
+    ): string {
+        const providerId = this.getProviderIdentity(provider);
+        const providerUser = (provider as { CurrentUser?: { ID?: string | null } }).CurrentUser;
+        const providerUserId = typeof providerUser?.ID === 'string' ? providerUser.ID.trim().toLowerCase() : '';
+        const explicitUserId = typeof currentUser?.ID === 'string' ? currentUser.ID.trim().toLowerCase() : '';
+        return `${providerId}|${providerUserId}|${explicitUserId}`;
+    }
+
+    private isCurrentLoad(token: number, artifactId: string, contextScope: string): boolean {
+        return (
+            token === this.modalLoadToken &&
+            UUIDsEqual(this.Artifact?.ID, artifactId) &&
+            this.getContextScope() === contextScope
+        );
+    }
+
+    private isActiveMutationContext(
+        token: number,
+        artifactId: string,
+        provider: IMetadataProvider,
+        contextScope: string,
+    ): boolean {
+        return (
+            this.IsOpen &&
+            this.isCurrentLoad(token, artifactId, contextScope) &&
+            this.ProviderToUse === provider &&
+            !this.IsCapturedDataCheckPending &&
+            !this.IsLoadingPermissions
+        );
+    }
+
     private async reloadModalData(): Promise<void> {
-        if (!this.Artifact) return;
-        await this.loadPermissions();
-        await this.updateAvailablePermissions();
-        if (this.CanModifyPermissions) {
-            await this.LoadGuestShareLinks();
+        const artifact = this.Artifact;
+        if (!artifact) return;
+        const token = ++this.modalLoadToken;
+        const provider = this.ProviderToUse;
+        const currentUser = this.CurrentUser;
+        const contextScope = this.getContextScope(provider, currentUser);
+        this.IsLoadingPermissions = true;
+        this.cdr.markForCheck();
+
+        try {
+            await Promise.all([
+                this.loadPermissions(token, artifact, provider, currentUser, contextScope),
+                this.updateAvailablePermissions(token, artifact, provider, currentUser, contextScope),
+                this.loadVideoProductionDataWarning(token, artifact, provider, currentUser, contextScope),
+            ]);
+        } finally {
+            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                this.IsLoadingPermissions = false;
+                this.cdr.detectChanges();
+            }
+        }
+        if (!this.isCurrentLoad(token, artifact.ID, contextScope)) {
+            return;
+        }
+        if (this.CanModifyPermissions && !this.isVideoProductionArtifact(artifact)) {
+            await this.LoadGuestShareLinks(token, contextScope, provider);
         } else {
             this.GuestLinks = [];
             this.cdr.detectChanges();
         }
     }
 
-    private async loadPermissions(): Promise<void> {
-        if (!this.Artifact) return;
+    private isVideoProductionArtifact(artifact: MJArtifactEntity): boolean {
+        const typeName = artifact.Type?.trim().toLowerCase() ?? '';
+        if (typeName === 'video production') {
+            return true;
+        }
+        return Boolean(artifact.TypeID && UUIDsEqual(artifact.TypeID, VIDEO_PRODUCTION_ARTIFACT_TYPE_ID));
+    }
 
-        const perms = await this.permissionService.loadPermissions(this.Artifact.ID, this.CurrentUser);
+    private async loadVideoProductionDataWarning(
+        token: number,
+        artifact: MJArtifactEntity,
+        provider = this.ProviderToUse,
+        currentUser = this.CurrentUser,
+        contextScope = this.getContextScope(provider, currentUser),
+    ): Promise<void> {
+        if (!this.isVideoProductionArtifact(artifact)) {
+            this.CapturedDataWarning = null;
+            this.CapturedDataCheckState = 'idle';
+            return;
+        }
+        this.CapturedDataCheckState = 'loading';
+        this.CapturedDataWarning = null;
+        this.cdr.markForCheck();
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            // Inspect ALL versions covered by the artifact share (H6): earlier versions can contain captured data.
+            const res = await rv.RunView<{ VersionNumber?: number | null; Content?: string | null }>(
+                {
+                    EntityName: 'MJ: Artifact Versions',
+                    ExtraFilter: `ArtifactID = '${EscapeSQLString(artifact.ID)}'`,
+                    OrderBy: 'VersionNumber DESC',
+                    Fields: ['VersionNumber', 'Content'],
+                    IgnoreMaxRows: true,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                },
+                currentUser,
+            );
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                return;
+            }
+            if (!res?.Success || !Array.isArray(res.Results)) {
+                this.CapturedDataWarning = null;
+                this.CapturedDataCheckState = 'unavailable';
+                return;
+            }
+            const { Summary: aggregated, HasUninspectableVersion: hasUninspectable } =
+                this.aggregateCapturedDataAcrossVersions(res.Results);
+            if (aggregated) {
+                this.CapturedDataWarning = aggregated;
+                this.CapturedDataCheckState = 'captured';
+            } else if (hasUninspectable) {
+                // Fail conservative: null, non-JSON, or malformed historical versions cannot be proven clear (M6).
+                this.CapturedDataWarning = null;
+                this.CapturedDataCheckState = 'unavailable';
+            } else {
+                this.CapturedDataWarning = null;
+                this.CapturedDataCheckState = 'clear';
+            }
+        } catch {
+            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                this.CapturedDataWarning = null;
+                this.CapturedDataCheckState = 'unavailable';
+            }
+        } finally {
+            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                this.cdr.detectChanges();
+            }
+        }
+    }
+
+    private aggregateCapturedDataAcrossVersions(
+        rows: ReadonlyArray<{ VersionNumber?: number | null; Content?: string | null }>,
+    ): { Summary: VideoProductionCapturedDataSummary | null; HasUninspectableVersion: boolean } {
+        let totalBindings = 0;
+        let hasInlineSnapshot = false;
+        let hasFileSnapshot = false;
+        let hasCapturedSnapshot = false;
+        let hasUninspectableVersion = false;
+        let latestAsOf: string | null = null;
+        const sourceSet = new Set<string>();
+        const affectedVersions: number[] = [];
+
+        for (const row of rows) {
+            const inspected = inspectVideoProductionVersionContent(row?.Content);
+            if (inspected.Status === 'uninspectable') {
+                hasUninspectableVersion = true;
+                continue;
+            }
+            if (inspected.Status === 'clear') {
+                continue;
+            }
+            const detected = inspected.Summary;
+            totalBindings = Math.max(totalBindings, detected.BindingCount);
+            hasInlineSnapshot = hasInlineSnapshot || detected.HasInlineSnapshot;
+            hasFileSnapshot = hasFileSnapshot || detected.HasFileSnapshot;
+            hasCapturedSnapshot = hasCapturedSnapshot || detected.HasCapturedSnapshot;
+            if (!latestAsOf && detected.AsOf) {
+                latestAsOf = detected.AsOf;
+            }
+            for (const src of detected.Sources) {
+                sourceSet.add(src);
+            }
+            if (typeof row.VersionNumber === 'number' && Number.isFinite(row.VersionNumber)) {
+                affectedVersions.push(row.VersionNumber);
+            }
+        }
+
+        if (totalBindings === 0 && !hasCapturedSnapshot) {
+            return { Summary: null, HasUninspectableVersion: hasUninspectableVersion };
+        }
+        return {
+            Summary: {
+                BindingCount: totalBindings,
+                HasInlineSnapshot: hasInlineSnapshot,
+                HasFileSnapshot: hasFileSnapshot,
+                HasCapturedSnapshot: hasCapturedSnapshot,
+                AsOf: latestAsOf,
+                Sources: Array.from(sourceSet),
+                AffectedVersionNumbers: affectedVersions,
+            },
+            HasUninspectableVersion: hasUninspectableVersion,
+        };
+    }
+
+    private async loadPermissions(
+        token = this.modalLoadToken,
+        artifact = this.Artifact,
+        provider = this.ProviderToUse,
+        currentUser = this.CurrentUser,
+        contextScope = this.getContextScope(provider, currentUser),
+    ): Promise<void> {
+        if (!artifact) return;
+
+        const perms = await this.permissionService.loadPermissions(artifact.ID, currentUser, provider);
+        if (!this.isCurrentLoad(token, artifact.ID, contextScope)) {
+            return;
+        }
         this.Permissions = perms.map(p => ({
             ...p,
             isEditing: false,
@@ -587,19 +1073,44 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
         this.cdr.detectChanges();
     }
 
-    private async updateAvailablePermissions(): Promise<void> {
-        if (!this.Artifact) return;
+    private async updateAvailablePermissions(
+        token = this.modalLoadToken,
+        artifact = this.Artifact,
+        provider = this.ProviderToUse,
+        currentUser = this.CurrentUser,
+        contextScope = this.getContextScope(provider, currentUser),
+    ): Promise<void> {
+        if (!artifact) return;
 
         // Check if current user is owner
-        const isOwner = await this.permissionService.isOwner(this.Artifact.ID, this.CurrentUser.ID, this.CurrentUser);
+        const isOwner = await this.permissionService.isOwner(artifact.ID, currentUser.ID, currentUser, provider);
+        if (!this.isCurrentLoad(token, artifact.ID, contextScope)) {
+            return;
+        }
 
         // Check if user has share permission
         const hasSharePermission = await this.permissionService.checkPermission(
-            this.Artifact.ID,
-            this.CurrentUser.ID,
+            artifact.ID,
+            currentUser.ID,
             'share',
-            this.CurrentUser
+            currentUser,
+            provider
         );
+        if (!this.isCurrentLoad(token, artifact.ID, contextScope)) {
+            return;
+        }
+
+        // Check edit permission
+        const canEdit = await this.permissionService.checkPermission(
+            artifact.ID,
+            currentUser.ID,
+            'edit',
+            currentUser,
+            provider
+        );
+        if (!this.isCurrentLoad(token, artifact.ID, contextScope)) {
+            return;
+        }
 
         // Allow modification if user is owner OR has Share permission
         this.CanModifyPermissions = isOwner || hasSharePermission;
@@ -608,12 +1119,7 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
         const userPerms: ArtifactPermissionSet = {
             canRead: true,
             canShare: hasSharePermission,
-            canEdit: await this.permissionService.checkPermission(
-                this.Artifact.ID,
-                this.CurrentUser.ID,
-                'edit',
-                this.CurrentUser
-            )
+            canEdit
         };
 
         this.AvailablePermissions = this.permissionService.getAvailablePermissions(userPerms, isOwner);
@@ -621,7 +1127,7 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
         console.log('Share modal permissions:', {
             artifactId: this.Artifact?.ID,
             userId: this.Artifact?.UserID,
-            currentUserId: this.CurrentUser.ID,
+            currentUserId: currentUser.ID,
             isOwner,
             availablePermissions: this.AvailablePermissions
         });
@@ -669,48 +1175,68 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
     }
 
     async OnAddUser(): Promise<void> {
-        if (!this.SelectedUser || !this.Artifact) return;
+        const artifact = this.Artifact;
+        const selectedUser = this.SelectedUser;
+        if (!selectedUser || !artifact || this.IsShareMutationDisabled || !this.IsOpen) return;
+
+        // Snapshot target context at action entry and revalidate after every await (H4, H5, M3, M7).
+        const token = this.modalLoadToken;
+        const provider = this.ProviderToUse;
+        const requestedPermissions: ArtifactPermissionSet = { ...this.NewPermissions };
+        const currentUser = this.CurrentUser;
+        const contextScope = this.getContextScope(provider, currentUser);
 
         try {
-            // Check if user is owner
-            const isOwner = await this.permissionService.isOwner(this.Artifact.ID, this.CurrentUser.ID, this.CurrentUser);
+            const isOwner = await this.permissionService.isOwner(artifact.ID, currentUser.ID, currentUser, provider);
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
 
-            // Get current user's permissions
+            const canShare = await this.permissionService.checkPermission(
+                artifact.ID,
+                currentUser.ID,
+                'share',
+                currentUser,
+                provider
+            );
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+
+            const canEdit = await this.permissionService.checkPermission(
+                artifact.ID,
+                currentUser.ID,
+                'edit',
+                currentUser,
+                provider
+            );
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+
             const userPerms: ArtifactPermissionSet = {
                 canRead: true,
-                canShare: await this.permissionService.checkPermission(
-                    this.Artifact.ID,
-                    this.CurrentUser.ID,
-                    'share',
-                    this.CurrentUser
-                ),
-                canEdit: await this.permissionService.checkPermission(
-                    this.Artifact.ID,
-                    this.CurrentUser.ID,
-                    'edit',
-                    this.CurrentUser
-                )
+                canShare,
+                canEdit
             };
 
-            // Validate permissions
-            if (!this.permissionService.validatePermissions(this.NewPermissions, userPerms, isOwner)) {
+            if (!this.permissionService.validatePermissions(requestedPermissions, userPerms, isOwner)) {
                 MJNotificationService.Instance.CreateSimpleNotification('You cannot grant permissions you do not have', 'warning', 4000);
                 return;
             }
 
-            // Grant permission
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
             await this.permissionService.grantPermission(
-                this.Artifact.ID,
-                this.SelectedUser.id,
-                this.NewPermissions,
-                this.CurrentUser.ID,
-                this.CurrentUser
+                artifact.ID,
+                selectedUser.id,
+                requestedPermissions,
+                currentUser.ID,
+                currentUser,
+                provider
             );
 
-            await this.loadPermissions();
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope)) return;
+            await this.loadPermissions(token, artifact, provider, currentUser, contextScope);
+            // Revalidate after final reload so switching artifacts/closing mid-reload never emits Saved (M3).
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope) || !this.IsOpen) return;
             this.OnClearSelection();
             this.Saved.emit();
         } catch (error) {
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope)) return;
             console.error('Error adding user:', error);
             MJNotificationService.Instance.CreateSimpleNotification('Failed to add user. Please try again.', 'error', 5000);
         }
@@ -747,45 +1273,69 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
     }
 
     async OnSavePermission(permission: PermissionDisplay): Promise<void> {
-        if (!this.Artifact) return;
+        const artifact = this.Artifact;
+        if (!artifact || this.IsShareMutationDisabled || !this.IsOpen) return;
+        // Verify the permission row belongs to the active artifact (H5).
+        if (!UUIDsEqual(permission.artifactId, artifact.ID)) return;
+
+        const token = this.modalLoadToken;
+        const provider = this.ProviderToUse;
+        const requestedPermissions: ArtifactPermissionSet = { ...permission.editingPermissions };
+        const currentUser = this.CurrentUser;
+        const contextScope = this.getContextScope(provider, currentUser);
 
         try {
-            // Check if user is owner
-            const isOwner = await this.permissionService.isOwner(this.Artifact.ID, this.CurrentUser.ID, this.CurrentUser);
+            const isOwner = await this.permissionService.isOwner(artifact.ID, currentUser.ID, currentUser, provider);
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
 
-            // Get current user's permissions
+            const canShare = await this.permissionService.checkPermission(
+                artifact.ID,
+                currentUser.ID,
+                'share',
+                currentUser,
+                provider
+            );
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+
+            const canEdit = await this.permissionService.checkPermission(
+                artifact.ID,
+                currentUser.ID,
+                'edit',
+                currentUser,
+                provider
+            );
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+
             const userPerms: ArtifactPermissionSet = {
                 canRead: true,
-                canShare: await this.permissionService.checkPermission(
-                    this.Artifact.ID,
-                    this.CurrentUser.ID,
-                    'share',
-                    this.CurrentUser
-                ),
-                canEdit: await this.permissionService.checkPermission(
-                    this.Artifact.ID,
-                    this.CurrentUser.ID,
-                    'edit',
-                    this.CurrentUser
-                )
+                canShare,
+                canEdit
             };
 
-            // Validate permissions
-            if (!this.permissionService.validatePermissions(permission.editingPermissions, userPerms, isOwner)) {
+            if (!this.permissionService.validatePermissions(requestedPermissions, userPerms, isOwner)) {
                 MJNotificationService.Instance.CreateSimpleNotification('You cannot grant permissions you do not have', 'warning', 4000);
                 return;
             }
 
-            // Update permission
-            await this.permissionService.updatePermission(
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+            const updated = await this.permissionService.updatePermission(
                 permission.id,
-                permission.editingPermissions,
-                this.CurrentUser
+                requestedPermissions,
+                currentUser,
+                provider,
+                artifact.ID
             );
 
-            await this.loadPermissions();
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope)) return;
+            if (!updated) {
+                MJNotificationService.Instance.CreateSimpleNotification('Failed to update permissions. Please try again.', 'error', 5000);
+                return;
+            }
+            await this.loadPermissions(token, artifact, provider, currentUser, contextScope);
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope) || !this.IsOpen) return;
             this.Saved.emit();
         } catch (error) {
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope)) return;
             console.error('Error updating permission:', error);
             MJNotificationService.Instance.CreateSimpleNotification('Failed to update permissions. Please try again.', 'error', 5000);
         }
@@ -797,15 +1347,33 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
     }
 
     async OnRevokePermission(permission: PermissionDisplay): Promise<void> {
+        const artifact = this.Artifact;
+        if (!artifact || this.IsShareMutationDisabled || !this.IsOpen) return;
+        // Verify the permission row belongs to the active artifact (H5).
+        if (!UUIDsEqual(permission.artifactId, artifact.ID)) return;
+
+        const token = this.modalLoadToken;
+        const provider = this.ProviderToUse;
+        const currentUser = this.CurrentUser;
+        const contextScope = this.getContextScope(provider, currentUser);
+
         if (!(await this.confirmService.ConfirmDelete({ title: 'Remove Access', message: `Remove ${permission.userName}'s access to this artifact?`, confirmText: 'Remove' }))) {
             return;
         }
+        if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
 
         try {
-            await this.permissionService.revokePermission(permission.id, this.CurrentUser);
-            await this.loadPermissions();
+            const revoked = await this.permissionService.revokePermission(permission.id, currentUser, provider, artifact.ID);
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope)) return;
+            if (!revoked) {
+                MJNotificationService.Instance.CreateSimpleNotification('Failed to revoke permission. Please try again.', 'error', 5000);
+                return;
+            }
+            await this.loadPermissions(token, artifact, provider, currentUser, contextScope);
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope) || !this.IsOpen) return;
             this.Saved.emit();
         } catch (error) {
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope)) return;
             console.error('Error revoking permission:', error);
             MJNotificationService.Instance.CreateSimpleNotification('Failed to revoke permission. Please try again.', 'error', 5000);
         }
@@ -816,8 +1384,13 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
         return this.OnRevokePermission(permission);
     }
 
-    public async LoadGuestShareLinks(): Promise<void> {
-        if (!this.Artifact || !this.CanModifyPermissions) {
+    public async LoadGuestShareLinks(
+        token = this.modalLoadToken,
+        contextScope = this.getContextScope(),
+        provider = this.ProviderToUse,
+    ): Promise<void> {
+        const artifact = this.Artifact;
+        if (!artifact || !this.CanModifyPermissions || this.isVideoProductionArtifact(artifact)) {
             this.GuestLinks = [];
             return;
         }
@@ -827,16 +1400,21 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
 
         try {
             const cache = this.sessionCreatedUrls;
-            const fallbackArtifactId = this.Artifact.ID;
-            const gqlProvider = this.ProviderToUse as ExecuteGQLProvider;
+            const fallbackArtifactId = artifact.ID;
+            const gqlProvider = provider as ExecuteGQLProvider;
             if (typeof gqlProvider?.ExecuteGQL !== 'function') {
-                this.GuestLinksError = 'Failed to load guest share links: GraphQL provider is unavailable.';
-                this.GuestLinks = [];
+                if (this.isCurrentLoad(token, fallbackArtifactId, contextScope)) {
+                    this.GuestLinksError = 'Failed to load guest share links: GraphQL provider is unavailable.';
+                    this.GuestLinks = [];
+                }
                 return;
             }
             const gqlData = await gqlProvider.ExecuteGQL(LIST_ARTIFACT_GUEST_SHARE_LINKS_GQL, {
                 artifactId: fallbackArtifactId,
             });
+            if (!this.isCurrentLoad(token, fallbackArtifactId, contextScope)) {
+                return;
+            }
             const payload = gqlData?.ListArtifactGuestShareLinks;
             if (!payload || !payload.Success) {
                 this.GuestLinksError = payload?.ErrorMessage || 'Failed to load guest share links.';
@@ -857,30 +1435,41 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
                     CreatedShareUrl: cache.get(row.ID) ?? null,
                 }));
         } catch (err) {
-            this.GuestLinksError = err instanceof Error ? err.message : 'Failed to load guest share links.';
-            this.GuestLinks = [];
+            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                this.GuestLinksError = err instanceof Error ? err.message : 'Failed to load guest share links.';
+                this.GuestLinks = [];
+            }
         } finally {
-            this.IsLoadingGuestLinks = false;
-            this.cdr.detectChanges();
+            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                this.IsLoadingGuestLinks = false;
+                this.cdr.detectChanges();
+            }
         }
     }
 
     public async CreateGuestShareLink(): Promise<void> {
-        if (!this.Artifact || this.IsCreatingGuestLink) {
+        const artifact = this.Artifact;
+        if (!artifact || this.IsCreatingGuestLink || this.IsShareMutationDisabled || this.IsVideoProductionArtifact || !this.IsOpen) {
             return;
         }
+        const token = this.modalLoadToken;
+        const provider = this.ProviderToUse;
+        const contextScope = this.getContextScope(provider, this.CurrentUser);
         this.IsCreatingGuestLink = true;
         this.GuestLinksError = null;
         this.cdr.detectChanges();
 
         try {
             const input: CreateGuestShareLinkInput = {
-                ArtifactID: this.Artifact.ID,
+                ArtifactID: artifact.ID,
                 ExpiresInHours: Number(this.GuestLinkExpiryHours) || 168,
                 Label: this.GuestLinkLabel.trim() || undefined,
             };
             const op = new CreateGuestShareLinkOperation();
-            const opResult = await op.Execute(input, { provider: this.ProviderToUse });
+            const opResult = await op.Execute(input, { provider });
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                return;
+            }
             if (!opResult.Success || !opResult.Output) {
                 const msg = opResult.ErrorMessage || 'Failed to create guest share link.';
                 this.GuestLinksError = msg;
@@ -893,14 +1482,21 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
             this.NewlyCreatedGuestLinkUrl = fullUrl;
             this.GuestLinkLabel = '';
             MJNotificationService.Instance.CreateSimpleNotification('External guest link created', 'success', 3000);
-            await this.LoadGuestShareLinks();
+            await this.LoadGuestShareLinks(token, contextScope, provider);
         } catch (err) {
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                return;
+            }
             const msg = err instanceof Error ? err.message : 'Failed to create guest share link.';
             this.GuestLinksError = msg;
             MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
         } finally {
-            this.IsCreatingGuestLink = false;
-            this.cdr.detectChanges();
+            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                this.IsCreatingGuestLink = false;
+                this.cdr.detectChanges();
+            } else {
+                this.IsCreatingGuestLink = false;
+            }
         }
     }
 
@@ -928,15 +1524,23 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
     }
 
     public async RevokeGuestShareLink(link: GuestShareLinkRow): Promise<void> {
-        if (!this.Artifact || !link?.ID) {
+        const artifact = this.Artifact;
+        if (!artifact || !link?.ID || this.IsShareMutationDisabled || !this.IsOpen) {
             return;
         }
+        if (link.ArtifactID && !UUIDsEqual(link.ArtifactID, artifact.ID)) {
+            return;
+        }
+        const token = this.modalLoadToken;
+        const provider = this.ProviderToUse;
+        const contextScope = this.getContextScope(provider, this.CurrentUser);
+
         const confirmed = await this.confirmService.ConfirmDelete({
             title: 'Revoke Guest Link',
             message: `Revoke "${link.Label || 'External guest link'}"? External guests using this link will lose access immediately.`,
             confirmText: 'Revoke',
         });
-        if (!confirmed) {
+        if (!confirmed || !this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) {
             return;
         }
 
@@ -946,12 +1550,15 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
 
         try {
             const input: RevokeGuestShareLinkInput = {
-                ArtifactID: this.Artifact.ID,
+                ArtifactID: artifact.ID,
                 VersionID: link.ArtifactVersionID ?? '',
                 LinkID: link.ID,
             };
             const op = new RevokeGuestShareLinkOperation();
-            const opResult = await op.Execute(input, { provider: this.ProviderToUse });
+            const opResult = await op.Execute(input, { provider });
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                return;
+            }
             if (!opResult.Success) {
                 const msg = opResult.ErrorMessage || 'Failed to revoke guest link.';
                 this.GuestLinksError = msg;
@@ -966,12 +1573,19 @@ export class ArtifactShareModalComponent extends BaseAngularComponent implements
             this.GuestLinks = this.GuestLinks.filter((item) => !UUIDsEqual(item.ID, link.ID));
             MJNotificationService.Instance.CreateSimpleNotification('Guest link revoked', 'success', 3000);
         } catch (err) {
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                return;
+            }
             const msg = err instanceof Error ? err.message : 'Failed to revoke guest link.';
             this.GuestLinksError = msg;
             MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
         } finally {
-            this.RevokingGuestLinkId = null;
-            this.cdr.detectChanges();
+            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                this.RevokingGuestLinkId = null;
+                this.cdr.detectChanges();
+            } else {
+                this.RevokingGuestLinkId = null;
+            }
         }
     }
 

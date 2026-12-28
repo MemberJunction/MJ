@@ -2,7 +2,7 @@ import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { FormsModule } from '@angular/forms';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
 import {
   CreateGuestShareLinkOperation,
   MJArtifactEntity,
@@ -11,7 +11,7 @@ import {
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJButtonDirective, MJConfirmService } from '@memberjunction/ng-ui-components';
 import { click, query, renderComponentFixture, text } from '@memberjunction/ng-test-utils';
-import { ArtifactShareModalComponent } from './artifact-share-modal.component';
+import { ArtifactShareModalComponent, DetectVideoProductionCapturedData } from './artifact-share-modal.component';
 import { ArtifactPermissionService } from '../../services/artifact-permission.service';
 import type { UserSearchResult } from '../shared/user-picker.component';
 
@@ -49,6 +49,7 @@ class StubEmptyStateComponent {
 class StubUserPickerComponent {
   @Input() public currentUser: UserInfo | null = null;
   @Input() public excludeUserIds: string[] = [];
+  @Input() public Provider: IMetadataProvider | null = null;
   @Output() public userSelected = new EventEmitter<UserSearchResult>();
 }
 
@@ -112,8 +113,8 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
       validatePermissions: vi.fn().mockReturnValue(true),
       getAvailablePermissions: vi.fn().mockReturnValue(['Read', 'Share', 'Edit']),
       grantPermission: vi.fn().mockResolvedValue(undefined),
-      updatePermission: vi.fn().mockResolvedValue(undefined),
-      revokePermission: vi.fn().mockResolvedValue(undefined),
+      updatePermission: vi.fn().mockResolvedValue(true),
+      revokePermission: vi.fn().mockResolvedValue(true),
     };
 
     const executeGqlMock = vi.fn(async () => ({
@@ -171,7 +172,11 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     await flushMicrotasks();
     f.detectChanges();
 
-    expect(permissionServiceMock.loadPermissions).toHaveBeenCalledWith(TEST_ARTIFACT.ID, TEST_USER);
+    expect(permissionServiceMock.loadPermissions).toHaveBeenCalledWith(
+      TEST_ARTIFACT.ID,
+      TEST_USER,
+      f.componentInstance.ProviderToUse,
+    );
     expect(text(f, '[data-testid="guest-link-row-link-existing-1"]')).toContain('Client Preview');
   });
 
@@ -327,5 +332,344 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     expect(f.componentInstance.GuestLinks).toHaveLength(1);
     expect(f.componentInstance.GuestLinks[0].ID).toBe('gql-link-1');
     expect(f.componentInstance.GuestLinks[0].Label).toBe('External Reviewer');
+  });
+
+  it('surfaces loading, historical-version captured-data warning, unavailable fallback, and disables guest links for Video Production artifacts (H6, L1, L2)', async () => {
+    const videoSpecWithData = JSON.stringify({
+      SpecVersion: '1.0',
+      Status: 'Delivered',
+      DataBindings: [{ Key: 'rev_q3', Source: { Kind: 'Query', QueryID: 'Q-1' }, Shape: 'Scalar' }],
+      DataSnapshot: {
+        AsOf: '2026-12-28T10:00:00.000Z',
+        Sources: ['Query:Q-1'],
+        Inline: { rev_q3: 4200000 },
+      },
+    });
+    expect(DetectVideoProductionCapturedData(videoSpecWithData)).toEqual({
+      BindingCount: 1,
+      HasInlineSnapshot: true,
+      HasFileSnapshot: false,
+      HasCapturedSnapshot: true,
+      AsOf: '2026-12-28T10:00:00.000Z',
+      Sources: ['Query:Q-1'],
+      AffectedVersionNumbers: [],
+    });
+
+    const videoArtifact = {
+      ID: '11111111-1111-4111-8111-111111111111',
+      Name: 'Q4 Board Video',
+      UserID: TEST_USER.ID,
+      Type: 'Video Production',
+      TypeID: '2E23F219-E790-4A77-9C86-CB19C711B71E',
+    } as MJArtifactEntity;
+
+    // 1. Delayed response: while pending, CapturedDataCheckState === 'loading' and sharing actions are gated
+    let resolveDelayed!: (value: {
+      Success: boolean;
+      Results: Array<{ VersionNumber: number; Content: string }>;
+      RowCount: number;
+      TotalRowCount: number;
+      ExecutionTime: number;
+      ErrorMessage: string;
+    }) => void;
+    const delayedPromise = new Promise<{
+      Success: boolean;
+      Results: Array<{ VersionNumber: number; Content: string }>;
+      RowCount: number;
+      TotalRowCount: number;
+      ExecutionTime: number;
+      ErrorMessage: string;
+    }>((resolve) => {
+      resolveDelayed = resolve;
+    });
+    const runViewSpy = vi.spyOn(RunView.prototype, 'RunView').mockReturnValueOnce(delayedPromise as never);
+
+    const f = renderModal(true, videoArtifact);
+    f.detectChanges();
+    expect(f.componentInstance.CapturedDataCheckState).toBe('loading');
+    expect(f.componentInstance.IsCapturedDataCheckPending).toBe(true);
+    expect(query(f, '[data-testid="video-production-data-share-loading"]')).not.toBeNull();
+
+    // 2. Historical version (v1) has captured data while latest version (v2) has none -> STILL warns!
+    resolveDelayed({
+      Success: true,
+      Results: [
+        { VersionNumber: 2, Content: JSON.stringify({ SpecVersion: '1.0', DataBindings: [] }) },
+        { VersionNumber: 1, Content: videoSpecWithData },
+      ],
+      RowCount: 2,
+      TotalRowCount: 2,
+      ExecutionTime: 1,
+      ErrorMessage: '',
+    });
+    await flushMicrotasks();
+    f.detectChanges();
+
+    expect(f.componentInstance.CapturedDataCheckState).toBe('captured');
+    expect(f.componentInstance.CapturedDataWarning?.AffectedVersionNumbers).toEqual([1]);
+    const warningEl = query(f, '[data-testid="video-production-data-share-warning"]');
+    expect(warningEl).not.toBeNull();
+    expect(warningEl?.getAttribute('role')).toBe('alert');
+    expect(warningEl?.textContent).toContain('author-captured data');
+    expect(warningEl?.textContent).toContain('Query:Q-1');
+    expect(warningEl?.textContent).toContain('v1');
+    // Guest link creation is hidden for Video Production artifacts (L1)
+    expect(query(f, '[data-testid="guest-links-unsupported-notice"]')).not.toBeNull();
+    expect(query(f, '[data-testid="create-guest-link-btn"]')).toBeNull();
+
+    // 3. Query failure -> conservative 'unavailable' warning banner (never silently clears!)
+    runViewSpy.mockResolvedValueOnce({
+      Success: false,
+      Results: [],
+      RowCount: 0,
+      TotalRowCount: 0,
+      ExecutionTime: 1,
+      ErrorMessage: 'Temporary DB timeout',
+    });
+    f.componentRef.setInput('Artifact', {
+      ...videoArtifact,
+      ID: '22222222-2222-4222-8222-222222222222',
+    } as MJArtifactEntity);
+    await flushMicrotasks();
+    f.detectChanges();
+
+    expect(f.componentInstance.CapturedDataCheckState).toBe('unavailable');
+    expect(query(f, '[data-testid="video-production-data-share-unavailable"]')).not.toBeNull();
+
+    // 4. Video Production with zero captured data across all versions -> clear state, no warning
+    runViewSpy.mockResolvedValueOnce({
+      Success: true,
+      Results: [
+        {
+          VersionNumber: 1,
+          Content: JSON.stringify({
+            SpecVersion: '1.0',
+            Status: 'Delivered',
+            DataBindings: [],
+          }),
+        },
+      ],
+      RowCount: 1,
+      TotalRowCount: 1,
+      ExecutionTime: 1,
+      ErrorMessage: '',
+    });
+    f.componentRef.setInput('Artifact', {
+      ...videoArtifact,
+      ID: '33333333-3333-4333-8333-333333333333',
+    } as MJArtifactEntity);
+    await flushMicrotasks();
+    f.detectChanges();
+
+    expect(f.componentInstance.CapturedDataCheckState).toBe('clear');
+    expect(query(f, '[data-testid="video-production-data-share-warning"]')).toBeNull();
+    expect(query(f, '[data-testid="video-production-data-share-unavailable"]')).toBeNull();
+
+    // 5. Uninspectable (null/malformed) historical version produces 'unavailable' rather than 'clear' (M6)
+    runViewSpy.mockResolvedValueOnce({
+      Success: true,
+      Results: [
+        { VersionNumber: 2, Content: JSON.stringify({ SpecVersion: '1.0', DataBindings: [] }) },
+        { VersionNumber: 1, Content: null },
+      ],
+      RowCount: 2,
+      TotalRowCount: 2,
+      ExecutionTime: 1,
+      ErrorMessage: '',
+    });
+    f.componentRef.setInput('Artifact', {
+      ...videoArtifact,
+      ID: '44444444-4444-4444-8444-444444444444',
+    } as MJArtifactEntity);
+    await flushMicrotasks();
+    f.detectChanges();
+    expect(f.componentInstance.CapturedDataCheckState).toBe('unavailable');
+    expect(query(f, '[data-testid="video-production-data-share-unavailable"]')).not.toBeNull();
+  });
+
+  it('cancels a pending permission grant when the modal switches to another artifact mid-flight (H4)', async () => {
+    const f = renderModal(true);
+    await flushMicrotasks();
+
+    const modal = f.componentInstance;
+    modal.OnUserSelected({
+      id: 'recipient-1',
+      name: 'Recipient',
+      email: 'r@example.com',
+      firstName: 'Recipient',
+      lastName: '',
+    });
+
+    const pending = modal.OnAddUser();
+    const nextId = '22222222-2222-4222-8222-222222222222';
+    f.componentRef.setInput('Artifact', {
+      ID: nextId,
+      Type: 'Video Production',
+      TypeID: '2E23F219-E790-4A77-9C86-CB19C711B71E',
+      Name: 'New Video',
+      UserID: TEST_USER.ID,
+    } as MJArtifactEntity);
+
+    await pending;
+
+    expect(permissionServiceMock.grantPermission).not.toHaveBeenCalled();
+  });
+
+  it('clears previous permissions synchronously on artifact switch, rejects cross-artifact revokes, and respects false mutation returns (Round 3 H5 + M3 + M4)', async () => {
+    const createNotifSpy = vi.fn();
+    vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue(
+      Object.assign(Object.create(MJNotificationService.prototype) as MJNotificationService, {
+        CreateSimpleNotification: createNotifSpy,
+      }),
+    );
+
+    const permA = {
+      id: 'permission-A',
+      artifactId: TEST_ARTIFACT.ID,
+      userId: 'user-2',
+      userName: 'Bob',
+      canRead: true,
+      canEdit: false,
+      canShare: false,
+      sharedByUserId: TEST_USER.ID,
+      sharedByUserName: 'Alice',
+      sharedAt: new Date(),
+    };
+
+    let resolveBLoad: ((rows: typeof permA[]) => void) | null = null;
+    permissionServiceMock.loadPermissions
+      .mockResolvedValueOnce([permA])
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        resolveBLoad = resolve;
+      }));
+
+    const f = renderModal(true);
+    await flushMicrotasks();
+    f.detectChanges();
+    expect(f.componentInstance.Permissions).toHaveLength(1);
+
+    // Switch to artifact B while B's permissions are still loading -> A's rows MUST be cleared immediately (H5)
+    const artifactB = {
+      ...TEST_ARTIFACT,
+      ID: '22222222-2222-4222-8222-222222222222',
+      Name: 'Artifact B',
+    } as MJArtifactEntity;
+    f.componentRef.setInput('Artifact', artifactB);
+    f.detectChanges();
+    expect(f.componentInstance.Permissions).toEqual([]);
+    expect(f.componentInstance.CanModifyPermissions).toBe(false);
+    expect(f.componentInstance.IsLoadingPermissions).toBe(true);
+
+    // Attempting to revoke permA while artifact B is active must be rejected without calling service (H5)
+    await f.componentInstance.OnRevokePermission(permA);
+    expect(permissionServiceMock.revokePermission).not.toHaveBeenCalled();
+
+    // Finish loading B with a B-owned permission
+    const permB = { ...permA, id: 'permission-B', artifactId: artifactB.ID };
+    resolveBLoad!([permB]);
+    await flushMicrotasks();
+    f.detectChanges();
+
+    // M4: revokePermission returning false MUST NOT emit Saved
+    const savedSpy = vi.fn();
+    f.componentInstance.Saved.subscribe(savedSpy);
+    permissionServiceMock.revokePermission.mockResolvedValueOnce(false);
+    await f.componentInstance.OnRevokePermission(permB);
+    expect(savedSpy).not.toHaveBeenCalled();
+
+    // M3: Switching artifacts during final loadPermissions reload after successful revoke MUST NOT emit Saved
+    let resolvePostRevokeLoad: ((rows: typeof permA[]) => void) | null = null;
+    permissionServiceMock.revokePermission.mockResolvedValueOnce(true);
+    permissionServiceMock.loadPermissions.mockImplementationOnce(() => new Promise((resolve) => {
+      resolvePostRevokeLoad = resolve;
+    }));
+    const revokePending = f.componentInstance.OnRevokePermission(permB);
+    await flushMicrotasks();
+    f.componentRef.setInput('Artifact', {
+      ...TEST_ARTIFACT,
+      ID: '33333333-3333-4333-8333-333333333333',
+      Name: 'Artifact C',
+    } as MJArtifactEntity);
+    resolvePostRevokeLoad!([]);
+    await revokePending;
+    expect(savedSpy).not.toHaveBeenCalled();
+  });
+
+  it('classifies malformed nested DataSnapshot.Inline arrays as unavailable and discards stale clear results when Provider changes mid-flight (Round 3 M6 + M7)', async () => {
+    const videoArtifact = {
+      ID: '55555555-5555-4555-8555-555555555555',
+      Type: 'Video Production',
+      TypeID: '2E23F219-E790-4A77-9C86-CB19C711B71E',
+      Name: 'Malformed Snapshot Video',
+      UserID: TEST_USER.ID,
+    } as MJArtifactEntity;
+
+    // M6: malformed nested DataSnapshot.Inline array MUST NOT classify as 'clear'
+    const runViewSpy = vi.spyOn(RunView.prototype, 'RunView').mockResolvedValueOnce({
+      Success: true,
+      Results: [
+        {
+          VersionNumber: 1,
+          Content: JSON.stringify({ DataSnapshot: { Inline: [{ amount: 3 }] } }),
+        },
+      ],
+      RowCount: 1,
+      TotalRowCount: 1,
+      ExecutionTime: 1,
+      ErrorMessage: '',
+    });
+
+    const f = renderModal(true, videoArtifact);
+    await flushMicrotasks();
+    f.detectChanges();
+    expect(f.componentInstance.CapturedDataCheckState).toBe('unavailable');
+
+    // M7: Switching Provider while inspection is pending rejects the old provider's 'clear' result and re-runs!
+    let resolveProviderA: ((val: unknown) => void) | null = null;
+    runViewSpy
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveProviderA = resolve;
+          }) as ReturnType<RunView['RunView']>,
+      )
+      .mockResolvedValueOnce({
+        Success: true,
+        Results: [
+          {
+            VersionNumber: 1,
+            Content: JSON.stringify({
+              DataSnapshot: { Inline: { revenue: [{ q: 'Q1', amount: 10 }] }, Sources: ['Sales Query'] },
+            }),
+          },
+        ],
+        RowCount: 1,
+        TotalRowCount: 1,
+        ExecutionTime: 1,
+        ErrorMessage: '',
+      });
+
+    f.componentRef.setInput('Artifact', {
+      ...videoArtifact,
+      ID: '66666666-6666-4666-8666-666666666666',
+    } as MJArtifactEntity);
+    const secondProvider = {
+      Entities: [],
+      EntityByName: () => undefined,
+      ExecuteGQL: mockProvider.ExecuteGQL,
+    } as Partial<IMetadataProvider> & { ExecuteGQL: typeof mockProvider.ExecuteGQL } as typeof mockProvider;
+    f.componentRef.setInput('Provider', secondProvider);
+    resolveProviderA!({
+      Success: true,
+      Results: [{ VersionNumber: 1, Content: JSON.stringify({ DataBindings: [] }) }],
+      RowCount: 1,
+      TotalRowCount: 1,
+      ExecutionTime: 1,
+      ErrorMessage: '',
+    });
+    await flushMicrotasks();
+    f.detectChanges();
+
+    expect(f.componentInstance.CapturedDataCheckState).toBe('captured');
   });
 });

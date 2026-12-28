@@ -1,0 +1,710 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+    BaseEntity,
+    CompositeKey,
+    EntityInfo,
+    TransactionGroupBase,
+    UserInfo,
+    type IMetadataProvider,
+    type TransactionResult,
+} from '@memberjunction/core';
+
+const { mockRunView, mockWellKnownUserSource, mockArtifactPermEngine, mockLogError } = vi.hoisted(() => ({
+    mockRunView: vi.fn(),
+    mockWellKnownUserSource: {
+        GetSystemUser: vi.fn(),
+    },
+    mockArtifactPermEngine: {
+        ResolvePermissions: vi.fn(),
+        MarkPermissionResolutionRecursionGuard: vi.fn(),
+    },
+    mockLogError: vi.fn(),
+}));
+
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    class MockRunView {
+        public Provider?: unknown;
+        constructor(provider?: unknown) {
+            this.Provider = provider;
+        }
+        public static FromMetadataProvider(provider?: unknown) {
+            return new MockRunView(provider);
+        }
+        public RunView = mockRunView;
+    }
+    return {
+        ...actual,
+        RunView: MockRunView,
+        LogError: mockLogError,
+        WellKnownUserSource: {
+            get Instance() {
+                return mockWellKnownUserSource;
+            },
+        },
+    };
+});
+
+vi.mock('@memberjunction/core-entities', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core-entities')>();
+    return {
+        ...actual,
+        ArtifactPermissionEngine: {
+            get Instance() {
+                return mockArtifactPermEngine;
+            },
+            MarkPermissionResolutionRecursionGuard: mockArtifactPermEngine.MarkPermissionResolutionRecursionGuard,
+        },
+    };
+});
+
+import {
+    ExtractVideoProductionFileIDsFromJson,
+    ExtractVideoProductionPosterFileIDFromJson,
+    PrepareVideoProductionVersionSaveConfig,
+    ReconcileVideoProductionArtifactFileLinks,
+    RepairVideoProductionArtifactFileLinks,
+    StampVerifiedVideoProductionPosterConfig,
+} from '../custom/videoProductionFileLinks.js';
+
+const ARTIFACTS_ENTITY_ID = 'F48D2341-8667-40BB-BCA8-87D7F80E16CD';
+const ARTIFACT_ID = '11111111-1111-4111-8111-111111111111';
+const MP4_16_9 = '22222222-2222-4222-8222-222222222222';
+const MP4_9_16 = '33333333-3333-4333-8333-333333333333';
+const POSTER_ID = '44444444-4444-4444-8444-444444444444';
+const CAPTIONS_ID = '55555555-5555-4555-8555-555555555555';
+const SHEET_ID = '66666666-6666-4666-8666-666666666666';
+const REVIEW_ROUND_SHEET_ID = '67676767-6767-4676-8676-676767676767';
+const STEM_ID = '77777777-7777-4777-8777-777777777777';
+const SNAPSHOT_ID = '88888888-8888-4888-8888-888888888888';
+const GEN_ASSET_ID = '99999999-9999-4999-8999-999999999999';
+const BRAND_ASSET_ID = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+const VICTIM_SECRET_FILE_ID = 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB';
+const OLD_MP4_ID = 'CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCCC';
+const PREEXISTING_USER_PDF_ID = 'DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD';
+const VERSION_1_ID = 'EEEEEEEE-EEEE-4EEE-8EEE-EEEEEEEEEEEE';
+
+const UI_AUTHOR = new UserInfo(null, { ID: 'user-author-1', Email: 'author@example.com' });
+const SYSTEM_USER = new UserInfo(null, { ID: 'user-system-1', Email: 'system@example.com', Type: 'Owner' });
+
+function makeSpecJson(overrides?: Record<string, unknown>): string {
+    return JSON.stringify({
+        SpecVersion: '1.0',
+        Status: 'Delivered',
+        Film: { OneSentence: 'Q4 board summary', Formats: ['16:9', '9:16'] },
+        Assets: {
+            Approved: [
+                { Key: 'gen-bg', Kind: 'Image', FileID: GEN_ASSET_ID, Provenance: 'Generated' },
+                { Key: 'brand:logo', Kind: 'Logo', FileID: BRAND_ASSET_ID, Provenance: 'BrandKit' },
+            ],
+            Required: [],
+            NeverInvent: [],
+        },
+        DataSnapshot: {
+            FileID: SNAPSHOT_ID,
+            AsOf: '2026-12-28T00:00:00.000Z',
+            Sources: ['Query:Q1'],
+        },
+        Audio: {
+            Narration: {
+                Script: [
+                    { Key: 'line-1', BeatKey: 'beat-1', Text: 'Hello', AudioFileID: STEM_ID },
+                    { Key: 'line-2', BeatKey: 'beat-2', Text: 'Temp', AudioFileID: 'inline:11111111-1111-4111-8111-111111111111' },
+                ],
+            },
+            Captions: 'Sidecar',
+            Cues: [],
+        },
+        Review: {
+            Rounds: [
+                {
+                    RoundNumber: 1,
+                    ContactSheetFileIDs: { '16:9': [REVIEW_ROUND_SHEET_ID] },
+                },
+            ],
+        },
+        Output: {
+            Videos: {
+                '16:9': { Format: '16:9', FileID: MP4_16_9 },
+                '9:16': { Format: '9:16', FileID: MP4_9_16 },
+            },
+            PosterFileID: POSTER_ID,
+            CaptionsFileID: CAPTIONS_ID,
+            ContactSheetFileIDs: {
+                '16:9': [SHEET_ID, 'inline:22222222-2222-4222-8222-222222222222'],
+            },
+        },
+        ...overrides,
+    });
+}
+
+interface CreatedLinkRow {
+    FileID: string;
+    EntityID: string;
+    RecordID: string;
+    ActorID: string;
+    TransactionGroup: TransactionGroupBase | null;
+    Deleted: boolean;
+}
+
+class StubTransactionGroup extends TransactionGroupBase {
+    protected async HandleSubmit(): Promise<TransactionResult[]> {
+        return [];
+    }
+}
+
+function createProviderMock(opts?: {
+    failSaveForFileId?: string;
+    failDeleteForCompensation?: boolean;
+    failVersionLoad?: boolean;
+    failVersionSaveForId?: string;
+    savedVersionConfigSink?: string[];
+    savedVersionConfigsById?: Map<string, string>;
+}) {
+    const createdLinks: CreatedLinkRow[] = [];
+    const artifactsEntity = new EntityInfo({ ID: ARTIFACTS_ENTITY_ID, Name: 'MJ: Artifacts' });
+
+    async function mockGetEntityObject<T extends BaseEntity>(
+        entityName: string,
+        contextUser?: UserInfo,
+    ): Promise<T>;
+    async function mockGetEntityObject<T extends BaseEntity>(
+        entityName: string,
+        loadKey: CompositeKey,
+        contextUser?: UserInfo,
+    ): Promise<T>;
+    async function mockGetEntityObject<T extends BaseEntity>(
+        entityName: string,
+        keyOrUser?: CompositeKey | UserInfo,
+        maybeUser?: UserInfo,
+    ): Promise<T> {
+        const user = keyOrUser instanceof CompositeKey ? maybeUser : keyOrUser;
+        if (entityName === 'MJ: Artifact Versions') {
+            let loadedVersionId = '';
+            let config: string | null = null;
+            return {
+                get Configuration() {
+                    return config;
+                },
+                set Configuration(v: string | null) {
+                    config = v;
+                },
+                Load: vi.fn(async (id: string) => {
+                    loadedVersionId = id;
+                    return opts?.failVersionLoad !== true;
+                }),
+                Save: vi.fn(async () => {
+                    if (opts?.failVersionSaveForId && loadedVersionId === opts.failVersionSaveForId) {
+                        return false;
+                    }
+                    if (config && opts?.savedVersionConfigSink) {
+                        opts.savedVersionConfigSink.push(config);
+                    }
+                    if (config !== null && opts?.savedVersionConfigsById) {
+                        opts.savedVersionConfigsById.set(loadedVersionId, config);
+                    }
+                    return true;
+                }),
+                LatestResult: { CompleteMessage: 'Simulated version save failure' },
+            } as never;
+        }
+        const row: CreatedLinkRow = {
+            FileID: '',
+            EntityID: '',
+            RecordID: '',
+            ActorID: user?.ID ?? '',
+            TransactionGroup: null,
+            Deleted: false,
+        };
+        return {
+            get FileID() {
+                return row.FileID;
+            },
+            set FileID(v: string) {
+                row.FileID = v;
+            },
+            get EntityID() {
+                return row.EntityID;
+            },
+            set EntityID(v: string) {
+                row.EntityID = v;
+            },
+            get RecordID() {
+                return row.RecordID;
+            },
+            set RecordID(v: string) {
+                row.RecordID = v;
+            },
+            get TransactionGroup() {
+                return row.TransactionGroup;
+            },
+            set TransactionGroup(g: TransactionGroupBase | null) {
+                row.TransactionGroup = g;
+            },
+            NewRecord: vi.fn(),
+            LatestResult: { CompleteMessage: 'Simulated link save failure' },
+            Save: vi.fn(async () => {
+                if (opts?.failSaveForFileId && row.FileID === opts.failSaveForFileId) {
+                    return false;
+                }
+                createdLinks.push(row);
+                return true;
+            }),
+            Delete: vi.fn(async () => {
+                if (opts?.failDeleteForCompensation) {
+                    return false;
+                }
+                row.Deleted = true;
+                return true;
+            }),
+        } as never;
+    }
+
+    const provider: Pick<IMetadataProvider, 'EntityByName' | 'GetEntityObject'> = {
+        EntityByName: vi.fn((name: string) =>
+            name.toLowerCase() === 'mj: artifacts' ? artifactsEntity : undefined,
+        ),
+        GetEntityObject: mockGetEntityObject,
+    };
+    return { provider: provider as IMetadataProvider, createdLinks };
+}
+
+describe('videoProductionFileLinks — MJ: File Entity Record Links, provenance, transactions & IDOR protection', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mockWellKnownUserSource.GetSystemUser.mockResolvedValue(SYSTEM_USER);
+        mockArtifactPermEngine.ResolvePermissions.mockResolvedValue({
+            CanRead: true,
+            CanEdit: true,
+            CanShare: true,
+            CanDelete: true,
+            Source: 'Owner',
+        });
+    });
+
+    it('extracts all Video Production media FileIDs including historical Review.Rounds contact sheets while excluding ephemeral inline: IDs and global BrandKit assets (M5)', () => {
+        const ids = ExtractVideoProductionFileIDsFromJson(makeSpecJson());
+        expect(ids).toEqual(
+            expect.arrayContaining([
+                MP4_16_9,
+                MP4_9_16,
+                POSTER_ID,
+                CAPTIONS_ID,
+                SHEET_ID,
+                REVIEW_ROUND_SHEET_ID,
+                STEM_ID,
+                SNAPSHOT_ID,
+                GEN_ASSET_ID,
+            ]),
+        );
+        expect(ids).not.toContain(BRAND_ASSET_ID);
+        expect(ids.some((id) => id.startsWith('inline:'))).toBe(false);
+        expect(ExtractVideoProductionPosterFileIDFromJson(makeSpecJson())).toBe(POSTER_ID);
+    });
+
+    it('preserves pre-existing attachments despite copied RawConfiguration.managedVideoFileIds and inherits persisted v1 provenance into v2 (H3)', async () => {
+        const { provider } = createProviderMock();
+
+        // Case 1: Pre-existing attachment already linked on artifact; caller copies managedVideoFileIds into RawConfiguration
+        mockRunView
+            .mockResolvedValueOnce({ Success: true, Results: [{ FileID: POSTER_ID }] }) // existing links
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: POSTER_ID }] }) // caller readable
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: VERSION_1_ID, Configuration: null }] }); // persisted versions have NO managed provenance for POSTER_ID
+
+        const copiedRes = await PrepareVideoProductionVersionSaveConfig({
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+            ArtifactID: ARTIFACT_ID,
+            Content: JSON.stringify({ Output: { PosterFileID: POSTER_ID } }),
+            RawConfiguration: JSON.stringify({ managedVideoFileIds: [POSTER_ID] }),
+        });
+
+        expect(copiedRes.Success).toBe(true);
+        expect(copiedRes.ManagedFileIDs).toEqual([]);
+
+        // Case 2: Version 2 with fresh RawConfiguration=null inherits managed provenance from persisted Version 1
+        mockRunView
+            .mockResolvedValueOnce({ Success: true, Results: [{ FileID: MP4_16_9 }] }) // existing link created by v1
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: MP4_16_9 }] }) // caller readable
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [{ ID: VERSION_1_ID, Configuration: JSON.stringify({ managedVideoFileIds: [MP4_16_9] }) }],
+            }); // persisted v1 owns MP4_16_9
+
+        const v2Res = await PrepareVideoProductionVersionSaveConfig({
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+            ArtifactID: ARTIFACT_ID,
+            Content: JSON.stringify({ Output: { Videos: { '16:9': { FileID: MP4_16_9 } } } }),
+            RawConfiguration: null,
+        });
+
+        expect(v2Res.Success).toBe(true);
+        expect(v2Res.ManagedFileIDs).toEqual([MP4_16_9]);
+    });
+
+    it('fails closed in PrepareVideoProductionVersionSaveConfig and Reconcile when any referenced FileID is unreadable (H1 + IDOR prevention)', async () => {
+        const { provider, createdLinks } = createProviderMock();
+        const specWithInjectedFile = makeSpecJson({
+            Output: {
+                Videos: {
+                    '16:9': { Format: '16:9', FileID: MP4_16_9 },
+                    '9:16': { Format: '9:16', FileID: VICTIM_SECRET_FILE_ID },
+                },
+                PosterFileID: POSTER_ID,
+                CaptionsFileID: CAPTIONS_ID,
+            },
+        });
+
+        mockRunView
+            .mockResolvedValueOnce({ Success: true, Results: [] })
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [
+                    { ID: MP4_16_9 },
+                    { ID: POSTER_ID },
+                    { ID: CAPTIONS_ID },
+                    { ID: REVIEW_ROUND_SHEET_ID },
+                    { ID: STEM_ID },
+                    { ID: SNAPSHOT_ID },
+                    { ID: GEN_ASSET_ID },
+                ],
+            });
+
+        const prep = await PrepareVideoProductionVersionSaveConfig({
+            ArtifactID: ARTIFACT_ID,
+            RawConfiguration: null,
+            Content: specWithInjectedFile,
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+        });
+        expect(prep.Success).toBe(false);
+        expect(prep.RejectedFileIDs).toEqual([VICTIM_SECRET_FILE_ID]);
+
+        mockRunView
+            .mockResolvedValueOnce({ Success: true, Results: [] })
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [
+                    { ID: MP4_16_9 },
+                    { ID: POSTER_ID },
+                    { ID: CAPTIONS_ID },
+                    { ID: REVIEW_ROUND_SHEET_ID },
+                    { ID: STEM_ID },
+                    { ID: SNAPSHOT_ID },
+                    { ID: GEN_ASSET_ID },
+                ],
+            });
+
+        const result = await ReconcileVideoProductionArtifactFileLinks({
+            ArtifactID: ARTIFACT_ID,
+            CurrentContent: specWithInjectedFile,
+            PreviousContent: null,
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+        });
+        expect(result.Success).toBe(false);
+        expect(result.RejectedFileIDs).toEqual([VICTIM_SECRET_FILE_ID]);
+        expect(createdLinks).toHaveLength(0);
+    });
+
+    it('reconciles TransactionGroup updates against effective final state, deduplicates queued inserts, and re-creates links after queued delete-then-re-add (H2 + Round 3 H3)', async () => {
+        const fakeTxGroup = new StubTransactionGroup();
+        const { provider, createdLinks } = createProviderMock();
+        const oldLink = {
+            ID: 'link-old-1',
+            FileID: OLD_MP4_ID,
+            EntityID: ARTIFACTS_ENTITY_ID,
+            RecordID: ARTIFACT_ID,
+            TransactionGroup: null as TransactionGroupBase | null,
+            Delete: vi.fn().mockResolvedValue(true),
+            LatestResult: { CompleteMessage: '' },
+        };
+
+        const prevSpec = JSON.stringify({ Output: { Videos: { '16:9': { FileID: OLD_MP4_ID } } } });
+        const nextSpec = JSON.stringify({ Output: { Videos: { '16:9': { FileID: MP4_16_9 } } } });
+
+        // 1. Update VERSION_1_ID replacing OLD_MP4_ID -> MP4_16_9 inside TransactionGroup.
+        // DB still holds stale VERSION_1_ID with OLD_MP4_ID! Overlay MUST see it's updated and remove OLD_MP4_ID!
+        mockRunView
+            .mockResolvedValueOnce({ Success: true, Results: [oldLink] }) // existing links
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: MP4_16_9 }] }) // readable
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [{ ID: VERSION_1_ID, Content: prevSpec, FileID: null }],
+            }); // stale DB row before group commit
+
+        const updateRes = await ReconcileVideoProductionArtifactFileLinks({
+            ArtifactID: ARTIFACT_ID,
+            CurrentVersionID: VERSION_1_ID,
+            CurrentContent: nextSpec,
+            PreviousContent: prevSpec,
+            PreviousConfiguration: JSON.stringify({ managedVideoFileIds: [OLD_MP4_ID] }),
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+            TransactionGroup: fakeTxGroup,
+        });
+
+        expect(updateRes.Success).toBe(true);
+        expect(updateRes.LinkedFileIDs).toEqual([MP4_16_9]);
+        expect(updateRes.RemovedFileIDs).toEqual([OLD_MP4_ID]);
+        expect(oldLink.TransactionGroup).toBe(fakeTxGroup);
+        expect(oldLink.Delete).toHaveBeenCalledTimes(1);
+        expect(createdLinks).toHaveLength(1);
+
+        // 2. Second queued version in the SAME TransactionGroup references MP4_16_9 -> deduplicated (no duplicate INSERT!)
+        mockRunView.mockResolvedValueOnce({ Success: true, Results: [oldLink] });
+        const secondQueuedRes = await ReconcileVideoProductionArtifactFileLinks({
+            ArtifactID: ARTIFACT_ID,
+            CurrentContent: nextSpec,
+            PreviousContent: null,
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+            TransactionGroup: fakeTxGroup,
+        });
+        expect(secondQueuedRes.Success).toBe(true);
+        expect(secondQueuedRes.LinkedFileIDs).toEqual([]);
+        expect(createdLinks).toHaveLength(1);
+
+        // 3. Round 3 H3: Another version in the SAME TransactionGroup re-references OLD_MP4_ID whose link
+        // was just queued for deletion -> MUST queue a replacement link so final effective link count is 1!
+        mockRunView.mockResolvedValueOnce({
+            Success: true,
+            Results: [oldLink],
+        });
+        const readded = await ReconcileVideoProductionArtifactFileLinks({
+            ArtifactID: ARTIFACT_ID,
+            CurrentContent: prevSpec,
+            PreviousContent: null,
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+            TransactionGroup: fakeTxGroup,
+            PreVerifiedAuthorizedFileIDs: [OLD_MP4_ID],
+        });
+        expect(readded.Success).toBe(true);
+        expect(
+            1 - oldLink.Delete.mock.calls.length + createdLinks.filter((link) => link.FileID === OLD_MP4_ID).length,
+        ).toBe(1);
+    });
+
+    it('returns Success: false, compensates created links, and preserves uncompensated IDs when compensation Delete returns false (H1 + M3)', async () => {
+        // Successful compensation clears LinkedFileIDs
+        const okComp = createProviderMock({ failSaveForFileId: POSTER_ID });
+        const spec = JSON.stringify({
+            Output: { Videos: { '16:9': { FileID: MP4_16_9 } }, PosterFileID: POSTER_ID },
+        });
+        mockRunView
+            .mockResolvedValueOnce({ Success: true, Results: [] })
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: MP4_16_9 }, { ID: POSTER_ID }] })
+            .mockResolvedValueOnce({ Success: true, Results: [] });
+
+        const res = await ReconcileVideoProductionArtifactFileLinks({
+            ArtifactID: ARTIFACT_ID,
+            CurrentContent: spec,
+            PreviousContent: null,
+            Provider: okComp.provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+        });
+        expect(res.Success).toBe(false);
+        expect(res.LinkedFileIDs).toEqual([]);
+        expect(okComp.createdLinks[0].Deleted).toBe(true);
+
+        // Failed compensation retains surviving ID in LinkedFileIDs rather than hiding it (M3)
+        const failComp = createProviderMock({
+            failSaveForFileId: POSTER_ID,
+            failDeleteForCompensation: true,
+        });
+        mockRunView
+            .mockResolvedValueOnce({ Success: true, Results: [] })
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: MP4_16_9 }, { ID: POSTER_ID }] })
+            .mockResolvedValueOnce({ Success: true, Results: [] });
+
+        const resFailComp = await ReconcileVideoProductionArtifactFileLinks({
+            ArtifactID: ARTIFACT_ID,
+            CurrentContent: spec,
+            PreviousContent: null,
+            Provider: failComp.provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+        });
+        expect(resFailComp.Success).toBe(false);
+        expect(resFailComp.LinkedFileIDs).toEqual([MP4_16_9]);
+    });
+
+    it('RepairVideoProductionArtifactFileLinks records managed provenance for created links and fails when latest version Load() returns false (H3 + M6 + L3)', async () => {
+        const savedConfigs: string[] = [];
+        const { provider, createdLinks } = createProviderMock({ savedVersionConfigSink: savedConfigs });
+        const existingSpec = JSON.stringify({
+            Output: { Videos: { '16:9': { FileID: MP4_16_9 } }, PosterFileID: POSTER_ID },
+        });
+
+        mockRunView
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [{ ID: VERSION_1_ID, VersionNumber: 1, Content: existingSpec, Configuration: null }],
+            })
+            .mockResolvedValueOnce({ Success: true, Results: [] })
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: MP4_16_9 }, { ID: POSTER_ID }] })
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: POSTER_ID }] });
+
+        const repair = await RepairVideoProductionArtifactFileLinks({
+            ArtifactID: ARTIFACT_ID,
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+        });
+
+        expect(repair.Success).toBe(true);
+        expect(repair.LinkedFileIDs).toEqual([MP4_16_9, POSTER_ID]);
+        expect(repair.PosterStamped).toBe(true);
+        expect(createdLinks).toHaveLength(2);
+        const persistedCfg = JSON.parse(savedConfigs[0]);
+        expect(persistedCfg.posterFileId).toBe(POSTER_ID);
+        expect(persistedCfg.managedVideoFileIds).toEqual(expect.arrayContaining([MP4_16_9, POSTER_ID]));
+
+        // Failed Load() returns Success: false (L3)
+        const failLoadMock = createProviderMock({ failVersionLoad: true });
+        mockRunView
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [{ ID: VERSION_1_ID, VersionNumber: 1, Content: existingSpec, Configuration: null }],
+            })
+            .mockResolvedValueOnce({ Success: true, Results: [] })
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: MP4_16_9 }, { ID: POSTER_ID }] })
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: POSTER_ID }] });
+
+        const failedRepair = await RepairVideoProductionArtifactFileLinks({
+            ArtifactID: ARTIFACT_ID,
+            Provider: failLoadMock.provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+        });
+        expect(failedRepair.Success).toBe(false);
+        expect(failedRepair.PosterStamped).toBe(false);
+        expect(failedRepair.LinkedFileIDs).toEqual([]);
+        expect(failedRepair.ErrorMessage).toMatch(/Failed loading artifact version/i);
+    });
+
+    it('RepairVideoProductionArtifactFileLinks attaches provenance to referencing historical versions so deleting v1 cleans up the repaired link, and compensates on version save failure (Round 3 H4 + M2)', async () => {
+        const VERSION_2_ID = '82828282-8282-4828-8828-828282828282';
+        const savedById = new Map<string, string>();
+        const { provider, createdLinks } = createProviderMock({ savedVersionConfigsById: savedById });
+        const v1Spec = JSON.stringify({ Output: { Videos: { '16:9': { FileID: MP4_16_9 } } } });
+        const v2Spec = JSON.stringify({});
+
+        // Repair with v1 referencing MP4_16_9 and latest v2 containing '{}'
+        mockRunView
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [
+                    { ID: VERSION_2_ID, VersionNumber: 2, Content: v2Spec, Configuration: null },
+                    { ID: VERSION_1_ID, VersionNumber: 1, Content: v1Spec, Configuration: null },
+                ],
+            })
+            .mockResolvedValueOnce({ Success: true, Results: [] }) // existing links
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: MP4_16_9 }] }); // readable
+
+        const repair = await RepairVideoProductionArtifactFileLinks({
+            ArtifactID: ARTIFACT_ID,
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+        });
+        expect(repair.Success).toBe(true);
+        expect(repair.LinkedFileIDs).toEqual([MP4_16_9]);
+        expect(createdLinks).toHaveLength(1);
+
+        // Both v1 (referencing version) and v2 (latest) carry managed provenance for MP4_16_9
+        const v1Config = savedById.get(VERSION_1_ID);
+        expect(v1Config).toBeDefined();
+        expect(JSON.parse(v1Config!).managedVideoFileIds).toContain(MP4_16_9);
+
+        // Deleting v1 now removes MP4_16_9's link because provenance is persisted on v1 (and artifact-wide)!
+        const repairedLinkEntity = {
+            ID: 'repaired-link-1',
+            FileID: MP4_16_9,
+            EntityID: ARTIFACTS_ENTITY_ID,
+            RecordID: ARTIFACT_ID,
+            Delete: vi.fn().mockResolvedValue(true),
+            LatestResult: { CompleteMessage: '' },
+        };
+        mockRunView
+            .mockResolvedValueOnce({ Success: true, Results: [repairedLinkEntity] }) // existing links
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [{ ID: VERSION_2_ID, Content: v2Spec, FileID: null }],
+            }); // remaining versions (only v2 with '{}')
+
+        const deleteCleanup = await ReconcileVideoProductionArtifactFileLinks({
+            ArtifactID: ARTIFACT_ID,
+            CurrentContent: null,
+            PreviousContent: v1Spec,
+            PreviousConfiguration: v1Config ?? null,
+            DeletedVersionID: VERSION_1_ID,
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+        });
+        expect(deleteCleanup.Success).toBe(true);
+        expect(deleteCleanup.RemovedFileIDs).toEqual([MP4_16_9]);
+        expect(repairedLinkEntity.Delete).toHaveBeenCalledTimes(1);
+
+        // Round 3 M2: Failed repair when latest version Save() fails compensates links and keeps PosterStamped = false
+        const failSaveMock = createProviderMock({ failVersionSaveForId: VERSION_1_ID });
+        const posterSpec = JSON.stringify({
+            Output: { Videos: { '16:9': { FileID: MP4_16_9 } }, PosterFileID: POSTER_ID },
+        });
+        mockRunView
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [{ ID: VERSION_1_ID, VersionNumber: 1, Content: posterSpec, Configuration: null }],
+            })
+            .mockResolvedValueOnce({ Success: true, Results: [] })
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: MP4_16_9 }, { ID: POSTER_ID }] })
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: POSTER_ID }] });
+
+        const failedSaveRepair = await RepairVideoProductionArtifactFileLinks({
+            ArtifactID: ARTIFACT_ID,
+            Provider: failSaveMock.provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+        });
+        expect(failedSaveRepair.Success).toBe(false);
+        expect(failedSaveRepair.PosterStamped).toBe(false);
+        expect(failedSaveRepair.LinkedFileIDs).toEqual([]);
+        expect(failSaveMock.createdLinks.every((l) => l.Deleted)).toBe(true);
+    });
+
+    it('stamps verified posterFileId into Configuration JSON and refuses unreadable posterFileId', async () => {
+        const { provider } = createProviderMock();
+        const spec = JSON.stringify({ Output: { PosterFileID: POSTER_ID } });
+
+        mockRunView.mockResolvedValueOnce({ Success: true, Results: [{ ID: POSTER_ID }] });
+        const stamped = await StampVerifiedVideoProductionPosterConfig(
+            JSON.stringify({ existingFlag: true }),
+            spec,
+            provider,
+            UI_AUTHOR,
+            false,
+        );
+        expect(JSON.parse(stamped!)).toEqual({ existingFlag: true, posterFileId: POSTER_ID });
+
+        mockRunView.mockResolvedValueOnce({ Success: true, Results: [] });
+        const refused = await StampVerifiedVideoProductionPosterConfig(
+            JSON.stringify({ existingFlag: true, posterFileId: POSTER_ID }),
+            JSON.stringify({ Output: { PosterFileID: VICTIM_SECRET_FILE_ID } }),
+            provider,
+            UI_AUTHOR,
+            false,
+        );
+        expect(JSON.parse(refused!)).toEqual({ existingFlag: true });
+    });
+});

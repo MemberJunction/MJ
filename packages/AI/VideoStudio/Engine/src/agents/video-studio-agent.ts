@@ -213,8 +213,41 @@ export class VideoStudioAgent extends BaseAgent {
                 '';
             const canonicalStage = ResolveCanonicalStage(stageName);
             if (canonicalStage) {
-                const candidatePayload = (result.newPayload ?? params.payload ?? {}) as Partial<VideoGenerationSpec>;
+                const candidatePayload = structuredClone(
+                    (result.newPayload ?? params.payload ?? {}) as Partial<VideoGenerationSpec>,
+                );
                 const stageSucceeded = result.step !== 'Failed';
+                // Preserve paid generated assets returned by a failed Pre-Production run (e.g.
+                // mid-pass storage failure after an earlier paid asset succeeded) so parent retry
+                // does not regenerate already-paid media (M5).
+                if (!stageSucceeded && canonicalStage === 'Video Studio - Pre-Production') {
+                    const failedChildResult = result as {
+                        payload?: Partial<VideoGenerationSpec>;
+                        agentRun?: { FinalPayloadObject?: Partial<VideoGenerationSpec> };
+                    };
+                    const childPayload =
+                        failedChildResult.payload ?? failedChildResult.agentRun?.FinalPayloadObject;
+                    if (childPayload?.Assets) {
+                        const targetAssets = candidatePayload.Assets ?? {
+                            Approved: [],
+                            Required: [],
+                            NeverInvent: [],
+                        };
+                        if (Array.isArray(childPayload.Assets.Approved)) {
+                            const existingKeys = new Set(targetAssets.Approved.map((a) => a.Key));
+                            for (const asset of childPayload.Assets.Approved) {
+                                if (asset?.Key && !existingKeys.has(asset.Key)) {
+                                    targetAssets.Approved.push(structuredClone(asset));
+                                    existingKeys.add(asset.Key);
+                                }
+                            }
+                        }
+                        if (Array.isArray(childPayload.Assets.Generate)) {
+                            targetAssets.Generate = structuredClone(childPayload.Assets.Generate);
+                        }
+                        candidatePayload.Assets = targetAssets;
+                    }
+                }
                 const updatedPayload = this.ApplyStageResult(
                     params,
                     canonicalStage,
@@ -893,36 +926,89 @@ export class VideoStudioAgent extends BaseAgent {
 
     private clearEphemeralOutputFileIds(spec: Partial<VideoGenerationSpec>): void {
         const output = spec.Output;
-        if (!output || typeof output !== 'object') {
-            return;
+        if (output && typeof output === 'object') {
+            if (
+                typeof output.PosterFileID === 'string' &&
+                output.PosterFileID.trim().startsWith(INLINE_EPHEMERAL_FILE_PREFIX)
+            ) {
+                delete output.PosterFileID;
+            }
+            if (
+                typeof output.CaptionsFileID === 'string' &&
+                output.CaptionsFileID.trim().startsWith(INLINE_EPHEMERAL_FILE_PREFIX)
+            ) {
+                delete output.CaptionsFileID;
+            }
+            if (output.ContactSheetFileIDs && typeof output.ContactSheetFileIDs === 'object') {
+                const sheetMap = output.ContactSheetFileIDs as Partial<Record<VideoFormat, string[]>>;
+                for (const [fmt, ids] of Object.entries(sheetMap)) {
+                    if (!Array.isArray(ids)) {
+                        continue;
+                    }
+                    const persistedIds = ids.filter(
+                        (id) =>
+                            typeof id === 'string' &&
+                            id.trim().length > 0 &&
+                            !id.trim().startsWith(INLINE_EPHEMERAL_FILE_PREFIX),
+                    );
+                    if (persistedIds.length > 0) {
+                        sheetMap[fmt as VideoFormat] = persistedIds;
+                    } else {
+                        delete sheetMap[fmt as VideoFormat];
+                    }
+                }
+                if (Object.keys(sheetMap).length === 0) {
+                    delete output.ContactSheetFileIDs;
+                }
+            }
         }
-        if (
-            typeof output.PosterFileID === 'string' &&
-            output.PosterFileID.trim().startsWith(INLINE_EPHEMERAL_FILE_PREFIX)
-        ) {
-            delete output.PosterFileID;
-        }
-        if (output.ContactSheetFileIDs && typeof output.ContactSheetFileIDs === 'object') {
-            const sheetMap = output.ContactSheetFileIDs as Partial<Record<VideoFormat, string[]>>;
-            for (const [fmt, ids] of Object.entries(sheetMap)) {
-                if (!Array.isArray(ids)) {
+        // Also strip in-process ephemeral narration audio stems, historical review sheets, and data snapshot IDs (M10, M13)
+        const reviewRounds = spec.Review?.Rounds;
+        if (Array.isArray(reviewRounds)) {
+            for (const round of reviewRounds) {
+                const roundSheets = round?.ContactSheetFileIDs as Partial<Record<VideoFormat, string[]>> | undefined;
+                if (!roundSheets || typeof roundSheets !== 'object') {
                     continue;
                 }
-                const persistedIds = ids.filter(
-                    (id) =>
-                        typeof id === 'string' &&
-                        id.trim().length > 0 &&
-                        !id.trim().startsWith(INLINE_EPHEMERAL_FILE_PREFIX),
-                );
-                if (persistedIds.length > 0) {
-                    sheetMap[fmt as VideoFormat] = persistedIds;
-                } else {
-                    delete sheetMap[fmt as VideoFormat];
+                for (const [fmt, ids] of Object.entries(roundSheets)) {
+                    if (!Array.isArray(ids)) {
+                        continue;
+                    }
+                    const persistedIds = ids.filter(
+                        (id) =>
+                            typeof id === 'string' &&
+                            id.trim().length > 0 &&
+                            !id.trim().startsWith(INLINE_EPHEMERAL_FILE_PREFIX),
+                    );
+                    if (persistedIds.length > 0) {
+                        roundSheets[fmt as VideoFormat] = persistedIds;
+                    } else {
+                        delete roundSheets[fmt as VideoFormat];
+                    }
+                }
+                if (Object.keys(roundSheets).length === 0) {
+                    delete round.ContactSheetFileIDs;
                 }
             }
-            if (Object.keys(sheetMap).length === 0) {
-                delete output.ContactSheetFileIDs;
+        }
+        const script = spec.Audio?.Narration?.Script;
+        if (Array.isArray(script)) {
+            for (const line of script) {
+                if (
+                    line &&
+                    typeof line.AudioFileID === 'string' &&
+                    line.AudioFileID.trim().startsWith(INLINE_EPHEMERAL_FILE_PREFIX)
+                ) {
+                    delete line.AudioFileID;
+                }
             }
+        }
+        if (
+            spec.DataSnapshot &&
+            typeof spec.DataSnapshot.FileID === 'string' &&
+            spec.DataSnapshot.FileID.trim().startsWith(INLINE_EPHEMERAL_FILE_PREFIX)
+        ) {
+            delete spec.DataSnapshot.FileID;
         }
     }
 
@@ -1192,23 +1278,25 @@ export class VideoStudioAgent extends BaseAgent {
             return;
         }
 
+        let rows: ConversationAttachmentRow[];
         try {
-            const rows = await this.fetchConversationAttachmentRows(conversationId, params.contextUser);
-            if (rows.length === 0) {
-                return;
-            }
-            if (!seeded.Assets) {
-                seeded.Assets = { Approved: [], Required: [], NeverInvent: [] };
-            }
-            const dedupeSets = this.buildAttachmentDedupeSets(seeded.Assets.Approved);
-            for (const row of rows) {
-                await this.intakeSingleAttachmentRow(row, params, seeded.Assets.Approved, dedupeSets);
-            }
+            rows = await this.fetchConversationAttachmentRows(conversationId, params.contextUser);
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             LogError(
-                `VideoStudioAgent: unexpected error during conversation attachment intake: ${msg}`,
+                `VideoStudioAgent: unexpected error querying conversation attachments: ${msg}`,
             );
+            return;
+        }
+        if (rows.length === 0) {
+            return;
+        }
+        if (!seeded.Assets) {
+            seeded.Assets = { Approved: [], Required: [], NeverInvent: [] };
+        }
+        const dedupeSets = this.buildAttachmentDedupeSets(seeded.Assets.Approved);
+        for (const row of rows) {
+            await this.intakeSingleAttachmentRow(row, params, seeded.Assets.Approved, dedupeSets);
         }
     }
 
@@ -1314,6 +1402,7 @@ export class VideoStudioAgent extends BaseAgent {
         } catch (rowErr) {
             const msg = rowErr instanceof Error ? rowErr.message : String(rowErr);
             LogError(`VideoStudioAgent: failed to intake conversation attachment "${rowId}": ${msg}`);
+            throw rowErr instanceof Error ? rowErr : new Error(msg);
         }
     }
 
@@ -1335,6 +1424,8 @@ export class VideoStudioAgent extends BaseAgent {
             MimeType: row.MimeType?.trim() || 'image/png',
             Description: 'Conversation attachment',
             ContextUser: contextUser,
+            StorageAccountID: this.ResolvedStorageAccountId ?? undefined,
+            AgentRunID: this.AgentRun?.ID || undefined,
             Provider: this.ProviderToUse,
         });
         if (!storedFileId) {

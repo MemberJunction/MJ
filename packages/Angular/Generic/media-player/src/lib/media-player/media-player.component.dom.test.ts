@@ -170,3 +170,53 @@ describe('MJMediaPlayerComponent — transcript default position + show/hide tog
     expect(instance.ShowTranscriptToggleButton).toBe(false);
   });
 });
+
+describe('MJMediaPlayerComponent — native <track kind="captions"> wiring', () => {
+  it('renders <track kind="captions"> with default and crossorigin="anonymous" on video tracks with CaptionsUrl', () => {
+    const videoWithCaptions: MediaTrack = {
+      Id: 'v1',
+      Kind: 'video',
+      Url: 'http://localhost:4000/media/v1?token=v1',
+      PosterUrl: 'http://localhost:4000/media/p1?token=p1',
+      CaptionsUrl: 'http://localhost:4000/media/c1/captions.vtt?token=c1',
+      CaptionsLang: 'en-US',
+      CaptionsLabel: 'English',
+      CaptionsDefault: true,
+    };
+    const fixture = renderComponentFixture(MJMediaPlayerComponent, {
+      inputs: { Tracks: [videoWithCaptions] },
+    });
+    const videoEl = fixture.nativeElement.querySelector('video.mj-media-video') as HTMLVideoElement | null;
+    expect(videoEl).not.toBeNull();
+    expect(videoEl?.getAttribute('crossorigin')).toBe('anonymous');
+
+    const trackEl = videoEl?.querySelector('track[kind="captions"]') as HTMLTrackElement | null;
+    expect(trackEl).not.toBeNull();
+    expect(trackEl?.getAttribute('src')).toBe('http://localhost:4000/media/c1/captions.vtt?token=c1');
+    expect(trackEl?.getAttribute('srclang')).toBe('en-US');
+    expect(trackEl?.getAttribute('label')).toBe('English');
+    expect(trackEl?.hasAttribute('default')).toBe(true);
+  });
+
+  it('omits the default attribute when CaptionsDefault is false (e.g. burned captions) and omits <track> when CaptionsUrl is absent', () => {
+    const burnedCaptionsTrack: MediaTrack = {
+      Id: 'v2',
+      Kind: 'video',
+      Url: 'http://localhost:4000/media/v2?token=v2',
+      CaptionsUrl: 'http://localhost:4000/media/c2/captions.vtt?token=c2',
+      CaptionsDefault: false,
+    };
+    const fixture = renderComponentFixture(MJMediaPlayerComponent, {
+      inputs: { Tracks: [burnedCaptionsTrack] },
+    });
+    const trackEl = fixture.nativeElement.querySelector('video.mj-media-video track[kind="captions"]');
+    expect(trackEl).not.toBeNull();
+    expect(trackEl?.hasAttribute('default')).toBe(false);
+
+    fixture.componentRef.setInput('Tracks', [{ Id: 'v3', Kind: 'video', Url: 'http://localhost:4000/media/v3' }]);
+    fixture.detectChanges();
+    const videoEl = fixture.nativeElement.querySelector('video.mj-media-video') as HTMLVideoElement | null;
+    expect(videoEl?.getAttribute('crossorigin')).toBeNull();
+    expect(videoEl?.querySelector('track')).toBeNull();
+  });
+});

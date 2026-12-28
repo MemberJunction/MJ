@@ -274,6 +274,7 @@ class StubArtifactShareModalComponent {
   @Input() public isOpen = false;
   @Input() public artifact: object | null = null;
   @Input() public currentUser: object | null = null;
+  @Input() public Provider: IMetadataProvider | null = null;
   @Output() public saved = new EventEmitter<void>();
   @Output() public cancelled = new EventEmitter<void>();
 }
@@ -797,5 +798,260 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     expect(capturedFilters.some((f) => f.includes("col-leaf-''quoted''"))).toBe(true);
     // Leaf collection displays the readable artifact and excludes the unreadable one
     expect(fullView.Artifacts.map((a) => a.ID)).toEqual([readableArtId]);
+  });
+
+  it('displays Video Production poster thumbnails in Library cards when posterFileId is present in version Configuration and ShowCardThumbnails is enabled', async () => {
+    const posterFileId = '44444444-4444-4444-8444-444444444444';
+    const videoArtifactId = '55555555-5555-4555-8555-555555555555';
+    const videoTypeId = '2E23F219-E790-4A77-9C86-CB19C711B71E';
+
+    vi.spyOn(ArtifactMetadataEngine, 'Instance', 'get').mockReturnValue({
+      ArtifactTypes: [
+        {
+          ID: videoTypeId,
+          Name: 'Video Production',
+          DriverClass: 'VideoProductionViewerPlugin',
+          Configuration: JSON.stringify({ Thumbnail: { Enabled: false, Mode: 'Icon' } }),
+        },
+      ],
+      Config: vi.fn().mockResolvedValue(undefined),
+    } as Partial<ArtifactMetadataEngine> as ArtifactMetadataEngine);
+
+    let mintCount = 0;
+    const executeGqlMock = vi.fn(async (_q: string, vars: { fileId: string }) => {
+      mintCount++;
+      // First mint returns an already-near-expiry token to test expiry refresh (M7); second mint is fresh
+      const expiresAt =
+        mintCount === 1
+          ? new Date(Date.now() + 10_000).toISOString()
+          : new Date(Date.now() + 3_600_000).toISOString();
+      return {
+        CreateMediaAccessToken: {
+          Success: true,
+          Url: `http://localhost:4000/media/${vars.fileId}/poster.png?token=p${mintCount}`,
+          MimeType: 'image/png',
+          ExpiresAt: expiresAt,
+        },
+      };
+    });
+
+    const provider: IMetadataProvider & { ExecuteGQL: typeof executeGqlMock } = Object.assign(
+      createWorkspaceProvider() as IMetadataProvider,
+      { ExecuteGQL: executeGqlMock },
+    );
+
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(
+      async (paramsList: RunViewParams[]): Promise<RunViewResult[]> => {
+        return paramsList.map((p) => {
+          if (p.EntityName === 'MJ: Artifacts') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: videoArtifactId,
+                  Name: 'Q4 Board Briefing Video',
+                  Description: 'Executive summary film',
+                  TypeID: videoTypeId,
+                  Type: 'Video Production',
+                  UserID: TEST_USER.ID,
+                  EnvironmentID: 'env-1',
+                  __mj_UpdatedAt: new Date('2026-12-28T12:00:00.000Z'),
+                },
+              ],
+              RowCount: 1,
+              TotalRowCount: 1,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          if (p.EntityName === 'MJ: Artifact Versions') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: 'ver-vid-1',
+                  ArtifactID: videoArtifactId,
+                  VersionNumber: 1,
+                  Name: 'Q4 Board Briefing Video',
+                  Description: 'Executive summary film',
+                  ContentMode: 'Text',
+                  MimeType: 'application/vnd.mj.video-production+json',
+                  FileName: null,
+                  Configuration: JSON.stringify({ posterFileId }),
+                  __mj_UpdatedAt: new Date('2026-12-28T12:00:00.000Z'),
+                },
+              ],
+              RowCount: 1,
+              TotalRowCount: 1,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          return {
+            Success: true,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        });
+      },
+    );
+
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed();
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    fixture.detectChanges();
+    await flushAsync();
+    fixture.detectChanges();
+
+    expect(executeGqlMock).toHaveBeenCalledWith(expect.any(String), { fileId: posterFileId });
+    const card = fixture.nativeElement.querySelector(`[data-testid="library-item-card-${videoArtifactId}"]`);
+    expect(card).not.toBeNull();
+    const img = card?.querySelector('img.card-thumb-img') as HTMLImageElement | null;
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute('src')).toBe(`http://localhost:4000/media/${posterFileId}/poster.png?token=p1`);
+
+    // Toggling ShowCardThumbnails off and back on re-mints because the first token was within the 60s expiry margin (M7)
+    fixture.componentInstance.ToggleCardThumbnails();
+    fixture.detectChanges();
+    expect(card?.querySelector('img.card-thumb-img')).toBeNull();
+    expect(card?.querySelector('.mini-generic-glyph')).not.toBeNull();
+
+    fixture.componentInstance.ToggleCardThumbnails();
+    await flushAsync();
+    fixture.detectChanges();
+    expect(executeGqlMock).toHaveBeenCalledTimes(2);
+    const refreshedImg = card?.querySelector('img.card-thumb-img') as HTMLImageElement | null;
+    expect(refreshedImg?.getAttribute('src')).toBe(`http://localhost:4000/media/${posterFileId}/poster.png?token=p2`);
+
+    // Image load error falls back gracefully to icon glyph (M8)
+    fixture.componentInstance.OnPosterThumbError(fixture.componentInstance.AllItems[0]);
+    fixture.detectChanges();
+    expect(card?.querySelector('img.card-thumb-img')).toBeNull();
+    expect(card?.querySelector('.mini-generic-glyph')).not.toBeNull();
+  });
+
+  it('shares in-flight poster mint promises across overlapping batches so rapid reloads do not leave posters null (Round 3 M8)', async () => {
+    const posterFileId = '77777777-7777-4777-8777-777777777777';
+    const videoArtifactId = '88888888-8888-4888-8888-888888888888';
+    const videoTypeId = '2E23F219-E790-4A77-9C86-CB19C711B71E';
+
+    vi.spyOn(ArtifactMetadataEngine, 'Instance', 'get').mockReturnValue({
+      ArtifactTypes: [
+        {
+          ID: videoTypeId,
+          Name: 'Video Production',
+          DriverClass: 'VideoProductionViewerPlugin',
+          Configuration: JSON.stringify({ Thumbnail: { Enabled: false, Mode: 'Icon' } }),
+        },
+      ],
+      Config: vi.fn().mockResolvedValue(undefined),
+    } as Partial<ArtifactMetadataEngine> as ArtifactMetadataEngine);
+
+    let resolveMint: ((value: unknown) => void) | null = null;
+    const executeGqlMock = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveMint = resolve;
+        }),
+    );
+    const provider: IMetadataProvider & { ExecuteGQL: typeof executeGqlMock } = Object.assign(
+      createWorkspaceProvider() as IMetadataProvider,
+      { ExecuteGQL: executeGqlMock },
+    );
+
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(
+      async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
+        paramsList.map((p) => {
+          if (p.EntityName === 'MJ: Artifacts') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: videoArtifactId,
+                  Name: 'Overlap Video',
+                  TypeID: videoTypeId,
+                  Type: 'Video Production',
+                  UserID: TEST_USER.ID,
+                  EnvironmentID: 'env-1',
+                  __mj_UpdatedAt: new Date('2026-11-15T12:00:00Z'),
+                },
+              ],
+              RowCount: 1,
+              TotalRowCount: 1,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          if (p.EntityName === 'MJ: Artifact Versions') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: 'ver-overlap-1',
+                  ArtifactID: videoArtifactId,
+                  VersionNumber: 1,
+                  Configuration: JSON.stringify({ posterFileId }),
+                  ContentMode: 'Inline',
+                  Content: '{}',
+                },
+              ],
+              RowCount: 1,
+              TotalRowCount: 1,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          return {
+            Success: true,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        }),
+    );
+
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed();
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    fixture.detectChanges();
+    await flushAsync();
+
+    // First batch started minting posterFileId; trigger an overlapping refresh before it resolves
+    expect(executeGqlMock).toHaveBeenCalledTimes(1);
+    comp.ToggleCardThumbnails();
+    comp.ToggleCardThumbnails();
+    await flushAsync();
+
+    // Must reuse the single in-flight promise (no duplicate GraphQL call)
+    expect(executeGqlMock).toHaveBeenCalledTimes(1);
+    resolveMint!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterFileId}/poster.png?token=shared`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+
+    const card = fixture.nativeElement.querySelector(`[data-testid="library-item-card-${videoArtifactId}"]`);
+    const img = card?.querySelector('img.card-thumb-img') as HTMLImageElement | null;
+    expect(img?.getAttribute('src')).toBe(`http://localhost:4000/media/${posterFileId}/poster.png?token=shared`);
   });
 });

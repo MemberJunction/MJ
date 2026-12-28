@@ -4509,6 +4509,25 @@ export abstract class BaseEntity<T = unknown> {
     }
 
     /**
+     * Captures this entity's IS-A chain pre-save state so a server subclass that wraps
+     * `super.Save()` inside an enclosing transaction can restore `IsSaved`, `Dirty`, and field
+     * baselines if a subsequent in-transaction operation rolls back.
+     */
+    protected CaptureSaveRollbackSnapshot(): RecordSnapshot[] {
+        return BaseEntity.captureChains([this]);
+    }
+
+    /**
+     * Restores the pre-save state captured by {@link CaptureSaveRollbackSnapshot} after a
+     * rolled-back enclosing transaction so retries on the same entity perform a fresh write.
+     */
+    protected RestoreSaveRollbackSnapshot(snapshots: RecordSnapshot[] | null | undefined): void {
+        if (snapshots && snapshots.length > 0) {
+            BaseEntity.restoreChains(snapshots);
+        }
+    }
+
+    /**
      * Puts back, after a rollback, what the unit of work changed in memory. See {@link restoreSnapshot}.
      */
     private static restoreChains(snapshots: RecordSnapshot[]): void {

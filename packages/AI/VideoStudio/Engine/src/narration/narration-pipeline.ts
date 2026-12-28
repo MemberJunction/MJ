@@ -62,6 +62,8 @@ export interface NarrationOptions {
     AgentID?: string;
     /** Optional owning `AIAgentRun.ID` for prompt-run attribution. */
     AgentRunID?: string;
+    /** Optional project `MJ: Artifacts` ID for governed `MJ: File Entity Record Links` creation. */
+    ArtifactID?: string;
     /** Optional cancellation signal forwarded to each TTS runner invocation. */
     CancellationToken?: AbortSignal;
     /** Optional runtime API keys forwarded to `AITextToSpeechRunner`. */
@@ -294,15 +296,30 @@ async function synthesizeAndStoreLine(
     }
 
     const durationSeconds = resolveClipDurationSeconds(speechResult, wordTimings, audioBuffer);
-    const fileId = await StoreFile({
-        Content: audioBuffer,
-        FileName: `narration-${line.Key}.mp3`,
-        MimeType: 'audio/mpeg',
-        Description: `AI-synthesized narration, AI Prompt Run ${runResult.PromptRunID ?? 'unknown'}`,
-        ContextUser: options.ContextUser,
-        StorageAccountID: options.StorageAccountID,
-        Provider: options.Provider,
-    });
+    let fileId: string | undefined;
+    try {
+        fileId = await StoreFile({
+            Content: audioBuffer,
+            FileName: `narration-${line.Key}.mp3`,
+            MimeType: 'audio/mpeg',
+            Description: `AI-synthesized narration, AI Prompt Run ${runResult.PromptRunID ?? 'unknown'}`,
+            ContextUser: options.ContextUser,
+            StorageAccountID: options.StorageAccountID,
+            ArtifactID: options.ArtifactID,
+            AgentRunID: options.AgentRunID,
+            Provider: options.Provider,
+        });
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        issues.push({
+            Code: 'ClipStoreFailed',
+            Severity: 'Error',
+            LineKey: line.Key,
+            BeatKey: line.BeatKey,
+            Message: `Narration clip for line "${line.Key}" failed to upload to MJ Storage: ${message}`,
+        });
+        return;
+    }
 
     if (!fileId) {
         issues.push({
@@ -454,15 +471,26 @@ export async function RunNarrationPipeline(
         captionsVtt = BuildWebVtt(
             fitResult.Lines.map((l) => ({ ...l, Text: spokenByLineKey.get(l.Key) ?? l.Text })),
         );
-        captionsFileId = await StoreFile({
-            Content: Buffer.from(captionsVtt, 'utf8'),
-            FileName: 'captions.vtt',
-            MimeType: 'text/vtt',
-            Description: 'AI-synthesized narration captions (WebVTT)',
-            ContextUser: options.ContextUser,
-            StorageAccountID: options.StorageAccountID,
-            Provider: options.Provider,
-        });
+        try {
+            captionsFileId = await StoreFile({
+                Content: Buffer.from(captionsVtt, 'utf8'),
+                FileName: 'captions.vtt',
+                MimeType: 'text/vtt',
+                Description: 'AI-synthesized narration captions (WebVTT)',
+                ContextUser: options.ContextUser,
+                StorageAccountID: options.StorageAccountID,
+                ArtifactID: options.ArtifactID,
+                AgentRunID: options.AgentRunID,
+                Provider: options.Provider,
+            });
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            issues.push({
+                Code: 'CaptionsStoreFailed',
+                Severity: 'Error',
+                Message: `Narration captions (captions.vtt) failed to upload to MJ Storage: ${message}`,
+            });
+        }
     }
 
     return {

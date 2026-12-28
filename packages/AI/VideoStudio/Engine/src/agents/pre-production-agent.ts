@@ -412,6 +412,7 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                         ContextUser: contextUser,
                         Provider: this.ProviderToUse,
                         StorageAccountID: storageAccountId,
+                        AgentRunID: this.AgentRun?.ID || undefined,
                     },
                 );
 
@@ -477,6 +478,35 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                 const updatedRequests = Array.isArray(workingSpec.Assets?.Generate)
                     ? workingSpec.Assets.Generate
                     : [];
+                const storageFailure = genResult.Issues.find(
+                    (issue) => issue.Code === 'StorageFailed',
+                );
+                if (storageFailure) {
+                    const message = `Generate Assets storage failed: ${storageFailure.Message}`;
+                    await finishStep(
+                        currentStep,
+                        false,
+                        {
+                            Requests: genResult.RequestSummaries,
+                            Issues: genResult.Issues,
+                            TotalCost: genResult.TotalCost,
+                        },
+                        message,
+                    );
+                    currentStep = null;
+                    // Return workingSpec on failure so already-generated paid assets are preserved (M4).
+                    const preservedSpec: P = workingSpec as P;
+                    return {
+                        finalStep: {
+                            step: 'Failed',
+                            terminate: true,
+                            newPayload: preservedSpec,
+                            previousPayload: params.payload as P,
+                            message,
+                        },
+                        stepCount,
+                    };
+                }
                 const allGenerated = updatedRequests.every((r) => r && r.Status === 'Generated');
 
                 await finishStep(currentStep, true, {
@@ -620,7 +650,7 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                           'captions.vtt',
                       )
                     : undefined);
-            if (effectiveCaptionsFileId) {
+            if (effectiveCaptionsFileId && workingSpec.Audio.Captions !== 'None') {
                 const existingRenderMeta = workingSpec.Output?.RenderMetadata ?? {
                     Renderer: 'HyperFrames' as const,
                     RendererVersion: workingSpec.Render?.RendererVersion ?? '',
@@ -635,6 +665,9 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                     RenderMetadata: existingRenderMeta,
                     CaptionsFileID: effectiveCaptionsFileId,
                 };
+            } else if (workingSpec.Output && 'CaptionsFileID' in workingSpec.Output) {
+                // Clear obsolete captions reference when narration produced no captions or Captions is 'None' (M9).
+                delete workingSpec.Output.CaptionsFileID;
             }
 
             await finishStep(currentStep, true, {

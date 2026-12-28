@@ -28,6 +28,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 import {
     LogError,
     RunView,
+    WellKnownUserSource,
     type IMetadataProvider,
     type IRunViewProvider,
     type UserInfo,
@@ -94,7 +95,8 @@ export interface GenerationIssue {
     Code:
         | GenerationBlockCode
         | 'InvalidReferenceSkipped'
-        | 'GenerationFailed';
+        | 'GenerationFailed'
+        | 'StorageFailed';
     Severity: 'Warning' | 'Error';
     Message: string;
 }
@@ -194,12 +196,12 @@ async function resolveHasStorage(ctx: GenerateRequestedAssetsContext): Promise<b
     if (ctx.StorageAccountID?.trim()) {
         return true;
     }
-    try {
-        await FileStorageEngine.Instance.Config(false, ctx.ContextUser, ctx.Provider);
-        return Boolean(FileStorageEngine.Instance.HasStorageAccounts);
-    } catch {
-        return Boolean(FileStorageEngine.Instance.HasStorageAccounts);
-    }
+    const systemUser =
+        ctx.Provider && typeof WellKnownUserSource?.Instance?.GetSystemUser === 'function'
+            ? await WellKnownUserSource.Instance.GetSystemUser(ctx.Provider)
+            : null;
+    await FileStorageEngine.Instance.Config(false, systemUser ?? ctx.ContextUser, ctx.Provider);
+    return Boolean(FileStorageEngine.Instance.HasStorageAccounts);
 }
 
 async function resolvePromptRunCost(
@@ -711,10 +713,12 @@ function markMatchingRequirementsSatisfied(
 
 class RunnerInvocationError extends Error {
     public readonly ReportedCost?: number;
+    public readonly IsStorageError: boolean;
 
-    public constructor(message: string, reportedCost?: number) {
+    public constructor(message: string, reportedCost?: number, isStorageError = false) {
         super(message);
         this.ReportedCost = reportedCost;
+        this.IsStorageError = isStorageError;
     }
 }
 
@@ -780,21 +784,32 @@ async function runAndStoreImageAsset(params: {
         const modelId = runResult.ModelID?.trim() || 'unknown';
         const modelName = runResult.ModelName?.trim() || undefined;
 
-        const fileId = await StoreFile({
-            Content: extracted.Bytes,
-            FileName: `generated-${assetKey}.${ext}`,
-            MimeType: extracted.MimeType,
-            Description: buildStoreDescription({
-                modelName,
-                modelId,
-                promptRunId: promptRunId || undefined,
-            }),
-            ContextUser: ctx.ContextUser,
-            StorageAccountID: ctx.StorageAccountID,
-            Provider: ctx.Provider,
-        });
+        let fileId: string | undefined;
+        try {
+            fileId = await StoreFile({
+                Content: extracted.Bytes,
+                FileName: `generated-${assetKey}.${ext}`,
+                MimeType: extracted.MimeType,
+                Description: buildStoreDescription({
+                    modelName,
+                    modelId,
+                    promptRunId: promptRunId || undefined,
+                }),
+                ContextUser: ctx.ContextUser,
+                StorageAccountID: ctx.StorageAccountID,
+                AgentRunID: ctx.AgentRunID,
+                Provider: ctx.Provider,
+            });
+        } catch (storeErr) {
+            const storeMsg = storeErr instanceof Error ? storeErr.message : String(storeErr);
+            throw new RunnerInvocationError(storeMsg, cost, true);
+        }
         if (!fileId) {
-            throw new Error(`StoreFile returned undefined for generated-${assetKey}.${ext}.`);
+            throw new RunnerInvocationError(
+                `StoreFile returned undefined for generated-${assetKey}.${ext}.`,
+                cost,
+                true,
+            );
         }
 
         const generationMeta: VideoAssetGenerationMetadata = {
@@ -1058,12 +1073,14 @@ export async function GenerateRequestedAssets(
                 estimatedImageCost = await EstimateGenerationCallCost('Image', 1, ctx);
             } catch (err) {
                 const errMsg = err instanceof Error ? err.message : String(err);
-                const failedReason = `GenerationFailed: ${errMsg}`;
+                const isStorageErr = err instanceof RunnerInvocationError && err.IsStorageError;
+                const issueCode: GenerationIssue['Code'] = isStorageErr ? 'StorageFailed' : 'GenerationFailed';
+                const failedReason = `${issueCode}: ${errMsg}`;
                 request.Status = 'Blocked';
                 request.BlockedReason = failedReason;
                 issues.push({
                     RequestKey: request.Key,
-                    Code: 'GenerationFailed',
+                    Code: issueCode,
                     Severity: 'Error',
                     Message: failedReason,
                 });
@@ -1136,12 +1153,14 @@ export async function GenerateRequestedAssets(
                 request.Cost = priorRequestCost + incurredCost;
 
                 const errMsg = err instanceof Error ? err.message : String(err);
-                const failedReason = `GenerationFailed: ${errMsg}`;
+                const isStorageErr = err instanceof RunnerInvocationError && err.IsStorageError;
+                const issueCode: GenerationIssue['Code'] = isStorageErr ? 'StorageFailed' : 'GenerationFailed';
+                const failedReason = `${issueCode}: ${errMsg}`;
                 request.Status = 'Blocked';
                 request.BlockedReason = failedReason;
                 issues.push({
                     RequestKey: request.Key,
-                    Code: 'GenerationFailed',
+                    Code: issueCode,
                     Severity: 'Error',
                     Message: failedReason,
                 });
@@ -1179,12 +1198,14 @@ export async function GenerateRequestedAssets(
                 recordedReferenceKeys = resolvedKf.KeyframeKeys;
             } catch (err) {
                 const errMsg = err instanceof Error ? err.message : String(err);
-                const failedReason = `GenerationFailed: ${errMsg}`;
+                const isStorageErr = err instanceof RunnerInvocationError && err.IsStorageError;
+                const issueCode: GenerationIssue['Code'] = isStorageErr ? 'StorageFailed' : 'GenerationFailed';
+                const failedReason = `${issueCode}: ${errMsg}`;
                 request.Status = 'Blocked';
                 request.BlockedReason = failedReason;
                 issues.push({
                     RequestKey: request.Key,
-                    Code: 'GenerationFailed',
+                    Code: issueCode,
                     Severity: 'Error',
                     Message: failedReason,
                 });
@@ -1212,12 +1233,14 @@ export async function GenerateRequestedAssets(
                     estimatedVideoCost = await EstimateGenerationCallCost('Video', durationSeconds, ctx);
                 } catch (err) {
                     const errMsg = err instanceof Error ? err.message : String(err);
-                    const failedReason = `GenerationFailed: ${errMsg}`;
+                    const isStorageErr = err instanceof RunnerInvocationError && err.IsStorageError;
+                    const issueCode: GenerationIssue['Code'] = isStorageErr ? 'StorageFailed' : 'GenerationFailed';
+                    const failedReason = `${issueCode}: ${errMsg}`;
                     request.Status = 'Blocked';
                     request.BlockedReason = failedReason;
                     issues.push({
                         RequestKey: request.Key,
-                        Code: 'GenerationFailed',
+                        Code: issueCode,
                         Severity: 'Error',
                         Message: failedReason,
                     });
@@ -1285,12 +1308,14 @@ export async function GenerateRequestedAssets(
                     request.Cost = priorRequestCost + incurredCost;
 
                     const errMsg = err instanceof Error ? err.message : String(err);
-                    const failedReason = `GenerationFailed: ${errMsg}`;
+                    const isStorageErr = err instanceof RunnerInvocationError && err.IsStorageError;
+                    const issueCode: GenerationIssue['Code'] = isStorageErr ? 'StorageFailed' : 'GenerationFailed';
+                    const failedReason = `${issueCode}: ${errMsg}`;
                     request.Status = 'Blocked';
                     request.BlockedReason = failedReason;
                     issues.push({
                         RequestKey: request.Key,
-                        Code: 'GenerationFailed',
+                        Code: issueCode,
                         Severity: 'Error',
                         Message: failedReason,
                     });
@@ -1312,12 +1337,14 @@ export async function GenerateRequestedAssets(
                 estimatedVideoCost = await EstimateGenerationCallCost('Video', durationSeconds, ctx);
             } catch (err) {
                 const errMsg = err instanceof Error ? err.message : String(err);
-                const failedReason = `GenerationFailed: ${errMsg}`;
+                const isStorageErr = err instanceof RunnerInvocationError && err.IsStorageError;
+                const issueCode: GenerationIssue['Code'] = isStorageErr ? 'StorageFailed' : 'GenerationFailed';
+                const failedReason = `${issueCode}: ${errMsg}`;
                 request.Status = 'Blocked';
                 request.BlockedReason = failedReason;
                 issues.push({
                     RequestKey: request.Key,
-                    Code: 'GenerationFailed',
+                    Code: issueCode,
                     Severity: 'Error',
                     Message: failedReason,
                 });
@@ -1376,23 +1403,34 @@ export async function GenerateRequestedAssets(
             const modelId = videoResult.ModelID?.trim() || 'unknown';
             const modelName = videoResult.ModelName?.trim() || undefined;
 
-            const fileId = await StoreFile({
-                Content: videoResult.Video.Data,
-                FileName: `generated-${request.Key}.${ext}`,
-                MimeType: videoMime,
-                Description: buildStoreDescription({
-                    modelName,
-                    modelId,
-                    promptRunId: promptRunId || undefined,
-                    jobId: videoResult.JobID,
-                    c2pa: videoResult.C2PA,
-                }),
-                ContextUser: ctx.ContextUser,
-                StorageAccountID: ctx.StorageAccountID,
-                Provider: ctx.Provider,
-            });
+            let fileId: string | undefined;
+            try {
+                fileId = await StoreFile({
+                    Content: videoResult.Video.Data,
+                    FileName: `generated-${request.Key}.${ext}`,
+                    MimeType: videoMime,
+                    Description: buildStoreDescription({
+                        modelName,
+                        modelId,
+                        promptRunId: promptRunId || undefined,
+                        jobId: videoResult.JobID,
+                        c2pa: videoResult.C2PA,
+                    }),
+                    ContextUser: ctx.ContextUser,
+                    StorageAccountID: ctx.StorageAccountID,
+                    AgentRunID: ctx.AgentRunID,
+                    Provider: ctx.Provider,
+                });
+            } catch (storeErr) {
+                const storeMsg = storeErr instanceof Error ? storeErr.message : String(storeErr);
+                throw new RunnerInvocationError(storeMsg, reportedVideoCost, true);
+            }
             if (!fileId) {
-                throw new Error(`StoreFile returned undefined for generated-${request.Key}.${ext}.`);
+                throw new RunnerInvocationError(
+                    `StoreFile returned undefined for generated-${request.Key}.${ext}.`,
+                    reportedVideoCost,
+                    true,
+                );
             }
 
             const resolvedDuration =
@@ -1466,12 +1504,14 @@ export async function GenerateRequestedAssets(
             request.Cost = priorRequestCost + incurredVideoCost;
 
             const errMsg = err instanceof Error ? err.message : String(err);
-            const failedReason = `GenerationFailed: ${errMsg}`;
+            const isStorageErr = err instanceof RunnerInvocationError && err.IsStorageError;
+            const issueCode: GenerationIssue['Code'] = isStorageErr ? 'StorageFailed' : 'GenerationFailed';
+            const failedReason = `${issueCode}: ${errMsg}`;
             request.Status = 'Blocked';
             request.BlockedReason = failedReason;
             issues.push({
                 RequestKey: request.Key,
-                Code: 'GenerationFailed',
+                Code: issueCode,
                 Severity: 'Error',
                 Message: failedReason,
             });

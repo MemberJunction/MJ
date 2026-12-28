@@ -212,6 +212,27 @@ export class VideoProductionViewerComponent
     return null;
   }
 
+  public get CaptionsFileID(): string | null {
+    const mode = this.Spec?.Audio?.Captions?.trim().toLowerCase();
+    if (mode === 'none') {
+      return null;
+    }
+    const raw = this.cleanStatValue(this.Spec?.Output?.CaptionsFileID);
+    if (!raw || raw.toLowerCase().startsWith('inline:')) {
+      return null;
+    }
+    return raw;
+  }
+
+  public get CaptionsLang(): string {
+    return this.cleanStatValue(this.Spec?.Film?.Language) ?? 'en';
+  }
+
+  public get CaptionsDefault(): boolean {
+    const mode = this.Spec?.Audio?.Captions?.trim().toLowerCase();
+    return mode !== 'burned' && mode !== 'none';
+  }
+
   public get SoundSummaryText(): string | null {
     const parts: string[] = [];
     if (this.NarrationSummaryText) {
