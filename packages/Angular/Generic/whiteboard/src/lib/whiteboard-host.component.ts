@@ -390,6 +390,7 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
   @Output() ItemRemoved = new EventEmitter<WhiteboardItemRemovedEventArgs>();
 
   @ViewChild(RealtimeWhiteboardBoardComponent) public Board?: RealtimeWhiteboardBoardComponent;
+  @ViewChild(RealtimeWhiteboardToolbarComponent) public Toolbar?: RealtimeWhiteboardToolbarComponent;
 
   // tool state (host-owned; toolbar + keyboard drive it, board consumes it)
   /**
@@ -423,6 +424,19 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
       : ClampToolToRoster(this._tool, this._toolRoster);
   }
   private _tool: WhiteboardTool = 'select';
+
+  /**
+   * Handle an explicit tool activation request (from the board context menu's "Restyle…"
+   * action or a single-letter tool shortcut): apply the tool through the roster-checked
+   * {@link Tool} setter and reopen its flyout when the tool was already active with a
+   * dismissed flyout.
+   */
+  public OnToolChangeRequest(tool: WhiteboardTool): void {
+    this.Tool = tool;
+    if (this.Tool === tool) {
+      this.Toolbar?.OpenFlyout(tool);
+    }
+  }
   public PenColor: string = WHITEBOARD_PEN_COLORS[0];
   /**
    * The user pen palette (LXP P14.3), threaded to the toolbar's swatches. `null` (default) is
@@ -880,7 +894,7 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
         // No roster check here: the Tool setter ignores a disallowed write, so a key for a
         // hidden tool is a no-op by construction rather than by a remembered guard.
         if (tool) {
-          this.Tool = tool;
+          this.OnToolChangeRequest(tool);
         }
         break;
       }

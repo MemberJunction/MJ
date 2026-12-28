@@ -566,4 +566,212 @@ describe('RealtimeWhiteboardHostComponent (DOM)', () => {
       expect(box?.classList.contains('wb-tag-heading')).toBe(true);
     });
   });
+
+  // ── Pen flyout Escape isolation with host keydown listener (MJ#7456) ────────────────
+  describe('pen flyout Escape isolation', () => {
+    it('closes only the pen flyout on Escape without reverting the host tool to select, then reverts on a second Escape', () => {
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: new WhiteboardState() },
+        setup: (c) => { c.Tool = 'pen'; },
+      });
+      const penBtn = f.nativeElement.querySelector('button.tool[data-tool="pen"]') as HTMLButtonElement;
+      const swatch = f.nativeElement.querySelector('.pen-flyout .pen-c') as HTMLButtonElement;
+      expect(penBtn).not.toBeNull();
+      expect(swatch).not.toBeNull();
+
+      swatch.focus();
+      swatch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+
+      expect(f.nativeElement.querySelector('.pen-flyout')).toBeNull();
+      expect(f.componentInstance.Tool).toBe('pen');
+      expect(document.activeElement).toBe(penBtn);
+
+      // Second Escape from the Pen trigger button bubbles to host and reverts to select
+      penBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+      expect(f.componentInstance.Tool).toBe('select');
+    });
+
+    it('keeps focus inside the host when switching tools via shortcut from a focused pen swatch so subsequent shortcuts still work', () => {
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: new WhiteboardState() },
+        setup: (c) => { c.Tool = 'pen'; },
+      });
+      const swatches = Array.from(f.nativeElement.querySelectorAll('.pen-flyout .pen-c')) as HTMLButtonElement[];
+      expect(swatches.length).toBeGreaterThanOrEqual(3);
+
+      swatches[2].focus();
+      expect(document.activeElement).toBe(swatches[2]);
+
+      swatches[2].dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, cancelable: true }));
+      f.detectChanges();
+
+      expect(f.componentInstance.Tool).toBe('text');
+      const textBtn = f.nativeElement.querySelector('button.tool[data-tool="text"]') as HTMLButtonElement;
+      expect(document.activeElement).toBe(textBtn);
+      expect(f.nativeElement.contains(document.activeElement)).toBe(true);
+
+      (document.activeElement as HTMLElement).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'v', bubbles: true, cancelable: true }),
+      );
+      f.detectChanges();
+      expect(f.componentInstance.Tool).toBe('select');
+    });
+
+    it('falls back to focusing the whiteboard host when ToolRoster empties while focus is inside an open flyout', () => {
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: new WhiteboardState() },
+        setup: (c) => { c.Tool = 'pen'; },
+      });
+      const swatch = f.nativeElement.querySelector('.pen-flyout .pen-c') as HTMLButtonElement;
+      swatch.focus();
+      expect(document.activeElement).toBe(swatch);
+
+      f.componentRef.setInput('ToolRoster', []);
+      f.detectChanges();
+
+      expect(f.componentInstance.Tool).toBe('select');
+      expect(document.activeElement).toBe(f.nativeElement);
+    });
+
+    it('does not steal focus from outside the flyout when Tool changes programmatically', () => {
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: new WhiteboardState() },
+        setup: (c) => { c.Tool = 'pen'; },
+      });
+      const externalBtn = document.createElement('button');
+      externalBtn.type = 'button';
+      externalBtn.textContent = 'Outside';
+      document.body.appendChild(externalBtn);
+      try {
+        externalBtn.focus();
+        expect(document.activeElement).toBe(externalBtn);
+
+        f.componentRef.setInput('ToolRoster', ['text']);
+        f.detectChanges();
+
+        expect(f.componentInstance.Tool).toBe('text');
+        expect(document.activeElement).toBe(externalBtn);
+      } finally {
+        externalBtn.remove();
+      }
+    });
+
+    it('reopens a dismissed Text flyout when Restyle is invoked on a sticky or text item and applies a style pick', () => {
+      const state = new WhiteboardState();
+      const sticky = state.AddItem({ Kind: 'sticky', X: 10, Y: 20, Text: 'Sticky note' }, 'user')!;
+      const label = state.AddItem({ Kind: 'text', X: 220, Y: 20, Text: 'Heading label' }, 'user')!;
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: state },
+        setup: (c) => { c.Tool = 'text'; },
+      });
+
+      const textBtn = f.nativeElement.querySelector('button.tool[data-tool="text"]') as HTMLButtonElement;
+      const invokeRestyle = (selector: string): void => {
+        rightClick(f, selector);
+        const restyleBtn = (
+          Array.from(f.nativeElement.querySelectorAll('.wb-context-menu__item')) as HTMLButtonElement[]
+        ).find((b) => (b.textContent ?? '').includes('Restyle'));
+        expect(restyleBtn).toBeDefined();
+        restyleBtn!.click();
+        f.detectChanges();
+      };
+
+      // 1. Dismiss Text flyout via Escape from a flyout control while Text is active.
+      const sizeBtn = f.nativeElement.querySelector('.text-flyout .txt-s') as HTMLButtonElement;
+      expect(sizeBtn).not.toBeNull();
+      sizeBtn.focus();
+      sizeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+      expect(f.componentInstance.Tool).toBe('text');
+      expect(f.nativeElement.querySelector('.text-flyout')).toBeNull();
+      expect(textBtn.getAttribute('aria-expanded')).toBe('false');
+
+      // Right-click sticky -> Restyle… must reopen the Text flyout and let a style pick update it.
+      invokeRestyle('.bi.sticky');
+      expect(f.componentInstance.Tool).toBe('text');
+      expect(f.nativeElement.querySelector('.text-flyout')).not.toBeNull();
+      expect(textBtn.getAttribute('aria-expanded')).toBe('true');
+
+      const size24Btn = f.nativeElement.querySelector('.text-flyout button[aria-label="Font size: 24 px"]') as HTMLButtonElement;
+      expect(size24Btn).not.toBeNull();
+      size24Btn.click();
+      f.detectChanges();
+      const updatedSticky = state.GetItem(sticky.ID);
+      expect(updatedSticky?.Kind).toBe('sticky');
+      expect(updatedSticky && updatedSticky.Kind === 'sticky' ? updatedSticky.FontSize : undefined).toBe(24);
+
+      // 2. Dismiss Text flyout by clicking the active Text trigger button again.
+      textBtn.click();
+      f.detectChanges();
+      expect(f.componentInstance.Tool).toBe('text');
+      expect(f.nativeElement.querySelector('.text-flyout')).toBeNull();
+
+      // Right-click text label -> Restyle… must reopen the Text flyout and let a color pick update it.
+      invokeRestyle('.bi.tlabel');
+      expect(f.nativeElement.querySelector('.text-flyout')).not.toBeNull();
+      const skyColorBtn = f.nativeElement.querySelector('.text-flyout .txt-colors button[aria-label="Color: Sky blue"]') as HTMLButtonElement;
+      expect(skyColorBtn).not.toBeNull();
+      skyColorBtn.click();
+      f.detectChanges();
+      const updatedLabel = state.GetItem(label.ID);
+      expect(updatedLabel?.Kind).toBe('text');
+      expect(updatedLabel && updatedLabel.Kind === 'text' ? updatedLabel.Color : undefined).toBe('#5cc0ed');
+    });
+
+    it('reopens a dismissed flyout when its p/t/r tool shortcut is pressed while keeping click-to-toggle and roster gating', () => {
+      const f = render();
+      focusHost(f);
+
+      const cases: ReadonlyArray<{ Key: string; Tool: WhiteboardTool; FlyoutSelector: string }> = [
+        { Key: 'p', Tool: 'pen', FlyoutSelector: '.pen-flyout:not(.text-flyout):not(.shape-flyout)' },
+        { Key: 't', Tool: 'text', FlyoutSelector: '.text-flyout' },
+        { Key: 'r', Tool: 'shape', FlyoutSelector: '.shape-flyout' },
+      ];
+
+      for (const entry of cases) {
+        pressKey(f, entry.Key);
+        expect(f.componentInstance.Tool).toBe(entry.Tool);
+        expect(f.nativeElement.querySelector(entry.FlyoutSelector)).not.toBeNull();
+
+        // Click active trigger button to toggle flyout closed.
+        const trigger = f.nativeElement.querySelector(`button.tool[data-tool="${entry.Tool}"]`) as HTMLButtonElement;
+        trigger.click();
+        f.detectChanges();
+        expect(f.componentInstance.Tool).toBe(entry.Tool);
+        expect(f.nativeElement.querySelector(entry.FlyoutSelector)).toBeNull();
+
+        // Pressing the shortcut for the already-active tool reopens its flyout.
+        trigger.focus();
+        pressKey(f, entry.Key);
+        expect(f.nativeElement.querySelector(entry.FlyoutSelector)).not.toBeNull();
+
+        // Dismiss via Escape from a flyout control, then reopen again via shortcut.
+        const control = f.nativeElement.querySelector(`${entry.FlyoutSelector} button`) as HTMLButtonElement;
+        control.focus();
+        control.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        f.detectChanges();
+        expect(f.nativeElement.querySelector(entry.FlyoutSelector)).toBeNull();
+        expect(document.activeElement).toBe(trigger);
+
+        pressKey(f, entry.Key);
+        expect(f.nativeElement.querySelector(entry.FlyoutSelector)).not.toBeNull();
+      }
+
+      // Narrow roster: pressing a disallowed tool shortcut must NOT reopen a different tool's dismissed flyout.
+      const narrow = render(['select', 'pen']);
+      focusHost(narrow);
+      pressKey(narrow, 'p');
+      const penBtn = narrow.nativeElement.querySelector('button.tool[data-tool="pen"]') as HTMLButtonElement;
+      penBtn.click();
+      narrow.detectChanges();
+      expect(narrow.nativeElement.querySelector('.pen-flyout')).toBeNull();
+
+      penBtn.focus();
+      pressKey(narrow, 't');
+      expect(narrow.componentInstance.Tool).toBe('pen');
+      expect(narrow.nativeElement.querySelector('.pen-flyout')).toBeNull();
+    });
+  });
 });

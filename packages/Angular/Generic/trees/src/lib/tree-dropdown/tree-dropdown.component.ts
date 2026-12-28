@@ -502,9 +502,8 @@ export class TreeDropdownComponent extends BaseAngularComponent implements OnIni
                 this.Open();
                 break;
             case 'Escape':
-                if (this.IsOpen) {
-                    event.preventDefault();
-                    this.Close('escape');
+                if (this.IsOpen && this.DropdownConfig.CloseOnEscape !== false) {
+                    this.closeOnEscape(event);
                 }
                 break;
         }
@@ -537,9 +536,9 @@ export class TreeDropdownComponent extends BaseAngularComponent implements OnIni
     public OnSearchKeyDown(event: KeyboardEvent): void {
         switch (event.key) {
             case 'Escape':
-                event.preventDefault();
-                event.stopPropagation();
-                this.Close('escape');
+                if (this.IsOpen && this.DropdownConfig.CloseOnEscape !== false) {
+                    this.closeOnEscape(event);
+                }
                 break;
             case 'ArrowDown':
                 event.preventDefault();
@@ -575,6 +574,16 @@ export class TreeDropdownComponent extends BaseAngularComponent implements OnIni
     /** @deprecated Use {@link OnSearchKeyDown}. */
     public onSearchKeyDown(event: KeyboardEvent): void {
       return this.OnSearchKeyDown(event);
+    }
+
+    /**
+     * Handle keydown inside the open dropdown panel (e.g., search clear button or inner tree).
+     * Stops Escape before it bubbles to a host dialog or document listener.
+     */
+    public OnPanelKeyDown(event: KeyboardEvent): void {
+        if (event.key === 'Escape' && this.IsOpen && this.DropdownConfig.CloseOnEscape !== false) {
+            this.closeOnEscape(event);
+        }
     }
 
     /**
@@ -738,6 +747,7 @@ export class TreeDropdownComponent extends BaseAngularComponent implements OnIni
         if (!this.EnableSearch) return;
 
         const tryFocus = (retriesLeft: number): void => {
+            if (!this.IsOpen) return;
             // Try ViewChild first
             if (this.SearchInput?.nativeElement) {
                 this.SearchInput.nativeElement.focus();
@@ -1046,9 +1056,10 @@ export class TreeDropdownComponent extends BaseAngularComponent implements OnIni
             
         }
 
-        // Escape key
+        // Escape key — listen on window in capture phase so Escape is consumed before
+        // earlier document-level dialog/window/popover listeners close the surrounding host.
         if (this.DropdownConfig.CloseOnEscape !== false) {
-            document.addEventListener('keydown', this.handleEscapeKey);
+            window.addEventListener('keydown', this.handleEscapeKey, true);
         }
 
         // Scroll - reposition dropdown
@@ -1077,7 +1088,7 @@ export class TreeDropdownComponent extends BaseAngularComponent implements OnIni
             this.clickOutsideListener = null;
         }
 
-        document.removeEventListener('keydown', this.handleEscapeKey);
+        window.removeEventListener('keydown', this.handleEscapeKey, true);
 
         if (this.scrollListener) {
             this.scrollListener();
@@ -1091,14 +1102,27 @@ export class TreeDropdownComponent extends BaseAngularComponent implements OnIni
     }
 
     /**
-     * Handle escape key
+     * Handle escape key in capture phase so the open dropdown closes before any earlier
+     * document-level dialog or popover listener sees the event.
      */
     private handleEscapeKey = (event: KeyboardEvent): void => {
-        
-        if (event.key === 'Escape' && this.IsOpen) {
-            this.Close('escape');
+        if (event.key === 'Escape' && this.IsOpen && this.DropdownConfig.CloseOnEscape !== false) {
+            this.closeOnEscape(event);
         }
     };
+
+    /**
+     * Escape while the dropdown is open closes only the dropdown (#5415), stops the key
+     * from reaching surrounding hosts, and returns focus to the trigger.
+     */
+    private closeOnEscape(event: KeyboardEvent): void {
+        event.preventDefault();
+        event.stopPropagation();
+        this.Close('escape');
+        if (!this.IsOpen) {
+            this.TriggerElement?.nativeElement?.focus();
+        }
+    }
 
     /**
      * Update dropdown portal position
