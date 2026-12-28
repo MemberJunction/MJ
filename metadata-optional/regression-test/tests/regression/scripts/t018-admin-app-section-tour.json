@@ -3,15 +3,18 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "402df913",
-  "RecordedAt": "2026-12-26T22:55:24.364Z",
+  "RecordedAt": "2026-12-28T09:54:04.970Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [],
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
   "Steps": [
     {
-      "Instruction": "Dismiss the Welcome to MemberJunction tour modal so we can use the application switcher.",
+      "Instruction": "A welcome tour modal is covering the Home page. I should dismiss it with 'Not now' and then open the application switcher next to the logo to find Admin.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -37,7 +40,7 @@
       }
     },
     {
-      "Instruction": "The welcome modal is dismissed. Now click the application switcher dropdown next to the logo to switch to the Admin application.",
+      "Instruction": "The welcome modal is dismissed. Now I will click the application switcher button next to the logo to open the list of applications and switch to Admin.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -48,9 +51,9 @@
           "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 62,
+            "XMin": 58,
             "YMin": 12,
-            "XMax": 172,
+            "XMax": 168,
             "YMax": 48
           }
         }
@@ -62,7 +65,7 @@
       }
     },
     {
-      "Instruction": "The application switcher modal is open and lists 'Admin' as element [33]. Clicking it will switch to the Admin application.",
+      "Instruction": "The application switcher modal is open, and 'Admin' is available at index 34. I will click it to switch to the Admin application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -71,12 +74,12 @@
         "Target": {
           "Role": "link",
           "Name": "Admin",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[28]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[29]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 217,
+            "XMin": 502,
             "YMin": 1002,
-            "XMax": 492,
+            "XMax": 778,
             "YMax": 1081
           }
         }
@@ -91,33 +94,7 @@
       }
     },
     {
-      "Instruction": "We are on Admin Overview. Let's dismiss the 'Working with a Record' guided tour popup and click '... More 2' (More navigation items) in the top bar to reveal 'Identity & Access'.",
-      "UrlBefore": "http://localhost:4200/app/admin/Overview",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Not now",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
-          "Scope": "region:Suggested guided tour",
-          "BoundingBox": {
-            "XMin": 572,
-            "YMin": 648,
-            "XMax": 656,
-            "YMax": 681
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Overview"
-      }
-    },
-    {
-      "Instruction": "We are on Admin Overview. Let's dismiss the 'Working with a Record' guided tour popup and click '... More 2' (More navigation items) in the top bar to reveal 'Identity & Access'.",
+      "Instruction": "We are in the Admin application. To reach Identity & Access > Users, I will click the 'More navigation items' button (index 6) in the top navigation bar.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -128,20 +105,21 @@
           "Name": "More navigation items",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 560,
+            "XMin": 548,
             "YMin": 13,
-            "XMax": 677,
+            "XMax": 665,
             "YMax": 47
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
       }
     },
     {
-      "Instruction": "The More navigation items dropdown is open. Clicking 'Identity & Access' (element [7]) will open that section so we can access Users for checkpoint 'admin-users'.",
+      "Instruction": "The More dropdown is open. I will click 'Identity & Access' (index 7) to navigate to that section.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -152,9 +130,9 @@
           "Name": "Identity & Access",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 561,
+            "XMin": 549,
             "YMin": 60,
-            "XMax": 759,
+            "XMax": 747,
             "YMax": 98
           }
         }
@@ -169,7 +147,7 @@
       }
     },
     {
-      "Instruction": "The Identity & Access > Users grid is now loaded showing 229 of 229 users. Setting checkpointReached to 'admin-users' and clicking 'Roles' (element [14]) to move to the next section.",
+      "Instruction": "The Identity & Access > Users grid is now loaded (231 of 231 users), so I have reached checkpoint 'admin-users'. Next, I will click 'Roles' (index 15) in the left navigation to go to checkpoint 'admin",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -197,7 +175,33 @@
       }
     },
     {
-      "Instruction": "We are now on Identity & Access > Roles showing 32 of 32 roles (checkpoint 'admin-roles'). Next, click 'Security Center' (element [17]) under ACCESS CONTROL to open the entity permissions matrix for '",
+      "Instruction": "The Identity & Access > Roles grid is now loaded (32 of 32 roles), so I have reached checkpoint 'admin-roles'. I will dismiss the Guided Tour popup by clicking 'Not now' (index 99) and then click 'Sec",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles"
+      }
+    },
+    {
+      "Instruction": "The Identity & Access > Roles grid is now loaded (32 of 32 roles), so I have reached checkpoint 'admin-roles'. I will dismiss the Guided Tour popup by clicking 'Not now' (index 99) and then click 'Sec",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles",
       "Action": {
         "Method": "click",
@@ -217,15 +221,14 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles"
+        "ReadyBeacon": false
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=security"
       }
     },
     {
-      "Instruction": "We are now on Identity & Access > Security Center. Clicking the 'Entity Permissions' tab (element [42]) to display the entity permissions matrix/grid for checkpoint 'admin-permissions'.",
+      "Instruction": "We are now on Identity & Access > Security Center, which is checkpoint 'admin-permissions'. Next, we need to switch to the Data Explorer app to open its ERD tab for checkpoint 'admin-erd'. I will clic",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=security",
       "Action": {
         "Method": "click",
@@ -233,13 +236,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Entity Permissions",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-security-center[1]/div[1]/div[1]/section[1]/div[2]/button[2]",
+          "Name": "Switch application — current: Admin",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 679,
-            "YMin": 441,
-            "XMax": 818,
-            "YMax": 475
+            "XMin": 110,
+            "YMin": 12,
+            "XMax": 225,
+            "YMax": 48
           }
         }
       },
@@ -253,36 +256,7 @@
       ]
     },
     {
-      "Instruction": "We are on Identity & Access > Security Center with the Entity Permissions matrix visible. Recording checkpointReached as 'admin-permissions' and clicking the application switcher dropdown (element [3]",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=security",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Switch application — current: Admin",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
-          "BoundingBox": {
-            "XMin": 118,
-            "YMin": 12,
-            "XMax": 233,
-            "YMax": 48
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=security"
-      },
-      "CheckpointsSeen": [
-        "admin-users",
-        "admin-roles"
-      ]
-    },
-    {
-      "Instruction": "The application switcher modal is open and 'Data Explorer' is listed as element [14]. Clicking it will switch to the Data Explorer app so we can open its ERD tab for 'admin-erd'.",
+      "Instruction": "The application switcher modal is open and 'Data Explorer' is visible at index 15. I will click it to switch to Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=security",
       "Action": {
         "Method": "click",
@@ -291,12 +265,12 @@
         "Target": {
           "Role": "link",
           "Name": "Data Explorer",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[4]/div[7]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[4]/div[8]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 217,
+            "XMin": 502,
             "YMin": 489,
-            "XMax": 492,
+            "XMax": 778,
             "YMax": 568
           }
         }
@@ -308,35 +282,14 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
-      }
-    },
-    {
-      "Instruction": "We are now on Data Explorer. Clicking 'More 2' (element [7]) in the top navigation bar to reveal the ERD tab for checkpoint 'admin-erd'.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "More navigation items",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
-          "BoundingBox": {
-            "XMin": 616,
-            "YMin": 13,
-            "XMax": 733,
-            "YMax": 47
-          }
-        }
       },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
-      }
+      "CheckpointsSeen": [
+        "admin-users",
+        "admin-roles"
+      ]
     },
     {
-      "Instruction": "The More dropdown is open and shows 'ERD' as element [9]. Clicking it will open the ERD diagram for checkpoint 'admin-erd'.",
+      "Instruction": "We are in Data Explorer. I will click the 'ERD' tab (index 8) in the top navigation bar to open the ERD diagram for checkpoint 'admin-erd'.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -345,12 +298,12 @@
         "Target": {
           "Role": "link",
           "Name": "ERD",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[5]",
           "BoundingBox": {
-            "XMin": 573,
-            "YMin": 98,
-            "XMax": 771,
-            "YMax": 136
+            "XMin": 696,
+            "YMin": 13,
+            "XMax": 785,
+            "YMax": 47
           }
         }
       },
@@ -364,7 +317,7 @@
       }
     },
     {
-      "Instruction": "The Entity Relationship Diagram (ERD) is now visible in Data Explorer showing 863 of 863 entities and 2195 relationships with entity boxes and relationship lines. Recording checkpointReached as 'admin",
+      "Instruction": "The Entity Relationship Diagram in Data Explorer > ERD is now loaded and visible, so I have reached checkpoint 'admin-erd'. Next, I need to return to the Admin application to visit Database Designer a",
       "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
       "Action": {
         "Method": "click",
@@ -375,9 +328,9 @@
           "Name": "Switch application — current: Data Explorer",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 118,
+            "XMin": 110,
             "YMin": 12,
-            "XMax": 285,
+            "XMax": 277,
             "YMax": 48
           }
         }
@@ -392,7 +345,7 @@
       ]
     },
     {
-      "Instruction": "The application switcher modal is open and 'Admin' is visible under Recent as element [7]. Clicking it to switch back to the Admin app for System & Dev > Database Designer.",
+      "Instruction": "The application switcher modal is open and 'Admin' is visible under RECENT at index 7. I will click it to return to the Admin application.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
       "Action": {
         "Method": "click",
@@ -421,7 +374,7 @@
       }
     },
     {
-      "Instruction": "We are back on the Admin Overview page. Clicking '... More 2' (element [6]) in the top navigation bar to reveal 'System & Dev' so we can visit Database Designer (admin-database-designer).",
+      "Instruction": "We are back in the Admin application on the Overview page. To reach System & Dev > Database Designer (checkpoint 'admin-database-designer'), I will click 'More navigation items' (index 6) in the top n",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -432,9 +385,9 @@
           "Name": "More navigation items",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 560,
+            "XMin": 548,
             "YMin": 13,
-            "XMax": 677,
+            "XMax": 665,
             "YMax": 47
           }
         }
@@ -446,7 +399,7 @@
       }
     },
     {
-      "Instruction": "The More dropdown is open and shows 'System & Dev' as element [8]. Clicking it will open the System & Dev section where we can navigate to Database Designer (admin-database-designer).",
+      "Instruction": "The More dropdown is open. I will click 'System & Dev' (index 8) to navigate to the System & Dev section and find Database Designer.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -457,9 +410,9 @@
           "Name": "System & Dev",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
           "BoundingBox": {
-            "XMin": 561,
+            "XMin": 549,
             "YMin": 98,
-            "XMax": 759,
+            "XMax": 747,
             "YMax": 136
           }
         }
@@ -474,7 +427,7 @@
       }
     },
     {
-      "Instruction": "We are on System & Dev in the Admin app. The next checkpoint is 'admin-database-designer'. In the left sub-navigation, 'Database Designer' is element [20]. Clicking it will open the Database Designer.",
+      "Instruction": "We are on System & Dev. I will click 'Database Designer' (index 21) in the left navigation to reach checkpoint 'admin-database-designer'.",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory",
       "Action": {
         "Method": "click",
@@ -502,7 +455,7 @@
       }
     },
     {
-      "Instruction": "Database Designer has finished loading (showing '0 of 0 entities' and 'No entities yet'). Recording checkpointReached as 'admin-database-designer' and clicking 'Runtime Inspector' (element [24]) to ex",
+      "Instruction": "Database Designer has finished loading, so we have reached checkpoint 'admin-database-designer'. Next, we need to go to Runtime Inspector > Diagnostics (checkpoint 'admin-diagnostics'). I will click '",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
       "Action": {
         "Method": "click",
@@ -530,7 +483,7 @@
       ]
     },
     {
-      "Instruction": "Runtime Inspector is expanded and 'Diagnostics' is now available as element [25]. Clicking it to open the Diagnostics view for checkpoint 'admin-diagnostics'.",
+      "Instruction": "Runtime Inspector is now expanded, showing 'Diagnostics' at index 26. I will click it to navigate to Diagnostics for checkpoint 'admin-diagnostics'.",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
       "Action": {
         "Method": "click",
@@ -558,7 +511,7 @@
       }
     },
     {
-      "Instruction": "System Diagnostics is now loaded showing 33 engines, 33.73 MB memory, and registered engine cards with LOADED status indicators. Recording checkpointReached as 'admin-diagnostics' and clicking 'SQL Lo",
+      "Instruction": "System Diagnostics is loaded with status indicators, so we have reached checkpoint 'admin-diagnostics'. Next, we need to visit System & Dev > SQL Logging (checkpoint 'admin-sql-logging'). I will click",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=diagnostics",
       "Action": {
         "Method": "click",
@@ -586,7 +539,7 @@
       }
     },
     {
-      "Instruction": "SQL Logging is loaded with the graceful Access Denied message, which is acceptable per the instructions. Recording checkpointReached as 'admin-sql-logging' and clicking '... More 2' (element [6]) in t",
+      "Instruction": "We are on SQL Logging (checkpoint 'admin-sql-logging') with the graceful Access Denied message. Next, we need to go to Identity & Access > Apps (checkpoint 'admin-apps'). I will click 'More navigation",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=sql-logging",
       "Action": {
         "Method": "click",
@@ -597,9 +550,9 @@
           "Name": "More navigation items",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 560,
+            "XMin": 548,
             "YMin": 13,
-            "XMax": 677,
+            "XMax": 665,
             "YMax": 47
           }
         }
@@ -608,13 +561,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=sql-logging"
-      },
-      "CheckpointsSeen": [
-        "admin-sql-logging"
-      ]
+      }
     },
     {
-      "Instruction": "The More dropdown is open and shows 'Identity & Access' as element [7]. Clicking it to navigate to Identity & Access so we can open Apps for checkpoint 'admin-apps'.",
+      "Instruction": "The More dropdown is open, showing 'Identity & Access' at index 7. I will click it to navigate to Identity & Access and then open Apps (checkpoint 'admin-apps').",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=sql-logging",
       "Action": {
         "Method": "click",
@@ -625,9 +575,9 @@
           "Name": "Identity & Access",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 561,
+            "XMin": 549,
             "YMin": 60,
-            "XMax": 759,
+            "XMax": 747,
             "YMax": 98
           }
         }
@@ -642,7 +592,7 @@
       }
     },
     {
-      "Instruction": "We are on Identity & Access. The next checkpoint is 'admin-apps'. Clicking 'Apps' (element [15]) in the left sub-navigation to open the application management grid.",
+      "Instruction": "We are in Identity & Access. I will click 'Apps' (index 16) in the left navigation to reach the application management grid for checkpoint 'admin-apps'.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=security",
       "Action": {
         "Method": "click",
@@ -669,11 +619,12 @@
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=apps"
       },
       "CheckpointsSeen": [
-        "admin-diagnostics"
+        "admin-diagnostics",
+        "admin-sql-logging"
       ]
     },
     {
-      "Instruction": "The Apps grid has finished loading (60 of 60 applications displayed). Recording checkpointReached as 'admin-apps' and clicking 'API Keys' (element [23]) in the left sub-navigation to navigate to admin",
+      "Instruction": "The Apps management grid has finished loading (61 of 61 applications), so we have reached checkpoint 'admin-apps'. Next, we need to go to Identity & Access > API Keys > Keys (checkpoint 'admin-api-key",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=apps",
       "Action": {
         "Method": "click",
@@ -701,7 +652,7 @@
       ]
     },
     {
-      "Instruction": "API Keys is now expanded in the left sub-navigation, showing 'Keys' as element [24]. Clicking it to navigate to API Keys > Keys for checkpoint 'admin-api-keys'.",
+      "Instruction": "API Keys is expanded, showing 'Keys' at index 25. I will click it to navigate to API Keys > Keys for checkpoint 'admin-api-keys'.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=apps",
       "Action": {
         "Method": "click",
@@ -729,7 +680,7 @@
       }
     },
     {
-      "Instruction": "API Keys > Keys has finished loading and displays the valid empty-state (No API keys yet, Total Keys: 0). Recording checkpointReached as 'admin-api-keys' and clicking '... More 2' (element [6]) to nav",
+      "Instruction": "API Keys > Keys has finished loading, showing the API Keys Overview with a valid empty state ('No API keys yet'). We have reached checkpoint 'admin-api-keys'. Next, we need to go to System & Dev > Gra",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -740,9 +691,9 @@
           "Name": "More navigation items",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 560,
+            "XMin": 548,
             "YMin": 13,
-            "XMax": 677,
+            "XMax": 665,
             "YMax": 47
           }
         }
@@ -757,7 +708,7 @@
       ]
     },
     {
-      "Instruction": "The More dropdown is open and shows 'System & Dev' as element [8]. Clicking it to navigate to System & Dev so we can open GraphQL Console for checkpoint 'admin-graphql-console'.",
+      "Instruction": "The More dropdown is open, showing 'System & Dev' at index 8. I will click it to navigate to System & Dev and then open GraphQL Console (checkpoint 'admin-graphql-console').",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -768,9 +719,9 @@
           "Name": "System & Dev",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
           "BoundingBox": {
-            "XMin": 561,
+            "XMin": 549,
             "YMin": 98,
-            "XMax": 759,
+            "XMax": 747,
             "YMax": 136
           }
         }
@@ -785,7 +736,7 @@
       }
     },
     {
-      "Instruction": "We are in System & Dev. Clicking 'GraphQL Console' (element [21]) in the left sub-navigation to open the GraphQL Console for checkpoint 'admin-graphql-console'.",
+      "Instruction": "We are in System & Dev. I will click 'GraphQL Console' (index 22) in the left navigation to open the GraphQL Console for checkpoint 'admin-graphql-console'.",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=sql-logging",
       "Action": {
         "Method": "click",
@@ -813,7 +764,7 @@
       }
     },
     {
-      "Instruction": "The GraphQL Console has finished loading with the query editor, Run button, History/Entities/Schema tabs, and Response pane visible. Recording checkpointReached as 'admin-graphql-console' and clicking",
+      "Instruction": "The GraphQL Console is loaded with the query editor and response pane, so we have reached checkpoint 'admin-graphql-console'. Next, we need to go to System & Dev > Runtime Inspector > Class Registry (",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=graphql",
       "Action": {
         "Method": "click",
