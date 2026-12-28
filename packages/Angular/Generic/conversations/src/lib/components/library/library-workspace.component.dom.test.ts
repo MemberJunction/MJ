@@ -1262,5 +1262,75 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toBeNull();
     // Round 6 M2: Previously rendered Card B MUST also lose User 1's PosterUrl when principal changes!
     expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toBeNull();
+
+    // Round 7 M3: Near-expiry cached poster (10s away) triggers replacement mint; if denied, cache is evicted
+    // and previous URL is NOT reapplied!
+    const posterNearExpiry = 'aaaaaaaa-6666-4666-8666-666666666666';
+    comp.OnViewerVersionSaved({
+      ArtifactID: artA,
+      VersionID: 'ver-a-4',
+      VersionNumber: 4,
+      Configuration: JSON.stringify({ posterFileId: posterNearExpiry }),
+      UpdatedAt: new Date(),
+    });
+    await flushAsync();
+    resolvers.get(posterNearExpiry)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterNearExpiry}/poster.png?token=expiring`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 10_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toContain('token=expiring');
+
+    // Trigger refresh (near-expiry triggers mint), deny the replacement mint -> PosterUrl MUST become null!
+    comp.ToggleCardThumbnails();
+    comp.ToggleCardThumbnails();
+    await flushAsync();
+    resolvers.get(posterNearExpiry)!({
+      CreateMediaAccessToken: {
+        Success: false,
+        ErrorMessage: 'Access denied',
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toBeNull();
+
+    // Round 7 M2: Once settled with a poster, changing Provider.CurrentUser in-place + CD clears settled PosterUrl!
+    const posterSettled = 'aaaaaaaa-7777-4777-8777-777777777777';
+    comp.OnViewerVersionSaved({
+      ArtifactID: artB,
+      VersionID: 'ver-b-3',
+      VersionNumber: 3,
+      Configuration: JSON.stringify({ posterFileId: posterSettled }),
+      UpdatedAt: new Date(),
+    });
+    await flushAsync();
+    resolvers.get(posterSettled)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterSettled}/poster.png?token=settled-p2`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toContain('token=settled-p2');
+
+    Object.defineProperty(provider, 'CurrentUser', {
+      value: new UserInfo(undefined, { ID: 'principal-3', Name: 'P3', Email: 'p3@example.com' }),
+      configurable: true,
+      writable: true,
+    });
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toBeNull();
+    const cardB = fixture.nativeElement.querySelector(`[data-testid="library-item-card-${artB}"]`);
+    expect(cardB?.querySelector('img.card-thumb-img')).toBeNull();
   });
 });

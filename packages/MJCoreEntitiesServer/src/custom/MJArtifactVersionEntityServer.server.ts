@@ -1074,8 +1074,16 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
             const contentDirty = this.IsSaved === false || contentField?.Dirty;
             const configDirty = this.IsSaved === false || configurationField?.Dirty;
             const currentContentMode = this.hasInitializedFields() ? this.ContentMode : null;
+            const hasPendingVideoVersionInGroup = Boolean(
+                group &&
+                    IsValidUUID(this.ArtifactID) &&
+                    HasPendingVideoProductionVersionInGroup(group, this.ArtifactID, this.safeReadId()),
+            );
+            if (hasPendingVideoVersionInGroup) {
+                videoProduction = true;
+            }
 
-            if (contentDirty || this.safeGetField('ContentMode')?.Dirty) {
+            if (contentDirty || this.safeGetField('ContentMode')?.Dirty || hasPendingVideoVersionInGroup) {
                 if (db && isServerSystemUser(actor) && IsValidUUID(this.ArtifactID)) {
                     // Trusted compaction must obey the same schema as an interactive save.
                     const parent = await RunView.FromMetadataProvider(db).RunView<Pick<MJArtifactEntity, 'Type'>>({
@@ -1158,11 +1166,6 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
             }
 
             let preVerifiedVideoFileIDs: string[] | undefined;
-            const hasPendingVideoVersionInGroup = Boolean(
-                group &&
-                    IsValidUUID(this.ArtifactID) &&
-                    HasPendingVideoProductionVersionInGroup(group, this.ArtifactID, this.safeReadId()),
-            );
             const needsVideoProductionReconcile = Boolean(
                 videoProduction &&
                     (contentDirty || hasPendingVideoVersionInGroup) &&

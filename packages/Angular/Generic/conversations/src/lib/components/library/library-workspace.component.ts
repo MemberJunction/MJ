@@ -2,6 +2,7 @@ import {
   ChangeDetectorRef,
   Component,
   DestroyRef,
+  DoCheck,
   EventEmitter,
   Input,
   OnDestroy,
@@ -149,7 +150,7 @@ export interface LibraryExternalRouteParams {
   templateUrl: './library-workspace.component.html',
   styleUrls: ['./library-workspace.component.css'],
 })
-export class LibraryWorkspaceComponent extends BaseAngularComponent implements OnInit, OnDestroy {
+export class LibraryWorkspaceComponent extends BaseAngularComponent implements OnInit, DoCheck, OnDestroy {
   @Input() CurrentUser!: UserInfo;
   @Input() EnvironmentId: string = MJEnvironmentEntityExtended.DefaultEnvironmentID;
   @Input() InitialMode: LibrarySurfaceMode | null = null;
@@ -3193,6 +3194,23 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
    * (such as Video Production artifacts) with bounded concurrency, principal/provider-scoped expiry
    * caching, and generation checks so obsolete async responses are discarded (M7, M8).
    */
+  /**
+   * Detects in-place `Provider.CurrentUser` mutations once poster batches have settled so
+   * stale signed poster URLs are purged from cards immediately on change detection (R7-M2).
+   */
+  public ngDoCheck(): void {
+    if (this.lastPosterScopeKey === null) {
+      return;
+    }
+    const currentScope = this.getPosterScopeKey();
+    if (currentScope !== this.lastPosterScopeKey) {
+      this.clearStalePostersIfScopeChanged(currentScope);
+      if (this.ShowCardThumbnails && this.AllItems.some((item) => Boolean(item.PosterFileId?.trim()))) {
+        void this.resolvePosterThumbnailsForItems(this.AllItems);
+      }
+    }
+  }
+
   private clearStalePostersIfScopeChanged(currentScope: string): void {
     if (this.lastPosterScopeKey !== null && this.lastPosterScopeKey !== currentScope) {
       this.failedPosterKeys.clear();
@@ -3264,10 +3282,15 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
                 const expiresAtMs = Number.isFinite(parsedExpiry) ? parsedExpiry : null;
                 // Cache under the provider+user-scoped key so overlapping batches reuse valid results (M8).
                 this.posterUrlCache.set(entry.cacheKey, { url: result.Url, expiresAtMs });
+              } else {
+                // Evict stale/near-expiry cache entry on denied or failed replacement mint (R7-M3).
+                this.posterUrlCache.delete(entry.cacheKey);
               }
             } finally {
               this.posterUrlInFlight.delete(entry.cacheKey);
             }
+            // Apply settled poster update progressively so one slow card never blocks another card's update/eviction (R7-M3).
+            this.applyCachedPostersForScope(scopeKey);
           })();
           this.posterUrlInFlight.set(entry.cacheKey, mintPromise);
           await mintPromise;
@@ -3280,6 +3303,10 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       await Promise.all(awaitedExisting);
     }
 
+    this.applyCachedPostersForScope(scopeKey);
+  }
+
+  private applyCachedPostersForScope(scopeKey: string): void {
     // Only discard if provider/principal scope changed or thumbnails were turned off (R4-M4:
     // overlapping disjoint batches like a viewer save for another card must NOT cancel each other).
     const currentScopeKey = this.getPosterScopeKey();
@@ -3306,7 +3333,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         }
         return item;
       }
-      // Never retain a previous principal's or denied poster URL on cards (R6-M2).
+      // Never retain a previous principal's or denied poster URL on cards (R6-M2, R7-M3).
       if (item.PosterUrl) {
         appliedChange = true;
         return { ...item, PosterUrl: null };

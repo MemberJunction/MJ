@@ -266,7 +266,7 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
 
     // Copy rejection notifies user safely
     writeTextMock.mockRejectedValueOnce(new Error('NotAllowedError'));
-    const copiedOk = await f.componentInstance.CopyGuestShareUrl('https://example.org/magic-link/redeem?token=x');
+    const copiedOk = await f.componentInstance.CopyGuestShareUrl(f.componentInstance.NewlyCreatedGuestLinkUrl);
     expect(copiedOk).toBe(false);
     expect(createNotifSpy).toHaveBeenCalledWith(
       expect.stringContaining('Failed to copy'),
@@ -641,16 +641,40 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     ];
     await f.componentInstance.CreateGuestShareLink();
     await flushMicrotasks();
-    expect(f.componentInstance.GuestLinks.find((l) => l.ID === 'link-new-2')?.CreatedShareUrl).toContain(
-      'secret-token-for-alice',
-    );
+    const aliceUrl = f.componentInstance.GuestLinks.find((l) => l.ID === 'link-new-2')?.CreatedShareUrl ?? null;
+    expect(aliceUrl).toContain('secret-token-for-alice');
 
-    // Switching CurrentUser to a different principal MUST clear cached one-time URLs AND banner!
+    // Switching CurrentUser to a different principal MUST clear cached one-time URLs AND banner,
+    // AND CopyGuestShareUrl(aliceUrl) MUST return false without touching clipboard (R7-H2)!
+    const writeSpy = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeSpy },
+      configurable: true,
+    });
     f.componentRef.setInput('CurrentUser', new UserInfo(undefined, { ID: 'new-user', Name: 'Bob', Email: 'bob@example.com' }));
     await flushMicrotasks();
     const row = f.componentInstance.GuestLinks.find((l) => l.ID === 'link-new-2');
     expect(row?.CreatedShareUrl).toBeNull();
     expect(f.componentInstance.NewlyCreatedGuestLinkUrl).toBeNull();
+    expect(await f.componentInstance.CopyGuestShareUrl(aliceUrl)).toBe(false);
+    expect(writeSpy).not.toHaveBeenCalled();
+
+    // Round 7 H2: In-place principal change while modal stays open purges guest row & copy button on CD!
+    await f.componentInstance.CreateGuestShareLink();
+    await flushMicrotasks();
+    f.detectChanges();
+    expect(query(f, '[data-testid="copy-guest-link-link-new-2"]')).not.toBeNull();
+    Object.defineProperty(mockProvider, 'CurrentUser', {
+      value: new UserInfo(undefined, { ID: 'open-switch-user', Name: 'Dave', Email: 'dave@example.com' }),
+      configurable: true,
+      writable: true,
+    });
+    f.changeDetectorRef.markForCheck();
+    f.detectChanges();
+    expect(query(f, '[data-testid="copy-guest-link-link-new-2"]')).toBeNull();
+    expect(query(f, '[data-testid="guest-link-created-banner"]')).toBeNull();
+    expect(f.componentInstance.NewlyCreatedGuestLinkUrl).toBeNull();
+    await flushMicrotasks();
 
     // Round 5 H3 + Round 6 H2: Mutating principal in-place (without triggering @Input setter) and reopening
     // MUST synchronously purge materialized GuestLinks copy buttons & banner even while permission reload is pending!

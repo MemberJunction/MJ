@@ -454,6 +454,36 @@ describe('MJStorageMediaPlayerComponent — streaming-URL resolution', () => {
     await flush();
     await flush();
     expect(fixture3.componentInstance.ResolvedTracks[0]?.Url).toBe('https://stub/VID-INIT-for-E');
+
+    // Part 6 (R7-M1): Switching principal during initial resolution with ONLY change detection (no input changes)
+    // MUST restart resolution for User F instead of leaving the player permanently empty!
+    let resolveInitialForE:
+      | ((val: { CreateMediaAccessToken: { Success: boolean; Url: string; MimeType: string } }) => void)
+      | null = null;
+    initExec.mockImplementationOnce(
+      () =>
+        new Promise<{ CreateMediaAccessToken: { Success: boolean; Url: string; MimeType: string } }>((resolve) => {
+          resolveInitialForE = resolve;
+        }),
+    );
+    activeUserTag = 'E';
+    const initProvider2 = {
+      ExecuteGQL: initExec,
+      CurrentUser: new UserInfo(undefined, { ID: 'E', Name: 'User E', Email: 'e@example.com' }),
+    } as Partial<StubMediaProvider> as StubMediaProvider;
+    const fixture4 = renderComponentFixture(MJStorageMediaPlayerComponent, {
+      inputs: { Provider: initProvider2, FileID: 'VID-INIT-2' },
+    });
+    activeUserTag = 'F';
+    initProvider2.CurrentUser = new UserInfo(undefined, { ID: 'F', Name: 'User F', Email: 'f@example.com' });
+    fixture4.changeDetectorRef.markForCheck();
+    fixture4.detectChanges();
+    resolveInitialForE!({
+      CreateMediaAccessToken: { Success: true, Url: 'https://stub/VID-INIT-2-for-E', MimeType: 'video/mp4' },
+    });
+    await flush();
+    await flush();
+    expect(fixture4.componentInstance.ResolvedTracks[0]?.Url).toBe('https://stub/VID-INIT-2-for-F');
   });
 
   it('updates CaptionsFileID in-place without entering loading state or replacing the active video element (Round 3 M9)', async () => {

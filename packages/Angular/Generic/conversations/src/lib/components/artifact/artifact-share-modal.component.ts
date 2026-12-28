@@ -1,4 +1,4 @@
-import { Component, Input, Output, EventEmitter, OnInit, ChangeDetectorRef } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnInit, DoCheck, ChangeDetectorRef } from '@angular/core';
 
 import { FormsModule } from '@angular/forms';
 import { MJWindowComponent, MJButtonDirective, MJEmptyStateComponent, MJConfirmService } from '@memberjunction/ng-ui-components';
@@ -612,7 +612,7 @@ const LIST_ARTIFACT_GUEST_SHARE_LINKS_GQL = `
     `,
     styleUrls: ['./artifact-share-modal.component.css']
 })
-export class ArtifactShareModalComponent implements OnInit {
+export class ArtifactShareModalComponent implements OnInit, DoCheck {
     private _isOpen = false;
     private _artifact: MJArtifactEntity | null = null;
     private _provider: IMetadataProvider | null = null;
@@ -817,8 +817,6 @@ export class ArtifactShareModalComponent implements OnInit {
         }
         if (this.newlyCreatedGuestLinkScope !== this.getContextScope()) {
             // Principal changed in-place: never surface another principal's one-time guest URL (R5-H3).
-            this._newlyCreatedGuestLinkUrl = null;
-            this.newlyCreatedGuestLinkScope = null;
             return null;
         }
         return this._newlyCreatedGuestLinkUrl;
@@ -854,6 +852,23 @@ export class ArtifactShareModalComponent implements OnInit {
         this.isInitialized = true;
         if (this.Artifact) {
             await this.reloadModalData();
+        }
+    }
+
+    /**
+     * Detects in-place `Provider.CurrentUser` mutations while the modal remains open (which bypass
+     * `@Input()` setters) so materialized guest rows, banners, and permissions are purged immediately
+     * and reloaded for the new principal (R7-H2).
+     */
+    ngDoCheck(): void {
+        if (!this.isInitialized || !this._isOpen || !this._artifact) {
+            return;
+        }
+        const currentScope = this.getContextScope();
+        if (this.lastModalContextScope !== null && this.lastModalContextScope !== currentScope) {
+            this.sessionCreatedUrls.clear();
+            this.resetArtifactScopedState(true);
+            void this.reloadModalData();
         }
     }
 
@@ -1596,7 +1611,7 @@ export class ArtifactShareModalComponent implements OnInit {
         if (!trimmed) {
             return false;
         }
-        // Reject copying if the effective principal/provider scope changed or the URL belongs to another principal (R6-H2).
+        // Require positive URL ownership in the active principal/provider scope before copying (R7-H2).
         const currentScope = this.getContextScope();
         if (this.lastModalContextScope !== null && this.lastModalContextScope !== currentScope) {
             this.sessionCreatedUrls.clear();
@@ -1606,10 +1621,12 @@ export class ArtifactShareModalComponent implements OnInit {
             this.cdr.markForCheck();
             return false;
         }
-        const belongsToOtherScope = Array.from(this.sessionCreatedUrls.entries()).some(
-            ([key, value]) => value === trimmed && !key.startsWith(`${currentScope}:`),
-        );
-        if (belongsToOtherScope) {
+        const ownsUrl =
+            (this._newlyCreatedGuestLinkUrl === trimmed && this.newlyCreatedGuestLinkScope === currentScope) ||
+            Array.from(this.sessionCreatedUrls.entries()).some(
+                ([key, value]) => key.startsWith(`${currentScope}:`) && value === trimmed,
+            );
+        if (!ownsUrl) {
             return false;
         }
         try {

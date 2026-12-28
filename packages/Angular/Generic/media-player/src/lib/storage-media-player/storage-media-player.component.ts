@@ -294,6 +294,15 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck {
       this._resolvedTracksScope !== currentScope
     ) {
       this.ensureScopeMatchesOrReset(this._resolvedTracksScope, true);
+      return;
+    }
+    // Also detect in-place principal changes during an in-flight initial resolution (R7-M1).
+    if (
+      this._isLoading &&
+      this._activeResolveScope !== null &&
+      this._activeResolveScope !== currentScope
+    ) {
+      this.ensureScopeMatchesOrReset(this._activeResolveScope, true);
     }
   }
 

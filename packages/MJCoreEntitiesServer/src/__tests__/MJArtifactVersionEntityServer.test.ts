@@ -2606,6 +2606,28 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
             expect(await ent.Save({ IgnoreDirtyState: true })).toBe(true);
         }
         expect(cancelSpy).toHaveBeenCalledOnce();
+
+        // Round 7 H1: System-user grouped saves restoring persisted '{}' on a null-MIME Text-mode version
+        // MUST also detect pending Video Production state and cancel the queued link creation!
+        vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(owner);
+        vi.mocked(WellKnownUserSource.Instance.GetSystemUser).mockResolvedValue(owner);
+        await ent.LoadFromData(
+            { ID: versionId, ArtifactID: artifactId, VersionNumber: 1, Content: '{}', Configuration: null, MimeType: null },
+            true,
+        );
+        const sysGroup = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                return [];
+            }
+        })();
+        ent.TransactionGroup = sysGroup;
+        const sysCancelSpy = vi.spyOn(sysGroup, 'CancelPendingTransaction');
+        for (const content of [specJson, '{}']) {
+            ent.Content = content;
+            MarkTrustedCompactionVersionSave(ent);
+            expect(await ent.Save({ IgnoreDirtyState: true })).toBe(true);
+        }
+        expect(sysCancelSpy).toHaveBeenCalledOnce();
     });
 
     it('validates persisted before-image and parent artifact BEFORE cascading deletes on version Delete() (Round 3 H2 + M1)', async () => {
