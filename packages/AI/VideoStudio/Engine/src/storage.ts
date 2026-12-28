@@ -239,6 +239,38 @@ async function assertCallerCanEditArtifact(
     }
 }
 
+async function tryResolveEditableArtifactFromVersion(
+    versionId: string | null | undefined,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    if (!versionId || !IsValidUUID(versionId)) {
+        return false;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const versionRes = await rv.RunView<{ ID: string; ArtifactID: string }>(
+        {
+            EntityName: 'MJ: Artifact Versions',
+            ExtraFilter: `ID = '${EscapeSQLString(versionId)}'`,
+            Fields: ['ID', 'ArtifactID'],
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        },
+        contextUser,
+    );
+    const artifactId = versionRes.Success ? versionRes.Results[0]?.ArtifactID : undefined;
+    if (!artifactId || !IsValidUUID(artifactId)) {
+        return false;
+    }
+    const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
+        provider,
+        artifactId,
+        contextUser,
+    );
+    return perms.CanEdit;
+}
+
 async function assertCallerCanLinkRendition(
     renditionId: string,
     entityInfo: EntityInfo,
@@ -249,11 +281,13 @@ async function assertCallerCanLinkRendition(
         throw new Error(`Invalid owning Artifact Rendition ID: '${renditionId}'.`);
     }
     const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<Pick<MJArtifactRenditionEntity, 'ID' | 'RequestedByUserID' | 'SourceArtifactVersionID'>>(
+    const res = await rv.RunView<
+        Pick<MJArtifactRenditionEntity, 'ID' | 'RequestedByUserID' | 'SourceArtifactVersionID' | 'OutputArtifactVersionID'>
+    >(
         {
             EntityName: 'MJ: Artifact Renditions',
             ExtraFilter: `ID = '${EscapeSQLString(renditionId)}'`,
-            Fields: ['ID', 'RequestedByUserID', 'SourceArtifactVersionID'],
+            Fields: ['ID', 'RequestedByUserID', 'SourceArtifactVersionID', 'OutputArtifactVersionID'],
             MaxRows: 1,
             SkipTotalRowCount: true,
             ResultType: 'simple',
@@ -270,20 +304,14 @@ async function assertCallerCanLinkRendition(
     if (entityInfo.GetUserPermisions(contextUser).CanUpdate) {
         return;
     }
-    const versionRes = await rv.RunView<{ ID: string; ArtifactID: string }>(
-        {
-            EntityName: 'MJ: Artifact Versions',
-            ExtraFilter: `ID = '${EscapeSQLString(rendition.SourceArtifactVersionID)}'`,
-            Fields: ['ID', 'ArtifactID'],
-            MaxRows: 1,
-            SkipTotalRowCount: true,
-            ResultType: 'simple',
-        },
-        contextUser,
-    );
-    const artifactId = versionRes.Success ? versionRes.Results[0]?.ArtifactID : undefined;
-    if (artifactId && IsValidUUID(artifactId)) {
-        await assertCallerCanEditArtifact(artifactId, contextUser, provider);
+    if (await tryResolveEditableArtifactFromVersion(rendition.SourceArtifactVersionID, contextUser, provider)) {
+        return;
+    }
+    if (
+        rendition.OutputArtifactVersionID &&
+        !UUIDsEqual(rendition.OutputArtifactVersionID, rendition.SourceArtifactVersionID) &&
+        (await tryResolveEditableArtifactFromVersion(rendition.OutputArtifactVersionID, contextUser, provider))
+    ) {
         return;
     }
     throw new Error(`Caller is not authorized to attach files to MJ: Artifact Renditions record '${renditionId}'.`);

@@ -2,6 +2,7 @@ import {
     BaseEntity,
     BaseEntityResult,
     CompositeKey,
+    EntityInfo,
     EntitySaveOptions,
     IMetadataProvider,
     LogError,
@@ -132,8 +133,31 @@ interface PrincipalAllowlist {
 
 const SHARE_FLAG_NAMES = ['CanRead', 'CanEdit', 'CanDelete', 'CanShare'] as const;
 
+const ALLOWED_DATA_POLICY_KEYS = new Set<string>([
+    'RestrictedFields',
+    'EntitledRoleNames',
+    'EntitledRoleIDs',
+    'EntitledUserIDs',
+    'PublisherPolicy'
+]);
+
+const ALLOWED_RESTRICTED_FIELD_KEYS = new Set<string>(['EntityName', 'Fields']);
+
+const ALLOWED_PUBLISHER_POLICY_KEYS = new Set<string>([
+    'AllowWidening',
+    'AllowedRoleNames',
+    'AllowedRoleIDs',
+    'AllowedUserIDs',
+    'AllowedEmails',
+    'RequireGranteeEntitlement'
+]);
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasOnlyAllowedKeys(obj: Record<string, unknown>, allowedKeys: ReadonlySet<string>): boolean {
+    return Object.keys(obj).every((key) => allowedKeys.has(key));
 }
 
 function parseOptionalStringArray(
@@ -172,7 +196,7 @@ function parseRestrictedFieldRequirements(
     }
     const parsed: RestrictedFieldRequirement[] = [];
     for (const entry of raw) {
-        if (!isPlainObject(entry)) {
+        if (!isPlainObject(entry) || !hasOnlyAllowedKeys(entry, ALLOWED_RESTRICTED_FIELD_KEYS)) {
             return { Valid: false };
         }
         if (typeof entry.EntityName !== 'string' || entry.EntityName.trim().length === 0) {
@@ -196,7 +220,7 @@ function parsePublisherPolicy(
     if (raw === undefined) {
         return { Valid: true };
     }
-    if (!isPlainObject(raw)) {
+    if (!isPlainObject(raw) || !hasOnlyAllowedKeys(raw, ALLOWED_PUBLISHER_POLICY_KEYS)) {
         return { Valid: false };
     }
     if ('AllowWidening' in raw && raw.AllowWidening !== undefined && typeof raw.AllowWidening !== 'boolean') {
@@ -246,7 +270,7 @@ export function ParseRenditionDataPolicy(rawJson: string | null | undefined): Re
     } catch {
         return null;
     }
-    if (!isPlainObject(parsed)) {
+    if (!isPlainObject(parsed) || !hasOnlyAllowedKeys(parsed, ALLOWED_DATA_POLICY_KEYS)) {
         return null;
     }
 
@@ -314,6 +338,31 @@ function matchesPrincipalAllowlist(user: UserInfo, list: PrincipalAllowlist): bo
     return false;
 }
 
+function resolveEntityFieldByNameOrCodeName(
+    entityInfo: EntityInfo,
+    fieldName: string
+): { Name: string; CodeName?: string } | undefined {
+    const trimmed = fieldName.trim();
+    if (!trimmed) {
+        return undefined;
+    }
+    if (typeof entityInfo.FieldByName === 'function') {
+        const direct = entityInfo.FieldByName(trimmed);
+        if (direct) {
+            return direct;
+        }
+    }
+    if (Array.isArray(entityInfo.Fields)) {
+        const normalized = trimmed.toLowerCase();
+        return entityInfo.Fields.find(
+            (f) =>
+                (typeof f.Name === 'string' && f.Name.trim().toLowerCase() === normalized) ||
+                (typeof f.CodeName === 'string' && f.CodeName.trim().toLowerCase() === normalized)
+        );
+    }
+    return undefined;
+}
+
 function evaluateRestrictedFieldsForUser(
     requirements: readonly RestrictedFieldRequirement[],
     user: UserInfo,
@@ -340,15 +389,40 @@ function evaluateRestrictedFieldsForUser(
                 Reason: `User is not entitled to read restricted source entity '${entityInfo.Name}' baked into this rendition.`
             };
         }
-        if (Array.isArray(req.Fields) && req.Fields.length > 0 && entityInfo.FieldLevelSecurityApplies) {
-            const deniedFields = entityInfo.GetDeniedReadFields(user);
+        if (Array.isArray(req.Fields) && req.Fields.length > 0) {
+            const deniedFields = entityInfo.FieldLevelSecurityApplies
+                ? entityInfo.GetDeniedReadFields(user)
+                : null;
             for (const fieldName of req.Fields) {
                 const normalizedField = typeof fieldName === 'string' ? fieldName.trim().toLowerCase() : '';
-                if (!normalizedField || deniedFields.has(normalizedField)) {
+                if (!normalizedField) {
                     return {
                         Allowed: false,
-                        Reason: `User is not entitled to read restricted field '${fieldName}' on '${entityInfo.Name}' baked into this rendition.`
+                        Reason: `Restricted rendition DataPolicyJSON declares an invalid empty field name on '${entityInfo.Name}'.`
                     };
+                }
+                const resolvedField = resolveEntityFieldByNameOrCodeName(entityInfo, fieldName);
+                if (!resolvedField) {
+                    return {
+                        Allowed: false,
+                        Reason: `Cannot verify restricted-data entitlement because field '${fieldName}' does not exist on entity '${entityInfo.Name}'.`
+                    };
+                }
+                if (deniedFields) {
+                    const resolvedName = resolvedField.Name.trim().toLowerCase();
+                    const resolvedCodeName =
+                        typeof resolvedField.CodeName === 'string'
+                            ? resolvedField.CodeName.trim().toLowerCase()
+                            : null;
+                    if (
+                        deniedFields.has(resolvedName) ||
+                        (resolvedCodeName !== null && deniedFields.has(resolvedCodeName))
+                    ) {
+                        return {
+                            Allowed: false,
+                            Reason: `User is not entitled to read restricted field '${resolvedField.Name}' on '${entityInfo.Name}' baked into this rendition.`
+                        };
+                    }
                 }
             }
         }

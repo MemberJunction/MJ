@@ -22,13 +22,17 @@
 
 import express, { type Router, type Request, type Response } from 'express';
 import type { Readable } from 'node:stream';
-import { LogError, Metadata, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, Metadata, UserInfo, UserRoleInfo } from '@memberjunction/core';
 import type { MJFileEntity } from '@memberjunction/core-entities';
-import { NormalizeUUID, UserScopedCacheKey, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, NormalizeUUID, UserScopedCacheKey, UUIDsEqual } from '@memberjunction/global';
 import { FileStorageEngine, StorageAccessEvaluator, StorageObjectKeyOf } from '@memberjunction/storage';
 import type { FileStorageBase, ByteRange } from '@memberjunction/storage';
 import { GetSystemUser, GetUserByID } from '../auth/index.js';
-import { MediaAccessKeyManager } from './MediaAccessKeys.js';
+import {
+  ComputeMediaSessionContextKey,
+  MediaAccessKeyManager,
+  type MediaAccessSessionContext,
+} from './MediaAccessKeys.js';
 import { UploadTokenManager } from './UploadTokenManager.js';
 import {
   ClampOpenRangeToMaxBytes,
@@ -47,18 +51,24 @@ export const MAX_MEDIA_RANGE_CHUNK_BYTES = 16 * 1024 * 1024;
 /** Cache TTL (60 seconds) for per-(user, file) permission re-checks on GET /media/:fileId so revoked permissions halt playback mid-stream within 60 seconds. */
 export const MEDIA_PERMISSION_CACHE_TTL_MS = 60_000;
 
-/** Per-(user, file) permission re-check hook evaluated on `GET /media/:fileId` and cached for {@link MEDIA_PERMISSION_CACHE_TTL_MS}. */
-export type MediaFilePermissionCheckFn = (userId: string, fileId: string) => Promise<boolean>;
+/** Per-(user, file, sessionContext) permission re-check hook evaluated on `GET /media/:fileId` and cached for {@link MEDIA_PERMISSION_CACHE_TTL_MS}. */
+export type MediaFilePermissionCheckFn = (
+  userId: string,
+  fileId: string,
+  sessionContext?: MediaAccessSessionContext
+) => Promise<boolean>;
 
 interface MediaPermissionCacheEntry {
   UserId: string;
+  FileId: string;
   ExpiresAtMs: number;
 }
 
 /**
- * Time-bounded positive permission cache keyed by `(userId, fileId)` via {@link UserScopedCacheKey}.
- * Positive decisions expire after `TtlMs` (default 60 s); denials are never cached so permission
- * revocations take effect within the TTL and re-grants work immediately.
+ * Time-bounded positive permission cache keyed by `(userId, fileId, sessionContext)` via
+ * {@link UserScopedCacheKey}. Positive decisions expire after `TtlMs` (default 60 s); denials
+ * are never cached so permission revocations take effect within the TTL and re-grants work
+ * immediately. Including `sessionContext` isolates guests sharing the Anonymous principal ID.
  */
 export class MediaPermissionCache {
   private readonly entries = new Map<string, MediaPermissionCacheEntry>();
@@ -75,9 +85,9 @@ export class MediaPermissionCache {
     return this.ttlMs;
   }
 
-  /** Returns `true` when a non-expired positive grant is cached for `(userId, fileId)`, else `null`. */
-  public GetAllowed(userId: string, fileId: string): boolean | null {
-    const key = this.buildKey(userId, fileId);
+  /** Returns `true` when a non-expired positive grant is cached for `(userId, fileId, sessionContext)`, else `null`. */
+  public GetAllowed(userId: string, fileId: string, sessionContext?: MediaAccessSessionContext): boolean | null {
+    const key = this.buildKey(userId, fileId, sessionContext);
     if (!key) {
       return null;
     }
@@ -92,23 +102,38 @@ export class MediaPermissionCache {
     return true;
   }
 
-  /** Caches a positive grant for `(userId, fileId)` for `ttlMs`, pruning expired entries opportunistically. */
-  public SetAllowed(userId: string, fileId: string): void {
-    const key = this.buildKey(userId, fileId);
+  /** Caches a positive grant for `(userId, fileId, sessionContext)` for `ttlMs`, pruning expired entries opportunistically. */
+  public SetAllowed(userId: string, fileId: string, sessionContext?: MediaAccessSessionContext): void {
+    const key = this.buildKey(userId, fileId, sessionContext);
     if (!key) {
       return;
     }
     const nowMs = this.now();
     this.pruneExpired(nowMs);
-    this.entries.set(key, { UserId: NormalizeUUID(userId), ExpiresAtMs: nowMs + this.ttlMs });
+    this.entries.set(key, {
+      UserId: NormalizeUUID(userId),
+      FileId: NormalizeUUID(fileId),
+      ExpiresAtMs: nowMs + this.ttlMs,
+    });
   }
 
-  /** Removes a cached grant for a specific `(userId, fileId)` pair, all entries for a user, or all entries. */
-  public Invalidate(userId?: string, fileId?: string): void {
-    if (userId && fileId) {
-      const key = this.buildKey(userId, fileId);
+  /**
+   * Removes cached grants for a specific `(userId, fileId, sessionContext)`, all session variants
+   * for `(userId, fileId)`, all entries for a user, or all entries.
+   */
+  public Invalidate(userId?: string, fileId?: string, sessionContext?: MediaAccessSessionContext): void {
+    if (userId && fileId && sessionContext !== undefined) {
+      const key = this.buildKey(userId, fileId, sessionContext);
       if (key) {
         this.entries.delete(key);
+      }
+      return;
+    }
+    if (userId && fileId) {
+      for (const [key, entry] of this.entries) {
+        if (UUIDsEqual(entry.UserId, userId) && UUIDsEqual(entry.FileId, fileId)) {
+          this.entries.delete(key);
+        }
       }
       return;
     }
@@ -128,10 +153,13 @@ export class MediaPermissionCache {
     this.entries.clear();
   }
 
-  private buildKey(userId: string, fileId: string): string | null {
+  private buildKey(userId: string, fileId: string, sessionContext?: MediaAccessSessionContext): string | null {
     const normalizedUser = NormalizeUUID(userId);
     const normalizedFile = NormalizeUUID(fileId);
-    return UserScopedCacheKey(normalizedUser, normalizedFile);
+    const contextKey = ComputeMediaSessionContextKey(sessionContext);
+    return contextKey
+      ? UserScopedCacheKey(normalizedUser, normalizedFile, contextKey)
+      : UserScopedCacheKey(normalizedUser, normalizedFile);
   }
 
   private pruneExpired(nowMs: number): void {
@@ -380,24 +408,157 @@ async function handleUploadStageRequest(req: Request, res: Response): Promise<vo
   }
 }
 
+function resolveSynthesizedRolesForMediaSession(
+  baseUserId: string,
+  sessionContext: MediaAccessSessionContext,
+  provider: IMetadataProvider | undefined
+): UserRoleInfo[] {
+  const providerRoles = Array.isArray(provider?.Roles) ? provider.Roles : [];
+  const liveRolesById = providerRoles.length > 0 ? IndexByUUID(providerRoles) : null;
+  const resolved: UserRoleInfo[] = [];
+
+  for (const claimed of sessionContext.SynthesizedRoles ?? []) {
+    if (liveRolesById) {
+      const liveRole = liveRolesById.Get(claimed.RoleID);
+      if (!liveRole) {
+        continue; // Role was removed from metadata — fail closed for that grant
+      }
+      const roleObj =
+        typeof UserRoleInfo === 'function'
+          ? new UserRoleInfo({ UserID: baseUserId, RoleID: liveRole.ID, Role: liveRole.Name })
+          : ({ UserID: baseUserId, RoleID: liveRole.ID, Role: liveRole.Name } as UserRoleInfo);
+      resolved.push(roleObj);
+    } else {
+      const roleObj =
+        typeof UserRoleInfo === 'function'
+          ? new UserRoleInfo({ UserID: baseUserId, RoleID: claimed.RoleID, Role: claimed.Role ?? '' })
+          : ({ UserID: baseUserId, RoleID: claimed.RoleID, Role: claimed.Role ?? '' } as UserRoleInfo);
+      resolved.push(roleObj);
+    }
+  }
+  return resolved;
+}
+
 /**
- * Default per-(user, file) permission re-check invoked on `GET /media/:fileId` after token
- * verification and cached for {@link MEDIA_PERMISSION_CACHE_TTL_MS} (60 s).
+ * Reconstructs the effective per-session {@link UserInfo} from a fresh DB/cached `baseUser` and
+ * the signed `sessionContext` carried in the media token (without mutating the cached user).
  *
- * Fails closed (`false` → 403) when the user is missing/inactive, when `MJ: Files` row-level
- * security denies read access for that user, or when `StorageAccessEvaluator` / `FileStorageEngine`
- * refuses read access to the underlying storage object.
+ * - For ordinary non-scoped users (`sessionContext === undefined`), returns `baseUser` as-is so
+ *   live DB roles and active status always govern access.
+ * - For anonymous magic-link / widget guest sessions (`IsMagicLinkAnonymous === true`), clones
+ *   the shared Anonymous principal and re-attaches the signed synthesized roles, visitor ID,
+ *   widget ID, and `MagicLinkScope` — matching `BuildMagicLinkSessionUser`.
+ * - For named scoped sessions (e.g., `MagicLinkScope`, `TenantContext`, `APIKeyActingContext`,
+ *   `APIKeyRowFilters`, `Impersonation`), clones `baseUser` keeping its LIVE DB roles and stamps
+ *   the narrowing session context. Returns `null` (fail closed) if a `targetWithinActor`
+ *   impersonation actor is missing or inactive.
  */
-async function defaultCheckMediaFilePermission(userId: string, fileId: string): Promise<boolean> {
+export async function ReconstructMediaSessionUser(
+  baseUser: UserInfo,
+  sessionContext: MediaAccessSessionContext | undefined,
+  provider?: IMetadataProvider
+): Promise<UserInfo | null> {
+  if (!sessionContext) {
+    return baseUser;
+  }
+
+  const effectiveRoles = sessionContext.IsMagicLinkAnonymous
+    ? resolveSynthesizedRolesForMediaSession(baseUser.ID, sessionContext, provider)
+    : baseUser.UserRoles;
+
+  const clone: UserInfo =
+    typeof UserInfo === 'function'
+      ? new UserInfo(provider ?? null, {
+          ...baseUser,
+          _UserRoles: undefined,
+          UserRoles: effectiveRoles,
+        })
+      : ({ ...baseUser, UserRoles: effectiveRoles } as unknown as UserInfo);
+
+  if (sessionContext.IsMagicLinkAnonymous) {
+    clone.IsMagicLinkAnonymous = true;
+    if (sessionContext.AnonymousVisitorID) {
+      clone.AnonymousVisitorID = sessionContext.AnonymousVisitorID;
+    }
+  }
+  if (sessionContext.MagicLinkScope) {
+    clone.MagicLinkScope = {
+      ...(sessionContext.MagicLinkScope.ResourceID ? { ResourceID: sessionContext.MagicLinkScope.ResourceID } : {}),
+      ...(sessionContext.MagicLinkScope.ResourceType ? { ResourceType: sessionContext.MagicLinkScope.ResourceType } : {}),
+    };
+  }
+  if (sessionContext.WidgetID) {
+    clone.WidgetGuestContext = { WidgetID: sessionContext.WidgetID };
+  }
+  if (sessionContext.TenantContext) {
+    clone.TenantContext = {
+      TenantID: sessionContext.TenantContext.TenantID,
+      Source: sessionContext.TenantContext.Source,
+    };
+  }
+  if (sessionContext.APIKeyActingContext) {
+    clone.APIKeyActingContext = {
+      ...sessionContext.APIKeyActingContext,
+      ...(sessionContext.APIKeyActingContext.ActingCompanyIDs
+        ? { ActingCompanyIDs: [...sessionContext.APIKeyActingContext.ActingCompanyIDs] }
+        : {}),
+    };
+  }
+  if (sessionContext.APIKeyRowFilters && sessionContext.APIKeyRowFilters.length > 0) {
+    clone.APIKeyRowFilters = sessionContext.APIKeyRowFilters.map((f) => ({ ...f }));
+  }
+  if (sessionContext.Impersonation) {
+    const imp = sessionContext.Impersonation;
+    clone.ImpersonationContext = Object.freeze({
+      ActorUserID: imp.ActorUserID,
+      TargetUserID: imp.TargetUserID,
+      APIKeyID: imp.APIKeyID,
+      Mode: imp.Mode,
+      ...(imp.ScopeMode ? { ScopeMode: imp.ScopeMode } : {}),
+    });
+    if (imp.ScopeMode === 'targetWithinActor') {
+      if (!imp.ActorUserID) {
+        return null;
+      }
+      const actorUser = await GetUserByID(imp.ActorUserID);
+      if (!actorUser || actorUser.IsActive === false) {
+        return null;
+      }
+      clone.ImpersonationActorUser = actorUser;
+    }
+  }
+
+  return clone;
+}
+
+/**
+ * Default per-(user, file, sessionContext) permission re-check invoked on `GET /media/:fileId`
+ * after token verification and cached for {@link MEDIA_PERMISSION_CACHE_TTL_MS} (60 s).
+ *
+ * Reconstructs the same effective principal that minted the token (including anonymous magic-link
+ * synthesized roles and `MagicLinkScope`) and fails closed (`false` → 403) when the user is
+ * missing/inactive, when `MJ: Files` permissions or row-level security deny read access, or when
+ * `StorageAccessEvaluator` / `FileStorageEngine` refuses read access to the storage object.
+ */
+async function defaultCheckMediaFilePermission(
+  userId: string,
+  fileId: string,
+  sessionContext?: MediaAccessSessionContext
+): Promise<boolean> {
   try {
-    const user: UserInfo | undefined = await GetUserByID(userId);
-    if (!user || user.IsActive === false) {
+    const baseUser: UserInfo | undefined = await GetUserByID(userId);
+    if (!baseUser || baseUser.IsActive === false) {
       return false;
     }
 
     const md = new Metadata(); // global-provider-ok: pre-auth /media route runs on server default provider
     const provider = Metadata.Provider; // global-provider-ok: pre-auth /media route runs on server default provider
-    const file = await md.GetEntityObject<MJFileEntity>('MJ: Files', user);
+    const effectiveUser = await ReconstructMediaSessionUser(baseUser, sessionContext, provider);
+    if (!effectiveUser) {
+      return false;
+    }
+
+    const file = await md.GetEntityObject<MJFileEntity>('MJ: Files', effectiveUser);
     if (!(await file.Load(fileId))) {
       return false;
     }
@@ -407,12 +568,12 @@ async function defaultCheckMediaFilePermission(userId: string, fileId: string): 
       ProviderKey: file.ProviderKey ?? null,
       Name: file.Name,
     };
-    const resolved = await FileStorageEngine.Instance.ResolveFileObject(location, user, 'Read', provider);
+    const resolved = await FileStorageEngine.Instance.ResolveFileObject(location, effectiveUser, 'Read', provider);
     if (!resolved) {
       await StorageAccessEvaluator.Instance.AssertTrackedObjectsReadable(
         file.ProviderID,
         [StorageObjectKeyOf(location)],
-        user,
+        effectiveUser,
         provider,
       );
     }
@@ -430,16 +591,17 @@ async function defaultCheckMediaFilePermission(userId: string, fileId: string): 
 async function checkCachedMediaPermission(
   userId: string,
   fileId: string,
+  sessionContext: MediaAccessSessionContext | undefined,
   config: MediaReadRuntimeConfig
 ): Promise<boolean> {
-  const cached = config.PermissionCache.GetAllowed(userId, fileId);
+  const cached = config.PermissionCache.GetAllowed(userId, fileId, sessionContext);
   if (cached === true) {
     return true;
   }
 
   let allowed = false;
   try {
-    allowed = await config.CheckFilePermission(userId, fileId);
+    allowed = await config.CheckFilePermission(userId, fileId, sessionContext);
   } catch (error) {
     LogError(
       `[MediaStream] Permission hook threw for user ${userId} on file ${fileId}: ${
@@ -450,7 +612,7 @@ async function checkCachedMediaPermission(
   }
 
   if (allowed) {
-    config.PermissionCache.SetAllowed(userId, fileId);
+    config.PermissionCache.SetAllowed(userId, fileId, sessionContext);
   }
   return allowed;
 }
@@ -475,8 +637,8 @@ async function handleMediaRequest(req: Request, res: Response, config: MediaRead
   // The capability token travels in the query string; never leak it via the Referer header.
   res.setHeader('Referrer-Policy', 'no-referrer');
 
-  // Re-verify per-(user, file) permission via 60s TTL cache so revoked access halts mid-stream.
-  const permitted = await checkCachedMediaPermission(claims.userId, fileId, config);
+  // Re-verify per-(user, file, sessionContext) permission via 60s TTL cache so revoked access halts mid-stream.
+  const permitted = await checkCachedMediaPermission(claims.userId, fileId, claims.SessionContext, config);
   if (!permitted) {
     res.status(403).end();
     return;
@@ -488,7 +650,7 @@ async function handleMediaRequest(req: Request, res: Response, config: MediaRead
       res.status(404).end();
       return;
     }
-    await streamOrBuffer(req, res, source, claims.userId, fileId, config);
+    await streamOrBuffer(req, res, source, claims.userId, fileId, claims.SessionContext, config);
   } catch (error) {
     LogError(`[MediaStream] Failed to serve file ${fileId}: ${error instanceof Error ? error.message : String(error)}`);
     if (!res.headersSent) {
@@ -503,7 +665,10 @@ async function handleMediaRequest(req: Request, res: Response, config: MediaRead
  * Verifies the token and that it grants access to THIS file. Returns null on any failure
  * (signature, expiry, `typ`, or fileId mismatch) so the caller can 403 uniformly.
  */
-function verifyMediaToken(token: string, fileId: string): { fileId: string; userId: string } | null {
+function verifyMediaToken(
+  token: string,
+  fileId: string
+): { fileId: string; userId: string; SessionContext?: MediaAccessSessionContext } | null {
   if (!token) {
     return null;
   }
@@ -515,7 +680,11 @@ function verifyMediaToken(token: string, fileId: string): { fileId: string; user
   if (result.Claims.fileId !== fileId) {
     return null;
   }
-  return { fileId: result.Claims.fileId, userId: result.Claims.userId };
+  return {
+    fileId: result.Claims.fileId,
+    userId: result.Claims.userId,
+    ...(result.Claims.SessionContext ? { SessionContext: result.Claims.SessionContext } : {}),
+  };
 }
 
 /**
@@ -582,12 +751,13 @@ async function streamOrBuffer(
   source: FileBytesSource,
   userId: string,
   fileId: string,
+  sessionContext: MediaAccessSessionContext | undefined,
   config: MediaReadRuntimeConfig
 ): Promise<void> {
   const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
 
   if (source.driver.SupportsStreaming) {
-    await serveViaStream(res, source, rangeHeader, userId, fileId, config);
+    await serveViaStream(res, source, rangeHeader, userId, fileId, sessionContext, config);
   } else {
     await serveViaBuffer(res, source, rangeHeader, config.MaxRangeChunkBytes);
   }
@@ -654,6 +824,7 @@ function pumpStreamWithPermissionRevalidation(
   res: Response,
   userId: string,
   fileId: string,
+  sessionContext: MediaAccessSessionContext | undefined,
   config: MediaReadRuntimeConfig
 ): void {
   let stopped = false;
@@ -683,11 +854,11 @@ function pumpStreamWithPermissionRevalidation(
   };
 
   const verifyStillAllowed = (): Promise<boolean> => {
-    if (config.PermissionCache.GetAllowed(userId, fileId) === true) {
+    if (config.PermissionCache.GetAllowed(userId, fileId, sessionContext) === true) {
       return Promise.resolve(true);
     }
     if (!inFlightCheck) {
-      inFlightCheck = checkCachedMediaPermission(userId, fileId, config).finally(() => {
+      inFlightCheck = checkCachedMediaPermission(userId, fileId, sessionContext, config).finally(() => {
         inFlightCheck = null;
       });
     }
@@ -699,7 +870,7 @@ function pumpStreamWithPermissionRevalidation(
       return;
     }
     while (pendingChunks.length > 0) {
-      if (config.PermissionCache.GetAllowed(userId, fileId) !== true) {
+      if (config.PermissionCache.GetAllowed(userId, fileId, sessionContext) !== true) {
         sourceStream.pause();
         checking = true;
         void verifyStillAllowed().then(
@@ -812,6 +983,7 @@ async function serveViaStream(
   rangeHeader: string | undefined,
   userId: string,
   fileId: string,
+  sessionContext: MediaAccessSessionContext | undefined,
   config: MediaReadRuntimeConfig
 ): Promise<void> {
   const rangeResolution = await resolveStreamingRange(source, rangeHeader, config.MaxRangeChunkBytes);
@@ -853,7 +1025,7 @@ async function serveViaStream(
   // Commit only after a successful open. This also tells response middleware to
   // pass every file type straight to the socket with native backpressure.
   res.flushHeaders();
-  pumpStreamWithPermissionRevalidation(result.Stream, res, userId, fileId, config);
+  pumpStreamWithPermissionRevalidation(result.Stream, res, userId, fileId, sessionContext, config);
 }
 
 /** Fallback path: full buffered `GetObject`, slicing the buffer for bounded Range (206) or sending whole (200). */

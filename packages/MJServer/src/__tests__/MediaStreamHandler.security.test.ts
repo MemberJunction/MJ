@@ -152,6 +152,38 @@ describe('MediaPermissionCache', () => {
         expect(cache.GetAllowed(CLAIRE_ID, FILE_B)).toBeNull();
         expect(cache.GetAllowed(OTHER_USER_ID, FILE_A)).toBe(true);
     });
+
+    it('isolates cached decisions across distinct session contexts sharing one userId and invalidates cleanly', () => {
+        const cache = new MediaPermissionCache(60_000, () => 10_000);
+        const guestACtx = {
+            IsMagicLinkAnonymous: true,
+            AnonymousVisitorID: 'sid-a',
+            SynthesizedRoles: [{ RoleID: '44444444-4444-4444-8444-444444444401' }],
+            MagicLinkScope: { ResourceType: 'Artifact', ResourceID: FILE_A },
+        };
+        const guestBCtx = {
+            IsMagicLinkAnonymous: true,
+            AnonymousVisitorID: 'sid-b',
+            SynthesizedRoles: [{ RoleID: '44444444-4444-4444-8444-444444444401' }],
+            MagicLinkScope: { ResourceType: 'Artifact', ResourceID: FILE_B },
+        };
+
+        cache.SetAllowed(CLAIRE_ID, FILE_A, guestACtx);
+        expect(cache.GetAllowed(CLAIRE_ID, FILE_A, guestACtx)).toBe(true);
+        expect(cache.GetAllowed(CLAIRE_ID, FILE_A, guestBCtx)).toBeNull();
+        expect(cache.GetAllowed(CLAIRE_ID, FILE_A)).toBeNull();
+
+        cache.SetAllowed(CLAIRE_ID, FILE_A, guestBCtx);
+        cache.Invalidate(CLAIRE_ID, FILE_A, guestACtx);
+        expect(cache.GetAllowed(CLAIRE_ID, FILE_A, guestACtx)).toBeNull();
+        expect(cache.GetAllowed(CLAIRE_ID, FILE_A, guestBCtx)).toBe(true);
+
+        // Invalidate without sessionContext clears all session variants for (userId, fileId)
+        cache.SetAllowed(CLAIRE_ID, FILE_A, guestACtx);
+        cache.Invalidate(CLAIRE_ID, FILE_A);
+        expect(cache.GetAllowed(CLAIRE_ID, FILE_A, guestACtx)).toBeNull();
+        expect(cache.GetAllowed(CLAIRE_ID, FILE_A, guestBCtx)).toBeNull();
+    });
 });
 
 describe('GET /media/:fileId Range cap and 60s cached revocation hook', () => {

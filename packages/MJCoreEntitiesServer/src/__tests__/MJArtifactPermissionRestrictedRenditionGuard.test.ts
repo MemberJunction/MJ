@@ -48,12 +48,20 @@ function makeUser(
 
 function makeMockEntityInfo(options: {
     Name: string;
+    Fields?: Array<{ Name: string; CodeName?: string }>;
     CanRead: (user: UserInfo) => boolean;
     FieldLevelSecurityApplies?: boolean;
     DeniedReadFields?: (user: UserInfo) => Set<string>;
 }): EntityInfo {
+    const fieldList = (options.Fields ?? []).map((f) => ({
+        Name: f.Name,
+        CodeName: f.CodeName ?? f.Name.replace(/[^a-zA-Z0-9_]/g, '_')
+    }));
+    const byName = new Map(fieldList.map((f) => [f.Name.trim().toLowerCase(), f]));
     return {
         Name: options.Name,
+        Fields: fieldList,
+        FieldByName: (name: string) => byName.get(name.trim().toLowerCase()),
         FieldLevelSecurityApplies: options.FieldLevelSecurityApplies ?? false,
         GetUserPermisions: (user: UserInfo) => ({
             CanRead: options.CanRead(user),
@@ -162,12 +170,19 @@ describe('MJArtifactPermissionEntityServer Restricted-Data Entitlement Guard', (
 
     const compensationEntity = makeMockEntityInfo({
         Name: 'ICF: Compensation Records',
+        Fields: [{ Name: 'ID' }, { Name: 'Salary' }, { Name: 'BonusAmount' }, { Name: 'Base Salary', CodeName: 'Base_Salary' }],
         CanRead: (u) => u.UserRoles.some((r) => r.Role === 'ICF HR Analyst' || r.Role === 'UI'),
         FieldLevelSecurityApplies: true,
         DeniedReadFields: (u) =>
             u.UserRoles.some((r) => r.Role === 'ICF HR Analyst')
                 ? new Set<string>()
-                : new Set<string>(['salary', 'bonusamount'])
+                : new Set<string>(['salary', 'bonusamount', 'base salary', 'base_salary'])
+    });
+    const nonFlsEntity = makeMockEntityInfo({
+        Name: 'ICF: Briefing Notes',
+        Fields: [{ Name: 'ID' }, { Name: 'Summary' }],
+        CanRead: () => true,
+        FieldLevelSecurityApplies: false
     });
 
     beforeEach(() => {
@@ -264,6 +279,36 @@ describe('MJArtifactPermissionEntityServer Restricted-Data Entitlement Guard', (
                 ParseRenditionDataPolicy(
                     JSON.stringify({
                         EntitledRoleNames: 'ICF HR Analyst'
+                    })
+                )
+            ).toBeNull();
+        });
+
+        it('rejects unknown keys at top-level, RestrictedFields entry, and PublisherPolicy levels (F-2)', () => {
+            // Misspelled scope key inside PublisherPolicy (e.g. AllowedRoles instead of AllowedRoleNames)
+            expect(
+                ParseRenditionDataPolicy(
+                    JSON.stringify({
+                        PublisherPolicy: { AllowWidening: true, AllowedRoles: ['Compliance'] }
+                    })
+                )
+            ).toBeNull();
+
+            // Unknown top-level key (e.g. misspelled EntitledRoles)
+            expect(
+                ParseRenditionDataPolicy(
+                    JSON.stringify({
+                        RestrictedFields: [{ EntityName: 'ICF: Compensation Records', Fields: ['Salary'] }],
+                        EntitledRoles: ['ICF HR Analyst']
+                    })
+                )
+            ).toBeNull();
+
+            // Unknown key inside a RestrictedFields entry (e.g. Field instead of Fields)
+            expect(
+                ParseRenditionDataPolicy(
+                    JSON.stringify({
+                        RestrictedFields: [{ EntityName: 'ICF: Compensation Records', Field: ['Salary'] }]
                     })
                 )
             ).toBeNull();
@@ -417,6 +462,69 @@ describe('MJArtifactPermissionEntityServer Restricted-Data Entitlement Guard', (
                 EntitledRoleNames: []
             });
             expect(EvaluateRestrictedRenditionEntitlement(emptyEntitledRoles, claireHr, provider).Allowed).toBe(false);
+        });
+
+        it('fails closed on misspelled DataPolicyJSON keys and nonexistent/renamed entity fields (F-2)', () => {
+            const provider = createMockProvider(async () => ({ Success: true, Results: [] } as RunViewResult), [
+                compensationEntity,
+                nonFlsEntity
+            ]);
+
+            // Unknown key in PublisherPolicy must fail closed even when AllowWidening is true
+            const typoPublisherPolicy = JSON.stringify({
+                PublisherPolicy: { AllowWidening: true, AllowedRoles: ['Compliance'] }
+            });
+            expect(EvaluateRestrictedRenditionEntitlement(typoPublisherPolicy, claireHr, provider).Allowed).toBe(false);
+            expect(EvaluateRestrictedRenditionEntitlement(typoPublisherPolicy, restrictedAnalyst, provider).Allowed).toBe(
+                false
+            );
+
+            // Unknown top-level key must fail closed
+            const typoTopLevel = JSON.stringify({
+                RestrictedFields: [{ EntityName: 'ICF: Compensation Records', Fields: ['Salary'] }],
+                UnknownTopKey: true
+            });
+            expect(EvaluateRestrictedRenditionEntitlement(typoTopLevel, claireHr, provider).Allowed).toBe(false);
+
+            // Unknown key on RestrictedFields entry must fail closed
+            const typoFieldEntry = JSON.stringify({
+                RestrictedFields: [{ EntityName: 'ICF: Compensation Records', Field: ['Salary'] }]
+            });
+            expect(EvaluateRestrictedRenditionEntitlement(typoFieldEntry, claireHr, provider).Allowed).toBe(false);
+
+            // Nonexistent/misspelled/renamed field on FLS-enabled entity must deny even for entitled HR analyst & restricted analyst
+            const misspelledFieldFls = JSON.stringify({
+                RestrictedFields: [{ EntityName: 'ICF: Compensation Records', Fields: ['Salry'] }]
+            });
+            const deniedMisspelledAnalyst = EvaluateRestrictedRenditionEntitlement(
+                misspelledFieldFls,
+                restrictedAnalyst,
+                provider
+            );
+            expect(deniedMisspelledAnalyst.Allowed).toBe(false);
+            expect(deniedMisspelledAnalyst.Reason).toContain('Salry');
+            expect(deniedMisspelledAnalyst.Reason).toContain('does not exist');
+
+            const deniedMisspelledHr = EvaluateRestrictedRenditionEntitlement(misspelledFieldFls, claireHr, provider);
+            expect(deniedMisspelledHr.Allowed).toBe(false);
+            expect(deniedMisspelledHr.Reason).toContain('Salry');
+
+            // Nonexistent field on entity WITHOUT FLS enabled must also fail closed
+            const nonexistentFieldNoFls = JSON.stringify({
+                RestrictedFields: [{ EntityName: 'ICF: Briefing Notes', Fields: ['RemovedColumn'] }]
+            });
+            const deniedNonFls = EvaluateRestrictedRenditionEntitlement(nonexistentFieldNoFls, claireHr, provider);
+            expect(deniedNonFls.Allowed).toBe(false);
+            expect(deniedNonFls.Reason).toContain('RemovedColumn');
+
+            // Valid field on entity with spaces/CodeName resolves cleanly and still enforces FLS
+            const spacedFieldPolicy = JSON.stringify({
+                RestrictedFields: [{ EntityName: 'ICF: Compensation Records', Fields: ['Base Salary'] }]
+            });
+            expect(EvaluateRestrictedRenditionEntitlement(spacedFieldPolicy, claireHr, provider).Allowed).toBe(true);
+            expect(EvaluateRestrictedRenditionEntitlement(spacedFieldPolicy, restrictedAnalyst, provider).Allowed).toBe(
+                false
+            );
         });
     });
 

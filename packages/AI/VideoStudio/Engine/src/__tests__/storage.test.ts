@@ -218,6 +218,119 @@ describe('VideoStudio storage: LinkStoredFileToEntityRecord & trusted system upl
             expect(savedLinks[0].RecordID).toBe(RENDITION_ID);
         });
 
+        it('links a sidecar file to an MJ: Artifact Renditions record when a non-requester UI editor reaches the parent artifact via collection, containment, or delegate access (F-3)', async () => {
+            const SOURCE_VERSION_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2';
+            const OUTPUT_VERSION_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3';
+            const OUTPUT_ARTIFACT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
+
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(
+                async (_prov, targetArtifactId) => ({
+                    ArtifactID: targetArtifactId,
+                    CanRead: true,
+                    CanEdit: targetArtifactId === ARTIFACT_ID || targetArtifactId === OUTPUT_ARTIFACT_ID,
+                    CanDelete: false,
+                    CanShare: false,
+                    Source: 'Collection',
+                    Reason: 'Shared collection editor access',
+                }),
+            );
+
+            // Case 1: Non-requester editor with access via SourceArtifactVersionID (collection/containment/delegate)
+            const savedLinksSource: SavedLinkCapture[] = [];
+            const sourceProvider = createMockProvider({
+                entities: [artifactEntityInfo, renditionEntityInfo],
+                savedLinks: savedLinksSource,
+                runViewHandler: async (params) => {
+                    if (params.EntityName === 'MJ: Files') {
+                        return {
+                            Success: true,
+                            Results: [{ ProviderID: PROVIDER_ID, ProviderKey: 'media/poster.jpg', Name: 'poster.jpg' }],
+                        } as RunViewResult;
+                    }
+                    if (params.EntityName === 'MJ: Artifact Renditions') {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: RENDITION_ID,
+                                    RequestedByUserID: OTHER_USER_ID,
+                                    SourceArtifactVersionID: SOURCE_VERSION_ID,
+                                    OutputArtifactVersionID: null,
+                                },
+                            ],
+                        } as RunViewResult;
+                    }
+                    if (params.EntityName === 'MJ: Artifact Versions') {
+                        return {
+                            Success: true,
+                            Results: [{ ID: SOURCE_VERSION_ID, ArtifactID: ARTIFACT_ID }],
+                        } as RunViewResult;
+                    }
+                    return { Success: true, Results: [] } as RunViewResult;
+                },
+            });
+
+            const linkSource = await LinkStoredFileToEntityRecord({
+                FileID: FILE_ID,
+                EntityName: 'MJ: Artifact Renditions',
+                RecordID: RENDITION_ID,
+                ContextUser: claireUiOnly,
+                Provider: sourceProvider,
+                UseTrustedSystemUser: true,
+            });
+            expect(linkSource).toBe(CREATED_LINK_ID);
+            expect(savedLinksSource).toHaveLength(1);
+
+            // Case 2: Non-requester editor with edit access only via OutputArtifactVersionID
+            const savedLinksOutput: SavedLinkCapture[] = [];
+            const outputProvider = createMockProvider({
+                entities: [artifactEntityInfo, renditionEntityInfo],
+                savedLinks: savedLinksOutput,
+                runViewHandler: async (params) => {
+                    if (params.EntityName === 'MJ: Files') {
+                        return {
+                            Success: true,
+                            Results: [{ ProviderID: PROVIDER_ID, ProviderKey: 'media/captions.vtt', Name: 'captions.vtt' }],
+                        } as RunViewResult;
+                    }
+                    if (params.EntityName === 'MJ: Artifact Renditions') {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: RENDITION_ID,
+                                    RequestedByUserID: OTHER_USER_ID,
+                                    SourceArtifactVersionID: SOURCE_VERSION_ID,
+                                    OutputArtifactVersionID: OUTPUT_VERSION_ID,
+                                },
+                            ],
+                        } as RunViewResult;
+                    }
+                    if (params.EntityName === 'MJ: Artifact Versions') {
+                        if (params.ExtraFilter?.includes(OUTPUT_VERSION_ID)) {
+                            return {
+                                Success: true,
+                                Results: [{ ID: OUTPUT_VERSION_ID, ArtifactID: OUTPUT_ARTIFACT_ID }],
+                            } as RunViewResult;
+                        }
+                        return { Success: true, Results: [] } as RunViewResult;
+                    }
+                    return { Success: true, Results: [] } as RunViewResult;
+                },
+            });
+
+            const linkOutput = await LinkStoredFileToEntityRecord({
+                FileID: FILE_ID,
+                EntityName: 'MJ: Artifact Renditions',
+                RecordID: RENDITION_ID,
+                ContextUser: claireUiOnly,
+                Provider: outputProvider,
+                UseTrustedSystemUser: true,
+            });
+            expect(linkOutput).toBe(CREATED_LINK_ID);
+            expect(savedLinksOutput).toHaveLength(1);
+        });
+
         it('returns existing link ID idempotently without creating duplicate links', async () => {
             vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
                 ArtifactID: ARTIFACT_ID,
