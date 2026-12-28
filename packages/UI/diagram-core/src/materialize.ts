@@ -20,44 +20,24 @@ export type DiagramRepairCode =
     | 'detached-missing-anchor' | 'repaired-page-reference' | 'pruned-semantic-reference';
 
 export interface DiagramRepairDiagnostic {
-    Code: DiagramRepairCode;
-    Severity: 'warning';
-    ElementID?: string;
-    TargetID?: string;
-    Message: string;
+    Code: DiagramRepairCode; Severity: 'warning'; ElementID?: string; TargetID?: string; Message: string;
 }
-
-export interface MaterializeDiagramOptions {
-    MaxTokens?: number;
-}
-
+export interface MaterializeDiagramOptions { MaxTokens?: number; }
 export interface MaterializedDiagramResult {
-    Document: DiagramDocument;
-    Diagnostics: DiagramRepairDiagnostic[];
-    Repaired: boolean;
-    Suppressed: { LayerIDs: string[]; EdgeIDs: string[] };
+    Document: DiagramDocument; Diagnostics: DiagramRepairDiagnostic[];
+    Repaired: boolean; Suppressed: { LayerIDs: string[]; EdgeIDs: string[] };
 }
 
 interface RepairCtx {
-    diagnostics: DiagramRepairDiagnostic[];
-    suppressedLayers: string[];
-    suppressedEdges: string[];
-    pages: DiagramIdMap<DiagramPage>;
-    layers: DiagramIdMap<DiagramLayer>;
-    defaults: DiagramIdMap<string>;
-    fallbackPage: string;
-    fallbackLayer: string;
+    diagnostics: DiagramRepairDiagnostic[]; suppressedLayers: string[]; suppressedEdges: string[];
+    pages: DiagramIdMap<DiagramPage>; layers: DiagramIdMap<DiagramLayer>; defaults: DiagramIdMap<string>;
+    fallbackPage: string; fallbackLayer: string;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const ordinal = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-const warn = (
-    list: DiagramRepairDiagnostic[],
-    Code: DiagramRepairCode,
-    Message: string,
-    ElementID?: string,
-    TargetID?: string,
-) => list.push({ Code, Severity: 'warning', ElementID, TargetID, Message });
+const warn = (list: DiagramRepairDiagnostic[], Code: DiagramRepairCode, Message: string, ElementID?: string, TargetID?: string) =>
+    list.push({ Code, Severity: 'warning', ElementID, TargetID, Message });
 
 function assertItems(items: unknown, path: string): void {
     if (!Array.isArray(items)) FailDiagramValidation(path, 'expected array');
@@ -100,16 +80,12 @@ function repairPagesAndLayers(doc: DiagramDocument): RepairCtx {
         if (!pages.Has(l.PageID)) {
             suppressedLayers.push(l.ID);
             warn(diagnostics, 'suppressed-orphan-layer', `Suppressed orphan layer "${l.ID}"`, l.ID, l.PageID);
-        } else {
-            keptLayers.push(l);
-        }
+        } else keptLayers.push(l);
     }
     const hasLayer = new DiagramIdSet(keptLayers.map((l) => l.PageID));
     for (const p of doc.Pages) {
         if (hasLayer.Has(p.ID)) continue;
-        const l: DiagramLayer = {
-            ID: freshId('layer', used), PageID: p.ID, Name: 'Layer 1', Order: 0, Visible: true, Locked: false,
-        };
+        const l: DiagramLayer = { ID: freshId('layer', used), PageID: p.ID, Name: 'Layer 1', Order: 0, Visible: true, Locked: false };
         keptLayers.push(l);
         warn(diagnostics, 'synthesized-layer', `Synthesized default layer "${l.ID}"`, l.ID, p.ID);
     }
@@ -133,13 +109,10 @@ function repairPlacement(item: { ID: string } & Partial<DiagramPlacement>, ctx: 
     const validPage = item.PageID !== undefined && ctx.pages.Has(item.PageID);
     const layer = item.LayerID !== undefined ? ctx.layers.Get(item.LayerID) : undefined;
     if (validPage && layer && DiagramIdsEqual(layer.PageID, item.PageID)) return;
-    if (item.PageID === undefined && layer) {
-        item.PageID = layer.PageID;
-        return;
-    }
+    if (item.PageID === undefined && layer) { item.PageID = layer.PageID; return; }
     if (validPage && item.LayerID === undefined) {
-        const inherited = src?.LayerID && DiagramIdsEqual(item.PageID, src.PageID) && ctx.layers.Has(src.LayerID);
-        item.LayerID = inherited ? src.LayerID! : ctx.defaults.Get(item.PageID)!;
+        const inherit = src?.LayerID && DiagramIdsEqual(item.PageID, src.PageID) && ctx.layers.Has(src.LayerID);
+        item.LayerID = inherit ? src.LayerID! : ctx.defaults.Get(item.PageID)!;
         return;
     }
     const hadInvalid = item.PageID !== undefined || item.LayerID !== undefined;
@@ -201,10 +174,7 @@ function repairGroupsAndNodes(doc: DiagramDocument, ctx: RepairCtx) {
     const groups = new DiagramIdMap<DiagramGroup>();
     const byKey = new Map<string, DiagramGroup>();
     const placed = new DiagramIdSet();
-    for (const g of doc.Groups) {
-        groups.Set(g.ID, g);
-        byKey.set(CanonicalDiagramKey(g.ID), g);
-    }
+    for (const g of doc.Groups) { groups.Set(g.ID, g); byKey.set(CanonicalDiagramKey(g.ID), g); }
     for (const group of doc.Groups) {
         const chain: DiagramGroup[] = [];
         for (let cur: DiagramGroup | undefined = group; cur && !placed.Has(cur.ID); cur = groups.Get(cur.ParentGroupID)) {
@@ -292,10 +262,7 @@ function repairAnnotations(
     ctx: RepairCtx,
 ): void {
     const notes = new DiagramIdMap<NonNullable<DiagramDocument['Annotations']>[number]>();
-    for (const a of doc.Annotations ?? []) {
-        repairPlacement(a, ctx);
-        notes.Set(a.ID, a);
-    }
+    for (const a of doc.Annotations ?? []) { repairPlacement(a, ctx); notes.Set(a.ID, a); }
     const targets = { node: nodes, edge: edges, group: groups, annotation: notes };
     for (const a of doc.Annotations ?? []) {
         if (!a.Anchor || !isRecord(a.Anchor)) continue;
@@ -320,10 +287,8 @@ function repairAnnotations(
 export function PruneDiagramSemanticModel(
     model: DiagramSemanticModel | undefined,
     allowed: {
-        Nodes: { Has(id: string): boolean };
-        Edges: { Has(id: string): boolean };
-        Groups: { Has(id: string): boolean };
-        Annotations: { Has(id: string): boolean };
+        Nodes: { Has(id: string): boolean }; Edges: { Has(id: string): boolean };
+        Groups: { Has(id: string): boolean }; Annotations: { Has(id: string): boolean };
     },
     onPruned?: (elementID: string, targetID?: string, reason?: string) => void,
 ): void {
@@ -331,25 +296,16 @@ export function PruneDiagramSemanticModel(
     const pruneMap = (map: unknown, set: { Has(id: string): boolean }) => {
         if (!isRecord(map)) return;
         for (const k of Object.keys(map).sort(ordinal)) {
-            if (k !== CanonicalDiagramKey(k) || !set.Has(k)) {
-                delete map[k];
-                onPruned?.(k, undefined, `Pruned "${k}"`);
-            }
+            if (k !== CanonicalDiagramKey(k) || !set.Has(k)) { delete map[k]; onPruned?.(k, undefined, `Pruned "${k}"`); }
         }
     };
     if (model.Kind === 'er') pruneMap(model.Entities, allowed.Nodes);
-    else if (model.Kind === 'class') {
-        pruneMap(model.Classes, allowed.Nodes);
-        pruneMap(model.Relationships, allowed.Edges);
-    } else if (model.Kind === 'flowchart') {
-        pruneMap(model.Directions, allowed.Groups);
-    } else if (model.Kind === 'sequence' && Array.isArray(model.Participants) && Array.isArray(model.Events)) {
+    else if (model.Kind === 'class') { pruneMap(model.Classes, allowed.Nodes); pruneMap(model.Relationships, allowed.Edges); }
+    else if (model.Kind === 'flowchart') pruneMap(model.Directions, allowed.Groups);
+    else if (model.Kind === 'sequence' && Array.isArray(model.Participants) && Array.isArray(model.Events)) {
         const seen = new DiagramIdSet();
         model.Participants = model.Participants.filter((id) => {
-            if (typeof id === 'string' && allowed.Nodes.Has(id) && !seen.Has(id)) {
-                seen.Add(id);
-                return true;
-            }
+            if (typeof id === 'string' && allowed.Nodes.Has(id) && !seen.Has(id)) { seen.Add(id); return true; }
             onPruned?.(String(id), undefined, `Pruned participant "${String(id)}"`);
             return false;
         });
@@ -373,13 +329,8 @@ export function PruneDiagramSemanticModel(
             const st = model.States[k];
             if (!isRecord(st) || !st.ParentID) continue;
             const pKey = CanonicalDiagramKey(String(st.ParentID));
-            if (model.States[pKey]?.Kind !== 'composite') {
-                const old = String(st.ParentID);
-                delete st.ParentID;
-                onPruned?.(k, old);
-            } else {
-                parentOf.set(k, pKey);
-            }
+            if (model.States[pKey]?.Kind !== 'composite') { const old = String(st.ParentID); delete st.ParentID; onPruned?.(k, old); }
+            else parentOf.set(k, pKey);
         }
         for (const { VictimKey, OldParentKey } of breakParentCycles(parentOf)) {
             delete model.States[VictimKey]!.ParentID;
@@ -403,13 +354,11 @@ export function MaterializeDiagram(input: DiagramDocument, options?: Materialize
     if (doc.Pages !== undefined) assertItems(doc.Pages, '$.Pages');
     if (doc.Layers !== undefined) assertItems(doc.Layers, '$.Layers');
     if (doc.SchemaVersion === undefined || doc.SchemaVersion === 1) UpgradeImplicitPlacement(doc);
-
     const ctx = repairPagesAndLayers(doc);
     doc.Groups.sort(CompareDiagramOrder);
     doc.Nodes.sort(CompareDiagramOrder);
     doc.Edges.sort(CompareDiagramOrder);
     doc.Annotations?.sort(CompareDiagramOrder);
-
     const { groups, nodes } = repairGroupsAndNodes(doc, ctx);
     const edges = repairEdges(doc, nodes, ctx);
     repairAnnotations(doc, nodes, edges, groups, ctx);

@@ -4,10 +4,7 @@
  * original/destination locks and immutability, builds exact inverses, and commits atomically.
  */
 import { DiffDiagramDocuments } from './history.js';
-import {
-    CloneDiagramValue, CopyDiagramData, CreateDiagramId, DiagramIdMap,
-    DiagramIdSet, DiagramIdsEqual, DiagramModelError,
-} from './ids.js';
+import { CloneDiagramValue, CopyDiagramData, CreateDiagramId, DiagramIdMap, DiagramIdSet, DiagramIdsEqual, DiagramModelError } from './ids.js';
 import {
     AlignDiagramNodes, AutoLayoutDiagramDocument, AutoSizeDiagramGroups, DistributeDiagramNodes,
     NormalizeDiagramLayoutDirection, SnapPointToGrid, type DiagramHierarchicalLayoutOptions,
@@ -23,19 +20,14 @@ import type {
 export const DEFAULT_MAX_OPERATIONS_PER_BATCH = 100;
 
 export type DiagramIdPrefix = 'node' | 'edge' | 'group' | 'annotation' | 'page' | 'layer';
-export type DiagramNewNode = Omit<DiagramNode, 'ID' | 'Ports' | 'Kind'> & {
-    ID?: string; Kind?: DiagramNode['Kind']; Ports?: DiagramNode['Ports'];
-};
+export type DiagramNewNode = Omit<DiagramNode, 'ID' | 'Ports' | 'Kind'> & { ID?: string; Kind?: DiagramNode['Kind']; Ports?: DiagramNode['Ports'] };
 export type DiagramNewEdge = Omit<DiagramEdge, 'ID'> & { ID?: string };
 export type DiagramNewGroup = Omit<DiagramGroup, 'ID' | 'Kind'> & { ID?: string; Kind?: DiagramGroup['Kind'] };
-export type DiagramNewAnnotation = Omit<DiagramAnnotation, 'ID' | 'PageID' | 'LayerID'> & {
-    ID?: string; PageID?: string; LayerID?: string;
-};
+export type DiagramNewAnnotation = Omit<DiagramAnnotation, 'ID' | 'PageID' | 'LayerID'> & { ID?: string; PageID?: string; LayerID?: string };
 export type DiagramNewPage = Omit<DiagramPage, 'ID'> & { ID?: string };
 export type DiagramNewLayer = Omit<DiagramLayer, 'ID'> & { ID?: string };
 export type DiagramDocumentPatch = Partial<Pick<
-    DiagramDocument,
-    'Title' | 'Description' | 'Direction' | 'DefaultRouting' | 'GridSize' | 'Preset' | 'Theme' | 'SemanticModel' | 'Metadata'
+    DiagramDocument, 'Title' | 'Description' | 'Direction' | 'DefaultRouting' | 'GridSize' | 'Preset' | 'Theme' | 'SemanticModel' | 'Metadata'
 >>;
 
 export type DiagramOperation =
@@ -59,19 +51,12 @@ export type DiagramOperation =
     | { Type: 'upsert_layer'; TempID?: string; Layer: DiagramNewLayer }
     | { Type: 'delete_layer'; LayerID: string; MoveToLayerID?: string }
     | {
-          Type: 'move_elements';
-          NodePositions?: Record<string, DiagramPoint>;
-          GroupPositions?: Record<string, DiagramPoint>;
-          AnnotationPositions?: Record<string, DiagramPoint>;
-          EdgeWaypoints?: Record<string, DiagramPoint[]>;
-          IncludeGroupMembers?: boolean;
-          SnapToGrid?: number;
+          Type: 'move_elements'; NodePositions?: Record<string, DiagramPoint>; GroupPositions?: Record<string, DiagramPoint>;
+          AnnotationPositions?: Record<string, DiagramPoint>; EdgeWaypoints?: Record<string, DiagramPoint[]>;
+          IncludeGroupMembers?: boolean; SnapToGrid?: number;
       }
     | {
-          Type: 'auto_layout';
-          PageID?: string;
-          LayerID?: string;
-          Direction?: DiagramLayoutDirection | 'TB' | 'LR';
+          Type: 'auto_layout'; PageID?: string; LayerID?: string; Direction?: DiagramLayoutDirection | 'TB' | 'LR';
           Options?: Omit<DiagramHierarchicalLayoutOptions, 'Direction' | 'PageID' | 'LayerID'>;
       }
     | { Type: 'align_nodes'; NodeIDs: string[]; Alignment: DiagramAlignment }
@@ -87,53 +72,28 @@ export type DiagramOperationErrorCode =
     | 'batch-limit-exceeded' | 'validation-failed';
 
 export interface DiagramOperationOptions {
-    ExpectedRevision?: string;
-    CanEdit?: boolean;
-    ReservedIDs?: Iterable<string>;
-    AllowReservedIDs?: boolean;
-    MaxOperations?: number;
-    MaxTokens?: number;
+    ExpectedRevision?: string; CanEdit?: boolean; ReservedIDs?: Iterable<string>; AllowReservedIDs?: boolean;
+    MaxOperations?: number; MaxTokens?: number;
     AuthorizeOperation?: (operation: DiagramOperation, index: number, stagedDocument: DiagramDocument) => string | null | undefined;
     AllocateID?: (prefix: DiagramIdPrefix, tempID?: string) => string;
 }
-
 export interface DiagramOperationCandidate {
-    Success: true;
-    BaseRevision: string;
-    Revision: string;
-    Document: DiagramDocument;
-    Inverse: DiagramOperation[];
-    AllocatedIDs: Record<string, string>;
-    AddedIDs: string[];
-    ChangedIDs: string[];
-    RemovedIDs: string[];
-    OperationsExecuted: number;
-    Warnings: string[];
+    Success: true; BaseRevision: string; Revision: string; Document: DiagramDocument; Inverse: DiagramOperation[];
+    AllocatedIDs: Record<string, string>; AddedIDs: string[]; ChangedIDs: string[]; RemovedIDs: string[];
+    OperationsExecuted: number; Warnings: string[];
 }
-
 export interface DiagramOperationFailure {
-    Success: false;
-    Code: DiagramOperationErrorCode;
-    Message: string;
-    FailedIndex: number;
-    Revision: string;
-    ChangedIDs?: string[];
+    Success: false; Code: DiagramOperationErrorCode; Message: string; FailedIndex: number; Revision: string; ChangedIDs?: string[];
 }
-
 export type DiagramOperationResult = DiagramOperationCandidate | DiagramOperationFailure;
 export interface DiagramCommitOptions { BaseDocument?: DiagramDocument; MaxTokens?: number; }
 
 class OperationError extends Error {
     public constructor(public readonly Code: DiagramOperationErrorCode, message: string) { super(message); }
 }
-
 interface OpStage {
-    doc: DiagramDocument;
-    tempIDs: DiagramIdMap<string>;
-    allocatedIDs: Record<string, string>;
-    retiredIDs: DiagramIdSet;
-    warnings: string[];
-    options: DiagramOperationOptions;
+    doc: DiagramDocument; tempIDs: DiagramIdMap<string>; allocatedIDs: Record<string, string>;
+    retiredIDs: DiagramIdSet; warnings: string[]; options: DiagramOperationOptions;
 }
 
 const UNSAFE = new Set(['__proto__', 'constructor', 'prototype']);
@@ -159,10 +119,7 @@ const PAGE_KEYS = new Set(['Name', 'Order', 'Size', 'BackgroundToken']);
 const LAYER_KEYS = new Set(['PageID', 'Name', 'Order', 'Visible', 'Locked']);
 const DOC_KEYS = new Set(['Title', 'Description', 'Direction', 'DefaultRouting', 'GridSize', 'Preset', 'Theme', 'SemanticModel', 'Metadata']);
 
-function fail(code: DiagramOperationErrorCode, message: string): never {
-    throw new OperationError(code, message);
-}
-
+function fail(code: DiagramOperationErrorCode, message: string): never { throw new OperationError(code, message); }
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const ref = (s: OpStage, id: string): string => s.tempIDs.Get(id) ?? id;
 const optRef = (s: OpStage, id: string | null | undefined): string | null | undefined => (id ? ref(s, id) : id);
@@ -180,18 +137,13 @@ function canonicalStringify(value: unknown): string {
     if (value === null || typeof value !== 'object') return JSON.stringify(value);
     if (Array.isArray(value)) return '[' + value.map(canonicalStringify).join(',') + ']';
     const rec = value as Record<string, unknown>;
-    const entries = Object.keys(rec)
-        .filter((k) => rec[k] !== undefined)
-        .sort()
-        .map((k) => `${JSON.stringify(k)}:${canonicalStringify(rec[k])}`);
-    return '{' + entries.join(',') + '}';
+    return '{' + Object.keys(rec).filter((k) => rec[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonicalStringify(rec[k])}`).join(',') + '}';
 }
 
 /** Computes a deterministic 128-bit canonical revision hash over the normalized v2 wire document. */
 export function ComputeDiagramRevision(doc: DiagramDocument, maxTokens?: number): string {
     const normalized = NormalizeDiagramDocument(doc, { wire: true, maxTokens });
-    const canonicalDoc = normalized.Annotations?.length ? normalized : { ...normalized, Annotations: undefined };
-    const text = canonicalStringify(canonicalDoc);
+    const text = canonicalStringify(normalized.Annotations?.length ? normalized : { ...normalized, Annotations: undefined });
     const mask = 0xffffffffffffffffn;
     const prime = 0x00000100000001b3n;
     let h1 = 0xcbf29ce484222325n;
@@ -207,8 +159,7 @@ export function ComputeDiagramRevision(doc: DiagramDocument, maxTokens?: number)
 function allIds(doc: DiagramDocument): DiagramIdSet {
     return new DiagramIdSet([
         doc.ID, ...(doc.Pages ?? []).map((p) => p.ID), ...(doc.Layers ?? []).map((l) => l.ID),
-        ...doc.Nodes.map((n) => n.ID), ...doc.Edges.map((e) => e.ID), ...doc.Groups.map((g) => g.ID),
-        ...(doc.Annotations ?? []).map((a) => a.ID),
+        ...doc.Nodes.map((n) => n.ID), ...doc.Edges.map((e) => e.ID), ...doc.Groups.map((g) => g.ID), ...(doc.Annotations ?? []).map((a) => a.ID),
     ]);
 }
 
@@ -229,9 +180,7 @@ function allocateId(stage: OpStage, prefix: DiagramIdPrefix, explicitID?: string
     if (tempID !== undefined) {
         if (!validId(tempID)) fail('invalid-operation', `Invalid TempID "${String(tempID)}"`);
         if (stage.tempIDs.Has(tempID) || used.Has(tempID)) fail('duplicate-id', `Duplicate TempID "${tempID}"`);
-        if (explicitID !== undefined && !DiagramIdsEqual(explicitID, tempID)) {
-            fail('invalid-operation', 'Cannot supply both TempID and a different ID');
-        }
+        if (explicitID !== undefined && !DiagramIdsEqual(explicitID, tempID)) fail('invalid-operation', 'Cannot supply both TempID and a different ID');
         const id = pick();
         stage.tempIDs.Set(tempID, id);
         stage.allocatedIDs[tempID] = id;
@@ -267,8 +216,8 @@ function resolvePlacement(doc: DiagramDocument, reqPage?: string, reqLayer?: str
     if (!page) fail('invalid-placement', `Unknown page "${String(reqPage)}"`);
     if (layer && !DiagramIdsEqual(layer.PageID, page.ID)) fail('invalid-placement', `Layer "${layer.ID}" is not on page "${page.ID}"`);
     const layers = doc.Layers!.filter((l) => DiagramIdsEqual(l.PageID, page.ID));
-    const inheritedLayer = inherited?.LayerID && DiagramIdsEqual(inherited.PageID, page.ID) ? findLayer(doc, inherited.LayerID) : undefined;
-    const target = layer ?? inheritedLayer ?? layers.find((l) => l.Visible && !l.Locked) ?? layers.find((l) => !l.Locked);
+    const inheritedL = inherited?.LayerID && DiagramIdsEqual(inherited.PageID, page.ID) ? findLayer(doc, inherited.LayerID) : undefined;
+    const target = layer ?? inheritedL ?? layers.find((l) => l.Visible && !l.Locked) ?? layers.find((l) => !l.Locked);
     if (!target) fail('locked', `No unlocked layer available on page "${page.ID}"`);
     assertLayerUnlocked(doc, target.ID, 'destination');
     return { PageID: page.ID, LayerID: target.ID };
@@ -278,9 +227,7 @@ function checkPatch(patch: unknown, allowed: ReadonlySet<string>, allowId = fals
     if (!isRecord(patch)) fail('invalid-operation', 'Payload must be a plain object');
     for (const key of Object.keys(patch)) {
         if (UNSAFE.has(key)) fail('invalid-operation', `Unsafe property "${key}"`);
-        if ((!allowId || key !== 'ID') && (IMMUTABLE.has(key) || key.startsWith('__mj_'))) {
-            fail('immutable-field', `Field "${key}" is immutable`);
-        }
+        if ((!allowId || key !== 'ID') && (IMMUTABLE.has(key) || key.startsWith('__mj_'))) fail('immutable-field', `Field "${key}" is immutable`);
         if (!(allowId && key === 'ID') && !allowed.has(key)) fail('invalid-operation', `Unsupported field "${key}"`);
     }
     return { ...patch };
@@ -313,18 +260,13 @@ function updatePlaced(
     const prior: Record<string, unknown> = {};
     if (Object.hasOwn(patch, 'PageID') || Object.hasOwn(patch, 'LayerID')) {
         const reqP = Object.hasOwn(patch, 'PageID')
-            ? (typeof patch.PageID === 'string' ? ref(stage, patch.PageID) : fail('invalid-placement', 'PageID cannot be cleared'))
-            : undefined;
+            ? (typeof patch.PageID === 'string' ? ref(stage, patch.PageID) : fail('invalid-placement', 'PageID cannot be cleared')) : undefined;
         const reqL = Object.hasOwn(patch, 'LayerID')
-            ? (typeof patch.LayerID === 'string' ? ref(stage, patch.LayerID) : fail('invalid-placement', 'LayerID cannot be cleared'))
-            : undefined;
+            ? (typeof patch.LayerID === 'string' ? ref(stage, patch.LayerID) : fail('invalid-placement', 'LayerID cannot be cleared')) : undefined;
         const next = resolvePlacement(stage.doc, reqP ?? (reqL ? undefined : item.PageID), reqL);
-        prior.PageID = item.PageID;
-        prior.LayerID = item.LayerID;
-        item.PageID = next.PageID;
-        item.LayerID = next.LayerID;
-        delete patch.PageID;
-        delete patch.LayerID;
+        prior.PageID = item.PageID; prior.LayerID = item.LayerID;
+        item.PageID = next.PageID; item.LayerID = next.LayerID;
+        delete patch.PageID; delete patch.LayerID;
     }
     Object.assign(prior, applyFields(item as unknown as Record<string, unknown>, patch));
     if (type !== 'update_edge' && !wasLocked && item.Locked === true && Object.keys(prior).some((k) => k !== 'Locked')) {
@@ -375,12 +317,8 @@ function applyNodeOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_
         const groupID = optRef(stage, raw.GroupID);
         const parent = groupID ? stage.doc.Groups.find((g) => DiagramIdsEqual(g.ID, groupID)) : undefined;
         if (groupID && !parent) fail('invalid-reference', `Missing group "${groupID}"`);
-        const placement = resolvePlacement(
-            stage.doc, optRef(stage, raw.PageID) ?? undefined, optRef(stage, raw.LayerID) ?? undefined, parent,
-        );
-        if (parent && !DiagramIdsEqual(parent.LayerID, placement.LayerID)) {
-            fail('invalid-placement', `Node "${id}" must share layer with group "${parent.ID}"`);
-        }
+        const placement = resolvePlacement(stage.doc, optRef(stage, raw.PageID) ?? undefined, optRef(stage, raw.LayerID) ?? undefined, parent);
+        if (parent && !DiagramIdsEqual(parent.LayerID, placement.LayerID)) fail('invalid-placement', `Node "${id}" must share layer with group`);
         const node: DiagramNode = {
             ...raw, ID: id, Kind: raw.Kind ?? 'process', Ports: raw.Ports ?? [], GroupID: groupID,
             TargetPageID: optRef(stage, raw.TargetPageID) ?? undefined, ...placement,
@@ -427,10 +365,7 @@ function applyEdgeOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_
         const tgt = stage.doc.Nodes.find((n) => DiagramIdsEqual(n.ID, ref(stage, raw.TargetNodeID)));
         if (!src || !tgt) fail('invalid-reference', `Edge "${id}" references missing endpoint`);
         if (!DiagramIdsEqual(src.PageID, tgt.PageID)) fail('invalid-placement', `Edge "${id}" cannot span pages`);
-        const preferred = [src.LayerID, tgt.LayerID].find((l) => {
-            const layer = findLayer(stage.doc, l);
-            return layer?.Visible && !layer.Locked;
-        });
+        const preferred = [src.LayerID, tgt.LayerID].find((l) => { const layer = findLayer(stage.doc, l); return layer?.Visible && !layer.Locked; });
         const placement = resolvePlacement(stage.doc, optRef(stage, raw.PageID) ?? src.PageID, optRef(stage, raw.LayerID) ?? preferred);
         stage.doc.Edges.push({ ...raw, ID: id, SourceNodeID: src.ID, TargetNodeID: tgt.ID, ...placement });
         return [{ Type: 'delete_edge', EdgeID: id }];
@@ -477,13 +412,9 @@ function applyGroupOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add
             if (n) { assertMutable(stage.doc, n); memberNodes.push(n); }
             else { assertMutable(stage.doc, g!); memberGroups.push(g!); }
         }
-        const placement = resolvePlacement(
-            stage.doc, optRef(stage, raw.PageID) ?? undefined, optRef(stage, raw.LayerID) ?? undefined,
-            parent ?? memberNodes[0] ?? memberGroups[0],
-        );
-        if (parent && !DiagramIdsEqual(parent.LayerID, placement.LayerID)) {
-            fail('invalid-placement', `Group "${id}" must share layer with parent "${parent.ID}"`);
-        }
+        const inherited = parent ?? memberNodes[0] ?? memberGroups[0];
+        const placement = resolvePlacement(stage.doc, optRef(stage, raw.PageID) ?? undefined, optRef(stage, raw.LayerID) ?? undefined, inherited);
+        if (parent && !DiagramIdsEqual(parent.LayerID, placement.LayerID)) fail('invalid-placement', `Group "${id}" must share layer with parent`);
         for (const m of [...memberNodes, ...memberGroups]) {
             if (!DiagramIdsEqual(m.LayerID, placement.LayerID)) fail('invalid-placement', `Member "${m.ID}" is on a different layer`);
         }
@@ -491,10 +422,7 @@ function applyGroupOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add
         stage.doc.Groups.push(group);
         checkNoGroupCycle(stage.doc, id, parentID);
         const memberRestores: DiagramOperation[] = [];
-        for (const n of memberNodes) {
-            memberRestores.push({ Type: 'update_node', NodeID: n.ID, Changes: { GroupID: n.GroupID } });
-            n.GroupID = id;
-        }
+        for (const n of memberNodes) { memberRestores.push({ Type: 'update_node', NodeID: n.ID, Changes: { GroupID: n.GroupID } }); n.GroupID = id; }
         for (const g of memberGroups) {
             memberRestores.push({ Type: 'update_group', GroupID: g.ID, Changes: { ParentGroupID: g.ParentGroupID } });
             g.ParentGroupID = id;
@@ -554,9 +482,7 @@ function deleteGroup(stage: OpStage, group: DiagramGroup, mode: 'ungroup' | 'del
     const incident = stage.doc.Edges.filter((e) => nodeIds.Has(e.SourceNodeID) || nodeIds.Has(e.TargetNodeID));
     for (const item of [...orderedGroups, ...memberNodes]) assertMutable(stage.doc, item);
     for (const e of incident) assertLayerUnlocked(stage.doc, e.LayerID, e.ID);
-    const removed = new DiagramIdSet([
-        ...orderedGroups.map((g) => g.ID), ...memberNodes.map((n) => n.ID), ...incident.map((e) => e.ID),
-    ]);
+    const removed = new DiagramIdSet([...orderedGroups.map((g) => g.ID), ...memberNodes.map((n) => n.ID), ...incident.map((e) => e.ID)]);
     const restores = cleanupReferences(stage, removed);
     const savedG = CloneDiagramValue(orderedGroups);
     const savedN = CloneDiagramValue(memberNodes);
@@ -636,18 +562,13 @@ function relocateItems(
     for (const e of edges) assertLayerUnlocked(stage.doc, e.LayerID, e.ID);
     const restores: DiagramOperation[] = [];
     const move = <T extends { ID: string; PageID?: string; LayerID?: string }>(
-        items: T[],
-        type: 'update_group' | 'update_node' | 'update_edge' | 'update_annotation',
-        idKey: 'GroupID' | 'NodeID' | 'EdgeID' | 'AnnotationID',
+        items: T[], type: 'update_group' | 'update_node' | 'update_edge' | 'update_annotation', idKey: 'GroupID' | 'NodeID' | 'EdgeID' | 'AnnotationID',
     ) => {
         for (const item of items) {
             const changes: Record<string, unknown> = { LayerID: item.LayerID, ...(dest.PageID && { PageID: item.PageID }) };
             if (type === 'update_annotation' && dest.PageID) {
                 const a = item as unknown as DiagramAnnotation;
-                if (a.Anchor) {
-                    changes.Anchor = CloneDiagramValue(a.Anchor);
-                    a.Anchor.PageID = dest.PageID;
-                }
+                if (a.Anchor) { changes.Anchor = CloneDiagramValue(a.Anchor); a.Anchor.PageID = dest.PageID; }
             }
             restores.push({ Type: type, [idKey]: item.ID, Changes: changes } as DiagramOperation);
             if (dest.PageID) item.PageID = dest.PageID;
@@ -667,15 +588,10 @@ function applyPageOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_
         const pageID = allocateId(stage, 'page', raw.ID, op.TempID);
         stage.doc.Pages!.push({ ...raw, ID: pageID });
         const lRaw = op.DefaultLayer
-            ? (CopyDiagramData({ v: checkPatch(op.DefaultLayer, LAYER_KEYS, true) }) as { v: Omit<DiagramNewLayer, 'PageID'> }).v
-            : undefined;
+            ? (CopyDiagramData({ v: checkPatch(op.DefaultLayer, LAYER_KEYS, true) }) as { v: Omit<DiagramNewLayer, 'PageID'> }).v : undefined;
         const layer: DiagramLayer = {
-            ID: allocateId(stage, 'layer', lRaw?.ID, op.DefaultLayerTempID),
-            PageID: pageID,
-            Name: lRaw?.Name ?? 'Layer 1',
-            Order: lRaw?.Order ?? 0,
-            Visible: lRaw?.Visible ?? true,
-            Locked: lRaw?.Locked ?? false,
+            ID: allocateId(stage, 'layer', lRaw?.ID, op.DefaultLayerTempID), PageID: pageID,
+            Name: lRaw?.Name ?? 'Layer 1', Order: lRaw?.Order ?? 0, Visible: lRaw?.Visible ?? true, Locked: lRaw?.Locked ?? false,
         };
         stage.doc.Layers!.push(layer);
         return [
@@ -685,8 +601,7 @@ function applyPageOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_
     }
     const { Item: page, Index: idx } = requireById(stage.doc.Pages!, ref(stage, op.PageID), 'Page');
     if (op.Type === 'update_page') {
-        const prior = applyFields(page as unknown as Record<string, unknown>, checkPatch(op.Changes, PAGE_KEYS));
-        return [{ Type: 'update_page', PageID: page.ID, Changes: prior }];
+        return [{ Type: 'update_page', PageID: page.ID, Changes: applyFields(page as unknown as Record<string, unknown>, checkPatch(op.Changes, PAGE_KEYS)) }];
     }
     if (stage.doc.Pages!.length <= 1) fail('last-page', 'Cannot delete the last page');
     const pageLayers = stage.doc.Layers!.filter((l) => DiagramIdsEqual(l.PageID, page.ID));
@@ -712,9 +627,7 @@ function applyPageOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_
             restores.push({ Type: 'update_node', NodeID: r.ID, Changes: { TargetPageID: r.TargetPageID } });
             r.TargetPageID = dest.PageID;
         }
-    } else if (extRefs.length) {
-        fail('invalid-reference', `Page "${page.ID}" is targeted by page-reference "${extRefs[0]!.ID}"`);
-    }
+    } else if (extRefs.length) fail('invalid-reference', `Page "${page.ID}" is targeted by page-reference "${extRefs[0]!.ID}"`);
     const savedPage = CloneDiagramValue(page);
     const [firstLayer, ...extraLayers] = CloneDiagramValue(pageLayers);
     stage.doc.Pages!.splice(idx, 1);
@@ -738,9 +651,7 @@ function applyLayerOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'ups
             if (!DiagramIdsEqual(existing.PageID, pageID)) fail('immutable-field', 'Cannot move layer across pages');
             const prior = CloneDiagramValue(existing);
             const otherChanged = raw.Name !== existing.Name || raw.Order !== existing.Order || raw.Visible !== existing.Visible;
-            if (existing.Locked && !(raw.Locked === false && !otherChanged)) {
-                fail('locked', `Cannot modify locked layer "${existing.ID}" other than unlocking it`);
-            }
+            if (existing.Locked && !(raw.Locked === false && !otherChanged)) fail('locked', `Cannot modify locked layer "${existing.ID}"`);
             Object.assign(existing, { Name: raw.Name, Order: raw.Order, Visible: raw.Visible, Locked: raw.Locked });
             return !prior.Locked && existing.Locked && otherChanged
                 ? [{ Type: 'upsert_layer', Layer: { ...CloneDiagramValue(existing), Locked: false } }, { Type: 'upsert_layer', Layer: prior }]
@@ -755,9 +666,7 @@ function applyLayerOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'ups
         ];
     }
     const layer = assertLayerUnlocked(stage.doc, ref(stage, op.LayerID), 'layer');
-    if (stage.doc.Layers!.filter((l) => DiagramIdsEqual(l.PageID, layer.PageID)).length <= 1) {
-        fail('last-layer', `Cannot delete last layer on page "${layer.PageID}"`);
-    }
+    if (stage.doc.Layers!.filter((l) => DiagramIdsEqual(l.PageID, layer.PageID)).length <= 1) fail('last-layer', 'Cannot delete last layer on page');
     const onLayer = (item: { LayerID?: string }) => DiagramIdsEqual(item.LayerID, layer.ID);
     const restores: DiagramOperation[] = [];
     if ([...stage.doc.Nodes, ...stage.doc.Edges, ...stage.doc.Groups, ...(stage.doc.Annotations ?? [])].some(onLayer)) {
@@ -789,14 +698,9 @@ function applyMoveOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'move
     const movedG = new DiagramIdSet();
     const movedN = new DiagramIdSet();
     const explicitE = new DiagramIdSet();
-
-    const moveEntries = <T extends { ID: string; LayerID?: string; Locked?: boolean; Position: DiagramPoint }>(
-        entries: Record<string, DiagramPoint> | undefined,
-        list: T[],
-        label: string,
-        prior: Record<string, DiagramPoint>,
-        deltas?: DiagramIdMap<DiagramPoint>,
-        moved?: DiagramIdSet,
+    const moveMap = <T extends { ID: string; LayerID?: string; Locked?: boolean; Position: DiagramPoint }>(
+        entries: Record<string, DiagramPoint> | undefined, list: T[], label: string, prior: Record<string, DiagramPoint>,
+        deltas?: DiagramIdMap<DiagramPoint>, moved?: DiagramIdSet,
     ) => {
         for (const [rawID, rawPt] of Object.entries(entries ?? {})) {
             const item = requireById(list, ref(stage, rawID), label).Item;
@@ -808,9 +712,9 @@ function applyMoveOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'move
             moved?.Add(item.ID);
         }
     };
-    moveEntries(op.GroupPositions, stage.doc.Groups, 'Group', priorG, gDeltas, movedG);
-    moveEntries(op.NodePositions, stage.doc.Nodes, 'Node', priorN, nDeltas, movedN);
-    moveEntries(op.AnnotationPositions, stage.doc.Annotations ?? [], 'Annotation', priorA);
+    moveMap(op.GroupPositions, stage.doc.Groups, 'Group', priorG, gDeltas, movedG);
+    moveMap(op.NodePositions, stage.doc.Nodes, 'Node', priorN, nDeltas, movedN);
+    moveMap(op.AnnotationPositions, stage.doc.Annotations ?? [], 'Annotation', priorA);
     for (const [rawID, pts] of Object.entries(op.EdgeWaypoints ?? {})) {
         const e = requireById(stage.doc.Edges, ref(stage, rawID), 'Edge').Item;
         assertLayerUnlocked(stage.doc, e.LayerID, e.ID);
@@ -832,21 +736,14 @@ function applyMoveOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'move
               ...(Object.keys(priorA).length && { AnnotationPositions: priorA }),
               ...(Object.keys(priorW).length && { EdgeWaypoints: priorW }),
               IncludeGroupMembers: false,
-          }]
-        : [];
+          }] : [];
     return [...moveBack, ...extra];
 }
 
 function cascadeGroupMove(
-    stage: OpStage,
-    gDeltas: DiagramIdMap<DiagramPoint>,
-    nDeltas: DiagramIdMap<DiagramPoint>,
-    movedG: DiagramIdSet,
-    movedN: DiagramIdSet,
-    explicitE: DiagramIdSet,
-    priorG: Record<string, DiagramPoint>,
-    priorN: Record<string, DiagramPoint>,
-    priorW: Record<string, DiagramPoint[]>,
+    stage: OpStage, gDeltas: DiagramIdMap<DiagramPoint>, nDeltas: DiagramIdMap<DiagramPoint>,
+    movedG: DiagramIdSet, movedN: DiagramIdSet, explicitE: DiagramIdSet,
+    priorG: Record<string, DiagramPoint>, priorN: Record<string, DiagramPoint>, priorW: Record<string, DiagramPoint[]>,
 ): void {
     const gMap = new DiagramIdMap<DiagramGroup>();
     for (const g of stage.doc.Groups) gMap.Set(g.ID, g);
@@ -908,8 +805,7 @@ function applyLayoutOp(
                       const g = requireById(stage.doc.Groups, ref(stage, rawID), 'Group').Item;
                       assertMutable(stage.doc, g);
                       return g.ID;
-                  }))
-                : undefined;
+                  })) : undefined;
             stage.doc.Groups = AutoSizeDiagramGroups(stage.doc, undefined, { PageID: pageID, LayerID: layerID, GroupIDs: groupSet });
         }
         return diffLayoutInverse(before, stage.doc);
@@ -922,17 +818,12 @@ function applyLayoutOp(
         assertMutable(stage.doc, n);
         return n;
     });
-    if (nodes.some((n) => !DiagramIdsEqual(n.PageID, nodes[0]!.PageID))) {
-        fail('invalid-placement', 'Cannot align or distribute nodes across pages');
-    }
+    if (nodes.some((n) => !DiagramIdsEqual(n.PageID, nodes[0]!.PageID))) fail('invalid-placement', 'Cannot align or distribute across pages');
     const moved = op.Type === 'align_nodes' ? AlignDiagramNodes(nodes, op.Alignment) : DistributeDiagramNodes(nodes, op.Axis);
     const prior: Record<string, DiagramPoint> = {};
     for (const n of nodes) {
         const next = moved.get(n.ID);
-        if (next && (next.X !== n.Position.X || next.Y !== n.Position.Y)) {
-            prior[n.ID] = { ...n.Position };
-            n.Position = next;
-        }
+        if (next && (next.X !== n.Position.X || next.Y !== n.Position.Y)) { prior[n.ID] = { ...n.Position }; n.Position = next; }
     }
     return Object.keys(prior).length ? [{ Type: 'move_elements', NodePositions: prior, IncludeGroupMembers: false }] : [];
 }
@@ -995,18 +886,14 @@ export function ComputeDiagramOperationCandidate(
     const baseDoc = NormalizeDiagramDocument(document, { wire: true, maxTokens: options.MaxTokens });
     const baseRevision = ComputeDiagramRevision(baseDoc, options.MaxTokens);
     const maxOps = options.MaxOperations ?? DEFAULT_MAX_OPERATIONS_PER_BATCH;
-    if (!Array.isArray(operations)) {
-        return { Success: false, Code: 'invalid-operation', Message: 'Operations must be an array', FailedIndex: -1, Revision: baseRevision };
-    }
+    if (!Array.isArray(operations)) return { Success: false, Code: 'invalid-operation', Message: 'Operations must be an array', FailedIndex: -1, Revision: baseRevision };
     if (!Number.isSafeInteger(maxOps) || maxOps < 1 || operations.length > maxOps) {
         return { Success: false, Code: 'batch-limit-exceeded', Message: `Batch exceeds limit of ${maxOps}`, FailedIndex: -1, Revision: baseRevision };
     }
     if (options.ExpectedRevision !== undefined && options.ExpectedRevision !== baseRevision) {
         return { Success: false, Code: 'stale-revision', Message: `Expected revision "${options.ExpectedRevision}" != "${baseRevision}"`, FailedIndex: -1, Revision: baseRevision };
     }
-    if (options.CanEdit === false) {
-        return { Success: false, Code: 'permission-denied', Message: 'Editing permission denied', FailedIndex: -1, Revision: baseRevision };
-    }
+    if (options.CanEdit === false) return { Success: false, Code: 'permission-denied', Message: 'Editing permission denied', FailedIndex: -1, Revision: baseRevision };
     const retiredIDs = allIds(baseDoc);
     if (options.ReservedIDs) for (const id of options.ReservedIDs) retiredIDs.Add(id);
     const stage: OpStage = { doc: CloneDiagramValue(baseDoc), tempIDs: new DiagramIdMap(), allocatedIDs: {}, retiredIDs, warnings: [], options };
@@ -1022,9 +909,7 @@ export function ComputeDiagramOperationCandidate(
         }
     }
     let finalDoc: DiagramDocument;
-    try {
-        finalDoc = NormalizeDiagramDocument(stage.doc, { wire: true, maxTokens: options.MaxTokens });
-    } catch (error) {
+    try { finalDoc = NormalizeDiagramDocument(stage.doc, { wire: true, maxTokens: options.MaxTokens }); } catch (error) {
         return {
             Success: false, Code: 'validation-failed', Message: error instanceof Error ? error.message : String(error),
             FailedIndex: operations.length > 0 ? operations.length - 1 : -1, Revision: baseRevision,
@@ -1055,28 +940,17 @@ export function CommitDiagramOperationCandidate(
     }
     const verified = NormalizeDiagramDocument(candidate.Document, { wire: true, maxTokens: options.MaxTokens });
     if (ComputeDiagramRevision(verified, options.MaxTokens) !== candidate.Revision) {
-        return {
-            Success: false, Code: 'validation-failed', Message: 'Candidate document does not match candidate revision',
-            FailedIndex: -1, Revision: liveRevision,
-        };
+        return { Success: false, Code: 'validation-failed', Message: 'Candidate document does not match candidate revision', FailedIndex: -1, Revision: liveRevision };
     }
     return { ...candidate, Document: verified, Inverse: CloneDiagramValue(candidate.Inverse), AllocatedIDs: { ...candidate.AllocatedIDs } };
 }
 
 /** Convenience wrapper staging and validating an atomic sequence of native diagram operations. */
-export function ApplyDiagramOperations(
-    document: DiagramDocument,
-    operations: readonly DiagramOperation[],
-    options?: DiagramOperationOptions,
-): DiagramOperationResult {
+export function ApplyDiagramOperations(document: DiagramDocument, operations: readonly DiagramOperation[], options?: DiagramOperationOptions): DiagramOperationResult {
     return ComputeDiagramOperationCandidate(document, operations, options);
 }
 
 /** Convenience wrapper staging and validating a single native diagram operation. */
-export function ApplyDiagramOperation(
-    document: DiagramDocument,
-    operation: DiagramOperation,
-    options?: DiagramOperationOptions,
-): DiagramOperationResult {
+export function ApplyDiagramOperation(document: DiagramDocument, operation: DiagramOperation, options?: DiagramOperationOptions): DiagramOperationResult {
     return ComputeDiagramOperationCandidate(document, [operation], options);
 }
