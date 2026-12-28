@@ -274,3 +274,7 @@ Test suites cover every module:
 - [`@memberjunction/server`](../MJServer/) — MJServer that loads and manages extensions
 - [`@memberjunction/ai-agents`](../AI/Agents/) — Agent execution engine (`AgentRunner`)
 - [`@memberjunction/ai-core-plus`](../AI/CorePlus/) — Agent types and execution result structures
+
+### PowerPoint attachment images
+
+Set `MJ_SLIDES_ASSET_ORIGINS` to comma-separated HTTPS origins such as `https://media.example.org,https://logos.example.org` to embed approved remote photos and logos. Use trusted media hosts only. Requests omit credentials and reject redirects. With no configured origins, attachments use embedded images only and describe omitted media in the file description.

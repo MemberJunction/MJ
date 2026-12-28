@@ -33,6 +33,7 @@ export class StubArtifactEmbedFrameComponent {
   @Input() FrozenSnapshot: FrozenBlockSnapshot | null = null;
   @Input() SnapshotVerified: boolean | null = null;
   @Input() PresentationMode = false;
+  @Input() public IsSlideSlot = false;
   @Input() Editable = false;
   @Input() ShowHeader = true;
   @Input() Compact = false;

@@ -3,6 +3,7 @@
  */
 import '@angular/compiler';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { EncodeRgbaToPng } from '@memberjunction/export-engine';
 import { Injector, runInInjectionContext, ChangeDetectorRef } from '@angular/core';
 import {
   EntityInfo,
@@ -33,6 +34,10 @@ const SAMPLE_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 const SAMPLE_PNG_DATA_URI = `data:image/png;base64,${SAMPLE_PNG_BASE64}`;
 const SAMPLE_PNG_BYTES = Uint8Array.from(Buffer.from(SAMPLE_PNG_BASE64, 'base64'));
+
+// A complete 1×1 baseline JPEG, including SOF, scan and EOI markers.
+const SAMPLE_JPEG_BYTES = Uint8Array.from(Buffer.from(
+  '/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABQj/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCewFIh3//Z', 'base64'));
 
 const TEST_BRAND_ID = '11111111-1111-4111-8111-111111111101';
 const TEST_KIT_ID = '22222222-2222-4222-8222-222222222202';
@@ -361,7 +366,8 @@ describe('SlideDeckExportService — Standalone Offline HTML & Brand Kit Export'
     };
     const explicitBlock: DocumentBlockSpec = {
       BlockID: 'blk-custom-visual-1',
-      Kind: 'DashboardPart',
+      Kind: 'Artifact',
+      ArtifactType: 'Diagram',
       Mode: 'Live',
       Title: 'Custom KPI Visual',
     };
@@ -382,9 +388,15 @@ describe('SlideDeckExportService — Standalone Offline HTML & Brand Kit Export'
       },
     ];
 
+    const results = new Map<string, DocumentBlockExecutionResult>(
+      [whiteboardBlock, explicitBlock].map(block => [block.BlockID, {
+        BlockID: block.BlockID, Mode: block.Mode, Kind: block.Kind, ArtifactType: block.ArtifactType,
+        Success: true, Rows: [], Columns: [], TotalRowCount: 0, ArtifactContent: '{"Items":[]}',
+      }]),
+    );
     const pkg = exportService.ExportToStandaloneHtmlPackage(
       deck,
-      new Map(),
+      results,
       { ID: 'user-1', Name: 'Jordan Author' },
       {
         RasterizedImagesByBlockId: new Map<string, Uint8Array>([['blk-custom-visual-1', SAMPLE_PNG_BYTES]]),
@@ -503,6 +515,7 @@ describe('SlideDeckExportService — Standalone Offline HTML & Brand Kit Export'
       [
         { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowRead: true },
         { Name: 'PublicName', Type: 'nvarchar', AllowRead: true },
+        { Name: 'PublicCount', Type: 'decimal', AllowRead: true },
         { Name: 'PrivateMargin', Type: 'decimal', AllowRead: false },
       ],
     );
@@ -531,9 +544,10 @@ describe('SlideDeckExportService — Standalone Offline HTML & Brand Kit Export'
       ArtifactID: TEST_ARTIFACT_ID,
       Columns: [
         { Name: 'PublicName', DisplayName: 'Account', Type: 'nvarchar' },
+        { Name: 'PublicCount', DisplayName: 'Count', Type: 'decimal' },
         { Name: 'PrivateMargin', DisplayName: 'Margin', Type: 'decimal' },
       ],
-      Rows: [{ PublicName: 'Atlas Group', PrivateMargin: 'CONFIDENTIAL_98765' }],
+      Rows: [{ PublicName: 'Atlas Group', PublicCount: 12, PrivateMargin: 'CONFIDENTIAL_98765' }],
     });
 
     const flsBlock: DocumentBlockSpec = {
@@ -579,10 +593,11 @@ describe('SlideDeckExportService — Standalone Offline HTML & Brand Kit Export'
 
     // Allowed column renders, restricted column NEVER appears, and pre-rendered PNG bypass is suppressed
     expect(pkg.Html).toContain('Atlas Group');
+    expect(pkg.Html).toContain('class="mj-slide-chart-svg"');
     expect(pkg.Html).not.toContain('CONFIDENTIAL_98765');
     expect(pkg.Html).not.toContain(SAMPLE_PNG_DATA_URI);
     const frozenOut = SlideDeckEngine.Instance.ExtractRegionBlockSpec(pkg.FrozenDeck.Slides[0].Regions[0]);
-    expect(frozenOut?.FrozenSnapshot?.Columns.map((c) => c.Name)).toEqual(['PublicName']);
+    expect(frozenOut?.FrozenSnapshot?.Columns.map((c) => c.Name)).toEqual(['PublicName', 'PublicCount']);
   });
 
   it('DownloadStandaloneHtml triggers a text/html Blob download and normalizes the .html extension', async () => {
@@ -747,7 +762,7 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
     URL.createObjectURL = vi.fn(() => 'blob:branded-offline');
     URL.revokeObjectURL = vi.fn();
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
-    const logoPngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x01]);
+    const logoPngBytes = SAMPLE_PNG_BYTES;
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(logoPngBytes, {
         status: 200,
@@ -815,8 +830,8 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
       ],
     };
 
-    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
-    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+    const pngBytes = SAMPLE_PNG_BYTES;
+    const jpegBytes = SAMPLE_JPEG_BYTES;
     const requestedUrls: string[] = [];
 
     const mockFetch: typeof fetch = vi.fn(async (input: string | URL | Request): Promise<Response> => {
@@ -844,7 +859,7 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
       return new Response('Not Found', { status: 404 });
     });
 
-    const preSuppliedDataUri = 'data:image/png;base64,iVBORw0KGgo=';
+    const preSuppliedDataUri = SAMPLE_PNG_DATA_URI;
     const pkg = await exportService.ExportToStandaloneHtmlPackageAsync(deck, new Map(), null, {
       StrictOffline: true,
       AutoInlineExternalAssets: true,
@@ -871,8 +886,8 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
 
   it('rejects spoofed/mismatched MIME bytes, enforces concurrency & total byte budgets, streams oversized bodies, and rejects non-PNG raster inputs', async () => {
     const localExport = new SlideDeckExportService();
-    const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
-    const validJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+    const validPng = SAMPLE_PNG_BYTES;
+    const validJpeg = SAMPLE_JPEG_BYTES;
 
     // 1. Spoofed image/png header with SVG bytes AND mismatched image/png header with JPEG bytes are both rejected
     const spoofedSvgUrl = 'https://cdn.northstar.example/spoofed-svg.png';
@@ -880,8 +895,8 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
     const over1MiBUrl = 'https://cdn.northstar.example/large-photo.png';
     const streamTooBigUrl = 'https://cdn.northstar.example/stream-too-big.png';
 
-    const over1MiBPng = new Uint8Array(900 * 1024); // ~1.2 MiB base64 (> 1 MiB persisted cap, < 5 MiB offline cap)
-    over1MiBPng.set(validPng, 0);
+    // ~1.2 MiB base64 (> 1 MiB persisted cap, < 5 MiB offline cap).
+    const over1MiBPng = new Uint8Array(EncodeRgbaToPng(480, 480, new Uint8Array(480 * 480 * 4)));
 
     const deck: SlideDeckSpec = {
       ...SlideDeckEngine.Instance.CreateDefaultDeck('Hardening Test', 'deck-harden'),
@@ -974,14 +989,12 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
       peakConcurrency = Math.max(peakConcurrency, activeFetches);
       await new Promise((r) => setTimeout(r, 15));
       activeFetches--;
-      const body = new Uint8Array(60);
-      body.set(validPng, 0);
-      return new Response(body, { status: 200, headers: { 'content-type': 'image/png' } });
+      return new Response(validPng, { status: 200, headers: { 'content-type': 'image/png' } });
     });
     const budgeted = await localExport.ResolveOfflineAssetsAsDataUris(budgetDeck, {
       FetchImpl: budgetFetch,
       MaxConcurrency: 2,
-      MaxTotalBytes: 120,
+      MaxTotalBytes: 2 * validPng.byteLength,
     });
     expect(peakConcurrency).toBeLessThanOrEqual(2);
     expect(budgeted.size).toBe(2);
@@ -1089,6 +1102,7 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
     const comp = createComponent({ deck });
 
     const asyncSpy = vi.spyOn(comp, 'OnExportPptxAsync').mockResolvedValue({
+      Warnings: [],
       Bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
       FrozenDeck: deck,
       SlideCount: 3,
@@ -1102,19 +1116,37 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
     comp.ngOnDestroy();
   });
 
+  it.each(['logo variant', 'photo'])('H11 routes a remote %s to asynchronous PPTX export even with a primary PNG', async kind => {
+    const deck = SlideDeckEngine.Instance.CreateDefaultDeck();
+    deck.Theme.LogoDataUri = SAMPLE_PNG_DATA_URI;
+    if (kind === 'logo variant') {
+      deck.Theme.LogoVariants = { ForDarkSurface: 'https://cdn.example/dark.png' };
+    } else {
+      const photo = SlideDeckEngine.Instance.CreateSlide('FullBleedImage');
+      photo.Regions[0].ImageUrl = 'https://cdn.example/photo.png';
+      deck.Slides.push(photo);
+    }
+    const comp = createComponent({ deck });
+    const pkg = { Warnings: [], Bytes: SAMPLE_PNG_BYTES, FrozenDeck: deck, SlideCount: deck.Slides.length, FrozenBlockCount: 0 };
+    const asyncExport = vi.spyOn(comp, 'OnExportPptxAsync').mockResolvedValue(pkg);
+    const syncExport = vi.spyOn(comp, 'OnExportPptx').mockReturnValue(pkg);
+    try {
+      await comp.RunExport('pptx');
+      expect(asyncExport).toHaveBeenCalledTimes(1);
+      expect(syncExport).not.toHaveBeenCalled();
+    } finally {
+      comp.ngOnDestroy();
+    }
+  });
+
   it('prioritizes Master.LogoUrl under tight MaxTotalBytes and counts ExistingEmbedMap bytes toward the budget', async () => {
     const localExport = new SlideDeckExportService();
-    const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
+    const validPng = SAMPLE_PNG_BYTES;
     const logoUrl = 'https://cdn.northstar.example/priority-logo.png';
     const slideUrl = 'https://cdn.northstar.example/slide-photo.png';
     const preUrl = 'https://cdn.northstar.example/pre.png';
 
-    const makePngBytes = (len: number): Uint8Array<ArrayBuffer> => {
-      const buf = new Uint8Array(new ArrayBuffer(len));
-      buf.set(validPng, 0);
-      return buf;
-    };
-    const preDataUri = `data:image/png;base64,${Buffer.from(makePngBytes(40)).toString('base64')}`;
+    const preDataUri = SAMPLE_PNG_DATA_URI;
 
     const deck: SlideDeckSpec = {
       ...SlideDeckEngine.Instance.CreateDefaultDeck('Priority Budget', 'deck-priority'),
@@ -1138,15 +1170,15 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
     const mockFetch: typeof fetch = vi.fn(async (input: string | URL | Request): Promise<Response> => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       callOrder.push(url);
-      return new Response(makePngBytes(60), { status: 200, headers: { 'content-type': 'image/png' } });
+      return new Response(validPng, { status: 200, headers: { 'content-type': 'image/png' } });
     });
 
-    // Total budget 110 bytes: 40 (pre-supplied) + 60 (logo) = 100 <= 110; slide photo is fetched with a 10-byte cap and rejected at 60 bytes
+    // Leave ten bytes after accounting for the pre-supplied image and the fetched logo.
     const result = await localExport.ResolveOfflineAssetsAsDataUris(deck, {
       FetchImpl: mockFetch,
       ExistingEmbedMap: { [preUrl]: preDataUri },
-      MaxBytesPerAsset: 60,
-      MaxTotalBytes: 110,
+      MaxBytesPerAsset: validPng.byteLength,
+      MaxTotalBytes: validPng.byteLength * 2 + 10,
       MaxConcurrency: 2,
     });
 
@@ -1207,6 +1239,7 @@ describe('SlideDeckArtifactViewerComponent — Offline HTML Export & Brand Kit S
     comp.Deck = corruptDeck;
 
     const asyncPptxSpy = vi.spyOn(comp, 'OnExportPptxAsync').mockResolvedValue({
+      Warnings: [],
       Bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
       FrozenDeck: corruptDeck,
       SlideCount: 3,

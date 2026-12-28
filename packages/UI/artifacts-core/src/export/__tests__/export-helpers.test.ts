@@ -103,7 +103,9 @@ describe('document-export.util & slide-deck-export.util (L0 pure)', () => {
   });
 
   it('sniffs raster bytes, resolves offline deck assets, and builds printable slide HTML', async () => {
-    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    const pngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+    expect(SniffRasterMimeFromBytes(pngBytes.subarray(0, -12))).toBeNull();
     expect(SniffRasterMimeFromBytes(pngBytes)).toBe('image/png');
     expect(EncodePngBytesToDataUri(pngBytes)).toMatch(/^data:image\/png;base64,/);
 
@@ -125,4 +127,14 @@ describe('document-export.util & slide-deck-export.util (L0 pure)', () => {
     const pipeTable = ParseMarkdownPipeTable('| Col1 | Col2 |\n| --- | --- |\n| V1 | V2 |');
     expect(pipeTable).toEqual({ Headers: ['Col1', 'Col2'], Rows: [['V1', 'V2']] });
   });
+});
+
+it.each([
+  ['jpeg', '/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABQj/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCewFIh3//Z'],
+  ['gif', 'R0lGODlhAQABAIAAAExpcQAA/yH5BAUAAAAALAAAAAABAAEAAAICTAEAOw=='],
+  ['webp', 'UklGRjoAAABXRUJQVlA4IC4AAACQAQCdASoBAAEAAUAmJaACdLoAA5gA/vtV4/+lwf/S4P/pcH/pcH8bss4bpAAA']
+])('M07 checks %s dimension headers and rejects signature-only data', (format, encoded) => {
+  const bytes = Buffer.from(encoded, 'base64');
+  expect(SniffRasterMimeFromBytes(bytes)).toBe('image/' + format);
+  expect(SniffRasterMimeFromBytes(bytes.subarray(0, 12))).toBeNull();
 });

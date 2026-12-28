@@ -22,6 +22,8 @@ import {
   ExtractCollaboratorsFromAwareness,
   ExtractDocumentOutline,
   FilterDocumentSlashCommands,
+  HasStructuredSlideDeck,
+  HasYDocStructuredContent,
   HydrateYDocFromRoomResetPayload,
   MAX_RECONNECT_ATTEMPTS as CoreMaxReconnectAttempts,
   MERGE_CONFLICT_WARNING_MESSAGE as CoreMergeConflictWarningMessage,
@@ -33,6 +35,7 @@ import {
   ReadSharedSuggestionsFromYDoc,
   ReorderSlidesInYDoc,
   SanitizeAwarenessColor as CoreSanitizeAwarenessColor,
+  SyncContentTextFromSlideCrdt, SlideIdentityErrors,
   UpdateDeckMetaInYDoc,
   UpdateSlideInYDoc,
   UpdateSpreadsheetCellInYDoc,
@@ -940,7 +943,10 @@ const FROZEN_VERIFICATION_CACHE_MAX_SIZE = 200; // LRU cache ceiling for verifie
 export class DocumentCollaborationSession {
   public readonly ArtifactID: string;
   public Doc: Y.Doc;
-  public ContentText: Y.Text;
+  /** Slide JSON is derived locally. Only plain documents and sheets use the shared text directly. */
+  public get ContentText(): Y.Text {
+    return SyncContentTextFromSlideCrdt(this.Doc);
+  }
   public Awareness: awarenessProtocol.Awareness;
 
   private socket: WebSocket | null = null;
@@ -1276,11 +1282,10 @@ export class DocumentCollaborationSession {
     this.onMergeConflict = onMergeConflict;
     this.onDestroyed = onDestroyed;
     this.Doc = new Y.Doc();
-    this.ContentText = this.Doc.getText('content');
     if (initialContent && this.transport === 'local-only') {
       this.Doc.transact(() => {
-        this.ContentText.insert(0, initialContent);
         PopulateSlideDeckCrdt(this.Doc, initialContent);
+        this.Doc.getText('content').insert(0, initialContent);
         PopulateSpreadsheetCrdt(this.Doc, initialContent);
       }, 'init');
       this.seededInDoc = true;
@@ -1367,12 +1372,9 @@ export class DocumentCollaborationSession {
       if (doc !== this.Doc) {
         return;
       }
+      if (HasStructuredSlideDeck(doc)) SyncContentTextFromSlideCrdt(doc);
       if (origin === 'remote') {
-        if (
-          this.ContentText.length > 0 ||
-          doc.getArray<string>('slideOrder').length > 0 ||
-          doc.getMap<string>('worksheetsById').size > 0
-        ) {
+        if (HasYDocStructuredContent(doc)) {
           this.seededInDoc = true;
           this.hasCompletedInitialSync = true;
           this.setLiveSyncUnavailable(false);
@@ -1414,7 +1416,7 @@ export class DocumentCollaborationSession {
   private initUndoManager(doc: Y.Doc): void {
     this.destroyUndoManager();
     const scopes = [
-      this.ContentText,
+      doc.getText('content'),
       doc.getMap<string>('slidesById'),
       doc.getArray<string>('slideOrder'),
       doc.getMap<string>('deckMeta'),
@@ -1483,7 +1485,6 @@ export class DocumentCollaborationSession {
 
     const nextDoc = new Y.Doc();
     this.Doc = nextDoc;
-    this.ContentText = nextDoc.getText('content');
     this.seededInDoc = false;
     this.overrideSeedContent = null;
 
@@ -1551,7 +1552,6 @@ export class DocumentCollaborationSession {
     this.detachDocObservers(previousDoc);
     const nextDoc = new Y.Doc();
     this.Doc = nextDoc;
-    this.ContentText = nextDoc.getText('content');
     this.seededInDoc = false;
     this.overrideSeedContent = committedContent;
     this.lastSyncedRemoteContent = committedContent;
@@ -1778,10 +1778,36 @@ export class DocumentCollaborationSession {
     this.seededInDoc = true;
 
     this.Doc.transact(() => {
-      ApplyMinimalTextDiffToYText(this.ContentText, newMarkdown);
       PopulateSlideDeckCrdt(this.Doc, newMarkdown);
+      if (HasStructuredSlideDeck(this.Doc)) return;
+      ApplyMinimalTextDiffToYText(this.Doc.getText('content'), newMarkdown);
       PopulateSpreadsheetCrdt(this.Doc, newMarkdown);
     }, 'local');
+  }
+
+  /**
+   * Repair a single slide and splice its continuations into the live order.
+   * Slide numbers are derived from that order on read. Writing even unchanged
+   * downstream entries here would compete with peers editing those slides.
+   */
+  public ApplyScopedSlideRepairTransaction(updatedSlide: SlideSpec, insertedSlides: readonly SlideSpec[]): boolean {
+    if (this.destroyed || !this.CanMutateDocument || this.applyingRemote) return false;
+    const byId = this.Doc.getMap<string>('slidesById');
+    const order = this.Doc.getArray<string>('slideOrder');
+    const position = order.toArray().indexOf(updatedSlide.SlideID);
+    const ids = insertedSlides.map(slide => slide.SlideID);
+    const others = [...byId.keys()].filter(id => id !== updatedSlide.SlideID).map(SlideID => ({ SlideID }));
+    if (SlideIdentityErrors([...others, updatedSlide, ...insertedSlides]).length) return false;
+    if (position < 0 || !byId.has(updatedSlide.SlideID) ||
+        new Set(ids).size !== ids.length || ids.some(id => !id || byId.has(id))) {
+      return false;
+    }
+    this.Doc.transact(() => {
+      byId.set(updatedSlide.SlideID, JSON.stringify(updatedSlide));
+      for (const slide of insertedSlides) byId.set(slide.SlideID, JSON.stringify(slide));
+      if (ids.length) order.insert(position + 1, ids);
+    }, 'local');
+    return true;
   }
 
   /**
@@ -1793,8 +1819,7 @@ export class DocumentCollaborationSession {
       return;
     }
     this.seededInDoc = true;
-    const syncText = !this.socket || this.socket.readyState !== WebSocket.OPEN;
-    UpdateSlideInYDoc(this.Doc, slide, fullDeckFallback, syncText);
+    UpdateSlideInYDoc(this.Doc, slide, fullDeckFallback);
   }
 
   /**
@@ -1806,8 +1831,7 @@ export class DocumentCollaborationSession {
       return;
     }
     this.seededInDoc = true;
-    const syncText = !this.socket || this.socket.readyState !== WebSocket.OPEN;
-    ReorderSlidesInYDoc(this.Doc, orderedSlideIds, fullDeckFallback, syncText);
+    ReorderSlidesInYDoc(this.Doc, orderedSlideIds, fullDeckFallback);
   }
 
   /**
@@ -1818,8 +1842,7 @@ export class DocumentCollaborationSession {
       return;
     }
     this.seededInDoc = true;
-    const syncText = !this.socket || this.socket.readyState !== WebSocket.OPEN;
-    DeleteSlideFromYDoc(this.Doc, slideId, fullDeckFallback, syncText);
+    DeleteSlideFromYDoc(this.Doc, slideId, fullDeckFallback);
   }
 
   /**
@@ -1831,8 +1854,7 @@ export class DocumentCollaborationSession {
       return;
     }
     this.seededInDoc = true;
-    const syncText = !this.socket || this.socket.readyState !== WebSocket.OPEN;
-    UpdateDeckMetaInYDoc(this.Doc, deck, syncText);
+    UpdateDeckMetaInYDoc(this.Doc, deck);
   }
 
   /**
@@ -2017,8 +2039,8 @@ export class DocumentCollaborationSession {
         ) {
           this.seededInDoc = true;
           this.Doc.transact(() => {
-            this.ContentText.insert(0, this.initialSeedContent);
             PopulateSlideDeckCrdt(this.Doc, this.initialSeedContent);
+            this.Doc.getText('content').insert(0, this.initialSeedContent);
             PopulateSpreadsheetCrdt(this.Doc, this.initialSeedContent);
           }, 'local');
         } else if (decoded.DocHasContent) {
@@ -2150,8 +2172,8 @@ export class DocumentCollaborationSession {
     if (!this.seededInDoc && this.ContentText.length === 0 && this.initialSeedContent.length > 0) {
       this.seededInDoc = true;
       this.Doc.transact(() => {
-        this.ContentText.insert(0, this.initialSeedContent);
         PopulateSlideDeckCrdt(this.Doc, this.initialSeedContent);
+        this.Doc.getText('content').insert(0, this.initialSeedContent);
         PopulateSpreadsheetCrdt(this.Doc, this.initialSeedContent);
       }, 'init');
     }
@@ -3005,6 +3027,7 @@ export class DocumentCollaborationService implements OnDestroy {
     block: DocumentBlockSpec,
     hostArtifactId: string,
     providerOverride?: IMetadataProvider | null,
+    requireFresh = false,
   ): Promise<boolean> {
     if (!block || block.Mode !== 'Frozen' || !block.FrozenSnapshot) {
       return false;
@@ -3030,11 +3053,11 @@ export class DocumentCollaborationService implements OnDestroy {
       this.recordFrozenSnapshotVerificationByKey(requestCacheKey, false);
       return false;
     }
-    const cached = this.getCachedFrozenVerification(requestCacheKey);
+    const cached = requireFresh ? undefined : this.getCachedFrozenVerification(requestCacheKey);
     if (cached !== undefined) {
       return cached;
     }
-    const inFlight = this.inFlightFrozenVerifications.get(requestCacheKey);
+    const inFlight = requireFresh ? undefined : this.inFlightFrozenVerifications.get(requestCacheKey);
     if (inFlight) {
       return inFlight;
     }
@@ -3050,7 +3073,7 @@ export class DocumentCollaborationService implements OnDestroy {
           });
           const verifyPayload = gqlRes?.VerifyFrozenBlockSnapshot;
           if (verifyPayload && typeof verifyPayload.SnapshotVerified === 'boolean') {
-            this.recordFrozenSnapshotVerificationByKey(requestCacheKey, verifyPayload.SnapshotVerified);
+            if (!requireFresh) this.recordFrozenSnapshotVerificationByKey(requestCacheKey, verifyPayload.SnapshotVerified);
             return verifyPayload.SnapshotVerified;
           }
         } catch (err) {
@@ -3058,16 +3081,16 @@ export class DocumentCollaborationService implements OnDestroy {
           // Do NOT poison verification cache on transient network/GraphQL errors.
           return false;
         } finally {
-          this.inFlightFrozenVerifications.delete(requestCacheKey);
+          if (!requireFresh) this.inFlightFrozenVerifications.delete(requestCacheKey);
         }
         return false;
       };
 
       const promise = runVerification();
-      this.inFlightFrozenVerifications.set(requestCacheKey, promise);
+      if (!requireFresh) this.inFlightFrozenVerifications.set(requestCacheKey, promise);
       return promise;
     }
-    return this.IsFrozenSnapshotVerified(block, undefined, normalizedHostId);
+    return !requireFresh && this.IsFrozenSnapshotVerified(block, undefined, normalizedHostId);
   }
 
   /**

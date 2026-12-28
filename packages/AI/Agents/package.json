@@ -28,6 +28,7 @@
     "@memberjunction/ai-vector-dupe": "6.3.0-edge.7",
     "@memberjunction/ai-vector-sync": "6.3.0-edge.7",
     "@memberjunction/aiengine": "6.3.0-edge.7",
+    "@memberjunction/artifacts-core": "6.3.0-edge.7",
     "@memberjunction/context-crush": "6.3.0-edge.7",
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",

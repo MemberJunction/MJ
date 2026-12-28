@@ -369,7 +369,9 @@ function validateFrozenBlockSpec(
     }
     if (provenanceOut) {
         const blockId = spec.BlockID ?? '';
-        const targetId = overrideExtra?.RegionID || blockId || spec.Title || 'block';
+        const targetId = overrideExtra?.SlideID && overrideExtra.RegionID && blockId
+            ? [overrideExtra.SlideID, overrideExtra.RegionID, blockId].join(':')
+            : overrideExtra?.RegionID || blockId || spec.Title || 'block';
         provenanceOut.push(
             buildVerifiedProvenanceEntry(
                 overrideTargetType ?? 'DocumentBlock',
@@ -402,7 +404,7 @@ function checkMarkdownSegmentsFrozen(
                 seg.BlockSpec,
                 `${contextPrefix} embedded block`,
                 provenanceOut,
-                'DocumentBlock',
+                slideContext ? 'SlideRegion' : 'DocumentBlock',
                 slideContext,
                 hostArtifactId
             );
@@ -710,9 +712,15 @@ export function InspectFrozenGuestShareContent(
         provenance,
         hostArtifactId
     );
+    // Validate both structured and Markdown copies, then coalesce the mirror without hiding a denial.
+    const decisions = new Map<string, GuestFrozenProvenanceItem>();
+    for (const item of provenance) {
+        const key = JSON.stringify([item.TargetType, item.SlideID, item.RegionID, item.BlockID, item.TargetID]);
+        if (decisions.get(key)?.SnapshotVerified !== false) decisions.set(key, item);
+    }
     return {
         UnfrozenReason: reason,
-        FrozenProvenance: reason ? [] : provenance,
+        FrozenProvenance: reason ? [] : [...decisions.values()],
     };
 }
 

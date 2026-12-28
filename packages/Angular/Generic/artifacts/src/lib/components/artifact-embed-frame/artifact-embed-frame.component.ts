@@ -594,6 +594,9 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     return this.cachedChildAncestors;
   }
 
+  /** Fit within a logical slide rectangle even when it is shorter than a regular embed. */
+  @Input() public IsSlideSlot = false;
+
   /** Effective container body height in pixels. */
   public get EffectiveHeightPx(): number {
     if (this._spec?.HeightPx && this._spec.HeightPx > 0) {

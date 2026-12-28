@@ -68,6 +68,19 @@ describe('Artifact Tool Libraries — SLICE B Parity & Security Suite', () => {
         resolveVersionId: (ref: string): string | null => {
             if (ref === 'E') return VALID_VERSION_UUID;
             return null;
+        },
+        ResolveChartRefs: async (artifactId: string, versionId?: string | null) => {
+            if (artifactId === VALID_SHEET_UUID && versionId === VALID_VERSION_UUID) {
+                return [{
+                    ArtifactID: VALID_SHEET_UUID,
+                    ArtifactName: 'Excel Spreadsheet',
+                    WorksheetName: 'Q4',
+                    ChartID: 'chart-2',
+                    RangeAddress: 'A1:B4',
+                    ChartTitle: 'Q4 Revenue'
+                }];
+            }
+            return [];
         }
     };
 
