@@ -91,16 +91,34 @@ export class MJMediaPlayerComponent implements OnDestroy {
     this.cdr.markForCheck();
   }
 
+  private resolvePrimaryTrackAndLayout(tracks: readonly MediaTrack[]): {
+    layout: 'empty' | 'audio-only' | 'single-video' | 'multi-video';
+    primary: MediaTrack | null;
+  } {
+    const videos = tracks.filter((t) => t.Kind === 'video');
+    const audios = tracks.filter((t) => t.Kind === 'audio');
+    if (videos.length > 1) {
+      return { layout: 'multi-video', primary: videos[0] };
+    }
+    if (videos.length === 1) {
+      return { layout: 'single-video', primary: videos[0] };
+    }
+    if (audios.length > 0) {
+      return { layout: 'audio-only', primary: audios[0] };
+    }
+    return { layout: 'empty', primary: null };
+  }
+
   private hasSamePrimaryMediaSource(prev: readonly MediaTrack[], next: readonly MediaTrack[]): boolean {
-    const prevPrimary = prev[0];
-    const nextPrimary = next[0];
-    if (!prevPrimary || !nextPrimary) {
+    const prevState = this.resolvePrimaryTrackAndLayout(prev);
+    const nextState = this.resolvePrimaryTrackAndLayout(next);
+    if (!prevState.primary || !nextState.primary || prevState.layout !== nextState.layout) {
       return false;
     }
     return (
-      prevPrimary.Id === nextPrimary.Id &&
-      prevPrimary.Kind === nextPrimary.Kind &&
-      prevPrimary.Url === nextPrimary.Url
+      prevState.primary.Id === nextState.primary.Id &&
+      prevState.primary.Kind === nextState.primary.Kind &&
+      prevState.primary.Url === nextState.primary.Url
     );
   }
   get Tracks(): MediaTrack[] {
@@ -1070,9 +1088,10 @@ export class MJMediaPlayerComponent implements OnDestroy {
    * playback (audio track is muted/secondary). For multi-video, the first video leads.
    */
   private resolveMediaElement(): HTMLMediaElement | null {
-    if (this._activeMediaEl) {
+    if (this._activeMediaEl && this._activeMediaEl.isConnected !== false) {
       return this._activeMediaEl;
     }
+    this._activeMediaEl = null;
     return this.PrimaryMedia?.nativeElement ?? null;
   }
 

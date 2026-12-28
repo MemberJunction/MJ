@@ -18,7 +18,7 @@ import {
     NarrationWordTiming,
     VideoGenerationSpec,
 } from '@memberjunction/video-studio-core';
-import { StoreFile } from '../storage.js';
+import { IsTerminalStorageError, StoreFile } from '../storage.js';
 import { BuildWebVtt } from './captions.js';
 import {
     FilmDurationBounds,
@@ -251,7 +251,7 @@ async function synthesizeAndStoreLine(
     options: NarrationOptions,
     clips: NarrationClip[],
     issues: NarrationIssue[],
-): Promise<void> {
+): Promise<boolean> {
     const runResult = await runner.RunTextToSpeech({
         text: normalized.SpokenText,
         voice: voiceId,
@@ -274,7 +274,7 @@ async function synthesizeAndStoreLine(
             BeatKey: line.BeatKey,
             Message: runResult.ErrorMessage ?? `TTS synthesis failed for narration line "${line.Key}".`,
         });
-        return;
+        return false;
     }
 
     const speechResult = runResult.SpeechResult;
@@ -318,7 +318,7 @@ async function synthesizeAndStoreLine(
             BeatKey: line.BeatKey,
             Message: `Narration clip for line "${line.Key}" failed to upload to MJ Storage: ${message}`,
         });
-        return;
+        return IsTerminalStorageError(message);
     }
 
     if (!fileId) {
@@ -347,6 +347,7 @@ async function synthesizeAndStoreLine(
         FileID: fileId,
         PromptRunID: runResult.PromptRunID,
     });
+    return false;
 }
 
 /**
@@ -436,7 +437,7 @@ export async function RunNarrationPipeline(
 
         spokenByLineKey.set(line.Key, spokenText);
 
-        await synthesizeAndStoreLine(
+        const terminalStorageFailure = await synthesizeAndStoreLine(
             line,
             NormalizeNarrationText(spokenText, pronunciationRules),
             narration.VoiceID,
@@ -446,6 +447,10 @@ export async function RunNarrationPipeline(
             clips,
             issues,
         );
+        if (terminalStorageFailure) {
+            // Stop paid TTS synthesis for subsequent lines after a definitive storage denial (R9-M8).
+            break;
+        }
     }
 
     const fitResult = FitTimelineToNarration({

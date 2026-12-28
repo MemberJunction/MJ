@@ -902,6 +902,8 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
         this.GuestLinks = [];
         this._newlyCreatedGuestLinkUrl = null;
         this.newlyCreatedGuestLinkScope = null;
+        this.GuestLinkLabel = '';
+        this.GuestLinkExpiryHours = 168;
         this.GuestLinksError = null;
         this.IsLoadingGuestLinks = false;
         this.IsCreatingGuestLink = false;
@@ -969,14 +971,14 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
         const currentUser = this.CurrentUser;
         const contextScope = this.getContextScope(provider, currentUser);
         if (this.lastModalContextScope !== null && this.lastModalContextScope !== contextScope) {
-            // Effective principal/provider changed in-place: synchronously purge cached one-time URLs,
-            // banner, and materialized guest-link rows BEFORE async permission reload completes (R5-H3, R6-H2).
+            // Effective principal/provider changed in-place (including while closed): synchronously
+            // purge cached one-time URLs, banner, guest rows, permissions, and draft form fields
+            // BEFORE async permission reload completes (R5-H3, R6-H2, R9-M12).
             this.sessionCreatedUrls.clear();
-            this._newlyCreatedGuestLinkUrl = null;
-            this.newlyCreatedGuestLinkScope = null;
-            this.GuestLinks = [];
-            this.Permissions = [];
-            this.CanModifyPermissions = false;
+            this.resetArtifactScopedState(true);
+            // resetArtifactScopedState incremented modalLoadToken; align local token to it.
+            this.lastModalContextScope = contextScope;
+            return this.reloadModalData();
         }
         this.lastModalContextScope = contextScope;
         this.IsLoadingPermissions = true;
@@ -1710,6 +1712,9 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
                 return;
             }
 
+            // Invalidate any earlier in-flight LoadGuestShareLinks response so it cannot resurrect
+            // the revoked row (R9-M11).
+            this.guestLinksLoadToken++;
             this.sessionCreatedUrls.delete(this.getSessionGuestUrlKey(contextScope, link.ID));
             if (this.NewlyCreatedGuestLinkUrl && link.CreatedShareUrl === this.NewlyCreatedGuestLinkUrl) {
                 this.NewlyCreatedGuestLinkUrl = null;

@@ -3104,6 +3104,38 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   private readonly posterUrlInFlight = new Map<string, Promise<void>>();
   private readonly failedPosterKeys = new Set<string>();
   private lastPosterScopeKey: string | null = null;
+  private posterRefreshScheduledScope: string | null = null;
+  private readonly posterMintSlotsByScope = new Map<string, { active: number; waiters: Array<() => void> }>();
+
+  private async acquirePosterMintSlot(scopeKey: string): Promise<void> {
+    let bucket = this.posterMintSlotsByScope.get(scopeKey);
+    if (!bucket) {
+      bucket = { active: 0, waiters: [] };
+      this.posterMintSlotsByScope.set(scopeKey, bucket);
+    }
+    if (bucket.active < LibraryWorkspaceComponent.MAX_CONCURRENT_POSTER_MINTS) {
+      bucket.active++;
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      bucket!.waiters.push(resolve);
+    });
+    bucket.active++;
+  }
+
+  private releasePosterMintSlot(scopeKey: string): void {
+    const bucket = this.posterMintSlotsByScope.get(scopeKey);
+    if (!bucket) {
+      return;
+    }
+    bucket.active = Math.max(0, bucket.active - 1);
+    const next = bucket.waiters.shift();
+    if (next) {
+      next();
+    } else if (bucket.active === 0) {
+      this.posterMintSlotsByScope.delete(scopeKey);
+    }
+  }
 
   private getPosterScopeKey(): string {
     let providerScope = 'default';
@@ -3235,14 +3267,35 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
   }
 
-  private clearStalePostersIfScopeChanged(currentScope: string): void {
+  private clearStalePostersIfScopeChanged(currentScope: string): boolean {
     if (this.isDestroyed) {
-      return;
+      return false;
     }
-    if (this.lastPosterScopeKey !== null && this.lastPosterScopeKey !== currentScope) {
+    const scopeChanged = this.lastPosterScopeKey !== null && this.lastPosterScopeKey !== currentScope;
+    if (scopeChanged) {
       this.clearStalePosters();
     }
     this.lastPosterScopeKey = currentScope;
+    return scopeChanged;
+  }
+
+  private scheduleSinglePosterRefreshForScope(currentScope: string): void {
+    if (this.isDestroyed || !this.ShowCardThumbnails) {
+      return;
+    }
+    if (this.posterRefreshScheduledScope === currentScope) {
+      return;
+    }
+    if (!this.AllItems.some((item) => Boolean(item.PosterFileId?.trim()))) {
+      return;
+    }
+    this.posterRefreshScheduledScope = currentScope;
+    this.lastPosterScopeKey = currentScope;
+    void this.resolvePosterThumbnailsForItems(this.AllItems).finally(() => {
+      if (this.posterRefreshScheduledScope === currentScope) {
+        this.posterRefreshScheduledScope = null;
+      }
+    });
   }
 
   private async resolvePosterThumbnailsForItems(items: ReadonlyArray<LibraryItemSummary>): Promise<void> {
@@ -3251,13 +3304,16 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
 
     const scopeKey = this.getPosterScopeKey();
-    this.clearStalePostersIfScopeChanged(scopeKey);
+    const scopeChanged = this.clearStalePostersIfScopeChanged(scopeKey);
+    // R9-M13: If a targeted single-card update (e.g. OnViewerVersionSaved) observes a new principal
+    // before ngDoCheck(), clearing all cards' posters requires refreshing ALL cards, not just `items`.
+    const effectiveItems = scopeChanged ? this.AllItems : items;
     const provider = this.ProviderToUse;
     const pendingEntries: Array<{ fileId: string; cacheKey: string }> = [];
     const awaitedExisting: Promise<void>[] = [];
     const seenKeys = new Set<string>();
 
-    for (const item of items) {
+    for (const item of effectiveItems) {
       const posterId = item.PosterFileId?.trim();
       if (!posterId) continue;
       const cacheKey = `${scopeKey}:${NormalizeUUID(posterId)}`;
@@ -3278,51 +3334,46 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
 
     if (pendingEntries.length > 0) {
-      const concurrency = Math.min(
-        LibraryWorkspaceComponent.MAX_CONCURRENT_POSTER_MINTS,
-        pendingEntries.length,
-      );
-      let cursor = 0;
-      const worker = async (): Promise<void> => {
-        while (cursor < pendingEntries.length) {
-          if (this.isDestroyed || this.getPosterScopeKey() !== scopeKey || !this.ShowCardThumbnails) {
-            return;
-          }
-          const entry = pendingEntries[cursor++];
-          const existingPromise = this.posterUrlInFlight.get(entry.cacheKey);
-          if (existingPromise) {
-            await existingPromise;
-            continue;
-          }
-          const mintPromise = (async (): Promise<void> => {
-            try {
-              const result = await MintMediaAccessUrl(provider, entry.fileId);
-              if (this.isDestroyed) {
-                return;
-              }
-              if (result?.Success && result.Url) {
-                const parsedExpiry = result.ExpiresAt ? Date.parse(result.ExpiresAt) : NaN;
-                const expiresAtMs = Number.isFinite(parsedExpiry) ? parsedExpiry : null;
-                // Cache under the provider+user-scoped key so overlapping batches reuse valid results (M8).
-                this.posterUrlCache.set(entry.cacheKey, { url: result.Url, expiresAtMs });
-              } else {
-                // Evict stale/near-expiry cache entry on denied or failed replacement mint (R7-M3).
-                this.posterUrlCache.delete(entry.cacheKey);
-              }
-            } finally {
-              this.posterUrlInFlight.delete(entry.cacheKey);
+      // R9-M14: Enforce component-wide concurrency across ALL overlapping/replacement batches via
+      // the shared slot semaphore rather than spawning independent per-batch worker pools.
+      const tasks = pendingEntries.map((entry) => {
+        const existingPromise = this.posterUrlInFlight.get(entry.cacheKey);
+        if (existingPromise) {
+          return existingPromise;
+        }
+        const mintPromise = (async (): Promise<void> => {
+          await this.acquirePosterMintSlot(scopeKey);
+          try {
+            if (this.isDestroyed || this.getPosterScopeKey() !== scopeKey || !this.ShowCardThumbnails) {
+              return;
             }
+            const result = await MintMediaAccessUrl(provider, entry.fileId);
             if (this.isDestroyed) {
               return;
             }
-            // Apply settled poster update progressively so one slow card never blocks another card's update/eviction (R7-M3).
-            this.applyCachedPostersForScope(scopeKey);
-          })();
-          this.posterUrlInFlight.set(entry.cacheKey, mintPromise);
-          await mintPromise;
-        }
-      };
-      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+            if (result?.Success && result.Url) {
+              const parsedExpiry = result.ExpiresAt ? Date.parse(result.ExpiresAt) : NaN;
+              const expiresAtMs = Number.isFinite(parsedExpiry) ? parsedExpiry : null;
+              // Cache under the provider+user-scoped key so overlapping batches reuse valid results (M8).
+              this.posterUrlCache.set(entry.cacheKey, { url: result.Url, expiresAtMs });
+            } else {
+              // Evict stale/near-expiry cache entry on denied or failed replacement mint (R7-M3).
+              this.posterUrlCache.delete(entry.cacheKey);
+            }
+          } finally {
+            this.releasePosterMintSlot(scopeKey);
+            this.posterUrlInFlight.delete(entry.cacheKey);
+          }
+          if (this.isDestroyed) {
+            return;
+          }
+          // Apply settled poster update progressively so one slow card never blocks another card's update/eviction (R7-M3).
+          this.applyCachedPostersForScope(scopeKey);
+        })();
+        this.posterUrlInFlight.set(entry.cacheKey, mintPromise);
+        return mintPromise;
+      });
+      await Promise.all(tasks);
     }
 
     if (this.isDestroyed) {
@@ -3349,13 +3400,10 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     const currentScopeKey = this.getPosterScopeKey();
     if (currentScopeKey !== scopeKey || !this.ShowCardThumbnails) {
       if (currentScopeKey !== scopeKey) {
-        // Clear stale posters immediately AND schedule replacement mints for the new principal
-        // rather than advancing lastPosterScopeKey without starting a refresh (R8-M4).
+        // Clear stale posters immediately AND deduplicate replacement scheduling to AT MOST ONE
+        // refresh per scope transition even when many obsolete workers settle (R8-M4, R9-M14).
         this.clearStalePosters();
-        if (this.ShowCardThumbnails && this.AllItems.some((item) => Boolean(item.PosterFileId?.trim()))) {
-          this.lastPosterScopeKey = currentScopeKey;
-          void this.resolvePosterThumbnailsForItems(this.AllItems);
-        }
+        this.scheduleSinglePosterRefreshForScope(currentScopeKey);
       }
       return;
     }

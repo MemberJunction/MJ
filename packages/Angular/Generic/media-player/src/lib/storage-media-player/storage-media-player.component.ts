@@ -71,7 +71,7 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
       this._resolvedTracks = [];
       this._resolvedTracksScope = null;
       if (this._initialized) {
-        void this.resolveTracks();
+        this.scheduleCoalescedResolve('full');
       }
     }
   }
@@ -92,7 +92,7 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
       this._mediaErrorRetryCount = 0;
       this._resumeAtMs = null;
       if (this._initialized) {
-        void this.resolveTracks();
+        this.scheduleCoalescedResolve('full');
       }
     }
   }
@@ -110,7 +110,7 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
       this._mediaErrorRetryCount = 0;
       this._resumeAtMs = null;
       if (this._initialized) {
-        void this.resolveTracks();
+        this.scheduleCoalescedResolve('full');
       }
     }
   }
@@ -125,12 +125,8 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
     if (value !== this._posterFileID) {
       this._posterFileID = value;
       if (this._initialized) {
-        if (this.hasResolvedTracksForCurrentScope()) {
-          // Refresh poster in-place without tearing down active video playback (M9).
-          void this.refreshPosterTrackOnly();
-        } else {
-          void this.resolveTracks();
-        }
+        this._pendingPosterRefresh = true;
+        this.scheduleCoalescedResolve('aux');
       }
     }
   }
@@ -146,12 +142,16 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
       this._captionsFileID = value;
       this._captionsErrorRetryCount = 0;
       if (this._initialized) {
-        if (this.hasResolvedTracksForCurrentScope()) {
-          // Refresh captions in-place without tearing down active video playback (M9).
-          void this.refreshCaptionsTrackOnly(false);
-        } else {
-          void this.resolveTracks();
+        const trimmed = value?.trim() ?? '';
+        if (!trimmed || trimmed.toLowerCase().startsWith('inline:')) {
+          // Clearing captions requires no network call; strip stale <track> synchronously so
+          // the player never flashes obsolete captions between CD passes.
+          this._captionsResolveToken++;
+          this.clearResolvedCaptionsUrl();
+          return;
         }
+        this._pendingCaptionsRefresh = true;
+        this.scheduleCoalescedResolve('aux');
       }
     }
   }
@@ -229,6 +229,11 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
   private _resolvedTracks: MediaTrack[] = [];
   private _resolvedTracksScope: string | null = null;
   private _activeResolveScope: string | null = null;
+  private _lastAttemptedResolveScope: string | null = null;
+  private _pendingResolveMode: 'none' | 'full' | 'aux' = 'none';
+  private _pendingPosterRefresh = false;
+  private _pendingCaptionsRefresh = false;
+  private _coalescedResolveQueued = false;
   private _principalInvalidationQueued = false;
   private _trackCache = new Map<string, CachedTrackEntry>();
   private _posterCache = new Map<string, CachedAuxUrlEntry>();
@@ -280,18 +285,60 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
     await this.resolveTracks();
   }
 
+  /**
+   * Coalesces synchronous `@Input()` mutations within the same change-detection pass (e.g.
+   * `[FileID]` bound before `[Provider]`) so mints never dispatch through a stale provider (R9-M16).
+   */
+  private scheduleCoalescedResolve(mode: 'full' | 'aux'): void {
+    if (!this._initialized || this._isDestroyed) {
+      return;
+    }
+    if (mode === 'full') {
+      this._pendingResolveMode = 'full';
+    } else if (this._pendingResolveMode === 'none') {
+      this._pendingResolveMode = 'aux';
+    }
+    if (this._coalescedResolveQueued) {
+      return;
+    }
+    this._coalescedResolveQueued = true;
+    queueMicrotask(() => {
+      this._coalescedResolveQueued = false;
+      const runMode = this._pendingResolveMode;
+      const doPoster = this._pendingPosterRefresh;
+      const doCaptions = this._pendingCaptionsRefresh;
+      this._pendingResolveMode = 'none';
+      this._pendingPosterRefresh = false;
+      this._pendingCaptionsRefresh = false;
+      if (this._isDestroyed || !this._initialized || runMode === 'none') {
+        return;
+      }
+      if (runMode === 'full' || !this.hasResolvedTracksForCurrentScope()) {
+        void this.resolveTracks();
+        return;
+      }
+      if (doPoster) {
+        void this.refreshPosterTrackOnly();
+      }
+      if (doCaptions) {
+        void this.refreshCaptionsTrackOnly(false);
+      }
+    });
+  }
+
   ngOnDestroy(): void {
     this._isDestroyed = true;
     this._resolveToken++;
     this._posterResolveToken++;
     this._captionsResolveToken++;
     this._activeResolveScope = null;
+    this._pendingResolveMode = 'none';
   }
 
   /**
    * Detects in-place `Provider.CurrentUser` mutations on the same `Provider` reference during
-   * change detection (which bypass `@Input()` setters) so stale signed URLs are purged immediately
-   * and re-resolved for the active principal (R6-H3).
+   * change detection (which bypass `@Input()` setters) so stale signed URLs, in-flight loads,
+   * or prior access denials are cleared and re-resolved for the active principal (R6-H3, R7-M1, R9-M15).
    */
   ngDoCheck(): void {
     if (!this._initialized || this._isDestroyed) {
@@ -313,6 +360,17 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
       this._activeResolveScope !== currentScope
     ) {
       this.ensureScopeMatchesOrReset(this._activeResolveScope, true);
+      return;
+    }
+    // Also recover from a settled access denial when the principal changes to an authorized user (R9-M15).
+    if (
+      this._resolvedTracks.length === 0 &&
+      !this._isLoading &&
+      this._lastAttemptedResolveScope !== null &&
+      this._lastAttemptedResolveScope !== currentScope &&
+      this.collectFileIds().length > 0
+    ) {
+      this.ensureScopeMatchesOrReset(this._lastAttemptedResolveScope, true);
     }
   }
 
@@ -562,6 +620,24 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
     this.cdr.markForCheck();
   }
 
+  private clearResolvedCaptionsUrl(): void {
+    const curIdx = this._resolvedTracks.findIndex(t => t.Kind === 'video');
+    if (curIdx < 0 || !this._resolvedTracks[curIdx].CaptionsUrl) {
+      return;
+    }
+    const updated: MediaTrack = { ...this._resolvedTracks[curIdx] };
+    delete updated.CaptionsUrl;
+    delete updated.CaptionsLang;
+    delete updated.CaptionsLabel;
+    delete updated.CaptionsDefault;
+    this._resolvedTracks = [
+      ...this._resolvedTracks.slice(0, curIdx),
+      updated,
+      ...this._resolvedTracks.slice(curIdx + 1),
+    ];
+    this.cdr.markForCheck();
+  }
+
   /** Updates captions metadata on already-resolved tracks reactively without re-minting URLs or resetting playback (M9). */
   private syncResolvedCaptionsMetadata(): void {
     if (this._resolvedTracks.length === 0) {
@@ -614,6 +690,7 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
     this._resolvedTracks = [];
     this._resolvedTracksScope = null;
     this._activeResolveScope = scope;
+    this._lastAttemptedResolveScope = scope;
     this._principalInvalidationQueued = false;
     this._accessError = null;
 

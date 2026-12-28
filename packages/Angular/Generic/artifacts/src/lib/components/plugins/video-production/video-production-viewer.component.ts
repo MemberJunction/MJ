@@ -213,7 +213,8 @@ export class VideoProductionViewerComponent
   }
 
   public get CaptionsFileID(): string | null {
-    const mode = this.Spec?.Audio?.Captions?.trim().toLowerCase();
+    const rawCaptions = this.Spec?.Audio?.Captions;
+    const mode = typeof rawCaptions === 'string' ? rawCaptions.trim().toLowerCase() : undefined;
     if (mode === 'none') {
       return null;
     }
@@ -229,7 +230,8 @@ export class VideoProductionViewerComponent
   }
 
   public get CaptionsDefault(): boolean {
-    const mode = this.Spec?.Audio?.Captions?.trim().toLowerCase();
+    const rawCaptions = this.Spec?.Audio?.Captions;
+    const mode = typeof rawCaptions === 'string' ? rawCaptions.trim().toLowerCase() : undefined;
     return mode !== 'burned' && mode !== 'none';
   }
 

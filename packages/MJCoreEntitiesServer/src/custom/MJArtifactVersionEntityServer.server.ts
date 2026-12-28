@@ -5,6 +5,8 @@ import {
     IsVideoProductionArtifact,
     PrepareVideoProductionVersionSaveConfig,
     ReconcileVideoProductionArtifactFileLinks,
+    RestoreGroupArtifactTxState,
+    SnapshotGroupArtifactTxState,
 } from './videoProductionFileLinks.js';
 import {
     BaseEntity,
@@ -1209,19 +1211,53 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                 needsVideoProductionReconcile && !group && db
                     ? await db.BeginEntityTransaction()
                     : null;
-            const preSaveSnapshot = ownVideoTx && this.hasInitializedFields() ? this.CaptureSaveRollbackSnapshot() : null;
+            const preSaveSnapshot =
+                (ownVideoTx || group) && this.hasInitializedFields() ? this.CaptureSaveRollbackSnapshot() : null;
             const priorPendingItems =
                 hasPendingVideoVersionInGroup && group ? group.GetPendingItemsForEntity(this) : [];
-            const saveOptionsForSuper: EntitySaveOptions | undefined = hasPendingVideoVersionInGroup
-                ? Object.assign(new EntitySaveOptions(), options ?? {}, { IgnoreDirtyState: true })
-                : options;
+            const beforeAllGroupItems = group ? new Set(group.GetAllPendingItemsSnapshot()) : null;
+            const beforeGroupLinkState =
+                group && IsValidUUID(this.ArtifactID) ? SnapshotGroupArtifactTxState(group, this.ArtifactID) : null;
+            const rollbackFailedGroupSave = (): void => {
+                if (group && beforeAllGroupItems) {
+                    const addedItems = group
+                        .GetAllPendingItemsSnapshot()
+                        .filter((item) => !beforeAllGroupItems.has(item));
+                    if (addedItems.length > 0) {
+                        group.CancelPendingItems(addedItems, false);
+                    }
+                    if (IsValidUUID(this.ArtifactID)) {
+                        RestoreGroupArtifactTxState(group, this.ArtifactID, beforeGroupLinkState);
+                    }
+                    this.RestoreSaveRollbackSnapshot(preSaveSnapshot);
+                }
+            };
+
+            // R9-H1: Never force IgnoreDirtyState: true on coalesced grouped saves (which would
+            // disable explicit ConcurrencyCheck: 'enforce' and delta updates). When every field
+            // reverted cleanly to its persisted DB baseline (!this.Dirty && !options?.IgnoreDirtyState),
+            // reconcile file links and cancel the superseded queued UPDATE directly.
+            const isCompleteGroupedReversal = Boolean(
+                hasPendingVideoVersionInGroup &&
+                    group &&
+                    !this.Dirty &&
+                    !options?.IgnoreDirtyState,
+            );
+
             let saveResult = false;
+            let queuedVersionTxItem: ReturnType<typeof group.GetPendingItemsForEntity>[number] | undefined;
             try {
-                saveResult = await super.Save(saveOptionsForSuper);
-                if (saveResult && priorPendingItems.length > 0 && group) {
-                    // Coalesce superseded queued version update(s) in the same group so Submit()
-                    // persists only the final Content/Configuration/Hash/Bytes matching links (R8-H1).
-                    group.CancelPendingItems(priorPendingItems);
+                if (isCompleteGroupedReversal) {
+                    saveResult = true;
+                } else {
+                    saveResult = await super.Save(options);
+                }
+
+                if (saveResult && group && beforeAllGroupItems) {
+                    const newlyQueuedForEntity = group
+                        .GetPendingItemsForEntity(this)
+                        .filter((item) => !beforeAllGroupItems.has(item));
+                    queuedVersionTxItem = newlyQueuedForEntity.at(-1);
                 }
 
                 if (saveResult && needsVideoProductionReconcile && provider) {
@@ -1244,12 +1280,22 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                         if (ownVideoTx) {
                             await ownVideoTx.Rollback();
                             this.RestoreSaveRollbackSnapshot(preSaveSnapshot);
+                        } else {
+                            // R9-H3: Cancel every newly queued statement & restore group link state
+                            // so a failed grouped Save() leaves no executable pending statement.
+                            rollbackFailedGroupSave();
                         }
                         return this.recordPermissionFailure(
                             saveType,
                             reconcileResult.ErrorMessage ?? 'Failed reconciling MJ: File Entity Record Links for Video Production.',
                         );
                     }
+                }
+
+                if (saveResult && priorPendingItems.length > 0 && group) {
+                    // Coalesce superseded queued version update(s) ONLY AFTER the replacement
+                    // save and file-link reconciliation both succeeded (R8-H1, R9-H1, R9-H3).
+                    group.CancelPendingItems(priorPendingItems, false);
                 }
 
                 if (ownVideoTx) {
@@ -1259,18 +1305,22 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                         await ownVideoTx.Rollback();
                         this.RestoreSaveRollbackSnapshot(preSaveSnapshot);
                     }
+                } else if (!saveResult) {
+                    rollbackFailedGroupSave();
                 }
             } catch (txErr) {
                 if (ownVideoTx) {
                     await ownVideoTx.Rollback();
                     this.RestoreSaveRollbackSnapshot(preSaveSnapshot);
+                } else {
+                    rollbackFailedGroupSave();
                 }
                 throw txErr;
             }
 
             // Notify ArtifactCollaborationServer when a version's content is saved so active Yjs rooms
             // or persisted working states reconcile out-of-band version writes (REST save, Restore, Library edit).
-            if (saveResult && contentDirty && typeof this.Content === 'string' && this.ArtifactID) {
+            if (saveResult && !isCompleteGroupedReversal && effectiveContentChanged && typeof this.Content === 'string' && this.ArtifactID) {
                 try {
                     const versionId = typeof this.ID === 'string' ? this.ID : '';
                     const versionNumber = typeof this.VersionNumber === 'number' ? this.VersionNumber : 0;
@@ -1307,10 +1357,21 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                         }
                     };
                     if (group?.TransactionNotifications$) {
+                        const targetItem = queuedVersionTxItem;
                         const subscription = group.TransactionNotifications$.subscribe(notification => {
                             subscription.unsubscribe();
-                            if (notification.success) schedule();
+                            if (!notification.success) {
+                                return;
+                            }
+                            // Only publish if this exact TransactionItem executed (not superseded/cancelled — R9-M2).
+                            if (targetItem && notification.results && !notification.results.some((r) => r.Transaction === targetItem)) {
+                                return;
+                            }
+                            schedule();
                         });
+                        if (targetItem) {
+                            targetItem.AddCancelHook(() => subscription.unsubscribe());
+                        }
                     } else schedule();
                 } catch (error) {
                     LogError(
@@ -1635,7 +1696,26 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                 ? await deleteDb.BeginEntityTransaction()
                 : null;
         const preDeleteSnapshot =
-            ownDeleteTx && this.hasInitializedFields() ? this.CaptureSaveRollbackSnapshot() : null;
+            (ownDeleteTx || deleteGroup) && this.hasInitializedFields() ? this.CaptureSaveRollbackSnapshot() : null;
+        const beforeDeleteGroupItems = deleteGroup ? new Set(deleteGroup.GetAllPendingItemsSnapshot()) : null;
+        const beforeDeleteGroupLinkState =
+            deleteGroup && IsValidUUID(artifactIdForCleanup)
+                ? SnapshotGroupArtifactTxState(deleteGroup, artifactIdForCleanup)
+                : null;
+        const rollbackFailedGroupDelete = (): void => {
+            if (deleteGroup && beforeDeleteGroupItems) {
+                const addedItems = deleteGroup
+                    .GetAllPendingItemsSnapshot()
+                    .filter((item) => !beforeDeleteGroupItems.has(item));
+                if (addedItems.length > 0) {
+                    deleteGroup.CancelPendingItems(addedItems, false);
+                }
+                if (IsValidUUID(artifactIdForCleanup)) {
+                    RestoreGroupArtifactTxState(deleteGroup, artifactIdForCleanup, beforeDeleteGroupLinkState);
+                }
+                this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
+            }
+        };
         try {
             if (versionIdForCascade && IsValidUUID(versionIdForCascade)) {
                 const cascadeRes = await CascadeDeleteArtifactGuestShareLinks(
@@ -1649,6 +1729,8 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     if (ownDeleteTx) {
                         await ownDeleteTx.Rollback();
                         this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
+                    } else {
+                        rollbackFailedGroupDelete();
                     }
                     return this.recordPermissionFailure(
                         'delete',
@@ -1665,6 +1747,8 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     if (ownDeleteTx) {
                         await ownDeleteTx.Rollback();
                         this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
+                    } else {
+                        rollbackFailedGroupDelete();
                     }
                     return this.recordPermissionFailure(
                         'delete',
@@ -1691,6 +1775,8 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     if (ownDeleteTx) {
                         await ownDeleteTx.Rollback();
                         this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
+                    } else {
+                        rollbackFailedGroupDelete();
                     }
                     return this.recordPermissionFailure(
                         'delete',
@@ -1705,12 +1791,16 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     await ownDeleteTx.Rollback();
                     this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
                 }
+            } else if (!deleted) {
+                rollbackFailedGroupDelete();
             }
             return deleted;
         } catch (txErr) {
             if (ownDeleteTx) {
                 await ownDeleteTx.Rollback();
                 this.RestoreSaveRollbackSnapshot(preDeleteSnapshot);
+            } else {
+                rollbackFailedGroupDelete();
             }
             throw txErr;
         }

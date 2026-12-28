@@ -834,12 +834,12 @@ export class VideoStudioAgent extends BaseAgent {
         spec: Partial<VideoGenerationSpec>,
         currentPayload: P,
     ): BaseAgentNextStep<P> {
-        spec.Status = 'Delivered';
         this.restoreInlineVideoBase64(spec);
+        this.clearEphemeralOutputFileIds(spec);
+        spec.Status = 'Delivered';
         if (spec.Review) {
             spec.Review.HumanReviewNotes = ComposeHumanReviewNotes(spec);
         }
-        this.clearEphemeralOutputFileIds(spec);
         const provenance = BuildGenerationProvenanceSummary(spec);
         if (spec.Output) {
             if (provenance !== undefined) {

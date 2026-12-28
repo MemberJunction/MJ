@@ -892,6 +892,40 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     await flushMicrotasks();
     expect(f.componentInstance.GuestLinks.map((l) => l.ID)).toEqual(['link-existing-1', 'link-newer-2']);
 
+    // R9-M11: Successful revocation invalidates any earlier in-flight LoadGuestShareLinks so it cannot resurrect the row!
+    let resolvePreRevokeList!: (val: { ListArtifactGuestShareLinks: { Success: boolean; Links: MockGuestShareLinkSummary[] } }) => void;
+    mockProvider.ExecuteGQL.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePreRevokeList = resolve;
+        }),
+    );
+    vi.spyOn(RevokeGuestShareLinkOperation.prototype, 'Execute').mockResolvedValueOnce({
+      Success: true,
+      Output: { LinkID: 'link-newer-2', Revoked: true },
+    });
+    const staleListPromise = f.componentInstance.LoadGuestShareLinks();
+    await f.componentInstance.RevokeGuestShareLink(f.componentInstance.GuestLinks.find((l) => l.ID === 'link-newer-2')!);
+    resolvePreRevokeList({
+      ListArtifactGuestShareLinks: { Success: true, Links: [...activeLinks, newRow] },
+    });
+    await staleListPromise;
+    expect(f.componentInstance.GuestLinks.map((l) => l.ID)).toEqual(['link-existing-1']);
+
+    // R9-M12: Reopening after an in-place principal change while closed clears draft form fields (SelectedUser, GuestLinkLabel)!
+    f.componentInstance.GuestLinkLabel = 'Secret Alice Draft';
+    f.componentInstance.SelectedUser = { id: 'user-target-8', name: 'Draft User', email: 'd@example.com', firstName: 'Draft', lastName: 'User' };
+    f.componentRef.setInput('IsOpen', false);
+    Object.defineProperty(mockProvider, 'CurrentUser', {
+      value: new UserInfo(undefined, { ID: 'closed-switch-user', Name: 'Eve', Email: 'eve@example.com' }),
+      configurable: true,
+      writable: true,
+    });
+    f.componentRef.setInput('IsOpen', true);
+    await flushMicrotasks();
+    expect(f.componentInstance.GuestLinkLabel).toBe('');
+    expect(f.componentInstance.SelectedUser).toBeNull();
+
     // R8-M6: Destroying the modal while OnAddUser awaits isOwner MUST cancel grantPermission!
     let resolveOwnerCheck!: (val: boolean) => void;
     permissionServiceMock.isOwner.mockReturnValueOnce(

@@ -33,6 +33,39 @@ export class TransactionItem {
      * refresh suspension).
      */
     public OnCancel?: () => void;
+    private _extraCancelHooks: Array<() => void> = [];
+    /**
+     * Item-scoped in-transaction after-save hooks registered for this specific queued operation
+     * so cancelling/replacing an earlier item never retains stale callbacks (R9-M2).
+     */
+    public InTransactionAfterSaveHooks?: Array<(result: unknown) => Promise<void>>;
+    /**
+     * Registers an additional cleanup hook invoked exactly once when this item is cancelled,
+     * pruned, or aborted prior to execution (for example unsubscribing transaction-group listeners).
+     */
+    public AddCancelHook(cb: () => void): void {
+        this._extraCancelHooks.push(cb);
+    }
+    /**
+     * Invokes {@link OnCancel} and any hooks registered via {@link AddCancelHook} exactly once.
+     */
+    public InvokeCancelHooks(): void {
+        const primary = this.OnCancel;
+        this.OnCancel = undefined;
+        const extras = this._extraCancelHooks.splice(0, this._extraCancelHooks.length);
+        try {
+            primary?.();
+        } catch (err) {
+            LogError(err);
+        }
+        for (const hook of extras) {
+            try {
+                hook();
+            } catch (err) {
+                LogError(err);
+            }
+        }
+    }
     /**
      * Optional predicate evaluated inside the group's database transaction after
      * {@link PrepareBeforeSubmit} and before {@link CheckBeforeSubmit} / `HandleSubmit`.
@@ -208,14 +241,26 @@ export abstract class TransactionGroupBase {
     private _status: 'Pending' | 'In Progress' | 'Complete' | 'Failed' = 'Pending';
     private _batchedSubmit: boolean = false;
     private _lifecycleCleanupHooks: Array<() => void> = [];
+    private _beforeSubmitHooks: Array<() => Promise<void>> = [];
 
     /**
      * Registers a cleanup callback invoked in `Submit()`'s `finally` block once this group
-     * settles (commits, fails, or throws). Used by cross-operation coordinators to release
-     * per-group tracking state and unblock waiting writers.
+     * settles (commits, fails, or throws) or immediately upon {@link Abort}. Used by
+     * cross-operation coordinators to release per-group tracking state and unblock waiting writers.
      */
     public RegisterLifecycleCleanup(cb: () => void): void {
         this._lifecycleCleanupHooks.push(cb);
+    }
+
+    /**
+     * Registers an asynchronous pre-submit hook executed inside `Submit()` after
+     * `BeginGroupTransaction()` and before `preparePendingTransactions()`,
+     * `pruneSkippedPendingTransactions()`, `checkPendingTransactions()`, and `HandleSubmit()`.
+     * Runs even when the group initially has zero pending statements (e.g. a reuse group whose
+     * required link was deleted by an earlier committing group — R9-H2).
+     */
+    public RegisterBeforeSubmitHook(cb: () => Promise<void>): void {
+        this._beforeSubmitHooks.push(cb);
     }
 
     /**
@@ -223,6 +268,35 @@ export abstract class TransactionGroupBase {
      */
     public GetPendingItemsForEntity(entity: BaseEntity): ReadonlyArray<TransactionItem> {
         return this._pendingTransactions.filter((t) => t.BaseEntity === entity);
+    }
+
+    /**
+     * Returns a snapshot of all pending {@link TransactionItem}s currently queued in this group.
+     */
+    public GetAllPendingItemsSnapshot(): ReadonlyArray<TransactionItem> {
+        return [...this._pendingTransactions];
+    }
+
+    /**
+     * Aborts an unsubmitted `'Pending'` transaction group, cancelling every queued item
+     * (invoking its cancel hooks exactly once), clearing registered hooks, detaching entities,
+     * transitioning the group to `'Failed'`, and running lifecycle cleanup hooks (R9-M4).
+     */
+    public Abort(): void {
+        if (this._status !== 'Pending') {
+            return;
+        }
+        const items = this._pendingTransactions.splice(0, this._pendingTransactions.length);
+        this._inTransactionAfterSaveHooks.clear();
+        this._beforeSubmitHooks.length = 0;
+        for (const item of items) {
+            item.InvokeCancelHooks();
+            if (item.BaseEntity.TransactionGroup === this) {
+                item.BaseEntity.TransactionGroup = null;
+            }
+        }
+        this._status = 'Failed';
+        this.runLifecycleCleanupHooks();
     }
 
     private runLifecycleCleanupHooks(): void {
@@ -237,13 +311,7 @@ export abstract class TransactionGroupBase {
     }
 
     private invokeCancelOnce(item: TransactionItem): void {
-        const onCancel = item.OnCancel;
-        item.OnCancel = undefined;
-        try {
-            onCancel?.();
-        } catch (err) {
-            LogError(err);
-        }
+        item.InvokeCancelHooks();
     }
 
     /**
@@ -317,6 +385,18 @@ export abstract class TransactionGroupBase {
      * `CommitGroupTransaction()` commits. If the hook throws, the group transaction rolls back.
      */
     public RegisterInTransactionAfterSave(entity: BaseEntity, hook: (result: unknown) => Promise<void>): void {
+        // Bind to the entity's latest queued Save TransactionItem when present so coalescing or
+        // cancelling a superseded Save drops its after-save hook cleanly (R9-M2).
+        for (let i = this._pendingTransactions.length - 1; i >= 0; i--) {
+            const candidate = this._pendingTransactions[i];
+            if (candidate.BaseEntity === entity && candidate.OperationType !== 'Delete') {
+                if (!candidate.InTransactionAfterSaveHooks) {
+                    candidate.InTransactionAfterSaveHooks = [];
+                }
+                candidate.InTransactionAfterSaveHooks.push(hook);
+                return;
+            }
+        }
         let list = this._inTransactionAfterSaveHooks.get(entity);
         if (!list) {
             list = [];
@@ -421,7 +501,7 @@ export abstract class TransactionGroupBase {
      * pending items in this group.
      * @returns `true` if at least one pending item was removed.
      */
-    public CancelPendingItems(items: ReadonlyArray<TransactionItem>): boolean {
+    public CancelPendingItems(items: ReadonlyArray<TransactionItem>, detachEntityIfEmpty: boolean = true): boolean {
         if (this._status !== 'Pending' || items.length === 0) {
             return false;
         }
@@ -442,7 +522,7 @@ export abstract class TransactionGroupBase {
             this.invokeCancelOnce(item);
             if (!remainingEntities.has(item.BaseEntity)) {
                 this._inTransactionAfterSaveHooks.delete(item.BaseEntity);
-                if (item.BaseEntity.TransactionGroup === this) {
+                if (detachEntityIfEmpty && item.BaseEntity.TransactionGroup === this) {
                     item.BaseEntity.TransactionGroup = null;
                 }
             }
@@ -510,9 +590,10 @@ export abstract class TransactionGroupBase {
             // Wait for all preprocessing to be complete
             await this.waitForPreprocessing();
 
-            if (this._pendingTransactions.length > 0) {
+            if (this._pendingTransactions.length > 0 || this._beforeSubmitHooks.length > 0) {
                 await this.preEvaluateCrossEntityPolicies();
                 await this.BeginGroupTransaction();
+                await this.runBeforeSubmitHooks();
                 await this.preparePendingTransactions();
                 await this.pruneSkippedPendingTransactions();
 
@@ -607,6 +688,7 @@ export abstract class TransactionGroupBase {
         }
         finally {
             this._inTransactionAfterSaveHooks.clear();
+            this._beforeSubmitHooks.length = 0;
             CrossEntityPolicyEngine.Instance.ClearTransactionGroupScope(this);
             this.runLifecycleCleanupHooks();
         }
@@ -661,6 +743,12 @@ export abstract class TransactionGroupBase {
                 if (!result.Success || result.Transaction.OperationType === 'Delete') {
                     continue;
                 }
+                const itemHooks = result.Transaction.InTransactionAfterSaveHooks;
+                if (itemHooks) {
+                    for (const hook of itemHooks) {
+                        await hook(result.Result);
+                    }
+                }
                 const hooks = this._inTransactionAfterSaveHooks.get(result.Transaction.BaseEntity);
                 if (hooks) {
                     for (const hook of hooks) {
@@ -681,6 +769,13 @@ export abstract class TransactionGroupBase {
             }
         }
         return [...providers];
+    }
+
+    private async runBeforeSubmitHooks(): Promise<void> {
+        const hooks = this._beforeSubmitHooks.splice(0, this._beforeSubmitHooks.length);
+        for (const hook of hooks) {
+            await hook();
+        }
     }
 
     /**

@@ -1090,5 +1090,18 @@ describe('VideoProductionViewerComponent & Tab Components (DOM)', () => {
     expect(fixture.componentInstance.CaptionsFileID).toBeNull();
     expect(fixture.componentInstance.CaptionsDefault).toBe(false);
     expect(query(fixture, 'video.mj-media-video track[kind="captions"]')).toBeNull();
+
+    // Round 9 M18: Malformed non-string Audio.Captions (e.g. boolean false) MUST NOT throw during CD!
+    const malformedSpec = makeSpec();
+    malformedSpec.Output!.CaptionsFileID = 'FILE-CAPTIONS-1';
+    Object.assign(malformedSpec.Audio, { Captions: false });
+    fixture.componentRef.setInput('artifactVersion', {
+      ID: 'ver-cap-malformed',
+      VersionNumber: 4,
+      Content: JSON.stringify(malformedSpec),
+    } as MJArtifactVersionEntity);
+    expect(() => fixture.detectChanges()).not.toThrow();
+    expect(fixture.componentInstance.CaptionsFileID).toBe('FILE-CAPTIONS-1');
+    expect(fixture.componentInstance.CaptionsDefault).toBe(true);
   });
 });

@@ -24,6 +24,7 @@ import {
 } from '@memberjunction/video-studio-core';
 import { ResolveDeliverableFormats } from './render/bundle.js';
 import type { VideoStudioSettings } from './settings.js';
+import { IsEphemeralFileID } from './storage.js';
 
 /**
  * Context passed to `EvaluateGates`.
@@ -641,6 +642,10 @@ function evaluateGateG5(
     };
 }
 
+function hasDurableFileId(fileId: string | null | undefined): boolean {
+    return Boolean(fileId?.trim() && !IsEphemeralFileID(fileId));
+}
+
 function evaluateGateG6(
     spec: Partial<VideoGenerationSpec>,
     now: string,
@@ -659,11 +664,11 @@ function evaluateGateG6(
         narrationEnabled && Array.isArray(spec.Audio?.Narration?.Script)
             ? spec.Audio.Narration.Script
             : [];
-    if (spec.Audio?.Captions === 'Sidecar' && scriptLines.length > 0 && !spec.Output?.CaptionsFileID?.trim()) {
-        missing.push('Output.CaptionsFileID is required when Audio.Captions is "Sidecar" with narration');
+    if (spec.Audio?.Captions === 'Sidecar' && scriptLines.length > 0 && !hasDurableFileId(spec.Output?.CaptionsFileID)) {
+        missing.push('Output.CaptionsFileID is required (and must be durably stored) when Audio.Captions is "Sidecar" with narration');
     }
-    if (narrationEnabled && scriptLines.some((line) => !line?.AudioFileID?.trim())) {
-        missing.push('One or more Audio.Narration.Script lines are missing AudioFileID');
+    if (narrationEnabled && scriptLines.some((line) => !hasDurableFileId(line?.AudioFileID))) {
+        missing.push('One or more Audio.Narration.Script lines are missing a durably stored AudioFileID');
     }
     if (!spec.Output?.RenderMetadata || !spec.Output.RenderMetadata.RenderedAt?.trim()) {
         missing.push('Output.RenderMetadata is missing');

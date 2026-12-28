@@ -47,6 +47,7 @@ import {
     EscapeSQLString,
     IndexByUUID,
     IsValidUUID,
+    NormalizeUUID,
     UUIDSet,
     UUIDsEqual,
 } from '@memberjunction/global';
@@ -438,14 +439,21 @@ async function authorizeCallerForUpload(
     }
 }
 
+/**
+ * Returns `true` when a `StoreFile` error message represents a terminal storage authorization
+ * or configuration denial where subsequent uploads in the same run will also fail (R9-M8).
+ */
+export function IsTerminalStorageError(message: string): boolean {
+    return /access denied|permission denied|unauthorized|not authorized|storage provider .* is inactive|system user is not configured|shares storage provider .* with another account|governed system storage uploads require/i.test(
+        message,
+    );
+}
+
 function resolveGovernedUploadActor(
     input: StoreFileInput,
     systemUser: UserInfo | null,
     provider: IMetadataProvider,
 ): UserInfo {
-    if (systemUser) {
-        return systemUser;
-    }
     const filesEntity = provider?.EntityByName?.('MJ: Files');
     const linksEntity = provider?.EntityByName?.('MJ: File Entity Record Links');
     const callerCanCreateFiles = filesEntity
@@ -455,6 +463,22 @@ function resolveGovernedUploadActor(
     const callerCanCreateLinks = linksEntity
         ? linksEntity.GetUserPermisions(input.ContextUser).CanCreate
         : false;
+
+    // R9-M7: A standalone upload (no ArtifactID and no AgentRunID) by a non-system caller MUST
+    // NOT be written under systemUser without an association, or the caller fails MJ: Files RLS
+    // when reading it back. Upload directly as caller when permitted; otherwise fail closed.
+    if (!needsLink && !isCallerSystemUser(input.ContextUser, systemUser)) {
+        if (callerCanCreateFiles) {
+            return input.ContextUser;
+        }
+        throw new Error(
+            'Access denied: governed system storage uploads require an ArtifactID or AgentRunID so the caller retains read access to the uploaded file.',
+        );
+    }
+
+    if (systemUser) {
+        return systemUser;
+    }
 
     if (callerCanCreateFiles && (!needsLink || callerCanCreateLinks)) {
         return input.ContextUser;
@@ -614,7 +638,13 @@ async function createEntityRecordLinkInternal(
         );
     }
 
-    const linkFilter = `FileID = '${EscapeSQLString(input.FileID)}' AND EntityID = '${EscapeSQLString(targetEntity.ID)}' AND RecordID = '${EscapeSQLString(trimmedRecordId)}'`;
+    const normalizedRecordId = IsValidUUID(trimmedRecordId)
+        ? NormalizeUUID(trimmedRecordId)
+        : trimmedRecordId;
+    const recordFilter = IsValidUUID(trimmedRecordId)
+        ? `RecordUUID = '${EscapeSQLString(normalizedRecordId)}'`
+        : `RecordID = '${EscapeSQLString(trimmedRecordId)}'`;
+    const linkFilter = `FileID = '${EscapeSQLString(input.FileID)}' AND EntityID = '${EscapeSQLString(targetEntity.ID)}' AND ${recordFilter}`;
     const rv = RunView.FromMetadataProvider(md);
     const existing = await rv.RunView<{ ID: string }>(
         {
@@ -733,7 +763,7 @@ export async function SyncArtifactFileLinks(
     const existingRes = await rv.RunView<MJFileEntityRecordLinkEntity>(
         {
             EntityName: 'MJ: File Entity Record Links',
-            ExtraFilter: `EntityID = '${EscapeSQLString(artifactsEntity.ID)}' AND RecordID = '${EscapeSQLString(input.ArtifactID)}'`,
+            ExtraFilter: `EntityID = '${EscapeSQLString(artifactsEntity.ID)}' AND RecordUUID = '${EscapeSQLString(NormalizeUUID(input.ArtifactID))}'`,
             IgnoreMaxRows: true,
             ResultType: 'entity_object',
         },

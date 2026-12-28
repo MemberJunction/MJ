@@ -1080,4 +1080,219 @@ describe('videoProductionFileLinks — MJ: File Entity Record Links, provenance,
         expect(parsed['posterFileId']).toBe(POSTER_ID);
         expect(parsed['managedVideoFileIds']).toEqual(expect.arrayContaining([MP4_16_9, POSTER_ID]));
     });
+
+    it('coordinates cross-group reuse/delete across all queue orders, abandoned groups, and separate providers (Round 9 H2 + M3)', async () => {
+        const { provider } = createProviderMock();
+        const spec = JSON.stringify({ Output: { PosterFileID: POSTER_ID } });
+        const args = {
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+        };
+
+        // Sequence 1 (Astra R9-H2 reproducer): B queues reuse in writer, A queues delete in group,
+        // A submits FIRST, then B submits -> B's BeforeSubmitHook recreates the deleted link!
+        const groupA = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                return this.PendingTransactions.map((t) => new TransactionResult(t, {}, true));
+            }
+        })();
+        const writerB = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                return this.PendingTransactions.map((t) => new TransactionResult(t, {}, true));
+            }
+        })();
+        let linked = true;
+        const link = createMockEntity<BaseEntity>({
+            ProviderToUse: null,
+            FileID: POSTER_ID,
+            TransactionGroup: null,
+            Delete: async () => {
+                groupA.AddTransaction(
+                    new TransactionItem(link, 'Delete', '', {}, {}, () => {
+                        linked = false;
+                    }),
+                );
+                return true;
+            },
+        });
+        mockRunView.mockImplementation(async ({ EntityName }: { EntityName: string }) => ({
+            Success: true,
+            Results: linked && EntityName === 'MJ: File Entity Record Links' ? [link] : [],
+        }));
+
+        const reuse = await ReconcileVideoProductionArtifactFileLinks({
+            ...args,
+            TransactionGroup: writerB,
+            CurrentVersionID: MP4_16_9,
+            PreviousContent: null,
+            CurrentContent: spec,
+        });
+        const removal = await ReconcileVideoProductionArtifactFileLinks({
+            ...args,
+            TransactionGroup: groupA,
+            DeletedVersionID: VERSION_1_ID,
+            PreviousConfiguration: JSON.stringify({ managedVideoFileIds: [POSTER_ID] }),
+            PreviousContent: spec,
+            CurrentContent: null,
+        });
+        expect(reuse.Success && removal.Success).toBe(true);
+        expect(await groupA.Submit()).toBe(true);
+        expect(await writerB.Submit()).toBe(true);
+        expect(linked || reuse.LinkedFileIDs.includes(POSTER_ID)).toBe(true);
+
+        // Sequence 2: A queues delete, B queues reuse and ABANDONS -> A's Submit() MUST delete link!
+        const groupA2 = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                return this.PendingTransactions.map((t) => new TransactionResult(t, {}, true));
+            }
+        })();
+        const abandonedB = new StubTransactionGroup();
+        let linked2 = true;
+        const link2 = createMockEntity<BaseEntity>({
+            ProviderToUse: null,
+            FileID: POSTER_ID,
+            TransactionGroup: null,
+            Delete: async () => {
+                groupA2.AddTransaction(
+                    new TransactionItem(link2, 'Delete', '', {}, {}, () => {
+                        linked2 = false;
+                    }),
+                );
+                return true;
+            },
+        });
+        mockRunView.mockImplementation(async ({ EntityName }: { EntityName: string }) => ({
+            Success: true,
+            Results: linked2 && EntityName === 'MJ: File Entity Record Links' ? [link2] : [],
+        }));
+
+        const rem2 = await ReconcileVideoProductionArtifactFileLinks({
+            ...args,
+            TransactionGroup: groupA2,
+            DeletedVersionID: VERSION_1_ID,
+            PreviousConfiguration: JSON.stringify({ managedVideoFileIds: [POSTER_ID] }),
+            PreviousContent: spec,
+            CurrentContent: null,
+        });
+        const reuse2 = await ReconcileVideoProductionArtifactFileLinks({
+            ...args,
+            TransactionGroup: abandonedB,
+            CurrentVersionID: MP4_16_9,
+            PreviousContent: null,
+            CurrentContent: spec,
+        });
+        expect(rem2.Success && reuse2.Success).toBe(true);
+        abandonedB.Abort();
+        expect(await groupA2.Submit()).toBe(true);
+        expect(linked2).toBe(false);
+
+        // R9-M3: Separate providers with the same ArtifactID & FileID MUST NOT cancel each other!
+        const { provider: otherDbProvider } = createProviderMock();
+        const groupDb1 = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                return this.PendingTransactions.map((t) => new TransactionResult(t, {}, true));
+            }
+        })();
+        let db1Linked = true;
+        const db1Link = createMockEntity<BaseEntity>({
+            ProviderToUse: null,
+            FileID: POSTER_ID,
+            TransactionGroup: null,
+            Delete: async () => {
+                groupDb1.AddTransaction(
+                    new TransactionItem(db1Link, 'Delete', '', {}, {}, () => {
+                        db1Linked = false;
+                    }),
+                );
+                return true;
+            },
+        });
+        mockRunView.mockImplementation(async ({ EntityName }: { EntityName: string }) => ({
+            Success: true,
+            Results: db1Linked && EntityName === 'MJ: File Entity Record Links' ? [db1Link] : [],
+        }));
+        await ReconcileVideoProductionArtifactFileLinks({
+            ...args,
+            Provider: provider,
+            TransactionGroup: groupDb1,
+            DeletedVersionID: VERSION_1_ID,
+            PreviousConfiguration: JSON.stringify({ managedVideoFileIds: [POSTER_ID] }),
+            PreviousContent: spec,
+            CurrentContent: null,
+        });
+        // Standalone reuse on OTHER database provider MUST NOT cancel groupDb1's delete!
+        await ReconcileVideoProductionArtifactFileLinks({
+            ...args,
+            Provider: otherDbProvider,
+            PreviousContent: null,
+            CurrentContent: spec,
+        });
+        expect(await groupDb1.Submit()).toBe(true);
+        expect(db1Linked).toBe(false);
+    });
+
+    it('RepairVideoProductionArtifactFileLinks fails closed and compensates created links when Configuration is malformed JSON (Round 9 M5)', async () => {
+        const artifactsEntity = new EntityInfo({ ID: ARTIFACTS_ENTITY_ID, Name: 'MJ: Artifacts' });
+        const spec = JSON.stringify({ Output: { Videos: { '16:9': { FileID: MP4_16_9 } } } });
+        let compensatedDelete = false;
+
+        async function badCfgGetEntityObject<T extends BaseEntity>(
+            entityName: string,
+            contextUser?: UserInfo,
+        ): Promise<T>;
+        async function badCfgGetEntityObject<T extends BaseEntity>(
+            entityName: string,
+            loadKey: CompositeKey,
+            contextUser?: UserInfo,
+        ): Promise<T>;
+        async function badCfgGetEntityObject<T extends BaseEntity>(entityName: string): Promise<T> {
+            if (entityName === 'MJ: Artifact Versions') {
+                return createMockEntity<T>({
+                    Load: async () => true,
+                    Configuration: 'not-valid-json{{{',
+                    Content: spec,
+                    Save: async () => true,
+                    LatestResult: { CompleteMessage: '' },
+                });
+            }
+            return createMockEntity<T>({
+                FileID: '',
+                EntityID: '',
+                RecordID: '',
+                NewRecord: () => undefined,
+                Save: async () => true,
+                Delete: async () => {
+                    compensatedDelete = true;
+                    return true;
+                },
+                LatestResult: { CompleteMessage: '' },
+            });
+        }
+
+        const provider: IMetadataProvider = {
+            Entities: [artifactsEntity],
+            EntityByName: (name: string) => (name === 'MJ: Artifacts' ? artifactsEntity : undefined),
+            GetEntityObject: badCfgGetEntityObject,
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        mockRunView
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [{ ID: VERSION_1_ID, VersionNumber: 1, Content: spec, Configuration: null }],
+            })
+            .mockResolvedValueOnce({ Success: true, Results: [] })
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: MP4_16_9 }] });
+
+        const res = await RepairVideoProductionArtifactFileLinks({
+            ArtifactID: ARTIFACT_ID,
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+        });
+        expect(res.Success).toBe(false);
+        expect(res.ErrorMessage).toMatch(/not a valid JSON object/i);
+        expect(compensatedDelete).toBe(true);
+    });
 });

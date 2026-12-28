@@ -21,11 +21,11 @@ function stubProvider(
   return { ExecuteGQL } as Partial<StubMediaProvider> as StubMediaProvider;
 }
 
-/** Waits for the component's async ngOnInit/resolveTracks chain to settle. */
+/** Waits for the component's async ngOnInit/coalesced resolveTracks chain to settle. */
 async function flush(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve();
+  }
 }
 
 describe('MJStorageMediaPlayerComponent — streaming-URL resolution', () => {
@@ -407,6 +407,7 @@ describe('MJStorageMediaPlayerComponent — streaming-URL resolution', () => {
         }),
     );
     fixture2.componentInstance.CaptionsFileID = 'CAP-3';
+    await Promise.resolve();
     activeUserTag = 'C';
     userAwareProvider.CurrentUser = new UserInfo(undefined, { ID: 'C', Name: 'User C', Email: 'c@example.com' });
     resolveDelayedCap!({
@@ -517,6 +518,48 @@ describe('MJStorageMediaPlayerComponent — streaming-URL resolution', () => {
     await flush();
     await flush();
     expect(fixture5.componentInstance.ResolvedTracks[0]?.Url).toBe('https://stub/VID-INIT-3-for-G');
+
+    // Part 8 (R9-M15): A settled access denial for User X MUST recover when principal switches to authorized User Y!
+    const denialProvider = {
+      CurrentUser: new UserInfo(undefined, { ID: 'X', Name: 'Denied X', Email: 'x@example.com' }),
+      ExecuteGQL: vi.fn(async () =>
+        denialProvider.CurrentUser.ID === 'X'
+          ? { CreateMediaAccessToken: { Success: false, ErrorMessage: 'Access denied' } }
+          : { CreateMediaAccessToken: { Success: true, Url: 'https://stub/VID-RECOVER-for-Y', MimeType: 'video/mp4' } },
+      ),
+    } as Partial<StubMediaProvider> as StubMediaProvider;
+    const fixture6 = renderComponentFixture(MJStorageMediaPlayerComponent, {
+      inputs: { Provider: denialProvider, FileID: 'VID-RECOVER' },
+    });
+    await flush();
+    expect(fixture6.componentInstance.AccessError).toBe('Access denied');
+    denialProvider.CurrentUser = new UserInfo(undefined, { ID: 'Y', Name: 'Allowed Y', Email: 'y@example.com' });
+    fixture6.changeDetectorRef.markForCheck();
+    fixture6.detectChanges();
+    await flush();
+    expect(fixture6.componentInstance.AccessError).toBeNull();
+    expect(fixture6.componentInstance.ResolvedTracks[0]?.Url).toBe('https://stub/VID-RECOVER-for-Y');
+
+    // Part 9 (R9-M16): Simultaneous FileID + Provider change MUST coalesce and NEVER dispatch new FileID through old Provider!
+    const oldExec = vi.fn(async (_q: string, vars: { fileId: string }) => ({
+      CreateMediaAccessToken: { Success: true, Url: `https://old/${vars.fileId}`, MimeType: 'video/mp4' },
+    }));
+    const newExec = vi.fn(async (_q: string, vars: { fileId: string }) => ({
+      CreateMediaAccessToken: { Success: true, Url: `https://new/${vars.fileId}`, MimeType: 'video/mp4' },
+    }));
+    const oldP = { ExecuteGQL: oldExec } as Partial<StubMediaProvider> as StubMediaProvider;
+    const newP = { ExecuteGQL: newExec } as Partial<StubMediaProvider> as StubMediaProvider;
+    const fixture7 = renderComponentFixture(MJStorageMediaPlayerComponent, {
+      inputs: { Provider: oldP, FileID: 'OLD-FILE' },
+    });
+    await flush();
+    oldExec.mockClear();
+    fixture7.componentInstance.FileID = 'NEW-SECRET-FILE';
+    fixture7.componentInstance.Provider = newP;
+    await flush();
+    expect(oldExec).not.toHaveBeenCalled();
+    expect(newExec).toHaveBeenCalledTimes(1);
+    expect(fixture7.componentInstance.ResolvedTracks[0]?.Url).toBe('https://new/NEW-SECRET-FILE');
   });
 
   it('updates CaptionsFileID in-place without entering loading state or replacing the active video element (Round 3 M9)', async () => {

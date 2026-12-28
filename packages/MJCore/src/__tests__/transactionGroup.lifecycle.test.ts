@@ -681,4 +681,43 @@ describe('TransactionGroup pre-submit concurrency checks', () => {
         expect(await tg.Submit()).toBe(true);
         expect(provider.SuspendRefreshCount).toBe(provider.ResumeRefreshCount);
     });
+
+    it('does not finalize a cancelled Delete() when a sibling commits and cleans up on Abort() (Round 9 M1 + M4)', async () => {
+        const provider = useProvider();
+        const cancelled = await loadedWidget('99999999-9999-4999-8999-999999999991', 'Keep Me');
+        const sibling = await loadedWidget('99999999-9999-4999-8999-999999999992', 'Save Me');
+        const tg = await provider.CreateTransactionGroup();
+
+        cancelled.TransactionGroup = tg;
+        sibling.TransactionGroup = tg;
+        expect(await cancelled.Delete()).toBe(true);
+        sibling.Name = 'Updated Sibling';
+        expect(await sibling.Save()).toBe(true);
+
+        // Cancel the queued Delete on `cancelled` BEFORE Submit()
+        expect(tg.CancelPendingTransaction(cancelled)).toBe(true);
+        expect(await tg.Submit()).toBe(true);
+
+        // Cancelled entity MUST remain IsSaved === true (NewRecord() MUST NOT have been called!)
+        expect(cancelled.IsSaved).toBe(true);
+        expect(cancelled.Name).toBe('Keep Me');
+
+        // Abort() on an unsubmitted pending group releases refresh suspension & runs lifecycle cleanup
+        const provider2 = useProvider();
+        const abortedWidget = await loadedWidget('99999999-9999-4999-8999-999999999993', 'Aborted');
+        const tg2 = await provider2.CreateTransactionGroup();
+        let cleanedUp = false;
+        tg2.RegisterLifecycleCleanup(() => {
+            cleanedUp = true;
+        });
+        abortedWidget.TransactionGroup = tg2;
+        abortedWidget.Name = 'Changed';
+        expect(await abortedWidget.Save()).toBe(true);
+        expect(provider2.SuspendRefreshCount).toBe(1);
+        tg2.Abort();
+        expect(cleanedUp).toBe(true);
+        expect(tg2.Status).toBe('Failed');
+        expect(abortedWidget.TransactionGroup).toBeNull();
+        expect(provider2.SuspendRefreshCount).toBe(provider2.ResumeRefreshCount);
+    });
 });

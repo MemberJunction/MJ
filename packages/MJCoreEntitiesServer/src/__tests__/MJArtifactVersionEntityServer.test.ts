@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     BaseEntity,
@@ -2660,7 +2661,31 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
         expect(savedPayloads[1]?.Content).toBe('{}');
         expect(savedPayloads[1]?.Configuration).toBeNull();
         expect(savedPayloads[1]?.ContentSizeBytes).toBe(2);
-        expect(savedPayloads[1]?.ContentHash).toBe(ent.CalculateContentHash('{}'));
+        expect(savedPayloads[1]?.ContentHash).toBe(
+            createHash('sha256').update('{}', 'utf8').digest('hex'),
+        );
+
+        // Round 9 H1: Coalescing a grouped replacement MUST preserve ConcurrencyCheck: 'enforce'
+        // (never forcing IgnoreDirtyState: true!).
+        ent.Content = '{"Status":"Final"}';
+        MarkTrustedCompactionVersionSave(ent);
+        expect(await ent.Save({ ConcurrencyCheck: 'enforce' })).toBe(true);
+        const lastSaveOptions = vi.mocked(provider.Save).mock.calls.at(-1)?.[2];
+        expect(lastSaveOptions?.IgnoreDirtyState).not.toBe(true);
+        expect(lastSaveOptions?.ConcurrencyCheck).toBe('enforce');
+
+        // Round 9 H3: A failed grouped Save() MUST leave zero executable pending statements in the group!
+        linkSaveAttempts = 0;
+        const failedGroup = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                return [];
+            }
+        })();
+        ent.TransactionGroup = failedGroup;
+        ent.Content = specJson;
+        MarkTrustedCompactionVersionSave(ent);
+        expect(await ent.Save()).toBe(false);
+        expect(failedGroup.GetPendingItemsForEntity(ent)).toHaveLength(0);
     });
 
     it('validates persisted before-image and parent artifact BEFORE cascading deletes on version Delete() (Round 3 H2 + M1)', async () => {

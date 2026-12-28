@@ -182,22 +182,56 @@ interface GroupArtifactTxState {
     /** Persisted links that already have a queued Delete in this TransactionGroup (never double-delete). */
     PersistedDeletedFileIDs: UUIDSet;
     PendingManagedFileIDs: UUIDSet;
+    /** FileIDs relied upon by this group via existing persisted links, revalidated at Submit() (R9-H2). */
+    DesiredRetainedFileIDs: UUIDSet;
+    /** Result arrays that observed reuse in this group so commit-time recreation updates LinkedFileIDs. */
+    ReuseResultSinks: Map<string, ReconcileVideoProductionFileLinksResult[]>;
+    BeforeSubmitHookRegistered: boolean;
     PendingVersions: Map<string, PendingVersionTxRecord>;
     CreateSeq: number;
 }
 
-/** Per-artifact in-process serialization mutex preventing concurrent link/cleanup races. */
+/** Opaque snapshot of a group's per-artifact reconciliation overlay for atomic failure restoration (R9-H3). */
+export interface GroupArtifactTxStateSnapshot {
+    PendingCreatedFileIDs: string[];
+    PendingCreatedEntities: Array<[string, MJFileEntityRecordLinkEntity]>;
+    PendingDeletedFileIDs: string[];
+    PersistedDeletedFileIDs: string[];
+    PendingManagedFileIDs: string[];
+    DesiredRetainedFileIDs: string[];
+    PendingVersions: Array<[string, PendingVersionTxRecord]>;
+    CreateSeq: number;
+}
+
+/** Per-provider identity registry so mutexes and pending-delete coordination never cross databases (R9-M3). */
+const providerScopeIds = new WeakMap<object, number>();
+let nextProviderScopeId = 1;
+
+function getProviderScopeId(provider: IMetadataProvider): number {
+    let id = providerScopeIds.get(provider);
+    if (id === undefined) {
+        id = nextProviderScopeId++;
+        providerScopeIds.set(provider, id);
+    }
+    return id;
+}
+
+function getScopedArtifactKey(provider: IMetadataProvider, artifactId: string): string {
+    return `p${getProviderScopeId(provider)}:${NormalizeUUID(artifactId)}`;
+}
+
+/** Per-(provider, artifact) in-process serialization mutex preventing concurrent link/cleanup races. */
 const artifactLinkMutexes = new Map<string, Promise<void>>();
 
 /** Per-TransactionGroup pending-state overlay preventing stale DB scans and duplicate queued inserts (H2). */
 const groupArtifactTxStates = new WeakMap<TransactionGroupBase, Map<string, GroupArtifactTxState>>();
 
 interface PendingGroupLinkDeleteEntry {
-    Group: TransactionGroupBase;
+    GroupRef: WeakRef<TransactionGroupBase>;
     GroupState: GroupArtifactTxState;
-    ArtifactID: string;
+    ScopedArtifactKey: string;
     FileID: string;
-    LinkEntity: BaseEntity;
+    LinkEntityRef: WeakRef<BaseEntity>;
     TxItems: ReadonlyArray<TransactionItem>;
     SettledPromise: Promise<void>;
 }
@@ -209,11 +243,11 @@ interface GroupSettlementRecord {
 }
 
 /**
- * Tracks queued `MJ: File Entity Record Links` deletions across active `TransactionGroup`s so
- * competing writers for the same artifact either cancel superseded pending deletes or wait for
- * an in-progress group commit before checking link existence (R8-H2).
+ * Tracks queued `MJ: File Entity Record Links` deletions across active `TransactionGroup`s,
+ * scoped by `(provider, artifactId)` and holding weak group references so abandoned groups
+ * never leak memory and separate databases never interfere (R8-H2, R9-H2, R9-M3, R9-M4).
  */
-const pendingGroupLinkDeletesByArtifact = new Map<string, Set<PendingGroupLinkDeleteEntry>>();
+const pendingGroupLinkDeletesByScope = new Map<string, Set<PendingGroupLinkDeleteEntry>>();
 const groupSettlementRecords = new WeakMap<TransactionGroupBase, GroupSettlementRecord>();
 
 function getOrCreateGroupSettlement(group: TransactionGroupBase): GroupSettlementRecord {
@@ -228,12 +262,11 @@ function getOrCreateGroupSettlement(group: TransactionGroupBase): GroupSettlemen
         groupSettlementRecords.set(group, rec);
         group.RegisterLifecycleCleanup(() => {
             for (const entry of entries) {
-                const artKey = NormalizeUUID(entry.ArtifactID);
-                const bucket = pendingGroupLinkDeletesByArtifact.get(artKey);
+                const bucket = pendingGroupLinkDeletesByScope.get(entry.ScopedArtifactKey);
                 if (bucket) {
                     bucket.delete(entry);
                     if (bucket.size === 0) {
-                        pendingGroupLinkDeletesByArtifact.delete(artKey);
+                        pendingGroupLinkDeletesByScope.delete(entry.ScopedArtifactKey);
                     }
                 }
             }
@@ -245,42 +278,66 @@ function getOrCreateGroupSettlement(group: TransactionGroupBase): GroupSettlemen
     return rec;
 }
 
-function registerPendingGroupLinkDelete(entry: PendingGroupLinkDeleteEntry): void {
-    const artKey = NormalizeUUID(entry.ArtifactID);
-    let bucket = pendingGroupLinkDeletesByArtifact.get(artKey);
+function registerPendingGroupLinkDelete(
+    group: TransactionGroupBase,
+    entry: PendingGroupLinkDeleteEntry,
+): void {
+    let bucket = pendingGroupLinkDeletesByScope.get(entry.ScopedArtifactKey);
     if (!bucket) {
         bucket = new Set<PendingGroupLinkDeleteEntry>();
-        pendingGroupLinkDeletesByArtifact.set(artKey, bucket);
+        pendingGroupLinkDeletesByScope.set(entry.ScopedArtifactKey, bucket);
     }
     bucket.add(entry);
-    const settlement = getOrCreateGroupSettlement(entry.Group);
+    const settlement = getOrCreateGroupSettlement(group);
     settlement.Entries.add(entry);
 }
 
-function unregisterPendingGroupLinkDelete(entry: PendingGroupLinkDeleteEntry): void {
-    const artKey = NormalizeUUID(entry.ArtifactID);
-    const bucket = pendingGroupLinkDeletesByArtifact.get(artKey);
+function unregisterPendingGroupLinkDelete(
+    group: TransactionGroupBase | undefined,
+    entry: PendingGroupLinkDeleteEntry,
+): void {
+    const bucket = pendingGroupLinkDeletesByScope.get(entry.ScopedArtifactKey);
     if (bucket) {
         bucket.delete(entry);
         if (bucket.size === 0) {
-            pendingGroupLinkDeletesByArtifact.delete(artKey);
+            pendingGroupLinkDeletesByScope.delete(entry.ScopedArtifactKey);
         }
     }
-    const settlement = groupSettlementRecords.get(entry.Group);
-    settlement?.Entries.delete(entry);
+    if (group) {
+        groupSettlementRecords.get(group)?.Entries.delete(entry);
+    }
 }
 
-function collectInProgressGroupPromisesForArtifact(
-    artifactId: string,
-    ownGroup: TransactionGroupBase | null,
-): Promise<void>[] {
-    const bucket = pendingGroupLinkDeletesByArtifact.get(NormalizeUUID(artifactId));
+function sweepAndGetLiveEntries(scopedKey: string): PendingGroupLinkDeleteEntry[] {
+    const bucket = pendingGroupLinkDeletesByScope.get(scopedKey);
     if (!bucket || bucket.size === 0) {
         return [];
     }
+    const live: PendingGroupLinkDeleteEntry[] = [];
+    for (const entry of Array.from(bucket)) {
+        const group = entry.GroupRef.deref();
+        if (!group || (group.Status !== 'Pending' && group.Status !== 'In Progress')) {
+            bucket.delete(entry);
+        } else {
+            live.push(entry);
+        }
+    }
+    if (bucket.size === 0) {
+        pendingGroupLinkDeletesByScope.delete(scopedKey);
+    }
+    return live;
+}
+
+function collectInProgressGroupPromisesForArtifact(
+    provider: IMetadataProvider,
+    artifactId: string,
+    ownGroup: TransactionGroupBase | null,
+): Promise<void>[] {
+    const live = sweepAndGetLiveEntries(getScopedArtifactKey(provider, artifactId));
     const promises = new Set<Promise<void>>();
-    for (const entry of bucket) {
-        if (entry.Group !== ownGroup && entry.Group.Status === 'In Progress') {
+    for (const entry of live) {
+        const otherGroup = entry.GroupRef.deref();
+        if (otherGroup && otherGroup !== ownGroup && otherGroup.Status === 'In Progress') {
             promises.add(entry.SettledPromise);
         }
     }
@@ -288,39 +345,53 @@ function collectInProgressGroupPromisesForArtifact(
 }
 
 /**
- * Cancels conflicting pending link deletions in OTHER `'Pending'` transaction groups for any
- * file newly/still desired by this writer. Returns settlement promises for any OTHER group that
- * is already `'In Progress'` so the caller can wait outside the artifact mutex and re-read
- * post-commit DB state (R8-H2).
+ * Coordinates conflicting pending link deletions in OTHER active groups for a committed writer
+ * (either a standalone save or a `TransactionGroup` actively executing `Submit()`).
+ *
+ * Uncommitted `'Pending'` groups NEVER invoke this to cancel another group's pending delete
+ * (R9-H2): they instead register a `BeforeSubmitHook` and reconcile at commit time so an
+ * abandoned writer can never retain an obsolete link. Moreover, another group's pending delete
+ * is NEVER cancelled when that group also queued a replacement `Create` for the same file
+ * (avoiding unique-constraint collisions — R9-H2).
  */
-function resolveConflictingGroupLinkDeletes(
+function resolveConflictingGroupLinkDeletesOnCommit(
+    provider: IMetadataProvider,
     artifactId: string,
     desiredFileIds: readonly string[],
     ownGroup: TransactionGroupBase | null,
 ): Promise<void>[] {
-    const bucket = pendingGroupLinkDeletesByArtifact.get(NormalizeUUID(artifactId));
-    if (!bucket || bucket.size === 0 || desiredFileIds.length === 0) {
+    if (desiredFileIds.length === 0) {
+        return [];
+    }
+    const live = sweepAndGetLiveEntries(getScopedArtifactKey(provider, artifactId));
+    if (live.length === 0) {
         return [];
     }
     const desiredSet = new UUIDSet(desiredFileIds);
     const inProgressPromises = new Set<Promise<void>>();
-    const matchingEntries = Array.from(bucket).filter(
-        (entry) => entry.Group !== ownGroup && desiredSet.Has(entry.FileID),
-    );
-    for (const entry of matchingEntries) {
-        if (entry.Group.Status === 'Pending') {
+    for (const entry of live) {
+        const otherGroup = entry.GroupRef.deref();
+        if (!otherGroup || otherGroup === ownGroup || !desiredSet.Has(entry.FileID)) {
+            continue;
+        }
+        if (otherGroup.Status === 'Pending') {
+            // Never cancel a delete paired with a replacement Create in the same group (R9-H2 Seq 3).
+            if (entry.GroupState.PendingCreatedFileIDs.Has(entry.FileID)) {
+                continue;
+            }
             if (entry.TxItems.length > 0) {
-                entry.Group.CancelPendingItems(entry.TxItems);
+                otherGroup.CancelPendingItems(entry.TxItems);
             } else {
-                entry.Group.CancelPendingTransaction(entry.LinkEntity);
+                const linkEntity = entry.LinkEntityRef.deref();
+                if (linkEntity) {
+                    otherGroup.CancelPendingTransaction(linkEntity);
+                }
             }
             entry.GroupState.PendingDeletedFileIDs.Delete(entry.FileID);
             entry.GroupState.PersistedDeletedFileIDs.Delete(entry.FileID);
-            unregisterPendingGroupLinkDelete(entry);
-        } else if (entry.Group.Status === 'In Progress') {
+            unregisterPendingGroupLinkDelete(otherGroup, entry);
+        } else if (otherGroup.Status === 'In Progress') {
             inProgressPromises.add(entry.SettledPromise);
-        } else {
-            unregisterPendingGroupLinkDelete(entry);
         }
     }
     return Array.from(inProgressPromises);
@@ -344,6 +415,9 @@ function getGroupArtifactTxState(
             PendingDeletedFileIDs: new UUIDSet(),
             PersistedDeletedFileIDs: new UUIDSet(),
             PendingManagedFileIDs: new UUIDSet(),
+            DesiredRetainedFileIDs: new UUIDSet(),
+            ReuseResultSinks: new Map<string, ReconcileVideoProductionFileLinksResult[]>(),
+            BeforeSubmitHookRegistered: false,
             PendingVersions: new Map<string, PendingVersionTxRecord>(),
             CreateSeq: 0,
         };
@@ -352,8 +426,62 @@ function getGroupArtifactTxState(
     return state;
 }
 
-async function withArtifactLinkMutex<T>(artifactId: string, fn: () => Promise<T>): Promise<T> {
+/**
+ * Captures a deep snapshot of a `TransactionGroup`'s per-artifact reconciliation overlay so a
+ * failed grouped save or delete can restore exact prior state atomically (R9-H3).
+ */
+export function SnapshotGroupArtifactTxState(
+    group: TransactionGroupBase,
+    artifactId: string,
+): GroupArtifactTxStateSnapshot | null {
+    const state = groupArtifactTxStates.get(group)?.get(NormalizeUUID(artifactId));
+    if (!state) {
+        return null;
+    }
+    return {
+        PendingCreatedFileIDs: Array.from(state.PendingCreatedFileIDs),
+        PendingCreatedEntities: Array.from(state.PendingCreatedEntities.entries()),
+        PendingDeletedFileIDs: Array.from(state.PendingDeletedFileIDs),
+        PersistedDeletedFileIDs: Array.from(state.PersistedDeletedFileIDs),
+        PendingManagedFileIDs: Array.from(state.PendingManagedFileIDs),
+        DesiredRetainedFileIDs: Array.from(state.DesiredRetainedFileIDs),
+        PendingVersions: Array.from(state.PendingVersions.entries()).map(([k, v]) => [k, { ...v }]),
+        CreateSeq: state.CreateSeq,
+    };
+}
+
+/**
+ * Restores a previously captured {@link GroupArtifactTxStateSnapshot} after a failed grouped
+ * operation, or removes the entry if none existed before the failed call (R9-H3).
+ */
+export function RestoreGroupArtifactTxState(
+    group: TransactionGroupBase,
+    artifactId: string,
+    snapshot: GroupArtifactTxStateSnapshot | null,
+): void {
+    const byArtifact = groupArtifactTxStates.get(group);
     const key = NormalizeUUID(artifactId);
+    if (!snapshot) {
+        byArtifact?.delete(key);
+        return;
+    }
+    const state = getGroupArtifactTxState(group, artifactId);
+    state.PendingCreatedFileIDs = new UUIDSet(snapshot.PendingCreatedFileIDs);
+    state.PendingCreatedEntities = new Map(snapshot.PendingCreatedEntities);
+    state.PendingDeletedFileIDs = new UUIDSet(snapshot.PendingDeletedFileIDs);
+    state.PersistedDeletedFileIDs = new UUIDSet(snapshot.PersistedDeletedFileIDs);
+    state.PendingManagedFileIDs = new UUIDSet(snapshot.PendingManagedFileIDs);
+    state.DesiredRetainedFileIDs = new UUIDSet(snapshot.DesiredRetainedFileIDs);
+    state.PendingVersions = new Map(snapshot.PendingVersions.map(([k, v]) => [k, { ...v }]));
+    state.CreateSeq = snapshot.CreateSeq;
+}
+
+async function withArtifactLinkMutex<T>(
+    provider: IMetadataProvider,
+    artifactId: string,
+    fn: () => Promise<T>,
+): Promise<T> {
+    const key = getScopedArtifactKey(provider, artifactId);
     const previous = artifactLinkMutexes.get(key) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -929,17 +1057,28 @@ export async function ReconcileVideoProductionArtifactFileLinks(
 
     const ownGroup = params.TransactionGroup ?? null;
     while (true) {
-        const preWait = collectInProgressGroupPromisesForArtifact(params.ArtifactID, ownGroup);
+        const preWait = collectInProgressGroupPromisesForArtifact(params.Provider, params.ArtifactID, ownGroup);
         if (preWait.length > 0) {
             await Promise.all(preWait);
         }
         let retryAfter: Promise<void>[] = [];
-        const outcome = await withArtifactLinkMutex(params.ArtifactID, async () => {
-            const desiredPreview = ExtractVideoProductionFileIDsFromJson(params.CurrentContent);
-            const inProgress = resolveConflictingGroupLinkDeletes(params.ArtifactID, desiredPreview, ownGroup);
-            if (inProgress.length > 0) {
-                retryAfter = inProgress;
-                return null;
+        const outcome = await withArtifactLinkMutex(params.Provider, params.ArtifactID, async () => {
+            // Standalone (non-grouped) writes are already committing directly to DB, so they can
+            // safely cancel un-submitted competing deletes (without replacement creates) or wait
+            // for an In Progress group. Grouped writes defer cross-group coordination to their
+            // BeforeSubmitHook so an abandoned group never suppresses another group's cleanup (R9-H2).
+            if (!ownGroup) {
+                const desiredPreview = ExtractVideoProductionFileIDsFromJson(params.CurrentContent);
+                const inProgress = resolveConflictingGroupLinkDeletesOnCommit(
+                    params.Provider,
+                    params.ArtifactID,
+                    desiredPreview,
+                    null,
+                );
+                if (inProgress.length > 0) {
+                    retryAfter = inProgress;
+                    return null;
+                }
             }
             return reconcileVideoProductionArtifactFileLinksLocked(params);
         });
@@ -1116,7 +1255,7 @@ export async function RepairVideoProductionArtifactFileLinks(
         }
     }
 
-    return withArtifactLinkMutex(params.ArtifactID, async () => {
+    return withArtifactLinkMutex(params.Provider, params.ArtifactID, async () => {
         const versionParams: RunViewParams = {
             EntityName: 'MJ: Artifact Versions',
             ExtraFilter: `ArtifactID = '${EscapeSQLString(params.ArtifactID)}'`,
@@ -1322,8 +1461,15 @@ export async function RepairVideoProductionArtifactFileLinks(
                 const previousConfig = verEntity.Configuration ?? null;
                 const parsedFreshCfg = ParseArtifactVersionConfiguration(previousConfig);
                 if (previousConfig && previousConfig.trim().length > 0 && !parsedFreshCfg) {
-                    // Never clobber an intervening non-JSON / corrupt Configuration string.
-                    continue;
+                    // Fail closed and roll back/compensate rather than committing unmanaged links
+                    // whose provenance cannot be durably persisted into malformed Configuration (R9-M5).
+                    const comp = await rollbackOrCompensateRepair();
+                    return {
+                        ...out,
+                        ErrorMessage:
+                            `Cannot persist repaired provenance for artifact version "${verRow.ID}": Configuration is not a valid JSON object.` +
+                            formatCompensationFailureSuffix(comp),
+                    };
                 }
                 const freshCfg: ArtifactVersionConfiguration = parsedFreshCfg ? { ...parsedFreshCfg } : {};
                 const freshContent =
@@ -1333,6 +1479,18 @@ export async function RepairVideoProductionArtifactFileLinks(
                           ? null
                           : verRow.Content;
                 const freshRefs = ExtractVideoProductionFileIDsFromJson(freshContent);
+                const freshRefSet = new UUIDSet(freshRefs);
+                // Revalidate that every newly created link for this version is still referenced by
+                // its freshly loaded Content (detecting concurrent removal — R9-M5).
+                if (scannedNewlyManaged.some((id) => !freshRefSet.Has(id))) {
+                    const comp = await rollbackOrCompensateRepair();
+                    return {
+                        ...out,
+                        ErrorMessage:
+                            `Artifact version "${verRow.ID}" changed concurrently during repair; retry repair to reconcile current references.` +
+                            formatCompensationFailureSuffix(comp),
+                    };
+                }
                 const freshNewlyManaged = freshRefs.filter((id) => createdSet.Has(id));
                 let configChanged = false;
                 let stampedPosterForRow = false;
@@ -1428,7 +1586,7 @@ async function loadArtifactFileLinks(
     const res = await rv.RunView<MJFileEntityRecordLinkEntity>(
         {
             EntityName: 'MJ: File Entity Record Links',
-            ExtraFilter: `EntityID = '${EscapeSQLString(artifactsEntityId)}' AND RecordID = '${EscapeSQLString(artifactId)}'`,
+            ExtraFilter: `EntityID = '${EscapeSQLString(artifactsEntityId)}' AND RecordUUID = '${EscapeSQLString(NormalizeUUID(artifactId))}'`,
             IgnoreMaxRows: true,
             ResultType: 'entity_object',
         },
@@ -1466,7 +1624,7 @@ async function saveLinkIdempotently(
     link.NewRecord();
     link.FileID = fileId;
     link.EntityID = artifactsEntityId;
-    link.RecordID = artifactId;
+    link.RecordID = NormalizeUUID(artifactId);
     if (transactionGroup) {
         link.TransactionGroup = transactionGroup;
     }
@@ -1492,7 +1650,7 @@ async function saveLinkIdempotently(
         const recheck = await rv.RunView<{ ID: string }>(
             {
                 EntityName: 'MJ: File Entity Record Links',
-                ExtraFilter: `FileID = '${EscapeSQLString(fileId)}' AND EntityID = '${EscapeSQLString(artifactsEntityId)}' AND RecordID = '${EscapeSQLString(artifactId)}'`,
+                ExtraFilter: `FileID = '${EscapeSQLString(fileId)}' AND EntityID = '${EscapeSQLString(artifactsEntityId)}' AND RecordUUID = '${EscapeSQLString(NormalizeUUID(artifactId))}'`,
                 Fields: ['ID'],
                 MaxRows: 1,
                 SkipTotalRowCount: true,
@@ -1535,6 +1693,104 @@ async function createMissingAuthorizedLinks(
         }
         return existingByFileId.Has(id);
     };
+    const reusedExisting = desiredFileIds.filter((id) => isEffectivelyLinked(id));
+    if (transactionGroup && groupState && reusedExisting.length > 0) {
+        // Track reused persisted links so Submit() revalidates/recreates any link deleted by
+        // an earlier committing group, and safely coordinates competing deletes at commit time (R9-H2).
+        for (const id of reusedExisting) {
+            groupState.DesiredRetainedFileIDs.Add(id);
+            const normId = NormalizeUUID(id);
+            const sinks = groupState.ReuseResultSinks.get(normId) ?? [];
+            sinks.push(result);
+            groupState.ReuseResultSinks.set(normId, sinks);
+        }
+        if (!groupState.BeforeSubmitHookRegistered) {
+            groupState.BeforeSubmitHookRegistered = true;
+            const capturedGroup = transactionGroup;
+            const capturedState = groupState;
+            capturedGroup.RegisterBeforeSubmitHook(async () => {
+                const stillDesired = Array.from(capturedState.DesiredRetainedFileIDs).filter(
+                    (id) => !capturedState.PendingCreatedFileIDs.Has(id),
+                );
+                if (stillDesired.length === 0) {
+                    return;
+                }
+                // Wait for any other In Progress group on this (provider, artifact) to commit first.
+                while (true) {
+                    const preWait = collectInProgressGroupPromisesForArtifact(provider, artifactId, capturedGroup);
+                    if (preWait.length > 0) {
+                        await Promise.all(preWait);
+                    }
+                    let retryWait: Promise<void>[] = [];
+                    const done = await withArtifactLinkMutex(provider, artifactId, async () => {
+                        const inProgress = resolveConflictingGroupLinkDeletesOnCommit(
+                            provider,
+                            artifactId,
+                            stillDesired,
+                            capturedGroup,
+                        );
+                        if (inProgress.length > 0) {
+                            retryWait = inProgress;
+                            return false;
+                        }
+                        const liveLinksRes = await loadArtifactFileLinks(
+                            provider,
+                            artifactsEntityId,
+                            artifactId,
+                            systemUser,
+                        );
+                        if (!liveLinksRes.Success) {
+                            throw new Error(
+                                liveLinksRes.ErrorMessage ??
+                                    `Failed revalidating required links for artifact "${artifactId}" before commit.`,
+                            );
+                        }
+                        const liveByFileId = IndexByUUID(liveLinksRes.Links, (row) => row.FileID);
+                        for (const reqFileId of stillDesired) {
+                            if (liveByFileId.Has(reqFileId) || capturedState.PendingCreatedFileIDs.Has(reqFileId)) {
+                                continue;
+                            }
+                            const recreated = await saveLinkIdempotently(
+                                provider,
+                                reqFileId,
+                                artifactsEntityId,
+                                artifactId,
+                                systemUser,
+                                capturedGroup,
+                            );
+                            if (!recreated.Success) {
+                                throw new Error(
+                                    recreated.ErrorMessage ??
+                                        `Failed recreating required link for file "${reqFileId}" on artifact "${artifactId}" before commit.`,
+                                );
+                            }
+                            if (recreated.Created) {
+                                capturedState.PendingCreatedFileIDs.Add(reqFileId);
+                                capturedState.PendingManagedFileIDs.Add(reqFileId);
+                                if (recreated.Entity) {
+                                    capturedState.PendingCreatedEntities.set(NormalizeUUID(reqFileId), recreated.Entity);
+                                }
+                                const sinks = capturedState.ReuseResultSinks.get(NormalizeUUID(reqFileId));
+                                if (sinks) {
+                                    for (const sink of sinks) {
+                                        const existingSet = new UUIDSet(sink.LinkedFileIDs);
+                                        if (!existingSet.Has(reqFileId)) {
+                                            sink.LinkedFileIDs.push(reqFileId);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return true;
+                    });
+                    if (done) {
+                        break;
+                    }
+                    await Promise.all(retryWait);
+                }
+            });
+        }
+    }
     const missing = desiredFileIds.filter((id) => !isEffectivelyLinked(id));
     if (missing.length === 0) {
         return { Success: true };
@@ -1734,6 +1990,7 @@ async function cleanupRemovedSpecLinks(
             }
             groupState?.PendingCreatedFileIDs.Delete(staleFileId);
             groupState?.PendingCreatedEntities.delete(normStaleId);
+            groupState?.DesiredRetainedFileIDs.Delete(staleFileId);
             if (persistedEntity && groupState?.PersistedDeletedFileIDs.Has(staleFileId)) {
                 // Persisted row already has a queued Delete; mark effective state deleted again.
                 groupState.PendingDeletedFileIDs.Add(staleFileId);
@@ -1769,16 +2026,23 @@ async function cleanupRemovedSpecLinks(
                 .GetPendingItemsForEntity(linkEntity)
                 .filter((item) => !beforeDeleteItems.has(item));
             const settlement = getOrCreateGroupSettlement(params.TransactionGroup);
+            const scopedArtifactKey = getScopedArtifactKey(params.Provider, params.ArtifactID);
             const deleteEntry: PendingGroupLinkDeleteEntry = {
-                Group: params.TransactionGroup,
+                GroupRef: new WeakRef(params.TransactionGroup),
                 GroupState: groupState,
-                ArtifactID: params.ArtifactID,
+                ScopedArtifactKey: scopedArtifactKey,
                 FileID: staleFileId,
-                LinkEntity: linkEntity,
+                LinkEntityRef: new WeakRef(linkEntity),
                 TxItems: addedDeleteItems,
                 SettledPromise: settlement.Promise,
             };
-            registerPendingGroupLinkDelete(deleteEntry);
+            registerPendingGroupLinkDelete(params.TransactionGroup, deleteEntry);
+            const capturedGroupForCancel = params.TransactionGroup;
+            for (const txItem of addedDeleteItems) {
+                txItem.AddCancelHook(() => {
+                    unregisterPendingGroupLinkDelete(capturedGroupForCancel, deleteEntry);
+                });
+            }
 
             // Revalidate retained references inside the group's DB transaction right before
             // physical DELETE executes so concurrent cross-process/out-of-group writers that
@@ -1816,6 +2080,7 @@ async function cleanupRemovedSpecLinks(
         }
         groupState?.PendingCreatedFileIDs.Delete(staleFileId);
         groupState?.PendingCreatedEntities.delete(normStaleId);
+        groupState?.DesiredRetainedFileIDs.Delete(staleFileId);
         groupState?.PersistedDeletedFileIDs.Add(staleFileId);
         groupState?.PendingDeletedFileIDs.Add(staleFileId);
         result.RemovedFileIDs.push(staleFileId);
