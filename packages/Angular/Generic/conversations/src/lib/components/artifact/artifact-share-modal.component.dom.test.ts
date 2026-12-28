@@ -2,7 +2,7 @@ import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { FormsModule } from '@angular/forms';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, RunView, type RunViewResult, UserInfo } from '@memberjunction/core';
 import {
   CreateGuestShareLinkOperation,
   MJArtifactEntity,
@@ -87,7 +87,16 @@ interface MockGuestShareLinkSummary {
 describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload)', () => {
   let activeLinks: MockGuestShareLinkSummary[];
   let confirmDeleteMock: ReturnType<typeof vi.fn>;
-  let permissionServiceMock: Partial<ArtifactPermissionService>;
+  let permissionServiceMock: {
+    loadPermissions: ReturnType<typeof vi.fn>;
+    isOwner: ReturnType<typeof vi.fn>;
+    checkPermission: ReturnType<typeof vi.fn>;
+    validatePermissions: ReturnType<typeof vi.fn>;
+    getAvailablePermissions: ReturnType<typeof vi.fn>;
+    grantPermission: ReturnType<typeof vi.fn>;
+    updatePermission: ReturnType<typeof vi.fn>;
+    revokePermission: ReturnType<typeof vi.fn>;
+  };
   let mockProvider: IMetadataProvider & { ExecuteGQL: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
@@ -364,25 +373,11 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     } as MJArtifactEntity;
 
     // 1. Delayed response: while pending, CapturedDataCheckState === 'loading' and sharing actions are gated
-    let resolveDelayed!: (value: {
-      Success: boolean;
-      Results: Array<{ VersionNumber: number; Content: string }>;
-      RowCount: number;
-      TotalRowCount: number;
-      ExecutionTime: number;
-      ErrorMessage: string;
-    }) => void;
-    const delayedPromise = new Promise<{
-      Success: boolean;
-      Results: Array<{ VersionNumber: number; Content: string }>;
-      RowCount: number;
-      TotalRowCount: number;
-      ExecutionTime: number;
-      ErrorMessage: string;
-    }>((resolve) => {
+    let resolveDelayed!: (value: RunViewResult<{ VersionNumber: number; Content: string }>) => void;
+    const delayedPromise = new Promise<RunViewResult<{ VersionNumber: number; Content: string }>>((resolve) => {
       resolveDelayed = resolve;
     });
-    const runViewSpy = vi.spyOn(RunView.prototype, 'RunView').mockReturnValueOnce(delayedPromise as never);
+    const runViewSpy = vi.spyOn(RunView.prototype, 'RunView').mockReturnValueOnce(delayedPromise);
 
     const f = renderModal(true, videoArtifact);
     f.detectChanges();
@@ -534,6 +529,8 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
       sharedByUserId: TEST_USER.ID,
       sharedByUserName: 'Alice',
       sharedAt: new Date(),
+      isEditing: false,
+      editingPermissions: { canRead: true, canEdit: false, canShare: false },
     };
 
     let resolveBLoad: ((rows: typeof permA[]) => void) | null = null;
@@ -577,7 +574,7 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     await f.componentInstance.OnRevokePermission(permB);
     expect(savedSpy).not.toHaveBeenCalled();
 
-    // M3: Switching artifacts during final loadPermissions reload after successful revoke MUST NOT emit Saved
+    // M3 + R4-M2: During final loadPermissions reload after revoke, a second concurrent revoke is blocked AND switching artifacts does NOT emit Saved
     let resolvePostRevokeLoad: ((rows: typeof permA[]) => void) | null = null;
     permissionServiceMock.revokePermission.mockResolvedValueOnce(true);
     permissionServiceMock.loadPermissions.mockImplementationOnce(() => new Promise((resolve) => {
@@ -585,6 +582,12 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     }));
     const revokePending = f.componentInstance.OnRevokePermission(permB);
     await flushMicrotasks();
+    // R4-M2: While post-mutation reload is pending, a second revoke call MUST be blocked!
+    expect(f.componentInstance.IsShareMutationDisabled).toBe(true);
+    const revokeCallsBeforeConcurrent = permissionServiceMock.revokePermission.mock.calls.length;
+    await f.componentInstance.OnRevokePermission(permB);
+    expect(permissionServiceMock.revokePermission.mock.calls.length).toBe(revokeCallsBeforeConcurrent);
+
     f.componentRef.setInput('Artifact', {
       ...TEST_ARTIFACT,
       ID: '33333333-3333-4333-8333-333333333333',
@@ -593,6 +596,60 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     resolvePostRevokeLoad!([]);
     await revokePending;
     expect(savedSpy).not.toHaveBeenCalled();
+  });
+
+  it('clears cached one-time guest share URLs when CurrentUser changes so another principal never inherits CreatedShareUrl (Round 4 H3)', async () => {
+    const createNotifSpy = vi.fn();
+    vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue(
+      Object.assign(Object.create(MJNotificationService.prototype) as MJNotificationService, {
+        CreateSimpleNotification: createNotifSpy,
+      }),
+    );
+
+    vi.spyOn(CreateGuestShareLinkOperation.prototype, 'Execute').mockResolvedValue({
+      Success: true,
+      Output: {
+        LinkID: 'link-new-2',
+        MagicLinkInviteID: 'invite-new-2',
+        ArtifactID: TEST_ARTIFACT.ID,
+        VersionID: 'ver-1',
+        VersionNumber: 1,
+        Token: 'secret-token-for-alice',
+        ShareUrlPath: '/magic-link/redeem?token=secret-token-for-alice',
+        ShareMode: 'Frozen',
+        ExpiresAt: '2027-02-01T00:00:00.000Z',
+      },
+    });
+
+    const f = renderModal(true);
+    await flushMicrotasks();
+    f.detectChanges();
+
+    activeLinks = [
+      ...activeLinks,
+      {
+        ID: 'link-new-2',
+        MagicLinkInviteID: 'invite-new-2',
+        ArtifactID: TEST_ARTIFACT.ID,
+        ArtifactVersionID: 'ver-1',
+        Label: 'Alice Private Link',
+        ShareMode: 'Frozen',
+        ExpiresAt: '2027-02-01T00:00:00.000Z',
+        RevokedAt: null,
+        CreatedAt: '2026-11-11T00:00:00.000Z',
+      },
+    ];
+    await f.componentInstance.CreateGuestShareLink();
+    await flushMicrotasks();
+    expect(f.componentInstance.GuestLinks.find((l) => l.ID === 'link-new-2')?.CreatedShareUrl).toContain(
+      'secret-token-for-alice',
+    );
+
+    // Switching CurrentUser to a different principal MUST clear cached one-time URLs!
+    f.componentRef.setInput('CurrentUser', new UserInfo(undefined, { ID: 'new-user', Name: 'Bob', Email: 'bob@example.com' }));
+    await flushMicrotasks();
+    const row = f.componentInstance.GuestLinks.find((l) => l.ID === 'link-new-2');
+    expect(row?.CreatedShareUrl).toBeNull();
   });
 
   it('classifies malformed nested DataSnapshot.Inline arrays as unavailable and discards stale clear results when Provider changes mid-flight (Round 3 M6 + M7)', async () => {
@@ -625,13 +682,13 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     expect(f.componentInstance.CapturedDataCheckState).toBe('unavailable');
 
     // M7: Switching Provider while inspection is pending rejects the old provider's 'clear' result and re-runs!
-    let resolveProviderA: ((val: unknown) => void) | null = null;
+    let resolveProviderA: ((val: RunViewResult) => void) | null = null;
     runViewSpy
       .mockImplementationOnce(
         () =>
-          new Promise((resolve) => {
+          new Promise<RunViewResult>((resolve) => {
             resolveProviderA = resolve;
-          }) as ReturnType<RunView['RunView']>,
+          }),
       )
       .mockResolvedValueOnce({
         Success: true,

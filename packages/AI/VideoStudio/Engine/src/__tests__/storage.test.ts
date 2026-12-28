@@ -148,6 +148,13 @@ interface SavedLinkRecord {
     Deleted: boolean;
 }
 
+function createMockEntity<T extends BaseEntity>(props: Record<string, unknown>): T {
+    return Object.defineProperties(
+        Object.create(BaseEntity.prototype),
+        Object.getOwnPropertyDescriptors(props),
+    );
+}
+
 function createMockProvider(options?: {
     uiCanCreateArtifacts?: boolean;
     uiCanCreateFiles?: boolean;
@@ -236,7 +243,7 @@ function createMockProvider(options?: {
         const contextUser = keyOrUser instanceof CompositeKey ? maybeUser : keyOrUser;
         if (entityName === 'MJ: Files') {
             let loadedId = '';
-            return {
+            return createMockEntity<T>({
                 LatestResult: { CompleteMessage: 'Simulated file delete failure' },
                 Load: vi.fn(async (id: string) => {
                     loadedId = id;
@@ -249,7 +256,7 @@ function createMockProvider(options?: {
                     deletedFileIds.push(loadedId);
                     return true;
                 }),
-            } as never;
+            });
         }
         if (entityName !== 'MJ: File Entity Record Links') {
             throw new Error(`Unexpected entity object request: ${entityName}`);
@@ -264,7 +271,7 @@ function createMockProvider(options?: {
             CreatedAsUserID: contextUser?.ID ?? '',
             Deleted: false,
         };
-        return {
+        return createMockEntity<T>({
             get ID() {
                 return record.ID;
             },
@@ -303,7 +310,7 @@ function createMockProvider(options?: {
                 record.Deleted = true;
                 return true;
             }),
-        } as never;
+        });
     }
 
     const provider: Pick<IMetadataProvider, 'Entities' | 'EntityByName' | 'GetEntityObject'> = {

@@ -805,17 +805,22 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     const videoArtifactId = '55555555-5555-4555-8555-555555555555';
     const videoTypeId = '2E23F219-E790-4A77-9C86-CB19C711B71E';
 
-    vi.spyOn(ArtifactMetadataEngine, 'Instance', 'get').mockReturnValue({
-      ArtifactTypes: [
-        {
-          ID: videoTypeId,
-          Name: 'Video Production',
-          DriverClass: 'VideoProductionViewerPlugin',
-          Configuration: JSON.stringify({ Thumbnail: { Enabled: false, Mode: 'Icon' } }),
-        },
-      ],
-      Config: vi.fn().mockResolvedValue(undefined),
-    } as Partial<ArtifactMetadataEngine> as ArtifactMetadataEngine);
+    vi.spyOn(ArtifactMetadataEngine, 'Instance', 'get').mockReturnValue(
+      Object.defineProperties(
+        Object.create(ArtifactMetadataEngine.prototype),
+        Object.getOwnPropertyDescriptors({
+          ArtifactTypes: [
+            {
+              ID: videoTypeId,
+              Name: 'Video Production',
+              DriverClass: 'VideoProductionViewerPlugin',
+              Configuration: JSON.stringify({ Thumbnail: { Enabled: false, Mode: 'Icon' } }),
+            },
+          ],
+          Config: vi.fn().mockResolvedValue(undefined),
+        }),
+      ),
+    );
 
     let mintCount = 0;
     const executeGqlMock = vi.fn(async (_q: string, vars: { fileId: string }) => {
@@ -943,17 +948,22 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     const videoArtifactId = '88888888-8888-4888-8888-888888888888';
     const videoTypeId = '2E23F219-E790-4A77-9C86-CB19C711B71E';
 
-    vi.spyOn(ArtifactMetadataEngine, 'Instance', 'get').mockReturnValue({
-      ArtifactTypes: [
-        {
-          ID: videoTypeId,
-          Name: 'Video Production',
-          DriverClass: 'VideoProductionViewerPlugin',
-          Configuration: JSON.stringify({ Thumbnail: { Enabled: false, Mode: 'Icon' } }),
-        },
-      ],
-      Config: vi.fn().mockResolvedValue(undefined),
-    } as Partial<ArtifactMetadataEngine> as ArtifactMetadataEngine);
+    vi.spyOn(ArtifactMetadataEngine, 'Instance', 'get').mockReturnValue(
+      Object.defineProperties(
+        Object.create(ArtifactMetadataEngine.prototype),
+        Object.getOwnPropertyDescriptors({
+          ArtifactTypes: [
+            {
+              ID: videoTypeId,
+              Name: 'Video Production',
+              DriverClass: 'VideoProductionViewerPlugin',
+              Configuration: JSON.stringify({ Thumbnail: { Enabled: false, Mode: 'Icon' } }),
+            },
+          ],
+          Config: vi.fn().mockResolvedValue(undefined),
+        }),
+      ),
+    );
 
     let resolveMint: ((value: unknown) => void) | null = null;
     const executeGqlMock = vi.fn(
@@ -1053,5 +1063,155 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     const card = fixture.nativeElement.querySelector(`[data-testid="library-item-card-${videoArtifactId}"]`);
     const img = card?.querySelector('img.card-thumb-img') as HTMLImageElement | null;
     expect(img?.getAttribute('src')).toBe(`http://localhost:4000/media/${posterFileId}/poster.png?token=shared`);
+  });
+
+  it('keeps overlapping disjoint poster batches independent so a second card save never cancels the first card poster (Round 4 M4)', async () => {
+    const posterA = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const posterB = 'bbbbbbbb-2222-4222-8222-222222222222';
+    const artA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const artB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const videoTypeId = '2E23F219-E790-4A77-9C86-CB19C711B71E';
+
+    vi.spyOn(ArtifactMetadataEngine, 'Instance', 'get').mockReturnValue(
+      Object.defineProperties(
+        Object.create(ArtifactMetadataEngine.prototype),
+        Object.getOwnPropertyDescriptors({
+          ArtifactTypes: [
+            {
+              ID: videoTypeId,
+              Name: 'Video Production',
+              DriverClass: 'VideoProductionViewerPlugin',
+              Configuration: JSON.stringify({ Thumbnail: { Enabled: false, Mode: 'Icon' } }),
+            },
+          ],
+          Config: vi.fn().mockResolvedValue(undefined),
+        }),
+      ),
+    );
+
+    const resolvers = new Map<string, (val: unknown) => void>();
+    const executeGqlMock = vi.fn(
+      (_q: string, vars: { fileId: string }) =>
+        new Promise((resolve) => {
+          resolvers.set(vars.fileId, resolve);
+        }),
+    );
+    const provider: IMetadataProvider & { ExecuteGQL: typeof executeGqlMock } = Object.assign(
+      createWorkspaceProvider() as IMetadataProvider,
+      { ExecuteGQL: executeGqlMock },
+    );
+
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(
+      async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
+        paramsList.map((p) => {
+          if (p.EntityName === 'MJ: Artifacts') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: artA,
+                  Name: 'Video A',
+                  TypeID: videoTypeId,
+                  Type: 'Video Production',
+                  UserID: TEST_USER.ID,
+                  EnvironmentID: 'env-1',
+                  __mj_UpdatedAt: new Date('2026-11-15T12:00:00Z'),
+                },
+                {
+                  ID: artB,
+                  Name: 'Video B',
+                  TypeID: videoTypeId,
+                  Type: 'Video Production',
+                  UserID: TEST_USER.ID,
+                  EnvironmentID: 'env-1',
+                  __mj_UpdatedAt: new Date('2026-11-15T12:00:00Z'),
+                },
+              ],
+              RowCount: 2,
+              TotalRowCount: 2,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          if (p.EntityName === 'MJ: Artifact Versions') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: 'ver-a-1',
+                  ArtifactID: artA,
+                  VersionNumber: 1,
+                  Configuration: JSON.stringify({ posterFileId: posterA }),
+                  ContentMode: 'Inline',
+                  Content: '{}',
+                },
+                {
+                  ID: 'ver-b-1',
+                  ArtifactID: artB,
+                  VersionNumber: 1,
+                  Configuration: JSON.stringify({ posterFileId: posterB }),
+                  ContentMode: 'Inline',
+                  Content: '{}',
+                },
+              ],
+              RowCount: 2,
+              TotalRowCount: 2,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          return {
+            Success: true,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        }),
+    );
+
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed();
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    fixture.detectChanges();
+    await flushAsync();
+
+    // Both posterA and posterB are now in flight. Trigger a disjoint batch for card B (simulating a viewer save for card B).
+    const posterB2 = 'cccccccc-3333-4333-8333-333333333333';
+    comp.AllItems = comp.AllItems.map((row) =>
+      row.Id === artB ? { ...row, PosterFileId: posterB2, PosterUrl: null } : row,
+    );
+    comp.OnPosterThumbError(comp.AllItems.find((row) => row.Id === artB)!);
+    await flushAsync();
+
+    // Resolve posterA from the first batch AFTER the second batch ran -> Card A MUST still receive its poster!
+    resolvers.get(posterA)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterA}/poster.png?token=a`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    resolvers.get(posterB)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterB}/poster.png?token=b`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+
+    expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toBe(
+      `http://localhost:4000/media/${posterA}/poster.png?token=a`,
+    );
   });
 });

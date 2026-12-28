@@ -383,11 +383,19 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
             await this.finalizeStepEntity(step, success, errorMessage, outputData);
         };
 
+        let preservedPaidAssets: VideoGenerationSpec['Assets'] | null = null;
         const failRun = (message: string): { finalStep: BaseAgentNextStep<P>; stepCount: number } => ({
             finalStep: {
                 step: 'Failed',
                 terminate: true,
-                newPayload: params.payload as P,
+                // Preserve paid Assets generated in Step 2 if a later step (e.g. Narration) fails (R4-M3),
+                // while leaving incoming payload untouched when no paid assets were generated.
+                newPayload: preservedPaidAssets
+                    ? ({
+                          ...structuredClone(params.payload as Partial<VideoGenerationSpec>),
+                          Assets: structuredClone(preservedPaidAssets),
+                      } as P)
+                    : (params.payload as P),
                 previousPayload: params.payload as P,
                 message,
             },
@@ -475,6 +483,12 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                 });
 
                 workingSpec.Assets = genResult.Spec.Assets;
+                if (
+                    genResult.TotalCost > 0 ||
+                    genResult.RequestSummaries.some((s) => s.Status === 'Generated')
+                ) {
+                    preservedPaidAssets = workingSpec.Assets;
+                }
                 const updatedRequests = Array.isArray(workingSpec.Assets?.Generate)
                     ? workingSpec.Assets.Generate
                     : [];
@@ -532,7 +546,7 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                         finalStep: {
                             step: 'Success',
                             terminate: true,
-                            newPayload: workingSpec as unknown as P,
+                            newPayload: workingSpec as P,
                             previousPayload: params.payload as P,
                             message: blockedMessage,
                         },

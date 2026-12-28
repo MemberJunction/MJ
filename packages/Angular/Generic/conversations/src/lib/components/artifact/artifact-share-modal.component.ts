@@ -628,6 +628,7 @@ export class ArtifactShareModalComponent implements OnInit {
         const changed = this._provider !== value;
         this._provider = value;
         if (changed) {
+            this.sessionCreatedUrls.clear();
             this.resetArtifactScopedState(Boolean(this._artifact));
             if (this.isInitialized && this._artifact && this._isOpen) {
                 void this.reloadModalData();
@@ -701,6 +702,7 @@ export class ArtifactShareModalComponent implements OnInit {
         const changed = !UUIDsEqual(prevId, nextId) && (prevId !== null || nextId !== null);
         this._currentUser = value;
         if (changed) {
+            this.sessionCreatedUrls.clear();
             this.resetArtifactScopedState(Boolean(this._artifact));
             if (this.isInitialized && this._artifact && this._isOpen) {
                 void this.reloadModalData();
@@ -792,6 +794,7 @@ export class ArtifactShareModalComponent implements OnInit {
     GuestLinkExpiryHours = 168;
     IsCreatingGuestLink = false;
     IsLoadingPermissions = false;
+    IsMutatingPermissions = false;
     IsLoadingGuestLinks = false;
     GuestLinks: GuestShareLinkRow[] = [];
     NewlyCreatedGuestLinkUrl: string | null = null;
@@ -809,7 +812,7 @@ export class ArtifactShareModalComponent implements OnInit {
     }
 
     public get IsShareMutationDisabled(): boolean {
-        return this.IsLoadingPermissions || this.IsCapturedDataCheckPending;
+        return this.IsLoadingPermissions || this.IsMutatingPermissions || this.IsCapturedDataCheckPending;
     }
 
     constructor(
@@ -843,8 +846,13 @@ export class ArtifactShareModalComponent implements OnInit {
         this.RevokingGuestLinkId = null;
         this.CapturedDataWarning = null;
         this.CapturedDataCheckState = 'idle';
+        this.IsMutatingPermissions = false;
         this.IsLoadingPermissions = hasTargetArtifact;
         this.cdr.markForCheck();
+    }
+
+    private getSessionGuestUrlKey(contextScope: string, linkId: string): string {
+        return `${contextScope}:${linkId.trim().toLowerCase()}`;
     }
 
     private getProviderIdentity(provider: IMetadataProvider): number {
@@ -902,7 +910,7 @@ export class ArtifactShareModalComponent implements OnInit {
 
         try {
             await Promise.all([
-                this.loadPermissions(token, artifact, provider, currentUser, contextScope),
+                this.loadPermissions(token, artifact, provider, currentUser, contextScope, false),
                 this.updateAvailablePermissions(token, artifact, provider, currentUser, contextScope),
                 this.loadVideoProductionDataWarning(token, artifact, provider, currentUser, contextScope),
             ]);
@@ -1054,23 +1062,35 @@ export class ArtifactShareModalComponent implements OnInit {
         provider = this.ProviderToUse,
         currentUser = this.CurrentUser,
         contextScope = this.getContextScope(provider, currentUser),
+        manageLoading = true,
     ): Promise<void> {
         if (!artifact) return;
 
-        const perms = await this.permissionService.loadPermissions(artifact.ID, currentUser, provider);
-        if (!this.isCurrentLoad(token, artifact.ID, contextScope)) {
-            return;
+        if (manageLoading) {
+            this.IsLoadingPermissions = true;
+            this.cdr.markForCheck();
         }
-        this.Permissions = perms.map(p => ({
-            ...p,
-            isEditing: false,
-            editingPermissions: {
-                canRead: p.canRead,
-                canShare: p.canShare,
-                canEdit: p.canEdit
+        try {
+            const perms = await this.permissionService.loadPermissions(artifact.ID, currentUser, provider);
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                return;
             }
-        }));
-        this.cdr.detectChanges();
+            this.Permissions = perms.map(p => ({
+                ...p,
+                isEditing: false,
+                editingPermissions: {
+                    canRead: p.canRead,
+                    canShare: p.canShare,
+                    canEdit: p.canEdit
+                }
+            }));
+            this.cdr.detectChanges();
+        } finally {
+            if (manageLoading && this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                this.IsLoadingPermissions = false;
+                this.cdr.markForCheck();
+            }
+        }
     }
 
     private async updateAvailablePermissions(
@@ -1186,6 +1206,9 @@ export class ArtifactShareModalComponent implements OnInit {
         const currentUser = this.CurrentUser;
         const contextScope = this.getContextScope(provider, currentUser);
 
+        this.IsMutatingPermissions = true;
+        this.cdr.markForCheck();
+
         try {
             const isOwner = await this.permissionService.isOwner(artifact.ID, currentUser.ID, currentUser, provider);
             if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
@@ -1239,6 +1262,11 @@ export class ArtifactShareModalComponent implements OnInit {
             if (!this.isCurrentLoad(token, artifact.ID, contextScope)) return;
             console.error('Error adding user:', error);
             MJNotificationService.Instance.CreateSimpleNotification('Failed to add user. Please try again.', 'error', 5000);
+        } finally {
+            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                this.IsMutatingPermissions = false;
+                this.cdr.markForCheck();
+            }
         }
     }
 
@@ -1283,6 +1311,9 @@ export class ArtifactShareModalComponent implements OnInit {
         const requestedPermissions: ArtifactPermissionSet = { ...permission.editingPermissions };
         const currentUser = this.CurrentUser;
         const contextScope = this.getContextScope(provider, currentUser);
+
+        this.IsMutatingPermissions = true;
+        this.cdr.markForCheck();
 
         try {
             const isOwner = await this.permissionService.isOwner(artifact.ID, currentUser.ID, currentUser, provider);
@@ -1338,6 +1369,11 @@ export class ArtifactShareModalComponent implements OnInit {
             if (!this.isCurrentLoad(token, artifact.ID, contextScope)) return;
             console.error('Error updating permission:', error);
             MJNotificationService.Instance.CreateSimpleNotification('Failed to update permissions. Please try again.', 'error', 5000);
+        } finally {
+            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                this.IsMutatingPermissions = false;
+                this.cdr.markForCheck();
+            }
         }
     }
 
@@ -1357,12 +1393,14 @@ export class ArtifactShareModalComponent implements OnInit {
         const currentUser = this.CurrentUser;
         const contextScope = this.getContextScope(provider, currentUser);
 
-        if (!(await this.confirmService.ConfirmDelete({ title: 'Remove Access', message: `Remove ${permission.userName}'s access to this artifact?`, confirmText: 'Remove' }))) {
-            return;
-        }
-        if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
-
+        this.IsMutatingPermissions = true;
+        this.cdr.markForCheck();
         try {
+            if (!(await this.confirmService.ConfirmDelete({ title: 'Remove Access', message: `Remove ${permission.userName}'s access to this artifact?`, confirmText: 'Remove' }))) {
+                return;
+            }
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+
             const revoked = await this.permissionService.revokePermission(permission.id, currentUser, provider, artifact.ID);
             if (!this.isCurrentLoad(token, artifact.ID, contextScope)) return;
             if (!revoked) {
@@ -1376,6 +1414,11 @@ export class ArtifactShareModalComponent implements OnInit {
             if (!this.isCurrentLoad(token, artifact.ID, contextScope)) return;
             console.error('Error revoking permission:', error);
             MJNotificationService.Instance.CreateSimpleNotification('Failed to revoke permission. Please try again.', 'error', 5000);
+        } finally {
+            if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
+                this.IsMutatingPermissions = false;
+                this.cdr.markForCheck();
+            }
         }
     }
 
@@ -1432,7 +1475,7 @@ export class ArtifactShareModalComponent implements OnInit {
                     ExpiresAt: row.ExpiresAt ?? null,
                     RevokedAt: row.RevokedAt ?? null,
                     __mj_CreatedAt: row.CreatedAt ?? null,
-                    CreatedShareUrl: cache.get(row.ID) ?? null,
+                    CreatedShareUrl: cache.get(this.getSessionGuestUrlKey(contextScope, row.ID)) ?? null,
                 }));
         } catch (err) {
             if (this.isCurrentLoad(token, artifact.ID, contextScope)) {
@@ -1478,7 +1521,7 @@ export class ArtifactShareModalComponent implements OnInit {
             }
 
             const fullUrl = this.buildFullGuestShareUrl(opResult.Output.ShareUrlPath, opResult.Output.Token);
-            this.sessionCreatedUrls.set(opResult.Output.LinkID, fullUrl);
+            this.sessionCreatedUrls.set(this.getSessionGuestUrlKey(contextScope, opResult.Output.LinkID), fullUrl);
             this.NewlyCreatedGuestLinkUrl = fullUrl;
             this.GuestLinkLabel = '';
             MJNotificationService.Instance.CreateSimpleNotification('External guest link created', 'success', 3000);
@@ -1566,7 +1609,7 @@ export class ArtifactShareModalComponent implements OnInit {
                 return;
             }
 
-            this.sessionCreatedUrls.delete(link.ID);
+            this.sessionCreatedUrls.delete(this.getSessionGuestUrlKey(contextScope, link.ID));
             if (this.NewlyCreatedGuestLinkUrl && link.CreatedShareUrl === this.NewlyCreatedGuestLinkUrl) {
                 this.NewlyCreatedGuestLinkUrl = null;
             }

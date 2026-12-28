@@ -153,15 +153,24 @@ class StubTransactionGroup extends TransactionGroupBase {
     }
 }
 
+function createMockEntity<T extends BaseEntity>(props: Record<string, unknown>): T {
+    return Object.defineProperties(
+        Object.create(BaseEntity.prototype),
+        Object.getOwnPropertyDescriptors(props),
+    );
+}
+
 function createProviderMock(opts?: {
     failSaveForFileId?: string;
     failDeleteForCompensation?: boolean;
     failVersionLoad?: boolean;
     failVersionSaveForId?: string;
+    failVersionSaveOnAttempt?: number;
     savedVersionConfigSink?: string[];
     savedVersionConfigsById?: Map<string, string>;
 }) {
     const createdLinks: CreatedLinkRow[] = [];
+    let versionSaveCount = 0;
     const artifactsEntity = new EntityInfo({ ID: ARTIFACTS_ENTITY_ID, Name: 'MJ: Artifacts' });
 
     async function mockGetEntityObject<T extends BaseEntity>(
@@ -182,7 +191,7 @@ function createProviderMock(opts?: {
         if (entityName === 'MJ: Artifact Versions') {
             let loadedVersionId = '';
             let config: string | null = null;
-            return {
+            return createMockEntity<T>({
                 get Configuration() {
                     return config;
                 },
@@ -194,7 +203,11 @@ function createProviderMock(opts?: {
                     return opts?.failVersionLoad !== true;
                 }),
                 Save: vi.fn(async () => {
-                    if (opts?.failVersionSaveForId && loadedVersionId === opts.failVersionSaveForId) {
+                    versionSaveCount += 1;
+                    if (
+                        (opts?.failVersionSaveForId && loadedVersionId === opts.failVersionSaveForId) ||
+                        (opts?.failVersionSaveOnAttempt && versionSaveCount >= opts.failVersionSaveOnAttempt)
+                    ) {
                         return false;
                     }
                     if (config && opts?.savedVersionConfigSink) {
@@ -206,7 +219,7 @@ function createProviderMock(opts?: {
                     return true;
                 }),
                 LatestResult: { CompleteMessage: 'Simulated version save failure' },
-            } as never;
+            });
         }
         const row: CreatedLinkRow = {
             FileID: '',
@@ -216,7 +229,7 @@ function createProviderMock(opts?: {
             TransactionGroup: null,
             Deleted: false,
         };
-        return {
+        return createMockEntity<T>({
             get FileID() {
                 return row.FileID;
             },
@@ -257,7 +270,7 @@ function createProviderMock(opts?: {
                 row.Deleted = true;
                 return true;
             }),
-        } as never;
+        });
     }
 
     const provider: Pick<IMetadataProvider, 'EntityByName' | 'GetEntityObject'> = {
@@ -681,6 +694,67 @@ describe('videoProductionFileLinks — MJ: File Entity Record Links, provenance,
         expect(failedSaveRepair.PosterStamped).toBe(false);
         expect(failedSaveRepair.LinkedFileIDs).toEqual([]);
         expect(failSaveMock.createdLinks.every((l) => l.Deleted)).toBe(true);
+    });
+
+    it('removes the last pending reference when a file is added and then removed within the same TransactionGroup (Round 4 H2)', async () => {
+        const { provider, createdLinks } = createProviderMock();
+        const args = {
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+            ArtifactID: ARTIFACT_ID,
+            CurrentVersionID: VERSION_1_ID,
+            TransactionGroup: new StubTransactionGroup(),
+            PreVerifiedAuthorizedFileIDs: [POSTER_ID],
+        };
+        mockRunView.mockResolvedValue({ Success: true, Results: [] });
+        const spec = JSON.stringify({ Output: { PosterFileID: POSTER_ID } });
+        const added = await ReconcileVideoProductionArtifactFileLinks({
+            ...args,
+            PreviousContent: '{}',
+            CurrentContent: spec,
+        });
+        expect(added.Success).toBe(true);
+        const removed = await ReconcileVideoProductionArtifactFileLinks({
+            ...args,
+            PreviousContent: spec,
+            CurrentContent: '{}',
+        });
+        expect(removed.Success).toBe(true);
+        expect(removed.RemovedFileIDs).toEqual([POSTER_ID]);
+        expect(createdLinks.filter((link) => !link.Deleted)).toHaveLength(0);
+    });
+
+    it('reports failed compensating configuration restoration when repair fails on a second version and restore Save() returns false (Round 4 M1)', async () => {
+        const VERSION_2_ID = '82828282-8282-4828-8828-828282828282';
+        // Attempt 1 (v2 save) succeeds; attempt 2 (v1 save) fails; attempt 3 (compensating restore of v2) ALSO returns false!
+        const { provider } = createProviderMock({ failVersionSaveOnAttempt: 2 });
+        const v1Spec = JSON.stringify({ Output: { Videos: { '16:9': { FileID: MP4_16_9 } } } });
+        const v2Spec = JSON.stringify({ Output: { PosterFileID: POSTER_ID } });
+
+        mockRunView
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [
+                    { ID: VERSION_2_ID, VersionNumber: 2, Content: v2Spec, Configuration: null },
+                    { ID: VERSION_1_ID, VersionNumber: 1, Content: v1Spec, Configuration: null },
+                ],
+            })
+            .mockResolvedValueOnce({ Success: true, Results: [] })
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: POSTER_ID }, { ID: MP4_16_9 }] })
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: POSTER_ID }] });
+
+        const repair = await RepairVideoProductionArtifactFileLinks({
+            ArtifactID: ARTIFACT_ID,
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+        });
+        expect(repair.Success).toBe(false);
+        expect(repair.ErrorMessage).toMatch(/compensating configuration restoration failed/i);
+        expect(repair.ErrorMessage).toContain(VERSION_2_ID);
+        expect(repair.PosterStamped).toBe(true);
+        expect(mockLogError).toHaveBeenCalledWith(expect.stringMatching(/repair compensation failed restoring configuration/i));
     });
 
     it('stamps verified posterFileId into Configuration JSON and refuses unreadable posterFileId', async () => {

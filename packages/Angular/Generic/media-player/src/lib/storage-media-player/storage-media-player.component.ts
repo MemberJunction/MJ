@@ -122,7 +122,7 @@ export class MJStorageMediaPlayerComponent implements OnInit {
     if (value !== this._posterFileID) {
       this._posterFileID = value;
       if (this._initialized) {
-        if (this._resolvedTracks.length > 0) {
+        if (this.hasResolvedTracksForCurrentScope()) {
           // Refresh poster in-place without tearing down active video playback (M9).
           void this.refreshPosterTrackOnly();
         } else {
@@ -143,7 +143,7 @@ export class MJStorageMediaPlayerComponent implements OnInit {
       this._captionsFileID = value;
       this._captionsErrorRetryCount = 0;
       if (this._initialized) {
-        if (this._resolvedTracks.length > 0) {
+        if (this.hasResolvedTracksForCurrentScope()) {
           // Refresh captions in-place without tearing down active video playback (M9).
           void this.refreshCaptionsTrackOnly(false);
         } else {
@@ -223,6 +223,7 @@ export class MJStorageMediaPlayerComponent implements OnInit {
 
   private _initialized = false;
   private _resolvedTracks: MediaTrack[] = [];
+  private _resolvedTracksScope: string | null = null;
   private _trackCache = new Map<string, CachedTrackEntry>();
   private _posterCache = new Map<string, CachedAuxUrlEntry>();
   private _captionsCache = new Map<string, CachedAuxUrlEntry>();
@@ -319,7 +320,27 @@ export class MJStorageMediaPlayerComponent implements OnInit {
     void this.refreshCaptionsTrackOnly(true);
   }
 
+  private hasResolvedTracksForCurrentScope(): boolean {
+    if (this._resolvedTracks.length === 0) {
+      return false;
+    }
+    const currentScope = this.getProviderScopeTag(this.ProviderToUse);
+    if (this._resolvedTracksScope !== currentScope) {
+      // Principal or provider changed since tracks were resolved: discard stale tracks (R4-H4).
+      this._resolvedTracks = [];
+      this._resolvedTracksScope = null;
+      this._accessError = null;
+      this.cdr.markForCheck();
+      return false;
+    }
+    return true;
+  }
+
   private async refreshPosterTrackOnly(): Promise<void> {
+    if (!this.hasResolvedTracksForCurrentScope()) {
+      void this.resolveTracks();
+      return;
+    }
     const posterFileId = this._posterFileID;
     const provider = this.ProviderToUse;
     const scope = this.getProviderScopeTag(provider);
@@ -354,7 +375,8 @@ export class MJStorageMediaPlayerComponent implements OnInit {
         token !== this._resolveToken ||
         posterToken !== this._posterResolveToken ||
         this._posterFileID !== posterFileId ||
-        this.getProviderScopeTag(this.ProviderToUse) !== scope
+        this.getProviderScopeTag(this.ProviderToUse) !== scope ||
+        this._resolvedTracksScope !== scope
       ) {
         return;
       }
@@ -385,6 +407,10 @@ export class MJStorageMediaPlayerComponent implements OnInit {
   }
 
   private async refreshCaptionsTrackOnly(forceRefresh: boolean): Promise<void> {
+    if (!this.hasResolvedTracksForCurrentScope()) {
+      void this.resolveTracks();
+      return;
+    }
     const captionsFileId = this._captionsFileID;
     const provider = this.ProviderToUse;
     const scope = this.getProviderScopeTag(provider);
@@ -426,7 +452,8 @@ export class MJStorageMediaPlayerComponent implements OnInit {
         token !== this._resolveToken ||
         captionsToken !== this._captionsResolveToken ||
         this._captionsFileID !== captionsFileId ||
-        this.getProviderScopeTag(this.ProviderToUse) !== scope
+        this.getProviderScopeTag(this.ProviderToUse) !== scope ||
+        this._resolvedTracksScope !== scope
       ) {
         return;
       }
@@ -464,7 +491,7 @@ export class MJStorageMediaPlayerComponent implements OnInit {
 
   /** Updates captions metadata on already-resolved tracks reactively without re-minting URLs or resetting playback (M9). */
   private syncResolvedCaptionsMetadata(): void {
-    if (this._resolvedTracks.length === 0) {
+    if (!this.hasResolvedTracksForCurrentScope()) {
       return;
     }
     const idx = this._resolvedTracks.findIndex(t => t.Kind === 'video');
@@ -500,6 +527,7 @@ export class MJStorageMediaPlayerComponent implements OnInit {
 
     // start fresh
     this._resolvedTracks = [];
+    this._resolvedTracksScope = null;
     this._accessError = null;
 
     if (ids.length === 0) {
@@ -551,7 +579,15 @@ export class MJStorageMediaPlayerComponent implements OnInit {
     ]);
 
     // Reject stale results if another resolution started OR Provider/CurrentUser changed mid-flight (H5, H6).
-    if (token !== this._resolveToken || this.getProviderScopeTag(this.ProviderToUse) !== scope) {
+    if (token !== this._resolveToken) {
+      return;
+    }
+    if (this.getProviderScopeTag(this.ProviderToUse) !== scope) {
+      this._resolvedTracks = [];
+      this._resolvedTracksScope = null;
+      this._accessError = null;
+      this._isLoading = false;
+      this.cdr.markForCheck();
       return;
     }
 
@@ -607,6 +643,7 @@ export class MJStorageMediaPlayerComponent implements OnInit {
     }
 
     this._resolvedTracks = tracks;
+    this._resolvedTracksScope = tracks.length > 0 ? scope : null;
     // Only surface the no-access state when NOTHING resolved.
     this._accessError = tracks.length === 0 ? firstError : null;
     this._isLoading = false;

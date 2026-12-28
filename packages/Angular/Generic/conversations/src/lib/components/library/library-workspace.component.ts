@@ -3102,9 +3102,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   private readonly posterUrlCache = new Map<string, { url: string; expiresAtMs: number | null }>();
   private readonly posterUrlInFlight = new Map<string, Promise<void>>();
   private readonly failedPosterKeys = new Set<string>();
-  private posterResolveGeneration = 0;
 
-  private getPosterCacheKey(fileId: string): string {
+  private getPosterScopeKey(): string {
     let providerScope = 'default';
     if (this.ProviderToUse && typeof this.ProviderToUse === 'object') {
       let id = LibraryWorkspaceComponent.providerScopeIds.get(this.ProviderToUse);
@@ -3115,7 +3114,11 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       providerScope = `p${id}`;
     }
     const userTag = this.EffectiveUser?.ID ? NormalizeUUID(this.EffectiveUser.ID) : 'anon';
-    return `${providerScope}:${userTag}:${NormalizeUUID(fileId)}`;
+    return `${providerScope}:${userTag}`;
+  }
+
+  private getPosterCacheKey(fileId: string): string {
+    return `${this.getPosterScopeKey()}:${NormalizeUUID(fileId)}`;
   }
 
   private isPosterCacheEntryFresh(entry: { url: string; expiresAtMs: number | null } | undefined): boolean {
@@ -3180,11 +3183,11 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
    * caching, and generation checks so obsolete async responses are discarded (M7, M8).
    */
   private async resolvePosterThumbnailsForItems(items: ReadonlyArray<LibraryItemSummary>): Promise<void> {
-    if (!this.hasExecuteGQL(this.ProviderToUse)) {
+    if (!this.hasExecuteGQL(this.ProviderToUse) || !this.ShowCardThumbnails) {
       return;
     }
 
-    const generation = ++this.posterResolveGeneration;
+    const scopeKey = this.getPosterScopeKey();
     const provider = this.ProviderToUse;
     const pendingEntries: Array<{ fileId: string; cacheKey: string }> = [];
     const awaitedExisting: Promise<void>[] = [];
@@ -3193,7 +3196,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     for (const item of items) {
       const posterId = item.PosterFileId?.trim();
       if (!posterId) continue;
-      const cacheKey = this.getPosterCacheKey(posterId);
+      const cacheKey = `${scopeKey}:${NormalizeUUID(posterId)}`;
       if (seenKeys.has(cacheKey) || this.failedPosterKeys.has(cacheKey)) continue;
       seenKeys.add(cacheKey);
 
@@ -3210,7 +3213,6 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       pendingEntries.push({ fileId: posterId, cacheKey });
     }
 
-    let anyUpdated = false;
     if (pendingEntries.length > 0) {
       const concurrency = Math.min(
         LibraryWorkspaceComponent.MAX_CONCURRENT_POSTER_MINTS,
@@ -3219,7 +3221,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       let cursor = 0;
       const worker = async (): Promise<void> => {
         while (cursor < pendingEntries.length) {
-          if (generation !== this.posterResolveGeneration) {
+          if (this.getPosterScopeKey() !== scopeKey || !this.ShowCardThumbnails) {
             return;
           }
           const entry = pendingEntries[cursor++];
@@ -3236,7 +3238,6 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
                 const expiresAtMs = Number.isFinite(parsedExpiry) ? parsedExpiry : null;
                 // Cache under the provider+user-scoped key so overlapping batches reuse valid results (M8).
                 this.posterUrlCache.set(entry.cacheKey, { url: result.Url, expiresAtMs });
-                anyUpdated = true;
               }
             } finally {
               this.posterUrlInFlight.delete(entry.cacheKey);
@@ -3253,7 +3254,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       await Promise.all(awaitedExisting);
     }
 
-    if (generation !== this.posterResolveGeneration) {
+    // Only discard if provider/principal scope changed or thumbnails were turned off (R4-M4:
+    // overlapping disjoint batches like a viewer save for another card must NOT cancel each other).
+    if (this.getPosterScopeKey() !== scopeKey || !this.ShowCardThumbnails) {
       return;
     }
 
@@ -3272,7 +3275,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       }
       return item;
     });
-    if (anyUpdated || appliedChange) {
+    if (appliedChange) {
       this.AllItems = nextItems;
       this.cdr.detectChanges();
     }

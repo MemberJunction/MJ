@@ -234,11 +234,18 @@ export class VideoStudioAgent extends BaseAgent {
                             NeverInvent: [],
                         };
                         if (Array.isArray(childPayload.Assets.Approved)) {
-                            const existingKeys = new Set(targetAssets.Approved.map((a) => a.Key));
                             for (const asset of childPayload.Assets.Approved) {
-                                if (asset?.Key && !existingKeys.has(asset.Key)) {
+                                if (!asset?.Key) {
+                                    continue;
+                                }
+                                const existingIdx = targetAssets.Approved.findIndex(
+                                    (a) => a.Key === asset.Key,
+                                );
+                                if (existingIdx >= 0) {
+                                    // Replace with newly paid asset sharing the same key (R4-M3).
+                                    targetAssets.Approved[existingIdx] = structuredClone(asset);
+                                } else {
                                     targetAssets.Approved.push(structuredClone(asset));
-                                    existingKeys.add(asset.Key);
                                 }
                             }
                         }

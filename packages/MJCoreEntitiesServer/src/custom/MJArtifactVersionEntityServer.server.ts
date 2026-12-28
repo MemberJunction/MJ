@@ -1526,8 +1526,24 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     }
                 } else {
                     const row = persistedRes.Results[0];
-                    if (row.ArtifactID && IsValidUUID(row.ArtifactID.trim())) {
-                        artifactIdForCleanup = row.ArtifactID.trim();
+                    const persistedArtifactId =
+                        typeof row.ArtifactID === 'string' ? row.ArtifactID.trim() : '';
+                    if (provider.ProviderType === 'Database') {
+                        if (!persistedArtifactId || !IsValidUUID(persistedArtifactId)) {
+                            return this.recordPermissionFailure(
+                                'delete',
+                                'Persisted artifact version is missing a valid ArtifactID prior to delete.',
+                            );
+                        }
+                        if (artifactIdForCleanup && !UUIDsEqual(persistedArtifactId, artifactIdForCleanup)) {
+                            return this.recordPermissionFailure(
+                                'delete',
+                                'Persisted artifact version ArtifactID does not match the authorized artifact prior to delete.',
+                            );
+                        }
+                    }
+                    if (persistedArtifactId && IsValidUUID(persistedArtifactId)) {
+                        artifactIdForCleanup = persistedArtifactId;
                     }
                     deletedContentForCleanup = row.Content ?? null;
                     deletedConfigForCleanup = row.Configuration ?? null;
@@ -1538,11 +1554,11 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
             }
         }
         if (
-            !IsVideoProductionArtifact(deletedArtifactType, mimeForCleanup) &&
             canQueryDbForCleanup &&
             provider &&
             cleanupSystemActor &&
-            IsValidUUID(artifactIdForCleanup)
+            IsValidUUID(artifactIdForCleanup) &&
+            (provider.ProviderType === 'Database' || !IsVideoProductionArtifact(deletedArtifactType, mimeForCleanup))
         ) {
             const artParams: RunViewParams = {
                 EntityName: 'MJ: Artifacts',

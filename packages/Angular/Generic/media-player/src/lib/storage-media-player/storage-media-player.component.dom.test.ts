@@ -327,7 +327,7 @@ describe('MJStorageMediaPlayerComponent — streaming-URL resolution', () => {
     expect(fixture.componentInstance.ResolvedTracks[0].CaptionsUrl).toBe('http://provider-b/media/CAPTIONS-1?token=cb1');
   });
 
-  it('rejects a mint completed after the principal changes on the same Provider (Round 3 H6)', async () => {
+  it('rejects a mint completed after the principal changes on the same Provider, clears IsLoading, and invalidates User A tracks on User B caption update (Round 3 H6 + Round 4 H4)', async () => {
     const provider = stubProvider({
       V: {
         Success: true,
@@ -343,8 +343,40 @@ describe('MJStorageMediaPlayerComponent — streaming-URL resolution', () => {
 
     provider.CurrentUser = new UserInfo(undefined, { ID: 'B', Name: 'User B', Email: 'b@example.com' });
     await flush();
+    await fixture.whenStable();
 
     expect(fixture.componentInstance.ResolvedTracks.map((t) => t.Url)).not.toContain('https://stub/video-for-A');
+    expect(fixture.componentInstance.IsLoading).toBe(false);
+
+    // Part 2 (R4-H4): Playback resolves for user A; switching to user B and updating CaptionsFileID
+    // MUST invalidate User A's video URL and re-mint video + captions for User B!
+    let activeUserTag = 'A';
+    const ExecuteGQL = vi.fn(async (_query: string, vars: { fileId: string }) => ({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `https://stub/${vars.fileId}-for-${activeUserTag}`,
+        MimeType: vars.fileId.startsWith('CAP') ? 'text/vtt' : 'video/mp4',
+      },
+    }));
+    const userAwareProvider = {
+      ExecuteGQL,
+      CurrentUser: new UserInfo(undefined, { ID: 'A', Name: 'User A', Email: 'a@example.com' }),
+    } as Partial<StubMediaProvider> as StubMediaProvider;
+
+    const fixture2 = renderComponentFixture(MJStorageMediaPlayerComponent, {
+      inputs: { Provider: userAwareProvider, FileID: 'VID-1', CaptionsFileID: 'CAP-1' },
+    });
+    await flush();
+    expect(fixture2.componentInstance.ResolvedTracks[0].Url).toBe('https://stub/VID-1-for-A');
+
+    // Principal changes to B on the same provider, then captions update arrives
+    activeUserTag = 'B';
+    userAwareProvider.CurrentUser = new UserInfo(undefined, { ID: 'B', Name: 'User B', Email: 'b@example.com' });
+    fixture2.componentInstance.CaptionsFileID = 'CAP-2';
+    await flush();
+
+    expect(fixture2.componentInstance.ResolvedTracks[0].Url).toBe('https://stub/VID-1-for-B');
+    expect(fixture2.componentInstance.ResolvedTracks[0].CaptionsUrl).toBe('https://stub/CAP-2-for-B');
   });
 
   it('updates CaptionsFileID in-place without entering loading state or replacing the active video element (Round 3 M9)', async () => {

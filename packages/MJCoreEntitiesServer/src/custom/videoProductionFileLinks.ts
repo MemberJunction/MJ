@@ -175,6 +175,7 @@ interface PendingVersionTxRecord {
 
 interface GroupArtifactTxState {
     PendingCreatedFileIDs: UUIDSet;
+    PendingCreatedEntities: Map<string, MJFileEntityRecordLinkEntity>;
     PendingDeletedFileIDs: UUIDSet;
     PendingManagedFileIDs: UUIDSet;
     PendingVersions: Map<string, PendingVersionTxRecord>;
@@ -201,6 +202,7 @@ function getGroupArtifactTxState(
     if (!state) {
         state = {
             PendingCreatedFileIDs: new UUIDSet(),
+            PendingCreatedEntities: new Map<string, MJFileEntityRecordLinkEntity>(),
             PendingDeletedFileIDs: new UUIDSet(),
             PendingManagedFileIDs: new UUIDSet(),
             PendingVersions: new Map<string, PendingVersionTxRecord>(),
@@ -969,24 +971,44 @@ export async function RepairVideoProductionArtifactFileLinks(
         const repairDb = params.Provider instanceof DatabaseProviderBase ? params.Provider : undefined;
         const repairTx = repairDb ? await repairDb.BeginEntityTransaction() : null;
         const createdLinkEntities: Array<{ fileId: string; entity: MJFileEntityRecordLinkEntity }> = [];
-        const savedVersionSnapshots: Array<{ entity: MJArtifactVersionEntity; previousConfig: string | null }> = [];
-        const rollbackOrCompensateRepair = async (): Promise<void> => {
+        const savedVersionSnapshots: Array<{
+            versionId: string;
+            entity: MJArtifactVersionEntity;
+            previousConfig: string | null;
+            stampedPoster: boolean;
+        }> = [];
+        const rollbackOrCompensateRepair = async (): Promise<{
+            failedConfigRestoreIds: string[];
+            posterRemainedStamped: boolean;
+        }> => {
             if (repairTx) {
                 await repairTx.Rollback();
                 out.LinkedFileIDs.length = 0;
                 out.PosterStamped = false;
-                return;
+                return { failedConfigRestoreIds: [], posterRemainedStamped: false };
             }
-            for (const snap of savedVersionSnapshots.reverse()) {
+            const failedConfigRestoreIds: string[] = [];
+            let posterRemainedStamped = false;
+            for (const snap of [...savedVersionSnapshots].reverse()) {
+                let restoredOk = false;
                 try {
                     snap.entity.Configuration = snap.previousConfig;
-                    await snap.entity.Save();
+                    restoredOk = Boolean(await snap.entity.Save());
                 } catch (err) {
                     LogError(
-                        `videoProductionFileLinks: repair compensation failed restoring version configuration: ${
+                        `videoProductionFileLinks: repair compensation threw restoring configuration for version "${snap.versionId}": ${
                             err instanceof Error ? err.message : String(err)
                         }`,
                     );
+                }
+                if (!restoredOk) {
+                    LogError(
+                        `videoProductionFileLinks: repair compensation failed restoring configuration for version "${snap.versionId}" (Save() returned false).`,
+                    );
+                    failedConfigRestoreIds.push(snap.versionId);
+                    if (snap.stampedPoster) {
+                        posterRemainedStamped = true;
+                    }
                 }
             }
             const survivingIds: string[] = [];
@@ -1006,8 +1028,15 @@ export async function RepairVideoProductionArtifactFileLinks(
                 }
             }
             out.LinkedFileIDs.splice(0, out.LinkedFileIDs.length, ...survivingIds);
-            out.PosterStamped = false;
+            out.PosterStamped = posterRemainedStamped;
+            return { failedConfigRestoreIds, posterRemainedStamped };
         };
+        const formatCompensationFailureSuffix = (comp: {
+            failedConfigRestoreIds: string[];
+        }): string =>
+            comp.failedConfigRestoreIds.length > 0
+                ? ` Additionally, compensating configuration restoration failed for version(s): ${comp.failedConfigRestoreIds.join(', ')}.`
+                : '';
 
         try {
             if (missing.length > 0) {
@@ -1102,24 +1131,32 @@ export async function RepairVideoProductionArtifactFileLinks(
                     );
                     const loaded = await verEntity.Load(verRow.ID);
                     if (!loaded) {
-                        await rollbackOrCompensateRepair();
+                        const comp = await rollbackOrCompensateRepair();
                         return {
                             ...out,
-                            ErrorMessage: `Failed loading artifact version "${verRow.ID}" to persist repaired configuration.`,
+                            ErrorMessage:
+                                `Failed loading artifact version "${verRow.ID}" to persist repaired configuration.` +
+                                formatCompensationFailureSuffix(comp),
                         };
                     }
                     const previousConfig = verEntity.Configuration ?? null;
                     verEntity.Configuration = JSON.stringify(nextCfg);
                     if (!(await verEntity.Save())) {
-                        await rollbackOrCompensateRepair();
+                        const comp = await rollbackOrCompensateRepair();
                         return {
                             ...out,
                             ErrorMessage:
-                                verEntity.LatestResult?.CompleteMessage ??
-                                'Failed saving repaired Video Production configuration.',
+                                (verEntity.LatestResult?.CompleteMessage ??
+                                    'Failed saving repaired Video Production configuration.') +
+                                formatCompensationFailureSuffix(comp),
                         };
                     }
-                    savedVersionSnapshots.push({ entity: verEntity, previousConfig });
+                    savedVersionSnapshots.push({
+                        versionId: verRow.ID,
+                        entity: verEntity,
+                        previousConfig,
+                        stampedPoster: isLatest && willStampPoster,
+                    });
                 }
             }
 
@@ -1129,10 +1166,12 @@ export async function RepairVideoProductionArtifactFileLinks(
             out.PosterStamped = willStampPoster;
             return { ...out, Success: true };
         } catch (err) {
-            await rollbackOrCompensateRepair();
+            const comp = await rollbackOrCompensateRepair();
             return {
                 ...out,
-                ErrorMessage: err instanceof Error ? err.message : String(err),
+                ErrorMessage:
+                    (err instanceof Error ? err.message : String(err)) +
+                    formatCompensationFailureSuffix(comp),
             };
         }
     });
@@ -1356,6 +1395,7 @@ async function createMissingAuthorizedLinks(
             groupState?.PendingCreatedFileIDs.Add(fileId);
             groupState?.PendingManagedFileIDs.Add(fileId);
             if (saved.Entity) {
+                groupState?.PendingCreatedEntities.set(NormalizeUUID(fileId), saved.Entity);
                 createdEntries.push({ fileId, entity: saved.Entity });
             }
         }
@@ -1383,7 +1423,7 @@ async function cleanupRemovedSpecLinks(
     const potentialRemovals = previousFileIds.filter(
         (id) =>
             !desiredSet.Has(id) &&
-            existingByFileId.Has(id) &&
+            (existingByFileId.Has(id) || Boolean(groupState?.PendingCreatedFileIDs.Has(id))) &&
             !(groupState?.PendingDeletedFileIDs.Has(id)),
     );
     if (potentialRemovals.length === 0) {
@@ -1437,7 +1477,10 @@ async function cleanupRemovedSpecLinks(
         if (retainedRes.Retained.Has(staleFileId)) {
             continue;
         }
-        const linkEntity = existingByFileId.Get(staleFileId);
+        const normStaleId = NormalizeUUID(staleFileId);
+        const pendingCreatedEntity = groupState?.PendingCreatedEntities.get(normStaleId);
+        const persistedEntity = existingByFileId.Get(staleFileId);
+        const linkEntity = pendingCreatedEntity ?? persistedEntity;
         if (!linkEntity) {
             continue;
         }
@@ -1453,7 +1496,10 @@ async function cleanupRemovedSpecLinks(
             return { Success: false, ErrorMessage: msg };
         }
         groupState?.PendingCreatedFileIDs.Delete(staleFileId);
-        groupState?.PendingDeletedFileIDs.Add(staleFileId);
+        groupState?.PendingCreatedEntities.delete(normStaleId);
+        if (persistedEntity) {
+            groupState?.PendingDeletedFileIDs.Add(staleFileId);
+        }
         result.RemovedFileIDs.push(staleFileId);
     }
     return { Success: true };

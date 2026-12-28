@@ -2409,11 +2409,13 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
 
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
         vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            ArtifactID: artifactId,
             CanRead: true,
             CanEdit: true,
             CanShare: true,
             CanDelete: true,
             Source: 'Owner',
+            Reason: 'Artifact owner',
         });
 
         let providerSaveCount = 0;
@@ -2488,6 +2490,7 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
         );
 
         vi.spyOn(provider, 'BeginEntityTransaction').mockImplementation(async () => ({
+            IsNested: false,
             Commit: async () => {
                 commitCount += 1;
             },
@@ -2586,15 +2589,17 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
 
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
         vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            ArtifactID: artifactId,
             CanRead: true,
             CanEdit: true,
             CanShare: true,
             CanDelete: true,
             Source: 'Owner',
+            Reason: 'Artifact owner',
         });
 
         let parentRows: Array<{ ID: string; Type: string }> = [];
-        let versionRows: Array<{ ID: string; ArtifactID: string; Content: string; Configuration: null; MimeType: null }> = [];
+        let versionRows: Array<{ ID: string; ArtifactID: string | null; Content: string; Configuration: null; MimeType: string | null }> = [];
 
         const provider = new TestServerVersionProvider(async (params) => {
             if (params.EntityName === 'MJ: Artifact Versions') {
@@ -2681,6 +2686,30 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
         // Case 2 (M1): Persisted version exists, but parent MJ: Artifacts lookup returns 0 rows -> Delete returns false AND ZERO dependent records deleted!
         versionRows = [{ ID: versionId, ArtifactID: artifactId, Content: '{}', Configuration: null, MimeType: null }];
         parentRows = [];
+        expect(await buildDeleteTarget().Delete()).toBe(false);
+        expect(attrDeleteSpy).not.toHaveBeenCalled();
+        expect(guestLinkDeleteSpy).not.toHaveBeenCalled();
+        expect(superDeleteSpy).not.toHaveBeenCalled();
+
+        // Case 3 (R4-H1): Empty parent lookup with Video Production MIME type MUST still fail closed!
+        versionRows = [{ ID: versionId, ArtifactID: artifactId, Content: '{}', Configuration: null, MimeType: 'application/vnd.mj.video-production+json' }];
+        parentRows = [];
+        expect(await buildDeleteTarget().Delete()).toBe(false);
+        expect(attrDeleteSpy).not.toHaveBeenCalled();
+        expect(guestLinkDeleteSpy).not.toHaveBeenCalled();
+        expect(superDeleteSpy).not.toHaveBeenCalled();
+
+        // Case 4 (R4-H1): Persisted version missing ArtifactID MUST fail closed without falling back to in-memory ArtifactID!
+        versionRows = [{ ID: versionId, ArtifactID: null, Content: '{}', Configuration: null, MimeType: null }];
+        parentRows = [{ ID: artifactId, Type: 'Video Production' }];
+        expect(await buildDeleteTarget().Delete()).toBe(false);
+        expect(attrDeleteSpy).not.toHaveBeenCalled();
+        expect(guestLinkDeleteSpy).not.toHaveBeenCalled();
+        expect(superDeleteSpy).not.toHaveBeenCalled();
+
+        // Case 5 (R4-H1): Persisted ArtifactID differing from authorized artifact MUST fail closed!
+        parentRows = [{ ID: artifactId, Type: 'Video Production' }];
+        versionRows = [{ ID: versionId, ArtifactID: systemUser.ID, Content: '{}', Configuration: null, MimeType: null }];
         expect(await buildDeleteTarget().Delete()).toBe(false);
         expect(attrDeleteSpy).not.toHaveBeenCalled();
         expect(guestLinkDeleteSpy).not.toHaveBeenCalled();
