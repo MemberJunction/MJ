@@ -13,6 +13,7 @@ import {
   MJInboxComposerController,
   MJInboxThreadDetailController,
   MJInboxWorkspaceController,
+  NormalizeSafeChatHref,
   ParseAndSanitizeChatMessage,
 } from '../index.js';
 
@@ -627,5 +628,325 @@ describe('Compact Auto-Expanding Chat Composer (Enter vs Shift+Enter, IME guard,
     const surface = host.querySelector<HTMLElement & { value: string }>('[data-testid="inbox-composer-textarea"]')!;
     expect(surface.value).toContain('> Marcus Chen: Ready for the Pavilion review?');
     ws.Destroy();
+  });
+});
+
+describe('Adversarial Security, Layout & UX Regressions (DOM Clobbering, Scroll, Caret, Quote, Height)', () => {
+  it('survives DOM-clobbering <form> payloads and rejects scheme-relative http:evil.example links', () => {
+    const clobberingHtml =
+      '<form><input name="tagName"><input name="nodeName"><input name="firstChild">' +
+      '<input name="nextSibling"><input name="remove"><input name="getAttribute"></form>' +
+      '<p>Safe sibling <a href="http:evil.example/phish">bad</a> <a href="https://cheese-federation.org/pavilion">good</a></p>';
+
+    const res = ParseAndSanitizeChatMessage(document, {
+      BodyHTML: clobberingHtml,
+      BodyPlainText: '',
+    });
+
+    const host = document.createElement('div');
+    host.appendChild(res.Fragment);
+    expect(host.querySelector('form, input')).toBeNull();
+    expect(host.textContent).toContain('Safe sibling');
+    const anchors = Array.from(host.querySelectorAll('a'));
+    expect(anchors).toHaveLength(1);
+    expect(anchors[0]!.getAttribute('href')).toBe('https://cheese-federation.org/pavilion');
+
+    expect(NormalizeSafeChatHref('http:evil.example/x')).toBeNull();
+    expect(NormalizeSafeChatHref('https:evil.example/x')).toBeNull();
+    expect(NormalizeSafeChatHref('https://cheese-federation.org/summit')).toBe(
+      'https://cheese-federation.org/summit',
+    );
+    expect(NormalizeSafeChatHref('mailto:claire@cheese-federation.org')).toBe(
+      'mailto:claire@cheese-federation.org',
+    );
+  });
+
+  it('renders clean media placeholder for image-only Teams messages without leaking raw HTML tags', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const imgOnlyMsg = makeTeamsMessage({
+      ID: 'msg-img-only',
+      BodyHTML: '<p><img src="https://graph.microsoft.com/v1.0/chats/1/hostedContents/abc/$value" alt="Floor plan" /></p>',
+      BodyPlainText: '<p><img src="https://graph.microsoft.com/v1.0/chats/1/hostedContents/abc/$value" /></p>',
+    });
+    const sanitized = ParseAndSanitizeChatMessage(document, imgOnlyMsg);
+    expect(sanitized.HasBodyContent).toBe(false);
+    expect(sanitized.StrippedImageCount).toBe(1);
+
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: makeTeamsThread({ Messages: [imgOnlyMsg] }),
+    });
+    ctrl.Mount(host);
+
+    const placeholder = host.querySelector('[data-testid="inbox-chat-media-placeholder-msg-img-only"]');
+    expect(placeholder?.textContent).toContain('Inline image (view in source channel)');
+    expect(host.textContent).not.toContain('<img');
+    expect(host.textContent).not.toContain('<p>');
+    ctrl.Destroy();
+  });
+
+  it('preserves user-authored inline <blockquote> when ReplyTo is present and toggles Show more/less on long quotes', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const longQuote =
+      'Please verify whether Artisan Creamery and More Cheese Pavilion booths need dual refrigeration lines installed before Thursday evening setup at Hall B.';
+    const msg = makeTeamsMessage({
+      ID: 'msg-long-quote',
+      ReplyTo: {
+        SenderName: 'Wei-Lin Tsai',
+        TimestampLabel: '12:10 PM',
+        PreviewText: longQuote,
+      },
+      BodyHTML: '<blockquote><p>Budget item #42: dual refrigeration</p></blockquote><p>Confirmed with venue ops.</p>',
+      BodyPlainText: 'Confirmed with venue ops.',
+    });
+
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: makeTeamsThread({ Messages: [msg] }),
+    });
+    ctrl.Mount(host);
+
+    const quoteCard = host.querySelector<HTMLElement>('[data-testid="inbox-chat-quote-msg-long-quote"]')!;
+    expect(quoteCard.textContent).toContain('Wei-Lin Tsai');
+    // User-authored inline blockquote MUST survive inside the body when ReplyTo already provided the quote card!
+    expect(host.querySelector('[data-testid="inbox-chat-body-msg-long-quote"] blockquote')?.textContent).toContain(
+      'Budget item #42',
+    );
+
+    const toggleBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-quote-toggle-msg-long-quote"]')!;
+    expect(toggleBtn.textContent).toBe('Show more');
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+    toggleBtn.click();
+
+    const expandedToggle = host.querySelector<HTMLButtonElement>(
+      '[data-testid="inbox-chat-quote-toggle-msg-long-quote"]',
+    )!;
+    expect(expandedToggle.textContent).toBe('Show less');
+    expect(expandedToggle.getAttribute('aria-expanded')).toBe('true');
+    ctrl.Destroy();
+  });
+
+  it('matches inline entity links on word boundaries only, adds date separator aria-label, and reports honest copy feedback', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const infoSpy = vi.fn();
+    const errorSpy = vi.fn();
+    const msg = makeTeamsMessage({
+      ID: 'msg-wb-copy',
+      BodyHTML: '<p>Annual review is ready — send it to Ann today.</p>',
+      BodyPlainText: '',
+    });
+    const entityLink: InboxEntityLinkModel = {
+      ID: 'link-ann',
+      ThreadID: 'thr-teams-icf',
+      MessageID: 'msg-wb-copy',
+      EntityID: 'ent-person',
+      EntityName: 'Contacts',
+      RecordID: 'contact-ann',
+      DisplayName: 'Ann',
+      MatchedText: 'Ann',
+      State: 'Confirmed',
+    };
+
+    const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+    try {
+      const ctrl = new MJInboxThreadDetailController({
+        Thread: makeTeamsThread({ Messages: [msg], EntityLinks: [entityLink] }),
+        OnNotifyInfo: infoSpy,
+        OnNotifyError: errorSpy,
+      });
+      ctrl.Mount(host);
+
+      // Inline link highlights standalone "Ann", NOT "Ann" inside "Annual"
+      const body = host.querySelector('[data-testid="inbox-chat-body-msg-wb-copy"]')!;
+      const inlineButtons = Array.from(body.querySelectorAll<HTMLButtonElement>('button.mj-inbox-inline-entity-btn'));
+      expect(inlineButtons).toHaveLength(1);
+      expect(inlineButtons[0]!.textContent).toBe('Ann');
+      expect(body.textContent).toContain('Annual review');
+
+      // Date separator exposes accessible label
+      const dateSep = host.querySelector('[data-testid="inbox-chat-date-sep"]')!;
+      expect(dateSep.getAttribute('role')).toBe('separator');
+      expect(dateSep.getAttribute('aria-label')?.trim().length).toBeGreaterThan(0);
+
+      // Copy action without clipboard MUST report failure via OnNotifyError and NEVER claim success
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-action-copy-msg-wb-copy"]')!.click();
+      expect(infoSpy).not.toHaveBeenCalled();
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringMatching(/clipboard/i));
+
+      ctrl.Destroy();
+    } finally {
+      if (origClipboard) {
+        Object.defineProperty(navigator, 'clipboard', origClipboard);
+      }
+    }
+  });
+
+  it('snaps chat scroll to bottom once an unhydrated thread hydrates with messages and preserves reading position when scrolled up', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const baseMs = Date.parse('2026-12-28T10:00:00.000Z');
+    const makeSeries = (count: number) =>
+      Array.from({ length: count }, (_, idx) =>
+        makeTeamsMessage({
+          ID: `m-${idx + 1}`,
+          SentOrReceivedAt: new Date(baseMs + idx * 60_000).toISOString(),
+          BodyHTML: `<p>Turn ${idx + 1}</p>`,
+          BodyPlainText: `Turn ${idx + 1}`,
+        }),
+      );
+
+    // 1. Mount unhydrated chat thread with 0 messages inside a scrollable host
+    const unhydrated = makeTeamsThread({ Messages: [], MessageCount: 35 });
+    let mockScrollHeight = 1400;
+    const mockClientHeight = 500;
+    Object.defineProperty(host, 'scrollHeight', { configurable: true, get: () => mockScrollHeight });
+    Object.defineProperty(host, 'clientHeight', { configurable: true, get: () => mockClientHeight });
+    host.scrollTop = 0;
+
+    const ctrl = new MJInboxThreadDetailController({ Thread: unhydrated });
+    ctrl.Mount(host);
+
+    // 2. Hydrate with 35 messages -> MUST snap to bottom (not stuck at 0!)
+    ctrl.Update({ Thread: makeTeamsThread({ Messages: makeSeries(35), MessageCount: 35 }) });
+    expect(host.scrollTop).toBe(mockScrollHeight);
+    expect(host.querySelectorAll('.mj-inbox-chat-row')).toHaveLength(20);
+    expect(host.querySelector('[data-testid="inbox-msg-m-16"]')).not.toBeNull();
+
+    // 3. User scrolls up to read history -> 3 new messages arrive -> top message m-16 stays pinned!
+    host.scrollTop = 100;
+    mockScrollHeight = 1520;
+    ctrl.Update({ Thread: makeTeamsThread({ Messages: makeSeries(38), MessageCount: 38 }) });
+    expect(host.querySelectorAll('.mj-inbox-chat-row')).toHaveLength(23);
+    expect(host.querySelector('[data-testid="inbox-msg-m-16"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="inbox-msg-m-38"]')).not.toBeNull();
+
+    ctrl.Destroy();
+  });
+
+  it('submits mid-text Enter cleanly without splitting, ignores Enter inside <li>, restores focus after send, and renders stale recipients banner in chat mode', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const sendSpy = vi.fn(async () => ({
+      Success: true,
+      ThreadID: 'thr-teams-icf',
+      MessageID: 'sent-chat-mid',
+      OutboxState: 'Sent' as const,
+    }));
+
+    const initialThread = makeTeamsThread();
+    const ctrl = new MJInboxComposerController({
+      Thread: initialThread,
+      Governance: makeGovernance(),
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      OnSendReply: sendSpy,
+    });
+    ctrl.Mount(host);
+
+    const surface = host.querySelector<HTMLElement & { value: string }>('[data-testid="inbox-composer-textarea"]')!;
+    surface.focus();
+    surface.value = 'Hello world';
+    surface.dispatchEvent(new Event('input'));
+
+    // Place caret in the middle ("Hello| world") and press Enter -> must send verbatim without splitting
+    const walker = document.createTreeWalker(surface, NodeFilter.SHOW_TEXT);
+    let firstTextNode: Text | null = null;
+    let cur = walker.nextNode();
+    while (cur) {
+      if ((cur.nodeValue ?? '').includes('Hello world')) {
+        firstTextNode = cur as Text;
+        break;
+      }
+      cur = walker.nextNode();
+    }
+    const sel = window.getSelection();
+    if (firstTextNode && sel) {
+      const range = document.createRange();
+      range.setStart(firstTextNode, 5);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+
+    const enterEvt = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    surface.dispatchEvent(enterEvt);
+    expect(enterEvt.defaultPrevented).toBe(true);
+    await flushMicrotasks();
+
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    expect(sendSpy.mock.calls[0]![0].BodyPlainText).toBe('Hello world');
+
+    // Focus restored to composer surface after async send completes
+    const postSendSurface = host.querySelector<HTMLElement>('[data-testid="inbox-composer-textarea"]')!;
+    expect(document.activeElement === postSendSurface || postSendSurface.contains(document.activeElement)).toBe(true);
+
+    // Enter inside a <li> MUST NOT submit prematurely
+    const ul = document.createElement('ul');
+    const li = document.createElement('li');
+    li.textContent = 'Item one';
+    ul.appendChild(li);
+    postSendSurface.appendChild(ul);
+    if (sel) {
+      const liRange = document.createRange();
+      liRange.setStart(li.firstChild!, 4);
+      liRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(liRange);
+    }
+    const listEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    li.dispatchEvent(listEnter);
+    await flushMicrotasks();
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+
+    // InsertQuotedMessage preserves existing rich HTML and moves caret to end
+    ctrl.SetDraftBody('Existing bold note', '<p><strong>Existing</strong> bold note</p>');
+    ctrl.InsertQuotedMessage('Marcus Chen', 'Lock Booth A12');
+    const draftAfterQuote = ctrl.GetDraftSnapshot()!;
+    expect(draftAfterQuote.BodyHTML).toContain('<strong>Existing</strong>');
+    expect(draftAfterQuote.BodyHTML).toContain('<blockquote>');
+    expect(draftAfterQuote.BodyPlainText).toContain('> Marcus Chen: Lock Booth A12');
+    const caretAfterQuote = window.getSelection();
+    expect(caretAfterQuote?.isCollapsed).toBe(true);
+    const surfaceAfterQuote = host.querySelector<HTMLElement>('[data-testid="inbox-composer-textarea"]')!;
+    expect(caretAfterQuote?.anchorNode).toBe(surfaceAfterQuote);
+    expect(caretAfterQuote?.anchorOffset).toBe(surfaceAfterQuote.childNodes.length);
+
+    // Stale recipients banner renders in compact chat mode when thread participants change with non-empty draft
+    const updatedThread = makeTeamsThread({
+      Participants: [
+        ...initialThread.Participants,
+        { Name: 'Priya Nair', Address: 'priya@cheese-federation.org', IsExternal: false },
+      ],
+      Messages: [
+        ...initialThread.Messages,
+        makeTeamsMessage({
+          ID: 'msg-new-participant',
+          SenderName: 'Priya Nair',
+          SenderAddress: 'priya@cheese-federation.org',
+          BodyPlainText: 'Looping myself in.',
+        }),
+      ],
+    });
+    ctrl.Update({ Thread: updatedThread });
+    expect(host.querySelector('[data-testid="inbox-composer-recipients-changed"]')).not.toBeNull();
+
+    ctrl.Destroy();
+  });
+
+  it('estimates short HTML email height accurately for blank lines, headings, <hr>, and strips unclosed comments in linear time', () => {
+    const singleLine = EstimateSandboxedHtmlHeightPx('<p>Confirmed!</p>');
+    const withBlankLinesAndHeading = EstimateSandboxedHtmlHeightPx(
+      '<h2>ICF Pavilion</h2><p>Line 1</p><br><br><hr><p>Line 2</p>',
+    );
+    expect(withBlankLinesAndHeading).toBeGreaterThan(singleLine + 40);
+
+    // Adversarial 80KB unclosed HTML comment completes in linear time (< 50ms)
+    const hostileComment = `<!--${'a'.repeat(80_000)}`;
+    const start = performance.now();
+    const h = EstimateSandboxedHtmlHeightPx(hostileComment);
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs).toBeLessThan(50);
+    expect(h).toBeGreaterThanOrEqual(44);
   });
 });

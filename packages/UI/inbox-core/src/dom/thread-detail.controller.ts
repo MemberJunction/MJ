@@ -246,10 +246,12 @@ export class MJInboxThreadDetailController {
   private lastInspectorHost: HTMLElement | null = null;
   private readonly chatVisibleCountByThread = new Map<string, number>();
   private readonly chatRawViewMessageIds = new Set<string>();
+  private readonly expandedQuoteMessageIds = new Set<string>();
   private lastScrolledChatThreadId: string | null = null;
   private lastChatMessageCount = 0;
   private pendingInitialChatBottomSnap = false;
   private pendingChatPrependScrollAdjust: { PrevScrollTop: number; PrevScrollHeight: number } | null = null;
+  private pendingFocusRestoreTestId: string | null = null;
   private isAutoLoadingEarlier = false;
   private railDiscrepanciesExpanded = false;
   private isExpandingInspectorFromPill = false;
@@ -355,7 +357,9 @@ export class MJInboxThreadDetailController {
       this.isSavingTags = false;
       this.openMessageActionsMenuId = null;
       this.chatRawViewMessageIds.clear();
+      this.expandedQuoteMessageIds.clear();
       this.pendingChatPrependScrollAdjust = null;
+      this.pendingFocusRestoreTestId = null;
       this.railDiscrepanciesExpanded = false;
       this.clearPendingDiscrepancyFocus();
       this.clearPerMessageOffersCache();
@@ -391,8 +395,10 @@ export class MJInboxThreadDetailController {
       .map((id) => id.trim().toLowerCase())
       .sort();
     const isDarkTheme = this.container ? IsDocumentDarkTheme(this.container.ownerDocument) : false;
+    const localDayKey = new Date().toDateString();
     return JSON.stringify([
       ComputeInboxThreadDetailFingerprint(this.options.Thread),
+      localDayKey,
       this.options.CurrentUserAddress ?? '',
       this.options.AccountAddress ?? '',
       this.options.ThreadViewMode ?? 'classic',
@@ -549,10 +555,11 @@ export class MJInboxThreadDetailController {
     const prevScrollHeight = scrollEl ? scrollEl.scrollHeight : 0;
     const prevClientHeight = scrollEl ? scrollEl.clientHeight : 0;
     const chatBottomThresholdPx = 80; // consider user anchored at bottom when within 80px of scroll end
+    // A chat that has not overflowed yet (`prevScrollHeight <= prevClientHeight`) is already at the bottom.
     const wasNearBottom =
       scrollEl !== null &&
-      prevScrollHeight > prevClientHeight &&
-      prevScrollHeight - (prevScrollTop + prevClientHeight) <= chatBottomThresholdPx;
+      (prevScrollHeight <= prevClientHeight ||
+        prevScrollHeight - (prevScrollTop + prevClientHeight) <= chatBottomThresholdPx);
     const nextThreadId = this.options.Thread?.ID ?? null;
     const threadChanged =
       this.lastRenderedThreadId !== null && !InboxIdsEqual(this.lastRenderedThreadId, nextThreadId);
@@ -572,6 +579,7 @@ export class MJInboxThreadDetailController {
     if (!thread) {
       this.lastScrolledChatThreadId = null;
       this.lastChatMessageCount = 0;
+      this.pendingInitialChatBottomSnap = false;
       const empty = CreateEl(doc, 'div', 'mj-inbox-onboarding');
       empty.dataset['testid'] = 'inbox-detail-empty';
       empty.append(
@@ -590,6 +598,29 @@ export class MJInboxThreadDetailController {
     }
 
     const isChatMode = IsChatStreamThread(thread);
+    const visibleChatMessagesCount = isChatMode
+      ? thread.Messages.filter((m) => !this.isHiddenRestoredUndoMessage(m)).length
+      : 0;
+
+    // Pin the top of the loaded chat window when new messages arrive while the user is reading history
+    // above the bottom, so newly appended messages never evict top items and jump scroll position (M7).
+    if (
+      isChatMode &&
+      !threadChanged &&
+      InboxIdsEqual(this.lastScrolledChatThreadId, thread.ID) &&
+      !wasNearBottom &&
+      this.lastChatMessageCount > 0 &&
+      visibleChatMessagesCount > this.lastChatMessageCount
+    ) {
+      const threadKey = thread.ID.toLowerCase();
+      const currentVisible =
+        this.chatVisibleCountByThread.get(threadKey) ?? DEFAULT_CHAT_INITIAL_VISIBLE_COUNT;
+      if (this.lastChatMessageCount > currentVisible) {
+        const delta = visibleChatMessagesCount - this.lastChatMessageCount;
+        this.chatVisibleCountByThread.set(threadKey, currentVisible + delta);
+      }
+    }
+
     const wrapper = CreateEl(doc, 'div', 'mj-inbox-detail');
     wrapper.dataset['viewMode'] = this.options.ThreadViewMode ?? 'classic';
     wrapper.dataset['threadMode'] = isChatMode ? 'chat' : 'email';
@@ -600,7 +631,23 @@ export class MJInboxThreadDetailController {
     if (!this.options.InspectorHost) this.renderInspector(doc, thread, records);
 
     this.previewHost?.ReconcileActiveTrigger(this.links);
-    this.applyPostRenderScroll(scrollEl, thread, isChatMode, threadChanged, prevScrollTop, wasNearBottom);
+    this.applyPostRenderScroll(
+      scrollEl,
+      thread,
+      isChatMode,
+      visibleChatMessagesCount,
+      threadChanged,
+      prevScrollTop,
+      wasNearBottom,
+    );
+    if (this.pendingFocusRestoreTestId) {
+      const targetId = this.pendingFocusRestoreTestId;
+      this.pendingFocusRestoreTestId = null;
+      const focusTarget = this.contentHostEl.querySelector<HTMLElement>(
+        `[data-testid="${targetId}"]`,
+      );
+      focusTarget?.focus();
+    }
     if (
       !this.isExpandingInspectorFromPill &&
       this.pendingFocusDiscrepanciesThreadId &&
@@ -628,6 +675,7 @@ export class MJInboxThreadDetailController {
     scrollEl: HTMLElement | null,
     thread: InboxThreadModel,
     isChatMode: boolean,
+    visibleChatMessagesCount: number,
     threadChanged: boolean,
     prevScrollTop: number,
     wasNearBottom: boolean,
@@ -641,14 +689,23 @@ export class MJInboxThreadDetailController {
       const heightDelta = scrollEl.scrollHeight - adj.PrevScrollHeight;
       scrollEl.scrollTop = Math.max(0, adj.PrevScrollTop + heightDelta);
       this.lastScrolledChatThreadId = thread.ID;
-      this.lastChatMessageCount = thread.Messages.length;
+      this.lastChatMessageCount = visibleChatMessagesCount;
       return;
     }
     if (isChatMode) {
+      // Do NOT consume initial-open bottom snap while the thread is still unhydrated with 0 messages (H3).
+      if (visibleChatMessagesCount === 0) {
+        if (threadChanged) {
+          this.lastScrolledChatThreadId = null;
+          this.lastChatMessageCount = 0;
+          scrollEl.scrollTop = 0;
+        }
+        return;
+      }
       const isInitialChatOpen = !InboxIdsEqual(this.lastScrolledChatThreadId, thread.ID);
-      const newMessagesArrived = thread.Messages.length > this.lastChatMessageCount;
+      const newMessagesArrived = visibleChatMessagesCount > this.lastChatMessageCount;
       this.lastScrolledChatThreadId = thread.ID;
-      this.lastChatMessageCount = thread.Messages.length;
+      this.lastChatMessageCount = visibleChatMessagesCount;
       if (isInitialChatOpen || (newMessagesArrived && wasNearBottom)) {
         scrollEl.scrollTop = scrollEl.scrollHeight;
         this.pendingInitialChatBottomSnap = true;
@@ -2464,7 +2521,7 @@ export class MJInboxThreadDetailController {
     const offers = this.options.MessageActionOffers ?? [];
     const realMessageCount = thread.Messages.filter((m) => IsRealInboxMessage(m)).length;
 
-    const loadEarlier = (): void => {
+    const loadEarlier = (preserveButtonFocus: boolean): void => {
       const scrollEl = this.getScrollContainer();
       if (scrollEl) {
         this.pendingChatPrependScrollAdjust = {
@@ -2472,7 +2529,17 @@ export class MJInboxThreadDetailController {
           PrevScrollHeight: scrollEl.scrollHeight,
         };
       }
-      this.chatVisibleCountByThread.set(threadKey, visibleCount + CHAT_LOAD_EARLIER_PAGE_SIZE);
+      const nextVisible = visibleCount + CHAT_LOAD_EARLIER_PAGE_SIZE;
+      this.chatVisibleCountByThread.set(threadKey, nextVisible);
+      if (preserveButtonFocus) {
+        const remainingHidden = Math.max(0, visibleMessages.length - nextVisible);
+        if (remainingHidden > 0) {
+          this.pendingFocusRestoreTestId = 'inbox-chat-load-earlier';
+        } else {
+          const firstMsg = visibleMessages[0];
+          this.pendingFocusRestoreTestId = firstMsg ? `inbox-chat-action-reply-${firstMsg.ID}` : null;
+        }
+      }
       this.Render();
     };
 
@@ -2486,6 +2553,7 @@ export class MJInboxThreadDetailController {
       AllLinks: this.links,
       Listeners: this.listeners,
       RawViewMessageIds: this.chatRawViewMessageIds,
+      ExpandedQuoteMessageIds: this.expandedQuoteMessageIds,
       OpenMessageActionsMenuId: this.openMessageActionsMenuId,
       MessageActionOffers: offers,
       CanShowMessageActions: (message) => {
@@ -2512,7 +2580,7 @@ export class MJInboxThreadDetailController {
       ResolveParticipantAvatar: this.options.OnResolveParticipantAvatar,
       BuildAttachmentsRow: (message) => this.buildAttachmentsRow(doc, message),
       BuildSpecialStateBanner: (message) => this.buildChatSpecialStateBanner(doc, thread, message),
-      OnLoadEarlier: loadEarlier,
+      OnLoadEarlier: () => loadEarlier(true),
       OnToggleRawView: (messageID) => {
         const key = messageID.toLowerCase();
         if (this.chatRawViewMessageIds.has(key)) {
@@ -2520,6 +2588,17 @@ export class MJInboxThreadDetailController {
         } else {
           this.chatRawViewMessageIds.add(key);
         }
+        this.pendingFocusRestoreTestId = `inbox-chat-action-raw-${messageID}`;
+        this.Render();
+      },
+      OnToggleExpandQuote: (messageID) => {
+        const key = messageID.toLowerCase();
+        if (this.expandedQuoteMessageIds.has(key)) {
+          this.expandedQuoteMessageIds.delete(key);
+        } else {
+          this.expandedQuoteMessageIds.add(key);
+        }
+        this.pendingFocusRestoreTestId = `inbox-chat-quote-toggle-${messageID}`;
         this.Render();
       },
       OnReplyToMessage: this.options.OnReplyToMessage,
@@ -2543,7 +2622,7 @@ export class MJInboxThreadDetailController {
           if (scrollEl.scrollTop <= topScrollThresholdPx) {
             this.isAutoLoadingEarlier = true;
             try {
-              loadEarlier();
+              loadEarlier(false);
             } finally {
               this.isAutoLoadingEarlier = false;
             }
@@ -2592,7 +2671,7 @@ export class MJInboxThreadDetailController {
       );
       return;
     }
-    this.options.OnNotifyInfo?.('Message copied.');
+    this.options.OnNotifyError?.('Clipboard access is unavailable in this browser.');
   }
 
   private buildCollapsedMessageBar(doc: Document, message: InboxMessageModel): HTMLButtonElement {

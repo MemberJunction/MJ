@@ -5,11 +5,13 @@
  * Security model:
  * 1. Parses untrusted HTML inside an inert document (`DOMParser` or `createHTMLDocument`)
  *    where scripts never execute and external resources never fetch.
- * 2. Reconstructs fresh DOM nodes strictly via `doc.createElement` / `doc.createTextNode`
+ * 2. Inspects untrusted nodes strictly through `Node.prototype` / `Element.prototype`
+ *    accessors so DOM clobbering (`<form><input name="tagName">...`) can never hijack or crash traversal.
+ * 3. Reconstructs fresh DOM nodes strictly via `doc.createElement` / `doc.createTextNode`
  *    (never copies raw attributes, never writes live `.innerHTML`, preventing mXSS).
- * 3. Drops active/dangerous subtrees completely (`script`, `style`, `svg`, `math`, `iframe`,
+ * 4. Drops active/dangerous subtrees completely (`script`, `style`, `svg`, `math`, `iframe`,
  *    `object`, `embed`, `form`, `img`, `template`, `noscript`, etc.).
- * 4. Restricts `<a href>` strictly to validated `https:`, `http:`, and `mailto:` schemes
+ * 5. Restricts `<a href>` strictly to normalized `https://`, `http://`, and `mailto:` URLs
  *    with `target="_blank" rel="noopener noreferrer"`.
  */
 
@@ -25,6 +27,9 @@ export interface SanitizedChatMessageContent {
   Fragment: DocumentFragment;
   QuotedReply: InboxChatQuotedReplyModel | null;
   HasBodyContent: boolean;
+  StrippedImageCount: number;
+  StrippedAttachmentTagCount: number;
+  PlainTextSummary: string;
 }
 
 const DROPPED_SUBTREE_TAGS: ReadonlySet<string> = new Set([
@@ -62,7 +67,6 @@ const DROPPED_SUBTREE_TAGS: ReadonlySet<string> = new Set([
   'picture',
   'portal',
   'dialog',
-  'attachment',
   'colgroup',
   'col',
 ]);
@@ -110,39 +114,201 @@ const SKIP_ENTITY_OVERLAY_ANCESTORS: ReadonlySet<string> = new Set([
 ]);
 
 const CONTROL_AND_WHITESPACE_RE = /[\u0000-\u001f\u007f]/;
+const HTTP_WITH_AUTHORITY_RE = /^https?:\/\//i;
 const BARE_URL_RE = /https?:\/\/[^\s<>()]+/gi;
 const SKYPE_REPLY_ITEMTYPE_RE = /schema\.skype\.com\/reply/i;
 const SKYPE_EMOJI_ITEMTYPE_RE = /schema\.skype\.com\/emoji/i;
 const MENTION_ITEMTYPE_RE = /mention/i;
+const RAW_HTML_FALLBACK_RE = /<\s*(?:img|p|div|span|attachment|blockquote|br|table|figure|picture)\b[^>]*>/i;
+const WORD_CHAR_RE = /[A-Za-z0-9_]/;
 const MAX_DOM_RECURSION_DEPTH = 48; // bounds deeply nested hostile HTML against stack overflow
 
+interface SafeDomAccessors {
+  GetNodeType?: (this: Node) => number;
+  GetNodeName?: (this: Node) => string;
+  GetFirstChild?: (this: Node) => ChildNode | null;
+  GetNextSibling?: (this: Node) => ChildNode | null;
+  GetTextContent?: (this: Node) => string | null;
+  GetAttribute?: (this: Element, name: string) => string | null;
+  QuerySelectorAll?: (this: Element, selectors: string) => NodeListOf<Element>;
+  QuerySelector?: (this: Element, selectors: string) => Element | null;
+  Remove?: (this: Element) => void;
+  Contains?: (this: Node, other: Node | null) => boolean;
+}
+
+let cachedAccessors: SafeDomAccessors | null = null;
+
 /**
- * Strictly validate an anchor URL for native chat rendering.
- * Allows ONLY `https:`, `http:`, and `mailto:` schemes with no control characters,
- * no protocol-relative URLs, and a non-empty hostname for HTTP(S).
+ * Lazily resolve prototype-bound DOM accessors immune to DOM clobbering
+ * (`<form><input name="tagName">`, etc.) without touching `Node`/`Element` at module load time
+ * (keeps `@memberjunction/inbox-core/dom` and `@memberjunction/inbox-react` safe in Node/SSR ESM imports).
  */
-export function IsSafeChatHref(rawUrl: string | null | undefined): boolean {
-  if (!rawUrl) return false;
-  const trimmed = rawUrl.trim();
-  if (!trimmed || CONTROL_AND_WHITESPACE_RE.test(trimmed)) {
-    return false;
+function getSafeDomAccessors(node?: Node): SafeDomAccessors {
+  if (cachedAccessors) {
+    return cachedAccessors;
   }
-  if (trimmed.startsWith('//')) {
-    return false;
+  const win = node?.ownerDocument?.defaultView as
+    | (Window & { Node?: typeof Node; Element?: typeof Element })
+    | null
+    | undefined;
+  const nodeCtor = win?.Node ?? (typeof Node !== 'undefined' ? Node : undefined);
+  const elCtor = win?.Element ?? (typeof Element !== 'undefined' ? Element : undefined);
+  const resolved: SafeDomAccessors = {
+    GetNodeType: nodeCtor
+      ? (Object.getOwnPropertyDescriptor(nodeCtor.prototype, 'nodeType')?.get as SafeDomAccessors['GetNodeType'])
+      : undefined,
+    GetNodeName: nodeCtor
+      ? (Object.getOwnPropertyDescriptor(nodeCtor.prototype, 'nodeName')?.get as SafeDomAccessors['GetNodeName'])
+      : undefined,
+    GetFirstChild: nodeCtor
+      ? (Object.getOwnPropertyDescriptor(nodeCtor.prototype, 'firstChild')?.get as SafeDomAccessors['GetFirstChild'])
+      : undefined,
+    GetNextSibling: nodeCtor
+      ? (Object.getOwnPropertyDescriptor(nodeCtor.prototype, 'nextSibling')?.get as SafeDomAccessors['GetNextSibling'])
+      : undefined,
+    GetTextContent: nodeCtor
+      ? (Object.getOwnPropertyDescriptor(nodeCtor.prototype, 'textContent')?.get as SafeDomAccessors['GetTextContent'])
+      : undefined,
+    GetAttribute: elCtor?.prototype.getAttribute,
+    QuerySelectorAll: elCtor?.prototype.querySelectorAll,
+    QuerySelector: elCtor?.prototype.querySelector,
+    Remove: elCtor?.prototype.remove,
+    Contains: nodeCtor?.prototype.contains,
+  };
+  if (nodeCtor && elCtor) {
+    cachedAccessors = resolved;
   }
+  return resolved;
+}
+
+function safeNodeType(node: Node): number {
+  const fn = getSafeDomAccessors(node).GetNodeType;
+  const val = fn ? fn.call(node) : node.nodeType;
+  return typeof val === 'number' ? val : 0;
+}
+
+function safeTagName(el: Element): string {
+  const fn = getSafeDomAccessors(el).GetNodeName;
+  const val = fn ? fn.call(el) : el.nodeName;
+  return typeof val === 'string' ? val.toLowerCase() : '';
+}
+
+function safeFirstChild(node: Node): ChildNode | null {
+  const fn = getSafeDomAccessors(node).GetFirstChild;
+  return (fn ? fn.call(node) : node.firstChild) as ChildNode | null;
+}
+
+function safeNextSibling(node: Node): ChildNode | null {
+  const fn = getSafeDomAccessors(node).GetNextSibling;
+  return (fn ? fn.call(node) : node.nextSibling) as ChildNode | null;
+}
+
+function safeTextContent(node: Node): string {
+  const fn = getSafeDomAccessors(node).GetTextContent;
+  const val = fn ? fn.call(node) : node.textContent;
+  return typeof val === 'string' ? val : '';
+}
+
+function safeGetAttr(el: Element, attr: string): string | null {
   try {
-    const parsed = new URL(trimmed);
-    const protocol = parsed.protocol.toLowerCase();
-    if (protocol === 'https:' || protocol === 'http:') {
-      return Boolean(parsed.hostname && parsed.hostname.trim().length > 0);
+    const fn = getSafeDomAccessors(el).GetAttribute;
+    return fn ? fn.call(el, attr) : el.getAttribute(attr);
+  } catch {
+    return null;
+  }
+}
+
+function safeQuerySelectorAll(el: Element, selector: string): Element[] {
+  try {
+    const fn = getSafeDomAccessors(el).QuerySelectorAll;
+    return Array.from(fn ? fn.call(el, selector) : el.querySelectorAll(selector));
+  } catch {
+    return [];
+  }
+}
+
+function safeQuerySelector(el: Element, selector: string): Element | null {
+  try {
+    const fn = getSafeDomAccessors(el).QuerySelector;
+    return fn ? fn.call(el, selector) : el.querySelector(selector);
+  } catch {
+    return null;
+  }
+}
+
+function safeRemoveElement(el: Element): void {
+  try {
+    const fn = getSafeDomAccessors(el).Remove;
+    if (fn) {
+      fn.call(el);
+    } else {
+      el.remove();
     }
-    if (protocol === 'mailto:') {
-      return trimmed.slice('mailto:'.length).trim().length > 0;
-    }
-    return false;
+  } catch {
+    // Ignore detached or hostile nodes
+  }
+}
+
+function safeContains(parent: Node, child: Node | null): boolean {
+  if (!child) return false;
+  try {
+    const fn = getSafeDomAccessors(parent).Contains;
+    return fn ? fn.call(parent, child) : parent.contains(child);
   } catch {
     return false;
   }
+}
+
+/**
+ * Validate and normalize an anchor URL for native chat rendering.
+ * Allows ONLY explicit `https://`, `http://`, and `mailto:` URLs (rejecting scheme-relative
+ * `http:evil.example/x`, protocol-relative `//evil.example`, `javascript:`, `data:`, `vbscript:`,
+ * and control characters) and returns the canonical `URL.href` string or `null` when unsafe.
+ */
+export function NormalizeSafeChatHref(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || CONTROL_AND_WHITESPACE_RE.test(trimmed)) {
+    return null;
+  }
+  if (trimmed.startsWith('//')) {
+    return null;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('http:') || lower.startsWith('https:')) {
+    if (!HTTP_WITH_AUTHORITY_RE.test(trimmed)) {
+      return null;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (
+        (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+        parsed.hostname &&
+        parsed.hostname.trim().length > 0
+      ) {
+        return parsed.href;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  if (lower.startsWith('mailto:')) {
+    const rest = trimmed.slice('mailto:'.length).trim();
+    if (!rest) return null;
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === 'mailto:' ? parsed.href : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Return `true` when `rawUrl` passes strict chat link allowlist validation. */
+export function IsSafeChatHref(rawUrl: string | null | undefined): boolean {
+  return NormalizeSafeChatHref(rawUrl) !== null;
 }
 
 /** Parse untrusted HTML inside an inert document where scripts and resources cannot execute. */
@@ -160,38 +326,42 @@ function parseInertHtmlDocument(doc: Document, rawHtml: string): Document {
 }
 
 /** Extract clean plain text from an inert element, preserving Teams emoji `alt` characters. */
-function extractSafePlainText(node: Node): string {
-  if (node.nodeType === 3) {
-    return node.textContent ?? '';
+function extractSafePlainText(node: Node, depth = 0): string {
+  if (depth > MAX_DOM_RECURSION_DEPTH) {
+    return '';
   }
-  if (node.nodeType !== 1) {
+  const nType = safeNodeType(node);
+  if (nType === 3) {
+    return safeTextContent(node);
+  }
+  if (nType !== 1) {
     return '';
   }
   const el = node as Element;
-  const tag = el.tagName.toLowerCase();
-  if (DROPPED_SUBTREE_TAGS.has(tag)) {
+  const tag = safeTagName(el);
+  if (DROPPED_SUBTREE_TAGS.has(tag) || tag === 'attachment') {
     return '';
   }
   if (tag === 'img' || tag === 'emoji') {
-    const isEmoji = tag === 'emoji' || SKYPE_EMOJI_ITEMTYPE_RE.test(el.getAttribute('itemtype') ?? '');
-    return isEmoji ? (el.getAttribute('alt') ?? '').trim() : '';
+    const isEmoji = tag === 'emoji' || SKYPE_EMOJI_ITEMTYPE_RE.test(safeGetAttr(el, 'itemtype') ?? '');
+    return isEmoji ? (safeGetAttr(el, 'alt') ?? '').trim() : '';
   }
   if (tag === 'br') {
     return ' ';
   }
   let out = '';
-  for (let child = el.firstChild; child; child = child.nextSibling) {
-    out += extractSafePlainText(child);
+  for (let child = safeFirstChild(el); child; child = safeNextSibling(child)) {
+    out += extractSafePlainText(child, depth + 1);
   }
   return out;
 }
 
 /** Extract a Microsoft Teams `<blockquote itemscope itemtype="http://schema.skype.com/Reply">` block. */
 function extractTeamsReplyQuote(body: HTMLElement): InboxChatQuotedReplyModel | null {
-  const candidates = body.querySelectorAll('blockquote[itemtype]');
+  const candidates = safeQuerySelectorAll(body, 'blockquote[itemtype]');
   let replyBlock: Element | null = null;
-  for (const el of Array.from(candidates)) {
-    if (SKYPE_REPLY_ITEMTYPE_RE.test(el.getAttribute('itemtype') ?? '')) {
+  for (const el of candidates) {
+    if (SKYPE_REPLY_ITEMTYPE_RE.test(safeGetAttr(el, 'itemtype') ?? '')) {
       replyBlock = el;
       break;
     }
@@ -201,11 +371,11 @@ function extractTeamsReplyQuote(body: HTMLElement): InboxChatQuotedReplyModel | 
   }
 
   const senderEl =
-    replyBlock.querySelector('[itemprop="mri"]') ??
-    replyBlock.querySelector('[itemprop="copyPaste"]') ??
-    replyBlock.querySelector('strong, b');
-  const timeEl = replyBlock.querySelector('[itemprop="time"], time');
-  const previewEl = replyBlock.querySelector('[itemprop="preview"]');
+    safeQuerySelector(replyBlock, '[itemprop="mri"]') ??
+    safeQuerySelector(replyBlock, '[itemprop="copyPaste"]') ??
+    safeQuerySelector(replyBlock, 'strong, b');
+  const timeEl = safeQuerySelector(replyBlock, '[itemprop="time"], time');
+  const previewEl = safeQuerySelector(replyBlock, '[itemprop="preview"]');
 
   const senderName = senderEl ? extractSafePlainText(senderEl).replace(/\s+/g, ' ').trim() || null : null;
   const timestampLabel = timeEl ? extractSafePlainText(timeEl).replace(/\s+/g, ' ').trim() || null : null;
@@ -215,11 +385,10 @@ function extractTeamsReplyQuote(body: HTMLElement): InboxChatQuotedReplyModel | 
     previewText = extractSafePlainText(previewEl).replace(/\s+/g, ' ').trim();
   } else {
     const parts: string[] = [];
-    for (let child = replyBlock.firstChild; child; child = child.nextSibling) {
+    for (let child = safeFirstChild(replyBlock); child; child = safeNextSibling(child)) {
       if (child === senderEl || child === timeEl) continue;
-      if (child.nodeType === 1) {
-        const childEl = child as Element;
-        if ((senderEl && childEl.contains(senderEl)) || (timeEl && childEl.contains(timeEl))) {
+      if (safeNodeType(child) === 1) {
+        if (safeContains(child, senderEl) || safeContains(child, timeEl)) {
           continue;
         }
       }
@@ -229,7 +398,7 @@ function extractTeamsReplyQuote(body: HTMLElement): InboxChatQuotedReplyModel | 
     previewText = parts.join(' ').trim();
   }
 
-  replyBlock.remove();
+  safeRemoveElement(replyBlock);
   if (!previewText && !senderName) {
     return null;
   }
@@ -246,20 +415,21 @@ function extractTeamsReplyQuote(body: HTMLElement): InboxChatQuotedReplyModel | 
  */
 function extractLeadingBlockquoteReply(body: HTMLElement): InboxChatQuotedReplyModel | null {
   let firstMeaningful: Element | null = null;
-  for (let child = body.firstChild; child; child = child.nextSibling) {
-    if (child.nodeType === 3 && !(child.textContent ?? '').trim()) continue;
-    if (child.nodeType === 1) {
+  for (let child = safeFirstChild(body); child; child = safeNextSibling(child)) {
+    const nType = safeNodeType(child);
+    if (nType === 3 && !safeTextContent(child).trim()) continue;
+    if (nType === 1) {
       firstMeaningful = child as Element;
     }
     break;
   }
-  if (!firstMeaningful || firstMeaningful.tagName.toLowerCase() !== 'blockquote') {
+  if (!firstMeaningful || safeTagName(firstMeaningful) !== 'blockquote') {
     return null;
   }
 
   // Only promote a leading blockquote to a reply header card if non-empty reply prose follows it.
   let hasFollowingContent = false;
-  for (let sib = firstMeaningful.nextSibling; sib; sib = sib.nextSibling) {
+  for (let sib = safeNextSibling(firstMeaningful); sib; sib = safeNextSibling(sib)) {
     if (extractSafePlainText(sib).replace(/\u00a0/g, ' ').trim().length > 0) {
       hasFollowingContent = true;
       break;
@@ -270,7 +440,7 @@ function extractLeadingBlockquoteReply(body: HTMLElement): InboxChatQuotedReplyM
   }
 
   const rawText = extractSafePlainText(firstMeaningful).replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
-  firstMeaningful.remove();
+  safeRemoveElement(firstMeaningful);
   if (!rawText) {
     return null;
   }
@@ -284,9 +454,14 @@ function extractLeadingBlockquoteReply(body: HTMLElement): InboxChatQuotedReplyM
 function isMentionElement(el: Element, tag: string): boolean {
   if (tag === 'at') return true;
   if (tag !== 'span') return false;
-  const itemType = el.getAttribute('itemtype') ?? '';
-  const className = el.getAttribute('class') ?? '';
+  const itemType = safeGetAttr(el, 'itemtype') ?? '';
+  const className = safeGetAttr(el, 'class') ?? '';
   return MENTION_ITEMTYPE_RE.test(itemType) || /\b(?:at-)?mention\b/i.test(className);
+}
+
+interface SanitizeCounters {
+  StrippedImages: number;
+  StrippedAttachmentTags: number;
 }
 
 function sanitizeNodeInto(
@@ -294,37 +469,49 @@ function sanitizeNodeInto(
   sourceNode: Node,
   targetParent: Node,
   depth: number,
+  counters: SanitizeCounters,
 ): void {
   if (depth > MAX_DOM_RECURSION_DEPTH) {
     return;
   }
-  if (sourceNode.nodeType === 3) {
-    const text = sourceNode.textContent ?? '';
+  const nType = safeNodeType(sourceNode);
+  if (nType === 3) {
+    const text = safeTextContent(sourceNode);
     if (text.length > 0) {
       targetParent.appendChild(doc.createTextNode(text));
     }
     return;
   }
-  if (sourceNode.nodeType !== 1) {
+  if (nType !== 1) {
     return;
   }
 
   const el = sourceNode as Element;
-  const tag = el.tagName.toLowerCase();
+  const tag = safeTagName(el);
+
+  if (tag === 'attachment') {
+    counters.StrippedAttachmentTags++;
+    return;
+  }
 
   if (DROPPED_SUBTREE_TAGS.has(tag)) {
+    if (tag === 'picture') {
+      counters.StrippedImages++;
+    }
     return;
   }
 
   // Teams emoji `<emoji alt="👍">` or `<img itemtype="http://schema.skype.com/Emoji" alt="👍">`:
   // render strictly as a plain text node (NEVER create an `<img>` element!).
   if (tag === 'img' || tag === 'emoji') {
-    const isEmoji = tag === 'emoji' || SKYPE_EMOJI_ITEMTYPE_RE.test(el.getAttribute('itemtype') ?? '');
+    const isEmoji = tag === 'emoji' || SKYPE_EMOJI_ITEMTYPE_RE.test(safeGetAttr(el, 'itemtype') ?? '');
     if (isEmoji) {
-      const alt = (el.getAttribute('alt') ?? '').trim();
+      const alt = (safeGetAttr(el, 'alt') ?? '').trim();
       if (alt) {
         targetParent.appendChild(doc.createTextNode(alt));
       }
+    } else {
+      counters.StrippedImages++;
     }
     return;
   }
@@ -339,20 +526,20 @@ function sanitizeNodeInto(
   }
 
   if (tag === 'a') {
-    const rawHref = el.getAttribute('href');
-    if (IsSafeChatHref(rawHref)) {
+    const safeHref = NormalizeSafeChatHref(safeGetAttr(el, 'href'));
+    if (safeHref) {
       const anchor = doc.createElement('a');
       anchor.className = 'mj-inbox-chat-link';
-      anchor.setAttribute('href', rawHref!.trim());
+      anchor.setAttribute('href', safeHref);
       anchor.setAttribute('target', '_blank');
       anchor.setAttribute('rel', 'noopener noreferrer');
-      sanitizeChildrenInto(doc, el, anchor, depth + 1);
+      sanitizeChildrenInto(doc, el, anchor, depth + 1, counters);
       if (anchor.childNodes.length > 0) {
         targetParent.appendChild(anchor);
       }
     } else {
-      // Unsafe href (`javascript:`, `data:`, `vbscript:`): strip link entirely, keep safe text only.
-      sanitizeChildrenInto(doc, el, targetParent, depth + 1);
+      // Unsafe href (`javascript:`, `data:`, `vbscript:`, `http:relative`): strip link, keep safe text only.
+      sanitizeChildrenInto(doc, el, targetParent, depth + 1, counters);
     }
     return;
   }
@@ -364,7 +551,7 @@ function sanitizeNodeInto(
       return;
     }
     const cleanEl = doc.createElement(normalizedTag);
-    sanitizeChildrenInto(doc, el, cleanEl, depth + 1);
+    sanitizeChildrenInto(doc, el, cleanEl, depth + 1, counters);
     if (normalizedTag === 'p' && isVisuallyEmptyElement(cleanEl)) {
       return;
     }
@@ -374,7 +561,7 @@ function sanitizeNodeInto(
 
   if (BLOCK_UNWRAP_TAGS.has(tag)) {
     const blockFrag = doc.createDocumentFragment();
-    sanitizeChildrenInto(doc, el, blockFrag, depth + 1);
+    sanitizeChildrenInto(doc, el, blockFrag, depth + 1, counters);
     if (isVisuallyEmptyFragment(blockFrag)) {
       return;
     }
@@ -389,7 +576,7 @@ function sanitizeNodeInto(
   }
 
   // Unlisted inline/table wrapper tags (`span`, `font`, `td`, `tbody`, etc.): unwrap safe children only.
-  sanitizeChildrenInto(doc, el, targetParent, depth + 1);
+  sanitizeChildrenInto(doc, el, targetParent, depth + 1, counters);
   if (tag === 'td' || tag === 'th') {
     targetParent.appendChild(doc.createTextNode(' '));
   }
@@ -400,9 +587,10 @@ function sanitizeChildrenInto(
   sourceEl: Element,
   targetParent: Node,
   depth: number,
+  counters: SanitizeCounters,
 ): void {
-  for (let child = sourceEl.firstChild; child; child = child.nextSibling) {
-    sanitizeNodeInto(doc, child, targetParent, depth);
+  for (let child = safeFirstChild(sourceEl); child; child = safeNextSibling(child)) {
+    sanitizeNodeInto(doc, child, targetParent, depth, counters);
   }
 }
 
@@ -471,6 +659,16 @@ function trimFragmentEdges(frag: DocumentFragment): void {
   }
 }
 
+/** Extract clean plain text from an already-sanitized fragment for Copy/Quote actions. */
+function extractFragmentTextSummary(frag: DocumentFragment): string {
+  const parts: string[] = [];
+  for (let child = frag.firstChild; child; child = child.nextSibling) {
+    const text = (child.textContent ?? '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+    if (text) parts.push(text);
+  }
+  return parts.join('\n').trim();
+}
+
 /** Split leading `> ...` quote lines from a plain-text chat message when reply lines follow. */
 function splitLeadingPlainTextQuote(rawText: string): {
   Quote: InboxChatQuotedReplyModel | null;
@@ -522,7 +720,7 @@ export function ParseAndSanitizeChatMessage(
   doc: Document,
   message: Pick<InboxMessageModel, 'BodyHTML' | 'BodyPlainText' | 'QuotedText' | 'ReplyTo'>,
 ): SanitizedChatMessageContent {
-  let quotedReply: InboxChatQuotedReplyModel | null =
+  const structuredReplyTo: InboxChatQuotedReplyModel | null =
     message.ReplyTo && message.ReplyTo.PreviewText.trim()
       ? {
           SenderName: message.ReplyTo.SenderName?.trim() || null,
@@ -530,38 +728,69 @@ export function ParseAndSanitizeChatMessage(
           PreviewText: message.ReplyTo.PreviewText.trim(),
         }
       : null;
+  let quotedReply: InboxChatQuotedReplyModel | null = structuredReplyTo;
+  const counters: SanitizeCounters = { StrippedImages: 0, StrippedAttachmentTags: 0 };
 
   const rawHtml = (message.BodyHTML ?? '').trim();
   if (rawHtml) {
     const inertDoc = parseInertHtmlDocument(doc, rawHtml);
     const body = inertDoc.body;
+    // Always extract Teams `schema.skype.com/Reply` envelope; only promote a plain leading `<blockquote>`
+    // when structured `ReplyTo` has NOT already supplied the quoted card (preserves distinct inline quotes).
     const teamsQuote = extractTeamsReplyQuote(body);
-    const leadingQuote = !teamsQuote ? extractLeadingBlockquoteReply(body) : null;
+    const leadingQuote =
+      !teamsQuote && !structuredReplyTo ? extractLeadingBlockquoteReply(body) : null;
     if (!quotedReply) {
       quotedReply = teamsQuote ?? leadingQuote ?? ParsePlainTextQuotedReply(message.QuotedText);
     }
 
     const frag = doc.createDocumentFragment();
-    sanitizeChildrenInto(doc, body, frag, 0);
+    sanitizeChildrenInto(doc, body, frag, 0, counters);
     trimFragmentEdges(frag);
     const hasHtmlContent = !isVisuallyEmptyFragment(frag);
     if (hasHtmlContent) {
-      return { Fragment: frag, QuotedReply: quotedReply, HasBodyContent: true };
+      const summary = extractFragmentTextSummary(frag);
+      return {
+        Fragment: frag,
+        QuotedReply: quotedReply,
+        HasBodyContent: true,
+        StrippedImageCount: counters.StrippedImages,
+        StrippedAttachmentTagCount: counters.StrippedAttachmentTags,
+        PlainTextSummary: summary,
+      };
     }
-    // Fallback to plain text if HTML only contained dropped tags (e.g. `<attachment>`).
+
+    // If HTML was image/attachment-only and BodyPlainText only echoes raw HTML markup, never leak raw tags!
+    const rawPlainFallback = (message.BodyPlainText ?? '').trim();
+    if (!rawPlainFallback || RAW_HTML_FALLBACK_RE.test(rawPlainFallback)) {
+      return {
+        Fragment: doc.createDocumentFragment(),
+        QuotedReply: quotedReply,
+        HasBodyContent: false,
+        StrippedImageCount: counters.StrippedImages,
+        StrippedAttachmentTagCount: counters.StrippedAttachmentTags,
+        PlainTextSummary: '',
+      };
+    }
   }
 
   const rawPlain = (message.BodyPlainText ?? '').trim();
-  if (rawPlain) {
-    const split = splitLeadingPlainTextQuote(rawPlain);
+  if (rawPlain && !RAW_HTML_FALLBACK_RE.test(rawPlain)) {
+    const split = structuredReplyTo
+      ? { Quote: null, Body: rawPlain }
+      : splitLeadingPlainTextQuote(rawPlain);
     if (!quotedReply) {
       quotedReply = split.Quote ?? ParsePlainTextQuotedReply(message.QuotedText);
     }
     const frag = buildPlainTextChatFragment(doc, split.Body);
+    const hasContent = !isVisuallyEmptyFragment(frag);
     return {
       Fragment: frag,
       QuotedReply: quotedReply,
-      HasBodyContent: !isVisuallyEmptyFragment(frag),
+      HasBodyContent: hasContent,
+      StrippedImageCount: counters.StrippedImages,
+      StrippedAttachmentTagCount: counters.StrippedAttachmentTags,
+      PlainTextSummary: hasContent ? split.Body : '',
     };
   }
 
@@ -572,6 +801,9 @@ export function ParseAndSanitizeChatMessage(
     Fragment: doc.createDocumentFragment(),
     QuotedReply: quotedReply,
     HasBodyContent: false,
+    StrippedImageCount: counters.StrippedImages,
+    StrippedAttachmentTagCount: counters.StrippedAttachmentTags,
+    PlainTextSummary: '',
   };
 }
 
@@ -592,6 +824,34 @@ function hasDisallowedEntityAncestor(node: Node, root: HTMLElement): boolean {
   return false;
 }
 
+/** Find a word-boundary-safe occurrence of `needle` inside `text` so `"Ann"` never matches `"Annual"`. */
+function findWordBoundaryMatchIndex(text: string, needle: string): number {
+  if (!needle) return -1;
+  const startsWithWord = WORD_CHAR_RE.test(needle[0]!);
+  const endsWithWord = WORD_CHAR_RE.test(needle[needle.length - 1]!);
+
+  const searchIn = (haystack: string, target: string): number => {
+    let from = 0;
+    while (from <= haystack.length - target.length) {
+      const idx = haystack.indexOf(target, from);
+      if (idx < 0) return -1;
+      const beforeChar = idx > 0 ? haystack[idx - 1]! : '';
+      const afterChar = idx + target.length < haystack.length ? haystack[idx + target.length]! : '';
+      const leftOk = !startsWithWord || !beforeChar || !WORD_CHAR_RE.test(beforeChar);
+      const rightOk = !endsWithWord || !afterChar || !WORD_CHAR_RE.test(afterChar);
+      if (leftOk && rightOk) {
+        return idx;
+      }
+      from = idx + 1;
+    }
+    return -1;
+  };
+
+  const exact = searchIn(text, needle);
+  if (exact >= 0) return exact;
+  return searchIn(text.toLowerCase(), needle.toLowerCase());
+}
+
 function appendLinkifiedTextSegment(doc: Document, target: DocumentFragment, segment: string): void {
   BARE_URL_RE.lastIndex = 0;
   let lastIndex = 0;
@@ -607,10 +867,11 @@ function appendLinkifiedTextSegment(doc: Document, target: DocumentFragment, seg
     if (start > lastIndex) {
       target.appendChild(doc.createTextNode(segment.slice(lastIndex, start)));
     }
-    if (rawUrl && IsSafeChatHref(rawUrl)) {
+    const safeHref = rawUrl ? NormalizeSafeChatHref(rawUrl) : null;
+    if (safeHref) {
       const anchor = doc.createElement('a');
       anchor.className = 'mj-inbox-chat-link';
-      anchor.setAttribute('href', rawUrl);
+      anchor.setAttribute('href', safeHref);
       anchor.setAttribute('target', '_blank');
       anchor.setAttribute('rel', 'noopener noreferrer');
       anchor.textContent = rawUrl;
@@ -662,15 +923,11 @@ export function OverlayInlineEntityLinksOnDom(
     if (!text) continue;
 
     const hits: Array<{ Start: number; End: number; Link: InboxEntityLinkModel }> = [];
-    const lowerText = text.toLowerCase();
     for (const link of activeLinks) {
       const idKey = link.ID.toLowerCase();
       if (matchedLinkIds.has(idKey)) continue;
       const needle = link.MatchedText;
-      let idx = text.indexOf(needle);
-      if (idx < 0) {
-        idx = lowerText.indexOf(needle.toLowerCase());
-      }
+      const idx = findWordBoundaryMatchIndex(text, needle);
       if (idx >= 0) {
         hits.push({ Start: idx, End: idx + needle.length, Link: link });
       }

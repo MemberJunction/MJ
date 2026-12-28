@@ -18,6 +18,7 @@ import {
   ValidateComposerDraft,
   type InboxComposerDraftState,
 } from '../engines/compose-reply.engine.js';
+import { EscapeInboxHtml } from '../engines/message-format.engine.js';
 import {
   AfterDraftReplyEventArgs,
   AfterReplySendEventArgs,
@@ -193,6 +194,7 @@ export class MJInboxComposerController {
   private isDestroyed = false;
   private pendingToInputValue = '';
   private chatToolbarOpen = false;
+  private restoreFocusAfterSendThreadId: string | null = null;
   private endResizeDrag?: () => void;
 
   constructor(options: InboxComposerControllerOptions) {
@@ -359,7 +361,10 @@ export class MJInboxComposerController {
     return true;
   }
 
-  /** Insert a quoted-reply citation into the active composer and focus the editing surface. */
+  /**
+   * Insert a quoted-reply citation into the active composer, preserving any existing rich HTML
+   * formatting, and place the editing caret AFTER the quote block so typing goes into the reply.
+   */
   public InsertQuotedMessage(senderName: string, snippet: string): void {
     if (!this.draft) return;
     const cleanSnippet = snippet.replace(/\s+/g, ' ').trim();
@@ -369,10 +374,25 @@ export class MJInboxComposerController {
     }
     const cleanSender = senderName.trim();
     const quoteLine = cleanSender ? `> ${cleanSender}: ${cleanSnippet}` : `> ${cleanSnippet}`;
-    const existing = this.draft.BodyPlainText.trim();
-    const nextPlain = existing ? `${quoteLine}\n\n${existing}` : `${quoteLine}\n\n`;
-    this.SetDraftBody(nextPlain, null);
-    this.FocusEditor();
+    const existingPlain = this.draft.BodyPlainText.trim();
+    const nextPlain = existingPlain ? `${quoteLine}\n\n${existingPlain}` : `${quoteLine}\n\n`;
+
+    const existingHtml = (this.draft.BodyHTML ?? '').trim();
+    let nextHtml: string | null = null;
+    if (existingHtml) {
+      const safeQuoteInner = cleanSender
+        ? `<strong>${EscapeInboxHtml(cleanSender)}</strong>: ${EscapeInboxHtml(cleanSnippet)}`
+        : EscapeInboxHtml(cleanSnippet);
+      nextHtml = `<blockquote><p>${safeQuoteInner}</p></blockquote>${existingHtml}`;
+    } else if (!existingPlain) {
+      const safeQuoteInner = cleanSender
+        ? `<strong>${EscapeInboxHtml(cleanSender)}</strong>: ${EscapeInboxHtml(cleanSnippet)}`
+        : EscapeInboxHtml(cleanSnippet);
+      nextHtml = `<blockquote><p>${safeQuoteInner}</p></blockquote><p><br></p>`;
+    }
+
+    this.SetDraftBody(nextPlain, nextHtml);
+    this.editorHandle?.FocusAtEnd();
   }
 
   public FocusEditor(): void {
@@ -647,6 +667,13 @@ export class MJInboxComposerController {
 
     if (validation.RequiresExternalAck) {
       card.appendChild(this.buildExternalGuardrail(doc, draft, validation.ExternalRecipients.length));
+    }
+
+    const staleNotice = this.lastThreadId
+      ? (this.staleRecipientsByThread.get(this.lastThreadId.toLowerCase()) ?? null)
+      : null;
+    if (staleNotice) {
+      card.appendChild(this.buildStaleRecipientsBanner(doc, staleNotice));
     }
 
     const row = CreateEl(doc, 'div', 'mj-inbox-chat-composer-row');
@@ -1828,6 +1855,12 @@ export class MJInboxComposerController {
       }
     }
 
+    const shouldRestoreFocusAfterSend =
+      Boolean(this.editorHandle?.HasFocus()) || IsChatChannelThread(this.options.Thread);
+    if (shouldRestoreFocusAfterSend) {
+      this.restoreFocusAfterSendThreadId = targetThreadId;
+    }
+
     this.sendingThreadKeys.add(targetKey);
     this.Render();
 
@@ -1977,8 +2010,25 @@ export class MJInboxComposerController {
               ? 'Reply sent.'
               : 'Queued in Server Undo Outbox.';
         this.Render();
+        if (InboxIdsEqual(this.restoreFocusAfterSendThreadId, targetThreadId)) {
+          this.restoreFocusAfterSendThreadId = null;
+          const doc = this.container?.ownerDocument;
+          const active = doc?.activeElement;
+          const userMovedElsewhere =
+            active instanceof HTMLElement &&
+            active !== doc?.body &&
+            active !== doc?.documentElement &&
+            !this.container?.contains(active);
+          if (!userMovedElsewhere) {
+            this.editorHandle?.Focus();
+          }
+        }
       }
       return;
+    }
+
+    if (InboxIdsEqual(this.restoreFocusAfterSendThreadId, targetThreadId)) {
+      this.restoreFocusAfterSendThreadId = null;
     }
 
     if (IsExternalSendConfirmationError(result)) {

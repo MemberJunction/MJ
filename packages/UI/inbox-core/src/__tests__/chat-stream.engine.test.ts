@@ -86,6 +86,25 @@ describe('L0 Chat Stream Engine', () => {
         }),
       ).toBe(false);
     });
+
+    it('detects explicit chat drivers (Teams/Slack) even if ChannelShape metadata lags as Mail', () => {
+      expect(
+        IsChatStreamThread({
+          ChannelShape: 'Mail',
+          ChannelDriverClass: 'SlackWorkspace',
+          SourceChannelKind: 'Email',
+          ChannelDisplayName: 'Slack',
+        }),
+      ).toBe(true);
+      expect(
+        IsChatStreamThread({
+          ChannelShape: 'Mail',
+          ChannelDriverClass: 'TeamsDelegatedChat',
+          SourceChannelKind: 'Email',
+          ChannelDisplayName: 'Teams',
+        }),
+      ).toBe(true);
+    });
   });
 
   describe('IsChatMessageFromSelf', () => {
@@ -129,6 +148,37 @@ describe('L0 Chat Stream Engine', () => {
       expect(
         IsChatMessageFromSelf(
           makeMessage({ Direction: 'Inbound', SenderAddress: 'marcus@cheese-federation.org' }),
+          'claire@cheese-federation.org',
+          'claire@cheese-federation.org',
+          participants,
+        ),
+      ).toBe(false);
+    });
+
+    it('never spoofs self by display name when an authoritative email or ExternalUserID conflicts', () => {
+      // Impersonator using Claire Dubois display name with a different ExternalUserID
+      expect(
+        IsChatMessageFromSelf(
+          makeMessage({
+            Direction: 'Inbound',
+            SenderName: 'Claire Dubois',
+            SenderAddress: '',
+            SenderExternalUserID: 'ext-external-impersonator-999',
+          }),
+          'claire@cheese-federation.org',
+          'claire@cheese-federation.org',
+          participants,
+        ),
+      ).toBe(false);
+
+      // Impersonator using Claire Dubois display name with a different email address
+      expect(
+        IsChatMessageFromSelf(
+          makeMessage({
+            Direction: 'Inbound',
+            SenderName: 'Claire Dubois',
+            SenderAddress: 'claire.other@external-example.org',
+          }),
           'claire@cheese-federation.org',
           'claire@cheese-federation.org',
           participants,
@@ -225,6 +275,51 @@ describe('L0 Chat Stream Engine', () => {
       expect(FormatChatDateSeparator(today1, nowMs)).toBe('Today');
       expect(FormatChatMessageTimestamp(yday, nowMs)).toContain(',');
     });
+
+    it('omits false New divider when true unread boundary sits above the loaded window and reveals it once earlier messages load', () => {
+      const baseMs = Date.parse('2026-12-28T10:00:00.000Z');
+      const sixty = Array.from({ length: 60 }, (_, idx) =>
+        makeMessage({
+          ID: `m-${idx + 1}`,
+          SentOrReceivedAt: new Date(baseMs + idx * 60_000).toISOString(),
+        }),
+      );
+
+      // 45 unread messages -> true unread start is index 15 (m-16), which is ABOVE the loaded window [40..59]
+      const windowed = BuildChatStreamPlan(sixty, {
+        IsRead: false,
+        UnreadCount: 45,
+        VisibleCount: 20,
+        NowMs: baseMs + 65 * 60_000,
+      });
+      expect(windowed.Items).toHaveLength(20);
+      expect(windowed.Items.some((item) => item.ShowUnreadDividerBefore)).toBe(false);
+
+      // Loading all 60 exposes the true boundary at index 15 (m-16)
+      const full = BuildChatStreamPlan(sixty, {
+        IsRead: false,
+        UnreadCount: 45,
+        VisibleCount: 60,
+        NowMs: baseMs + 65 * 60_000,
+      });
+      expect(full.Items[15]!.Message.ID).toBe('m-16');
+      expect(full.Items[15]!.ShowUnreadDividerBefore).toBe(true);
+      expect(full.Items.filter((item) => item.ShowUnreadDividerBefore)).toHaveLength(1);
+    });
+
+    it('preserves previous day key across an invalid timestamp so same-day separators do not repeat', () => {
+      const nowMs = new Date(2026, 11, 28, 15, 0, 0).getTime();
+      const messages = [
+        makeMessage({ ID: 'm1', SentOrReceivedAt: new Date(2026, 11, 28, 12, 0, 0).toISOString() }),
+        makeMessage({ ID: 'm2', SentOrReceivedAt: 'not-a-real-date' }),
+        makeMessage({ ID: 'm3', SentOrReceivedAt: new Date(2026, 11, 28, 12, 10, 0).toISOString() }),
+      ];
+
+      const plan = BuildChatStreamPlan(messages, { NowMs: nowMs, IsRead: true });
+      expect(plan.Items[0]!.DateSeparatorLabel).toBe('Today');
+      expect(plan.Items[1]!.DateSeparatorLabel).toBeNull();
+      expect(plan.Items[2]!.DateSeparatorLabel).toBeNull();
+    });
   });
 
   describe('ParsePlainTextQuotedReply', () => {
@@ -242,6 +337,33 @@ describe('L0 Chat Stream Engine', () => {
         TimestampLabel: null,
         PreviewText: 'Confirm keynote slides by 4 PM',
       });
+    });
+
+    it('splits multi-comma On ... wrote: headers on the last comma and ignores non-person prefix labels', () => {
+      const multiComma = ParsePlainTextQuotedReply(
+        'On Mon, Dec 28, 2026 at 2:15 PM, Marcus Chen wrote:\n> Confirm tasting booth A12',
+      );
+      expect(multiComma).toEqual({
+        SenderName: 'Marcus Chen',
+        TimestampLabel: 'Mon, Dec 28, 2026 at 2:15 PM',
+        PreviewText: 'Confirm tasting booth A12',
+      });
+
+      const nonPersonPrefix = ParsePlainTextQuotedReply('> Note: bring extra banners to Booth A12');
+      expect(nonPersonPrefix).toEqual({
+        SenderName: null,
+        TimestampLabel: null,
+        PreviewText: 'Note: bring extra banners to Booth A12',
+      });
+    });
+
+    it('handles adversarial long whitespace headers in linear time (zero ReDoS)', () => {
+      const hostile = `> On a,${' '.repeat(2500)}x\n> body text`;
+      const start = performance.now();
+      const parsed = ParsePlainTextQuotedReply(hostile);
+      const elapsedMs = performance.now() - start;
+      expect(elapsedMs).toBeLessThan(50);
+      expect(parsed).not.toBeNull();
     });
   });
 });

@@ -121,43 +121,85 @@ export function ExtractInitials(name: string): string {
 const MIN_SANDBOX_FRAME_HEIGHT_PX = 44; // tight floor so 1-line HTML emails render without dead empty box space
 const MAX_SANDBOX_FRAME_HEIGHT_PX = 1600; // generous ceiling for HTML newsletters & rich cards while keeping page scroll usable
 const SANDBOX_LINE_HEIGHT_PX = 22; // matches 14px * 1.55 line-height inside sandboxed email body
-const SANDBOX_FRAME_VERTICAL_PADDING_PX = 24; // matches 10px top/bottom body padding + border inside iframe
-const SANDBOX_CHARS_PER_LINE = 74; // approximate readable line width inside reader pane
+const SANDBOX_FRAME_VERTICAL_PADDING_PX = 28; // matches 10px top/bottom body padding + 8px vertical breathing room inside iframe
+const SANDBOX_CHARS_PER_LINE = 64; // conservative readable line width inside split-pane reader so wrapped text never clips
 const SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX = 140; // approximate vertical space contributed by embedded inline images
 const SANDBOX_TABLE_ROW_HEIGHT_PX = 30; // approximate vertical space per HTML email layout table row
-const SANDBOX_PARAGRAPH_MARGIN_PX = 8; // accounts for vertical margins between adjacent HTML paragraphs/blocks
+const SANDBOX_PARAGRAPH_MARGIN_PX = 10; // accounts for vertical margins between adjacent HTML paragraphs/blocks
+const SANDBOX_HEADING_EXTRA_HEIGHT_PX = 16; // accounts for larger heading font-size and margins on h1-h6
+const SANDBOX_HR_HEIGHT_PX = 26; // accounts for horizontal rule border + top/bottom margin
+
+/** Strip HTML comments in linear `O(n)` time so unclosed `<!--` sequences can never backtrack quadratically. */
+function stripHtmlCommentsLinear(html: string): string {
+  let out = '';
+  let pos = 0;
+  while (pos < html.length) {
+    const start = html.indexOf('<!--', pos);
+    if (start < 0) {
+      out += html.slice(pos);
+      break;
+    }
+    out += html.slice(pos, start);
+    const end = html.indexOf('-->', start + 4);
+    if (end < 0) {
+      break;
+    }
+    pos = end + 3;
+  }
+  return out;
+}
 
 /**
  * Estimate a tight, non-clipping pixel height for a sandboxed HTML email iframe.
- * Strips `<head>`, `<style>`, `<script>`, HTML comments, and empty `&nbsp;` spacer lines
- * so short 1-2 line HTML emails render tightly (`~44-76px`) instead of leaving large empty boxes.
+ * Strips `<head>`, `<style>`, `<script>`, and HTML comments (linearly) while preserving
+ * internal blank lines (`<br><br>`, `<p>&nbsp;</p>`), headings (`h1`-`h6`), and `<hr>`
+ * so 1-line HTML emails stay tight (`~46-50px`) without clipping multi-block HTML emails.
  */
 export function EstimateSandboxedHtmlHeightPx(rawHtml: string): number {
-  const withoutMetadata = rawHtml
-    .replace(/<!--[\s\S]*?-->/g, '')
+  const withoutMetadata = stripHtmlCommentsLinear(rawHtml)
     .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, '')
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
   const imgCount = (withoutMetadata.match(/<\s*img\b/gi) ?? []).length;
   const trCount = (withoutMetadata.match(/<\s*tr\b/gi) ?? []).length;
+  const headingCount = (withoutMetadata.match(/<\s*h[1-6]\b/gi) ?? []).length;
+  const hrCount = (withoutMetadata.match(/<\s*hr\b/gi) ?? []).length;
   const withBreaks = withoutMetadata
     .replace(/<\s*br\s*\/?>/gi, '\n')
-    .replace(/<\/\s*(p|div|li|tr|h[1-6]|blockquote|section|article|hr)\s*>/gi, '\n')
+    .replace(/<\/\s*(p|div|li|tr|h[1-6]|blockquote|section|article)\s*>/gi, '\n')
+    .replace(/<\s*hr\b[^>]*\/?>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ');
-  const lines = withBreaks.split(/\r?\n/);
+  const rawLines = withBreaks.split(/\r?\n/);
+
+  // Trim only leading and trailing empty lines; keep internal blank lines so intentional spacers don't clip!
+  let firstNonEmpty = 0;
+  while (firstNonEmpty < rawLines.length && !(rawLines[firstNonEmpty] ?? '').replace(/\s+/g, ' ').trim()) {
+    firstNonEmpty++;
+  }
+  let lastNonEmpty = rawLines.length - 1;
+  while (lastNonEmpty >= firstNonEmpty && !(rawLines[lastNonEmpty] ?? '').replace(/\s+/g, ' ').trim()) {
+    lastNonEmpty--;
+  }
+
   let visualLines = 0;
   let nonEmptyBlocks = 0;
-  for (const line of lines) {
-    const trimmed = line.replace(/\s+/g, ' ').trim();
+  for (let i = firstNonEmpty; i <= lastNonEmpty; i++) {
+    const trimmed = (rawLines[i] ?? '').replace(/\s+/g, ' ').trim();
     if (trimmed.length > 0) {
       nonEmptyBlocks++;
       visualLines += Math.ceil(trimmed.length / SANDBOX_CHARS_PER_LINE);
+    } else {
+      // Preserve intentional internal blank line height (e.g. `<br><br>` or `<p>&nbsp;</p>`).
+      visualLines += 1;
     }
   }
   const blockGaps = Math.max(0, Math.min(nonEmptyBlocks - 1, 40));
   const textHeight =
-    visualLines * SANDBOX_LINE_HEIGHT_PX + blockGaps * SANDBOX_PARAGRAPH_MARGIN_PX;
+    visualLines * SANDBOX_LINE_HEIGHT_PX +
+    blockGaps * SANDBOX_PARAGRAPH_MARGIN_PX +
+    Math.min(headingCount, 12) * SANDBOX_HEADING_EXTRA_HEIGHT_PX +
+    Math.min(hrCount, 8) * SANDBOX_HR_HEIGHT_PX;
   const layoutHeight =
     Math.min(trCount, 32) * SANDBOX_TABLE_ROW_HEIGHT_PX +
     Math.min(imgCount, 5) * SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX;

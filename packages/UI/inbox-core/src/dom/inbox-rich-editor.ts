@@ -63,6 +63,8 @@ export interface InboxRichEditorHandle {
   GetHtml: () => string | null;
   HasFocus: () => boolean;
   Focus: () => void;
+  /** Focus the editing surface and place a collapsed caret at the very end of the content. */
+  FocusAtEnd: () => void;
   SetToolbarVisible: (visible: boolean) => void;
   SetContent: (plainText: string, html?: string | null) => void;
   Destroy: () => void;
@@ -197,42 +199,62 @@ export function CreateInboxRichEditor(options: InboxRichEditorOptions): InboxRic
     });
   }
 
-  // Wire Cmd/Ctrl+Enter (and IME-safe Enter in chat mode) to Send; stop Cmd/Ctrl+K bubbling into workspace search.
+  // Intercept Cmd/Ctrl+Enter (and IME-safe Enter in chat mode) in CAPTURE phase on `wrapper`
+  // so it runs BEFORE `@memberjunction/html-editor-core`'s own keydown handler on `surface`
+  // and never splits text or inserts a stray newline before sending.
+  listeners.Add(
+    wrapper,
+    'keydown',
+    (evt) => {
+      if (options.Disabled) return;
+      const target = evt.target;
+      if (!(target === surface || (target instanceof Node && surface.contains(target)))) {
+        return;
+      }
+      const keyEvt = evt as KeyboardEvent;
+      const mod = keyEvt.metaKey || keyEvt.ctrlKey;
+      if (mod && !keyEvt.altKey && keyEvt.key === 'Enter' && options.OnSendShortcut) {
+        keyEvt.preventDefault();
+        keyEvt.stopImmediatePropagation();
+        options.OnSendShortcut();
+        return;
+      }
+      if (
+        options.EnterToSubmit &&
+        options.OnSendShortcut &&
+        keyEvt.key === 'Enter' &&
+        !keyEvt.shiftKey &&
+        !mod &&
+        !keyEvt.altKey &&
+        !isSelectionInsideListItem(doc, surface)
+      ) {
+        if (keyEvt.isComposing) {
+          return;
+        }
+        const isImeConfirm =
+          keyEvt.keyCode === IME_PROCESS_KEY_CODE ||
+          (lastCompositionEndAt !== null &&
+            Math.abs(keyEvt.timeStamp - lastCompositionEndAt) < IME_COMPOSITION_GUARD_WINDOW_MS);
+        if (isImeConfirm) {
+          keyEvt.preventDefault();
+          keyEvt.stopImmediatePropagation();
+          return;
+        }
+        keyEvt.preventDefault();
+        keyEvt.stopImmediatePropagation();
+        options.OnSendShortcut();
+        return;
+      }
+    },
+    { capture: true },
+  );
+
+  // Stop Cmd/Ctrl+K in bubble phase AFTER `MJHtmlEditorController` handles it on `surface`
+  // so its inline link popover opens without leaking up to the parent workspace search shortcut.
   listeners.Add(surface, 'keydown', (evt) => {
     if (options.Disabled) return;
     const keyEvt = evt as KeyboardEvent;
     const mod = keyEvt.metaKey || keyEvt.ctrlKey;
-    if (mod && !keyEvt.altKey && keyEvt.key === 'Enter' && options.OnSendShortcut) {
-      keyEvt.preventDefault();
-      keyEvt.stopPropagation();
-      options.OnSendShortcut();
-      return;
-    }
-    if (
-      options.EnterToSubmit &&
-      options.OnSendShortcut &&
-      keyEvt.key === 'Enter' &&
-      !keyEvt.shiftKey &&
-      !mod &&
-      !keyEvt.altKey &&
-      !isSelectionInsideListItem(doc, surface)
-    ) {
-      if (keyEvt.isComposing) {
-        return;
-      }
-      const isImeConfirm =
-        keyEvt.keyCode === IME_PROCESS_KEY_CODE ||
-        (lastCompositionEndAt !== null &&
-          Math.abs(keyEvt.timeStamp - lastCompositionEndAt) < IME_COMPOSITION_GUARD_WINDOW_MS);
-      if (isImeConfirm) {
-        keyEvt.preventDefault();
-        return;
-      }
-      keyEvt.preventDefault();
-      keyEvt.stopPropagation();
-      options.OnSendShortcut();
-      return;
-    }
     if (mod && !keyEvt.altKey && !keyEvt.shiftKey && keyEvt.key.toLowerCase() === 'k') {
       keyEvt.stopPropagation();
     }
@@ -246,6 +268,18 @@ export function CreateInboxRichEditor(options: InboxRichEditorOptions): InboxRic
     GetHtml: () => currentHtml,
     HasFocus: () => controller.HasFocus || doc.activeElement === surface || surface.contains(doc.activeElement),
     Focus: () => controller.Focus(),
+    FocusAtEnd: () => {
+      controller.Focus();
+      const sel = doc.defaultView?.getSelection?.() ?? doc.getSelection?.();
+      if (sel && typeof doc.createRange === 'function') {
+        const range = doc.createRange();
+        range.selectNodeContents(surface);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      surface.scrollTop = surface.scrollHeight;
+    },
     SetToolbarVisible: setToolbarVisible,
     SetContent: (plainText: string, html?: string | null) => {
       currentPlainText = plainText;

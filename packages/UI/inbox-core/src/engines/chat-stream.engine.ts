@@ -2,7 +2,7 @@
  * Pure L0 Chat-Stream layout & formatting engine (zero DOM, zero framework deps).
  * Computes channel-aware chat stream windowing, self-message detection, 5-minute
  * consecutive-sender grouping, date-separator pills, unread boundary placement,
- * exact local timestamps, and plain-text quoted-reply extraction.
+ * exact local timestamps, and linear-time plain-text quoted-reply extraction.
  */
 
 import type {
@@ -21,6 +21,42 @@ export const DEFAULT_CHAT_INITIAL_VISIBLE_COUNT = 20; // fits rich chat history 
 
 /** Number of additional earlier chat messages revealed per "Load earlier messages" expansion. */
 export const CHAT_LOAD_EARLIER_PAGE_SIZE = 20; // balanced incremental batch size when paging upward through chat history
+
+const MAX_QUOTE_HEADER_LINE_LENGTH = 260; // bounds single-line quote header parsing to realistic attribution lines
+
+const NON_SENDER_COLON_LABELS: ReadonlySet<string> = new Set([
+  'note',
+  'warning',
+  'caution',
+  'tip',
+  'fyi',
+  'update',
+  'summary',
+  'important',
+  'todo',
+  'action',
+  'status',
+  'subject',
+  'from',
+  'to',
+  'cc',
+  'bcc',
+  'date',
+  'sent',
+  're',
+  'fw',
+  'fwd',
+  'http',
+  'https',
+  'mailto',
+  'error',
+  'info',
+  'reminder',
+  'agenda',
+  'context',
+  'question',
+  'answer',
+]);
 
 /** Compact quoted-reply metadata displayed inside a chat bubble header card. */
 export interface InboxChatQuotedReplyModel {
@@ -79,6 +115,8 @@ function normalizeIdentity(value: string | null | undefined): string {
 /**
  * Determine whether a message was authored by the current signed-in user so chat streams
  * can right-align self bubbles with brand tinting.
+ * Never falls back to display-name matching when an authoritative email or external user ID
+ * is present and conflicts with the signed-in user (prevents display-name spoofing).
  */
 export function IsChatMessageFromSelf(
   message: Pick<
@@ -115,23 +153,33 @@ export function IsChatMessageFromSelf(
   }
 
   const msgAddr = normalizeIdentity(message.SenderAddress);
-  if (msgAddr && !IsUuidIdentifier(msgAddr) && selfAddresses.has(msgAddr)) {
-    return true;
-  }
+  const msgHasRealEmail = Boolean(msgAddr && !IsUuidIdentifier(msgAddr));
   const msgExt = normalizeIdentity(message.SenderExternalUserID);
-  if (msgExt && selfExternalIds.has(msgExt)) {
-    return true;
+  const msgUuidAddr = msgAddr && IsUuidIdentifier(msgAddr) ? msgAddr : '';
+
+  if (msgHasRealEmail) {
+    return selfAddresses.has(msgAddr);
   }
-  if (msgAddr && IsUuidIdentifier(msgAddr) && selfExternalIds.has(msgAddr)) {
-    return true;
-  }
-  if (!msgAddr || IsUuidIdentifier(msgAddr)) {
-    const msgName = normalizeIdentity(message.SenderName);
-    if (msgName && selfNames.has(msgName)) {
+  if (msgExt) {
+    if (selfExternalIds.has(msgExt)) {
       return true;
     }
+    // Authoritative external ID exists and differs from known self external ID -> never spoof by name.
+    if (selfExternalIds.size > 0) {
+      return false;
+    }
+    return false;
   }
-  return false;
+  if (msgUuidAddr) {
+    if (selfExternalIds.has(msgUuidAddr)) {
+      return true;
+    }
+    return false;
+  }
+
+  // Only fall back to display-name match when neither email nor external user ID exists on the message.
+  const msgName = normalizeIdentity(message.SenderName);
+  return Boolean(msgName && selfNames.has(msgName));
 }
 
 /** Return a stable local calendar-day key (`YYYY-MM-DD`) for day-boundary comparison. */
@@ -235,25 +283,26 @@ function isSpecialOutboxOrDraftMessage(message: InboxMessageModel): boolean {
 }
 
 /**
- * Resolve the index within `windowed` where the `New` / `Last read` unread divider should appear,
- * or `-1` when the thread is read or has no known unread boundary inside the visible window.
+ * Resolve the index within the FULL `messages` array where the `New` / `Last read` unread divider
+ * belongs, or `-1` when the thread is read or has no known boundary.
+ * Computing against the full array ensures the divider is never falsely placed at the top of a
+ * truncated window when the real unread boundary lies in earlier unloaded history.
  */
-function resolveUnreadDividerIndex(
-  windowed: ReadonlyArray<InboxMessageModel>,
-  selfFlags: ReadonlyArray<boolean>,
-  hiddenEarlierCount: number,
+function resolveFullUnreadDividerIndex(
+  allMessages: ReadonlyArray<InboxMessageModel>,
+  allSelfFlags: ReadonlyArray<boolean>,
   isRead: boolean,
   unreadCount: number,
 ): number {
-  if (isRead || windowed.length === 0) {
+  if (isRead || allMessages.length === 0) {
     return -1;
   }
   const safeUnreadCount = Number.isFinite(unreadCount) && unreadCount > 0 ? Math.floor(unreadCount) : 0;
   if (safeUnreadCount > 0) {
     let seenInbound = 0;
     let firstUnreadIdx = -1;
-    for (let i = windowed.length - 1; i >= 0; i--) {
-      if (!selfFlags[i]) {
+    for (let i = allMessages.length - 1; i >= 0; i--) {
+      if (!allSelfFlags[i]) {
         seenInbound++;
         firstUnreadIdx = i;
         if (seenInbound >= safeUnreadCount) {
@@ -261,22 +310,19 @@ function resolveUnreadDividerIndex(
         }
       }
     }
-    if (firstUnreadIdx > 0 || (firstUnreadIdx === 0 && hiddenEarlierCount > 0)) {
-      return firstUnreadIdx;
-    }
-    return -1;
+    return firstUnreadIdx > 0 ? firstUnreadIdx : -1;
   }
 
   // Fallback when thread.IsRead === false but UnreadCount was not populated:
-  // place divider right before the final contiguous inbound burst if preceded by an earlier message.
+  // place divider right before the final contiguous inbound burst if preceded by a self message.
   let lastSelfIdx = -1;
-  for (let i = windowed.length - 1; i >= 0; i--) {
-    if (selfFlags[i]) {
+  for (let i = allMessages.length - 1; i >= 0; i--) {
+    if (allSelfFlags[i]) {
       lastSelfIdx = i;
       break;
     }
   }
-  if (lastSelfIdx >= 0 && lastSelfIdx < windowed.length - 1) {
+  if (lastSelfIdx >= 0 && lastSelfIdx < allMessages.length - 1) {
     return lastSelfIdx + 1;
   }
   return -1;
@@ -296,20 +342,23 @@ export function BuildChatStreamPlan(
       : DEFAULT_CHAT_INITIAL_VISIBLE_COUNT;
   const visibleCount = Math.min(totalCount, requestedVisible);
   const startIdx = Math.max(0, totalCount - visibleCount);
-  const windowed = messages.slice(startIdx);
   const hiddenEarlierCount = startIdx;
   const nowMs = options.NowMs ?? Date.now();
 
-  const selfFlags = windowed.map((m) =>
+  const allSelfFlags = messages.map((m) =>
     IsChatMessageFromSelf(m, options.CurrentUserAddress, options.AccountAddress, options.Participants),
   );
-  const unreadDividerIndex = resolveUnreadDividerIndex(
-    windowed,
-    selfFlags,
-    hiddenEarlierCount,
+  const fullUnreadDividerIdx = resolveFullUnreadDividerIndex(
+    messages,
+    allSelfFlags,
     Boolean(options.IsRead),
     options.UnreadCount ?? 0,
   );
+  const windowedUnreadDividerIdx =
+    fullUnreadDividerIdx >= startIdx ? fullUnreadDividerIdx - startIdx : -1;
+
+  const windowed = messages.slice(startIdx);
+  const windowedSelfFlags = allSelfFlags.slice(startIdx);
 
   const items: InboxChatStreamItemModel[] = [];
   let prevDayKey: string | null = null;
@@ -319,7 +368,7 @@ export function BuildChatStreamPlan(
 
   for (let i = 0; i < windowed.length; i++) {
     const msg = windowed[i]!;
-    const isSelf = selfFlags[i]!;
+    const isSelf = windowedSelfFlags[i]!;
     const isSpecial = isSpecialOutboxOrDraftMessage(msg);
     const ms = Date.parse(msg.SentOrReceivedAt);
     const validMs = Number.isNaN(ms) ? null : ms;
@@ -327,7 +376,7 @@ export function BuildChatStreamPlan(
 
     const dateSeparatorLabel =
       dayKey !== null && dayKey !== prevDayKey ? FormatChatDateSeparator(msg.SentOrReceivedAt, nowMs) : null;
-    const showUnreadDividerBefore = i === unreadDividerIndex;
+    const showUnreadDividerBefore = i === windowedUnreadDividerIdx;
     const senderKey = resolveSenderIdentityKey(msg, isSelf);
 
     const withinGroupWindow =
@@ -357,7 +406,10 @@ export function BuildChatStreamPlan(
       IsSpecialState: isSpecial,
     });
 
-    prevDayKey = dayKey;
+    // Preserve previous valid calendar day across an unparseable timestamp so date separators do not repeat.
+    if (dayKey !== null) {
+      prevDayKey = dayKey;
+    }
     prevSenderKey = senderKey;
     prevMs = validMs;
     prevSpecial = isSpecial;
@@ -371,12 +423,47 @@ export function BuildChatStreamPlan(
   };
 }
 
-const ON_WROTE_HEADER_RE = /^On\s+(.+?),\s+(.+?)\s+wrote:\s*$/i;
-const NAME_COLON_QUOTE_RE = /^([^:\n]{1,64}):\s+(.+)$/;
+/**
+ * Parse a leading `"On <timestamp>, <sender> wrote:"` attribution line in strictly linear `O(n)`
+ * time (zero catastrophic backtracking) by splitting on the last comma before `"wrote:"`.
+ */
+function parseOnWroteHeaderLine(line: string): { SenderName: string; TimestampLabel: string } | null {
+  const collapsed = line.trim().replace(/\s+/g, ' ');
+  if (collapsed.length === 0 || collapsed.length > MAX_QUOTE_HEADER_LINE_LENGTH) {
+    return null;
+  }
+  const lower = collapsed.toLowerCase();
+  if (!lower.startsWith('on ') || !lower.endsWith(' wrote:')) {
+    return null;
+  }
+  const middle = collapsed.slice(3, collapsed.length - ' wrote:'.length).trim();
+  const lastComma = middle.lastIndexOf(',');
+  if (lastComma <= 0 || lastComma >= middle.length - 1) {
+    return null;
+  }
+  const timestampLabel = middle.slice(0, lastComma).trim();
+  const senderName = middle.slice(lastComma + 1).trim();
+  if (!timestampLabel || !senderName) {
+    return null;
+  }
+  return { SenderName: senderName, TimestampLabel: timestampLabel };
+}
+
+/** Return true when `candidate` looks like a person's display name or `@handle` (not a label like `Note:`). */
+function isPlausibleQuoteSenderPrefix(candidate: string): boolean {
+  const trimmed = candidate.trim();
+  if (!trimmed || trimmed.length > 64) return false;
+  if (NON_SENDER_COLON_LABELS.has(trimmed.toLowerCase())) return false;
+  if (trimmed.startsWith('@') && trimmed.length >= 2 && !/\s/.test(trimmed)) return true;
+  const words = trimmed.split(/\s+/);
+  // Require at least 2 name tokens (e.g. "Desmond Oyelaran", "Wei-Lin Tsai") with capitalized leading letters.
+  if (words.length < 2 || words.length > 5) return false;
+  return words.every((w) => /^[A-Z\u00C0-\u024F][\w'.-]*$/.test(w));
+}
 
 /**
  * Parse a plain-text quoted reply (`message.QuotedText` or leading `> ...` lines) into a compact
- * {@link InboxChatQuotedReplyModel} header card.
+ * {@link InboxChatQuotedReplyModel} header card in strictly linear time.
  */
 export function ParsePlainTextQuotedReply(rawQuoted: string | null | undefined): InboxChatQuotedReplyModel | null {
   if (!rawQuoted || !rawQuoted.trim()) {
@@ -396,16 +483,20 @@ export function ParsePlainTextQuotedReply(rawQuoted: string | null | undefined):
   let snippetLines = lines;
 
   const first = lines[0]!;
-  const onWroteMatch = ON_WROTE_HEADER_RE.exec(first);
-  if (onWroteMatch && lines.length > 1) {
-    timestampLabel = onWroteMatch[1]?.trim() || null;
-    senderName = onWroteMatch[2]?.trim() || null;
+  const onWrote = lines.length > 1 ? parseOnWroteHeaderLine(first) : null;
+  if (onWrote) {
+    timestampLabel = onWrote.TimestampLabel;
+    senderName = onWrote.SenderName;
     snippetLines = lines.slice(1);
   } else if (lines.length === 1) {
-    const colonMatch = NAME_COLON_QUOTE_RE.exec(first);
-    if (colonMatch && !/^https?$/i.test(colonMatch[1]!.trim())) {
-      senderName = colonMatch[1]!.trim();
-      snippetLines = [colonMatch[2]!.trim()];
+    const colonIdx = first.indexOf(':');
+    if (colonIdx > 0 && colonIdx < 65 && first[colonIdx + 1] === ' ') {
+      const prefix = first.slice(0, colonIdx).trim();
+      const body = first.slice(colonIdx + 2).trim();
+      if (body && isPlausibleQuoteSenderPrefix(prefix)) {
+        senderName = prefix;
+        snippetLines = [body];
+      }
     }
   }
 

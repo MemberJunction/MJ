@@ -46,6 +46,7 @@ export interface ChatStreamRenderContext {
   AllLinks: ReadonlyArray<InboxEntityLinkModel>;
   Listeners: InboxDomListenerBag;
   RawViewMessageIds: ReadonlySet<string>;
+  ExpandedQuoteMessageIds: ReadonlySet<string>;
   OpenMessageActionsMenuId: string | null;
   MessageActionOffers: ReadonlyArray<InboxMessageActionOfferModel>;
   CanShowMessageActions: (message: InboxMessageModel) => boolean;
@@ -64,6 +65,7 @@ export interface ChatStreamRenderContext {
   BuildSpecialStateBanner: (message: InboxMessageModel) => HTMLElement | null;
   OnLoadEarlier: () => void;
   OnToggleRawView: (messageID: string) => void;
+  OnToggleExpandQuote: (messageID: string) => void;
   OnReplyToMessage?: (message: InboxMessageModel) => void;
   OnQuoteMessage?: (message: InboxMessageModel, quoteSnippet: string) => void;
   OnCopyMessage: (message: InboxMessageModel, plainText: string) => void;
@@ -125,10 +127,13 @@ function buildLoadEarlierBar(ctx: ChatStreamRenderContext, hiddenCount: number):
   return wrap;
 }
 
+const QUOTED_REPLY_EXPAND_THRESHOLD_CHARS = 140; // show Show more/less toggle when quote snippet exceeds ~2 lines
+
 function buildDateSeparator(doc: Document, label: string): HTMLElement {
   const row = CreateEl(doc, 'div', 'mj-inbox-chat-date-sep');
   row.dataset['testid'] = 'inbox-chat-date-sep';
   row.setAttribute('role', 'separator');
+  row.setAttribute('aria-label', label);
   row.appendChild(CreateEl(doc, 'span', 'mj-inbox-chat-date-pill', label));
   return row;
 }
@@ -171,8 +176,25 @@ function buildChatRow(ctx: ChatStreamRenderContext, item: InboxChatStreamItemMod
     stack.appendChild(buildBubbleMetaRow(doc, item));
   }
 
-  const sanitized = ParseAndSanitizeChatMessage(doc, message);
-  const plainFallback = (message.BodyPlainText || '').trim();
+  let sanitized: ReturnType<typeof ParseAndSanitizeChatMessage>;
+  try {
+    sanitized = ParseAndSanitizeChatMessage(doc, message);
+  } catch {
+    const fallbackFrag = doc.createDocumentFragment();
+    const fallbackText = (message.BodyPlainText || '').trim();
+    if (fallbackText) {
+      fallbackFrag.appendChild(CreateEl(doc, 'p', undefined, fallbackText));
+    }
+    sanitized = {
+      Fragment: fallbackFrag,
+      QuotedReply: null,
+      HasBodyContent: fallbackText.length > 0,
+      StrippedImageCount: 0,
+      StrippedAttachmentTagCount: 0,
+      PlainTextSummary: fallbackText,
+    };
+  }
+  const plainForActions = sanitized.PlainTextSummary || (message.BodyPlainText || '').trim();
   const bubbleWrap = CreateEl(doc, 'div', 'mj-inbox-chat-bubble-wrap');
   const bubble = buildChatBubble(ctx, item, sanitized);
 
@@ -184,7 +206,7 @@ function buildChatRow(ctx: ChatStreamRenderContext, item: InboxChatStreamItemMod
     groupedTime.dataset['testid'] = `inbox-chat-time-${message.ID}`;
     bubbleWrap.appendChild(groupedTime);
   }
-  bubbleWrap.appendChild(buildHoverActionPill(ctx, item, plainFallback));
+  bubbleWrap.appendChild(buildHoverActionPill(ctx, item, plainForActions));
   stack.appendChild(bubbleWrap);
 
   const reactionsBar = buildCompactReactionPills(ctx, message);
@@ -290,10 +312,11 @@ function buildChatBubble(
   }
 
   if (sanitized.QuotedReply) {
-    bubble.appendChild(buildQuotedReplyCard(doc, message.ID, sanitized.QuotedReply));
+    bubble.appendChild(buildQuotedReplyCard(ctx, message.ID, sanitized.QuotedReply));
   }
 
   const isRawView = ctx.RawViewMessageIds.has(message.ID.toLowerCase());
+  const hasAttachments = Boolean(message.Attachments && message.Attachments.length > 0);
   if (isRawView) {
     const rawPre = CreateEl(
       doc,
@@ -303,7 +326,7 @@ function buildChatBubble(
     );
     rawPre.dataset['testid'] = `inbox-chat-raw-${message.ID}`;
     bubble.appendChild(rawPre);
-  } else {
+  } else if (sanitized.HasBodyContent) {
     const bodyEl = CreateEl(doc, 'div', 'mj-inbox-chat-body');
     bodyEl.dataset['testid'] = `inbox-chat-body-${message.ID}`;
     bodyEl.appendChild(sanitized.Fragment);
@@ -316,9 +339,35 @@ function buildChatBubble(
     );
     OverlayInlineEntityLinksOnDom(doc, bodyEl, activeLinks, ctx.BindEntityTrigger);
     bubble.appendChild(bodyEl);
+  } else if (!hasAttachments) {
+    const bodyEl = CreateEl(doc, 'div', 'mj-inbox-chat-body');
+    bodyEl.dataset['testid'] = `inbox-chat-body-${message.ID}`;
+    if (sanitized.StrippedImageCount > 0 || sanitized.StrippedAttachmentTagCount > 0) {
+      const placeholder = CreateEl(doc, 'span', 'mj-inbox-chat-media-placeholder');
+      placeholder.dataset['testid'] = `inbox-chat-media-placeholder-${message.ID}`;
+      const icon = CreateEl(
+        doc,
+        'i',
+        sanitized.StrippedImageCount > 0 ? 'fa-regular fa-image' : 'fa-solid fa-paperclip',
+      );
+      icon.setAttribute('aria-hidden', 'true');
+      const label =
+        sanitized.StrippedImageCount > 1
+          ? `${sanitized.StrippedImageCount} inline images (view in source channel)`
+          : sanitized.StrippedImageCount === 1
+            ? 'Inline image (view in source channel)'
+            : 'Attachment (view in source channel)';
+      placeholder.append(icon, doc.createTextNode(label));
+      bodyEl.appendChild(placeholder);
+    } else if (!sanitized.QuotedReply) {
+      bodyEl.appendChild(CreateEl(doc, 'span', 'mj-inbox-chat-empty-note', '(Empty message)'));
+    }
+    if (bodyEl.childNodes.length > 0) {
+      bubble.appendChild(bodyEl);
+    }
   }
 
-  if (message.Attachments && message.Attachments.length > 0) {
+  if (hasAttachments) {
     bubble.appendChild(ctx.BuildAttachmentsRow(message));
   }
 
@@ -326,12 +375,19 @@ function buildChatBubble(
 }
 
 function buildQuotedReplyCard(
-  doc: Document,
+  ctx: ChatStreamRenderContext,
   messageID: string,
   quote: InboxChatQuotedReplyModel,
 ): HTMLElement {
+  const { Document: doc } = ctx;
+  const isExpanded = ctx.ExpandedQuoteMessageIds.has(messageID.toLowerCase());
+  const isLong = quote.PreviewText.length > QUOTED_REPLY_EXPAND_THRESHOLD_CHARS;
+
   const card = CreateEl(doc, 'div', 'mj-inbox-chat-quote-card');
   card.dataset['testid'] = `inbox-chat-quote-${messageID}`;
+  if (isExpanded) {
+    card.dataset['expanded'] = 'true';
+  }
 
   if (quote.SenderName || quote.TimestampLabel) {
     const head = CreateEl(doc, 'div', 'mj-inbox-chat-quote-head');
@@ -344,7 +400,27 @@ function buildQuotedReplyCard(
     card.appendChild(head);
   }
 
-  card.appendChild(CreateEl(doc, 'div', 'mj-inbox-chat-quote-snippet', quote.PreviewText));
+  const snippet = CreateEl(doc, 'div', 'mj-inbox-chat-quote-snippet', quote.PreviewText);
+  if (isExpanded) {
+    snippet.dataset['expanded'] = 'true';
+  }
+  card.appendChild(snippet);
+
+  if (isLong) {
+    const toggleBtn = CreateBtn(
+      doc,
+      'mj-inbox-chat-quote-expand-btn',
+      isExpanded ? 'Show less' : 'Show more',
+      `inbox-chat-quote-toggle-${messageID}`,
+    );
+    toggleBtn.setAttribute('aria-expanded', String(isExpanded));
+    ctx.Listeners.Add(toggleBtn, 'click', (evt) => {
+      evt.stopPropagation();
+      ctx.OnToggleExpandQuote(messageID);
+    });
+    card.appendChild(toggleBtn);
+  }
+
   return card;
 }
 

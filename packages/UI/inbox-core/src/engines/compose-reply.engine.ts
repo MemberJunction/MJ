@@ -132,7 +132,8 @@ export function IsUuidIdentifier(value: string | null | undefined): boolean {
   return typeof value === 'string' && UUID_IDENTIFIER_RE.test(value.trim());
 }
 
-const CHAT_DRIVER_CLASS_RE = /(?:teams|slack|sms|chat|whatsapp|telegram|imessage|collab)/i;
+const EXPLICIT_CHAT_DRIVER_RE = /(?:teams|slack|sms|whatsapp|telegram|imessage|collab)/i;
+const GENERIC_CHAT_LABEL_RE = /(?:teams|slack|sms|\bchat\b|whatsapp|telegram|imessage)/i;
 
 /** Determine whether a thread belongs to a chat/conversation channel (Teams, Slack, SMS, Chat, MJ Collaboration). */
 export function IsChatChannelThread(
@@ -156,15 +157,13 @@ export function IsChatChannelThread(
   }
   if (
     thread.ChannelDriverClass === 'TeamsDelegatedChat' ||
-    thread.ChannelDriverClass === 'MJCollaboration'
+    thread.ChannelDriverClass === 'MJCollaboration' ||
+    EXPLICIT_CHAT_DRIVER_RE.test(thread.ChannelDriverClass ?? '')
   ) {
     return true;
   }
   if (thread.ChannelShape !== 'Mail' && thread.ChannelShape !== 'Ticket') {
-    if (CHAT_DRIVER_CLASS_RE.test(thread.ChannelDriverClass ?? '')) {
-      return true;
-    }
-    if (CHAT_DRIVER_CLASS_RE.test(thread.ChannelDisplayName ?? '')) {
+    if (GENERIC_CHAT_LABEL_RE.test(thread.ChannelDisplayName ?? '')) {
       return true;
     }
   }
