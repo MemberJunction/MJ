@@ -66,6 +66,7 @@ import {
     ReconcileVideoProductionArtifactFileLinks,
     RepairVideoProductionArtifactFileLinks,
     StampVerifiedVideoProductionPosterConfig,
+    WithVideoProductionArtifactLock,
 } from '../custom/videoProductionFileLinks.js';
 
 const ARTIFACTS_ENTITY_ID = 'F48D2341-8667-40BB-BCA8-87D7F80E16CD';
@@ -1806,5 +1807,205 @@ describe('videoProductionFileLinks — MJ: File Entity Record Links, provenance,
         expect(delFileRes.Success).toBe(true);
         expect(delFileRes.RemovedFileIDs).toEqual([MP4_16_9]);
         expect(fileBackedLink.Delete).toHaveBeenCalledTimes(1);
+    });
+
+    it('enforces lock-order deadlock prevention, revocable lock leases, strict link matching, retry suppression for late creates, and file-backed repair (Round 12 H1 + M1 + M5 + M6 + M7)', async () => {
+        // R12-H1 (Astra reproducer): Concurrent inverse cross-artifact hook acquisitions settle without deadlock!
+        const runInverse = (a: string, b: string) => {
+            const g = new StubTransactionGroup();
+            g.RegisterPreTransactionLock(a, (fn) => WithVideoProductionArtifactLock(a, fn));
+            g.RegisterBeforeSubmitHook(() => WithVideoProductionArtifactLock(b, async () => {}));
+            return g.Submit();
+        };
+        const inverseOutcomes = await Promise.allSettled([
+            runInverse(ARTIFACT_ID, POSTER_ID),
+            runInverse(POSTER_ID, ARTIFACT_ID),
+        ]);
+        expect(inverseOutcomes).toHaveLength(2);
+        // The ascending lock order (ARTIFACT_ID < POSTER_ID) succeeds; the descending acquisition rejects cleanly instead of deadlocking.
+        expect(inverseOutcomes.some((o) => o.status === 'fulfilled' && o.value === true)).toBe(true);
+        expect(inverseOutcomes.some((o) => o.status === 'fulfilled' && o.value === false)).toBe(true);
+
+        // R12-M1: A detached continuation that outlives its parent lock scope MUST NOT bypass the mutex while another writer holds it!
+        let detachedPromise!: Promise<void>;
+        let writerTwoActive = false;
+        let detachedSawConcurrentWriter = false;
+        let releaseWriterTwo!: () => void;
+        const writerTwoEntered = new Promise<void>((resolve) => {
+            void WithVideoProductionArtifactLock(ARTIFACT_ID, async () => {
+                detachedPromise = (async () => {
+                    await writerTwoEntered;
+                    await WithVideoProductionArtifactLock(ARTIFACT_ID, async () => {
+                        if (writerTwoActive) {
+                            detachedSawConcurrentWriter = true;
+                        }
+                    });
+                })();
+            }).then(() => {
+                void WithVideoProductionArtifactLock(ARTIFACT_ID, async () => {
+                    writerTwoActive = true;
+                    resolve();
+                    await new Promise<void>((r) => {
+                        releaseWriterTwo = r;
+                    });
+                    writerTwoActive = false;
+                });
+            });
+        });
+        await writerTwoEntered;
+        await Promise.resolve();
+        await Promise.resolve();
+        releaseWriterTwo();
+        await detachedPromise;
+        expect(detachedSawConcurrentWriter).toBe(false);
+
+        // R12-M5: Pending Create for ANOTHER artifact carrying the same FileID MUST NOT suppress creating this artifact's link!
+        const otherArtifactId = '99999999-9999-4999-8999-999999999999';
+        const { provider } = createProviderMock();
+        let createdForTarget = 0;
+        let lastRecreatedLink: BaseEntity | null = null;
+        provider.GetEntityObject = vi.fn().mockImplementation(async () => {
+            const linkEnt = createMockEntity<BaseEntity>({
+                EntityInfo: { Name: 'MJ: File Entity Record Links' },
+                NewRecord: vi.fn(),
+                Save: vi.fn().mockImplementation(async function (this: BaseEntity & { TransactionGroup?: TransactionGroupBase | null }) {
+                    if (this.TransactionGroup) {
+                        this.TransactionGroup.AddTransaction(
+                            new TransactionItem(this, 'Create', 'INSERT', {}, {}, () => {}),
+                        );
+                    }
+                    return true;
+                }),
+                LatestResult: { CompleteMessage: '' },
+            });
+            lastRecreatedLink = linkEnt;
+            return linkEnt;
+        });
+        let failNextSubmit = false;
+        let onExecuteItem: ((item: TransactionItem) => void) | null = null;
+        const gM5 = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                const items = this.PendingTransactions;
+                if (failNextSubmit) {
+                    return items.map((t) => new TransactionResult(t, new Error('simulated failure'), false));
+                }
+                for (const item of items) {
+                    onExecuteItem?.(item);
+                }
+                return items.map((t) => new TransactionResult(t, {}, true));
+            }
+        })();
+        const otherArtLink = createMockEntity<BaseEntity>({
+            EntityInfo: { Name: 'MJ: File Entity Record Links' },
+            EntityID: ARTIFACTS_ENTITY_ID,
+            RecordID: otherArtifactId,
+            FileID: MP4_16_9,
+        });
+        gM5.AddTransaction(new TransactionItem(otherArtLink, 'Create', 'OTHER_LINK', {}, {}, () => {}));
+
+        // First call sees existing link (reuse), then link disappears before Submit() so BeforeSubmitHook must recreate it!
+        const liveLinkInitially = createMockEntity<BaseEntity>({ FileID: MP4_16_9 });
+        let liveLinkPresent = true;
+        mockRunView.mockImplementation(async ({ EntityName }: { EntityName: string }) => {
+            if (EntityName === 'MJ: File Entity Record Links') {
+                return { Success: true, Results: liveLinkPresent ? [liveLinkInitially] : [] };
+            }
+            if (EntityName === 'MJ: Files') {
+                return { Success: true, Results: [{ ID: MP4_16_9 }] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        await ReconcileVideoProductionArtifactFileLinks({
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+            TransactionGroup: gM5,
+            CurrentVersionID: VERSION_1_ID,
+            CurrentContent: JSON.stringify({ Output: { Videos: { '16:9': { FileID: MP4_16_9 } } } }),
+            PreviousContent: null,
+        });
+        liveLinkPresent = false;
+        failNextSubmit = true;
+        // Attempt 1 recreates the missing link for ARTIFACT_ID (not suppressed by otherArtifactId's link!), then fails HandleSubmit.
+        expect(await gM5.Submit()).toBe(false);
+        expect(lastRecreatedLink).not.toBeNull();
+        expect(gM5.GetPendingItemsForEntity(lastRecreatedLink!)).toHaveLength(1);
+
+        // R12-M6: Concurrent Video Production writer restores the link before Submit(true) retry ->
+        // late-created link's ShouldExecuteBeforeSubmit skips the duplicate insert cleanly!
+        liveLinkPresent = true;
+        mockRunView.mockImplementation(async ({ EntityName }: { EntityName: string }) => {
+            if (EntityName === 'MJ: File Entity Record Links') {
+                return { Success: true, Results: [liveLinkInitially] };
+            }
+            if (EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [{ ID: VERSION_1_ID, Configuration: JSON.stringify({ managedVideoFileIds: [MP4_16_9] }) }],
+                };
+            }
+            return { Success: true, Results: [] };
+        });
+        failNextSubmit = false;
+        onExecuteItem = (item) => {
+            if (item.BaseEntity === lastRecreatedLink) {
+                createdForTarget++;
+            }
+        };
+        expect(await gM5.Submit(true)).toBe(true);
+        expect(createdForTarget).toBe(0);
+
+        // R12-M7: RepairVideoProductionArtifactFileLinks restores missing link for file-backed version (Content=null, FileID set)!
+        const { provider: repairProvider } = createProviderMock();
+        const savedRepairLinks: string[] = [];
+        const loadedVersionEntity = createMockEntity<BaseEntity>({
+            ID: VERSION_1_ID,
+            Content: null,
+            FileID: MP4_16_9,
+            Configuration: null,
+            Load: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+            LatestResult: { CompleteMessage: '' },
+        });
+        repairProvider.GetEntityObject = vi.fn().mockImplementation(async (name: string) => {
+            if (name === 'MJ: Artifact Versions') {
+                return loadedVersionEntity;
+            }
+            const linkObj = createMockEntity<BaseEntity>({
+                NewRecord: vi.fn(),
+                Save: vi.fn().mockImplementation(async function (this: { FileID?: string }) {
+                    if (this.FileID) savedRepairLinks.push(this.FileID);
+                    return true;
+                }),
+                LatestResult: { CompleteMessage: '' },
+            });
+            return linkObj;
+        });
+        mockRunView.mockImplementation(async ({ EntityName }: { EntityName: string }) => {
+            if (EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [{ ID: VERSION_1_ID, VersionNumber: 1, Content: null, FileID: MP4_16_9, Configuration: null }],
+                };
+            }
+            if (EntityName === 'MJ: File Entity Record Links') {
+                return { Success: true, Results: [] };
+            }
+            if (EntityName === 'MJ: Files') {
+                return { Success: true, Results: [{ ID: MP4_16_9 }] };
+            }
+            return { Success: true, Results: [] };
+        });
+        const repairRes = await RepairVideoProductionArtifactFileLinks({
+            Provider: repairProvider,
+            ArtifactID: ARTIFACT_ID,
+            Actor: SYSTEM_USER,
+            IsSystemActor: true,
+        });
+        expect(repairRes.Success).toBe(true);
+        expect(repairRes.LinkedFileIDs).toEqual([MP4_16_9]);
+        expect(savedRepairLinks).toEqual([MP4_16_9]);
     });
 });

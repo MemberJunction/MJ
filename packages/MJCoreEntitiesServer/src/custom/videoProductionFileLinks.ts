@@ -45,6 +45,7 @@ import {
     EscapeSQLString,
     IndexByUUID,
     IsValidUUID,
+    MJGlobal,
     NormalizeUUID,
     UUIDSet,
     UUIDsEqual,
@@ -198,6 +199,9 @@ export interface PendingVersionTxRecord {
 }
 
 interface GroupArtifactTxState {
+    ArtifactID: string;
+    ArtifactsEntityID: string | null;
+    HadTrackedVersionOperations: boolean;
     PendingCreatedFileIDs: UUIDSet;
     PendingCreatedEntities: Map<string, MJFileEntityRecordLinkEntity>;
     PendingDeletedFileIDs: UUIDSet;
@@ -214,6 +218,8 @@ interface GroupArtifactTxState {
     LiveLinksAtSubmit: ReturnType<typeof IndexByUUID<MJFileEntityRecordLinkEntity>> | null;
     /** Authoritative persisted managed provenance loaded at Submit() when live links overlap pending creates (R11-H6). */
     AuthoritativeManagedAtSubmit: UUIDSet | null;
+    /** Pending link creates that are no longer desired by any surviving version at Submit() time (R12-H2). */
+    UnneededCreatesAtSubmit: UUIDSet | null;
     BeforeSubmitHookRegistered: boolean;
     PendingVersions: Map<string, PendingVersionTxRecord>;
     CreateSeq: number;
@@ -225,18 +231,34 @@ export interface GroupVersionTxSnapshot {
     PriorRecord: PendingVersionTxRecord | null;
 }
 
-/**
- * Per-artifact serialization mutex keyed by normalized `ArtifactID` so separate provider instances
- * targeting the same database serialize cleanly (R11-H2). Entries are deleted in `release()` so
- * abandoned groups hold zero global references (R10-M4).
- */
-const artifactLinkMutexes = new Map<string, Promise<void>>();
+interface ArtifactLockLease {
+    active: boolean;
+}
+
+interface SharedArtifactLinkLockState {
+    mutexes: Map<string, Promise<void>>;
+    heldLocks: AsyncLocalStorage<Map<string, ArtifactLockLease>>;
+}
+
+const SHARED_ARTIFACT_LOCK_STORE_KEY = '__MJ_VIDEO_PRODUCTION_ARTIFACT_LINK_LOCK_STATE__';
 
 /**
- * Async-context set of artifact lock keys currently held by the active execution (e.g. a submitting
- * `TransactionGroup` or standalone transaction) so reentrant hooks on the same artifact never deadlock (R11-H1).
+ * Shared process-wide per-artifact lock state stored on `MJGlobal` so server-side entity
+ * reconciliation and Video Studio Engine `SyncArtifactFileLinks` serialize on the exact same
+ * per-artifact mutex with revocable leases and strict lock-order deadlock prevention (R11-H1/H2, R12-H1/M1/M10).
  */
-const heldArtifactLinkLocks = new AsyncLocalStorage<Set<string>>();
+function getSharedArtifactLockState(): SharedArtifactLinkLockState {
+    const store = MJGlobal.Instance.GetGlobalObjectStore();
+    let state = store[SHARED_ARTIFACT_LOCK_STORE_KEY] as SharedArtifactLinkLockState | undefined;
+    if (!state) {
+        state = {
+            mutexes: new Map<string, Promise<void>>(),
+            heldLocks: new AsyncLocalStorage<Map<string, ArtifactLockLease>>(),
+        };
+        store[SHARED_ARTIFACT_LOCK_STORE_KEY] = state;
+    }
+    return state;
+}
 
 /** Per-TransactionGroup pending-state overlay preventing stale DB scans and duplicate queued inserts (H2). */
 const groupArtifactTxStates = new WeakMap<TransactionGroupBase, Map<string, GroupArtifactTxState>>();
@@ -248,6 +270,7 @@ function getArtifactLockKey(artifactId: string): string {
 function getGroupArtifactTxState(
     group: TransactionGroupBase,
     artifactId: string,
+    artifactsEntityId?: string | null,
 ): GroupArtifactTxState {
     let byArtifact = groupArtifactTxStates.get(group);
     if (!byArtifact) {
@@ -258,6 +281,9 @@ function getGroupArtifactTxState(
     let state = byArtifact.get(key);
     if (!state) {
         state = {
+            ArtifactID: key,
+            ArtifactsEntityID: artifactsEntityId ?? null,
+            HadTrackedVersionOperations: false,
             PendingCreatedFileIDs: new UUIDSet(),
             PendingCreatedEntities: new Map<string, MJFileEntityRecordLinkEntity>(),
             PendingDeletedFileIDs: new UUIDSet(),
@@ -268,11 +294,14 @@ function getGroupArtifactTxState(
             ReuseResultSinks: new Map<string, ReconcileVideoProductionFileLinksResult[]>(),
             LiveLinksAtSubmit: null,
             AuthoritativeManagedAtSubmit: null,
+            UnneededCreatesAtSubmit: null,
             BeforeSubmitHookRegistered: false,
             PendingVersions: new Map<string, PendingVersionTxRecord>(),
             CreateSeq: 0,
         };
         byArtifact.set(key, state);
+    } else if (artifactsEntityId && !state.ArtifactsEntityID) {
+        state.ArtifactsEntityID = artifactsEntityId;
     }
     return state;
 }
@@ -311,15 +340,45 @@ function collectDeferredRemovalCandidates(state: GroupArtifactTxState): UUIDSet 
     return candidates;
 }
 
+/**
+ * Returns `true` ONLY when `entity` is an `MJ: File Entity Record Links` row targeting the exact
+ * `(artifactsEntityId, artifactId)` pair (R12-M5). Prevents creates for another artifact or
+ * non-link entities with a `FileID` column (e.g. file-mode `MJ: Artifact Versions`) from
+ * masquerading as a link for this artifact.
+ */
+function isLinkEntityForArtifact(
+    entity: BaseEntity,
+    artifactsEntityId: string | null,
+    artifactId: string,
+): boolean {
+    const entityName = entity.EntityInfo?.Name;
+    if (entityName && entityName !== 'MJ: File Entity Record Links') {
+        return false;
+    }
+    const link = entity as Partial<MJFileEntityRecordLinkEntity>;
+    if (typeof link.FileID !== 'string' || !IsValidUUID(link.FileID.trim())) {
+        return false;
+    }
+    if (typeof link.RecordID !== 'string' || !UUIDsEqual(link.RecordID.trim(), artifactId)) {
+        return false;
+    }
+    if (artifactsEntityId) {
+        if (typeof link.EntityID !== 'string' || !UUIDsEqual(link.EntityID.trim(), artifactsEntityId)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 function resyncGroupPendingLinkTracking(group: TransactionGroupBase, state: GroupArtifactTxState): void {
     const livePendingItems = new Set<TransactionItem>(group.GetAllPendingItemsSnapshot());
     const liveCreateFileIds = new UUIDSet();
     const liveDeleteFileIds = new UUIDSet();
     for (const item of livePendingItems) {
-        const entity = item.BaseEntity as Partial<MJFileEntityRecordLinkEntity>;
-        if (item.BaseEntity.EntityInfo?.Name !== 'MJ: File Entity Record Links' && !entity.FileID) {
+        if (!isLinkEntityForArtifact(item.BaseEntity, state.ArtifactsEntityID, state.ArtifactID)) {
             continue;
         }
+        const entity = item.BaseEntity as Partial<MJFileEntityRecordLinkEntity>;
         const fileId = typeof entity.FileID === 'string' && IsValidUUID(entity.FileID.trim()) ? entity.FileID.trim() : null;
         if (!fileId) {
             continue;
@@ -520,20 +579,42 @@ export function AttachVersionDependentCancellationInGroup(
             }
         }
 
-        const toCancel: TransactionItem[] = [];
+        const toCancelSet = new Set<TransactionItem>();
+        const markCreateCancelled = (item: TransactionItem, entityFileId?: string | null): void => {
+            toCancelSet.add(item);
+            if (activeState && entityFileId) {
+                activeState.PendingCreatedFileIDs.Delete(entityFileId);
+                activeState.PendingCreatedEntities.delete(NormalizeUUID(entityFileId));
+            }
+        };
         for (const item of createsToEvaluate) {
             const entityFileId = (item.BaseEntity as Partial<MJFileEntityRecordLinkEntity>).FileID;
             if (entityFileId && retainedByOtherPending.Has(entityFileId)) {
                 continue;
             }
-            toCancel.push(item);
-            if (activeState && entityFileId) {
-                activeState.PendingCreatedFileIDs.Delete(entityFileId);
-                activeState.PendingCreatedEntities.delete(NormalizeUUID(entityFileId));
+            markCreateCancelled(item, entityFileId);
+        }
+        // R12-H2: Shared pending link creates are owned by the set of surviving pending versions
+        // collectively, NOT solely by the version that originally created the link. If Version A
+        // created a link, Version B reused it, A was cancelled (link retained for B), and then B
+        // is cancelled, no surviving version references the link and it MUST be cancelled now.
+        if (activeState) {
+            for (const [normFileId, linkEntity] of Array.from(activeState.PendingCreatedEntities.entries())) {
+                if (retainedByOtherPending.Has(normFileId)) {
+                    continue;
+                }
+                if (!activeState.HadTrackedVersionOperations && activeState.DesiredRetainedFileIDs.Has(normFileId)) {
+                    continue;
+                }
+                for (const linkItem of group.GetPendingItemsForEntity(linkEntity)) {
+                    if (linkItem.OperationType === 'Create') {
+                        markCreateCancelled(linkItem, normFileId);
+                    }
+                }
             }
         }
         for (const item of deletesToCancel) {
-            toCancel.push(item);
+            toCancelSet.add(item);
             const entityFileId = (item.BaseEntity as Partial<MJFileEntityRecordLinkEntity>).FileID;
             if (activeState && entityFileId) {
                 activeState.PersistedDeletedFileIDs.Delete(entityFileId);
@@ -541,9 +622,10 @@ export function AttachVersionDependentCancellationInGroup(
             }
         }
         for (const item of capturedCascades) {
-            toCancel.push(item);
+            toCancelSet.add(item);
         }
 
+        const toCancel = Array.from(toCancelSet);
         if (toCancel.length > 0) {
             group.CancelPendingItems(toCancel);
         }
@@ -553,14 +635,17 @@ export function AttachVersionDependentCancellationInGroup(
     });
 }
 
-async function acquireArtifactLinkMutexRaw(key: string): Promise<() => void> {
-    const previous = artifactLinkMutexes.get(key) ?? Promise.resolve();
+async function acquireArtifactLinkMutexRaw(
+    mutexes: Map<string, Promise<void>>,
+    key: string,
+): Promise<() => void> {
+    const previous = mutexes.get(key) ?? Promise.resolve();
     let releaseGate!: () => void;
     const gate = new Promise<void>((resolve) => {
         releaseGate = resolve;
     });
     const tail = previous.then(() => gate);
-    artifactLinkMutexes.set(key, tail);
+    mutexes.set(key, tail);
     await previous;
     let released = false;
     return (): void => {
@@ -569,16 +654,20 @@ async function acquireArtifactLinkMutexRaw(key: string): Promise<() => void> {
         }
         released = true;
         releaseGate();
-        if (artifactLinkMutexes.get(key) === tail) {
-            artifactLinkMutexes.delete(key);
+        if (mutexes.get(key) === tail) {
+            mutexes.delete(key);
         }
     };
 }
 
 /**
- * Executes `fn` while holding the reentrant per-artifact mutex. Reentrant calls from inside an
- * in-transaction hook of the lock owner proceed immediately without deadlocking (R11-H1), while
- * concurrent requests across separate provider instances targeting the same artifact serialize (R11-H2).
+ * Executes `fn` while holding the reentrant per-artifact mutex with:
+ * - Same-artifact reentrancy guarded by a revocable lease so detached continuations that outlive
+ *   their parent scope can NEVER bypass the mutex (R11-H1, R12-M1).
+ * - Strict global lexicographical lock-order enforcement across nested acquisitions so inverse
+ *   cross-artifact hook acquisitions (`A -> B` vs `B -> A`) reject immediately before waiting
+ *   instead of deadlocking (R12-H1).
+ * - Shared process-wide lock registry across server reconciliation and Engine sync (R11-H2, R12-M10).
  */
 export async function WithVideoProductionArtifactLock<T>(
     artifactId: string,
@@ -587,17 +676,47 @@ export async function WithVideoProductionArtifactLock<T>(
     if (!IsValidUUID(artifactId)) {
         return await fn();
     }
+    const lockState = getSharedArtifactLockState();
     const key = getArtifactLockKey(artifactId);
-    const held = heldArtifactLinkLocks.getStore();
-    if (held?.has(key)) {
-        return await fn();
+    const held = lockState.heldLocks.getStore();
+    if (held) {
+        const existingLease = held.get(key);
+        if (existingLease?.active) {
+            return await fn();
+        }
+        // R12-H1: Enforce strict global lexicographical lock ordering across nested acquisitions.
+        // Pre-registered TransactionGroup locks acquire in ascending order; any nested acquisition
+        // requesting a lower-ordered key while holding a higher-ordered active key could form a
+        // wait-for cycle and is rejected immediately before awaiting the mutex.
+        let maxActiveHeldKey: string | null = null;
+        for (const [heldKey, lease] of held.entries()) {
+            if (lease.active && (maxActiveHeldKey === null || heldKey > maxActiveHeldKey)) {
+                maxActiveHeldKey = heldKey;
+            }
+        }
+        if (maxActiveHeldKey !== null && key < maxActiveHeldKey) {
+            throw new Error(
+                `videoProductionFileLinks: deadlock prevention rejected out-of-order acquisition of artifact lock "${key}" while holding higher-ordered lock "${maxActiveHeldKey}". Register cross-artifact locks up front via RegisterPreTransactionLock.`,
+            );
+        }
     }
-    const release = await acquireArtifactLinkMutexRaw(key);
-    const nextHeld = new Set(held ?? []);
-    nextHeld.add(key);
+    const release = await acquireArtifactLinkMutexRaw(lockState.mutexes, key);
+    const nextHeld = new Map<string, ArtifactLockLease>();
+    if (held) {
+        for (const [heldKey, lease] of held.entries()) {
+            if (lease.active) {
+                nextHeld.set(heldKey, lease);
+            }
+        }
+    }
+    const lease: ArtifactLockLease = { active: true };
+    nextHeld.set(key, lease);
     try {
-        return await heldArtifactLinkLocks.run(nextHeld, fn);
+        return await lockState.heldLocks.run(nextHeld, fn);
     } finally {
+        // R12-M1: Revoke lease BEFORE releasing mutex so any detached continuation spawned inside
+        // `fn` loses lock ownership immediately and must serialize behind the next writer.
+        lease.active = false;
         release();
     }
 }
@@ -1188,8 +1307,9 @@ async function reconcileVideoProductionArtifactFileLinksLocked(
         DeletedTxItems: [],
     };
     const { ArtifactID, CurrentContent, PreviousContent, Provider, Actor, IsSystemActor } = params;
+    const artifactsEntityEarly = Provider.EntityByName('MJ: Artifacts');
     const groupState = params.TransactionGroup
-        ? getGroupArtifactTxState(params.TransactionGroup, ArtifactID)
+        ? getGroupArtifactTxState(params.TransactionGroup, ArtifactID, artifactsEntityEarly?.ID ?? null)
         : null;
 
     // Capture any prior pending version content/FileID BEFORE overwriting so a second queued update
@@ -1200,6 +1320,7 @@ async function reconcileVideoProductionArtifactFileLinksLocked(
     let activeVersionRecord: PendingVersionTxRecord | null = null;
     if (groupState) {
         if (params.DeletedVersionID && IsValidUUID(params.DeletedVersionID)) {
+            groupState.HadTrackedVersionOperations = true;
             const verKey = NormalizeUUID(params.DeletedVersionID);
             const prevRec = groupState.PendingVersions.get(verKey);
             priorPendingContent = prevRec?.Content ?? null;
@@ -1214,6 +1335,7 @@ async function reconcileVideoProductionArtifactFileLinksLocked(
             };
             groupState.PendingVersions.set(verKey, activeVersionRecord);
         } else if (params.CurrentVersionID && IsValidUUID(params.CurrentVersionID)) {
+            groupState.HadTrackedVersionOperations = true;
             const verKey = NormalizeUUID(params.CurrentVersionID);
             const prevRec = groupState.PendingVersions.get(verKey);
             priorPendingContent = prevRec?.Content ?? null;
@@ -1228,6 +1350,7 @@ async function reconcileVideoProductionArtifactFileLinksLocked(
             };
             groupState.PendingVersions.set(verKey, activeVersionRecord);
         } else if (CurrentContent !== null || (params.CurrentVersionFileID && IsValidUUID(params.CurrentVersionFileID.trim()))) {
+            groupState.HadTrackedVersionOperations = true;
             activeVersionRecord = {
                 Content: CurrentContent,
                 FileID: params.CurrentVersionFileID ?? null,
@@ -1272,10 +1395,33 @@ async function reconcileVideoProductionArtifactFileLinksLocked(
         }
     }
     if (desiredFileIds.length === 0 && previousFileIds.length === 0) {
+        // R12-M8: Even if a queued version Delete() had no files in its pre-submit before-image,
+        // register submit coordination so BeforeSubmitHook inspects the live persisted version row
+        // under the artifact lock and cleans up any managed files added concurrently before Submit().
+        if (
+            params.TransactionGroup &&
+            groupState &&
+            params.DeletedVersionID &&
+            IsValidUUID(params.DeletedVersionID) &&
+            artifactsEntityEarly?.ID
+        ) {
+            const sysUser = await WellKnownUserSource.Instance.GetSystemUser(Provider);
+            if (sysUser) {
+                ensureGroupSubmitCoordinationRegistered(
+                    params.TransactionGroup,
+                    groupState,
+                    Provider,
+                    artifactsEntityEarly.ID,
+                    ArtifactID,
+                    sysUser,
+                    params.InternalVersionQueryGuard,
+                );
+            }
+        }
         return result;
     }
 
-    const artifactsEntity = Provider.EntityByName('MJ: Artifacts');
+    const artifactsEntity = artifactsEntityEarly;
     if (!artifactsEntity?.ID) {
         const msg = `videoProductionFileLinks: entity 'MJ: Artifacts' not found in metadata; cannot link files for artifact ${ArtifactID}.`;
         LogError(msg);
@@ -1388,7 +1534,7 @@ export async function RepairVideoProductionArtifactFileLinks(
             EntityName: 'MJ: Artifact Versions',
             ExtraFilter: `ArtifactID = '${EscapeSQLString(params.ArtifactID)}'`,
             OrderBy: 'VersionNumber DESC',
-            Fields: ['ID', 'VersionNumber', 'Content', 'Configuration'],
+            Fields: ['ID', 'VersionNumber', 'Content', 'Configuration', 'FileID'],
             IgnoreMaxRows: true,
             SkipTotalRowCount: true,
             ResultType: 'simple',
@@ -1402,6 +1548,7 @@ export async function RepairVideoProductionArtifactFileLinks(
             VersionNumber?: number | null;
             Content?: string | null;
             Configuration?: string | null;
+            FileID?: string | null;
         }>(versionParams, systemUser);
         if (!versionsRes.Success || !Array.isArray(versionsRes.Results)) {
             return {
@@ -1417,6 +1564,14 @@ export async function RepairVideoProductionArtifactFileLinks(
                 if (!seen.Has(fileId)) {
                     seen.Add(fileId);
                     allReferenced.push(fileId);
+                }
+            }
+            // R12-M7: Include file-backed artifact version FileIDs during repair.
+            if (typeof row.FileID === 'string' && IsValidUUID(row.FileID.trim())) {
+                const trimmedFileId = row.FileID.trim();
+                if (!seen.Has(trimmedFileId)) {
+                    seen.Add(trimmedFileId);
+                    allReferenced.push(trimmedFileId);
                 }
             }
         }
@@ -1555,7 +1710,13 @@ export async function RepairVideoProductionArtifactFileLinks(
                     continue;
                 }
                 const isLatest = Boolean(latest?.ID && UUIDsEqual(verRow.ID, latest.ID));
-                const scannedRefs = ExtractVideoProductionFileIDsFromJson(verRow.Content);
+                const scannedRefs = [...ExtractVideoProductionFileIDsFromJson(verRow.Content)];
+                if (typeof verRow.FileID === 'string' && IsValidUUID(verRow.FileID.trim())) {
+                    const scannedSet = new UUIDSet(scannedRefs);
+                    if (!scannedSet.Has(verRow.FileID.trim())) {
+                        scannedRefs.push(verRow.FileID.trim());
+                    }
+                }
                 const scannedNewlyManaged = scannedRefs.filter((id) => createdSet.Has(id));
                 const scannedCfg: ArtifactVersionConfiguration =
                     ParseArtifactVersionConfiguration(verRow.Configuration) ?? {};
@@ -1606,7 +1767,19 @@ export async function RepairVideoProductionArtifactFileLinks(
                         : verEntity.Content === null
                           ? null
                           : verRow.Content;
-                const freshRefs = ExtractVideoProductionFileIDsFromJson(freshContent);
+                const freshRefs = [...ExtractVideoProductionFileIDsFromJson(freshContent)];
+                const freshFileId =
+                    typeof verEntity.FileID === 'string'
+                        ? verEntity.FileID
+                        : verEntity.FileID === null
+                          ? null
+                          : verRow.FileID;
+                if (typeof freshFileId === 'string' && IsValidUUID(freshFileId.trim())) {
+                    const fSet = new UUIDSet(freshRefs);
+                    if (!fSet.Has(freshFileId.trim())) {
+                        freshRefs.push(freshFileId.trim());
+                    }
+                }
                 const freshRefSet = new UUIDSet(freshRefs);
                 // Revalidate that every newly created link for this version is still referenced by
                 // its freshly loaded Content (detecting concurrent removal — R9-M5).
@@ -1944,22 +2117,7 @@ async function createMissingAuthorizedLinks(
                     for (const txItem of queuedItems) {
                         result.CreatedTxItems?.push(txItem);
                         queuedItemsOut?.push(txItem);
-                        const capturedFileId = fileId;
-                        const capturedState = groupState;
-                        // R10-M2 + R11-H6: If an earlier committing Video Production group already
-                        // inserted this link in DB (authoritatively managed), prune the redundant
-                        // Create inside Submit() to prevent a unique-constraint failure. If the live
-                        // link is an unmanaged manual attachment, BeforeSubmitHook throws instead of
-                        // committing false managedVideoFileIds provenance.
-                        txItem.ShouldExecuteBeforeSubmit = async (): Promise<boolean> => {
-                            if (
-                                capturedState.LiveLinksAtSubmit?.Has(capturedFileId) &&
-                                !capturedState.PersistedDeletedFileIDs.Has(capturedFileId)
-                            ) {
-                                return false;
-                            }
-                            return true;
-                        };
+                        attachDuplicateCreateSuppressionPredicate(txItem, fileId, groupState);
                     }
                 }
             }
@@ -2198,6 +2356,32 @@ async function cleanupRemovedSpecLinks(
 }
 
 /**
+ * Attaches duplicate-suppression and orphan-create pruning to a queued link `Create`
+ * `TransactionItem` (used for both initial reconciliation creates and late recreated links in
+ * `BeforeSubmitHook` so `Submit(true)` retries never insert duplicates — R10-M2, R11-H6, R12-H2/M6).
+ */
+function attachDuplicateCreateSuppressionPredicate(
+    txItem: TransactionItem,
+    fileId: string,
+    groupState: GroupArtifactTxState,
+): void {
+    const capturedFileId = fileId;
+    const capturedState = groupState;
+    txItem.ShouldExecuteBeforeSubmit = async (): Promise<boolean> => {
+        if (capturedState.UnneededCreatesAtSubmit?.Has(capturedFileId)) {
+            return false;
+        }
+        if (
+            capturedState.LiveLinksAtSubmit?.Has(capturedFileId) &&
+            !capturedState.PersistedDeletedFileIDs.Has(capturedFileId)
+        ) {
+            return false;
+        }
+        return true;
+    };
+}
+
+/**
  * Registers deterministic pre-transaction locking and idempotent `BeforeSubmitHook` reconciliation
  * once per `(group, artifactId)`. Runs on every `Submit()` attempt (including `Submit(true)` retries)
  * without mutating any other transaction group (R10-H1, R10-H2, R10-H5, R10-M1, R10-M2, R10-M3).
@@ -2211,6 +2395,9 @@ function ensureGroupSubmitCoordinationRegistered(
     systemUser: UserInfo,
     internalGuard?: (params: RunViewParams) => void,
 ): void {
+    if (!groupState.ArtifactsEntityID) {
+        groupState.ArtifactsEntityID = artifactsEntityId;
+    }
     const lockKey = getArtifactLockKey(artifactId);
     group.RegisterPreTransactionLock(lockKey, (fn) => WithVideoProductionArtifactLock(artifactId, fn));
 
@@ -2232,13 +2419,29 @@ function ensureGroupSubmitCoordinationRegistered(
         groupState.LiveLinksAtSubmit = liveByFileId;
         groupState.AuthoritativeManagedAtSubmit = null;
 
-        // R11-H6: If any pending link Create overlaps an already-existing live DB link (and this
-        // group is not deleting that row), verify that the live link is authoritatively owned by a
-        // persisted Video Production version. If NO persisted version owns it, a manual attachment
+        // 1. Derive desired files strictly from live non-deleted PendingVersions so superseded/cancelled
+        //    saves never resurrect obsolete links (R9-H2, R10-H5, R11-M2, R12-H2).
+        const currentDesiredSet = collectDesiredFileIDsFromPendingVersions(groupState);
+        const unneededCreates = new UUIDSet();
+        if (groupState.HadTrackedVersionOperations) {
+            for (const fid of Array.from(groupState.PendingCreatedFileIDs)) {
+                if (!currentDesiredSet.Has(fid)) {
+                    unneededCreates.Add(fid);
+                }
+            }
+        }
+        groupState.UnneededCreatesAtSubmit = unneededCreates;
+
+        // R11-H6: If any still-required pending link Create overlaps an already-existing live DB link
+        // (and this group is not deleting that row), verify that the live link is authoritatively owned
+        // by a persisted Video Production version. If NO persisted version owns it, a manual attachment
         // arrived concurrently after preparation — abort commit so this version's Configuration
         // never commits false `managedVideoFileIds` ownership over a manual attachment!
         const overlappingPendingCreates = Array.from(groupState.PendingCreatedFileIDs).filter(
-            (id) => liveByFileId.Has(id) && !groupState.PersistedDeletedFileIDs.Has(id),
+            (id) =>
+                !unneededCreates.Has(id) &&
+                liveByFileId.Has(id) &&
+                !groupState.PersistedDeletedFileIDs.Has(id),
         );
         if (overlappingPendingCreates.length > 0) {
             const provRes = await loadAuthoritativePersistedManagedFileIds(
@@ -2264,16 +2467,17 @@ function ensureGroupSubmitCoordinationRegistered(
             }
         }
 
-        // 1. Re-create any required reused link that an earlier committing group deleted (R9-H2, R10-H5, R11-M2).
-        //    Derive desired files strictly from live non-deleted PendingVersions so superseded/cancelled
-        //    saves never resurrect obsolete links!
-        const currentDesiredSet = collectDesiredFileIDsFromPendingVersions(groupState);
+        // R12-M5: Match ONLY live pending Create items for MJ: File Entity Record Links targeting
+        // THIS exact (artifactsEntityId, artifactId) pair.
         const livePendingCreateFileIds = new UUIDSet();
         for (const item of group.GetAllPendingItemsSnapshot()) {
-            if (item.OperationType === 'Create') {
+            if (
+                item.OperationType === 'Create' &&
+                isLinkEntityForArtifact(item.BaseEntity, artifactsEntityId, artifactId)
+            ) {
                 const fid = (item.BaseEntity as Partial<MJFileEntityRecordLinkEntity>).FileID;
-                if (fid && IsValidUUID(fid)) {
-                    livePendingCreateFileIds.Add(fid);
+                if (fid && IsValidUUID(fid.trim())) {
+                    livePendingCreateFileIds.Add(fid.trim());
                 }
             }
         }
@@ -2304,6 +2508,11 @@ function ensureGroupSubmitCoordinationRegistered(
                 livePendingCreateFileIds.Add(reqFileId);
                 if (recreated.Entity) {
                     groupState.PendingCreatedEntities.set(NormalizeUUID(reqFileId), recreated.Entity);
+                    // R12-M6: Attach duplicate-suppression predicate on late-created links so a
+                    // Submit(true) retry after concurrent link restoration skips the duplicate insert.
+                    for (const recreatedItem of group.GetPendingItemsForEntity(recreated.Entity)) {
+                        attachDuplicateCreateSuppressionPredicate(recreatedItem, reqFileId, groupState);
+                    }
                 }
                 const sinks = groupState.ReuseResultSinks.get(NormalizeUUID(reqFileId));
                 if (sinks) {
@@ -2317,8 +2526,57 @@ function ensureGroupSubmitCoordinationRegistered(
             }
         }
 
-        // 2. Re-evaluate initially retained removal candidates against live committed DB (R10-M1, R11-M1).
+        // 2. Re-evaluate initially retained removal candidates AND live persisted state of any
+        //    pending deleted versions against live committed DB (R10-M1, R11-M1, R12-M8).
         const deferredCandidates = collectDeferredRemovalCandidates(groupState);
+        const pendingDeletedVersionKeys = Array.from(groupState.PendingVersions.entries())
+            .filter(([key, rec]) => rec.Deleted && IsValidUUID(key))
+            .map(([key]) => key);
+        if (pendingDeletedVersionKeys.length > 0 && liveLinksRes.Links.length > 0) {
+            const delVerParams: RunViewParams = {
+                EntityName: 'MJ: Artifact Versions',
+                ExtraFilter: `ArtifactID = '${EscapeSQLString(artifactId)}'`,
+                Fields: ['ID', 'Content', 'Configuration', 'FileID'],
+                IgnoreMaxRows: true,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+            };
+            internalGuard?.(delVerParams);
+            ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(delVerParams);
+            const delVerRes = await RunView.FromMetadataProvider(provider).RunView<{
+                ID?: string;
+                Content?: string | null;
+                Configuration?: string | null;
+                FileID?: string | null;
+            }>(delVerParams, systemUser);
+            if (!delVerRes.Success || !Array.isArray(delVerRes.Results)) {
+                throw new Error(
+                    delVerRes.ErrorMessage ??
+                        `Failed reloading live before-image for pending deleted version(s) on artifact "${artifactId}".`,
+                );
+            }
+            const deletedKeySet = new UUIDSet(pendingDeletedVersionKeys);
+            const managedAcrossArtifact = new UUIDSet(groupState.PendingManagedFileIDs);
+            const freshDeletedRefs: string[] = [];
+            for (const row of delVerRes.Results) {
+                for (const mId of ExtractManagedVideoFileIDsFromConfig(row?.Configuration)) {
+                    managedAcrossArtifact.Add(mId);
+                }
+                if (row?.ID && deletedKeySet.Has(row.ID)) {
+                    for (const refId of ExtractVideoProductionFileIDsFromJson(row.Content)) {
+                        freshDeletedRefs.push(refId);
+                    }
+                    if (typeof row.FileID === 'string' && IsValidUUID(row.FileID.trim())) {
+                        freshDeletedRefs.push(row.FileID.trim());
+                    }
+                }
+            }
+            for (const refId of freshDeletedRefs) {
+                if (managedAcrossArtifact.Has(refId) && !currentDesiredSet.Has(refId)) {
+                    deferredCandidates.Add(refId);
+                }
+            }
+        }
         if (deferredCandidates.Size > 0) {
             const liveRetained = await loadRetainedFileIdsAcrossArtifactVersions(
                 provider,

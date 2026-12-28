@@ -62,6 +62,7 @@ import {
 import {
     ComposeGenerationPrompt,
     EstimateLoadedGenerationCallCost,
+    ResolveEffectiveAssetGenerationCost,
     ResolveRequestedVideoSeconds,
     ScreenGenerationRequest,
     SumRecordedGenerationCost,
@@ -133,6 +134,7 @@ export interface GenerateRequestedAssetsContext {
     Policy?: ResolvedGenerationPolicy;
     AgentID?: string;
     AgentRunID?: string;
+    ArtifactID?: string;
     CompanyID?: string | null;
     CancellationToken?: AbortSignal;
     APIKeys?: AIAPIKey[];
@@ -236,12 +238,15 @@ async function resolveHasStorage(ctx: GenerateRequestedAssetsContext): Promise<b
     if (typeof ctx.HasStorage === 'boolean') {
         return ctx.HasStorage;
     }
-    // R11-M7: Verify durable storage availability AND caller read/write authorization BEFORE paid
-    // generation begins (never short-circuit on StorageAccountID or HasStorageAccounts alone).
+    // R11-M7 + R12-M9: Verify durable storage availability AND the full upload authorization
+    // context (account Read/Write, Artifact Create/Edit, and AgentRun ownership) BEFORE any paid
+    // generation call begins.
     const status = await VerifyDurableStorageAvailable({
         StorageAccountID: ctx.StorageAccountID,
         ContextUser: ctx.ContextUser,
         Provider: ctx.Provider,
+        AgentRunID: ctx.AgentRunID,
+        ArtifactID: ctx.ArtifactID,
     });
     return status.Available;
 }
@@ -1459,19 +1464,21 @@ export async function GenerateRequestedAssets(
                             imageRunner,
                         });
 
-                        // R11-H9: Preserve previously incurred anchor spend when replacing an
-                        // unreadable or superseded generated still at `stillKey` so cumulative
-                        // recorded spend never undercounts across retries.
-                        const replacedPriorStillCost =
-                            typeof replacedGeneratedStill?.Generation?.Cost === 'number' &&
-                            Number.isFinite(replacedGeneratedStill.Generation.Cost) &&
-                            replacedGeneratedStill.Generation.Cost > 0
-                                ? replacedGeneratedStill.Generation.Cost
-                                : 0;
+                        // R11-H9 + R12-H4: Preserve previously incurred anchor spend (both explicit and
+                        // estimated for unpriced assets) when replacing an unreadable or superseded
+                        // generated still at `stillKey` so cumulative spend never undercounts or
+                        // bypasses MaxGenerationCostPerRun across retries.
+                        const replacedPriorStillCost = ResolveEffectiveAssetGenerationCost(replacedGeneratedStill);
                         if (replacedPriorStillCost > 0 && stillOutcome.Asset.Generation) {
+                            const newStillEffectiveCost =
+                                typeof stillOutcome.Asset.Generation.Cost === 'number' &&
+                                Number.isFinite(stillOutcome.Asset.Generation.Cost) &&
+                                stillOutcome.Asset.Generation.Cost >= 0
+                                    ? stillOutcome.Asset.Generation.Cost
+                                    : estimatedStillCost;
                             stillOutcome.Asset.Generation = {
                                 ...stillOutcome.Asset.Generation,
-                                Cost: (stillOutcome.Asset.Generation.Cost ?? 0) + replacedPriorStillCost,
+                                Cost: newStillEffectiveCost + replacedPriorStillCost,
                             };
                         }
                         upsertApprovedAsset(workingSpec.Assets.Approved, stillOutcome.Asset);

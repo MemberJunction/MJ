@@ -12,7 +12,7 @@ import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJButtonDirective, MJConfirmService } from '@memberjunction/ng-ui-components';
 import { click, query, renderComponentFixture, text } from '@memberjunction/ng-test-utils';
 import { ArtifactShareModalComponent, DetectVideoProductionCapturedData } from './artifact-share-modal.component';
-import { ArtifactPermissionService } from '../../services/artifact-permission.service';
+import { ArtifactPermissionService, type ArtifactPermission } from '../../services/artifact-permission.service';
 import type { UserSearchResult } from '../shared/user-picker.component';
 
 @Component({
@@ -1070,5 +1070,153 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     f.detectChanges();
     await flushMicrotasks();
     expect(permissionServiceMock.loadPermissions.mock.calls.length).toBeGreaterThan(loadCallsBeforeTenantSwitch);
+  });
+
+  it('scopes permission mutation cancellation per operation/row and refreshes reopened modal after mid-close guest-link revocation (Round 12 M13 + M14)', async () => {
+    const artifact = {
+      ID: '88888888-8888-4888-8888-888888888888',
+      Name: 'Doc Share Test',
+      Type: 'Document',
+      UserID: TEST_USER.ID,
+    } as MJArtifactEntity;
+    let guestLinkRows: Array<Record<string, unknown>> = [
+      {
+        ID: '99999999-9999-4999-8999-999999999999',
+        ArtifactID: artifact.ID,
+        ArtifactVersionID: 'ver-1',
+        Label: 'Stale Guest Link',
+        ShareMode: 'PublicLink',
+        Status: 'Active',
+      },
+    ];
+    const mockProvider = {
+      CurrentUser: TEST_USER,
+      ExecuteGQL: vi.fn().mockImplementation(async () => ({
+        ListArtifactGuestShareLinks: {
+          Success: true,
+          Links: [...guestLinkRows],
+        },
+      })),
+    } as Partial<IMetadataProvider> as IMetadataProvider;
+
+    let deferCheckPerm = false;
+    let resolveCheckPerm!: (v: boolean) => void;
+    let deferLoadPerms = false;
+    let resolveLoadPerms!: (v: ArtifactPermission[]) => void;
+
+    const initialPermissions: ArtifactPermission[] = [
+      {
+        id: '11111111-1111-4111-8111-111111111111',
+        artifactId: artifact.ID,
+        userId: 'user-row-1',
+        userName: 'Row One',
+        userEmail: 'row1@example.com',
+        canRead: true,
+        canShare: false,
+        canEdit: false,
+      },
+    ];
+    const permissionServiceMock = {
+      loadPermissions: vi.fn().mockImplementation(async () => {
+        if (deferLoadPerms) {
+          deferLoadPerms = false;
+          return new Promise<ArtifactPermission[]>((r) => {
+            resolveLoadPerms = r;
+          });
+        }
+        return initialPermissions;
+      }),
+      isOwner: vi.fn().mockResolvedValue(true),
+      checkPermission: vi.fn().mockImplementation(async () => {
+        if (deferCheckPerm) {
+          deferCheckPerm = false;
+          return new Promise<boolean>((r) => {
+            resolveCheckPerm = r;
+          });
+        }
+        return true;
+      }),
+      validatePermissions: vi.fn().mockReturnValue(true),
+      getAvailablePermissions: vi.fn().mockReturnValue(['Read', 'Share', 'Edit']),
+      grantPermission: vi.fn().mockResolvedValue({ ID: 'perm-granted-1' }),
+      updatePermission: vi.fn().mockResolvedValue(true),
+      revokePermission: vi.fn().mockResolvedValue(true),
+    };
+
+    vi.spyOn(RunView.prototype, 'RunView').mockImplementation(
+      async <T>(params: { EntityName?: string }): Promise<RunViewResult<T>> => ({
+        Success: true,
+        Results: (params?.EntityName === 'MJ: Artifact Guest Share Links' ? [...guestLinkRows] : []) as T[],
+        RowCount: params?.EntityName === 'MJ: Artifact Guest Share Links' ? guestLinkRows.length : 0,
+        TotalRowCount: params?.EntityName === 'MJ: Artifact Guest Share Links' ? guestLinkRows.length : 0,
+        ExecutionTime: 1,
+        ErrorMessage: '',
+        UserViewRunID: '',
+      }),
+    );
+
+    let resolveRevoke!: (v: { Success: boolean }) => void;
+    vi.spyOn(RevokeGuestShareLinkOperation.prototype, 'Execute').mockImplementation(
+      () =>
+        new Promise((r) => {
+          resolveRevoke = r;
+        }),
+    );
+    const confirmMock = { ConfirmDelete: vi.fn().mockResolvedValue(true) };
+
+    const f = renderComponentFixture(ArtifactShareModalComponent, {
+      inputs: {
+        IsOpen: true,
+        Artifact: artifact,
+        CurrentUser: TEST_USER,
+        Provider: mockProvider,
+      },
+      providers: [
+        { provide: ArtifactPermissionService, useValue: permissionServiceMock },
+        { provide: MJConfirmService, useValue: confirmMock },
+      ],
+    });
+    await flushMicrotasks();
+
+    // R12-M13 part 1: Start OnAddUser(), then cancel an UNRELATED row edit -> grant MUST still proceed!
+    const user1 = { id: 'user-target-1', name: 'Target One', email: 't1@example.com', firstName: 'Target', lastName: 'One' };
+    const user2 = { id: 'user-target-2', name: 'Target Two', email: 't2@example.com', firstName: 'Target', lastName: 'Two' };
+    f.componentInstance.OnUserSelected(user1);
+    deferCheckPerm = true;
+    deferLoadPerms = true;
+    const addPromise = f.componentInstance.OnAddUser();
+    await flushMicrotasks();
+    f.componentInstance.OnCancelEdit(f.componentInstance.Permissions[0]);
+    resolveCheckPerm(true);
+    await flushMicrotasks();
+    expect(permissionServiceMock.grantPermission).toHaveBeenCalledTimes(1);
+
+    // R12-M13 part 2: While OnAddUser()'s final reload is in flight, cancel selection and pick user2 ->
+    // completing the earlier reload MUST NOT clear user2!
+    f.componentInstance.OnClearSelection();
+    f.componentInstance.OnUserSelected(user2);
+    resolveLoadPerms(initialPermissions);
+    await addPromise;
+    expect(f.componentInstance.SelectedUser?.id).toBe(user2.id);
+
+    // R12-M14: Start revoking guest link, close and reopen modal (which loads the not-yet-revoked row),
+    // then complete server revocation -> reopened modal MUST remove the revoked row and refresh!
+    expect(f.componentInstance.GuestLinks).toHaveLength(1);
+    const revokePromise = f.componentInstance.RevokeGuestShareLink(f.componentInstance.GuestLinks[0]);
+    await flushMicrotasks();
+
+    f.componentRef.setInput('IsOpen', false);
+    f.detectChanges();
+    f.componentRef.setInput('IsOpen', true);
+    f.detectChanges();
+    await flushMicrotasks();
+    // Pre-revocation reload saw the still-active link:
+    expect(f.componentInstance.GuestLinks).toHaveLength(1);
+
+    guestLinkRows = [];
+    resolveRevoke({ Success: true });
+    await revokePromise;
+    await flushMicrotasks();
+    expect(f.componentInstance.GuestLinks).toHaveLength(0);
   });
 });

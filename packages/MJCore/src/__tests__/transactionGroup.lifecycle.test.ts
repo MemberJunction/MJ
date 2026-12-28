@@ -815,4 +815,68 @@ describe('TransactionGroup pre-submit concurrency checks', () => {
         expect(doomed.TransactionGroup).toBeNull();
         expect(provider2.SuspendRefreshCount).toBe(provider2.ResumeRefreshCount);
     });
+
+    it('rolls back before releasing locks on early throw, reverts skipped prepared items, and rejects late AddTransaction/Submit after Abort (Round 12 M2 + M3 + M4)', async () => {
+        // R12-M2: Early throw in BeforeSubmitHook MUST roll back DB transaction BEFORE lock wrapper exits!
+        const provider = useProvider();
+        const group = await provider.CreateTransactionGroup();
+        const w = await loadedWidget('88888888-8888-4888-8888-888888888801', 'early-throw');
+        w.TransactionGroup = group;
+        expect(await w.Save()).toBe(true);
+
+        let rolledBackBeforeLockExit = false;
+        group.RegisterPreTransactionLock('lock-a', async (fn) => {
+            try {
+                return await fn();
+            } finally {
+                rolledBackBeforeLockExit =
+                    !provider.Group.IsOpen && provider.Group.Events.includes('rollback');
+            }
+        });
+        group.RegisterBeforeSubmitHook(async () => {
+            throw new Error('Early hook failure');
+        });
+        expect(await group.Submit()).toBe(false);
+        expect(rolledBackBeforeLockExit).toBe(true);
+
+        // R12-M3: Skipped item whose PrepareBeforeSubmit ran MUST still run RevertAfterRollback on rollback!
+        const provider2 = useProvider();
+        const group2 = await provider2.CreateTransactionGroup();
+        const skipped = await loadedWidget('88888888-8888-4888-8888-888888888802', 'skipped-prep');
+        const failing = await loadedWidget('88888888-8888-4888-8888-888888888803', 'failing-sibling');
+        skipped.TransactionGroup = group2;
+        failing.TransactionGroup = group2;
+        expect(await skipped.Save()).toBe(true);
+        expect(await failing.Save()).toBe(true);
+
+        let assignedNumber: number | null = null;
+        const [skippedItem] = group2.GetPendingItemsForEntity(skipped);
+        skippedItem.PrepareBeforeSubmit = async () => {
+            assignedNumber = 42;
+        };
+        skippedItem.RevertAfterRollback = () => {
+            assignedNumber = null;
+        };
+        skippedItem.ShouldExecuteBeforeSubmit = async () => false;
+
+        provider2.RejectName = 'failing-sibling';
+        expect(await group2.Submit()).toBe(false);
+        expect(assignedNumber).toBeNull();
+
+        // R12-M4: Abort() terminally cancels the group, rejecting late AddTransaction AND Submit(true)!
+        const provider3 = useProvider();
+        const abortedGroup = await provider3.CreateTransactionGroup();
+        const lateWidget = await loadedWidget('88888888-8888-4888-8888-888888888804', 'late-save');
+        abortedGroup.Abort();
+        expect(abortedGroup.IsAborted).toBe(true);
+        let cancelHookInvoked = false;
+        const lateItem = new TransactionItem(lateWidget, 'Update', 'UPDATE', {}, {}, () => {});
+        lateItem.OnCancel = () => {
+            cancelHookInvoked = true;
+        };
+        expect(() => abortedGroup.AddTransaction(lateItem)).toThrow(/aborted/i);
+        expect(cancelHookInvoked).toBe(true);
+        expect(abortedGroup.GetAllPendingItemsSnapshot()).toHaveLength(0);
+        await expect(abortedGroup.Submit(true)).rejects.toThrow(/aborted/i);
+    });
 });

@@ -419,6 +419,8 @@ export async function RunNarrationPipeline(
             StorageAccountID: options.StorageAccountID,
             ContextUser: options.ContextUser,
             Provider: options.Provider,
+            ArtifactID: options.ArtifactID,
+            AgentRunID: options.AgentRunID,
         });
         if (!storageStatus.Available) {
             issues.push({

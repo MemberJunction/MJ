@@ -6,10 +6,11 @@ import {
   Input,
   OnDestroy,
   OnInit,
+  afterEveryRender,
   inject,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { IMetadataProvider, Metadata } from '@memberjunction/core';
+import { IMetadataProvider, Metadata, ProviderBase } from '@memberjunction/core';
 import { MJMediaPlayerComponent } from '../media-player/media-player.component';
 import { MediaTrack, MediaTranscriptCue } from '../media-player.types';
 import { CreateMediaAccessTokenResult, MintMediaAccessUrl } from './media-access';
@@ -56,6 +57,77 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
   private static readonly MAX_LOAD_RECOVERY_RETRIES = 1; // bounded single re-mint retry on expired signed URL load error
   private static nextProviderScopeId = 1;
   private static readonly providerScopeIds = new WeakMap<object, number>();
+  private static readonly providerUserObservers = new WeakMap<object, Set<() => void>>();
+
+  /**
+   * Non-invasively observes direct in-place `provider.CurrentUser = ...` assignments on writable
+   * provider objects (e.g. test/custom providers) without mutating prototype-backed or frozen
+   * providers (which notify via {@link ProviderBase.OnCurrentUserChanged}). Ensures clean
+   * `OnPush` views immediately strip the previous user's media URL on principal switch (R12-H5).
+   */
+  private static observeProviderCurrentUser(
+    provider: IMetadataProvider | null | undefined,
+    onChange: () => void,
+  ): () => void {
+    if (!provider || typeof provider !== 'object') {
+      return () => {};
+    }
+    let listeners = MJStorageMediaPlayerComponent.providerUserObservers.get(provider);
+    if (!listeners) {
+      const ownDesc = Object.getOwnPropertyDescriptor(provider, 'CurrentUser');
+      const hasProtoAccessor =
+        !ownDesc && 'CurrentUser' in provider && Object.getPrototypeOf(provider) !== Object.prototype;
+      const canWrap =
+        (ownDesc ? ownDesc.configurable !== false : !hasProtoAccessor && Object.isExtensible(provider));
+      if (!canWrap) {
+        return () => {};
+      }
+      listeners = new Set<() => void>();
+      MJStorageMediaPlayerComponent.providerUserObservers.set(provider, listeners);
+      const notify = (): void => {
+        for (const cb of Array.from(listeners!)) {
+          cb();
+        }
+      };
+      if (ownDesc && (ownDesc.get || ownDesc.set)) {
+        const origGet = ownDesc.get;
+        const origSet = ownDesc.set;
+        Object.defineProperty(provider, 'CurrentUser', {
+          configurable: true,
+          enumerable: ownDesc.enumerable ?? true,
+          get() {
+            return origGet ? origGet.call(this) : undefined;
+          },
+          set(val: unknown) {
+            if (origSet) {
+              origSet.call(this, val);
+            }
+            notify();
+          },
+        });
+      } else {
+        let currentVal: unknown = ownDesc ? ownDesc.value : undefined;
+        Object.defineProperty(provider, 'CurrentUser', {
+          configurable: true,
+          enumerable: ownDesc ? (ownDesc.enumerable ?? true) : true,
+          get() {
+            return currentVal;
+          },
+          set(val: unknown) {
+            const changed = currentVal !== val;
+            currentVal = val;
+            if (changed) {
+              notify();
+            }
+          },
+        });
+      }
+    }
+    listeners.add(onChange);
+    return () => {
+      listeners?.delete(onChange);
+    };
+  }
 
   // ---------------------------------------------------------------------------
   // Inputs — provider & file resolution (setter-based per Angular CLAUDE.md)
@@ -65,6 +137,7 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
   set Provider(value: IMetadataProvider | null) {
     if (value !== this._provider) {
       this._provider = value;
+      this.rebindProviderObserver();
       this._mediaErrorRetryCount = 0;
       this._captionsErrorRetryCount = 0;
       this._resumeAtMs = null;
@@ -253,6 +326,32 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
   private _resolveToken = 0;
   private _posterResolveToken = 0;
   private _captionsResolveToken = 0;
+  private _unsubscribeUserChange: (() => void) | null = null;
+  private _unsubscribeProviderUser: (() => void) | null = null;
+
+  constructor() {
+    // R12-H5: Subscribe to explicit auth/user-change notifications AND Angular's post-render hook
+    // so clean OnPush views (even inside clean OnPush parents) immediately strip the previous
+    // principal's authenticated media URLs on ApplicationRef.tick() or user/tenant switch.
+    afterEveryRender(() => {
+      this.syncPrincipalScope(true);
+    });
+    this._unsubscribeUserChange = ProviderBase.OnCurrentUserChanged(() => {
+      this.syncPrincipalScope(true);
+    });
+  }
+
+  private rebindProviderObserver(): void {
+    this._unsubscribeProviderUser?.();
+    this._unsubscribeProviderUser = null;
+    if (this._isDestroyed) {
+      return;
+    }
+    this._unsubscribeProviderUser = MJStorageMediaPlayerComponent.observeProviderCurrentUser(
+      this.ProviderToUse,
+      () => this.syncPrincipalScope(true),
+    );
+  }
 
   get ResolvedTracks(): MediaTrack[] {
     if (
@@ -289,6 +388,7 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
 
   async ngOnInit(): Promise<void> {
     this._initialized = true;
+    this.rebindProviderObserver();
     await this.resolveTracks();
   }
 
@@ -335,6 +435,10 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
 
   ngOnDestroy(): void {
     this._isDestroyed = true;
+    this._unsubscribeUserChange?.();
+    this._unsubscribeUserChange = null;
+    this._unsubscribeProviderUser?.();
+    this._unsubscribeProviderUser = null;
     this._resolveToken++;
     this._posterResolveToken++;
     this._captionsResolveToken++;
@@ -343,41 +447,49 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
   }
 
   /**
-   * Detects in-place `Provider.CurrentUser` mutations on the same `Provider` reference during
-   * change detection (which bypass `@Input()` setters) so stale signed URLs, in-flight loads,
-   * or prior access denials are cleared and re-resolved for the active principal (R6-H3, R7-M1, R9-M15).
+   * Detects in-place `Provider.CurrentUser` or `TenantContext` mutations on the same `Provider`
+   * reference during change detection (which bypass `@Input()` setters) so stale signed URLs,
+   * in-flight loads, or prior access denials are cleared and re-resolved for the active principal
+   * (R6-H3, R7-M1, R9-M15, R12-H5).
    */
   ngDoCheck(): void {
+    this.syncPrincipalScope(false);
+  }
+
+  private syncPrincipalScope(flushViewSynchronously: boolean): void {
     if (!this._initialized || this._isDestroyed) {
       return;
     }
     const currentScope = this.getProviderScopeTag(this.ProviderToUse);
+    let invalidated = false;
     if (
       this._resolvedTracks.length > 0 &&
       this._resolvedTracksScope !== null &&
       this._resolvedTracksScope !== currentScope
     ) {
       this.ensureScopeMatchesOrReset(this._resolvedTracksScope, true);
-      return;
-    }
-    // Also detect in-place principal changes during an in-flight initial resolution (R7-M1).
-    if (
+      invalidated = true;
+    } else if (
       this._isLoading &&
       this._activeResolveScope !== null &&
       this._activeResolveScope !== currentScope
     ) {
+      // Also detect in-place principal changes during an in-flight initial resolution (R7-M1).
       this.ensureScopeMatchesOrReset(this._activeResolveScope, true);
-      return;
-    }
-    // Also recover from a settled access denial when the principal changes to an authorized user (R9-M15).
-    if (
+      invalidated = true;
+    } else if (
       this._resolvedTracks.length === 0 &&
       !this._isLoading &&
       this._lastAttemptedResolveScope !== null &&
       this._lastAttemptedResolveScope !== currentScope &&
       this.collectFileIds().length > 0
     ) {
+      // Also recover from a settled access denial when the principal changes to an authorized user (R9-M15).
       this.ensureScopeMatchesOrReset(this._lastAttemptedResolveScope, true);
+      invalidated = true;
+    }
+    if (invalidated && flushViewSynchronously && !this._isDestroyed) {
+      this.cdr.detectChanges();
     }
   }
 
@@ -423,10 +535,12 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
 
   /** Handles primary video/audio load errors by refreshing an expired signed URL once while preserving playback position (M7). */
   OnPlayerMediaError(currentPositionMs: number): void {
-    // R11-M13: If principal/tenant scope drifted before change detection, ignore the stale media
-    // error completely (do NOT carry over prior resume position or burn the new principal's retry).
+    // R11-M13 + R12-H5: Ignore stale media errors when no tracks are active for the current
+    // principal/tenant scope (e.g. immediately after an in-place principal switch cleared tracks)
+    // so prior resume position or retry consumption never leaks onto the next principal.
     if (
-      this._resolvedTracksScope !== null &&
+      this._resolvedTracks.length === 0 ||
+      this._resolvedTracksScope === null ||
       !this.ensureScopeMatchesOrReset(this._resolvedTracksScope, true)
     ) {
       return;
@@ -451,7 +565,8 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
    */
   OnPlayerCaptionsError(): void {
     if (
-      this._resolvedTracksScope !== null &&
+      this._resolvedTracks.length === 0 ||
+      this._resolvedTracksScope === null ||
       !this.ensureScopeMatchesOrReset(this._resolvedTracksScope, true)
     ) {
       return;

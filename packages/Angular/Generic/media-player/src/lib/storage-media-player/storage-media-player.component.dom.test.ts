@@ -1,3 +1,5 @@
+import { ApplicationRef } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
 import { describe, it, expect, vi } from 'vitest';
 import { renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
@@ -719,6 +721,34 @@ describe('MJStorageMediaPlayerComponent — streaming-URL resolution', () => {
     await flush();
     expect(f2.componentInstance.EffectiveStartAtMs).toBe(1500);
     expect(provider2.ExecuteGQL.mock.calls.length).toBeGreaterThan(callsBeforeUserDError);
+  });
+
+  it('invalidates clean OnPush views immediately on ApplicationRef.tick() after principal change (Round 12 H5)', async () => {
+    const p = stubProvider({
+      VID: {
+        Success: true,
+        Url: 'https://stub/VID-for-A',
+        MimeType: 'video/mp4',
+      },
+    });
+    p.CurrentUser = new UserInfo(undefined, { ID: 'user-a' });
+    const f = renderComponentFixture(MJStorageMediaPlayerComponent, {
+      inputs: { Provider: p, FileID: 'VID' },
+    });
+    await flush();
+    f.detectChanges();
+    await f.whenStable();
+    expect(f.nativeElement.querySelector('video')?.getAttribute('src')).toBe('https://stub/VID-for-A');
+
+    p.ExecuteGQL.mockResolvedValue({
+      CreateMediaAccessToken: { Success: false },
+    });
+    p.CurrentUser = new UserInfo(undefined, { ID: 'user-b' });
+    TestBed.inject(ApplicationRef).tick();
+    await flush();
+    await f.whenStable();
+
+    expect(f.nativeElement.querySelector('video')?.getAttribute('src')).not.toBe('https://stub/VID-for-A');
   });
 });
 

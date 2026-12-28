@@ -27,6 +27,7 @@
  * @module @memberjunction/video-studio
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { ActiveAgentRunTreeRegistry } from '@memberjunction/ai-agents';
 import {
@@ -47,6 +48,7 @@ import {
     EscapeSQLString,
     IndexByUUID,
     IsValidUUID,
+    MJGlobal,
     NormalizeUUID,
     UUIDSet,
     UUIDsEqual,
@@ -345,7 +347,7 @@ async function resolveTargetStorageAccountId(
 }
 
 async function authorizeCallerForUpload(
-    input: StoreFileInput,
+    input: Pick<StoreFileInput, 'ContextUser' | 'ArtifactID' | 'AgentRunID'>,
     accountId: string,
     systemUser: UserInfo | null,
     provider: IMetadataProvider,
@@ -460,12 +462,16 @@ export interface DurableStorageAvailabilityResult {
 
 /**
  * Pre-flight check verifying that an active, unambiguous, caller-accessible MJ File Storage
- * account is available before paid generation or narration synthesis begins (R10-M8).
+ * account AND full upload authorization context (account Read/Write, Artifact Edit/Create, and
+ * AgentRun ownership) are available before paid generation or narration synthesis begins
+ * (R10-M8, R11-M7, R12-M9).
  */
 export async function VerifyDurableStorageAvailable(input: {
     StorageAccountID?: string;
     ContextUser: UserInfo;
     Provider?: IMetadataProvider;
+    ArtifactID?: string;
+    AgentRunID?: string;
 }): Promise<DurableStorageAvailabilityResult> {
     const md = input.Provider ?? Metadata.Provider; // global-provider-ok: caller-supplied provider preferred; global is documented fallback
     const systemUser = await resolveSystemUserSafe(md);
@@ -483,30 +489,16 @@ export async function VerifyDurableStorageAvailable(input: {
                 Reason: 'No active MJ File Storage account is configured. Configure an active File Storage Account before running narrated Video Studio productions.',
             };
         }
-        const canWrite = await StorageAccessEvaluator.Instance.UserCanAccessAccount(
+        await authorizeCallerForUpload(
+            {
+                ContextUser: input.ContextUser,
+                ArtifactID: input.ArtifactID,
+                AgentRunID: input.AgentRunID,
+            },
             accountId,
-            input.ContextUser,
-            'Write',
+            systemUser,
             md,
         );
-        if (!canWrite) {
-            return {
-                Available: false,
-                Reason: `Access denied: user does not have write access to storage account "${accountId}".`,
-            };
-        }
-        const canRead = await StorageAccessEvaluator.Instance.UserCanAccessAccount(
-            accountId,
-            input.ContextUser,
-            'Read',
-            md,
-        );
-        if (!canRead) {
-            return {
-                Available: false,
-                Reason: `Access denied: user does not have read access to storage account "${accountId}".`,
-            };
-        }
         return { Available: true, AccountID: accountId };
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -791,24 +783,81 @@ async function createEntityRecordLinkInternal(
  *   `MJ: Artifact Versions` row (`Content` JSON or `FileID` column) still references them,
  *   leaving unrelated attachments untouched.
  */
-const syncArtifactLinkMutexes = new Map<string, Promise<void>>();
+interface SharedArtifactLockLease {
+    active: boolean;
+}
+
+interface SharedArtifactLinkLockState {
+    mutexes: Map<string, Promise<void>>;
+    heldLocks: AsyncLocalStorage<Map<string, SharedArtifactLockLease>>;
+}
+
+const SHARED_ARTIFACT_LOCK_STORE_KEY = '__MJ_VIDEO_PRODUCTION_ARTIFACT_LINK_LOCK_STATE__';
+
+/**
+ * Resolves the process-wide shared per-artifact lock registry stored on `MJGlobal` so Engine
+ * `SyncArtifactFileLinks` serializes directly with server-side `WithVideoProductionArtifactLock`
+ * using revocable leases and strict lexicographical lock-order deadlock prevention (R12-M10).
+ */
+function getSharedArtifactLinkLockState(): SharedArtifactLinkLockState {
+    const store = MJGlobal.Instance.GetGlobalObjectStore();
+    let state = store[SHARED_ARTIFACT_LOCK_STORE_KEY] as SharedArtifactLinkLockState | undefined;
+    if (!state) {
+        state = {
+            mutexes: new Map<string, Promise<void>>(),
+            heldLocks: new AsyncLocalStorage<Map<string, SharedArtifactLockLease>>(),
+        };
+        store[SHARED_ARTIFACT_LOCK_STORE_KEY] = state;
+    }
+    return state;
+}
 
 async function withSyncArtifactLinkMutex<T>(artifactId: string, fn: () => Promise<T>): Promise<T> {
+    const lockState = getSharedArtifactLinkLockState();
     const key = NormalizeUUID(artifactId);
-    const previous = syncArtifactLinkMutexes.get(key) ?? Promise.resolve();
+    const held = lockState.heldLocks.getStore();
+    if (held) {
+        const existingLease = held.get(key);
+        if (existingLease?.active) {
+            return await fn();
+        }
+        let maxActiveHeldKey: string | null = null;
+        for (const [heldKey, lease] of held.entries()) {
+            if (lease.active && (maxActiveHeldKey === null || heldKey > maxActiveHeldKey)) {
+                maxActiveHeldKey = heldKey;
+            }
+        }
+        if (maxActiveHeldKey !== null && key < maxActiveHeldKey) {
+            throw new Error(
+                `VideoStudio SyncArtifactFileLinks: deadlock prevention rejected out-of-order acquisition of artifact lock "${key}" while holding higher-ordered lock "${maxActiveHeldKey}".`,
+            );
+        }
+    }
+    const previous = lockState.mutexes.get(key) ?? Promise.resolve();
     let releaseGate!: () => void;
     const gate = new Promise<void>((resolve) => {
         releaseGate = resolve;
     });
     const tail = previous.then(() => gate);
-    syncArtifactLinkMutexes.set(key, tail);
+    lockState.mutexes.set(key, tail);
     await previous;
+    const nextHeld = new Map<string, SharedArtifactLockLease>();
+    if (held) {
+        for (const [heldKey, lease] of held.entries()) {
+            if (lease.active) {
+                nextHeld.set(heldKey, lease);
+            }
+        }
+    }
+    const lease: SharedArtifactLockLease = { active: true };
+    nextHeld.set(key, lease);
     try {
-        return await fn();
+        return await lockState.heldLocks.run(nextHeld, fn);
     } finally {
+        lease.active = false;
         releaseGate();
-        if (syncArtifactLinkMutexes.get(key) === tail) {
-            syncArtifactLinkMutexes.delete(key);
+        if (lockState.mutexes.get(key) === tail) {
+            lockState.mutexes.delete(key);
         }
     }
 }
@@ -936,10 +985,11 @@ async function syncArtifactFileLinksLocked(
             }
         }
     } catch (error) {
-        // R10-M9 + R11-M9: Compensate newly created links if a later insert, lookup, or delete
-        // fails, while checking live retained artifact versions so compensation never removes a
-        // link actively relied on by another writer.
-        let retainedOnFailure = new UUIDSet();
+        // R10-M9 + R11-M9 + R12-M10: Compensate newly created links if a later insert, lookup, or
+        // delete fails, while verifying live retained artifact versions FIRST. Fail CLOSED when
+        // retention verification fails so compensation never deletes a link actively relied on by
+        // a persisted version.
+        let retainedOnFailure: UUIDSet | null = null;
         if (createdLinks.length > 0) {
             try {
                 const live = await loadRetainedAndManagedArtifactFileIds(
@@ -949,30 +999,36 @@ async function syncArtifactFileLinksLocked(
                     md,
                 );
                 retainedOnFailure = live.Retained;
-            } catch {
-                // Best-effort check: proceed with compensating our newly created links.
+            } catch (verifyErr) {
+                LogError(
+                    `VideoStudio SyncArtifactFileLinks compensation skipped deleting newly created link(s) on artifact "${input.ArtifactID}" because live retention could not be verified: ${
+                        verifyErr instanceof Error ? verifyErr.message : String(verifyErr)
+                    }`,
+                );
             }
         }
-        for (let idx = createdLinks.length - 1; idx >= 0; idx--) {
-            const link = createdLinks[idx];
-            if (link.FileID && retainedOnFailure.Has(link.FileID)) {
-                continue;
-            }
-            try {
-                const deleted = await link.Delete();
-                if (!deleted) {
+        if (retainedOnFailure !== null) {
+            for (let idx = createdLinks.length - 1; idx >= 0; idx--) {
+                const link = createdLinks[idx];
+                if (link.FileID && retainedOnFailure.Has(link.FileID)) {
+                    continue;
+                }
+                try {
+                    const deleted = await link.Delete();
+                    if (!deleted) {
+                        LogError(
+                            `VideoStudio SyncArtifactFileLinks compensation: Delete() returned false on artifact "${input.ArtifactID}": ${
+                                link.LatestResult?.CompleteMessage ?? 'unknown error'
+                            }`,
+                        );
+                    }
+                } catch (compErr) {
                     LogError(
-                        `VideoStudio SyncArtifactFileLinks compensation: Delete() returned false on artifact "${input.ArtifactID}": ${
-                            link.LatestResult?.CompleteMessage ?? 'unknown error'
+                        `VideoStudio SyncArtifactFileLinks compensation failed deleting link on artifact "${input.ArtifactID}": ${
+                            compErr instanceof Error ? compErr.message : String(compErr)
                         }`,
                     );
                 }
-            } catch (compErr) {
-                LogError(
-                    `VideoStudio SyncArtifactFileLinks compensation failed deleting link on artifact "${input.ArtifactID}": ${
-                        compErr instanceof Error ? compErr.message : String(compErr)
-                    }`,
-                );
             }
         }
         throw error;

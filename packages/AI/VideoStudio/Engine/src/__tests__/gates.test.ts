@@ -782,5 +782,38 @@ describe('VideoStudio gates', () => {
                 ),
             ).toBe('Approve');
         });
+
+        it('keeps G3 and G6 Passed when re-evaluating a finalized zero-storage inline Delivered spec (Round 12 M12)', () => {
+            const spec = CreateDeliveredSpecFixture();
+            spec.Status = 'Delivered';
+            spec.Audio = { Narration: { Enabled: false, Script: [] }, Captions: 'None' };
+            spec.Deliverables = { Formats: ['16:9'], Poster: true };
+            spec.Output = {
+                Videos: {
+                    '16:9': {
+                        InlineBase64: Buffer.from('mp4-inline-bytes').toString('base64'),
+                        MimeType: 'video/mp4',
+                        DurationSeconds: 15,
+                    },
+                },
+                RenderMetadata: {
+                    RenderedAt: '2026-10-17T00:01:00.000Z',
+                    EngineVersion: '1.0.0',
+                    DurationSeconds: 15,
+                },
+                // Finalized inline delivery intentionally strips ephemeral `inline:` PosterFileID & ContactSheetFileIDs.
+            };
+            const gates = EvaluateGates(spec, standardCtx);
+            const g3 = gates.find((g) => g.Gate === 'G3');
+            const g6 = gates.find((g) => g.Gate === 'G6');
+            expect(g3?.Status).toBe('Passed');
+            expect(g6?.Status).toBe('Passed');
+
+            // Before delivery (Status !== 'Delivered'), missing PosterFileID still fails G6!
+            const preDelivery = structuredClone(spec);
+            preDelivery.Status = 'Reviewed';
+            const preGates = EvaluateGates(preDelivery, standardCtx);
+            expect(preGates.find((g) => g.Gate === 'G6')?.Status).toBe('Failed');
+        });
     });
 });

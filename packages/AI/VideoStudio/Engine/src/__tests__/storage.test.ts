@@ -103,7 +103,7 @@ vi.mock('@memberjunction/storage', () => ({
     },
 }));
 
-import { IsTerminalStorageError, StoreFile, SyncArtifactFileLinks } from '../storage.js';
+import { IsTerminalStorageError, StoreFile, SyncArtifactFileLinks, VerifyDurableStorageAvailable } from '../storage.js';
 
 const ARTIFACTS_ENTITY_ID = 'F48D2341-8667-40BB-BCA8-87D7F80E16CD';
 const AGENT_RUNS_ENTITY_ID = '11111111-1111-4111-8111-111111111111';
@@ -797,5 +797,56 @@ describe('VideoStudio storage — governed UI-role uploads & MJ: File Entity Rec
         expect(savedLinks).toHaveLength(1);
         expect(savedLinks[0].FileID).toBe(FILE_ID_MP4);
         expect(savedLinks[0].Deleted).toBe(true);
+    });
+
+    it('validates artifact/agent-run authorization in VerifyDurableStorageAvailable and fails closed when retention lookup throws during SyncArtifactFileLinks compensation (Round 12 M9 + M10)', async () => {
+        // R12-M9: Even with Read/Write on storage account, VerifyDurableStorageAvailable MUST reject
+        // when caller lacks CanCreate on MJ: Artifacts or does not own AgentRunID!
+        const { provider: noCreateProvider } = createMockProvider({ uiCanCreateArtifacts: false });
+        const noCreateRes = await VerifyDurableStorageAvailable({
+            StorageAccountID: ACCOUNT_ID,
+            ContextUser: UI_USER,
+            Provider: noCreateProvider,
+        });
+        expect(noCreateRes.Available).toBe(false);
+        expect(noCreateRes.Reason).toMatch(/create Video Production artifacts/i);
+
+        const { provider: okProvider } = createMockProvider();
+        mockRunView.mockResolvedValueOnce({
+            Success: true,
+            Results: [{ ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', UserID: 'other-user-id' }],
+        });
+        const foreignRunRes = await VerifyDurableStorageAvailable({
+            StorageAccountID: ACCOUNT_ID,
+            ContextUser: UI_USER,
+            Provider: okProvider,
+            AgentRunID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        });
+        expect(foreignRunRes.Available).toBe(false);
+        expect(foreignRunRes.Reason).toMatch(/does not own agent run/i);
+
+        // R12-M10: When retention lookup throws during compensation after a partial SyncArtifactFileLinks
+        // failure, compensation MUST fail closed and NOT delete newly created links!
+        const { provider: compProvider, savedLinks } = createMockProvider({ failSecondLinkSave: true });
+        mockRunView
+            .mockResolvedValueOnce({ Success: true, Results: [] }) // existing links
+            .mockResolvedValueOnce({ Success: true, Results: [] }) // FILE_ID_MP4 check
+            .mockResolvedValueOnce({ Success: true, Results: [] }) // FILE_ID_POSTER check (save #2 fails)
+            .mockResolvedValueOnce({ Success: true, Results: [] }) // duplicate-race recheck
+            .mockRejectedValueOnce(new Error('DB unreachable during retention verification')); // compensation lookup fails
+
+        await expect(
+            SyncArtifactFileLinks({
+                ArtifactID: ARTIFACT_ID,
+                FileIDs: [FILE_ID_MP4, FILE_ID_POSTER],
+                ContextUser: SYSTEM_USER,
+                Provider: compProvider,
+            }),
+        ).rejects.toThrow(/Failed to create MJ: File Entity Record Links/i);
+
+        expect(savedLinks).toHaveLength(1);
+        expect(savedLinks[0].FileID).toBe(FILE_ID_MP4);
+        // Fail-closed: link MUST NOT be deleted when retention verification failed!
+        expect(savedLinks[0].Deleted).toBe(false);
     });
 });

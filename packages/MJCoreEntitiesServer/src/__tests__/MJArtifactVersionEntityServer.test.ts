@@ -2853,6 +2853,81 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
         expect(gExtra.GetPendingItemsForEntity(firstLinkRow)).toHaveLength(0);
         expect(gExtra.GetAllPendingItemsSnapshot()).toHaveLength(0);
         gExtra.Abort();
+
+        // R12-H2 (Astra reproducer): Version A creates a pending link, Version B reuses it,
+        // cancelling A retains the link for B, and THEN cancelling B MUST cancel the shared link!
+        const gShared = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                return [];
+            }
+        })();
+        const sharedLinkRow = new MJArtifactVersionEntityServer(versionMeta);
+        vi.spyOn(sharedLinkRow, 'NewRecord').mockReturnValue(true);
+        vi.spyOn(sharedLinkRow, 'Save').mockImplementation(async () => {
+            gShared.AddTransaction(new TransactionItem(sharedLinkRow, 'Create', 'SHARED_LINK', {}, {}, () => {}));
+            return true;
+        });
+        vi.mocked(provider.GetEntityObject).mockResolvedValue(sharedLinkRow);
+        await ent.LoadFromData(
+            { ID: versionId, ArtifactID: artifactId, VersionNumber: 1, Content: '{}', Configuration: null },
+            true,
+        );
+        ent.TransactionGroup = gShared;
+        ent.Content = JSON.stringify({ Output: { PosterFileID: f1 } });
+        MarkTrustedCompactionVersionSave(ent);
+        expect(await ent.Save()).toBe(true);
+        expect(gShared.GetPendingItemsForEntity(sharedLinkRow)).toHaveLength(1);
+
+        const otherVersion = new MJArtifactVersionEntityServer(versionMeta);
+        Object.defineProperty(otherVersion, 'ProviderToUse', { value: provider, configurable: true });
+        otherVersion.ContextCurrentUser = owner;
+        await otherVersion.LoadFromData(
+            { ID: '28888888-8888-4888-8888-888888888882', ArtifactID: artifactId, VersionNumber: 2, Content: '{}', Configuration: null },
+            true,
+        );
+        vi.spyOn(otherVersion, 'Validate').mockReturnValue({ Success: true, Errors: [] });
+        otherVersion.TransactionGroup = gShared;
+        otherVersion.Content = JSON.stringify({ Output: { PosterFileID: f1 } });
+        MarkTrustedCompactionVersionSave(otherVersion);
+        expect(await otherVersion.Save()).toBe(true);
+
+        expect(gShared.CancelPendingTransaction(ent)).toBe(true);
+        expect(gShared.GetPendingItemsForEntity(sharedLinkRow)).toHaveLength(1);
+        expect(gShared.CancelPendingTransaction(otherVersion)).toBe(true);
+        expect(gShared.GetPendingItemsForEntity(sharedLinkRow)).toHaveLength(0);
+        gShared.Abort();
+
+        // R12-H3 (Astra reproducer): Mutating Content during BeginEntityTransaction() MUST reject
+        // Save() and roll back instead of persisting '{}' while creating links for prior Content!
+        ent.TransactionGroup = null;
+        await ent.LoadFromData(
+            { ID: versionId, ArtifactID: artifactId, VersionNumber: 1, Content: '{}', Configuration: null },
+            true,
+        );
+        ent.Content = JSON.stringify({ Output: { PosterFileID: f1 } });
+        MarkTrustedCompactionVersionSave(ent);
+        let h3RolledBack = false;
+        let h3LinkSaves = 0;
+        const h3LinkRow = new MJArtifactVersionEntityServer(versionMeta);
+        vi.spyOn(h3LinkRow, 'NewRecord').mockReturnValue(true);
+        vi.spyOn(h3LinkRow, 'Save').mockImplementation(async () => {
+            h3LinkSaves++;
+            return true;
+        });
+        vi.mocked(provider.GetEntityObject).mockResolvedValue(h3LinkRow);
+        vi.mocked(provider.BeginEntityTransaction).mockImplementationOnce(async () => {
+            ent.Content = '{}';
+            return {
+                IsNested: false,
+                Commit: async () => {},
+                Rollback: async () => {
+                    h3RolledBack = true;
+                },
+            };
+        });
+        expect(await ent.Save()).toBe(false);
+        expect(h3RolledBack).toBe(true);
+        expect(h3LinkSaves).toBe(0);
     });
 
     it('validates persisted before-image and parent artifact BEFORE cascading deletes on version Delete() (Round 3 H2 + M1)', async () => {

@@ -8,6 +8,7 @@
  * @module @memberjunction/video-studio
  */
 
+import { AIEngine } from '@memberjunction/aiengine';
 import { ConversationUtility, type FormResponseContent, GetValueFromPath } from '@memberjunction/ai-core-plus';
 import { IsValidUUID } from '@memberjunction/global';
 import { RubricEngineBase } from '@memberjunction/rubrics-base';
@@ -26,6 +27,7 @@ import {
 import { ResolveDeliverableFormats } from './render/bundle.js';
 import type { VideoStudioSettings } from './settings.js';
 import { IsEphemeralFileID } from './storage.js';
+import { ResolveEffectiveAssetGenerationCost } from './generation/generation-screen.js';
 
 /**
  * Context passed to `EvaluateGates`.
@@ -376,6 +378,20 @@ function evaluateGateG2(
     };
 }
 
+function isFinalizedInlineDelivery(
+    spec: Partial<VideoGenerationSpec>,
+    formats: readonly VideoFormat[],
+): boolean {
+    return (
+        spec.Status === 'Delivered' &&
+        formats.length > 0 &&
+        formats.every((fmt) => {
+            const video = spec.Output?.Videos?.[fmt];
+            return Boolean(video && !video.FileID?.trim() && video.InlineBase64?.trim());
+        })
+    );
+}
+
 function evaluateGateG3(
     spec: Partial<VideoGenerationSpec>,
     existingG3: GateRecord | undefined,
@@ -388,8 +404,15 @@ function evaluateGateG3(
             const ids = spec.Output?.ContactSheetFileIDs?.[fmt];
             return Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === 'string' && id.trim().length > 0);
         });
+    // R12-M12: Finalized zero-storage inline delivery intentionally strips process-local
+    // `inline:` contact-sheet IDs after critic review and gate evaluation. Preserve a previously
+    // passed G3 record when the delivered inline output still carries post-render critic evidence.
+    const finalizedInlineG3Preserved =
+        isFinalizedInlineDelivery(spec, formats) &&
+        existingG3?.Status === 'Passed' &&
+        hasCriticRoundOnOrAfterRender(spec);
 
-    if (hasContactSheetsForAllFormats && existingG3) {
+    if ((hasContactSheetsForAllFormats || finalizedInlineG3Preserved) && existingG3) {
         return {
             Gate: 'G3',
             Status: existingG3.Status,
@@ -662,10 +685,13 @@ function evaluateGateG6(
     const formats = ResolveDeliverableFormats(spec, []);
     const missing: string[] = [];
 
+    const finalizedInlineDelivery = isFinalizedInlineDelivery(spec, formats);
     if (!hasRenderedVideosForAllFormats(spec, formats)) {
         missing.push('Output.Videos missing for one or more deliverable formats');
     }
-    if (spec.Deliverables?.Poster && !spec.Output?.PosterFileID?.trim()) {
+    // R12-M12: Finalized zero-storage inline delivery strips ephemeral `inline:` PosterFileID
+    // because process-local file IDs cannot be persisted; durable deliveries still require PosterFileID.
+    if (spec.Deliverables?.Poster && !spec.Output?.PosterFileID?.trim() && !finalizedInlineDelivery) {
         missing.push('Output.PosterFileID is required when Deliverables.Poster is true');
     }
     const narrationEnabled = spec.Audio?.Narration?.Enabled !== false;
@@ -1365,13 +1391,23 @@ export function RequestRegeneration(
         return { Spec: cloned, Allowed: false };
     }
 
-    // R11-M5: Identify the actual generated anchor still(s) owned by `approvedAsset` (which may
-    // have a collision-avoiding suffix such as `<key>-still-2`) rather than blindly removing any
-    // unrelated generated asset named `<key>-still`.
+    // R11-M5 + R12-M11: Identify ONLY implicit Case-2 anchor still(s) owned by `approvedAsset`
+    // (which may carry a collision-avoiding suffix like `<key>-still-2`). Never delete an asset
+    // that has its own independent request in `Assets.Generate` or when the request used explicit
+    // `Keyframes` rather than an implicit Case-2 anchor still.
+    const reservedGenerateKeys = new Set(
+        generate
+            .map((r) => r?.Key?.trim())
+            .filter((k): k is string => Boolean(k)),
+    );
+    const hasExplicitKeyframes = Array.isArray(request.Keyframes) && request.Keyframes.length > 0;
     const explicitAnchorKeys = new Set(
-        Array.isArray(approvedAsset.Generation?.ReferenceKeys)
+        !hasExplicitKeyframes && Array.isArray(approvedAsset.Generation?.ReferenceKeys)
             ? approvedAsset.Generation.ReferenceKeys.filter(
-                  (k): k is string => typeof k === 'string' && k.startsWith(`${trimmedKey}-still`),
+                  (k): k is string =>
+                      typeof k === 'string' &&
+                      k.startsWith(`${trimmedKey}-still`) &&
+                      !reservedGenerateKeys.has(k),
               )
             : [],
     );
@@ -1380,17 +1416,30 @@ export function RequestRegeneration(
         if (!a || a.Provenance !== 'Generated' || a.Kind !== 'Image') {
             return false;
         }
+        if (hasExplicitKeyframes || reservedGenerateKeys.has(a.Key)) {
+            return false;
+        }
         if (hasExplicitAnchor) {
             return explicitAnchorKeys.has(a.Key);
         }
         return a.Key === `${trimmedKey}-still` && (a.Usage ?? '') === (approvedAsset.Usage ?? '');
     };
+    const hasLoadedPricingMetadata = AIEngine.Instance.Prompts.length > 0;
     let removedCost = 0;
     for (const a of approved) {
         if (a?.Key === trimmedKey || isOwnedAnchorStill(a)) {
-            const c = a?.Generation?.Cost;
-            if (typeof c === 'number' && Number.isFinite(c) && c > 0) {
-                removedCost += c;
+            // R12-H4: Use canonical effective cost when AIEngine pricing metadata is loaded so
+            // unpriced generated assets/anchors retain their estimated spend across regeneration
+            // passes, while keeping RequestRegeneration usable in pure offline unit tests where
+            // AIEngine is unconfigured.
+            const explicitCost = a?.Generation?.Cost;
+            if (typeof explicitCost === 'number' && Number.isFinite(explicitCost) && explicitCost > 0) {
+                removedCost += explicitCost;
+            } else if (hasLoadedPricingMetadata) {
+                const effectiveCost = ResolveEffectiveAssetGenerationCost(a);
+                if (effectiveCost > 0) {
+                    removedCost += effectiveCost;
+                }
             }
         }
     }

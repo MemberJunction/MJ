@@ -1962,5 +1962,106 @@ describe('GenerateRequestedAssets (VS-GEN-6)', () => {
         expect(reg.Spec.Assets?.Approved?.some((a) => a.Key === 'ambient-bg')).toBe(false);
         expect(reg.Spec.Assets?.Generate?.[0].Cost).toBeCloseTo(0.85, 5);
     });
+
+    it('16. Preserves estimated spend for unpriced anchors across replacement and RequestRegeneration and protects independently generated keyframes (Round 12 H4 + M11)', async () => {
+        // R12-H4 (Astra reproducer): RequestRegeneration of a video with an unpriced still anchor
+        // MUST preserve the estimated anchor spend ($0.25 + $0.60 = $0.85)!
+        const spec = makeFixtureSpec();
+        spec.Assets.Generate = [
+            {
+                ...spec.Assets.Generate![0],
+                ReferenceKeys: ['logo-main'],
+                DurationSeconds: 6,
+            },
+        ];
+        const r = createFakeRunners({
+            omitImageCost: true,
+            videoCost: 0.6,
+        });
+        const pass = await GenerateRequestedAssets(spec, {
+            ContextUser: mockUser,
+            ImageRunner: r.imageRunner,
+            VideoRunner: r.videoRunner,
+        });
+        expect(SumRecordedGenerationCost(pass.Spec)).toBeCloseTo(0.85, 5);
+
+        const regen = RequestRegeneration(pass.Spec, 'ambient-bg', 1);
+        expect(regen.Allowed).toBe(true);
+        expect(SumRecordedGenerationCost(regen.Spec)).toBeCloseTo(SumRecordedGenerationCost(pass.Spec), 5);
+
+        // R12-H4 part 2: Replacing an unpriced anchor with another unpriced anchor MUST NOT
+        // undercount cumulative spend or allow exceeding MaxGenerationCostPerRun ($1.50 cap)!
+        const capSpec = makeFixtureSpec();
+        capSpec.Assets.Generate = [
+            {
+                ...capSpec.Assets.Generate![0],
+                ReferenceKeys: ['logo-main'],
+                DurationSeconds: 6,
+            },
+        ];
+        const p1Runners = createFakeRunners({ omitImageCost: true, videoCost: 0.6, failVideo: true });
+        const p1 = await GenerateRequestedAssets(capSpec, {
+            ContextUser: mockUser,
+            ImageRunner: p1Runners.imageRunner,
+            VideoRunner: p1Runners.videoRunner,
+        });
+        // Force unreadable anchor bytes on pass 2 so anchor must be replaced with another unpriced still:
+        vi.mocked(storageModule.ReadStoredFileWithType).mockImplementationOnce(async () => {
+            throw new Error('prior still bytes missing');
+        });
+        const p2Runners = createFakeRunners({ omitImageCost: true, videoCost: 0.6 });
+        const p2 = await GenerateRequestedAssets(p1.Spec, {
+            ContextUser: mockUser,
+            ImageRunner: p2Runners.imageRunner,
+            VideoRunner: p2Runners.videoRunner,
+        });
+        // Cumulative estimated spend MUST be $0.25 (prior still) + $0.60 (failed video) + $0.25 (new still) + $0.60 (new video) = $1.70!
+        expect(SumRecordedGenerationCost(p2.Spec)).toBeCloseTo(1.7, 5);
+
+        // R12-M11: RequestRegeneration on a video referencing an independently generated keyframe
+        // named `ambient-bg-still` (which has its own Generate entry) MUST NOT delete that keyframe!
+        const kfSpec = makeFixtureSpec();
+        kfSpec.Assets.Generate = [
+            {
+                Key: 'ambient-bg-still',
+                Kind: 'Image',
+                Purpose: 'Standalone keyframe',
+                Prompt: 'Abstract keyframe',
+                ReferenceKeys: [],
+                Status: 'Generated',
+            },
+            {
+                ...kfSpec.Assets.Generate![0],
+                Keyframes: [{ Key: 'ambient-bg-still', Seconds: 0 }],
+                Status: 'Generated',
+            },
+        ];
+        kfSpec.Assets.Approved.push(
+            {
+                Key: 'ambient-bg-still',
+                Kind: 'Image',
+                FileID: '99999999-9999-4999-8999-999999999911',
+                Source: 'Generated',
+                Provenance: 'Generated',
+                Usage: 'Standalone keyframe',
+                MustUse: false,
+                Generation: { ModelID: 'm1', PromptRunID: 'pr1', Prompt: 'kf', ReferenceKeys: [], Cost: 0.25 },
+            },
+            {
+                Key: 'ambient-bg',
+                Kind: 'Video',
+                FileID: '99999999-9999-4999-8999-999999999912',
+                Source: 'Generated',
+                Provenance: 'Generated',
+                Usage: 'Ambient motion backdrop',
+                MustUse: false,
+                Generation: { ModelID: 'm2', PromptRunID: 'pr2', Prompt: 'vid', ReferenceKeys: ['ambient-bg-still'], Cost: 0.6 },
+            },
+        );
+        const kfRegen = RequestRegeneration(kfSpec, 'ambient-bg', 1);
+        expect(kfRegen.Allowed).toBe(true);
+        expect(kfRegen.Spec.Assets?.Approved?.some((a) => a.Key === 'ambient-bg-still')).toBe(true);
+        expect(kfRegen.Spec.Assets?.Approved?.some((a) => a.Key === 'ambient-bg')).toBe(false);
+    });
 });
 
