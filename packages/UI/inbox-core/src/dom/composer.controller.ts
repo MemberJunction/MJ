@@ -2320,8 +2320,8 @@ export class MJInboxComposerController {
       this.draftsByThread.set(targetKey, updatedDraft);
       if (stillActive) {
         this.draft = updatedDraft;
-        this.staleRecipientsByThread.delete(targetKey);
         if (isChat && this.options.Thread) {
+          this.staleRecipientsByThread.delete(targetKey);
           this.draftSourceKeyByThread.set(
             targetKey,
             computeThreadReplySourceKey(

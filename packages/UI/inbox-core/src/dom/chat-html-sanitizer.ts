@@ -110,8 +110,18 @@ const BLOCK_UNWRAP_TAGS: ReadonlySet<string> = new Set([
 
 const CONTROL_AND_WHITESPACE_RE = /[\u0000-\u001f\u007f]/;
 const HTTP_WITH_AUTHORITY_RE = /^https?:\/\//i;
-const SKYPE_REPLY_ITEMTYPE_RE = /schema\.skype\.com\/reply/i;
-const SKYPE_EMOJI_ITEMTYPE_RE = /schema\.skype\.com\/emoji/i;
+const SKYPE_REPLY_ITEMTYPES: ReadonlySet<string> = new Set([
+  'http://schema.skype.com/reply',
+  'https://schema.skype.com/reply',
+]);
+const SKYPE_EMOJI_ITEMTYPES: ReadonlySet<string> = new Set([
+  'http://schema.skype.com/emoji',
+  'https://schema.skype.com/emoji',
+]);
+
+function normalizeItemTypeUrl(raw: string | null): string {
+  return (raw ?? '').trim().toLowerCase().replace(/\/+$/, '');
+}
 const MENTION_ITEMTYPE_RE = /mention/i;
 const RAW_HTML_FALLBACK_RE = /<\s*(?:img|p|div|span|attachment|blockquote|br|table|figure|picture)\b[^<>]*>/i;
 const MAX_DOM_RECURSION_DEPTH = 48; // bounds deeply nested hostile HTML against stack overflow
@@ -342,7 +352,8 @@ function extractSafePlainText(root: Node): string {
       continue;
     }
     if (tag === 'img' || tag === 'emoji') {
-      const isEmoji = tag === 'emoji' || SKYPE_EMOJI_ITEMTYPE_RE.test(safeGetAttr(el, 'itemtype') ?? '');
+      const isEmoji =
+        tag === 'emoji' || SKYPE_EMOJI_ITEMTYPES.has(normalizeItemTypeUrl(safeGetAttr(el, 'itemtype')));
       if (isEmoji) {
         out += (safeGetAttr(el, 'alt') ?? '').trim();
       }
@@ -368,7 +379,7 @@ function extractTeamsReplyQuote(body: HTMLElement): InboxChatQuotedReplyModel | 
   const candidates = safeQuerySelectorAll(body, 'blockquote[itemtype]');
   let replyBlock: Element | null = null;
   for (const el of candidates) {
-    if (SKYPE_REPLY_ITEMTYPE_RE.test(safeGetAttr(el, 'itemtype') ?? '')) {
+    if (SKYPE_REPLY_ITEMTYPES.has(normalizeItemTypeUrl(safeGetAttr(el, 'itemtype')))) {
       replyBlock = el;
       break;
     }
@@ -515,7 +526,8 @@ function sanitizeNodeInto(
   // Teams emoji `<emoji alt="👍">` or `<img itemtype="http://schema.skype.com/Emoji" alt="👍">`:
   // render strictly as a plain text node (NEVER create an `<img>` element!).
   if (tag === 'img' || tag === 'emoji') {
-    const isEmoji = tag === 'emoji' || SKYPE_EMOJI_ITEMTYPE_RE.test(safeGetAttr(el, 'itemtype') ?? '');
+    const isEmoji =
+      tag === 'emoji' || SKYPE_EMOJI_ITEMTYPES.has(normalizeItemTypeUrl(safeGetAttr(el, 'itemtype')));
     if (isEmoji) {
       const alt = (safeGetAttr(el, 'alt') ?? '').trim();
       if (alt) {
