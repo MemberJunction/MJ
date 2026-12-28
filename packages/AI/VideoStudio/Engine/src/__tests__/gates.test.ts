@@ -362,6 +362,39 @@ describe('VideoStudio gates', () => {
             delete missingMeta.Output!.RenderMetadata;
             expect(getGate(EvaluateGates(missingMeta, standardCtx), 'G6').Status).toBe('Failed');
         });
+
+        it('rejects non-UUID / arbitrary placeholder AudioFileID and CaptionsFileID in G6 (Round 10 M7)', () => {
+            const nonUuidCaptions = CreateDeliveredSpecFixture();
+            nonUuidCaptions.Audio.Captions = 'Sidecar';
+            nonUuidCaptions.Output!.CaptionsFileID = 'inline:pending';
+            expect(getGate(EvaluateGates(nonUuidCaptions, standardCtx), 'G6').Status).toBe('Failed');
+
+            const nonUuidAudio = CreateDeliveredSpecFixture();
+            nonUuidAudio.Audio.Narration!.Script[0].AudioFileID = 'inline:pending';
+            expect(getGate(EvaluateGates(nonUuidAudio, standardCtx), 'G6').Status).toBe('Failed');
+        });
+
+        it('passes G1 when an oversized mixed Inline/View DataSnapshot was uploaded to DataSnapshot.FileID with Inline:<key> recorded in Sources (Round 10 M10)', () => {
+            const spec = CreateDeliveredSpecFixture();
+            spec.DataBindings = [
+                { Key: 'arr_total', Source: { Kind: 'Inline' }, Shape: 'Scalar' },
+                {
+                    Key: 'deals',
+                    Source: { Kind: 'View', EntityName: 'Deals', Fields: ['Name', 'Amount'] },
+                    Shape: 'Table',
+                },
+            ];
+            spec.DataSnapshot = {
+                FileID: '12345678-1234-4123-8123-123456789abc',
+                AsOf: '2026-10-17T00:00:00.000Z',
+                Sources: ['Inline:arr_total', 'View:Deals'],
+            };
+            expect(getGate(EvaluateGates(spec, standardCtx), 'G1').Status).toBe('Passed');
+
+            // Missing Inline:<key> in Sources still blocks G1 even when DataSnapshot.FileID is present.
+            spec.DataSnapshot.Sources = ['View:Deals'];
+            expect(getGate(EvaluateGates(spec, standardCtx), 'G1').Status).toBe('Blocked');
+        });
     });
 
     describe('DeriveStatus', () => {

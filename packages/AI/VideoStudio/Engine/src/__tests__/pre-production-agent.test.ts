@@ -558,7 +558,7 @@ describe('VideoStudioPreProductionAgent (VS-AGT-3)', () => {
         expect(result.finalStep.message).toContain('Never fill in a placeholder or invent');
     });
 
-    it('missing storage account succeeds with ephemeral inline AudioFileID and CaptionsFileID when RunNarrationPipeline returns synthesized Clips in memory', async () => {
+    it('fails Narration cleanly when durable storage is unavailable instead of promoting clips to ephemeral inline IDs (R10-M8)', async () => {
         vi.spyOn(dataSnapshotModule, 'CaptureDataSnapshot').mockResolvedValue({
             Snapshot: {
                 AsOf: '2026-04-17T01:00:00.000Z',
@@ -569,63 +569,38 @@ describe('VideoStudioPreProductionAgent (VS-AGT-3)', () => {
             Issues: [],
         });
 
-        vi.spyOn(narrationPipelineModule, 'RunNarrationPipeline').mockImplementation(
-            async (inputSpec) => {
-                const updated = structuredClone(inputSpec);
-                updated.Audio.Narration!.Script[0].DurationSeconds = 3.2;
-                updated.Audio.Narration!.Script[0].StartSeconds = 0;
-                updated.Audio.Narration!.Script[1].DurationSeconds = 3.5;
-                updated.Audio.Narration!.Script[1].StartSeconds = 4;
-                return {
-                    Spec: updated,
-                    Clips: [
-                        {
-                            LineKey: 'Line 1',
-                            MimeType: 'audio/mpeg',
-                            Data: Buffer.from('fake-mp3-bytes-1'),
-                            PromptRunID: 'run-tts-inline-1',
-                        },
-                        {
-                            LineKey: 'Line 2',
-                            MimeType: 'audio/mpeg',
-                            Data: Buffer.from('fake-mp3-bytes-2'),
-                            PromptRunID: 'run-tts-inline-2',
-                        },
-                    ],
-                    CaptionsVtt: 'WEBVTT\n\n00:00.000 --> 00:03.200\nARR reached $12.5M.\n',
-                    Issues: [
-                        {
-                            Severity: 'Warning',
-                            Code: 'ClipNotStored',
-                            LineKey: 'Line 1',
-                            Message:
-                                'Narration clip for line "Line 1" could not be stored in MJ Storage; keeping bytes in memory.',
-                        },
-                        {
-                            Severity: 'Warning',
-                            Code: 'ClipNotStored',
-                            LineKey: 'Line 2',
-                            Message:
-                                'Narration clip for line "Line 2" could not be stored in MJ Storage; keeping bytes in memory.',
-                        },
-                    ],
-                };
-            },
-        );
+        const narrationSpy = vi
+            .spyOn(narrationPipelineModule, 'RunNarrationPipeline')
+            .mockImplementation(async (inputSpec) => ({
+                Spec: inputSpec,
+                Clips: [],
+                Issues: [
+                    {
+                        Severity: 'Error',
+                        Code: 'StorageUnavailable',
+                        Message:
+                            'No active MJ File Storage account is configured. Configure an active File Storage Account before running narrated Video Studio productions.',
+                    },
+                ],
+            }));
 
         const { execute } = createAgentWithStepTracking();
         const spec = makeBaseSpec();
         spec.Assets.Approved = [];
         spec.Beats[0].AssetRefs = [];
+        const originalJson = JSON.stringify(spec);
 
         const result = await execute(spec);
 
-        expect(result.finalStep.step).toBe('Success');
-        const nextSpec = result.finalStep.newPayload;
-        const audioFileId = nextSpec.Audio.Narration?.Script[0]?.AudioFileID;
-        expect(audioFileId).toMatch(/^inline:/);
-        expect(nextSpec.Audio.Narration?.Script[0]?.StagedPath).toBe('audio/line-1.mp3');
-        expect(nextSpec.Output?.CaptionsFileID).toMatch(/^inline:/);
+        expect(narrationSpy).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ RequireDurableStorage: true }),
+        );
+        expect(result.finalStep.step).toBe('Failed');
+        expect(result.finalStep.newPayload).toBe(spec);
+        expect(JSON.stringify(result.finalStep.newPayload)).toBe(originalJson);
+        expect(result.finalStep.message).toContain('StorageUnavailable');
+        expect(result.finalStep.newPayload.Audio.Narration?.Script[0]?.AudioFileID).toBeUndefined();
     });
 
     it('passes archetype FilmBounds to RunNarrationPipeline and finalizes step with success=false when a step throws', async () => {

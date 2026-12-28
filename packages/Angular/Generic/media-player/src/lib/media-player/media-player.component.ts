@@ -92,16 +92,15 @@ export class MJMediaPlayerComponent implements OnDestroy {
   }
 
   private resolvePrimaryTrackAndLayout(tracks: readonly MediaTrack[]): {
-    layout: 'empty' | 'audio-only' | 'single-video' | 'multi-video';
+    layout: 'empty' | 'audio-only' | 'video';
     primary: MediaTrack | null;
   } {
     const videos = tracks.filter((t) => t.Kind === 'video');
     const audios = tracks.filter((t) => t.Kind === 'audio');
-    if (videos.length > 1) {
-      return { layout: 'multi-video', primary: videos[0] };
-    }
-    if (videos.length === 1) {
-      return { layout: 'single-video', primary: videos[0] };
+    if (videos.length > 0) {
+      // R10-M19: Both single-video and multi-video templates mount `<video #primaryMedia>` for
+      // `VideoTracks[0]`; adding/removing secondary videos keeps the same primary element alive.
+      return { layout: 'video', primary: videos[0] };
     }
     if (audios.length > 0) {
       return { layout: 'audio-only', primary: audios[0] };

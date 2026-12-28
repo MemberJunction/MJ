@@ -1281,10 +1281,53 @@ export async function GenerateRequestedAssets(
                     continue;
                 }
 
-                const stillKey = `${request.Key}-still`;
-                const existingStill = workingSpec.Assets.Approved.find(
-                    (a) => a && a.Key === stillKey && Boolean(a.FileID?.trim()),
-                );
+                const expectedUsage = request.Purpose ?? '';
+                const expectedRefKeys = resolvedRefs.map((r) => r.Key);
+                const isReusableGeneratedStillAnchor = (asset: VideoAsset | undefined): boolean => {
+                    if (
+                        !asset ||
+                        asset.Kind !== 'Image' ||
+                        asset.Provenance !== 'Generated' ||
+                        isKnownUnflaggedBrandKitAsset(workingSpec, policy, asset) ||
+                        !asset.FileID?.trim()
+                    ) {
+                        return false;
+                    }
+                    if ((asset.Usage ?? '') !== expectedUsage) {
+                        return false;
+                    }
+                    if (!asset.Generation || asset.Generation.Prompt !== composedPrompt) {
+                        return false;
+                    }
+                    const recordedRefs = Array.isArray(asset.Generation.ReferenceKeys)
+                        ? asset.Generation.ReferenceKeys
+                        : [];
+                    if (recordedRefs.length !== expectedRefKeys.length) {
+                        return false;
+                    }
+                    return recordedRefs.every((refKey, idx) => refKey === expectedRefKeys[idx]);
+                };
+
+                // R10-H7: Only reuse a prior generated still anchor whose provenance, reference
+                // eligibility, prompt, usage, and reference keys match this exact request; if an
+                // unrelated asset (e.g. a BrandKit image) occupies `<key>-still`, pick a non-colliding
+                // anchor key so we neither reuse nor overwrite the unrelated asset.
+                const baseStillKey = `${request.Key}-still`;
+                let stillKey = baseStillKey;
+                let existingStill: VideoAsset | undefined;
+                for (let suffix = 1; ; suffix++) {
+                    const candidateKey = suffix === 1 ? baseStillKey : `${baseStillKey}-${suffix}`;
+                    const occupant = workingSpec.Assets.Approved.find((a) => a && a.Key === candidateKey);
+                    if (!occupant) {
+                        stillKey = candidateKey;
+                        break;
+                    }
+                    if (isReusableGeneratedStillAnchor(occupant)) {
+                        stillKey = candidateKey;
+                        existingStill = occupant;
+                        break;
+                    }
+                }
                 let reusedStillBytes: { Bytes: Buffer; MimeType: string } | null = null;
                 if (existingStill?.FileID) {
                     try {
@@ -1574,8 +1617,10 @@ export async function GenerateRequestedAssets(
                 typeof request.Cost === 'number' && Number.isFinite(request.Cost)
                     ? request.Cost
                     : 0;
-            // Preserve cumulative cost across retries, including any newly generated stillCost (R9-M9).
-            request.Cost = priorRequestCost + incurredVideoCost + (stillCost ?? 0);
+            // Preserve cumulative video-attempt cost across retries. Do NOT add stillCost here
+            // because stillOutcome.Asset.Generation.Cost is already recorded in Assets.Approved
+            // and summed by SumRecordedGenerationCost (R10-M5).
+            request.Cost = priorRequestCost + incurredVideoCost;
 
             const errMsg = err instanceof Error ? err.message : String(err);
             const isStorageErr = err instanceof RunnerInvocationError && err.IsStorageError;

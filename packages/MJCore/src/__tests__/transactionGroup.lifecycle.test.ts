@@ -720,4 +720,38 @@ describe('TransactionGroup pre-submit concurrency checks', () => {
         expect(abortedWidget.TransactionGroup).toBeNull();
         expect(provider2.SuspendRefreshCount).toBe(provider2.ResumeRefreshCount);
     });
+
+    it('finalizes entity Dirty state and preserves before-submit hooks across Submit(true) retries (Round 10 H5)', async () => {
+        const provider = useProvider();
+        const group = await provider.CreateTransactionGroup();
+        const widget = await loadedWidget(
+            '77777777-7777-4777-8777-777777777777',
+            'changed',
+        );
+
+        let beforeSubmitCalls = 0;
+        group.RegisterBeforeSubmitHook(async () => {
+            beforeSubmitCalls++;
+        });
+
+        widget.TransactionGroup = group;
+        expect(await widget.Save()).toBe(true);
+
+        provider.RejectName = 'changed';
+        expect(await group.Submit()).toBe(false);
+        expect(beforeSubmitCalls).toBe(1);
+        expect(widget.Dirty).toBe(true);
+
+        provider.RejectName = null;
+        provider.Group.PlannedOutcomes = [
+            {
+                Row: { ID: widget.ID, Name: 'changed' },
+                Success: true,
+            },
+        ];
+
+        expect(await group.Submit(true)).toBe(true);
+        expect(beforeSubmitCalls).toBe(2);
+        expect(widget.Dirty).toBe(false);
+    });
 });

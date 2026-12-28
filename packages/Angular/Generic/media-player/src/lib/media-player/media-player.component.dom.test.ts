@@ -219,4 +219,36 @@ describe('MJMediaPlayerComponent — native <track kind="captions"> wiring', () 
     expect(videoEl?.getAttribute('crossorigin')).toBeNull();
     expect(videoEl?.querySelector('track')).toBeNull();
   });
+
+  it('preserves primary video playback position and duration when adding a secondary video track (Round 10 M19)', () => {
+    const primary: MediaTrack = {
+      Id: 'v-primary',
+      Kind: 'video',
+      Url: 'http://localhost:4000/media/v-primary?token=1',
+    };
+    const secondary: MediaTrack = {
+      Id: 'v-secondary',
+      Kind: 'video',
+      Url: 'http://localhost:4000/media/v-secondary?token=2',
+    };
+    const fixture = renderComponentFixture(MJMediaPlayerComponent, {
+      inputs: { Tracks: [primary] },
+    });
+    const videoEl = fixture.nativeElement.querySelector('video.mj-media-video') as HTMLVideoElement;
+    expect(videoEl).not.toBeNull();
+
+    Object.defineProperty(videoEl, 'duration', { value: 42, configurable: true });
+    Object.defineProperty(videoEl, 'currentTime', { value: 3, configurable: true, writable: true });
+    videoEl.dispatchEvent(new Event('loadedmetadata'));
+    videoEl.dispatchEvent(new Event('timeupdate'));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.DurationMs).toBe(42_000);
+    expect(fixture.componentInstance.CurrentTimeMs).toBe(3_000);
+
+    // Adding a secondary video keeps the same primary <video> element and must NOT reset playback state!
+    fixture.componentRef.setInput('Tracks', [primary, secondary]);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.DurationMs).toBe(42_000);
+    expect(fixture.componentInstance.CurrentTimeMs).toBe(3_000);
+  });
 });

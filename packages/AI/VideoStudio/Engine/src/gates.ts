@@ -9,6 +9,7 @@
  */
 
 import { ConversationUtility, type FormResponseContent, GetValueFromPath } from '@memberjunction/ai-core-plus';
+import { IsValidUUID } from '@memberjunction/global';
 import { RubricEngineBase } from '@memberjunction/rubrics-base';
 import {
     ValidateVideoGenerationSpec,
@@ -258,7 +259,14 @@ function evaluateGateG1(
                 inlineObj !== undefined &&
                 inlineObj !== null &&
                 GetValueFromPath(inlineObj as Record<string, unknown>, b.Key) !== undefined;
-            if (!hasDirectKey && !hasPathKey) {
+            // R10-M10: When an oversized mixed snapshot was persisted to MJ Storage (`DataSnapshot.FileID`),
+            // `CaptureDataSnapshot` moves all values (including Inline bindings) to the file and records
+            // `Inline:<Key>` in `DataSnapshot.Sources`.
+            const hasStoredInlineSource =
+                hasDurableFileId(spec.DataSnapshot?.FileID) &&
+                Array.isArray(spec.DataSnapshot?.Sources) &&
+                spec.DataSnapshot.Sources.includes(`Inline:${b.Key}`);
+            if (!hasDirectKey && !hasPathKey && !hasStoredInlineSource) {
                 blockedReasons.push(
                     `DataBindings[${i}] ("${b.Key}") has Source.Kind="Inline" but "${b.Key}" is missing from DataSnapshot.Inline`,
                 );
@@ -643,7 +651,8 @@ function evaluateGateG5(
 }
 
 function hasDurableFileId(fileId: string | null | undefined): boolean {
-    return Boolean(fileId?.trim() && !IsEphemeralFileID(fileId));
+    const trimmed = fileId?.trim();
+    return Boolean(trimmed && !IsEphemeralFileID(trimmed) && IsValidUUID(trimmed));
 }
 
 function evaluateGateG6(

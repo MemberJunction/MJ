@@ -242,6 +242,19 @@ export abstract class TransactionGroupBase {
     private _batchedSubmit: boolean = false;
     private _lifecycleCleanupHooks: Array<() => void> = [];
     private _beforeSubmitHooks: Array<() => Promise<void>> = [];
+    private _preTransactionLockAcquirers: Map<string, () => Promise<() => void>> = new Map();
+
+    /**
+     * Registers a named lock acquirer invoked in deterministic lexicographical key order BEFORE
+     * `BeginGroupTransaction()` on every `Submit()` attempt (and released in `Submit()`'s `finally`).
+     * Acquiring locks before opening DB transactions in a total order prevents reciprocal deadlocks
+     * across concurrent transaction groups touching overlapping resources (R10-H1).
+     */
+    public RegisterPreTransactionLock(lockKey: string, acquire: () => Promise<() => void>): void {
+        if (!this._preTransactionLockAcquirers.has(lockKey)) {
+            this._preTransactionLockAcquirers.set(lockKey, acquire);
+        }
+    }
 
     /**
      * Registers a cleanup callback invoked in `Submit()`'s `finally` block once this group
@@ -289,6 +302,7 @@ export abstract class TransactionGroupBase {
         const items = this._pendingTransactions.splice(0, this._pendingTransactions.length);
         this._inTransactionAfterSaveHooks.clear();
         this._beforeSubmitHooks.length = 0;
+        this._preTransactionLockAcquirers.clear();
         for (const item of items) {
             item.InvokeCancelHooks();
             if (item.BaseEntity.TransactionGroup === this) {
@@ -573,6 +587,7 @@ export abstract class TransactionGroupBase {
         this._status = 'In Progress';
         let committed = false;
         let rolledBack = false;
+        const acquiredLockReleases: Array<() => void> = [];
         const rollbackGroupOnce = async (): Promise<void> => {
             if (committed || rolledBack) {
                 return;
@@ -591,6 +606,7 @@ export abstract class TransactionGroupBase {
             await this.waitForPreprocessing();
 
             if (this._pendingTransactions.length > 0 || this._beforeSubmitHooks.length > 0) {
+                await this.acquirePreTransactionLocks(acquiredLockReleases);
                 await this.preEvaluateCrossEntityPolicies();
                 await this.BeginGroupTransaction();
                 await this.runBeforeSubmitHooks();
@@ -687,10 +703,23 @@ export abstract class TransactionGroupBase {
             return false;
         }
         finally {
-            this._inTransactionAfterSaveHooks.clear();
-            this._beforeSubmitHooks.length = 0;
+            // Always release per-attempt pre-transaction locks in reverse acquisition order.
+            for (let i = acquiredLockReleases.length - 1; i >= 0; i--) {
+                try {
+                    acquiredLockReleases[i]();
+                } catch (releaseErr) {
+                    LogError(releaseErr);
+                }
+            }
             CrossEntityPolicyEngine.Instance.ClearTransactionGroupScope(this);
-            this.runLifecycleCleanupHooks();
+            // Retain hooks/subscriptions on failed attempts so Submit(true) retries preserve full
+            // validation, before-submit reconciliation, and entity finalization (R10-H5).
+            if (committed) {
+                this._inTransactionAfterSaveHooks.clear();
+                this._beforeSubmitHooks.length = 0;
+                this._preTransactionLockAcquirers.clear();
+                this.runLifecycleCleanupHooks();
+            }
         }
     }
 
@@ -771,9 +800,22 @@ export abstract class TransactionGroupBase {
         return [...providers];
     }
 
+    private async acquirePreTransactionLocks(releasesOut: Array<() => void>): Promise<void> {
+        if (this._preTransactionLockAcquirers.size === 0) {
+            return;
+        }
+        const sortedEntries = Array.from(this._preTransactionLockAcquirers.entries()).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+        );
+        for (const [, acquire] of sortedEntries) {
+            const release = await acquire();
+            releasesOut.push(release);
+        }
+    }
+
     private async runBeforeSubmitHooks(): Promise<void> {
-        const hooks = this._beforeSubmitHooks.splice(0, this._beforeSubmitHooks.length);
-        for (const hook of hooks) {
+        // Iterate a snapshot without draining so Submit(true) retries re-run validation hooks (R10-H5).
+        for (const hook of [...this._beforeSubmitHooks]) {
             await hook();
         }
     }

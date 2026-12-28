@@ -103,7 +103,7 @@ vi.mock('@memberjunction/storage', () => ({
     },
 }));
 
-import { StoreFile, SyncArtifactFileLinks } from '../storage.js';
+import { IsTerminalStorageError, StoreFile, SyncArtifactFileLinks } from '../storage.js';
 
 const ARTIFACTS_ENTITY_ID = 'F48D2341-8667-40BB-BCA8-87D7F80E16CD';
 const AGENT_RUNS_ENTITY_ID = '11111111-1111-4111-8111-111111111111';
@@ -751,5 +751,51 @@ describe('VideoStudio storage — governed UI-role uploads & MJ: File Entity Rec
                 Provider: provider,
             }),
         ).rejects.toThrow(/Edit permission/i);
+    });
+
+    it('recognizes ambiguous and missing storage account errors as terminal and compensates partial SyncArtifactFileLinks inserts on failure (Round 10 M6 + M9)', async () => {
+        // R10-M6: All fatal configuration/authorization errors from resolveTargetStorageAccountId are terminal.
+        expect(
+            IsTerminalStorageError(
+                'Ambiguous storage account "acc-2": provider "prov-1" has multiple storage accounts and playback resolves to primary account "acc-1".',
+            ),
+        ).toBe(true);
+        expect(
+            IsTerminalStorageError(
+                'Storage account "acc-missing" was not found for Video Studio file upload.',
+            ),
+        ).toBe(true);
+        expect(
+            IsTerminalStorageError(
+                'File storage accounts exist, but no active file storage provider resolved for Video Studio upload.',
+            ),
+        ).toBe(true);
+        expect(
+            IsTerminalStorageError(
+                'Video Studio file storage configuration could not be authoritatively verified because the MJ system user is not configured.',
+            ),
+        ).toBe(true);
+        expect(IsTerminalStorageError('Transient S3 timeout')).toBe(false);
+
+        // R10-M9: Partial insert failure inside SyncArtifactFileLinks deletes earlier created links before re-throwing.
+        const { provider, savedLinks } = createMockProvider({ failSecondLinkSave: true });
+        mockRunView
+            .mockResolvedValueOnce({ Success: true, Results: [] }) // existing links
+            .mockResolvedValueOnce({ Success: true, Results: [] }) // FILE_ID_MP4 check
+            .mockResolvedValueOnce({ Success: true, Results: [] }) // FILE_ID_POSTER check (save #2 fails)
+            .mockResolvedValueOnce({ Success: true, Results: [] }); // duplicate-race recheck -> none
+
+        await expect(
+            SyncArtifactFileLinks({
+                ArtifactID: ARTIFACT_ID,
+                FileIDs: [FILE_ID_MP4, FILE_ID_POSTER],
+                ContextUser: SYSTEM_USER,
+                Provider: provider,
+            }),
+        ).rejects.toThrow(/Failed to create MJ: File Entity Record Links/i);
+
+        expect(savedLinks).toHaveLength(1);
+        expect(savedLinks[0].FileID).toBe(FILE_ID_MP4);
+        expect(savedLinks[0].Deleted).toBe(true);
     });
 });

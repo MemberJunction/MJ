@@ -441,12 +441,80 @@ async function authorizeCallerForUpload(
 
 /**
  * Returns `true` when a `StoreFile` error message represents a terminal storage authorization
- * or configuration denial where subsequent uploads in the same run will also fail (R9-M8).
+ * or configuration denial where subsequent uploads in the same run will also fail (R9-M8, R10-M6).
  */
 export function IsTerminalStorageError(message: string): boolean {
-    return /access denied|permission denied|unauthorized|not authorized|storage provider .* is inactive|system user is not configured|shares storage provider .* with another account|governed system storage uploads require/i.test(
+    return /access denied|permission denied|unauthorized|not authorized|storage provider .* is inactive|ambiguous storage account|storage account .* was not found|no active file storage|could not be authoritatively verified|system user is not configured|shares storage provider .* with another account|governed system storage uploads require/i.test(
         message,
     );
+}
+
+/**
+ * Result of {@link VerifyDurableStorageAvailable}.
+ */
+export interface DurableStorageAvailabilityResult {
+    Available: boolean;
+    AccountID?: string;
+    Reason?: string;
+}
+
+/**
+ * Pre-flight check verifying that an active, unambiguous, caller-accessible MJ File Storage
+ * account is available before paid generation or narration synthesis begins (R10-M8).
+ */
+export async function VerifyDurableStorageAvailable(input: {
+    StorageAccountID?: string;
+    ContextUser: UserInfo;
+    Provider?: IMetadataProvider;
+}): Promise<DurableStorageAvailabilityResult> {
+    const md = input.Provider ?? Metadata.Provider; // global-provider-ok: caller-supplied provider preferred; global is documented fallback
+    const systemUser = await resolveSystemUserSafe(md);
+    const configUser = systemUser ?? input.ContextUser;
+    try {
+        await FileStorageEngine.Instance.Config(false, configUser, md);
+        const accountId = await resolveTargetStorageAccountId(
+            input.StorageAccountID,
+            systemUser,
+            md,
+        );
+        if (!accountId) {
+            return {
+                Available: false,
+                Reason: 'No active MJ File Storage account is configured. Configure an active File Storage Account before running narrated Video Studio productions.',
+            };
+        }
+        const canWrite = await StorageAccessEvaluator.Instance.UserCanAccessAccount(
+            accountId,
+            input.ContextUser,
+            'Write',
+            md,
+        );
+        if (!canWrite) {
+            return {
+                Available: false,
+                Reason: `Access denied: user does not have write access to storage account "${accountId}".`,
+            };
+        }
+        const canRead = await StorageAccessEvaluator.Instance.UserCanAccessAccount(
+            accountId,
+            input.ContextUser,
+            'Read',
+            md,
+        );
+        if (!canRead) {
+            return {
+                Available: false,
+                Reason: `Access denied: user does not have read access to storage account "${accountId}".`,
+            };
+        }
+        return { Available: true, AccountID: accountId };
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return {
+            Available: false,
+            Reason: message,
+        };
+    }
 }
 
 function resolveGovernedUploadActor(
@@ -791,50 +859,77 @@ export async function SyncArtifactFileLinks(
     }
 
     const linkedFileIds: string[] = [];
-    for (const fileId of missingIds) {
-        const created = await createEntityRecordLinkInternal({
-            FileID: fileId,
-            EntityName: 'MJ: Artifacts',
-            RecordID: input.ArtifactID,
-            ContextUser: linkActor,
-            Provider: md,
-        });
-        if (created) {
-            linkedFileIds.push(fileId);
-        }
-    }
-
-    const desiredSet = new UUIDSet(desiredIds);
-    const candidateRemovals = previousIds.filter(
-        (prevId) => !desiredSet.Has(prevId) && existingByFileId.Has(prevId),
-    );
+    const createdLinks: MJFileEntityRecordLinkEntity[] = [];
     const removedFileIds: string[] = [];
-    if (candidateRemovals.length > 0) {
-        // Check all retained artifact versions (`Content` + `FileID`) AND persisted managed-link
-        // provenance (`Configuration.managedVideoFileIds`) before deleting any link (H3).
-        const { Retained: retained, Managed: managed } = await loadRetainedAndManagedArtifactFileIds(
-            input.ArtifactID,
-            desiredIds,
-            linkActor,
-            md,
+    try {
+        for (const fileId of missingIds) {
+            const created = await createEntityRecordLinkInternal({
+                FileID: fileId,
+                EntityName: 'MJ: Artifacts',
+                RecordID: input.ArtifactID,
+                ContextUser: linkActor,
+                Provider: md,
+            });
+            if (created) {
+                createdLinks.push(created);
+                linkedFileIds.push(fileId);
+            }
+        }
+
+        const desiredSet = new UUIDSet(desiredIds);
+        const candidateRemovals = previousIds.filter(
+            (prevId) => !desiredSet.Has(prevId) && existingByFileId.Has(prevId),
         );
-        for (const prevId of candidateRemovals) {
-            if (!managed.Has(prevId) || retained.Has(prevId)) {
-                continue;
+        if (candidateRemovals.length > 0) {
+            // Check all retained artifact versions (`Content` + `FileID`) AND persisted managed-link
+            // provenance (`Configuration.managedVideoFileIds`) before deleting any link (H3).
+            const { Retained: retained, Managed: managed } = await loadRetainedAndManagedArtifactFileIds(
+                input.ArtifactID,
+                desiredIds,
+                linkActor,
+                md,
+            );
+            for (const prevId of candidateRemovals) {
+                if (!managed.Has(prevId) || retained.Has(prevId)) {
+                    continue;
+                }
+                const staleLink = existingByFileId.Get(prevId);
+                if (!staleLink) {
+                    continue;
+                }
+                if (!(await staleLink.Delete())) {
+                    throw new Error(
+                        `Failed to delete stale file link "${prevId}" on artifact "${input.ArtifactID}": ${
+                            staleLink.LatestResult?.CompleteMessage ?? 'Delete() returned false'
+                        }`,
+                    );
+                }
+                removedFileIds.push(prevId);
             }
-            const staleLink = existingByFileId.Get(prevId);
-            if (!staleLink) {
-                continue;
-            }
-            if (!(await staleLink.Delete())) {
-                throw new Error(
-                    `Failed to delete stale file link "${prevId}" on artifact "${input.ArtifactID}": ${
-                        staleLink.LatestResult?.CompleteMessage ?? 'Delete() returned false'
+        }
+    } catch (error) {
+        // R10-M9: Compensate newly created links if a later insert, lookup, or delete fails so
+        // partial failures never strand unmanaged file links on the artifact.
+        for (let idx = createdLinks.length - 1; idx >= 0; idx--) {
+            const link = createdLinks[idx];
+            try {
+                const deleted = await link.Delete();
+                if (!deleted) {
+                    LogError(
+                        `VideoStudio SyncArtifactFileLinks compensation: Delete() returned false on artifact "${input.ArtifactID}": ${
+                            link.LatestResult?.CompleteMessage ?? 'unknown error'
+                        }`,
+                    );
+                }
+            } catch (compErr) {
+                LogError(
+                    `VideoStudio SyncArtifactFileLinks compensation failed deleting link on artifact "${input.ArtifactID}": ${
+                        compErr instanceof Error ? compErr.message : String(compErr)
                     }`,
                 );
             }
-            removedFileIds.push(prevId);
         }
+        throw error;
     }
 
     return {

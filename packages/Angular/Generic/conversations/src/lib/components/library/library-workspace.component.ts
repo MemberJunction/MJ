@@ -3120,7 +3120,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     await new Promise<void>((resolve) => {
       bucket!.waiters.push(resolve);
     });
-    bucket.active++;
+    // Ownership of the active slot was transferred directly by releasePosterMintSlot (R10-M14).
   }
 
   private releasePosterMintSlot(scopeKey: string): void {
@@ -3128,11 +3128,16 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     if (!bucket) {
       return;
     }
-    bucket.active = Math.max(0, bucket.active - 1);
     const next = bucket.waiters.shift();
     if (next) {
+      // Transfer slot ownership directly to the next waiter without decrementing `active`,
+      // so the concurrency cap cannot be exceeded and the bucket cannot be deleted while a
+      // waiter is resuming (R10-M14).
       next();
-    } else if (bucket.active === 0) {
+      return;
+    }
+    bucket.active = Math.max(0, bucket.active - 1);
+    if (bucket.active === 0) {
       this.posterMintSlotsByScope.delete(scopeKey);
     }
   }
@@ -3399,9 +3404,10 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     // overlapping disjoint batches like a viewer save for another card must NOT cancel each other).
     const currentScopeKey = this.getPosterScopeKey();
     if (currentScopeKey !== scopeKey || !this.ShowCardThumbnails) {
-      if (currentScopeKey !== scopeKey) {
+      if (currentScopeKey !== scopeKey && this.lastPosterScopeKey !== currentScopeKey) {
         // Clear stale posters immediately AND deduplicate replacement scheduling to AT MOST ONE
-        // refresh per scope transition even when many obsolete workers settle (R8-M4, R9-M14).
+        // refresh per scope transition; once transitioned (`lastPosterScopeKey === currentScopeKey`),
+        // late obsolete workers must NOT clear or re-trigger the new scope's posters (R8-M4, R9-M14, R10-M15).
         this.clearStalePosters();
         this.scheduleSinglePosterRefreshForScope(currentScopeKey);
       }

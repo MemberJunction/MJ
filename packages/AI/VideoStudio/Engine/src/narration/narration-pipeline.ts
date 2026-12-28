@@ -18,7 +18,7 @@ import {
     NarrationWordTiming,
     VideoGenerationSpec,
 } from '@memberjunction/video-studio-core';
-import { IsTerminalStorageError, StoreFile } from '../storage.js';
+import { IsTerminalStorageError, StoreFile, VerifyDurableStorageAvailable } from '../storage.js';
 import { BuildWebVtt } from './captions.js';
 import {
     FilmDurationBounds,
@@ -75,6 +75,11 @@ export interface NarrationOptions {
      * every line before TTS on top of the built-in defaults; captions keep the original text.
      */
     PronunciationNotes?: string;
+    /**
+     * When `true`, verifies an active caller-accessible MJ File Storage account before invoking
+     * paid TTS synthesis and fails with `StorageUnavailable` if none is configured (R10-M8).
+     */
+    RequireDurableStorage?: boolean;
 }
 
 /**
@@ -322,6 +327,16 @@ async function synthesizeAndStoreLine(
     }
 
     if (!fileId) {
+        if (options.RequireDurableStorage) {
+            issues.push({
+                Code: 'ClipStoreFailed',
+                Severity: 'Error',
+                LineKey: line.Key,
+                BeatKey: line.BeatKey,
+                Message: `Narration clip for line "${line.Key}" could not be durably stored because no active MJ File Storage account resolved.`,
+            });
+            return true;
+        }
         issues.push({
             Code: 'ClipNotStored',
             Severity: 'Warning',
@@ -398,6 +413,28 @@ export async function RunNarrationPipeline(
 
     const issues: NarrationIssue[] = [];
     const clips: NarrationClip[] = [];
+
+    if (options.RequireDurableStorage) {
+        const storageStatus = await VerifyDurableStorageAvailable({
+            StorageAccountID: options.StorageAccountID,
+            ContextUser: options.ContextUser,
+            Provider: options.Provider,
+        });
+        if (!storageStatus.Available) {
+            issues.push({
+                Code: 'StorageUnavailable',
+                Severity: 'Error',
+                Message:
+                    storageStatus.Reason ??
+                    'Durable MJ File Storage is required for narrated Video Studio productions.',
+            });
+            return {
+                Spec: specCopy,
+                Clips: clips,
+                Issues: issues,
+            };
+        }
+    }
 
     const modelId = await resolvePinnedModelId(narration.Provider, options);
     if (!modelId) {

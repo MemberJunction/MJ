@@ -21,6 +21,7 @@ import {
     RunViewParams,
     RunViewResult,
     type TransactionGroupBase,
+    type TransactionItem,
     UserInfo,
     WellKnownUserSource
 } from '@memberjunction/core';
@@ -1550,7 +1551,8 @@ export async function CascadeDeleteArtifactGuestShareLinks(
     extraFilter: string,
     actor: UserInfo | undefined,
     filterParameters?: RunViewParameters,
-    transactionGroup?: TransactionGroupBase | null
+    transactionGroup?: TransactionGroupBase | null,
+    queuedItemsOut?: TransactionItem[]
 ): Promise<{ Success: boolean; ErrorMessage?: string }> {
     if (!provider || typeof (provider as { RunView?: object }).RunView !== 'function') {
         return { Success: true };
@@ -1592,7 +1594,15 @@ export async function CascadeDeleteArtifactGuestShareLinks(
                         if (transactionGroup) {
                             inviteEntity.TransactionGroup = transactionGroup;
                         }
+                        const beforeInviteItems = transactionGroup
+                            ? new Set(transactionGroup.GetPendingItemsForEntity(inviteEntity))
+                            : null;
                         const savedInvite = await inviteEntity.Save();
+                        if (savedInvite && transactionGroup && beforeInviteItems && queuedItemsOut) {
+                            for (const item of transactionGroup.GetPendingItemsForEntity(inviteEntity)) {
+                                if (!beforeInviteItems.has(item)) queuedItemsOut.push(item);
+                            }
+                        }
                         if (!savedInvite) {
                             const msg =
                                 inviteEntity.LatestResult?.CompleteMessage ??
@@ -1618,7 +1628,15 @@ export async function CascadeDeleteArtifactGuestShareLinks(
                 if (transactionGroup) {
                     linkEntity.TransactionGroup = transactionGroup;
                 }
+                const beforeLinkItems = transactionGroup
+                    ? new Set(transactionGroup.GetPendingItemsForEntity(linkEntity))
+                    : null;
                 const deleted = await linkEntity.Delete();
+                if (deleted && transactionGroup && beforeLinkItems && queuedItemsOut) {
+                    for (const item of transactionGroup.GetPendingItemsForEntity(linkEntity)) {
+                        if (!beforeLinkItems.has(item)) queuedItemsOut.push(item);
+                    }
+                }
                 if (!deleted) {
                     const msg = linkEntity.LatestResult?.Message ?? `Failed to delete referencing guest share link '${row.ID}'.`;
                     return { Success: false, ErrorMessage: msg };
@@ -1638,7 +1656,8 @@ export async function CascadeDeleteArtifactVersionAttributes(
     provider: IMetadataProvider | null,
     artifactVersionId: string,
     actor: UserInfo | undefined,
-    transactionGroup?: TransactionGroupBase | null
+    transactionGroup?: TransactionGroupBase | null,
+    queuedItemsOut?: TransactionItem[]
 ): Promise<{ Success: boolean; ErrorMessage?: string }> {
     if (
         !provider ||
@@ -1681,7 +1700,15 @@ export async function CascadeDeleteArtifactVersionAttributes(
                 if (transactionGroup) {
                     attrEntity.TransactionGroup = transactionGroup;
                 }
+                const beforeAttrItems = transactionGroup
+                    ? new Set(transactionGroup.GetPendingItemsForEntity(attrEntity))
+                    : null;
                 const deleted = await attrEntity.Delete();
+                if (deleted && transactionGroup && beforeAttrItems && queuedItemsOut) {
+                    for (const item of transactionGroup.GetPendingItemsForEntity(attrEntity)) {
+                        if (!beforeAttrItems.has(item)) queuedItemsOut.push(item);
+                    }
+                }
                 if (!deleted) {
                     const msg =
                         attrEntity.LatestResult?.CompleteMessage ??

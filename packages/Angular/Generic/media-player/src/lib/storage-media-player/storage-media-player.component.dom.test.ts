@@ -591,6 +591,102 @@ describe('MJStorageMediaPlayerComponent — streaming-URL resolution', () => {
       'http://localhost:4000/media/CAPTIONS-2?token=c2',
     );
   });
+
+  it('drops stale captions if CaptionsFileID is cleared mid-resolution, coalesces scope restarts without duplicate mints, and resets recovery state on principal switch (Round 10 M16 + M17 + M18)', async () => {
+    // R10-M16: Clearing CaptionsFileID during initial resolution MUST NOT attach the old caption track.
+    let resolveVideo!: (val: unknown) => void;
+    let resolveCaps!: (val: unknown) => void;
+    const provider1 = {
+      Entities: [],
+      EntityByName: () => undefined,
+      CurrentUser: new UserInfo(undefined, { ID: 'user-a', Name: 'User A', Email: 'a@example.com' }),
+      ExecuteGQL: vi.fn((_q: string, vars: { fileId: string }) => {
+        if (vars.fileId === 'FILE-M16') {
+          return new Promise((r) => {
+            resolveVideo = r;
+          });
+        }
+        return new Promise((r) => {
+          resolveCaps = r;
+        });
+      }),
+    } as Partial<StubMediaProvider> as StubMediaProvider;
+
+    const f1 = renderComponentFixture(MJStorageMediaPlayerComponent, {
+      inputs: { Provider: provider1, FileID: 'FILE-M16', CaptionsFileID: 'CAPS-M16' },
+    });
+    await flush();
+    // Clear CaptionsFileID while the initial Promise.all is still in flight:
+    f1.componentInstance.CaptionsFileID = null;
+    resolveVideo({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: 'http://localhost:4000/media/FILE-M16?token=v1',
+        MimeType: 'video/mp4',
+      },
+    });
+    resolveCaps({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: 'http://localhost:4000/media/CAPS-M16?token=c1',
+        MimeType: 'text/vtt',
+      },
+    });
+    await flush();
+    expect(f1.componentInstance.ResolvedTracks).toHaveLength(1);
+    expect(f1.componentInstance.ResolvedTracks[0].CaptionsUrl).toBeUndefined();
+
+    // R10-M18: Principal switch resets _resumeAtMs and _mediaErrorRetryCount so next principal starts fresh and can recover!
+    f1.componentInstance.OnPlayerMediaError(5321);
+    expect(f1.componentInstance.EffectiveStartAtMs).toBe(5321);
+    await flush();
+    provider1.ExecuteGQL.mockImplementation(async (_q: string, vars: { fileId: string }) => ({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${vars.fileId}?u=${provider1.CurrentUser?.ID ?? 'anon'}`,
+        MimeType: vars.fileId.startsWith('POSTER') ? 'image/png' : vars.fileId.startsWith('CAPS') ? 'text/vtt' : 'video/mp4',
+      },
+    }));
+    provider1.CurrentUser = new UserInfo(undefined, { ID: 'user-b', Name: 'User B', Email: 'b@example.com' });
+    f1.changeDetectorRef.markForCheck();
+    f1.detectChanges();
+    await flush();
+    expect(f1.componentInstance.EffectiveStartAtMs).toBeNull();
+    // Next principal gets a fresh error-recovery budget (must trigger a re-mint on its first media error):
+    const callsBeforeBError = provider1.ExecuteGQL.mock.calls.length;
+    f1.componentInstance.OnPlayerMediaError(1200);
+    await flush();
+    expect(provider1.ExecuteGQL.mock.calls.length).toBeGreaterThan(callsBeforeBError);
+
+    // R10-M17: Replacing Provider with FileID + PosterFileID + CaptionsFileID mints each URL ONCE (not twice)!
+    const provider2 = {
+      Entities: [],
+      EntityByName: () => undefined,
+      CurrentUser: new UserInfo(undefined, { ID: 'user-c', Name: 'User C', Email: 'c@example.com' }),
+      ExecuteGQL: vi.fn(async (_q: string, vars: { fileId: string }) => ({
+        CreateMediaAccessToken: {
+          Success: true,
+          Url: `http://localhost:4000/media/${vars.fileId}?p=2`,
+          MimeType: vars.fileId.startsWith('POSTER') ? 'image/png' : vars.fileId.startsWith('CAPS') ? 'text/vtt' : 'video/mp4',
+        },
+      })),
+    } as Partial<StubMediaProvider> as StubMediaProvider;
+
+    const f2 = renderComponentFixture(MJStorageMediaPlayerComponent, {
+      inputs: {
+        Provider: provider1,
+        FileID: 'VIDEO-M17',
+        PosterFileID: 'POSTER-M17',
+        CaptionsFileID: 'CAPS-M17',
+      },
+    });
+    await flush();
+    provider2.ExecuteGQL.mockClear();
+    f2.componentRef.setInput('Provider', provider2);
+    f2.detectChanges();
+    await flush();
+    expect(provider2.ExecuteGQL).toHaveBeenCalledTimes(3);
+  });
 });
 
 

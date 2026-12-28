@@ -6825,7 +6825,10 @@ export abstract class BaseEntity<T = unknown> {
                                 .filter((t) => t.OperationType !== 'Delete')
                                 .at(-1);
                             const saveNotifSub = this.TransactionGroup.TransactionNotifications$.subscribe(({ success, results, error }) => {
-                                saveNotifSub.unsubscribe();
+                                if (success) {
+                                    // Unsubscribe only upon terminal commit so Submit(true) retries still finalize (R10-H5).
+                                    saveNotifSub.unsubscribe();
+                                }
                                 const transItem = success && results
                                     ? (latestQueuedSaveItem
                                           ? results.find(r => r.Transaction === latestQueuedSaveItem)
@@ -10084,8 +10087,9 @@ export abstract class BaseEntity<T = unknown> {
                             .filter((t) => t.OperationType === 'Delete')
                             .at(-1);
                         const deleteNotifSub = this.TransactionGroup.TransactionNotifications$.subscribe(({ success, results, error }) => {
-                            deleteNotifSub.unsubscribe();
                             if (success) {
+                                // Unsubscribe only upon terminal commit so Submit(true) retries still finalize (R10-H5).
+                                deleteNotifSub.unsubscribe();
                                 // Only finalize if this entity's Delete actually executed (not cancelled/pruned — R9-M1).
                                 if (results) {
                                     const matchedDelete = latestQueuedDeleteItem

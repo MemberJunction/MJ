@@ -1376,4 +1376,162 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     await flushAsync();
     expect(executeGqlMock.mock.calls.length).toBe(callsAtDestroy);
   });
+
+  it('enforces the 6-request poster concurrency cap across simultaneous releases and prevents late scope-A workers from wiping scope-B posters (Round 10 M14 + M15)', async () => {
+    const posterIds = Array.from({ length: 10 }, (_, idx) =>
+      `bbbbbbbb-0000-4000-8000-0000000000${String(idx + 1).padStart(2, '0')}`,
+    );
+    const items = posterIds.map((posterId, idx) => ({
+      ArtifactID: `art-cap-${idx}`,
+      Name: `Video ${idx}`,
+      Type: 'Video Production',
+      LatestVersionID: `ver-cap-${idx}`,
+      LatestVersionNumber: 1,
+      Configuration: JSON.stringify({ posterFileId: posterId }),
+    }));
+
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(
+      async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
+        paramsList.map((params) => {
+          if (params.EntityName === 'MJ: Artifact Versions') {
+            return {
+              Success: true,
+              Results: items.map((item) => ({
+                ID: item.LatestVersionID,
+                ArtifactID: item.ArtifactID,
+                VersionNumber: 1,
+                Configuration: item.Configuration,
+                ContentMode: 'Inline',
+                Content: '{}',
+                __mj_UpdatedAt: new Date('2026-12-28T00:00:00Z'),
+              })),
+              RowCount: items.length,
+              TotalRowCount: items.length,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          if (params.EntityName === 'MJ: Artifacts') {
+            return {
+              Success: true,
+              Results: items.map((item) => ({
+                ID: item.ArtifactID,
+                Name: item.Name,
+                Type: item.Type,
+                TypeID: 'type-vp',
+                UserID: TEST_USER.ID,
+                EnvironmentID: 'env-1',
+                __mj_UpdatedAt: new Date('2026-12-28T00:00:00Z'),
+              })),
+              RowCount: items.length,
+              TotalRowCount: items.length,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+        }),
+    );
+
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed();
+
+    let inFlightCount = 0;
+    let maxInFlightCount = 0;
+    const pendingByCall: Array<{ fileId: string; userId: string; resolve: (val: unknown) => void }> = [];
+    const executeGqlMock = vi.fn((_q: string, vars: { fileId: string }) => {
+      const userId = (provider as { CurrentUser?: { ID?: string } }).CurrentUser?.ID ?? 'anon';
+      inFlightCount++;
+      maxInFlightCount = Math.max(maxInFlightCount, inFlightCount);
+      return new Promise((resolve) => {
+        pendingByCall.push({
+          fileId: vars.fileId,
+          userId,
+          resolve: (val) => {
+            inFlightCount--;
+            resolve(val);
+          },
+        });
+      });
+    });
+
+    const provider = {
+      Entities: [],
+      EntityByName: () => undefined,
+      CurrentUser: new UserInfo(undefined, { ID: 'scope-a-user', Name: 'Scope A', Email: 'a@example.com' }),
+      ExecuteGQL: executeGqlMock,
+    } as Partial<IMetadataProvider> & { ExecuteGQL: typeof executeGqlMock; CurrentUser: UserInfo } as IMetadataProvider & {
+      ExecuteGQL: typeof executeGqlMock;
+      CurrentUser: UserInfo;
+    };
+
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    fixture.detectChanges();
+    await flushAsync();
+
+    // R10-M14: Only 6 requests in flight simultaneously; resolving all 6 simultaneously must never exceed 6!
+    expect(maxInFlightCount).toBe(6);
+    const firstBatch = pendingByCall.splice(0, 6);
+    for (const entry of firstBatch) {
+      entry.resolve({
+        CreateMediaAccessToken: {
+          Success: true,
+          Url: `http://localhost:4000/media/${entry.fileId}?u=${entry.userId}`,
+          MimeType: 'image/png',
+          ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      });
+    }
+    await flushAsync();
+    expect(maxInFlightCount).toBe(6);
+    expect(pendingByCall.length).toBe(4);
+
+    // R10-M15: Switch to scope B while scope-A's remaining 4 requests are still pending!
+    provider.CurrentUser = new UserInfo(undefined, { ID: 'scope-b-user', Name: 'Scope B', Email: 'b@example.com' });
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    await flushAsync();
+
+    // Resolve scope B's posters first so scope B cards have their valid URLs:
+    const scopeBCalls = pendingByCall.filter((c) => c.userId === 'scope-b-user');
+    expect(scopeBCalls.length).toBeGreaterThan(0);
+    for (const bCall of scopeBCalls) {
+      bCall.resolve({
+        CreateMediaAccessToken: {
+          Success: true,
+          Url: `http://localhost:4000/media/${bCall.fileId}?u=scope-b`,
+          MimeType: 'image/png',
+          ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      });
+    }
+    await flushAsync();
+    const resolvedScopeBCountBeforeLateA = comp.AllItems.filter((item) => item.PosterUrl?.includes('u=scope-b')).length;
+    expect(resolvedScopeBCountBeforeLateA).toBeGreaterThan(0);
+
+    // Now let the late scope-A requests settle — they MUST NOT wipe scope B's posters or trigger extra scope-B mints!
+    const callsBeforeLateA = executeGqlMock.mock.calls.length;
+    const lateScopeACalls = pendingByCall.filter((c) => c.userId === 'scope-a-user');
+    for (const aCall of lateScopeACalls) {
+      aCall.resolve({
+        CreateMediaAccessToken: {
+          Success: true,
+          Url: `http://localhost:4000/media/${aCall.fileId}?u=scope-a-late`,
+          MimeType: 'image/png',
+          ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      });
+    }
+    await flushAsync();
+    expect(comp.AllItems.filter((item) => item.PosterUrl?.includes('u=scope-b')).length).toBe(
+      resolvedScopeBCountBeforeLateA,
+    );
+    expect(executeGqlMock.mock.calls.length).toBe(callsBeforeLateA);
+    fixture.destroy();
+  });
 });

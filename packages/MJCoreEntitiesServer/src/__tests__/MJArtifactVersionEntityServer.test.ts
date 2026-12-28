@@ -2686,6 +2686,88 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
         MarkTrustedCompactionVersionSave(ent);
         expect(await ent.Save()).toBe(false);
         expect(failedGroup.GetPendingItemsForEntity(ent)).toHaveLength(0);
+
+        // Round 10 H3, H4, H6: Failed replacement save preserves concurrent sibling AND previously
+        // accepted link insert; external CancelPendingTransaction(ent) cancels dependent link inserts!
+        for (const cancel of [true, false]) {
+            const g = new (class extends TransactionGroupBase {
+                protected async HandleSubmit(): Promise<TransactionResult[]> {
+                    return [];
+                }
+            })();
+
+            const b = '19999999-9999-4999-8999-999999999999';
+            const before = JSON.stringify({
+                Output: { PosterFileID: mp4FileId, CaptionsFileID: b },
+            });
+            const oldLink = { FileID: b, Delete: async () => false };
+
+            vi.spyOn(provider, 'RunView').mockImplementation(async (p) => ({
+                Success: true,
+                Results:
+                    p.EntityName === 'MJ: File Entity Record Links'
+                        ? [oldLink]
+                        : p.EntityName === 'MJ: Files'
+                          ? [{ ID: mp4FileId }, { ID: b }]
+                          : p.EntityName === 'MJ: Artifacts'
+                            ? [{ Type: 'Video Production' }]
+                            : [],
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+            }));
+
+            await ent.LoadFromData(
+                {
+                    ID: versionId,
+                    ArtifactID: artifactId,
+                    VersionNumber: 1,
+                    Content: before,
+                    Configuration: JSON.stringify({ managedVideoFileIds: [b] }),
+                },
+                true,
+            );
+
+            ent.TransactionGroup = g;
+            const linkRow = new MJArtifactVersionEntityServer(versionMeta);
+            vi.spyOn(linkRow, 'NewRecord').mockReturnValue(true);
+            vi.spyOn(linkRow, 'Save').mockImplementation(async () => {
+                g.AddTransaction(
+                    new TransactionItem(linkRow, 'Create', 'LINK', {}, {}, () => {}),
+                );
+                return true;
+            });
+            vi.mocked(provider.GetEntityObject).mockResolvedValue(linkRow);
+
+            const save = (content: string) => {
+                ent.Content = content;
+                MarkTrustedCompactionVersionSave(ent);
+                return ent.Save();
+            };
+
+            expect(await save(before + ' ')).toBe(true);
+            const sibling = new MJArtifactVersionEntityServer(versionMeta);
+
+            oldLink.Delete = async () => {
+                g.AddTransaction(
+                    new TransactionItem(sibling, 'Update', 'SIBLING', {}, {}, () => {}),
+                );
+                return false;
+            };
+
+            if (cancel) {
+                expect(g.CancelPendingTransaction(ent)).toBe(true);
+                expect(g.GetPendingItemsForEntity(linkRow)).toHaveLength(0);
+                g.Abort();
+                continue;
+            }
+
+            expect(await save('{}')).toBe(false);
+            expect(g.GetPendingItemsForEntity(sibling)).toHaveLength(1);
+            expect(g.GetPendingItemsForEntity(linkRow)).toHaveLength(1);
+            g.Abort();
+        }
     });
 
     it('validates persisted before-image and parent artifact BEFORE cascading deletes on version Delete() (Round 3 H2 + M1)', async () => {

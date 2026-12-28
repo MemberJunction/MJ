@@ -31,7 +31,6 @@ import { ResolveVideoStudioSettings } from '../settings.js';
 import {
     GetEphemeralFileMetadata,
     IsEphemeralFileID,
-    StoreEphemeralFile,
 } from '../storage.js';
 
 const NEVER_INVENT_ESCALATION_NOTE =
@@ -610,40 +609,47 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                 CancellationToken: params.cancellationToken,
                 APIKeys: params.apiKeys,
                 CredentialScope: params.CredentialScope,
+                RequireDurableStorage: true,
             });
 
+            // R10-M8: Never promote unstored narration clips into ephemeral `inline:` IDs because
+            // Gate G6 requires durable MJ: Files UUIDs for narration clips and sidecar captions.
             const narrationLines = Array.isArray(narrationResult.Spec.Audio?.Narration?.Script)
                 ? narrationResult.Spec.Audio.Narration.Script
                 : [];
-            for (const line of narrationLines) {
-                if (!line.AudioFileID?.trim()) {
-                    const clip = narrationResult.Clips.find((c) => c.LineKey === line.Key);
-                    if (clip && clip.Data && clip.Data.byteLength > 0) {
-                        const ephemeralId = StoreEphemeralFile(
-                            Buffer.from(clip.Data),
-                            clip.MimeType || 'audio/mpeg',
-                            `narration-${line.Key}.mp3`,
-                        );
-                        line.AudioFileID = ephemeralId;
-                        clip.FileID = ephemeralId;
-                    }
-                }
-            }
-
-            const hasUnresolvedClip = narrationLines.some((line) => !line.AudioFileID?.trim());
+            const hasUnresolvedClip = narrationLines.some(
+                (line) => !line.AudioFileID?.trim() || IsEphemeralFileID(line.AudioFileID),
+            );
+            const requiresDurableSidecarCaptions =
+                narrationLines.length > 0 && narrationResult.Spec.Audio?.Captions === 'Sidecar';
+            const missingDurableSidecarCaptions =
+                requiresDurableSidecarCaptions &&
+                (!narrationResult.CaptionsFileID?.trim() ||
+                    IsEphemeralFileID(narrationResult.CaptionsFileID));
             const hasNarrationFailure =
                 narrationResult.Issues.some((issue) => issue.Severity === 'Error') ||
                 (hasUnresolvedClip &&
-                    narrationResult.Issues.some((issue) => issue.Code === 'ClipNotStored'));
+                    narrationResult.Issues.some(
+                        (issue) => issue.Code === 'ClipNotStored' || issue.Code === 'StorageUnavailable',
+                    )) ||
+                missingDurableSidecarCaptions;
             if (hasNarrationFailure) {
-                const message = formatPreProductionFailureMessage(
-                    'Narration',
-                    narrationResult.Issues,
-                );
+                const failureIssues = [...narrationResult.Issues];
+                if (
+                    missingDurableSidecarCaptions &&
+                    !failureIssues.some((i) => i.Code === 'CaptionsStoreFailed' || i.Code === 'StorageUnavailable')
+                ) {
+                    failureIssues.push({
+                        Code: 'CaptionsNotStored',
+                        Severity: 'Error',
+                        Message: 'Sidecar captions could not be durably stored in MJ Storage.',
+                    });
+                }
+                const message = formatPreProductionFailureMessage('Narration', failureIssues);
                 await finishStep(
                     currentStep,
                     false,
-                    { Issues: narrationResult.Issues },
+                    { Issues: failureIssues },
                     message,
                 );
                 currentStep = null;
@@ -656,14 +662,9 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                 workingSpec.Film.DurationSeconds = narrationResult.Spec.Film.DurationSeconds;
             }
             const effectiveCaptionsFileId =
-                narrationResult.CaptionsFileID ??
-                (narrationResult.CaptionsVtt?.trim() && workingSpec.Audio.Captions !== 'None'
-                    ? StoreEphemeralFile(
-                          Buffer.from(narrationResult.CaptionsVtt, 'utf8'),
-                          'text/vtt',
-                          'captions.vtt',
-                      )
-                    : undefined);
+                narrationResult.CaptionsFileID && !IsEphemeralFileID(narrationResult.CaptionsFileID)
+                    ? narrationResult.CaptionsFileID
+                    : undefined;
             if (effectiveCaptionsFileId && workingSpec.Audio.Captions !== 'None') {
                 const existingRenderMeta = workingSpec.Output?.RenderMetadata ?? {
                     Renderer: 'HyperFrames' as const,

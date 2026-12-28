@@ -1,6 +1,7 @@
 import { ParseWorkflowDraftContent } from '@memberjunction/ai-core-plus';
 import { HasWorkflowDraftRolePrivilege, IsWorkflowReceipt } from './MJRecordArtifactEntityServer.server';
 import {
+    CancelVersionDependentLinksInGroup,
     HasPendingVideoProductionVersionInGroup,
     IsVideoProductionArtifact,
     PrepareVideoProductionVersionSaveConfig,
@@ -26,6 +27,7 @@ import {
     RunView,
     RunViewParams,
     RunViewResult,
+    TransactionItem,
     UserInfo,
     WellKnownUserSource
 } from '@memberjunction/core';
@@ -70,6 +72,12 @@ import {
 } from './ArtifactSecurityHookHelpers';
 
 export const ARTIFACT_VERSION_SAVED_EVENT_CODE = 'MJ_ARTIFACT_VERSION_SAVED';
+
+/**
+ * Tracks version TransactionItems that were intentionally replaced by a newer same-entity save
+ * (coalesced) so their external-cancellation hook does not cascade-cancel dependent links.
+ */
+const coalescedVersionTxItems = new WeakSet<TransactionItem>();
 
 export interface ArtifactVersionSavedEventPayload {
     ArtifactID: string;
@@ -1215,16 +1223,16 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                 (ownVideoTx || group) && this.hasInitializedFields() ? this.CaptureSaveRollbackSnapshot() : null;
             const priorPendingItems =
                 hasPendingVideoVersionInGroup && group ? group.GetPendingItemsForEntity(this) : [];
-            const beforeAllGroupItems = group ? new Set(group.GetAllPendingItemsSnapshot()) : null;
+            const beforeOwnEntityItems = group ? new Set(group.GetPendingItemsForEntity(this)) : null;
             const beforeGroupLinkState =
                 group && IsValidUUID(this.ArtifactID) ? SnapshotGroupArtifactTxState(group, this.ArtifactID) : null;
+            const operationOwnedItems: TransactionItem[] = [];
             const rollbackFailedGroupSave = (): void => {
-                if (group && beforeAllGroupItems) {
-                    const addedItems = group
-                        .GetAllPendingItemsSnapshot()
-                        .filter((item) => !beforeAllGroupItems.has(item));
-                    if (addedItems.length > 0) {
-                        group.CancelPendingItems(addedItems, false);
+                if (group) {
+                    // R10-H3: Cancel ONLY items owned by this failed Save() + its link reconciliation
+                    // so unrelated concurrent sibling items queued in the same group survive intact.
+                    if (operationOwnedItems.length > 0) {
+                        group.CancelPendingItems(operationOwnedItems, false);
                     }
                     if (IsValidUUID(this.ArtifactID)) {
                         RestoreGroupArtifactTxState(group, this.ArtifactID, beforeGroupLinkState);
@@ -1245,7 +1253,8 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
             );
 
             let saveResult = false;
-            let queuedVersionTxItem: ReturnType<typeof group.GetPendingItemsForEntity>[number] | undefined;
+            let queuedVersionTxItem: TransactionItem | undefined;
+            const createdLinkTxItems: TransactionItem[] = [];
             try {
                 if (isCompleteGroupedReversal) {
                     saveResult = true;
@@ -1253,10 +1262,11 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     saveResult = await super.Save(options);
                 }
 
-                if (saveResult && group && beforeAllGroupItems) {
+                if (saveResult && group && beforeOwnEntityItems) {
                     const newlyQueuedForEntity = group
                         .GetPendingItemsForEntity(this)
-                        .filter((item) => !beforeAllGroupItems.has(item));
+                        .filter((item) => !beforeOwnEntityItems.has(item));
+                    operationOwnedItems.push(...newlyQueuedForEntity);
                     queuedVersionTxItem = newlyQueuedForEntity.at(-1);
                 }
 
@@ -1276,13 +1286,20 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                         PreVerifiedAuthorizedFileIDs: preVerifiedVideoFileIDs,
                         InternalVersionQueryGuard: (q) => getGlobalWeakSet(GLOBAL_KEY_INTERNAL_VERSION_PARAMS).add(q),
                     });
+                    if (reconcileResult.CreatedTxItems?.length) {
+                        operationOwnedItems.push(...reconcileResult.CreatedTxItems);
+                        createdLinkTxItems.push(...reconcileResult.CreatedTxItems);
+                    }
+                    if (reconcileResult.DeletedTxItems?.length) {
+                        operationOwnedItems.push(...reconcileResult.DeletedTxItems);
+                    }
                     if (!reconcileResult.Success) {
                         if (ownVideoTx) {
                             await ownVideoTx.Rollback();
                             this.RestoreSaveRollbackSnapshot(preSaveSnapshot);
                         } else {
-                            // R9-H3: Cancel every newly queued statement & restore group link state
-                            // so a failed grouped Save() leaves no executable pending statement.
+                            // R9-H3 / R10-H3 / R10-H4: Cancel ONLY this failed operation's items
+                            // and restore group link state while preserving prior accepted work & siblings.
                             rollbackFailedGroupSave();
                         }
                         return this.recordPermissionFailure(
@@ -1293,9 +1310,33 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                 }
 
                 if (saveResult && priorPendingItems.length > 0 && group) {
-                    // Coalesce superseded queued version update(s) ONLY AFTER the replacement
-                    // save and file-link reconciliation both succeeded (R8-H1, R9-H1, R9-H3).
+                    // Mark superseded items as coalesced so their external-cancellation link-cleanup
+                    // hooks do not undo the replacement save's reconciled links (R10-H6).
+                    for (const priorItem of priorPendingItems) {
+                        coalescedVersionTxItems.add(priorItem);
+                    }
                     group.CancelPendingItems(priorPendingItems, false);
+                }
+
+                if (saveResult && queuedVersionTxItem && group && createdLinkTxItems.length > 0 && IsValidUUID(this.ArtifactID)) {
+                    // R10-H6: If an external caller cancels this version transaction directly, also
+                    // cancel dependent link Create items not required by another pending version.
+                    const capturedGroup = group;
+                    const capturedArtifactId = this.ArtifactID;
+                    const capturedVersionId = this.safeReadId();
+                    const capturedItem = queuedVersionTxItem;
+                    const capturedLinkItems = [...createdLinkTxItems];
+                    capturedItem.AddCancelHook(() => {
+                        if (coalescedVersionTxItems.has(capturedItem)) {
+                            return;
+                        }
+                        CancelVersionDependentLinksInGroup(
+                            capturedGroup,
+                            capturedArtifactId,
+                            capturedVersionId,
+                            capturedLinkItems,
+                        );
+                    });
                 }
 
                 if (ownVideoTx) {
@@ -1359,10 +1400,11 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     if (group?.TransactionNotifications$) {
                         const targetItem = queuedVersionTxItem;
                         const subscription = group.TransactionNotifications$.subscribe(notification => {
-                            subscription.unsubscribe();
                             if (!notification.success) {
+                                // Keep subscription alive across failed attempts so Submit(true) retries still publish (R10-H5).
                                 return;
                             }
+                            subscription.unsubscribe();
                             // Only publish if this exact TransactionItem executed (not superseded/cancelled — R9-M2).
                             if (targetItem && notification.results && !notification.results.some((r) => r.Transaction === targetItem)) {
                                 return;
@@ -1697,18 +1739,17 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                 : null;
         const preDeleteSnapshot =
             (ownDeleteTx || deleteGroup) && this.hasInitializedFields() ? this.CaptureSaveRollbackSnapshot() : null;
-        const beforeDeleteGroupItems = deleteGroup ? new Set(deleteGroup.GetAllPendingItemsSnapshot()) : null;
+        const beforeOwnDeleteItems = deleteGroup ? new Set(deleteGroup.GetPendingItemsForEntity(this)) : null;
         const beforeDeleteGroupLinkState =
             deleteGroup && IsValidUUID(artifactIdForCleanup)
                 ? SnapshotGroupArtifactTxState(deleteGroup, artifactIdForCleanup)
                 : null;
+        const deleteOwnedItems: TransactionItem[] = [];
         const rollbackFailedGroupDelete = (): void => {
-            if (deleteGroup && beforeDeleteGroupItems) {
-                const addedItems = deleteGroup
-                    .GetAllPendingItemsSnapshot()
-                    .filter((item) => !beforeDeleteGroupItems.has(item));
-                if (addedItems.length > 0) {
-                    deleteGroup.CancelPendingItems(addedItems, false);
+            if (deleteGroup) {
+                // R10-H3: Cancel ONLY items owned by this failed Delete() + its cascades/cleanup.
+                if (deleteOwnedItems.length > 0) {
+                    deleteGroup.CancelPendingItems(deleteOwnedItems, false);
                 }
                 if (IsValidUUID(artifactIdForCleanup)) {
                     RestoreGroupArtifactTxState(deleteGroup, artifactIdForCleanup, beforeDeleteGroupLinkState);
@@ -1723,7 +1764,8 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     'ArtifactVersionID=@artifactVersionId',
                     actor,
                     { artifactVersionId: versionIdForCascade },
-                    deleteGroup ?? null
+                    deleteGroup ?? null,
+                    deleteOwnedItems
                 );
                 if (!cascadeRes.Success) {
                     if (ownDeleteTx) {
@@ -1741,7 +1783,8 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     provider,
                     versionIdForCascade,
                     actor,
-                    deleteGroup ?? null
+                    deleteGroup ?? null,
+                    deleteOwnedItems
                 );
                 if (!attrCascadeRes.Success) {
                     if (ownDeleteTx) {
@@ -1758,6 +1801,13 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
             }
 
             const deleted = await super.Delete(options);
+            if (deleted && deleteGroup && beforeOwnDeleteItems) {
+                for (const item of deleteGroup.GetPendingItemsForEntity(this)) {
+                    if (!beforeOwnDeleteItems.has(item)) {
+                        deleteOwnedItems.push(item);
+                    }
+                }
+            }
             if (deleted && needsVideoDeleteCleanup && provider) {
                 const cleanupResult = await ReconcileVideoProductionArtifactFileLinks({
                     ArtifactID: artifactIdForCleanup,
@@ -1771,6 +1821,12 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     TransactionGroup: deleteGroup ?? null,
                     InternalVersionQueryGuard: (q) => getGlobalWeakSet(GLOBAL_KEY_INTERNAL_VERSION_PARAMS).add(q),
                 });
+                if (cleanupResult.CreatedTxItems?.length) {
+                    deleteOwnedItems.push(...cleanupResult.CreatedTxItems);
+                }
+                if (cleanupResult.DeletedTxItems?.length) {
+                    deleteOwnedItems.push(...cleanupResult.DeletedTxItems);
+                }
                 if (!cleanupResult.Success) {
                     if (ownDeleteTx) {
                         await ownDeleteTx.Rollback();

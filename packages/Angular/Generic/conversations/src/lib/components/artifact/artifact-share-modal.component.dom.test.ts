@@ -892,7 +892,8 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     await flushMicrotasks();
     expect(f.componentInstance.GuestLinks.map((l) => l.ID)).toEqual(['link-existing-1', 'link-newer-2']);
 
-    // R9-M11: Successful revocation invalidates any earlier in-flight LoadGuestShareLinks so it cannot resurrect the row!
+    // R9-M11 + R10-M11: Successful revocation invalidates any earlier in-flight LoadGuestShareLinks
+    // so it cannot resurrect the row AND clears IsLoadingGuestLinks so the spinner never gets stuck!
     let resolvePreRevokeList!: (val: { ListArtifactGuestShareLinks: { Success: boolean; Links: MockGuestShareLinkSummary[] } }) => void;
     mockProvider.ExecuteGQL.mockImplementationOnce(
       () =>
@@ -905,19 +906,26 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
       Output: { LinkID: 'link-newer-2', Revoked: true },
     });
     const staleListPromise = f.componentInstance.LoadGuestShareLinks();
+    expect(f.componentInstance.IsLoadingGuestLinks).toBe(true);
     await f.componentInstance.RevokeGuestShareLink(f.componentInstance.GuestLinks.find((l) => l.ID === 'link-newer-2')!);
+    expect(f.componentInstance.IsLoadingGuestLinks).toBe(false);
     resolvePreRevokeList({
       ListArtifactGuestShareLinks: { Success: true, Links: [...activeLinks, newRow] },
     });
     await staleListPromise;
+    expect(f.componentInstance.IsLoadingGuestLinks).toBe(false);
     expect(f.componentInstance.GuestLinks.map((l) => l.ID)).toEqual(['link-existing-1']);
 
-    // R9-M12: Reopening after an in-place principal change while closed clears draft form fields (SelectedUser, GuestLinkLabel)!
+    // R9-M12 + R10-M12: Reopening after an in-place principal change clears draft form fields AND
+    // reloads permissions using the new provider principal (Bob), NOT the stale explicit CurrentUser (Alice)!
+    const bobUser = new UserInfo(undefined, { ID: 'closed-switch-user', Name: 'Bob', Email: 'bob@example.com' });
+    permissionServiceMock.isOwner.mockImplementation(async (_artId: string, userId: string) => userId === TEST_USER.ID);
+    permissionServiceMock.checkPermission.mockImplementation(async (_artId: string, userId: string) => userId === TEST_USER.ID);
     f.componentInstance.GuestLinkLabel = 'Secret Alice Draft';
     f.componentInstance.SelectedUser = { id: 'user-target-8', name: 'Draft User', email: 'd@example.com', firstName: 'Draft', lastName: 'User' };
     f.componentRef.setInput('IsOpen', false);
     Object.defineProperty(mockProvider, 'CurrentUser', {
-      value: new UserInfo(undefined, { ID: 'closed-switch-user', Name: 'Eve', Email: 'eve@example.com' }),
+      value: bobUser,
       configurable: true,
       writable: true,
     });
@@ -925,6 +933,24 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     await flushMicrotasks();
     expect(f.componentInstance.GuestLinkLabel).toBe('');
     expect(f.componentInstance.SelectedUser).toBeNull();
+    expect(f.componentInstance.CanModifyPermissions).toBe(false);
+    expect(permissionServiceMock.isOwner).toHaveBeenLastCalledWith(
+      TEST_ARTIFACT.ID,
+      bobUser.ID,
+      bobUser,
+      mockProvider,
+    );
+
+    // Restore Alice as provider principal for remaining assertions
+    Object.defineProperty(mockProvider, 'CurrentUser', {
+      value: TEST_USER,
+      configurable: true,
+      writable: true,
+    });
+    f.changeDetectorRef.markForCheck();
+    f.detectChanges();
+    await flushMicrotasks();
+    expect(f.componentInstance.CanModifyPermissions).toBe(true);
 
     // R8-M6: Destroying the modal while OnAddUser awaits isOwner MUST cancel grantPermission!
     let resolveOwnerCheck!: (val: boolean) => void;
@@ -939,5 +965,69 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     resolveOwnerCheck(true);
     await addPromise;
     expect(permissionServiceMock.grantPermission).not.toHaveBeenCalled();
+  });
+
+  it('re-checks Video Production captured data before granting a share when a new version appears while modal is open (Round 10 M13)', async () => {
+    const createNotifSpy = vi.fn();
+    vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue(
+      Object.assign(Object.create(MJNotificationService.prototype) as MJNotificationService, {
+        CreateSimpleNotification: createNotifSpy,
+      }),
+    );
+
+    const videoArtifact = {
+      ID: '77777777-7777-4777-8777-777777777777',
+      Name: 'Q4 Briefing',
+      Type: 'Video Production',
+      UserID: TEST_USER.ID,
+    } as MJArtifactEntity;
+
+    let versions: Array<{ VersionNumber: number; Content: string }> = [
+      { VersionNumber: 1, Content: JSON.stringify({ SpecVersion: '1.0', DataBindings: [] }) },
+    ];
+    vi.spyOn(RunView.prototype, 'RunView').mockImplementation(
+      async <T>(): Promise<RunViewResult<T>> => ({
+        Success: true,
+        Results: versions as T[],
+        RowCount: versions.length,
+        TotalRowCount: versions.length,
+        ExecutionTime: 1,
+        ErrorMessage: '',
+      }),
+    );
+
+    const f = renderModal(true, videoArtifact);
+    await flushMicrotasks();
+    expect(f.componentInstance.CapturedDataCheckState).toBe('clear');
+
+    // A newer version containing captured data is saved while the modal remains open!
+    versions = [
+      {
+        VersionNumber: 2,
+        Content: JSON.stringify({
+          SpecVersion: '1.0',
+          DataBindings: [{ Key: 'arr', Source: { Kind: 'View', EntityName: 'Deals', Fields: ['Amount'] } }],
+          DataSnapshot: { AsOf: '2026-12-28T00:00:00Z', Sources: ['View:Deals'], Inline: { arr: 1200000 } },
+        }),
+      },
+      ...versions,
+    ];
+
+    f.componentInstance.SelectedUser = {
+      id: 'user-target-10',
+      name: 'Recipient',
+      email: 'r@example.com',
+      firstName: 'Recipient',
+      lastName: 'User',
+    };
+    await f.componentInstance.OnAddUser();
+    // First click MUST abort, update CapturedDataCheckState to 'captured', and warn user before granting!
+    expect(permissionServiceMock.grantPermission).not.toHaveBeenCalled();
+    expect(f.componentInstance.CapturedDataCheckState).toBe('captured');
+    expect(createNotifSpy).toHaveBeenCalledWith(expect.stringContaining('Captured data status changed'), 'warning', 5000);
+
+    // Second click after reviewing the refreshed warning succeeds:
+    await f.componentInstance.OnAddUser();
+    expect(permissionServiceMock.grantPermission).toHaveBeenCalledTimes(1);
   });
 });

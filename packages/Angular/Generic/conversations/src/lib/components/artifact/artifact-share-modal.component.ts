@@ -928,6 +928,14 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
         return id;
     }
 
+    private getEffectiveUser(provider: IMetadataProvider = this.ProviderToUse): UserInfo {
+        const providerUser = (provider as { CurrentUser?: UserInfo | null }).CurrentUser;
+        if (providerUser && typeof providerUser.ID === 'string' && providerUser.ID.trim().length > 0) {
+            return providerUser;
+        }
+        return this._currentUser;
+    }
+
     private getContextScope(
         provider: IMetadataProvider = this.ProviderToUse,
         currentUser: UserInfo | undefined = this._currentUser,
@@ -968,8 +976,8 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
         if (this.isDestroyed || !artifact) return;
         const token = ++this.modalLoadToken;
         const provider = this.ProviderToUse;
-        const currentUser = this.CurrentUser;
-        const contextScope = this.getContextScope(provider, currentUser);
+        const currentUser = this.getEffectiveUser(provider);
+        const contextScope = this.getContextScope(provider, this._currentUser);
         if (this.lastModalContextScope !== null && this.lastModalContextScope !== contextScope) {
             // Effective principal/provider changed in-place (including while closed): synchronously
             // purge cached one-time URLs, banner, guest rows, permissions, and draft form fields
@@ -1019,8 +1027,8 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
         token: number,
         artifact: MJArtifactEntity,
         provider = this.ProviderToUse,
-        currentUser = this.CurrentUser,
-        contextScope = this.getContextScope(provider, currentUser),
+        currentUser = this.getEffectiveUser(provider),
+        contextScope = this.getContextScope(provider, this._currentUser),
     ): Promise<void> {
         if (!this.isVideoProductionArtifact(artifact)) {
             this.CapturedDataWarning = null;
@@ -1132,12 +1140,93 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
         };
     }
 
+    /**
+     * Re-checks captured-data status across all versions of a Video Production artifact right before
+     * a share grant/update so versions added while the modal remained open cannot slip past the
+     * user's warning banner unreviewed (R10-M13).
+     *
+     * Returns `true` if the mutation may proceed, or `false` if context became stale or the warning
+     * newly escalated (in which case the banner is updated and the user must confirm again).
+     */
+    private async verifyCapturedDataBeforeShareMutation(
+        token: number,
+        artifact: MJArtifactEntity,
+        provider: IMetadataProvider,
+        currentUser: UserInfo,
+        contextScope: string,
+    ): Promise<boolean> {
+        if (!this.isVideoProductionArtifact(artifact)) {
+            return true;
+        }
+        const prevState = this.CapturedDataCheckState;
+        const prevSignature = JSON.stringify(this.CapturedDataWarning ?? null);
+
+        let nextState: CapturedDataCheckState = 'unavailable';
+        let nextWarning: VideoProductionCapturedDataSummary | null = null;
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<{ VersionNumber?: number | null; Content?: string | null }>(
+                {
+                    EntityName: 'MJ: Artifact Versions',
+                    ExtraFilter: `ArtifactID = '${EscapeSQLString(artifact.ID)}'`,
+                    OrderBy: 'VersionNumber DESC',
+                    Fields: ['VersionNumber', 'Content'],
+                    IgnoreMaxRows: true,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                },
+                currentUser,
+            );
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) {
+                return false;
+            }
+            if (res?.Success && Array.isArray(res.Results)) {
+                const { Summary: aggregated, HasUninspectableVersion: hasUninspectable } =
+                    this.aggregateCapturedDataAcrossVersions(res.Results);
+                if (aggregated) {
+                    nextWarning = aggregated;
+                    nextState = 'captured';
+                } else if (hasUninspectable) {
+                    nextWarning = null;
+                    nextState = 'unavailable';
+                } else {
+                    nextWarning = null;
+                    nextState = 'clear';
+                }
+            }
+        } catch {
+            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) {
+                return false;
+            }
+            nextWarning = null;
+            nextState = 'unavailable';
+        }
+
+        const nextSignature = JSON.stringify(nextWarning ?? null);
+        const warningEscalated =
+            (nextState === 'captured' && (prevState !== 'captured' || nextSignature !== prevSignature)) ||
+            (nextState === 'unavailable' && prevState !== 'unavailable');
+
+        this.CapturedDataWarning = nextWarning;
+        this.CapturedDataCheckState = nextState;
+        if (warningEscalated) {
+            MJNotificationService.Instance.CreateSimpleNotification(
+                'Captured data status changed for this video production. Review the updated warning before sharing.',
+                'warning',
+                5000,
+            );
+            this.cdr.detectChanges();
+            return false;
+        }
+        return true;
+    }
+
     private async loadPermissions(
         token = this.modalLoadToken,
         artifact = this.Artifact,
         provider = this.ProviderToUse,
-        currentUser = this.CurrentUser,
-        contextScope = this.getContextScope(provider, currentUser),
+        currentUser = this.getEffectiveUser(provider),
+        contextScope = this.getContextScope(provider, this._currentUser),
         manageLoading = true,
     ): Promise<void> {
         if (!artifact) return;
@@ -1173,8 +1262,8 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
         token = this.modalLoadToken,
         artifact = this.Artifact,
         provider = this.ProviderToUse,
-        currentUser = this.CurrentUser,
-        contextScope = this.getContextScope(provider, currentUser),
+        currentUser = this.getEffectiveUser(provider),
+        contextScope = this.getContextScope(provider, this._currentUser),
     ): Promise<void> {
         if (!artifact) return;
 
@@ -1233,7 +1322,10 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
 
     GetExcludedUserIds(): string[] {
         const ids = this.Permissions.map(p => p.userId);
-        ids.push(this.CurrentUser.ID); // Can't share with yourself
+        const effectiveUser = this.getEffectiveUser();
+        if (effectiveUser?.ID) {
+            ids.push(effectiveUser.ID); // Can't share with yourself
+        }
         if (this.Artifact?.UserID) {
             ids.push(this.Artifact.UserID); // Owner already has all permissions
         }
@@ -1279,8 +1371,8 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
         const token = this.modalLoadToken;
         const provider = this.ProviderToUse;
         const requestedPermissions: ArtifactPermissionSet = { ...this.NewPermissions };
-        const currentUser = this.CurrentUser;
-        const contextScope = this.getContextScope(provider, currentUser);
+        const currentUser = this.getEffectiveUser(provider);
+        const contextScope = this.getContextScope(provider, this._currentUser);
 
         const mutationToken = ++this.activeMutationToken;
         this.IsMutatingPermissions = true;
@@ -1320,6 +1412,14 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
             }
 
             if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+            const capturedDataOk = await this.verifyCapturedDataBeforeShareMutation(
+                token,
+                artifact,
+                provider,
+                currentUser,
+                contextScope,
+            );
+            if (!capturedDataOk || !this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
             await this.permissionService.grantPermission(
                 artifact.ID,
                 selectedUser.id,
@@ -1386,8 +1486,8 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
         const token = this.modalLoadToken;
         const provider = this.ProviderToUse;
         const requestedPermissions: ArtifactPermissionSet = { ...permission.editingPermissions };
-        const currentUser = this.CurrentUser;
-        const contextScope = this.getContextScope(provider, currentUser);
+        const currentUser = this.getEffectiveUser(provider);
+        const contextScope = this.getContextScope(provider, this._currentUser);
 
         const mutationToken = ++this.activeMutationToken;
         this.IsMutatingPermissions = true;
@@ -1427,6 +1527,14 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
             }
 
             if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
+            const capturedDataOk = await this.verifyCapturedDataBeforeShareMutation(
+                token,
+                artifact,
+                provider,
+                currentUser,
+                contextScope,
+            );
+            if (!capturedDataOk || !this.isActiveMutationContext(token, artifact.ID, provider, contextScope)) return;
             const updated = await this.permissionService.updatePermission(
                 permission.id,
                 requestedPermissions,
@@ -1468,8 +1576,8 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
 
         const token = this.modalLoadToken;
         const provider = this.ProviderToUse;
-        const currentUser = this.CurrentUser;
-        const contextScope = this.getContextScope(provider, currentUser);
+        const currentUser = this.getEffectiveUser(provider);
+        const contextScope = this.getContextScope(provider, this._currentUser);
 
         const mutationToken = ++this.activeMutationToken;
         this.IsMutatingPermissions = true;
@@ -1713,8 +1821,10 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
             }
 
             // Invalidate any earlier in-flight LoadGuestShareLinks response so it cannot resurrect
-            // the revoked row (R9-M11).
+            // the revoked row (R9-M11), and clear IsLoadingGuestLinks since the invalidated request
+            // will no longer clear its own loading flag (R10-M11).
             this.guestLinksLoadToken++;
+            this.IsLoadingGuestLinks = false;
             this.sessionCreatedUrls.delete(this.getSessionGuestUrlKey(contextScope, link.ID));
             if (this.NewlyCreatedGuestLinkUrl && link.CreatedShareUrl === this.NewlyCreatedGuestLinkUrl) {
                 this.NewlyCreatedGuestLinkUrl = null;

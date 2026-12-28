@@ -1295,4 +1295,269 @@ describe('videoProductionFileLinks — MJ: File Entity Record Links, provenance,
         expect(res.ErrorMessage).toMatch(/not a valid JSON object/i);
         expect(compensatedDelete).toBe(true);
     });
+
+    it.each([true, false])(
+        'serializes concurrent artifact groups without deadlock and never lets a failed writer cancel another group deletion (Round 10 H1 + H2, parallel=%s)',
+        async (parallel) => {
+            const { provider } = createProviderMock();
+            const groups = [new StubTransactionGroup(), new StubTransactionGroup()];
+            const [a, b] = groups;
+
+            const rows = [POSTER_ID, CAPTIONS_ID, MP4_16_9].map((FileID, i) => {
+                const row: BaseEntity = createMockEntity<BaseEntity>({
+                    FileID,
+                    ProviderToUse: null,
+                    TransactionGroup: null,
+                    async Delete() {
+                        groups[i].AddTransaction(
+                            new TransactionItem(row, 'Delete', '', {}, {}, () => {}),
+                        );
+                        return true;
+                    },
+                });
+                return row;
+            });
+
+            mockRunView.mockImplementation(async ({ EntityName }: { EntityName: string }) => ({
+                Success: true,
+                Results: EntityName === 'MJ: File Entity Record Links' ? rows : [],
+            }));
+
+            const spec = (PosterFileID: string) => JSON.stringify({ Output: { PosterFileID } });
+
+            for (const [i, group] of groups.entries()) {
+                const id = [POSTER_ID, CAPTIONS_ID][i];
+                const result = await ReconcileVideoProductionArtifactFileLinks({
+                    Provider: provider,
+                    ArtifactID: ARTIFACT_ID,
+                    Actor: UI_AUTHOR,
+                    IsSystemActor: false,
+                    TransactionGroup: group,
+                    CurrentVersionID: [VERSION_1_ID, MP4_9_16][i],
+                    PreviousConfiguration: JSON.stringify({
+                        managedVideoFileIds: [id],
+                    }),
+                    PreviousContent: spec(id),
+                    CurrentContent: spec(i === 0 || parallel ? MP4_16_9 : POSTER_ID),
+                });
+                expect(result.Success).toBe(true);
+            }
+
+            if (parallel) {
+                const outcomes = await Promise.all([a.Submit(), b.Submit()]);
+                expect(outcomes).toEqual([true, true]);
+            } else {
+                expect(a.PendingCount).toBe(1);
+                const item = new TransactionItem(rows[2], 'Update', '', {}, {}, () => {});
+                item.CheckBeforeSubmit = async () => false;
+                b.AddTransaction(item);
+                expect(await b.Submit()).toBe(false);
+                expect(a.PendingCount).toBe(1);
+            }
+        },
+        5000,
+    );
+
+    it('reevaluates deferred removal candidates at submit, prunes duplicate concurrent creates, and propagates retained-version lookup errors (Round 10 M1 + M2 + M3)', async () => {
+        const { provider } = createProviderMock();
+        const spec = JSON.stringify({ Output: { PosterFileID: POSTER_ID } });
+        const version2Id = MP4_9_16;
+
+        // R10-M1: Two groups remove the final two references; initially each sees the other persisted version.
+        const dbVersions = new Map<string, string>([
+            [VERSION_1_ID, spec],
+            [version2Id, spec],
+        ]);
+        let linkExists = true;
+        const makeGroup = (removedVersionId: string) =>
+            new (class extends TransactionGroupBase {
+                protected async HandleSubmit(): Promise<TransactionResult[]> {
+                    dbVersions.delete(removedVersionId);
+                    return this.PendingTransactions.map((t) => new TransactionResult(t, {}, true));
+                }
+            })();
+        const group1 = makeGroup(VERSION_1_ID);
+        const group2 = makeGroup(version2Id);
+        // Enqueue each group's version-delete TransactionItem (as MJArtifactVersionEntityServer.Delete does)
+        group1.AddTransaction(new TransactionItem(createMockEntity<BaseEntity>({}), 'Delete', '', {}, {}, () => {}));
+        group2.AddTransaction(new TransactionItem(createMockEntity<BaseEntity>({}), 'Delete', '', {}, {}, () => {}));
+
+        const makeLinkRow = (targetGroup: TransactionGroupBase): BaseEntity => {
+            const row: BaseEntity = createMockEntity<BaseEntity>({
+                FileID: POSTER_ID,
+                ProviderToUse: null,
+                TransactionGroup: null,
+                async Delete() {
+                    targetGroup.AddTransaction(
+                        new TransactionItem(row, 'Delete', '', {}, {}, () => {
+                            linkExists = false;
+                        }),
+                    );
+                    return true;
+                },
+            });
+            return row;
+        };
+
+        let activeDeleteGroup: TransactionGroupBase = group1;
+        mockRunView.mockImplementation(async ({ EntityName }: { EntityName: string }) => {
+            if (EntityName === 'MJ: File Entity Record Links') {
+                return { Success: true, Results: linkExists ? [makeLinkRow(activeDeleteGroup)] : [] };
+            }
+            if (EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: Array.from(dbVersions.entries()).map(([ID, Content]) => ({
+                        ID,
+                        Content,
+                        FileID: null,
+                    })),
+                };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const r1 = await ReconcileVideoProductionArtifactFileLinks({
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+            TransactionGroup: group1,
+            DeletedVersionID: VERSION_1_ID,
+            PreviousConfiguration: JSON.stringify({ managedVideoFileIds: [POSTER_ID] }),
+            PreviousContent: spec,
+            CurrentContent: null,
+        });
+        const r2 = await ReconcileVideoProductionArtifactFileLinks({
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+            TransactionGroup: group2,
+            DeletedVersionID: version2Id,
+            PreviousConfiguration: JSON.stringify({ managedVideoFileIds: [POSTER_ID] }),
+            PreviousContent: spec,
+            CurrentContent: null,
+        });
+        expect(r1.Success && r2.Success).toBe(true);
+        activeDeleteGroup = group1;
+        expect(await group1.Submit()).toBe(true);
+        expect(linkExists).toBe(true); // version2 still retained it
+        activeDeleteGroup = group2;
+        expect(await group2.Submit()).toBe(true);
+        expect(linkExists).toBe(false); // deferred removal executed when last reference disappeared!
+
+        // R10-M2: Two groups queue creation of the same missing link; the second prunes its duplicate insert at Submit().
+        let createdCount = 0;
+        let dbHasPosterLink = false;
+        const createGroupA = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                for (const item of this.PendingTransactions) {
+                    if (item.OperationType === 'Create') {
+                        createdCount++;
+                        dbHasPosterLink = true;
+                    }
+                }
+                return this.PendingTransactions.map((t) => new TransactionResult(t, {}, true));
+            }
+        })();
+        const createGroupB = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                for (const item of this.PendingTransactions) {
+                    if (item.OperationType === 'Create') {
+                        createdCount++;
+                        dbHasPosterLink = true;
+                    }
+                }
+                return this.PendingTransactions.map((t) => new TransactionResult(t, {}, true));
+            }
+        })();
+
+        const { provider: createProvider } = createProviderMock();
+        const origGetEntity = createProvider.GetEntityObject.bind(createProvider);
+        vi.spyOn(createProvider, 'GetEntityObject').mockImplementation((async (entityName: string, ...rest: unknown[]) => {
+            const ent = await (origGetEntity as (n: string, ...r: unknown[]) => Promise<BaseEntity>)(entityName, ...rest);
+            if (entityName === 'MJ: File Entity Record Links') {
+                const origSave = ent.Save.bind(ent);
+                ent.Save = async () => {
+                    const tg = ent.TransactionGroup;
+                    if (tg) {
+                        tg.AddTransaction(new TransactionItem(ent, 'Create', '', {}, {}, () => {}));
+                        return true;
+                    }
+                    return origSave();
+                };
+            }
+            return ent;
+        }) as typeof createProvider.GetEntityObject);
+
+        mockRunView.mockImplementation(async ({ EntityName }: { EntityName: string }) => {
+            if (EntityName === 'MJ: File Entity Record Links') {
+                return { Success: true, Results: dbHasPosterLink ? [{ FileID: POSTER_ID }] : [] };
+            }
+            if (EntityName === 'MJ: Files') {
+                return { Success: true, Results: [{ ID: POSTER_ID }] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        await ReconcileVideoProductionArtifactFileLinks({
+            Provider: createProvider,
+            ArtifactID: ARTIFACT_ID,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+            TransactionGroup: createGroupA,
+            CurrentVersionID: VERSION_1_ID,
+            PreviousContent: null,
+            CurrentContent: spec,
+        });
+        await ReconcileVideoProductionArtifactFileLinks({
+            Provider: createProvider,
+            ArtifactID: ARTIFACT_ID,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+            TransactionGroup: createGroupB,
+            CurrentVersionID: version2Id,
+            PreviousContent: null,
+            CurrentContent: spec,
+        });
+        expect(await createGroupA.Submit()).toBe(true);
+        expect(await createGroupB.Submit()).toBe(true);
+        expect(createdCount).toBe(1);
+
+        // R10-M3: Failed retained-version lookup at Submit() fails the transaction instead of silently pruning.
+        const errGroup = new StubTransactionGroup();
+        const errRow: BaseEntity = createMockEntity<BaseEntity>({
+            FileID: POSTER_ID,
+            ProviderToUse: null,
+            TransactionGroup: null,
+            async Delete() {
+                errGroup.AddTransaction(new TransactionItem(errRow, 'Delete', '', {}, {}, () => {}));
+                return true;
+            },
+        });
+        let failVersionLookup = false;
+        mockRunView.mockImplementation(async ({ EntityName }: { EntityName: string }) => {
+            if (EntityName === 'MJ: File Entity Record Links') {
+                return { Success: true, Results: [errRow] };
+            }
+            if (EntityName === 'MJ: Artifact Versions' && failVersionLookup) {
+                return { Success: false, Results: [], ErrorMessage: 'Transient DB lookup failure' };
+            }
+            return { Success: true, Results: [] };
+        });
+        await ReconcileVideoProductionArtifactFileLinks({
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+            TransactionGroup: errGroup,
+            DeletedVersionID: VERSION_1_ID,
+            PreviousConfiguration: JSON.stringify({ managedVideoFileIds: [POSTER_ID] }),
+            PreviousContent: spec,
+            CurrentContent: null,
+        });
+        failVersionLookup = true;
+        expect(await errGroup.Submit()).toBe(false);
+    });
 });

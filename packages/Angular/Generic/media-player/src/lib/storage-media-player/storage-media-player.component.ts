@@ -70,6 +70,13 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
       this._resumeAtMs = null;
       this._resolvedTracks = [];
       this._resolvedTracksScope = null;
+      this._activeResolveScope = null;
+      this._lastAttemptedResolveScope = null;
+      this._resolveToken++;
+      this._posterResolveToken++;
+      this._captionsResolveToken++;
+      this._accessError = null;
+      this._isLoading = false;
       if (this._initialized) {
         this.scheduleCoalescedResolve('full');
       }
@@ -444,13 +451,23 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
     if (this.getProviderScopeTag(this.ProviderToUse) === expectedScope) {
       return true;
     }
+    this._resolveToken++;
+    this._posterResolveToken++;
+    this._captionsResolveToken++;
     this._resolvedTracks = [];
     this._resolvedTracksScope = null;
+    this._activeResolveScope = null;
+    this._lastAttemptedResolveScope = null;
     this._accessError = null;
     this._isLoading = false;
+    // R10-M18: Clear playback recovery state so the next principal never inherits prior resume position or exhausted retries.
+    this._resumeAtMs = null;
+    this._mediaErrorRetryCount = 0;
+    this._captionsErrorRetryCount = 0;
     this.cdr.markForCheck();
     if (restartResolve && this._initialized && !this._isDestroyed && this.collectFileIds().length > 0) {
-      void this.resolveTracks();
+      // R10-M17: Coalesce scope restarts with simultaneous @Input() updates in the same CD turn.
+      this.scheduleCoalescedResolve('full');
     }
     return false;
   }
@@ -685,6 +702,9 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
     const token = ++this._resolveToken;
     this._posterResolveToken++;
     this._captionsResolveToken++;
+    this._pendingResolveMode = 'none';
+    this._pendingPosterRefresh = false;
+    this._pendingCaptionsRefresh = false;
 
     // start fresh
     this._resolvedTracks = [];
@@ -793,11 +813,12 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
 
     const firstVideoTrack = tracks.find(t => t.Kind === 'video');
     const resolvedPoster = posterKey ? this._posterCache.get(posterKey) : undefined;
-    if (posterFileId && firstVideoTrack && resolvedPoster) {
+    if (posterFileId && this._posterFileID === posterFileId && firstVideoTrack && resolvedPoster) {
       firstVideoTrack.PosterUrl = resolvedPoster.url;
     }
     const resolvedCaptions = captionsKey ? this._captionsCache.get(captionsKey) : undefined;
-    if (captionsFileId && firstVideoTrack && resolvedCaptions) {
+    // R10-M16: Only attach captions if CaptionsFileID was not cleared/changed while resolution was in flight.
+    if (captionsFileId && this._captionsFileID === captionsFileId && firstVideoTrack && resolvedCaptions) {
       firstVideoTrack.CaptionsUrl = resolvedCaptions.url;
       firstVideoTrack.CaptionsLang = this._captionsLang || 'en';
       firstVideoTrack.CaptionsLabel = this._captionsLabel || 'Captions';

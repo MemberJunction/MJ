@@ -1780,5 +1780,72 @@ describe('GenerateRequestedAssets (VS-GEN-6)', () => {
         expect(pass2.Spec.Assets.Generate![0].Status).toBe('Blocked');
         expect(pass2.Spec.Assets.Generate![0].BlockedReason).toContain('SpendCapReached');
     });
+
+    it('13. Keeps unrelated/unflagged BrandKit assets out of generated video keyframes even on `<key>-still` key collision (Round 10 H7)', async () => {
+        const spec = makeFixtureSpec();
+        const runners = createFakeRunners();
+
+        spec.Assets.Generate = [
+            {
+                ...spec.Assets.Generate![0],
+                ReferenceKeys: ['logo-main'],
+            },
+        ];
+        // Rename the unflagged BrandKit asset (`FILE_ID_UNFLAGGED_KIT`) to collide with `${request.Key}-still`:
+        spec.Assets.Approved[2].Key = 'ambient-bg-still';
+
+        const result = await GenerateRequestedAssets(spec, {
+            ContextUser: mockUser,
+            ImageRunner: runners.imageRunner,
+            VideoRunner: runners.videoRunner,
+        });
+
+        expect(runners.imageCalls).toHaveLength(1);
+        expect(runners.videoCalls).toHaveLength(1);
+        expect(runners.videoCalls[0].Keyframes?.[0].Image.Data.toString()).not.toContain(
+            FILE_ID_UNFLAGGED_KIT,
+        );
+        // Existing BrandKit asset MUST NOT have been overwritten by the generated anchor still!
+        const preservedBrandKit = result.Spec.Assets.Approved.find(
+            (a) => a.Key === 'ambient-bg-still',
+        );
+        expect(preservedBrandKit?.FileID).toBe(FILE_ID_UNFLAGGED_KIT);
+        expect(preservedBrandKit?.Provenance).toBe('BrandKit');
+    });
+
+    it('14. Does not double-count anchor still cost when Case 2 video generation fails (Round 10 M5)', async () => {
+        vi.spyOn(BrandKitEngine.Instance, 'GetEffectiveGenerationPolicy').mockReturnValue({
+            AllowGeneratedImages: true,
+            AllowGeneratedVideo: true,
+            AllowSyntheticPeople: false,
+            AvoidSubjects: [],
+            MaxGenerationCostPerRun: 2.0,
+        });
+
+        const spec = makeFixtureSpec();
+        spec.Assets.Generate = [
+            {
+                ...spec.Assets.Generate![0],
+                ReferenceKeys: ['logo-main'],
+                DurationSeconds: 6,
+            },
+        ];
+        const runners = createFakeRunners({
+            imageCost: 0.25,
+            videoCost: 0.6,
+            failVideo: true,
+        });
+
+        const result = await GenerateRequestedAssets(spec, {
+            ContextUser: mockUser,
+            ImageRunner: runners.imageRunner,
+            VideoRunner: runners.videoRunner,
+        });
+
+        expect(result.Spec.Assets.Generate![0].Status).toBe('Blocked');
+        // Still cost ($0.25) is recorded on Approved still asset; request.Cost holds only video attempt ($0.60).
+        expect(result.Spec.Assets.Generate![0].Cost).toBeCloseTo(0.6, 5);
+        expect(SumRecordedGenerationCost(result.Spec)).toBeCloseTo(0.85, 5);
+    });
 });
 

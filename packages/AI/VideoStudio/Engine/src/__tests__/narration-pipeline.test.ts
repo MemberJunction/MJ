@@ -710,4 +710,27 @@ describe('RunNarrationPipeline and ResolveNarrationModelID', () => {
         expect(result.CaptionsVtt).toContain('MemberJunction');
         expect(result.CaptionsVtt).not.toContain('Member Junction');
     });
+
+    it('fails pre-flight with StorageUnavailable before invoking paid TTS when RequireDurableStorage is true and no storage account exists (Round 10 M8)', async () => {
+        mockStorageState.HasStorageAccounts = false;
+        mockStorageState.ResolveStorageAccount.mockReturnValue(null);
+        mockWellKnownUserSource.GetSystemUser.mockResolvedValue({ ID: 'sys-1', Name: 'System' });
+
+        const spec = makeBaseSpec();
+        const result = await RunNarrationPipeline(spec, {
+            ContextUser: fakeUser,
+            ModelID: 'model-eleven-v4',
+            BindingText: { 'kpi.revenue': '$10M' },
+            RequireDurableStorage: true,
+        });
+
+        expect(mockRunTextToSpeech).not.toHaveBeenCalled();
+        expect(result.Clips).toHaveLength(0);
+        expect(result.Issues).toContainEqual(
+            expect.objectContaining({
+                Code: 'StorageUnavailable',
+                Severity: 'Error',
+            }),
+        );
+    });
 });
