@@ -1,0 +1,128 @@
+[
+  {
+    "fields": {
+      "Name": "Governance: Run Artifact Approval Workflow",
+      "Description": "Resolves the org-configured query and action approval Flow workflow (via MJ: Application Settings 'Governance.ArtifactApprovalWorkflow', falling back to 'Governance: Query and Action Code Approval Workflow') and executes it for the specified pending Query or Action.",
+      "DriverClass": "Governance: Run Artifact Approval Workflow",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-file-shield",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Security"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "ArtifactType", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "Target artifact type: 'Query' or 'Action'." }, "primaryKey": { "ID": "3adb2966-2d35-4858-b87e-41aaac3e40c7" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "RecordID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "UUID of the pending MJ: Queries or MJ: Actions record." }, "primaryKey": { "ID": "3fec53d8-53a9-47b2-a686-169fb2e7720f" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ApproverUserID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Optional designated non-author reviewer UserID." }, "primaryKey": { "ID": "486f61e8-3af4-406f-bee3-11420fcb925c" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "When true, suppresses approval task dispatch and notifications." }, "primaryKey": { "ID": "dac87d3e-ec08-434a-bf53-9b7178981f9d" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "RiskLevel", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Pre-review risk level (Low, Medium, High)." }, "primaryKey": { "ID": "b516ac55-28b5-4426-8a1a-ac1705c4cab9" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "FindingCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Number of pre-review security/performance findings." }, "primaryKey": { "ID": "08595430-c178-4d5e-afbe-8fc044a1369a" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ApprovalRouted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether the artifact was routed to a non-author approver." }, "primaryKey": { "ID": "db979068-8f32-4502-82a8-d92bc5623732" } }
+      ],
+      "MJ: Action Result Codes": [
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "SUCCESS", "IsSuccess": true, "Description": "Governance artifact approval workflow completed." }, "primaryKey": { "ID": "140740de-a7f5-45ec-8067-bd22c24d9c1a" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "DISABLED_BY_SETTING", "IsSuccess": true, "Description": "Workflow explicitly disabled via Governance.ArtifactApprovalWorkflow." }, "primaryKey": { "ID": "3e6021bc-101d-4a6b-8c22-325c6b1c687e" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "MISCONFIGURED_WORKFLOW", "IsSuccess": false, "Description": "Configured workflow is missing, inactive, or not a Flow agent." }, "primaryKey": { "ID": "a2765219-12ae-4426-8d17-a268e69ca99f" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "WORKFLOW_BLOCKED", "IsSuccess": false, "Description": "Workflow halted on a blocked stage (e.g., not Pending, unresolvable author, or self-approval)." }, "primaryKey": { "ID": "6f42f51e-5868-4f68-9717-7d5301549cec" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "WORKFLOW_INCOMPLETE", "IsSuccess": false, "Description": "Canonical workflow ended without finalizing." }, "primaryKey": { "ID": "87643d44-d2f1-4eb0-940a-99a3260610f8" } }
+      ]
+    },
+    "primaryKey": { "ID": "d67c9437-32d7-4289-aa00-7e5596dfa69d" }
+  },
+  {
+    "fields": {
+      "Name": "Governance: Load Pending Artifact for Review",
+      "Description": "Step 1 of Governance: Query and Action Code Approval Workflow. Verifies Pending state and resolves AuthorUserID from MJ: Record Changes.",
+      "DriverClass": "Governance: Load Pending Artifact for Review",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-magnifying-glass",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Security"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "ArtifactType", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "'Query' or 'Action'." }, "primaryKey": { "ID": "b8f4c6b1-a6a1-4fe3-b9a1-3079ca032c7e" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "RecordID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "Record UUID." }, "primaryKey": { "ID": "f5f0a451-363c-4718-b81d-ee86133b957f" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ArtifactLoaded", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when Pending artifact and AuthorUserID loaded." }, "primaryKey": { "ID": "e87c3037-7baa-4694-a484-612d94775421" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "LoadBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when load halted on a hard block." }, "primaryKey": { "ID": "c965e330-7770-4ad3-bb3f-1f3b7f588d03" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AuthorUserID", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Authoritative last-author UserID excluded from self-approval." }, "primaryKey": { "ID": "4ce848df-fa2b-4a99-b194-b48b4b907ca1" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "IsCodeBearing", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when artifact carries executable SQL or code." }, "primaryKey": { "ID": "9015cecc-8899-401e-b146-092911c84bc3" } }
+      ]
+    },
+    "primaryKey": { "ID": "2fea6b51-280c-4734-810c-58331cba361e" }
+  },
+  {
+    "fields": {
+      "Name": "Governance: Run Artifact Pre-Review",
+      "Description": "Step 2 of Governance: Query and Action Code Approval Workflow. Runs security and performance pre-review in memory and outputs risk scalars only.",
+      "DriverClass": "Governance: Run Artifact Pre-Review",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-shield-halved",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Security"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "ArtifactType", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "'Query' or 'Action'." }, "primaryKey": { "ID": "5987ada1-0411-4fdb-8468-3af0149ca1fc" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "RecordID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "Record UUID." }, "primaryKey": { "ID": "0097d49c-dfaa-4b36-a064-a0c266b213d9" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "PreReviewCompleted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when pre-review succeeded." }, "primaryKey": { "ID": "6776f38d-416a-4740-be2f-e0bc0b14cda4" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "PreReviewBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when pre-review halted on a hard block." }, "primaryKey": { "ID": "f3cb0d92-075c-4194-b53d-d08a009e4497" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "RiskLevel", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Risk tier (Low, Medium, High)." }, "primaryKey": { "ID": "d905b756-5f36-4d2f-ad24-c5629b663c73" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "FindingCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Finding count." }, "primaryKey": { "ID": "62b8ab16-5fa0-4ea8-89d4-4423cac485df" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "RequiresElevatedReview", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when High-severity findings require elevated approval." }, "primaryKey": { "ID": "8bfc5399-a47c-4cb6-9992-8485851b8f4e" } }
+      ]
+    },
+    "primaryKey": { "ID": "1c90f666-0b69-412e-bda4-c8bfb666f062" }
+  },
+  {
+    "fields": {
+      "Name": "Governance: Route Non-Author Approval Gate",
+      "Description": "Step 3 of Governance: Query and Action Code Approval Workflow. Enforces non-author exclusion and dispatches admin approval review.",
+      "DriverClass": "Governance: Route Non-Author Approval Gate",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-user-check",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Security"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "ArtifactType", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "'Query' or 'Action'." }, "primaryKey": { "ID": "3bdda2f1-003e-4559-8eab-4f657173940c" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "RecordID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "Record UUID." }, "primaryKey": { "ID": "65b8e897-4419-454e-be53-c1866130d8f4" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AuthorUserID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "Excluded author UserID." }, "primaryKey": { "ID": "44bf9ab2-1ef4-4f4f-9c29-8c0976ea8659" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ApproverUserID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Optional designated reviewer UserID (must differ from AuthorUserID)." }, "primaryKey": { "ID": "255e877a-6ba5-4114-9f6f-2f36e310265b" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "RiskLevel", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "Low", "Description": "Pre-review risk level." }, "primaryKey": { "ID": "ad6bf26f-ea67-49e2-9256-fe8e7b687fd6" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "FindingCount", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0", "Description": "Finding count." }, "primaryKey": { "ID": "1bf21cf4-e89b-4631-bf22-e706dab4342f" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "RequiresElevatedReview", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Elevated review flag." }, "primaryKey": { "ID": "532b4c6a-7c95-4d7a-ba71-e674808c4397" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Suppresses task dispatch when true." }, "primaryKey": { "ID": "b6557395-e8ff-466f-9d9e-27cde14f0278" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ApprovalRouted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether approval review was dispatched." }, "primaryKey": { "ID": "e2417fe9-f9f9-4d6c-86eb-ad81f4032ce9" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ApprovalRoutingBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when routing halted on a hard block (e.g., self-approval)." }, "primaryKey": { "ID": "c2013e44-5c46-49ba-9e7e-c9cead67fa0a" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ApprovalRoutingPartialFailure", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True on non-blocking dispatch errors." }, "primaryKey": { "ID": "620afe01-787d-4ea7-bd8b-8afd14311cb0" } }
+      ]
+    },
+    "primaryKey": { "ID": "60dcf26d-c207-4a9c-999e-2aa4dbf9302f" }
+  },
+  {
+    "fields": {
+      "Name": "Governance: Finalize Artifact Approval Workflow",
+      "Description": "Step 4 of Governance: Query and Action Code Approval Workflow. Invokes requester notification hook and finalizes workflow run.",
+      "DriverClass": "Governance: Finalize Artifact Approval Workflow",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-flag-checkered",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Security"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "ArtifactType", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "'Query' or 'Action'." }, "primaryKey": { "ID": "a52b3f6d-d87f-4b95-a978-49a5e8cedf81" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "RecordID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "Record UUID." }, "primaryKey": { "ID": "2245d846-a0b3-4a8d-ad09-975306056d5e" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AuthorUserID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Author UserID." }, "primaryKey": { "ID": "bc2674b2-6f9f-4465-bc0e-3ffda4dec926" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "RiskLevel", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "Low", "Description": "Risk level." }, "primaryKey": { "ID": "73acb8f4-2a82-477c-a6ed-f8ef4b859352" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ApprovalRouted", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Whether approval was routed." }, "primaryKey": { "ID": "c97ef31f-cedb-438a-ac36-cd2131bc49bd" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ApprovalRoutingPartialFailure", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Partial failure indicator." }, "primaryKey": { "ID": "062300c1-adf4-4c1b-ad58-3428556f8fda" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ApprovalWorkflowFinalized", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when workflow finalized." }, "primaryKey": { "ID": "ffc8674e-823d-4d32-950d-a22a0cb4ac78" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "OverallSuccess", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when no partial failures occurred." }, "primaryKey": { "ID": "4d806b2f-c394-4cf4-8051-ba215c33f6b1" } }
+      ]
+    },
+    "primaryKey": { "ID": "546f06c5-31bb-4501-a4a8-9f02753f6d64" }
+  }
+]
