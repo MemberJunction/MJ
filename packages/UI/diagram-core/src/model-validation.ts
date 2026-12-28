@@ -1,6 +1,7 @@
 import {
     DIAGRAM_JSON_DEPTH,
-    DIAGRAM_JSON_TOKENS,
+    DIAGRAM_BASE_TOKENS,
+    DiagramJsonTokenLimit,
     CopyDiagramData,
     UpgradeImplicitPlacement,
     DiagramModelError,
@@ -30,7 +31,8 @@ function checkBytes(raw: string): void {
 
 /** Preflight before JSON.parse loses duplicate keys or allocates nested objects.
  * JSON.parse remains responsible for syntax. Never echo input in diagnostics. */
-function preflight(raw: string): void {
+function preflight(raw: string, maxTokens?: number, doc?: DiagramDocument): void {
+    const limit = DiagramJsonTokenLimit(maxTokens);
     checkBytes(raw);
     const stack: Set<string>[] = [];
     let tokens = 0;
@@ -38,7 +40,7 @@ function preflight(raw: string): void {
     for (let i = 0; i < raw.length; i++) {
         const c = raw[i]!;
         if (/[\s,:]/.test(c)) continue;
-        if (++tokens > DIAGRAM_JSON_TOKENS) fail('$', 'JSON token limit exceeded');
+        if (++tokens > limit) fail('$', 'JSON token limit exceeded');
         if (c === '{' || c === '[') {
             if (stack.length >= DIAGRAM_JSON_DEPTH) fail('$', 'JSON depth limit exceeded');
             stack.push(new Set());
@@ -48,7 +50,7 @@ function preflight(raw: string): void {
             while (++i < raw.length && raw[i] !== '"') if (raw[i] === '\\') i++;
             const end = i + 1;
             while (i + 1 < raw.length && /\s/.test(raw[i + 1]!)) i++;
-            if (raw[i + 1] !== ':') continue;
+            if (doc || raw[i + 1] !== ':') continue; // JSON.stringify cannot emit duplicate keys.
             const key: string = JSON.parse(raw.slice(start, end));
             const keys = stack.at(-1);
             if (keys?.has(key)) fail('$', 'duplicate JSON key at offset ' + start);
@@ -57,12 +59,18 @@ function preflight(raw: string): void {
             while (i + 1 < raw.length && /[a-zA-Z0-9.+-]/.test(raw[i + 1]!)) i++;
         }
     }
+    // Only validated scalar port fields earn extra space. Opaque arrays cannot
+    // consume the allowance, even when an extension calls one of them Ports.
+    if (doc && tokens > DIAGRAM_BASE_TOKENS) {
+        for (const node of doc.Nodes) for (const port of node.Ports) tokens -= 2 + 2 * Object.keys(port).length;
+        if (tokens > DIAGRAM_BASE_TOKENS) fail('$', 'JSON token limit exceeded');
+    }
 }
 
-export function ParseDiagramJson(raw: string): DiagramDocument {
+export function ParseDiagramJson(raw: string, maxTokens?: number): DiagramDocument {
     try {
-        preflight(raw);
-        return NormalizeDiagramDocument(JSON.parse(raw), true);
+        preflight(raw, maxTokens);
+        return NormalizeDiagramDocument(JSON.parse(raw), { wire: true, maxTokens });
     } catch (error) {
         if (error instanceof SyntaxError) fail('$', 'Invalid diagram JSON');
         throw error;
@@ -712,16 +720,16 @@ function validateGraph(doc: DiagramDocument, report: Report): void {
     checkSemantics(doc, report);
 }
 
-/** Validate and upgrade without mutating caller-owned records. Preserve live canvas
- * order and direction overrides until the persistence boundary. */
-export function NormalizeDiagramDocument(
-    input: unknown,
-    wire = false,
-    issues?: DiagramValidationIssue[],
-    edit?: PaintContext,
-): DiagramDocument {
+type NormalizeOptions = { wire?: boolean; issues?: DiagramValidationIssue[]; edit?: PaintContext; maxTokens?: number };
+
+/** Validate and upgrade a private copy, preserving live order until persistence. */
+export function NormalizeDiagramDocument(input: unknown, options: NormalizeOptions = {}): DiagramDocument {
+    return prepareDocument(input, options).document;
+}
+
+function prepareDocument(input: unknown, { wire, issues, edit, maxTokens }: NormalizeOptions, pretty = !wire) {
     if (!record(input)) fail('$', 'expected diagram object');
-    const copy = CopyDiagramData(input, true);
+    const copy = CopyDiagramData(input, true, maxTokens);
     const doc = copy as DiagramDocument;
     const legacy = doc.SchemaVersion === undefined || doc.SchemaVersion === 1;
     const report: Report = issues
@@ -746,17 +754,12 @@ export function NormalizeDiagramDocument(
     validateGraph(doc, report);
     if (legacy) preservePaintOrder(doc);
     else if (edit && DiagramIdsEqual(doc.ID, edit.previous.ID)) preservePaintOrder(doc, edit);
-    // Defaults and synthesized placement can push a previously small input over
-    // the wire budget. Check the default pretty export before accepting edits.
-    if (!wire)
-        preflight(
-            JSON.stringify(
-                { ...doc, Direction: doc.Direction ?? 'horizontal', DefaultRouting: doc.DefaultRouting ?? 'orthogonal' },
-                null,
-                2,
-            ),
-        );
-    return wire ? DiagramWireSnapshot(doc) : doc;
+    // Check synthesized placement and defaults as well. Live edits must fit
+    // the default pretty export, while compact imports may use the full byte budget.
+    const snapshot = DiagramWireSnapshot(doc);
+    const raw = JSON.stringify(snapshot, null, pretty ? 2 : undefined);
+    preflight(raw, maxTokens, snapshot);
+    return { document: wire ? snapshot : doc, raw };
 }
 
 export function DiagramWireSnapshot(doc: DiagramDocument): DiagramDocument {
@@ -778,16 +781,14 @@ export function OrderedDiagramSnapshot(doc: DiagramDocument): DiagramDocument {
     };
 }
 
-export function SerializeDiagramJson(doc: DiagramDocument, pretty: boolean): string {
-    const raw = JSON.stringify(NormalizeDiagramDocument(doc, true), null, pretty ? 2 : undefined);
-    preflight(raw);
-    return raw;
+export function SerializeDiagramJson(doc: DiagramDocument, pretty: boolean, maxTokens?: number): string {
+    return prepareDocument(doc, { wire: true, maxTokens }, pretty).raw;
 }
 
-export function ValidateDiagramDocument(doc: DiagramDocument): DiagramValidationIssue[] {
+export function ValidateDiagramDocument(doc: DiagramDocument, maxTokens?: number): DiagramValidationIssue[] {
     const issues: DiagramValidationIssue[] = [];
     try {
-        NormalizeDiagramDocument(doc, false, issues);
+        NormalizeDiagramDocument(doc, { issues, maxTokens });
     } catch (error) {
         if (!(error instanceof DiagramModelError)) throw error;
         issues.push({ Severity: 'error', Code: error.Code, Path: error.Path, Message: error.message });

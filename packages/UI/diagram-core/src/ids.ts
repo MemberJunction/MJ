@@ -141,8 +141,19 @@ export class DiagramIdSet {
 
 // Same structural budget as the wire reader, including opaque data.
 export const DIAGRAM_JSON_DEPTH = 128;
-// Allow 32 wire tokens per minimal placed node at the 10,000 element ceiling.
-export const DIAGRAM_JSON_TOKENS = 320_000;
+// Preserve 32 tokens per minimal placed node at the 10,000 element ceiling, including opaque data.
+export const DIAGRAM_BASE_TOKENS = 320_000;
+// §6.8 expanded ERD measures 606,243 tokens before defaults. Each of 24,000 ports
+// can have eight scalar fields (key + value) and two object delimiters.
+export const DIAGRAM_JSON_TOKENS = DIAGRAM_BASE_TOKENS + 24_000 * 18;
+
+/** Hosts may lower the aggregate native token ceiling for individual operations. */
+export function DiagramJsonTokenLimit(maxTokens = DIAGRAM_JSON_TOKENS): number {
+    if (!Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > DIAGRAM_JSON_TOKENS)
+        FailDiagramValidation('$', 'invalid JSON token limit');
+    return maxTokens;
+}
+
 const unsafe = new Set(['__proto__', 'constructor', 'prototype']);
 type Fields = Record<string, unknown>;
 function record(value: unknown): value is Fields {
@@ -166,19 +177,19 @@ export function FailDiagramValidation(path: string, message = 'invalid value', c
 const geometryPath = /^\$\.(?:GridSize|(?:Nodes|Edges|Groups|Annotations|Pages|Layers)\[\d+\]\.(?:Order|ZIndex|Padding|HeaderHeight|StrokeWidth|Size\.(?:Width|Height)|(?:Position|Waypoints\[\d+\]|Anchor\.Point)\.[XY]))$/;
 
 // Copy only data properties, including Proxy-backed plain records. Never call toJSON.
-export function CopyDiagramData(input: Fields, validateGeometry = false): unknown {
+export function CopyDiagramData(input: Fields, validateGeometry = false, maxTokens?: number): unknown {
     const version = Object.getOwnPropertyDescriptor(input, 'SchemaVersion')?.value;
     if (version !== undefined && version !== 1 && version !== DIAGRAM_SCHEMA_VERSION) {
         FailDiagramValidation('$.SchemaVersion', 'unsupported diagram schema version', 'invalid-schema-version');
     }
 
-    return copyData(input, validateGeometry, false);
+    return copyData(input, validateGeometry, false, DiagramJsonTokenLimit(maxTokens));
 }
 
-function copyData(input: Fields, validateGeometry: boolean, hostSnapshot: boolean): unknown {
+function copyData(input: Fields, validateGeometry: boolean, hostSnapshot: boolean, maxTokens = DIAGRAM_BASE_TOKENS): unknown {
     let count = 0;
     function visit(value: unknown, depth: number, path: string): unknown {
-        if (++count > DIAGRAM_JSON_TOKENS || depth > DIAGRAM_JSON_DEPTH) FailDiagramValidation(path, 'JSON complexity limit exceeded');
+        if (++count > maxTokens || depth > DIAGRAM_JSON_DEPTH) FailDiagramValidation(path, 'JSON complexity limit exceeded');
         if (value === null || typeof value === 'boolean' || typeof value === 'string' || Number.isFinite(value)) return value;
         // Schema checks collect geometry issues with element IDs. Opaque values must remain JSON-safe.
         if (typeof value === 'number' && validateGeometry && geometryPath.test(path)) return value;
@@ -188,11 +199,11 @@ function copyData(input: Fields, validateGeometry: boolean, hostSnapshot: boolea
             if (!Number.isFinite(Date.prototype.getTime.call(value))) FailDiagramValidation(path, 'invalid date');
             return Date.prototype.toISOString.call(value);
         }
-        if (depth >= DIAGRAM_JSON_DEPTH || ++count > DIAGRAM_JSON_TOKENS)
+        if (depth >= DIAGRAM_JSON_DEPTH || ++count > maxTokens)
             FailDiagramValidation(path, 'JSON complexity limit exceeded'); // Container closing token.
         if (Array.isArray(value)) {
-            if (value.length > DIAGRAM_JSON_TOKENS || Object.keys(value).length !== value.length)
-                FailDiagramValidation(path, 'invalid array');
+            if (value.length > maxTokens - count) FailDiagramValidation(path, 'JSON token limit exceeded');
+            if (Object.keys(value).length !== value.length) FailDiagramValidation(path, 'invalid array');
             const items: unknown[] = [];
             for (let i = 0; i < value.length; i++) {
                 const entry = Object.getOwnPropertyDescriptor(value, i);

@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
     CloneDiagramValue,
+    DIAGRAM_JSON_TOKENS,
     ComputeDiagramPageFit,
     DiffDiagramDocuments,
     DiagramDocumentStore,
     DiagramHistoryStack,
     ExportDiagramToJson,
+    ExportDiagramToMermaid,
     ExportDiagramToSvg,
     ImportDiagramFromJson,
     ValidateDiagramDocument,
@@ -121,6 +123,126 @@ const extended: DiagramDocument = {
         ],
     },
 };
+
+// §6.8 ERD persistence workload. Each schema occupies a 10 × 10 grid.
+function expandedErd(): DiagramDocument {
+    const Groups = Array.from({ length: 10 }, (_, schema) => ({
+        ID: 'schema-' + schema, Kind: 'group' as const, Label: 'ICF ' + schema,
+        Position: { X: schema * 3200, Y: 0 }, Size: { Width: 3100, Height: 4100 },
+    }));
+    const fields = Array.from({ length: 12 }, (_, row) => ({
+        Name: 'Field' + row, Type: 'int', PK: row === 0, FK: row === 1,
+    }));
+    const Nodes: DiagramNode[] = Array.from({ length: 1000 }, (_, i) => {
+        const schema = Groups[Math.floor(i / 100)]!;
+        return {
+            ID: 'table-' + i, Kind: 'table', Label: 'Table ' + i, GroupID: schema.ID,
+            Position: { X: schema.Position.X + 40 + (i % 10) * 300, Y: 60 + Math.floor((i % 100) / 10) * 400 },
+            Size: { Width: 220, Height: 325 },
+            Ports: fields.flatMap(({ Name }, row) => (['left', 'right'] as const).map(Side => ({
+                ID: Name + '-' + Side, Side, Direction: 'both' as const, OffsetRatio: (row + 1.5) / 13,
+                Multiple: true, Disabled: false, Label: Name, Category: 'field',
+            }))),
+        };
+    });
+    const Edges: DiagramDocument['Edges'] = [];
+    function connect(from: number, to: number, row = 1): void {
+        Edges.push({
+            ID: 'link-' + Edges.length, SourceNodeID: Nodes[from]!.ID, TargetNodeID: Nodes[to]!.ID,
+            SourcePortID: 'Field' + row + '-right', TargetPortID: 'Field0-left',
+            SourceCardinality: 'zero-or-many', TargetCardinality: 'one',
+        });
+    }
+    for (let i = 0; i < 1000; i++) {
+        const schema = Math.floor(i / 100) * 100;
+        const next = schema + (i + 1) % 100;
+        connect(i, next);
+        if (i % 5 === 0) {
+            connect(i, schema + (i + 10) % 100);
+            connect(i, (i + 100) % 1000);
+        }
+        if (i % 20 === 0) {
+            connect(i, next, 2);
+            connect(i, i);
+        }
+    }
+    const Entities = Object.fromEntries(Nodes.map(n => [n.ID, fields]));
+    return { ID: 'icf', SchemaVersion: 2, Nodes, Groups, Edges, SemanticModel: { Kind: 'er', Entities } };
+}
+
+describe('native export boundaries', () => {
+    it('exports only the visible Mermaid graph of the selected page, defaulting to the first by order', () => {
+        const doc: DiagramDocument = {
+            ...extended,
+            Layers: [...extended.Layers!, { ...extended.Layers![0]!, ID: 'private', Visible: false }],
+            Nodes: [
+                ...extended.Nodes,
+                { ...node, ID: 'secret', Label: 'Hidden data', LayerID: 'private' },
+                { ...node, ID: 'public', Label: 'Second page', LayerID: 'back' },
+            ],
+            Edges: [
+                ...extended.Edges,
+                { ID: 'hidden', LayerID: 'private', SourceNodeID: 'A', TargetNodeID: 'page', Label: 'Hidden link' },
+                { ID: 'cross', LayerID: 'front', SourceNodeID: 'A', TargetNodeID: 'secret', Label: 'Hidden endpoint' },
+            ],
+        };
+        const front = ExportDiagramToMermaid(doc);
+        expect(front).toContain('Résumé');
+        expect(front).not.toMatch(/Hidden|Second page/);
+        expect(ExportDiagramToMermaid(doc, 'other')).toBe('flowchart TD');
+        doc.Layers = doc.Layers!.map(l => l.PageID === 'other' ? { ...l, Visible: true } : l);
+        expect(ExportDiagramToMermaid(doc)).toBe(front);
+        const back = ExportDiagramToMermaid(doc, 'other');
+        expect(back).toContain('Second page');
+        expect(back).not.toContain('Résumé');
+        expect(() => ExportDiagramToMermaid(doc, 'missing')).toThrow(/Unknown diagram page/);
+    });
+
+    it('round trips 1000 expanded tables with 24000 ports, 1500 links and ER semantics', () => {
+        const doc = expandedErd();
+        const raw = ExportDiagramToJson(doc);
+        expect(() => ImportDiagramFromJson(raw, 320_000)).toThrow(/token limit/);
+        const store = new DiagramDocumentStore(ImportDiagramFromJson(raw));
+        expect(store.Document.Edges).toHaveLength(1500);
+        expect(store.Document.Nodes.flatMap(n => n.Ports)).toHaveLength(24000);
+        expect(store.Document.SemanticModel).toEqual(doc.SemanticModel);
+        expect(ExportDiagramToJson(store.Document)).toBe(raw);
+        expect(ExportDiagramToMermaid(store.Document)).toContain('Table 999');
+    });
+
+    it('allows lower token limits on raw and upgraded inputs and refuses oversized edits atomically', () => {
+        const raw = ExportDiagramToJson(base, false);
+        // This fixture uses unescaped strings, integers and booleans.
+        const tokens = raw.match(/"[^"]*"|[{}[\]]|\d+|true|false/g)!.length;
+        expect(ExportDiagramToJson(ImportDiagramFromJson(raw, tokens), false, 2, tokens)).toBe(raw);
+        const lower = tokens - 1;
+        expect(() => ImportDiagramFromJson(raw, lower)).toThrow(/token limit/);
+        expect(() => ImportDiagramFromJson(JSON.stringify(base), lower)).toThrow(/token limit/);
+        expect(() => ExportDiagramToJson(base, false, 2, lower)).toThrow(/token limit/);
+        expect(() => ExportDiagramToMermaid(base, undefined, lower)).toThrow(/token limit/);
+        expect(() => ExportDiagramToSvg(base, { MaxTokens: lower })).toThrow(/token limit/);
+        expect(ValidateDiagramDocument(base, lower)[0]?.Message).toContain('token limit');
+        const store = new DiagramDocumentStore(base, undefined, tokens);
+        expect(() => store.UpdateNode(node.ID, { Description: 'extra' })).toThrow(/limit/);
+        expect(() => store.ReplaceDocument(extended)).toThrow(/limit/);
+        expect(store.CanUndo).toBe(false);
+        expect(ExportDiagramToJson(store.Document, false)).toBe(raw);
+        for (const invalid of [0, 1.5, NaN, Infinity, DIAGRAM_JSON_TOKENS + 1]) {
+            expect(() => ImportDiagramFromJson(raw, invalid)).toThrow(/invalid JSON token limit/);
+        }
+    });
+
+    it('accepts a deep group chain and rejects a real cycle without changing history', () => {
+        const store = new DiagramDocumentStore(base);
+        for (let i = 0; i < 34; i++) {
+            store.AddGroup({ ...box, ID: 'g' + i, Label: 'Group', Kind: 'group', ParentGroupID: i ? 'g' + (i - 1) : null });
+        }
+        expect(() => store.UpdateGroup('g0', { ParentGroupID: 'g33' })).toThrow(/cyclic/);
+        expect(store.Document.Groups[0]?.ParentGroupID).toBeNull();
+        expect(store.Undo()).toBe(true);
+        expect(store.Document.Groups).toHaveLength(33);
+    });
+});
 
 describe('extended graph', () => {
     it('exports authored cardinalities over canvas defaults without changing the stored markers', () => {

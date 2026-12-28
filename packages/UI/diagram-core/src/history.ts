@@ -37,8 +37,6 @@ import type {
 export const DEFAULT_HISTORY_STACK_LIMIT = 100;
 /** Pixel offset applied to pasted node copies so duplicated shapes stay visibly distinct. */
 const PASTE_CASCADE_OFFSET_PX = 36;
-/** Maximum group ancestry traversal depth guarding against malformed circular group graphs. */
-const MAX_GROUP_ANCESTRY_DEPTH = 32;
 
 /**
  * Generic deep-cloning undo/redo stack usable by both `DiagramDocumentStore`
@@ -123,22 +121,6 @@ function emptySelection(): DiagramSelection {
     return { NodeIDs: [], EdgeIDs: [], GroupIDs: [] };
 }
 
-function wouldCreateGroupCycle(groups: readonly DiagramGroup[], groupID: string, nextParentID: string | null | undefined): boolean {
-    if (!nextParentID) return false;
-    const targetKey = CanonicalDiagramKey(groupID);
-    const byID = new DiagramIdMap<DiagramGroup>();
-    for (const g of groups) byID.Set(g.ID, g);
-
-    let cursor: string | null | undefined = nextParentID;
-    let steps = 0;
-    while (cursor && steps < MAX_GROUP_ANCESTRY_DEPTH) {
-        if (CanonicalDiagramKey(cursor) === targetKey) return true;
-        cursor = byID.Get(cursor)?.ParentGroupID;
-        steps++;
-    }
-    return steps >= MAX_GROUP_ANCESTRY_DEPTH;
-}
-
 /**
  * Pure headless interactive diagram state manager with deep-cloned undo/redo,
  * single-snapshot gesture transactions, multi-selection, clipboard copy/paste,
@@ -153,8 +135,8 @@ export class DiagramDocumentStore {
     private transactionBase: DiagramDocument | null = null;
     private transactionDirty = false;
 
-    public constructor(initialDocument: DiagramDocument, historyLimit: number = DEFAULT_HISTORY_STACK_LIMIT) {
-        this.document = NormalizeDiagramDocument(initialDocument);
+    public constructor(initialDocument: DiagramDocument, historyLimit: number = DEFAULT_HISTORY_STACK_LIMIT, private readonly maxTokens?: number) {
+        this.document = NormalizeDiagramDocument(initialDocument, { maxTokens });
         this.history = new DiagramHistoryStack<DiagramDocument>(historyLimit);
     }
 
@@ -194,7 +176,7 @@ export class DiagramDocumentStore {
         nextDocument: DiagramDocument,
         options?: { PreserveHistory?: boolean; RecordInHistory?: boolean; Reason?: string },
     ): void {
-        const normalized = NormalizeDiagramDocument(nextDocument, false, undefined, { previous: this.document, replacement: true });
+        const normalized = this.normalizeEdit(nextDocument, true);
         const preEditSnapshot = this.transactionBase ?? this.document;
         this.transactionBase = null;
         this.transactionDirty = false;
@@ -209,7 +191,7 @@ export class DiagramDocumentStore {
     /** Applies an accepted controlled undo/redo transition while advancing the internal history stacks cleanly. */
     public ApplyControlledHistoryTransition(kind: 'undo' | 'redo', acceptedDocument: DiagramDocument): void {
         // Restored elements already have their historical rank, including an implicit zero.
-        const normalized = NormalizeDiagramDocument(acceptedDocument);
+        const normalized = NormalizeDiagramDocument(acceptedDocument, { maxTokens: this.maxTokens });
         if (this.transactionBase !== null) {
             this.CancelTransaction();
         }
@@ -366,18 +348,12 @@ export class DiagramDocumentStore {
         if (this.document.Groups.some((g) => CanonicalDiagramKey(g.ID) === key)) {
             throw new Error(`Duplicate diagram group ID "${group.ID}".`);
         }
-        if (wouldCreateGroupCycle(this.document.Groups, group.ID, group.ParentGroupID)) {
-            throw new Error(`Group "${group.ID}" would create a cyclic group hierarchy.`);
-        }
         const clone = copyElement(group);
         this.mutate((doc) => ({ ...doc, Groups: [...doc.Groups, clone] }), 'add-group');
         return clone;
     }
 
     public UpdateGroup(groupID: string, patch: Partial<Omit<DiagramGroup, 'ID'>>): void {
-        if ('ParentGroupID' in patch && wouldCreateGroupCycle(this.document.Groups, groupID, patch.ParentGroupID)) {
-            throw new Error(`Updating group "${groupID}" would create a cyclic group hierarchy.`);
-        }
         this.mutate(doc => ({ ...doc, Groups: patchElements(doc.Groups, groupID, patch) }), 'update-group');
     }
 
@@ -531,7 +507,7 @@ export class DiagramDocumentStore {
             GroupIDs: newGroups.map((g) => g.ID),
             AnnotationIDs: notes.map(a => a.ID),
         };
-        return { Document: NormalizeDiagramDocument(proposedDoc, false, undefined, { previous: this.document }), Selection: proposedSelection };
+        return { Document: this.normalizeEdit(proposedDoc), Selection: proposedSelection };
     }
 
     /** Pastes clipboard elements with fresh IDs, remapped ports/edges/groups, and cascade offset. */
@@ -582,8 +558,12 @@ export class DiagramDocumentStore {
         this.commitMutation(this.prepareMutation(updater(this.document)), reason);
     }
 
+    private normalizeEdit(doc: DiagramDocument, replacement = false): DiagramDocument {
+        return NormalizeDiagramDocument(doc, { edit: { previous: this.document, replacement }, maxTokens: this.maxTokens });
+    }
+
     private prepareMutation(candidate: DiagramDocument): DiagramDocument {
-        const next = NormalizeDiagramDocument(candidate, false, undefined, { previous: this.document });
+        const next = this.normalizeEdit(candidate);
         checkLockedLayers(this.document, next);
         return next;
     }
@@ -871,7 +851,7 @@ function sameData(left: unknown, right: unknown): boolean {
 
 export function DiffDiagramDocuments(previous: DiagramDocument, current: DiagramDocument): DiagramDocumentDiff {
     function snapshot(doc: DiagramDocument) {
-        const { Pages, Layers, Nodes, Edges, Groups, Annotations, ...header } = NormalizeDiagramDocument(doc, true);
+        const { Pages, Layers, Nodes, Edges, Groups, Annotations, ...header } = NormalizeDiagramDocument(doc, { wire: true });
         const items = new DiagramIdMap<{ ID: string }>();
         for (const item of [...Pages!, ...Layers!, ...Nodes, ...Edges, ...Groups, ...(Annotations ?? [])]) items.Set(item.ID, item);
         return { header, items };

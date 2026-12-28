@@ -2,7 +2,7 @@
  * Pure L0 validation, versioned JSON import/export, standalone SVG vector export,
  * and Mermaid flowchart export for `@memberjunction/diagram-core`.
  */
-import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from './ids.js';
+import { DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from './ids.js';
 import { EstimateDiagramEdgeLabelSize } from './layout.js';
 import { ComputeDiagramRoutes, type DiagramRouteResult } from './routing.js';
 import { DIAGRAM_SCHEMA_VERSION } from './types.js';
@@ -32,6 +32,8 @@ export interface DiagramSvgExportTheme {
 /** Optional settings for `ExportDiagramToSvg`. */
 export interface DiagramSvgExportOptions {
     PageID?: string;
+    /** Lower the native document token limit before page selection. */
+    MaxTokens?: number;
     Padding?: number;
     Theme?: Partial<DiagramSvgExportTheme>;
     /** When true (default), references MJ semantic CSS variables with clean light-mode fallbacks. */
@@ -66,13 +68,15 @@ const DEFAULT_SVG_STATIC_THEME: DiagramSvgExportTheme = {
     EdgeStroke: '#64748b',
 };
 
-export function ExportDiagramToJson(doc: DiagramDocument, pretty = true, targetVersion: number = DIAGRAM_SCHEMA_VERSION): string {
+/** Serialize the complete v2 document within the optional lower token limit. */
+export function ExportDiagramToJson(doc: DiagramDocument, pretty = true, targetVersion: number = DIAGRAM_SCHEMA_VERSION, maxTokens?: number): string {
     if (targetVersion !== DIAGRAM_SCHEMA_VERSION) throw new Error('Unsupported diagram version or downgrade');
-    return SerializeDiagramJson(doc, pretty);
+    return SerializeDiagramJson(doc, pretty, maxTokens);
 }
 
-export function ImportDiagramFromJson(raw: string): DiagramDocument {
-    return ParseDiagramJson(raw);
+/** Apply the token limit both before parsing and after upgrading legacy input. */
+export function ImportDiagramFromJson(raw: string, maxTokens?: number): DiagramDocument {
+    return ParseDiagramJson(raw, maxTokens);
 }
 
 function escapeXml(value: string): string {
@@ -97,7 +101,7 @@ function resolveSvgTheme(options?: DiagramSvgExportOptions): DiagramSvgExportThe
  * and unobstructed edge label pills.
  */
 export function ExportDiagramToSvg(doc: DiagramDocument, options?: DiagramSvgExportOptions): string {
-    doc = visiblePage(NormalizeDiagramDocument(doc, true), options?.PageID);
+    doc = visiblePage(NormalizeDiagramDocument(doc, { wire: true, maxTokens: options?.MaxTokens }), options?.PageID);
     const theme = resolveSvgTheme({ ...options, Theme: { ...doc.Theme?.Tokens, ...options?.Theme } });
     if (options?.Padding !== undefined && (!Number.isFinite(options.Padding) || options.Padding < 0)) throw new Error('Invalid padding');
     const pad = options?.Padding ?? DEFAULT_SVG_EXPORT_PADDING_PX;
@@ -336,41 +340,33 @@ function formatMermaidNode(id: string, node: DiagramNode): string {
 /**
  * Exports a `DiagramDocument` into clean Mermaid `flowchart LR` / `TD` syntax
  * with collision-free identifiers, shape-appropriate node delimiters, subgraphs
- * for groups/swimlanes, and labeled edges.
+ * for groups/swimlanes, and labeled edges. Only visible layers on the selected
+ * page (defaulting to the first in page order) are shared.
  */
-export function ExportDiagramToMermaid(doc: DiagramDocument): string {
-    doc = NormalizeDiagramDocument(doc);
+export function ExportDiagramToMermaid(doc: DiagramDocument, pageID?: string, maxTokens?: number): string {
+    doc = visiblePage(NormalizeDiagramDocument(doc, { wire: true, maxTokens }), pageID);
     const dir = doc.Direction === 'vertical' ? 'TD' : 'LR';
     const lines: string[] = [`flowchart ${dir}`];
     const usedIds = new Set<string>();
     const idMap = new DiagramIdMap<string>();
-    const groupMermaidIds = new DiagramIdMap<string>();
-
-    doc.Nodes.forEach((node, idx) => {
-        idMap.Set(node.ID, allocateMermaidId(node.ID, 'n', idx, usedIds));
-    });
-    doc.Groups.forEach((group, gi) => {
-        groupMermaidIds.Set(group.ID, allocateMermaidId(group.ID, 'g', gi, usedIds));
-    });
-
-    const groupedNodeKeys = new DiagramIdSet();
-    for (const group of doc.Groups) {
-        const groupKey = CanonicalDiagramKey(group.ID);
-        const members = doc.Nodes.filter((n) => n.GroupID && CanonicalDiagramKey(n.GroupID) === groupKey);
-        if (members.length === 0) continue;
-        lines.push(`    subgraph ${groupMermaidIds.Get(group.ID)!}["${escapeMermaidText(group.Label)}"]`);
-        for (const member of members) {
-            groupedNodeKeys.Add(member.ID);
-            lines.push(`        ${formatMermaidNode(idMap.Get(member.ID)!, member)}`);
-        }
+    const members = new DiagramIdMap<string[]>();
+    const ungrouped: string[] = [];
+    for (const group of doc.Groups) members.Set(group.ID, []);
+    for (const [idx, node] of doc.Nodes.entries()) {
+        const id = allocateMermaidId(node.ID, 'n', idx, usedIds);
+        idMap.Set(node.ID, id);
+        const bucket = members.Get(node.GroupID) ?? ungrouped;
+        bucket.push(formatMermaidNode(id, node));
+    }
+    for (const [idx, group] of doc.Groups.entries()) {
+        const id = allocateMermaidId(group.ID, 'g', idx, usedIds);
+        const nodes = members.Get(group.ID)!;
+        if (!nodes.length) continue;
+        lines.push(`    subgraph ${id}["${escapeMermaidText(group.Label)}"]`);
+        for (const line of nodes) lines.push('        ' + line);
         lines.push('    end');
     }
-
-    for (const node of doc.Nodes) {
-        if (!groupedNodeKeys.Has(node.ID)) {
-            lines.push(`    ${formatMermaidNode(idMap.Get(node.ID)!, node)}`);
-        }
-    }
+    for (const line of ungrouped) lines.push('    ' + line);
 
     for (const edge of doc.Edges) {
         const src = idMap.Get(edge.SourceNodeID);
