@@ -576,6 +576,8 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
 
   async ngOnInit() {
     super.ngOnInit();
+    // Runs before the first await, so ngOnDestroy always comes after it
+    this.bridge.NotifyWorkspaceActive(true, this);
     const md = this.ProviderToUse;
     this.CurrentUser = md.CurrentUser;
     if (this.CurrentUser) {
@@ -630,9 +632,6 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
         }
       });
 
-    // Notify the bridge that the workspace is active
-    this.bridge.NotifyWorkspaceActive(true);
-
     // React live when user changes their Default Chat Agent in My Agents (or archives an agent)
     this.subscribeToDefaultChatAgentChanges();
 
@@ -660,7 +659,7 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
 
   ngOnDestroy() {
     super.ngOnDestroy();
-    this.bridge.NotifyWorkspaceActive(false);
+    this.bridge.NotifyWorkspaceActive(false, this);
 
     // Clear any pending save timeout
     if (this.saveSettingsTimeout) {

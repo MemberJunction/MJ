@@ -14,7 +14,7 @@ import { DesktopAppShell, DesktopShortcutManager } from '../main/desktop-app-she
 import { LocalAssetProtocolHandler } from '../main/local-asset-protocol.js';
 import { DesktopDeepLinkRouter, DesktopNotificationManager } from '../main/notifications-and-deeplinks.js';
 import { DesktopTrayController, PinnedDesktopWidgetsManager } from '../main/tray-and-pinned-widgets.js';
-import { ComputeWorkspacePartitionId, WorkspaceRegistry } from '../main/workspace-registry.js';
+import { ComputeWorkspacePartitionId, WorkspaceRegistry, type SavedWorkspaceEntry } from '../main/workspace-registry.js';
 import {
     DESKTOP_IPC_CHANNELS,
     DesktopSecurityError,
@@ -39,6 +39,7 @@ import {
     FakeShellExternalHost,
     FakeTrayHost,
 } from './test-fakes.js';
+import type { ElectronBrowserWindowOptions } from '../contracts/electron-host.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(here, '..', '..');
@@ -107,6 +108,49 @@ class OverlayTrackingWindowFactory extends FakeBrowserWindowFactory {
 afterEach(() => {
     vi.useRealTimers();
 });
+
+/** Window factory whose page loads settle only when a test resolves or rejects them. */
+class ControlledLoadWindowFactory extends FakeBrowserWindowFactory {
+    public readonly Loads: Array<{ Window: FakeBrowserWindow; Resolve: () => void; Reject: (error: Error) => void }> = [];
+
+    public override CreateWindow(options: ElectronBrowserWindowOptions): FakeBrowserWindow {
+        const win = super.CreateWindow(options);
+        win.LoadURL = (url: string) => {
+            win.LoadedUrls.push(url);
+            return new Promise<void>((resolveLoad, rejectLoad) => {
+                this.Loads.push({ Window: win, Resolve: resolveLoad, Reject: rejectLoad });
+            });
+        };
+        return win;
+    }
+
+    /** Waits until `count` loads have started, and returns the last of them. */
+    public async WaitForLoad(count: number): Promise<{ Window: FakeBrowserWindow; Resolve: () => void; Reject: (error: Error) => void }> {
+        await vi.waitFor(() => expect(this.Loads.length).toBeGreaterThanOrEqual(count));
+        return this.Loads[count - 1]!;
+    }
+}
+
+async function createTwoWorkspaceShell(): Promise<{
+    Shell: DesktopAppShell;
+    Factory: ControlledLoadWindowFactory;
+    WorkspaceA: SavedWorkspaceEntry;
+    WorkspaceB: SavedWorkspaceEntry;
+}> {
+    const registry = new WorkspaceRegistry({ StateStore: new InMemoryDesktopStateStore() });
+    const workspaceA = await registry.Upsert({ Name: 'Workspace A', ExplorerUrl: 'https://ws-a.example.com', SetActive: true });
+    const workspaceB = await registry.Upsert({ Name: 'Workspace B', ExplorerUrl: 'https://ws-b.example.com', SetActive: false });
+    const factory = new ControlledLoadWindowFactory();
+    const shell = new DesktopAppShell({
+        AppHost: new FakeElectronAppHost('darwin', '6.3.0'),
+        WindowFactory: factory,
+        ScreenHost: new FakeScreenHost(),
+        ProtocolHost: new FakeProtocolHost(),
+        AssetProtocol: new LocalAssetProtocolHandler(),
+        WorkspaceRegistry: registry,
+    });
+    return { Shell: shell, Factory: factory, WorkspaceA: workspaceA, WorkspaceB: workspaceB };
+}
 
 describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compliance', () => {
     it('boots full shell, handles Option+Space / Alt+Space quick summon, Dashboard tear-offs, and Explorer record routing', async () => {
@@ -316,6 +360,119 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
         for (const file of allPackageAndSpecFiles) {
             const content = readFileSync(file, 'utf8');
             expect(content, `Trademark match in ${file}`).not.toMatch(forbiddenTrademarkRegex);
+        }
+    });
+
+    it('coalesces concurrent EnsureMainWindow, TearOffDashboard, and ToggleQuickSummon calls and guards closed callbacks', async () => {
+        const pendingLoads: Array<() => void> = [];
+        class DeferredWindowFactory extends FakeBrowserWindowFactory {
+            public override CreateWindow(options: ElectronBrowserWindowOptions): FakeBrowserWindow {
+                const win = super.CreateWindow(options);
+                win.LoadURL = (url: string) => {
+                    win.LoadedUrls.push(url);
+                    return new Promise<void>((resolve) => {
+                        pendingLoads.push(resolve);
+                    });
+                };
+                return win;
+            }
+        }
+
+        const appHost = new FakeElectronAppHost('darwin', '6.3.0-edge.6');
+        const windowFactory = new DeferredWindowFactory();
+        const shell = new DesktopAppShell({
+            AppHost: appHost,
+            WindowFactory: windowFactory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+        });
+
+        // Concurrent EnsureMainWindow calls must create only a single main window.
+        const mainP1 = shell.EnsureMainWindow();
+        const mainP2 = shell.EnsureMainWindow();
+        expect(windowFactory.CreatedWindows).toHaveLength(1);
+        pendingLoads.shift()!();
+        const [main1, main2] = await Promise.all([mainP1, mainP2]);
+        expect(main1).toBe(main2);
+        expect(shell.MainWindow).toBe(main1);
+
+        // Concurrent TearOffDashboard calls for the same dashboardId must coalesce.
+        const dashP1 = shell.TearOffDashboard('dash-concurrent');
+        const dashP2 = shell.TearOffDashboard('dash-concurrent');
+        expect(windowFactory.CreatedWindows).toHaveLength(2);
+        pendingLoads.shift()!();
+        const [dash1, dash2] = await Promise.all([dashP1, dashP2]);
+        expect(dash1).toBe(dash2);
+        expect(shell.OpenDashboardWindows.size).toBe(1);
+
+        // Concurrent ToggleQuickSummon calls must create only a single quick-summon window.
+        const qsP1 = shell.ToggleQuickSummon(true);
+        const qsP2 = shell.ToggleQuickSummon(true);
+        expect(windowFactory.CreatedWindows).toHaveLength(3);
+        pendingLoads.shift()!();
+        const [qs1, qs2] = await Promise.all([qsP1, qsP2]);
+        expect(qs1).toBe(qs2);
+        expect(shell.QuickSummonWindow).toBe(qs1);
+
+        // Closing a stale window after a replacement main window is active must not null MainWindow.
+        main1.Destroy();
+        expect(shell.MainWindow).toBeNull();
+        const mainP3 = shell.EnsureMainWindow();
+        pendingLoads.shift()!();
+        const main3 = await mainP3;
+        expect(shell.MainWindow).toBe(main3);
+        (main1 as FakeBrowserWindow).Emit('closed');
+        expect(shell.MainWindow).toBe(main3);
+
+        shell.Dispose();
+    });
+
+    it('destroys in-flight windows that finish LoadURL after Dispose() instead of showing or retaining them', async () => {
+        const pendingLoads: Array<() => void> = [];
+        class DeferredWindowFactory extends FakeBrowserWindowFactory {
+            public override CreateWindow(options: ElectronBrowserWindowOptions): FakeBrowserWindow {
+                const win = super.CreateWindow(options);
+                win.LoadURL = (url: string) => {
+                    win.LoadedUrls.push(url);
+                    return new Promise<void>((resolve) => {
+                        pendingLoads.push(resolve);
+                    });
+                };
+                return win;
+            }
+        }
+
+        const appHost = new FakeElectronAppHost('darwin', '6.3.0-edge.6');
+        const windowFactory = new DeferredWindowFactory();
+        const shell = new DesktopAppShell({
+            AppHost: appHost,
+            WindowFactory: windowFactory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+        });
+
+        const mainP = shell.EnsureMainWindow();
+        const dashP = shell.TearOffDashboard('dash-dispose-race');
+        const qsP = shell.ToggleQuickSummon(true);
+        expect(windowFactory.CreatedWindows).toHaveLength(3);
+
+        // Dispose while all three LoadURL calls are still in flight.
+        shell.Dispose();
+
+        // Resolve all LoadURL promises after Dispose().
+        while (pendingLoads.length > 0) {
+            pendingLoads.shift()!();
+        }
+        await Promise.all([mainP, dashP, qsP]);
+
+        expect(shell.MainWindow).toBeNull();
+        expect(shell.QuickSummonWindow).toBeNull();
+        expect(shell.OpenDashboardWindows.size).toBe(0);
+        for (const win of windowFactory.CreatedWindows) {
+            expect(win.IsDestroyed()).toBe(true);
+            expect(win.IsVisible()).toBe(false);
         }
     });
 
@@ -616,5 +773,151 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
         );
 
         shell.Dispose();
+    });
+});
+
+describe('DesktopAppShell windows whose page is still loading', () => {
+    it('gives a caller that waited for a replaced main window the window of the new workspace', async () => {
+        const { Shell: shell, Factory: factory, WorkspaceB: workspaceB } = await createTwoWorkspaceShell();
+        const waiting = shell.EnsureMainWindow();
+        const loadA = await factory.WaitForLoad(1);
+        const switched = shell.ConnectToWorkspace(workspaceB);
+        const loadB = await factory.WaitForLoad(2);
+
+        loadA.Reject(new Error("ERR_FAILED (-2) loading 'https://ws-a.example.com/'"));
+        loadB.Resolve();
+        const [win] = await Promise.all([waiting, switched]);
+
+        expect(win).toBe(loadB.Window);
+        expect(shell.MainWindow).toBe(loadB.Window);
+        expect(loadA.Window.IsDestroyed()).toBe(true);
+        expect(loadA.Window.IsVisible()).toBe(false);
+        shell.Dispose();
+    });
+
+    it('starts with its window open when the connected Explorer cannot be reached', async () => {
+        const { Shell: shell, Factory: factory } = await createTwoWorkspaceShell();
+        const started = shell.Start();
+        (await factory.WaitForLoad(1)).Reject(new Error("ERR_CONNECTION_REFUSED (-102) loading 'https://ws-a.example.com/'"));
+        await started;
+
+        expect(shell.MainWindow).toBe(factory.Loads[0]!.Window);
+        expect(factory.Loads[0]!.Window.IsVisible()).toBe(true);
+        shell.Dispose();
+    });
+
+    it('hands out the main window only after its workspace has reloaded', async () => {
+        const { Shell: shell, Factory: factory, WorkspaceA: workspaceA } = await createTwoWorkspaceShell();
+        const opened = shell.EnsureMainWindow();
+        (await factory.WaitForLoad(1)).Resolve();
+        await opened;
+
+        const reconnected = shell.ConnectToWorkspace(workspaceA);
+        const reload = await factory.WaitForLoad(2);
+        const order: string[] = [];
+        const waiting = shell.EnsureMainWindow().then(() => order.push('window handed out'));
+        await new Promise((resolveTurn) => setTimeout(resolveTurn, 0));
+        order.push('page loaded');
+        reload.Resolve();
+        await Promise.all([reconnected, waiting]);
+
+        expect(order).toEqual(['page loaded', 'window handed out']);
+        shell.Dispose();
+    });
+
+    it('closes an additional window that is still loading when the workspace changes', async () => {
+        const { Shell: shell, Factory: factory, WorkspaceB: workspaceB } = await createTwoWorkspaceShell();
+        const additional = shell.OpenAdditionalWindow();
+        const loadA = await factory.WaitForLoad(1);
+        const switched = shell.ConnectToWorkspace(workspaceB);
+        (await factory.WaitForLoad(2)).Resolve();
+        await switched;
+        loadA.Resolve();
+        await additional;
+
+        expect(loadA.Window.IsDestroyed()).toBe(true);
+        expect(loadA.Window.IsVisible()).toBe(false);
+        expect(shell.SecondaryWindows.size).toBe(0);
+        shell.Dispose();
+    });
+
+    it('reports a torn-off tab as not opened when the shell closes while it loads', async () => {
+        const { Shell: shell, Factory: factory } = await createTwoWorkspaceShell();
+        const opened = shell.TearOffUrl('/records/Accounts/42');
+        const load = await factory.WaitForLoad(1);
+        shell.Dispose();
+        load.Resolve();
+
+        expect(await opened).toBe(false);
+        expect(load.Window.IsVisible()).toBe(false);
+    });
+
+    it('does not register shortcuts after the shell was disposed', async () => {
+        const factory = new ControlledLoadWindowFactory();
+        const register = vi.fn();
+        const shell = new DesktopAppShell({
+            AppHost: new FakeElectronAppHost('darwin', '6.3.0'),
+            WindowFactory: factory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+            ShortcutManager: { Register: register, Dispose: vi.fn() } as Partial<DesktopShortcutManager> as DesktopShortcutManager,
+        });
+        const start = shell.Start().catch(() => undefined);
+        const load = await factory.WaitForLoad(1);
+        shell.Dispose();
+        load.Resolve();
+        await start;
+        expect(register).not.toHaveBeenCalled();
+    });
+
+    /** A shell without a workspace: its main window loads the bundled page. */
+    function createBundledShell(): { Shell: DesktopAppShell; Factory: ControlledLoadWindowFactory } {
+        const factory = new ControlledLoadWindowFactory();
+        const shell = new DesktopAppShell({
+            AppHost: new FakeElectronAppHost('darwin', '6.3.0'),
+            WindowFactory: factory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+        });
+        return { Shell: shell, Factory: factory };
+    }
+
+    it('keeps the main window and reports the failure when its bundled page does not load', async () => {
+        const { Shell: shell, Factory: factory } = createBundledShell();
+        const opened = shell.EnsureMainWindow();
+        (await factory.WaitForLoad(1)).Reject(new Error("ERR_FILE_NOT_FOUND (-6) loading 'app://mj-shell/index.html'"));
+
+        await expect(opened).rejects.toThrow('ERR_FILE_NOT_FOUND');
+        expect(factory.Loads[0]!.Window.IsDestroyed()).toBe(false);
+        expect(shell.MainWindow).toBe(factory.Loads[0]!.Window);
+        shell.Dispose();
+    });
+
+    it('does not treat a load that another navigation replaced as a failure', async () => {
+        const { Shell: shell, Factory: factory } = createBundledShell();
+        const aborted = Object.assign(new Error("ERR_ABORTED (-3) loading 'app://mj-shell/index.html'"), { code: 'ERR_ABORTED', errno: -3 });
+        const opened = shell.EnsureMainWindow();
+        (await factory.WaitForLoad(1)).Reject(aborted);
+        expect(await opened).toBe(factory.Loads[0]!.Window);
+
+        const additional = shell.OpenAdditionalWindow();
+        (await factory.WaitForLoad(2)).Reject(aborted);
+        expect(await additional).toBe(factory.Loads[1]!.Window);
+        expect(factory.Loads[1]!.Window.IsDestroyed()).toBe(false);
+        shell.Dispose();
+    });
+
+    it('keeps an additional window and reports the failure when its bundled page does not load', async () => {
+        const { Shell: shell, Factory: factory } = createBundledShell();
+        const additional = shell.OpenAdditionalWindow();
+        (await factory.WaitForLoad(1)).Reject(new Error("ERR_FILE_NOT_FOUND (-6) loading 'app://mj-shell/index.html'"));
+
+        await expect(additional).rejects.toThrow('ERR_FILE_NOT_FOUND');
+        expect(factory.Loads[0]!.Window.IsDestroyed()).toBe(false);
+        expect(shell.SecondaryWindows.size).toBe(1);
+        shell.Dispose();
+        expect(factory.Loads[0]!.Window.IsDestroyed()).toBe(true);
     });
 });

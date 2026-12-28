@@ -166,6 +166,38 @@ describe('PublishLocks', () => {
     ]);
   });
 
+  it('TryAcquireOnce isolates a single failed lock attempt in a savepoint so the outer PostgreSQL transaction stays usable', async () => {
+    const busyHarness = createPgAmbientLockProvider(['lock-busy']);
+    const busyResult = await PublishLocks.TryAcquireOnce(
+      PUBLISH_LOCK_QUERIES.LockModel,
+      { ModelID: 'M' },
+      { ContextUser: GateWorld.User, Provider: busyHarness.provider },
+    );
+    expect(busyResult.Success).toBe(false);
+    expect(busyHarness.isAborted()).toBe(false);
+    expect(busyHarness.currentDepth()).toBe(1);
+    expect(busyHarness.events).toEqual([
+      'savepoint:begin:2',
+      `query:${PUBLISH_LOCK_QUERIES.LockModel}:depth=2`,
+      'savepoint:rollback:2',
+    ]);
+
+    const okHarness = createPgAmbientLockProvider(['ok']);
+    const okResult = await PublishLocks.TryAcquireOnce(
+      PUBLISH_LOCK_QUERIES.LockModel,
+      { ModelID: 'M' },
+      { ContextUser: GateWorld.User, Provider: okHarness.provider },
+    );
+    expect(okResult.Success).toBe(true);
+    expect(okHarness.isAborted()).toBe(false);
+    expect(okHarness.currentDepth()).toBe(1);
+    expect(okHarness.events).toEqual([
+      'savepoint:begin:2',
+      `query:${PUBLISH_LOCK_QUERIES.LockModel}:depth=2`,
+      'savepoint:commit:2',
+    ]);
+  });
+
   it.each([
     'predictive-studio-lock-pipeline.pg.sql',
     'predictive-studio-lock-model.pg.sql',

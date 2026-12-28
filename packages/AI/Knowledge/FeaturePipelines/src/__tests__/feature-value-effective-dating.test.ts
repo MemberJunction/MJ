@@ -59,6 +59,10 @@ const { store, FakeRunView, FakeRunQuery, fakeTransaction } = vi.hoisted(() => {
         if (eqNum) {
             return (r) => r[eqNum[1]] !== null && Number(r[eqNum[1]]) === Number(eqNum[2]);
         }
+        const notEq = /^\((\w+) IS NULL OR \1 <> (N?'(?:[^']|'')*')\)$/s.exec(c);
+        if (notEq) {
+            return (r) => r[notEq[1]] === null || r[notEq[1]] === undefined || !same(r[notEq[1]], literal(notEq[2]));
+        }
         const eq = /^(\w+) ?= ?(N?'(?:[^']|'')*')$/s.exec(c);
         if (eq) {
             return (r) => same(r[eq[1]], literal(eq[2]));
@@ -483,6 +487,110 @@ describe('B1 — effective-dated Feature Value writes (unit half)', () => {
             await svc.RecordFeatureValues(PipelineWrite('p1', [Out('JobTitleLevel', 'Manager')], 'in-2'));
             // the first insert, then the close and the second insert
             expect(saves).toHaveBeenCalledTimes(3);
+        });
+    });
+
+    describe('post-lock ComputedAt and open-row precedence in latest-value reads', () => {
+        it('captures ComputedAt after acquiring the lock so a contended writer cannot be shadowed by the closed row', async () => {
+            vi.useFakeTimers();
+            try {
+                vi.setSystemTime(new Date('2026-04-01T10:00:00.000Z'));
+
+                let releaseFirstLock!: () => void;
+                let firstLockWaiting!: () => void;
+                const waitForFirstLock = new Promise<void>((resolve) => { firstLockWaiting = resolve; });
+                const firstLockGate = new Promise<void>((resolve) => { releaseFirstLock = resolve; });
+
+                const origRunQuery = FakeRunQuery.prototype.RunQuery;
+                let lockCalls = 0;
+                const runQuerySpy = vi.spyOn(FakeRunQuery.prototype, 'RunQuery').mockImplementation(async function (this: InstanceType<typeof FakeRunQuery>, params: RunQueryParams) {
+                    lockCalls++;
+                    if (lockCalls === 1) {
+                        // Writer 1 entered WriteValues at T=10:00:00, then stalls waiting for the lock
+                        firstLockWaiting();
+                        await firstLockGate;
+                    }
+                    return origRunQuery.call(this, params);
+                });
+
+                try {
+                    const writer1 = svc.RecordFeatureValues(PipelineWrite('p1', [Out('JobTitleLevel', 'Manager')], 'in-2', { processRunID: 'run-1' }));
+                    await waitForFirstLock;
+
+                    // Clock advances; Writer 2 acquires lock, commits 'Director' at T=10:00:05
+                    vi.setSystemTime(new Date('2026-04-01T10:00:05.000Z'));
+                    await svc.RecordFeatureValues(PipelineWrite('p1', [Out('JobTitleLevel', 'Director')], 'in-1', { processRunID: 'run-2' }));
+
+                    // Writer 1 now acquires the lock at T=10:00:10, closes 'Director' and inserts 'Manager'
+                    vi.setSystemTime(new Date('2026-04-01T10:00:10.000Z'));
+                    releaseFirstLock();
+                    await writer1;
+                } finally {
+                    runQuerySpy.mockRestore();
+                }
+
+                const rows = PipelineRows('p1', 'JobTitleLevel');
+                const closedRow = rows.find((r) => !open(r));
+                const openRow = rows.find((r) => open(r));
+                expect(closedRow?.ValueText).toBe('Director');
+                expect(openRow?.ValueText).toBe('Manager');
+                expect((openRow!.ComputedAt as Date).getTime()).toBeGreaterThan((closedRow!.ComputedAt as Date).getTime());
+
+                const ref = { RecordProcessID: RP, EntityID: 'ent-1', RecordID: 'p1', FeatureName: 'JobTitleLevel', ContextUser: user, Provider: provider };
+                expect((await svc.GetLatestValue({ ...ref, Source: 'Pipeline' }))?.ValueText).toBe('Manager');
+                expect((await svc.GetLatestPipelineValues({ RecordProcessID: RP, EntityID: 'ent-1', RecordID: 'p1', FeatureNames: ['JobTitleLevel'], ContextUser: user, Provider: provider })).get('jobtitlelevel')?.ValueText).toBe('Manager');
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('clamps ComputedAt strictly after the closed row even when wall clock lags behind open.ComputedAt (clock skew)', async () => {
+            vi.useFakeTimers();
+            try {
+                const futureComputedAt = new Date('2026-04-01T10:00:10.000Z');
+                store.Seed({
+                    Source: 'Pipeline', RecordID: 'p1', FeatureName: 'JobTitleLevel', PipelineVersion: 1,
+                    ValueText: 'Director', InputHash: 'in-1', ComputedAt: futureComputedAt, EffectiveAsOf: futureComputedAt, EffectiveTo: null,
+                });
+
+                // Wall clock is 5s behind the open row's ComputedAt
+                vi.setSystemTime(new Date('2026-04-01T10:00:05.000Z'));
+                await svc.RecordFeatureValues(PipelineWrite('p1', [Out('JobTitleLevel', 'Manager')], 'in-2'));
+
+                const rows = PipelineRows('p1', 'JobTitleLevel');
+                const closedRow = rows.find((r) => !open(r));
+                const openRow = rows.find((r) => open(r));
+                expect((openRow!.ComputedAt as Date).getTime()).toBeGreaterThan((closedRow!.ComputedAt as Date).getTime());
+
+                const ref = { RecordProcessID: RP, EntityID: 'ent-1', RecordID: 'p1', FeatureName: 'JobTitleLevel', ContextUser: user, Provider: provider };
+                expect((await svc.GetLatestValue({ ...ref, Source: 'Pipeline' }))?.ValueText).toBe('Manager');
+                expect((await svc.GetLatestPipelineValues({ RecordProcessID: RP, EntityID: 'ent-1', RecordID: 'p1', FeatureNames: ['JobTitleLevel'], ContextUser: user, Provider: provider })).get('jobtitlelevel')?.ValueText).toBe('Manager');
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('never lets a closed historyOnly Pipeline row shadow an open Pipeline row in latest-value reads, while ExcludeProcessRunID still reads closed prior-run rows', async () => {
+            vi.useFakeTimers();
+            try {
+                vi.setSystemTime(new Date('2026-04-01T10:00:00.000Z'));
+                await svc.RecordFeatureValues(PipelineWrite('p1', [Out('JobTitleLevel', 'Director')], 'in-1', { processRunID: 'run-1' }));
+
+                vi.setSystemTime(new Date('2026-04-01T10:00:05.000Z'));
+                await svc.RecordFeatureValues(PipelineWrite('p1', [Out('JobTitleLevel', 'Superseded')], 'in-2', { historyOnly: true, processRunID: 'run-2' }));
+
+                const ref = { RecordProcessID: RP, EntityID: 'ent-1', RecordID: 'p1', FeatureName: 'JobTitleLevel', ContextUser: user, Provider: provider };
+                expect((await svc.GetLatestValue({ ...ref, Source: 'Pipeline' }))?.ValueText).toBe('Director');
+                expect((await svc.GetLatestPipelineValues({ RecordProcessID: RP, EntityID: 'ent-1', RecordID: 'p1', FeatureNames: ['JobTitleLevel'], ContextUser: user, Provider: provider })).get('jobtitlelevel')?.ValueText).toBe('Director');
+
+                // Now run-3 closes run-1's row and opens a new row; ExcludeProcessRunID: 'run-3' must still find a prior value
+                vi.setSystemTime(new Date('2026-04-01T10:00:10.000Z'));
+                await svc.RecordFeatureValues(PipelineWrite('p1', [Out('JobTitleLevel', 'VP')], 'in-3', { processRunID: 'run-3' }));
+                expect((await svc.GetLatestValue({ ...ref, Source: 'Pipeline' }))?.ValueText).toBe('VP');
+                expect(await svc.GetLatestValue({ ...ref, Source: 'Pipeline', ExcludeProcessRunID: 'run-3' })).not.toBeNull();
+            } finally {
+                vi.useRealTimers();
+            }
         });
     });
 });

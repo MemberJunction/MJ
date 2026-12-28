@@ -255,4 +255,60 @@ describe('SqsTransportConsumer.DeadLetter', () => {
         expect(sqs.Messages(r.QueueUrl)).toHaveLength(1);
         expect(sqs.Messages(r.DeadLetterQueueUrl)).toHaveLength(0);
     });
+
+    it('keeps tracking an active redelivery when a stale attempt settles on the same consumer', async () => {
+        await send(1);
+        const [stale] = await consumer.Receive(1, 0, signal);
+        sqs.Advance(61);
+        const [active] = await consumer.Receive(1, 0, signal);
+        expect(active.DeliveryID).toBe(stale.DeliveryID);
+        expect(active.LeaseToken).not.toBe(stale.LeaseToken);
+        expect(consumer.TrackedCount).toBe(2);
+
+        expect(await consumer.Complete(stale)).toEqual({ Kind: 'LeaseLost', DeliveryID: stale.DeliveryID });
+        expect(consumer.TrackedCount).toBe(1);
+        expect(await consumer.DeadLetter(active, 'Fatal', 'boom')).toEqual({ Kind: 'Settled', DeliveryID: active.DeliveryID, Status: 'DeadLettered' });
+        expect(consumer.TrackedCount).toBe(0);
+        expect(sqs.Messages(r.QueueUrl)).toHaveLength(0);
+        expect(sqs.Messages(r.DeadLetterQueueUrl)).toHaveLength(1);
+    });
+
+    it('preserves the active redelivery visibility window baseline after a stale attempt settles', async () => {
+        consumer = withPolicy({ LeaseSeconds: 60 });
+        await send(1);
+        const [stale] = await consumer.Receive(1, 0, signal);
+        sqs.Advance(61);
+        const [active] = await consumer.Receive(1, 0, signal);
+
+        expect(await consumer.Complete(stale)).toEqual({ Kind: 'LeaseLost', DeliveryID: stale.DeliveryID });
+        sqs.Advance(43200);
+        const callsBefore = sqs.Calls.length;
+        expect(await consumer.ExtendLease(active, 60)).toBe('Lost');
+        expect(sqs.Calls).toHaveLength(callsBefore);
+    });
+});
+
+describe('SqsTransportConsumer tracking after a lost lease', () => {
+    it('releases the message when ExtendLease reports the lease as lost', async () => {
+        await send(1);
+        for (let i = 0; i < 3; i++) {
+            const [delivery] = await consumer.Receive(1, 0, signal);
+            sqs.Advance(61);
+            expect(await consumer.ExtendLease(delivery, 60)).toBe('Lost');
+        }
+        expect(consumer.TrackedCount).toBe(0);
+    });
+
+    it('releases a message whose lease ran out without a settle when the next message arrives, and keeps an extended one', async () => {
+        await send(1);
+        await send(2);
+        const [, extended] = await consumer.Receive(10, 0, signal);
+        sqs.Advance(40);
+        expect(await consumer.ExtendLease(extended, 60)).toBe('Held');
+        sqs.Advance(30);
+        await send(3);
+        await consumer.Adopt((await sqs.Receive({ QueueUrl: r.QueueUrl, MaxMessages: 1, WaitTimeSeconds: 0, VisibilityTimeoutSeconds: 60, Signal: signal }))[0]);
+        expect(consumer.TrackedCount).toBe(2);
+        expect(await consumer.DeadLetter(extended, 'Rejected', null)).toMatchObject({ Kind: 'Settled' });
+    });
 });
