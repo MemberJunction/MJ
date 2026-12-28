@@ -5,6 +5,7 @@
  */
 
 import { InboxIdsEqual } from '../engines/inbox-ids.js';
+import { StripTeamsAttachmentPlaceholders } from '../engines/message-format.engine.js';
 import type {
   InboxAccountModel,
   InboxChannelTypeModel,
@@ -239,7 +240,7 @@ export function FormatAttachmentSize(sizeBytes: number): string {
  * and enforces `target="_blank" rel="noopener noreferrer"` on anchor tags.
  */
 export function SanitizeEmailHtml(rawHtml: string): string {
-  let cleaned = rawHtml
+  let cleaned = StripTeamsAttachmentPlaceholders(rawHtml)
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, '')
     .replace(/<\s*(?:iframe|object|embed|applet|form|base)\b[^>]*>[\s\S]*?<\/\s*(?:iframe|object|embed|applet|form|base)\s*>/gi, '')

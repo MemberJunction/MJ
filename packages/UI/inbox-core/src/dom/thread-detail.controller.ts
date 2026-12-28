@@ -8,7 +8,11 @@
 
 import {
   ClassifyAttachmentForPreview,
+  InferAttachmentSourceLabel,
+  ResolveAttachmentFileTypeBadge,
+  ValidateSafeHttpsUrl,
 } from '../engines/attachment-preview.engine.js';
+import { HasVisibleHtmlContent } from '../engines/message-format.engine.js';
 import {
   CoalesceInboxConnectedRecords,
   CollectInboxRecordLinks,
@@ -2587,10 +2591,11 @@ export class MJInboxThreadDetailController {
         (!l.MessageID || InboxIdsEqual(l.MessageID, message.ID)),
     );
 
-    // Render rich sanitized HTML by default when BodyHTML exists, or clean typography +
+    // Render rich sanitized HTML by default when BodyHTML has visible content, or clean typography +
     // inline smart entity links + auto-collapsed quoted replies when viewing plain text.
     let inlineQuotedText: string | null = null;
-    if (showHtml && message.BodyHTML) {
+    const hasVisibleHtml = Boolean(showHtml && message.BodyHTML && HasVisibleHtmlContent(message.BodyHTML));
+    if (hasVisibleHtml && message.BodyHTML) {
       card.appendChild(
         CreateSandboxedHtmlFrame(doc, message.BodyHTML, `Message from ${message.SenderName}`, {
           IsDarkTheme: isDarkTheme,
@@ -2601,9 +2606,12 @@ export class MJInboxThreadDetailController {
       const segments = SplitPlainTextBodySegments(message.BodyPlainText || '');
       inlineQuotedText = segments.QuotedText;
 
-      const body = CreateEl(doc, 'div', 'mj-inbox-msg-body');
-      this.appendBodyWithEntityLinks(doc, body, segments.MainBody, activeLinks, 0);
-      card.appendChild(body);
+      const hasVisibleAttachments = (message.Attachments ?? []).some((a) => a.IsInline !== true);
+      if (segments.MainBody.trim().length > 0 || !hasVisibleAttachments) {
+        const body = CreateEl(doc, 'div', 'mj-inbox-msg-body');
+        this.appendBodyWithEntityLinks(doc, body, segments.MainBody, activeLinks, 0);
+        card.appendChild(body);
+      }
 
       if (segments.Signature) {
         const sigEl = CreateEl(doc, 'div', 'mj-inbox-msg-signature');
@@ -2645,7 +2653,8 @@ export class MJInboxThreadDetailController {
       card.appendChild(quoteWrap);
     }
 
-    if (message.Attachments && message.Attachments.length > 0) {
+    const visibleAttachments = (message.Attachments ?? []).filter((a) => a.IsInline !== true);
+    if (visibleAttachments.length > 0) {
       card.appendChild(this.buildAttachmentsRow(doc, message));
     }
 
@@ -2845,7 +2854,8 @@ export class MJInboxThreadDetailController {
   private buildAttachmentsRow(doc: Document, message: InboxMessageModel): HTMLElement {
     const attRow = CreateEl(doc, 'div', 'mj-inbox-attachments-row');
     attRow.dataset['testid'] = `inbox-msg-attachments-${message.ID}`;
-    for (const att of message.Attachments ?? []) {
+    const visible = (message.Attachments ?? []).filter((a) => a.IsInline !== true);
+    for (const att of visible) {
       attRow.appendChild(
         this.buildAttachmentChip(doc, message, att, `inbox-msg-attachment-${att.ID}`),
       );
@@ -2858,29 +2868,36 @@ export class MJInboxThreadDetailController {
     message: InboxMessageModel,
     att: InboxAttachmentModel,
     testId: string,
-  ): HTMLButtonElement {
+  ): HTMLElement {
+    const safeExternalUrl = ValidateSafeHttpsUrl(att.ExternalUrl);
+    const isExternalReference =
+      Boolean(safeExternalUrl) &&
+      !att.ContentBase64 &&
+      (att.AttachmentKind === 'Reference' || !this.options.OnGetAttachmentContent);
+
+    const badge = ResolveAttachmentFileTypeBadge(att.FileName, att.ContentType);
+    const sourceLabel =
+      (att.SourceLabel && att.SourceLabel.trim()) ||
+      (safeExternalUrl ? InferAttachmentSourceLabel(safeExternalUrl) : undefined) ||
+      null;
+    const sizeText = att.SizeBytes > 0 ? FormatAttachmentSize(att.SizeBytes) : null;
+    const metaText = [sourceLabel, sizeText, att.ScanStatus ?? null].filter(Boolean).join(' · ');
+
+    if (isExternalReference && safeExternalUrl) {
+      return this.buildExternalReferenceAttachmentCard(doc, att, safeExternalUrl, badge, sourceLabel, metaText, testId);
+    }
+
     const dlKey = `${message.ID.toLowerCase()}:${att.ID.toLowerCase()}`;
     const isDownloading = this.downloadingAttachmentKeys.has(dlKey);
-    const canDownload = Boolean(att.ContentBase64 || this.options.OnGetAttachmentContent);
+    const canDownload = Boolean(att.ContentBase64 || this.options.OnGetAttachmentContent || safeExternalUrl);
 
-    const chip = CreateBtn(doc, 'mj-inbox-attachment-chip', '', testId);
+    const chip = CreateBtn(doc, 'mj-inbox-attachment-chip mj-inbox-attachment-card', '', testId);
+    chip.dataset['attachmentKind'] = (att.AttachmentKind ?? 'File').toLowerCase();
     chip.disabled = !canDownload || isDownloading;
-    chip.title = canDownload
-      ? `Preview ${att.FileName} (${FormatAttachmentSize(att.SizeBytes)})`
-      : `${att.FileName} (${FormatAttachmentSize(att.SizeBytes)})`;
+    const detailHint = metaText ? ` (${metaText})` : '';
+    chip.title = canDownload ? `Preview ${att.FileName}${detailHint}` : `${att.FileName}${detailHint}`;
 
-    const fileIcon = CreateEl(
-      doc,
-      'i',
-      isDownloading ? 'fa-solid fa-circle-notch fa-spin' : this.resolveAttachmentIcon(att),
-    );
-    fileIcon.setAttribute('aria-hidden', 'true');
-    const nameSpan = CreateEl(doc, 'span', 'mj-inbox-attachment-name', att.FileName);
-    const metaText = [FormatAttachmentSize(att.SizeBytes), att.ScanStatus ?? null]
-      .filter(Boolean)
-      .join(' · ');
-    const metaSpan = CreateEl(doc, 'span', 'mj-inbox-attachment-meta', metaText);
-    chip.append(fileIcon, nameSpan, metaSpan);
+    this.populateAttachmentCardContent(doc, chip, att, badge, metaText, isDownloading, false);
 
     if (canDownload) {
       this.listeners.Add(chip, 'click', () => {
@@ -2888,6 +2905,69 @@ export class MJInboxThreadDetailController {
       });
     }
     return chip;
+  }
+
+  private buildExternalReferenceAttachmentCard(
+    doc: Document,
+    att: InboxAttachmentModel,
+    safeExternalUrl: string,
+    badge: ReturnType<typeof ResolveAttachmentFileTypeBadge>,
+    sourceLabel: string | null,
+    metaText: string,
+    testId: string,
+  ): HTMLAnchorElement {
+    const link = doc.createElement('a');
+    link.className = 'mj-inbox-attachment-chip mj-inbox-attachment-card';
+    link.href = safeExternalUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.dataset['testid'] = testId;
+    link.dataset['attachmentKind'] = 'reference';
+    const openTarget = sourceLabel ? ` in ${sourceLabel}` : '';
+    link.title = `Open ${att.FileName}${openTarget} (opens in new tab)`;
+    link.setAttribute('aria-label', `Open ${att.FileName}${openTarget} (opens in new tab)`);
+    this.populateAttachmentCardContent(doc, link, att, badge, metaText || 'External file', false, true);
+    return link;
+  }
+
+  private populateAttachmentCardContent(
+    doc: Document,
+    host: HTMLElement,
+    att: InboxAttachmentModel,
+    badge: ReturnType<typeof ResolveAttachmentFileTypeBadge>,
+    metaText: string,
+    isDownloading: boolean,
+    isExternalOpen: boolean,
+  ): void {
+    const badgeEl = CreateEl(doc, 'span', 'mj-inbox-attachment-badge');
+    badgeEl.dataset['fileTone'] = badge.Tone;
+    badgeEl.dataset['testid'] = `inbox-attachment-badge-${att.ID}`;
+    badgeEl.setAttribute('aria-hidden', 'true');
+    if (isDownloading) {
+      badgeEl.appendChild(CreateEl(doc, 'i', 'fa-solid fa-circle-notch fa-spin'));
+    } else {
+      badgeEl.textContent = badge.Label;
+    }
+
+    const infoEl = CreateEl(doc, 'span', 'mj-inbox-attachment-info');
+    const nameSpan = CreateEl(doc, 'span', 'mj-inbox-attachment-name', att.FileName);
+    infoEl.appendChild(nameSpan);
+    if (metaText) {
+      infoEl.appendChild(CreateEl(doc, 'span', 'mj-inbox-attachment-meta', metaText));
+    }
+
+    const actionEl = CreateEl(doc, 'span', 'mj-inbox-attachment-action');
+    actionEl.setAttribute('aria-hidden', 'true');
+    if (isExternalOpen) {
+      actionEl.append(
+        CreateEl(doc, 'span', 'mj-inbox-attachment-action-label', 'Open'),
+        CreateEl(doc, 'i', 'fa-solid fa-arrow-up-right-from-square'),
+      );
+    } else {
+      actionEl.appendChild(CreateEl(doc, 'i', this.resolveAttachmentIcon(att)));
+    }
+
+    host.append(badgeEl, infoEl, actionEl);
   }
 
   private resolveAttachmentIcon(att: InboxAttachmentModel): string {

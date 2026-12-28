@@ -7,6 +7,15 @@
 /** High-level safe preview renderer category for an attachment. */
 export type InboxAttachmentPreviewKind = 'image' | 'pdf' | 'text' | 'docx' | 'unsupported';
 
+/** Semantic badge tone key for file-type badges in attachment cards. */
+export type InboxAttachmentBadgeTone = 'pdf' | 'doc' | 'xls' | 'ppt' | 'img' | 'file';
+
+/** Compact file-type badge label & semantic tone displayed on Inbox attachment cards. */
+export interface InboxAttachmentFileBadge {
+  Label: 'PDF' | 'DOC' | 'XLS' | 'PPT' | 'IMG' | 'FILE';
+  Tone: InboxAttachmentBadgeTone;
+}
+
 /** Metadata & renderer routing decision produced by {@link ClassifyAttachmentForPreview}. */
 export interface InboxAttachmentPreviewDescriptor {
   Kind: InboxAttachmentPreviewKind;
@@ -112,6 +121,160 @@ const TEXT_EXTENSIONS = new Set<string>([
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 const BASE64_CLEAN_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+const URL_FORBIDDEN_CHAR_RE = /[\u0000-\u001f\u007f\s"'<>]/;
+const REAL_MIME_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
+
+const EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: DOCX_MIME,
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  bmp: 'image/bmp',
+  avif: 'image/avif',
+  csv: 'text/csv',
+  tsv: 'text/tab-separated-values',
+  txt: 'text/plain',
+  md: 'text/markdown',
+  markdown: 'text/markdown',
+  json: 'application/json',
+  xml: 'application/xml',
+  html: 'text/html',
+  htm: 'text/html',
+  zip: 'application/zip',
+  mp4: 'video/mp4',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  eml: 'message/rfc822',
+  msg: 'application/vnd.ms-outlook',
+};
+
+/**
+ * Strictly validate an external attachment or thumbnail URL.
+ * Accepts ONLY `https://` URLs with a non-empty hostname, no control characters,
+ * no embedded whitespace/quotes/angle brackets, and no embedded userinfo credentials.
+ * Rejects `http:`, `javascript:`, `data:`, `vbscript:`, `file:`, `blob:`, and relative paths.
+ */
+export function ValidateSafeHttpsUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || URL_FORBIDDEN_CHAR_RE.test(trimmed)) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return undefined;
+    if (!parsed.hostname) return undefined;
+    if (parsed.username || parsed.password) return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolve a reliable MIME type for an attachment, inferring from filename extension
+ * when providers such as Microsoft Graph Teams send non-MIME placeholders like `"reference"`
+ * or generic `"application/octet-stream"`.
+ */
+export function InferAttachmentMimeType(fileName: string, rawContentType?: string | null): string {
+  const base = (rawContentType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  if (base === 'image/jpg') return 'image/jpeg';
+  if (base && base !== 'application/octet-stream' && REAL_MIME_RE.test(base)) {
+    return base;
+  }
+  const ext = ExtractFileExtension(fileName);
+  if (ext && ext in EXTENSION_TO_MIME) {
+    return EXTENSION_TO_MIME[ext]!;
+  }
+  return 'application/octet-stream';
+}
+
+/**
+ * Derive a concise cloud storage source label (`'OneDrive'`, `'SharePoint'`, `'Teams'`, or host)
+ * from a validated `https://` external attachment URL.
+ */
+export function InferAttachmentSourceLabel(externalUrl?: string | null): string | undefined {
+  const safeUrl = ValidateSafeHttpsUrl(externalUrl);
+  if (!safeUrl) return undefined;
+  try {
+    const parsed = new URL(safeUrl);
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+    if (
+      host.endsWith('-my.sharepoint.com') ||
+      host === 'onedrive.live.com' ||
+      host.endsWith('.onedrive.live.com') ||
+      host === '1drv.ms' ||
+      (host.endsWith('.sharepoint.com') && path.startsWith('/personal/'))
+    ) {
+      return 'OneDrive';
+    }
+    if (host === 'sharepoint.com' || host.endsWith('.sharepoint.com')) {
+      return 'SharePoint';
+    }
+    if (host === 'teams.microsoft.com' || host.endsWith('.teams.microsoft.com')) {
+      return 'Teams';
+    }
+    return host.replace(/^www\./, '');
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Map an attachment's filename and content type to a concise visual badge (`PDF`, `DOC`, `XLS`, `PPT`, `IMG`, `FILE`)
+ * paired with a semantic CSS tone key.
+ */
+export function ResolveAttachmentFileTypeBadge(
+  fileName: string,
+  contentType?: string | null,
+): InboxAttachmentFileBadge {
+  const ext = ExtractFileExtension(fileName);
+  const mime = InferAttachmentMimeType(fileName, contentType);
+
+  if (mime === 'application/pdf' || ext === 'pdf') {
+    return { Label: 'PDF', Tone: 'pdf' };
+  }
+  if (
+    mime === 'application/msword' ||
+    mime === DOCX_MIME ||
+    ext === 'doc' ||
+    ext === 'docx'
+  ) {
+    return { Label: 'DOC', Tone: 'doc' };
+  }
+  if (
+    mime.includes('spreadsheet') ||
+    mime.includes('excel') ||
+    mime === 'text/csv' ||
+    ext === 'xls' ||
+    ext === 'xlsx' ||
+    ext === 'csv'
+  ) {
+    return { Label: 'XLS', Tone: 'xls' };
+  }
+  if (
+    mime.includes('presentation') ||
+    mime.includes('powerpoint') ||
+    ext === 'ppt' ||
+    ext === 'pptx'
+  ) {
+    return { Label: 'PPT', Tone: 'ppt' };
+  }
+  if (SAFE_IMAGE_MIME_SET.has(mime) || ext in IMAGE_EXT_TO_MIME) {
+    return { Label: 'IMG', Tone: 'img' };
+  }
+  return { Label: 'FILE', Tone: 'file' };
+}
 
 /** Extract lowercase file extension (without leading dot) from a filename. */
 export function ExtractFileExtension(fileName: string): string {

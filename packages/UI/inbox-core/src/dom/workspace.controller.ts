@@ -1035,6 +1035,7 @@ export class MJInboxWorkspaceController {
       null;
 
     // Update persistent child controllers WITHOUT destroying them
+    const currentUserAddresses = this.collectCurrentUserAddresses();
     this.threadListCtrl?.Update({
       Threads: visibleThreads,
       TotalCount: this.data.TotalThreadCount,
@@ -1046,6 +1047,7 @@ export class MJInboxWorkspaceController {
         ? FormatFriendlySidebarChannelName(activeChannel, this.data.Accounts)
         : null,
       BusyChatCollapseThreshold: this.streamState.BusyChatCollapseThreshold,
+      CurrentUserAddresses: currentUserAddresses,
       OnBeforeThreadSelect: (args) => this.callbacks.OnBeforeThreadSelect?.(args),
       OnAfterThreadSelect: (args) => {
         this.pendingSelectedThreadID = null;
@@ -3438,6 +3440,22 @@ export class MJInboxWorkspaceController {
     return ok;
   }
 
+  private collectCurrentUserAddresses(): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const push = (raw: string | null | undefined): void => {
+      const cleaned = (raw ?? '').trim().toLowerCase();
+      if (!cleaned || seen.has(cleaned)) return;
+      seen.add(cleaned);
+      out.push(cleaned);
+    };
+    push(this.currentUserAddress);
+    for (const acct of this.data.Accounts) {
+      push(acct.AddressOrHandle);
+    }
+    return out;
+  }
+
   private handleDraftResentInPlace(
     draftMessageID: string,
     result: InboxSendResultModel,
@@ -3460,7 +3478,16 @@ export class MJInboxWorkspaceController {
       const remaining = t.Messages.filter((m) => !InboxIdsEqual(m.ID, draftMessageID));
       return {
         ...t,
-        ...(result.OutboxState === 'Sent' ? { LastActivityAt: resentAtIso } : {}),
+        ...(result.OutboxState === 'Sent'
+          ? {
+              LastActivityAt: resentAtIso,
+              IsRead: true,
+              UnreadCount: 0,
+              LastMessageDirection: 'Outbound' as const,
+              LastMessageSenderName: updatedTarget.SenderName,
+              LastMessageSenderAddress: updatedTarget.SenderAddress,
+            }
+          : {}),
         Messages: [...remaining, updatedTarget],
       };
     });

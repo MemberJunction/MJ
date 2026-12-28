@@ -72,15 +72,123 @@ export function HasInboxRichFormattingOrLineBreaks(markdown: string): boolean {
 }
 
 /**
+ * Remove Microsoft Teams inline `<attachment id="..."></attachment>` (and self-closing
+ * `<attachment .../>`) placeholder tags in linear time without regex backtracking,
+ * collapsing any empty block wrappers left solely by stripped attachment placeholders.
+ */
+export function StripTeamsAttachmentPlaceholders(rawHtml: string): string {
+  if (!rawHtml) {
+    return '';
+  }
+  const lower = rawHtml.toLowerCase();
+  if (!lower.includes('<attachment')) {
+    return rawHtml;
+  }
+
+  let out = '';
+  let cursor = 0;
+  let removedAny = false;
+
+  while (cursor < rawHtml.length) {
+    const openIdx = lower.indexOf('<attachment', cursor);
+    if (openIdx === -1) {
+      out += rawHtml.slice(cursor);
+      break;
+    }
+    const charAfterName = lower[openIdx + '<attachment'.length] ?? '';
+    const isTagBoundary =
+      charAfterName === '>' ||
+      charAfterName === '/' ||
+      charAfterName === ' ' ||
+      charAfterName === '\t' ||
+      charAfterName === '\n' ||
+      charAfterName === '\r';
+    if (!isTagBoundary) {
+      out += rawHtml.slice(cursor, openIdx + '<attachment'.length);
+      cursor = openIdx + '<attachment'.length;
+      continue;
+    }
+
+    const openEnd = rawHtml.indexOf('>', openIdx);
+    if (openEnd === -1) {
+      out += rawHtml.slice(cursor);
+      break;
+    }
+
+    out += rawHtml.slice(cursor, openIdx);
+    removedAny = true;
+
+    const isSelfClosing = rawHtml[openEnd - 1] === '/';
+    if (isSelfClosing) {
+      cursor = openEnd + 1;
+      continue;
+    }
+
+    const closeStart = lower.indexOf('</attachment', openEnd + 1);
+    if (closeStart === -1) {
+      cursor = openEnd + 1;
+      continue;
+    }
+    const closeEnd = rawHtml.indexOf('>', closeStart);
+    cursor = closeEnd === -1 ? rawHtml.length : closeEnd + 1;
+  }
+
+  if (!removedAny) {
+    return rawHtml;
+  }
+
+  let collapsed = out;
+  for (let pass = 0; pass < 3; pass++) {
+    const next = collapsed.replace(
+      /<(div|p|span)(?:\s[^>]*)?>\s*(?:&nbsp;|\u00a0|<br\s*\/?>|\s)*<\/\1>/gi,
+      '',
+    );
+    if (next === collapsed) break;
+    collapsed = next;
+  }
+  return collapsed
+    .replace(/^(?:\s*<br\s*\/?>\s*)+/i, '')
+    .replace(/(?:\s*<br\s*\/?>\s*)+$/i, '')
+    .trim();
+}
+
+/**
+ * Determine whether an HTML message body still contains visible user content after
+ * stripping Microsoft Teams `<attachment>` placeholders. Prevents rendering an empty
+ * blank iframe for attachment-only Teams messages.
+ */
+export function HasVisibleHtmlContent(rawHtml: string | null | undefined): boolean {
+  if (!rawHtml || !rawHtml.trim()) {
+    return false;
+  }
+  const withoutAttachments = StripTeamsAttachmentPlaceholders(rawHtml);
+  if (!withoutAttachments.trim()) {
+    return false;
+  }
+  if (/<(?:img|hr|svg|video|audio|canvas)\b/i.test(withoutAttachments)) {
+    return true;
+  }
+  const textOnly = withoutAttachments
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\u00a0/g, ' ')
+    .trim();
+  return textOnly.length > 0;
+}
+
+/**
  * Sanitize caller-supplied HTML before dispatching to channel APIs such as Microsoft Teams.
  * Strips active elements (`script`, `iframe`, `object`, `embed`, `form`, `style`, `meta`),
- * inline event handlers (`on*`), and non-allowlisted URI schemes (`javascript:`, `vbscript:`, `data:`).
+ * Teams `<attachment>` placeholders, inline event handlers (`on*`), and non-allowlisted URI
+ * schemes (`javascript:`, `vbscript:`, `data:`).
  */
 export function SanitizeInboxChannelHtml(rawHtml: string): string {
   if (!rawHtml || !rawHtml.trim()) {
     return '';
   }
-  let cleaned = rawHtml
+  let cleaned = StripTeamsAttachmentPlaceholders(rawHtml)
     .replace(/\u0000/g, '')
     .replace(
       /<\s*(?:script|noscript|iframe|object|embed|applet|form|base|style)\b[^>]*>[\s\S]*?<\/\s*(?:script|noscript|iframe|object|embed|applet|form|base|style)\s*>/gi,

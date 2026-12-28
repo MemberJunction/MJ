@@ -851,6 +851,7 @@ export interface InboxGetAttachmentContentOutput {
   ContentType?: string;
   Base64Content?: string;
   SizeBytes?: number;
+  ExternalUrl?: string;
   ErrorMessage?: string;
 }
 
