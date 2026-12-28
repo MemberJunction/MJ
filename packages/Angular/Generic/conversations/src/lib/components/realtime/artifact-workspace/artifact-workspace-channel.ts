@@ -184,6 +184,7 @@ export class ArtifactWorkspaceChannel extends BaseRealtimeChannelClient<Realtime
           },
         },
         InvokableBy: 'agent',
+        ReadsOnly: true,
       },
       {
         Name: 'focus',

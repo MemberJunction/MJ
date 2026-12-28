@@ -201,9 +201,17 @@ function deriveStandardVerbs(spec: ComponentSpec): DerivedVerb[] {
         key: keyof typeof STANDARD_VERBS,
         description: string,
         schema: RealtimeChannelSchema = noParameters(),
-        returnsChannelData?: 'state'
+        returnsChannelData?: 'state',
+        readsOnly?: boolean
     ): DerivedVerb => ({
-        Verb: { Name: STANDARD_VERBS[key], Description: description, ParametersSchema: schema, InvokableBy: 'both', ...(returnsChannelData ? { ReturnsChannelData: returnsChannelData } : {}) },
+        Verb: {
+            Name: STANDARD_VERBS[key],
+            Description: description,
+            ParametersSchema: schema,
+            InvokableBy: 'both',
+            ...(returnsChannelData ? { ReturnsChannelData: returnsChannelData } : {}),
+            ...(readsOnly ? { ReadsOnly: true } : {}),
+        },
         Binding: { Kind: 'standard', Standard: key },
     });
     const verbs: DerivedVerb[] = [];
@@ -211,13 +219,13 @@ function deriveStandardVerbs(spec: ComponentSpec): DerivedVerb[] {
         verbs.push(standard('Refresh', 'Reloads the component\'s data.'));
     }
     if (supported.getCurrentDataState) {
-        verbs.push(standard('GetDataState', 'Reads what the component is showing right now (its data state: tables, rows, filters). Use it when you need detail the state notes do not carry.', noParameters(), 'state'));
+        verbs.push(standard('GetDataState', 'Reads what the component is showing right now (its data state: tables, rows, filters). Use it when you need detail the state notes do not carry.', noParameters(), 'state', true));
     }
     if (supported.validate) {
-        verbs.push(standard('Validate', 'Checks whether what the user entered is valid; reports the problems.', noParameters(), 'state'));
+        verbs.push(standard('Validate', 'Checks whether what the user entered is valid; reports the problems.', noParameters(), 'state', true));
     }
     if (supported.isDirty) {
-        verbs.push(standard('IsDirty', 'Reports whether the user has unsaved changes in the component.', noParameters(), 'state'));
+        verbs.push(standard('IsDirty', 'Reports whether the user has unsaved changes in the component.', noParameters(), 'state', true));
     }
     if (supported.reset) {
         verbs.push(standard('Reset', 'Discards the user\'s changes and returns the component to its initial state.'));
@@ -343,9 +351,10 @@ export function MergeVerbOffers(offers: ReadonlyArray<{ Component: string; Verb:
         }
     }
     // The dispatcher checks the merged verb, so it may refuse only what EVERY component would refuse; the exact check against
-    // the addressed component happens when the verb runs.
+    // the addressed component happens when the verb runs. Similarly, a merged verb is ReadsOnly only when every offer is.
     const levels = offers.map((offer) => offer.Verb.ReturnsChannelData);
     const returnsChannelData = levels.every((level) => level !== undefined) ? (levels.includes('state') ? 'state' : 'pixels') : undefined;
+    const readsOnly = offers.every((offer) => offer.Verb.ReadsOnly === true);
     const signatures = offers.map((offer) => `${offer.Component}: ${Object.keys(schemaProperties(offer.Verb)).join(', ') || '(no parameters)'}`);
     return {
         Name: offers[0].Verb.Name,
@@ -353,5 +362,6 @@ export function MergeVerbOffers(offers: ReadonlyArray<{ Component: string; Verb:
         ParametersSchema: { type: 'object', properties, additionalProperties: false },
         InvokableBy: 'both',
         ...(returnsChannelData ? { ReturnsChannelData: returnsChannelData } : {}),
+        ...(readsOnly ? { ReadsOnly: true } : {}),
     };
 }

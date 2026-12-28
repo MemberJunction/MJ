@@ -2,15 +2,23 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Component, ErrorHandler, OnDestroy, OnInit, type Type } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { BehaviorSubject, EMPTY, Subject } from 'rxjs';
-import type { DisplayCaptureOptions, VideoSourceState } from '@memberjunction/ai-realtime-client';
+import type { DisplayCaptureOptions, RealtimeClientToolCall, VideoSourceState } from '@memberjunction/ai-realtime-client';
+import { BaseRealtimeClient } from '@memberjunction/ai-realtime-client';
 import type { RealtimeToolDefinition } from '@memberjunction/ai';
+import type { RealtimeChannelDescriptor, RealtimeSessionClientPolicy } from '@memberjunction/ai-core-plus';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import type { IMetadataProvider } from '@memberjunction/core';
+import { RegisterClass } from '@memberjunction/global';
 import {
   BaseRealtimeChannelClient,
+  BuildToolBackedVerbs,
   REALTIME_CAPTURES_OFF,
   REALTIME_CAPTURE_OFFERS_NONE,
   REALTIME_MICROPHONE_NONE,
   ReadChannelSurfacePlacement,
+  RealtimeSessionRuntime,
   type ChannelSurfacePlacement,
+  type IRealtimeMediaHost,
   type SharedSurfaceControlState,
   type RealtimeAvatarNotice,
   type RealtimeCaption,
@@ -24,13 +32,24 @@ import {
   type RealtimeDelegationProgress,
   type RealtimeMicrophoneState,
   type ParsedDelegationArtifact,
+  type StartRealtimeClientSessionResult,
 } from '@memberjunction/realtime-runtime';
 import { renderComponentFixture, query, queryAll, click, overlayQueryAll, clearOverlayContainers, ExpectNoAxeViolations, capture } from '@memberjunction/ng-test-utils';
 import { By } from '@angular/platform-browser';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import type { MediaDevice, MediaPlacement, MediaVideoSource } from '@memberjunction/ai-realtime-client/media';
 import { SharePanelRegistry } from '@memberjunction/ng-realtime-media';
-import { WhiteboardState } from '@memberjunction/ng-whiteboard';
+import {
+  WHITEBOARD_TOOL_DEFINITIONS,
+  WHITEBOARD_TOOL_NAMES,
+  WHITEBOARD_TOOL_PREFIX,
+  WhiteboardState,
+} from '@memberjunction/ng-whiteboard';
+import {
+  REMOTE_BROWSER_TOOL_DEFINITIONS,
+  REMOTE_BROWSER_TOOL_NAMES,
+  REMOTE_BROWSER_TOOL_PREFIX,
+} from './remote-browser/remote-browser-tools';
 import { RealtimeSessionOverlayComponent } from './realtime-session-overlay.component';
 import { RealtimeComposerComponent } from './realtime-composer.component';
 import { RealtimeAgentBannerComponent } from './realtime-agent-banner.component';
@@ -2648,6 +2667,225 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
 
       expect(f.componentInstance.DetailsPeek).toBe(false);
       expect(query(f, '.call-panel')).toBeNull();
+    });
+
+    it('keeps the surface panel closed on read-only and exposure-refused channel tools, then reveals it on the first mutating tool (#6391)', async () => {
+      const appliedTools: string[] = [];
+
+      @RegisterClass(BaseRealtimeChannelClient, 'DomTestReadOnlyBrowser')
+      class DomTestBrowserChannel extends BaseRealtimeChannelClient<TestBoardComponent> {
+        public get ChannelName(): string { return 'Remote Browser'; }
+        public override get ToolNamePrefix(): string { return REMOTE_BROWSER_TOOL_PREFIX; }
+        public override get TabTitle(): string { return 'Browser'; }
+        public override get TabIcon(): string { return 'fa-solid fa-globe'; }
+        public override GetToolDefinitions(): RealtimeToolDefinition[] { return REMOTE_BROWSER_TOOL_DEFINITIONS; }
+        public override GetSurfaceComponent(): Type<TestBoardComponent> { return TestBoardComponent; }
+        public override GetDescriptor(): RealtimeChannelDescriptor {
+          return {
+            Key: this.ChannelName,
+            Version: '2.0.0',
+            DisplayName: this.TabTitle,
+            Instructions: 'Browser.',
+            Nouns: [],
+            Verbs: BuildToolBackedVerbs(this.GetToolDefinitions(), this.ToolNamePrefix, 'agent', {
+              [REMOTE_BROWSER_TOOL_NAMES.Inspect]: 'state',
+              [REMOTE_BROWSER_TOOL_NAMES.GetPageText]: 'state',
+              [REMOTE_BROWSER_TOOL_NAMES.DescribePage]: 'pixels',
+              [REMOTE_BROWSER_TOOL_NAMES.LocateElement]: 'pixels',
+              [REMOTE_BROWSER_TOOL_NAMES.AchieveGoal]: 'state',
+            }),
+            DisplayPolicy: 'open-on-start',
+            DefaultAvailability: 'all-sessions',
+            MaxExposure: 'pixels',
+          };
+        }
+        public override ApplyAgentTool(toolName: string): string {
+          appliedTools.push(toolName);
+          return JSON.stringify({ success: true, tool: toolName });
+        }
+      }
+
+      @RegisterClass(BaseRealtimeChannelClient, 'DomTestReadOnlyWhiteboard')
+      class DomTestWhiteboardChannel extends BaseRealtimeChannelClient<TestBoardComponent> {
+        public get ChannelName(): string { return 'Whiteboard'; }
+        public override get ToolNamePrefix(): string { return WHITEBOARD_TOOL_PREFIX; }
+        public override get TabTitle(): string { return 'Whiteboard'; }
+        public override get TabIcon(): string { return 'fa-solid fa-chalkboard'; }
+        public override GetToolDefinitions(): RealtimeToolDefinition[] { return WHITEBOARD_TOOL_DEFINITIONS; }
+        public override GetSurfaceComponent(): Type<TestBoardComponent> { return TestBoardComponent; }
+        public override GetDescriptor(): RealtimeChannelDescriptor {
+          return {
+            Key: this.ChannelName,
+            Version: '2.0.0',
+            DisplayName: this.TabTitle,
+            Instructions: 'Whiteboard.',
+            Nouns: [],
+            Verbs: BuildToolBackedVerbs(this.GetToolDefinitions(), this.ToolNamePrefix, 'agent', {
+              [WHITEBOARD_TOOL_NAMES.InspectWidget]: 'state',
+              [WHITEBOARD_TOOL_NAMES.OperateWidget]: 'state',
+              [WHITEBOARD_TOOL_NAMES.CallWidget]: 'state',
+            }),
+            DisplayPolicy: 'open-on-start',
+            DefaultAvailability: 'all-sessions',
+            MaxExposure: 'pixels',
+          };
+        }
+        public override ApplyAgentTool(toolName: string): string {
+          appliedTools.push(toolName);
+          return JSON.stringify({ success: true, tool: toolName });
+        }
+      }
+
+      let liveClient: DomTestRealtimeClient | null = null;
+      const toolResults: Array<{ CallID: string; Output: string }> = [];
+
+      @RegisterClass(BaseRealtimeClient, 'dom-test-reads-only-client')
+      class DomTestRealtimeClient extends BaseRealtimeClient {
+        public async Connect(): Promise<void> {
+          liveClient = this;
+          this.emitStateChange('listening');
+        }
+        public Fire(call: RealtimeClientToolCall): void {
+          this.emitToolCall(call);
+        }
+        public SendText(): void {}
+        public CancelActiveResponse(): void {}
+        public SendContextNote(): void {}
+        public RequestSpokenUpdate(): void {}
+        public SendToolResult(callID: string, outputJson: string): void {
+          toolResults.push({ CallID: callID, Output: outputJson });
+        }
+        public SetMuted(): void {}
+        public async Disconnect(): Promise<void> {}
+        public get IsBusy(): boolean { return false; }
+        public get IsAudioPlaying(): boolean { return false; }
+      }
+
+      // Reference local registered classes so TypeScript treats them as used.
+      expect(DomTestBrowserChannel).toBeDefined();
+      expect(DomTestWhiteboardChannel).toBeDefined();
+      expect(DomTestRealtimeClient).toBeDefined();
+
+      const policy: RealtimeSessionClientPolicy = {
+        Version: 1,
+        Channels: [
+          { Key: 'Remote Browser', DisplayPolicy: 'open-on-start', MaxExposure: 'pixels', Exposure: 'pixels', Source: 'default' },
+          { Key: 'Whiteboard', DisplayPolicy: 'open-on-start', MaxExposure: 'pixels', Exposure: 'pixels', Source: 'default' },
+        ],
+      };
+      vi.spyOn(AIEngineBase, 'GetProviderInstance').mockReturnValue({
+        Config: async () => undefined,
+        AgentChannels: [
+          { ID: 'ch-browser', Name: 'Remote Browser', ClientPluginClass: 'DomTestReadOnlyBrowser', IsActive: true },
+          { ID: 'ch-board', Name: 'Whiteboard', ClientPluginClass: 'DomTestReadOnlyWhiteboard', IsActive: true },
+        ],
+      } as unknown as AIEngineBase);
+
+      const host: IRealtimeMediaHost = {
+        AcquireMicrophone: async () => ({ getTracks: () => [], getAudioTracks: () => [] }) as unknown as MediaStream,
+      };
+      const runtime = new RealtimeSessionRuntime(host);
+      runtime.Provider = {
+        Entities: [{ Name: 'MJ: AI Agent Channels' }],
+        ExecuteGQL: async (queryText: string) => {
+          if (queryText.includes('mutation StartRealtimeClientSession')) {
+            const result: StartRealtimeClientSessionResult = {
+              AgentSessionId: 'dom-sess-6391',
+              ConversationId: 'dom-conv-6391',
+              Provider: 'dom-test-reads-only-client',
+              Model: 'm',
+              EphemeralToken: 't',
+              ExpiresAt: '2030-01-01T00:00:00Z',
+              SessionConfigJson: '{}',
+              ModelName: 'Fake',
+              NarrationInstructionsTemplate: null,
+              PriorChannelStatesJson: null,
+              ClientPolicyJson: JSON.stringify(policy),
+            };
+            return { StartRealtimeClientSession: result };
+          }
+          return {};
+        },
+        PushStatusUpdates: () => ({ subscribe: () => ({ unsubscribe: () => undefined }) }),
+      } as unknown as IMetadataProvider;
+
+      const session = fakeSession();
+      const bridgedService: Partial<RealtimeSessionService> = {
+        ...session.service,
+        Active$: runtime.Active$,
+        ActiveChannels$: runtime.ActiveChannels$,
+        get ActiveChannels(): readonly BaseRealtimeChannelClient[] { return runtime.ActiveChannels; },
+        ChannelActivity$: runtime.ChannelActivity$,
+        get IsActive(): boolean { return runtime.IsActive; },
+        HasChannelBeenUsed: (channelName: string): boolean => runtime.HasChannelBeenUsed(channelName),
+      };
+
+      const f = renderComponentFixture(RealtimeSessionOverlayComponent, {
+        providers: [
+          { provide: RealtimeSessionService, useValue: bridgedService },
+          { provide: ErrorHandler, useValue: { handleError: (error: Error) => reported.push(error) } },
+        ],
+        inputs: { Chrome: 'console' },
+        autoDetect: true,
+      });
+
+      await runtime.StartRealtimeSession('agent-1', null, null, 'Sage', null, null, null, null, false, null, null, null);
+      await settle();
+      expect(query(f, '.call-panel')).toBeNull();
+
+      const invokeTool = async (toolName: string): Promise<{ success: boolean; errorCode?: string }> => {
+        const before = toolResults.length;
+        liveClient!.Fire({ CallID: `call-${before}-${toolName}`, ToolName: toolName, ArgumentsJson: '{}' });
+        await vi.waitFor(() => expect(toolResults.length).toBeGreaterThan(before));
+        await settle();
+        return JSON.parse(toolResults[toolResults.length - 1].Output) as { success: boolean; errorCode?: string };
+      };
+
+      // 1. Read-only inspection tools execute cleanly without opening the panel or marking channels used.
+      for (const readOnlyTool of [
+        REMOTE_BROWSER_TOOL_NAMES.GetPageText,
+        REMOTE_BROWSER_TOOL_NAMES.Inspect,
+        REMOTE_BROWSER_TOOL_NAMES.DescribePage,
+        REMOTE_BROWSER_TOOL_NAMES.LocateElement,
+        WHITEBOARD_TOOL_NAMES.InspectWidget,
+      ]) {
+        expect((await invokeTool(readOnlyTool)).success).toBe(true);
+      }
+      expect(appliedTools).toEqual([
+        REMOTE_BROWSER_TOOL_NAMES.GetPageText,
+        REMOTE_BROWSER_TOOL_NAMES.Inspect,
+        REMOTE_BROWSER_TOOL_NAMES.DescribePage,
+        REMOTE_BROWSER_TOOL_NAMES.LocateElement,
+        WHITEBOARD_TOOL_NAMES.InspectWidget,
+      ]);
+      expect(f.componentInstance.DetailsPeek).toBe(false);
+      expect(query(f, '.call-panel')).toBeNull();
+      expect(runtime.HasChannelBeenUsed('Remote Browser')).toBe(false);
+      expect(runtime.HasChannelBeenUsed('Whiteboard')).toBe(false);
+
+      // 2. An exposure-refused tool does NOT open the panel or spend the reveal.
+      runtime.SetUserChannelExposure('Remote Browser', 'none');
+      expect((await invokeTool(REMOTE_BROWSER_TOOL_NAMES.AchieveGoal)).errorCode).toBe('exposure_restricted');
+      expect(f.componentInstance.DetailsPeek).toBe(false);
+      expect(query(f, '.call-panel')).toBeNull();
+      expect(runtime.HasChannelBeenUsed('Remote Browser')).toBe(false);
+
+      // 3. A subsequent mutating tool DOES emit ChannelActivity$, open the panel, and reveal the Browser tab.
+      expect((await invokeTool(REMOTE_BROWSER_TOOL_NAMES.OpenUrl)).success).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await settle();
+      expect(f.componentInstance.DetailsPeek).toBe(true);
+      expect(query(f, '.call-panel')).not.toBeNull();
+      expect(activeTabTitle(f)).toContain('Browser');
+      expect(runtime.HasChannelBeenUsed('Remote Browser')).toBe(true);
+
+      // 4. And a mutating Whiteboard tool reveals and focuses the Whiteboard tab.
+      expect((await invokeTool(WHITEBOARD_TOOL_NAMES.AddNote)).success).toBe(true);
+      await settle();
+      expect(activeTabTitle(f)).toContain('Whiteboard');
+      expect(runtime.HasChannelBeenUsed('Whiteboard')).toBe(true);
+
+      await runtime.EndRealtimeSession();
     });
   });
 
