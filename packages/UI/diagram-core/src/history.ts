@@ -191,7 +191,7 @@ export class DiagramDocumentStore {
         this.transactionDirty = false;
         if (!options?.PreserveHistory) {
             this.history.Clear();
-        } else if (options.RecordInHistory) {
+        } else if (options.RecordInHistory && !sameData(preEditSnapshot, normalized)) {
             this.history.Push(preEditSnapshot);
         }
         this.document = normalized;
@@ -536,7 +536,8 @@ export class DiagramDocumentStore {
         if (!this.clipboard) return null;
         const offset = (this.clipboard.PasteCount + 1) * PASTE_CASCADE_OFFSET_PX;
 
-        const existingGroupIDs = new DiagramIdSet(this.document.Groups.map((g) => g.ID));
+        const existingGroups = new DiagramIdMap<DiagramGroup>();
+        for (const group of this.document.Groups) existingGroups.Set(group.ID, group);
         const groupIdMap = new DiagramIdMap<string>();
         const nodeIdMap = new DiagramIdMap<string>();
         // Nested node -> port map avoids any delimiter collisions between arbitrary opaque IDs
@@ -571,24 +572,24 @@ export class DiagramDocumentStore {
             }
         }
 
-        const resolveGroupRef = (ref: string | null | undefined): string | null => {
+        const resolveGroupRef = (ref: string | null | undefined, layer?: string): string | null => {
             if (!ref) return null;
             const remapped = groupIdMap.Get(ref);
             if (remapped) return remapped;
-            return existingGroupIDs.Has(ref) ? ref : null;
+            return DiagramIdsEqual(existingGroups.Get(ref)?.LayerID, layer) ? ref : null;
         };
 
         const newGroups: DiagramGroup[] = this.clipboard.Groups.map((g) => ({
             ...CloneDiagramValue(g),
             ID: groupIdMap.Get(g.ID)!,
-            ParentGroupID: resolveGroupRef(g.ParentGroupID),
+            ParentGroupID: resolveGroupRef(g.ParentGroupID, g.LayerID),
             Position: { X: g.Position.X + offset, Y: g.Position.Y + offset },
         }));
 
         const newNodes: DiagramNode[] = this.clipboard.Nodes.map((n) => ({
             ...CloneDiagramValue(n),
             ID: nodeIdMap.Get(n.ID)!,
-            GroupID: resolveGroupRef(n.GroupID),
+            GroupID: resolveGroupRef(n.GroupID, n.LayerID),
             Position: { X: n.Position.X + offset, Y: n.Position.Y + offset },
             Ports: n.Ports.map((p) => ({
                 ...p,
@@ -628,6 +629,7 @@ export class DiagramDocumentStore {
             }
         }
         const proposedDoc = CloneDiagramValue(this.document);
+        if (!preparePastePlacement(proposedDoc, newGroups, newNodes, newEdges, notes, existingGroups)) return null;
         proposedDoc.Groups.push(...newGroups);
         proposedDoc.Nodes.push(...newNodes);
         proposedDoc.Edges.push(...newEdges);
@@ -638,7 +640,7 @@ export class DiagramDocumentStore {
             GroupIDs: newGroups.map((g) => g.ID),
             AnnotationIDs: notes.map(a => a.ID),
         };
-        return { Document: proposedDoc, Selection: proposedSelection };
+        return { Document: NormalizeDiagramDocument(proposedDoc, false, undefined, this.document), Selection: proposedSelection };
     }
 
     /** Pastes clipboard elements with fresh IDs, remapped ports/edges/groups, and cascade offset. */
@@ -698,7 +700,7 @@ export class DiagramDocumentStore {
     }
 
     private mutate(updater: (doc: DiagramDocument) => DiagramDocument, reason: string): void {
-        const next = NormalizeDiagramDocument(updater(this.document));
+        const next = NormalizeDiagramDocument(updater(this.document), false, undefined, this.document);
         checkLockedLayers(this.document, next);
         if (this.transactionBase === null) {
             this.history.Push(this.document);
@@ -766,6 +768,43 @@ function pruneModel(source: DiagramSemanticModel | undefined, removed: DiagramId
             model.Transitions = model.Transitions.filter(retained);
     }
     return model;
+}
+
+function preparePastePlacement(
+    doc: DiagramDocument,
+    newGroups: DiagramGroup[],
+    newNodes: DiagramNode[],
+    newEdges: DiagramEdge[],
+    notes: DiagramAnnotation[],
+    existingGroups: DiagramIdMap<DiagramGroup>,
+): boolean {
+    const pasted = [...newGroups, ...newNodes, ...newEdges, ...notes];
+    const editable = new DiagramIdMap<string>();
+    for (const layer of doc.Layers!) {
+        if (layer.Visible && !layer.Locked) editable.Set(layer.ID, layer.PageID);
+    }
+    if (pasted.some(item => !DiagramIdsEqual(editable.Get(item.LayerID), item.PageID))) {
+        // Move the whole connected selection together, including its internal references.
+        const target = doc.Layers!.find(layer => editable.Has(layer.ID));
+        if (!target) return false;
+        for (const item of pasted) {
+            item.PageID = target.PageID;
+            item.LayerID = target.ID;
+        }
+        for (const note of notes) if (note.Anchor) note.Anchor.PageID = target.PageID;
+        for (const group of newGroups) if (existingGroups.Has(group.ParentGroupID)) group.ParentGroupID = null;
+        for (const node of newNodes) if (existingGroups.Has(node.GroupID)) node.GroupID = null;
+    }
+    const pages = new DiagramIdSet(doc.Pages!.map(page => page.ID));
+    for (const node of newNodes) {
+        if (node.Kind === 'page-reference' && (!pages.Has(node.TargetPageID) || DiagramIdsEqual(node.PageID, node.TargetPageID))) {
+            // Keep the label, geometry and connections without inventing a destination.
+            node.Kind = 'process';
+            delete node.TargetPageID;
+        }
+    }
+    for (const item of pasted) delete item.ZIndex;
+    return true;
 }
 
 function elements(doc: DiagramDocument) {

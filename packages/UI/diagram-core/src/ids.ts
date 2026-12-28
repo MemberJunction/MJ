@@ -163,46 +163,50 @@ export function FailDiagramValidation(path: string, message = 'invalid value', c
     throw new DiagramModelError(path, message, code);
 }
 
+const geometryPath = /^\$\.(?:GridSize|(?:Nodes|Edges|Groups|Annotations|Pages|Layers)\[\d+\]\.(?:Order|ZIndex|Padding|HeaderHeight|StrokeWidth|Size\.(?:Width|Height)|(?:Position|Waypoints\[\d+\]|Anchor\.Point)\.[XY]))$/;
+
 // Copy only data properties, including Proxy-backed plain records. Never call toJSON.
-export function CopyDiagramData(input: Fields): unknown {
+export function CopyDiagramData(input: Fields, validateGeometry = false): unknown {
     const version = Object.getOwnPropertyDescriptor(input, 'SchemaVersion')?.value;
     if (version !== undefined && version !== 1 && version !== DIAGRAM_SCHEMA_VERSION) {
         FailDiagramValidation('$.SchemaVersion', 'unsupported diagram schema version', 'invalid-schema-version');
     }
 
     let count = 0;
-    function visit(value: unknown, depth: number): unknown {
-        if (++count > DIAGRAM_JSON_TOKENS || depth > DIAGRAM_JSON_DEPTH) FailDiagramValidation('$', 'JSON complexity limit exceeded');
+    function visit(value: unknown, depth: number, path: string): unknown {
+        if (++count > DIAGRAM_JSON_TOKENS || depth > DIAGRAM_JSON_DEPTH) FailDiagramValidation(path, 'JSON complexity limit exceeded');
         if (value === null || typeof value === 'boolean' || typeof value === 'string' || Number.isFinite(value)) return value;
+        // Schema checks collect geometry issues with element IDs. Opaque values must remain JSON-safe.
+        if (typeof value === 'number' && validateGeometry && geometryPath.test(path)) return value;
         if (value instanceof Date) {
-            if (!Number.isFinite(Date.prototype.getTime.call(value))) FailDiagramValidation('$', 'invalid date');
+            if (!Number.isFinite(Date.prototype.getTime.call(value))) FailDiagramValidation(path, 'invalid date');
             return Date.prototype.toISOString.call(value);
         }
         if (depth >= DIAGRAM_JSON_DEPTH || ++count > DIAGRAM_JSON_TOKENS)
-            FailDiagramValidation('$', 'JSON complexity limit exceeded'); // Container closing token.
+            FailDiagramValidation(path, 'JSON complexity limit exceeded'); // Container closing token.
         if (Array.isArray(value)) {
             if (value.length > DIAGRAM_JSON_TOKENS || Object.keys(value).length !== value.length)
-                FailDiagramValidation('$', 'invalid array');
+                FailDiagramValidation(path, 'invalid array');
             const items: unknown[] = [];
             for (let i = 0; i < value.length; i++) {
                 const entry = Object.getOwnPropertyDescriptor(value, i);
-                if (!entry || !('value' in entry)) FailDiagramValidation('$', 'invalid array element');
-                items.push(visit(entry.value, depth + 1));
+                if (!entry || !('value' in entry)) FailDiagramValidation(path + '[' + i + ']', 'invalid array element');
+                items.push(visit(entry.value, depth + 1, path + '[' + i + ']'));
             }
             return items;
         }
-        if (!record(value) || value instanceof Map || value instanceof Set) FailDiagramValidation('$', 'expected JSON data');
+        if (!record(value) || value instanceof Map || value instanceof Set) FailDiagramValidation(path, 'expected JSON data');
         const copy: Fields = {};
         for (const key of Object.keys(value)) {
             const entry = Object.getOwnPropertyDescriptor(value, key);
-            if (unsafe.has(key) || !entry || !('value' in entry)) FailDiagramValidation('$', 'unsafe object key or accessor');
+            if (unsafe.has(key) || !entry || !('value' in entry)) FailDiagramValidation(path + '.' + key, 'unsafe object key or accessor');
             if (entry.value === undefined) continue;
             count++; // Object key, followed by its value.
-            copy[key] = visit(entry.value, depth + 1);
+            copy[key] = visit(entry.value, depth + 1, path + '.' + key);
         }
         return copy;
     }
-    return visit(input, 0);
+    return visit(input, 0, '$');
 }
 
 // S02 scoped IDs by kind. Keep node IDs (including derived ports) stable,

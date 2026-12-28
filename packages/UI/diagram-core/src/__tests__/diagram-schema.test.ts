@@ -431,3 +431,85 @@ describe('implicit placement and mixed moves', () => {
         expect(store.CanUndo).toBe(recordHistory);
     });
 });
+
+describe('document boundary regressions', () => {
+    const bottom = { ...node, ID: 'z', Label: 'Bottom' };
+    const top = { ...node, ID: 'a', Label: 'Top' };
+
+    it.each(['legacy', 'insert'])('preserves overlapping nodes in %s paint order', mode => {
+        const legacy = { ...base, SchemaVersion: 1, Nodes: [bottom, top] };
+        const store = new DiagramDocumentStore({ ...base, Nodes: [bottom] });
+        store.AddNode(top);
+        const doc = mode === 'legacy' ? legacy : store.Document;
+        const saved = ImportDiagramFromJson(ExportDiagramToJson(doc));
+        expect(saved.Nodes.map(n => n.ID)).toEqual(['z', 'a']);
+        expect(saved.Nodes[1]!.ZIndex).toBeGreaterThan(saved.Nodes[0]!.ZIndex ?? 0);
+        const svg = ExportDiagramToSvg(doc);
+        expect(svg.indexOf('>Bottom<')).toBeLessThan(svg.indexOf('>Top<'));
+    });
+
+    it('keeps later insertions behind higher paint categories', () => {
+        const store = new DiagramDocumentStore({ ...base, Nodes: [bottom, top] });
+        for (const ID of ['z', 'b', 'a']) {
+            store.AddGroup({ ...group, ID: 'group-' + ID });
+            store.AddEdge({ ID: 'edge-' + ID, SourceNodeID: 'z', TargetNodeID: 'a' });
+        }
+        const saved = read(store.Document);
+        expect(saved.Groups.map(g => g.ID)).toEqual(['group-z', 'group-b', 'group-a']);
+        expect(saved.Edges.map(e => e.ID)).toEqual(['edge-z', 'edge-b', 'edge-a']);
+        expect(ExportDiagramToSvg(saved).match(/data-(group|edge|node)-id/g)).toEqual([
+            'data-group-id', 'data-group-id', 'data-group-id',
+            'data-edge-id', 'data-edge-id', 'data-edge-id', 'data-node-id', 'data-node-id',
+        ]);
+    });
+
+    it('rebinds clipboard placements and anchors before proposing or committing a paste', () => {
+        const source = structuredClone(extended);
+        source.Nodes.pop();
+        source.Groups = [{ ...box, ...placement, ID: 'g', Kind: 'group', Label: 'Group' }];
+        source.Nodes[0]!.GroupID = 'g';
+        source.Annotations!.push({ ...source.Annotations![0]!, ID: 'canvas',
+            Anchor: { Kind: 'canvas', PageID: 'main', Point: box.Position } });
+        const store = new DiagramDocumentStore(source);
+        store.SelectAll();
+        store.CopySelection();
+        store.ReplaceDocument({ ...base, ID: 'destination', Pages: [{ ID: 'p2', Order: 0, Name: 'Target' }],
+            Layers: [{ ID: 'l2', PageID: 'p2', Order: 0, Name: 'Layer', Visible: true, Locked: false }] });
+        const preview = store.PreviewPaste()!;
+        expect(store.Document.Nodes).toHaveLength(1);
+        expect(store.PasteClipboard().NodeIDs).toHaveLength(2);
+        for (const doc of [preview.Document, store.Document]) {
+            expect(ValidateDiagramDocument(doc)).toEqual([]);
+            for (const item of [...doc.Nodes, ...doc.Edges, ...doc.Groups, ...doc.Annotations!]) {
+                expect(item).toMatchObject({ PageID: 'p2', LayerID: 'l2' });
+            }
+            expect(doc.Annotations!.map(a => a.Anchor?.PageID)).toEqual(['p2', 'p2']);
+            expect(doc.Nodes.some(n => n.TargetPageID)).toBe(false);
+        }
+    });
+
+    it('declines paste without an editable destination and retains the clipboard', () => {
+        const store = new DiagramDocumentStore(base);
+        store.SelectAll();
+        store.CopySelection();
+        const target = read(base);
+        target.Layers![0]!.Locked = true;
+        store.ReplaceDocument(target);
+        expect(store.PreviewPaste()).toBeNull();
+        expect(store.PasteClipboard().NodeIDs).toEqual([]);
+        expect(store.CanUndo).toBe(false);
+        expect(store.HasClipboard).toBe(true);
+    });
+
+    it('reports each non-finite coordinate or dimension with its element and path', () => {
+        const issues = ValidateDiagramDocument({ ...base, Nodes: [
+            { ...bottom, Position: { X: NaN, Y: 0 } }, { ...top, Size: { Width: Infinity, Height: -1 } },
+        ] });
+        expect(issues).toMatchObject([
+            { Code: 'invalid-geometry', Path: '$.Nodes[0].Position.X', ElementID: 'z' },
+            { Code: 'invalid-geometry', Path: '$.Nodes[1].Size.Width', ElementID: 'a' },
+            { Code: 'invalid-geometry', Path: '$.Nodes[1].Size.Height', ElementID: 'a' },
+        ]);
+        expect(ValidateDiagramDocument({ ...base, Metadata: { nested: [Infinity] } })[0]?.Path).toBe('$.Metadata.nested[0]');
+    });
+});

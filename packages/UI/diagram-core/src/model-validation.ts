@@ -152,7 +152,7 @@ const finite: Check = (v, p) => {
     if (!Number.isFinite(v)) fail(p, 'expected finite number', 'invalid-geometry');
 };
 const positive: Check = (v, p) => {
-    if (typeof v !== 'number' || !(v > 0)) fail(p, 'expected positive number', 'invalid-geometry');
+    if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) fail(p, 'expected positive number', 'invalid-geometry');
 };
 // Only CSS color functions and inert component tokens. Limit recursion and
 // input length so nested custom-property fallbacks have bounded parsing cost.
@@ -350,9 +350,9 @@ const group = shape(
         HeaderHeight: finite,
     },
 );
-const anchor: Check = (v, p) =>
+const anchor: Check = (v, p, context) =>
     record(v) && v.Kind === 'canvas'
-        ? shape({ Kind: text, Point: point, PageID: id })(v, p)
+        ? shape({ Kind: text, Point: point, PageID: id })(v, p, context)
         : shape({ Kind: one('node', 'edge', 'group', 'annotation'), PageID: id, ElementID: id })(v, p);
 const annotation = shape(
     { ...box, PageID: id, LayerID: id, Kind: one('sticky', 'callout', 'label'), Text: text },
@@ -502,6 +502,35 @@ export function CompareDiagramOrder(a: Item & { Order?: number }, b: Item & { Or
     return delta || (left < right ? -1 : left > right ? 1 : 0);
 }
 
+// S02 paints arrays in order within each layer. Only advance z when a canonical
+// tie-break would reverse peers, carrying that floor into the next paint category.
+function preservePaintOrder(doc: DiagramDocument, previous?: DiagramDocument): void {
+    const categories = ['Groups', 'Edges', 'Nodes', 'Annotations'] as const;
+    if (previous && categories.every(key => (doc[key]?.length ?? 0) <= (previous[key]?.length ?? 0))) return;
+    const floors = new DiagramIdMap<number>();
+    const raised = new DiagramIdSet();
+    for (const key of categories) {
+        const priorLength = previous?.[key]?.length ?? 0;
+        const peers = new DiagramIdMap<Item>();
+        for (const [i, item] of (doc[key] ?? []).entries()) {
+            const layer = item.LayerID!;
+            const last = peers.Get(layer);
+            const floor = floors.Get(layer) ?? 0;
+            const appended = i >= priorLength && item.ZIndex === undefined;
+            if (appended || (raised.Has(layer) && i < priorLength)) {
+                const inverted = last && CanonicalDiagramKey(last.ID) > CanonicalDiagramKey(item.ID);
+                const minimum = inverted ? floor + 1 : floor;
+                if ((item.ZIndex ?? 0) < minimum) {
+                    item.ZIndex = minimum;
+                    raised.Add(layer);
+                }
+            }
+            if (!last || CompareDiagramOrder(last, item) < 0) peers.Set(layer, item);
+            floors.Set(layer, Math.max(floor, item.ZIndex ?? 0));
+        }
+    }
+}
+
 function place(
     doc: DiagramDocument,
     ids: DiagramIdSet,
@@ -610,9 +639,14 @@ function validateGraph(doc: DiagramDocument, report: Report): void {
 
 /** Validate and upgrade without mutating caller-owned records. Preserve live canvas
  * order and direction overrides until the persistence boundary. */
-export function NormalizeDiagramDocument(input: unknown, wire = false, issues?: DiagramValidationIssue[]): DiagramDocument {
+export function NormalizeDiagramDocument(
+    input: unknown,
+    wire = false,
+    issues?: DiagramValidationIssue[],
+    previous?: DiagramDocument,
+): DiagramDocument {
     if (!record(input)) fail('$', 'expected diagram object');
-    const copy = CopyDiagramData(input);
+    const copy = CopyDiagramData(input, true);
     const doc = copy as DiagramDocument;
     const legacy = doc.SchemaVersion === undefined || doc.SchemaVersion === 1;
     const report: Report = issues
@@ -635,6 +669,7 @@ export function NormalizeDiagramDocument(input: unknown, wire = false, issues?: 
     UpgradeImplicitPlacement(doc);
     doc.SchemaVersion = DIAGRAM_SCHEMA_VERSION;
     validateGraph(doc, report);
+    if (legacy || previous) preservePaintOrder(doc, previous);
     // Defaults and synthesized placement can push a previously small input over
     // the wire budget. Check the default pretty export before accepting edits.
     if (!wire)

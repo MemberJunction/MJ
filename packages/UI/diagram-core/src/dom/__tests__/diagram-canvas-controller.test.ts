@@ -1558,3 +1558,21 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
         }
     });
 });
+
+it.each([undefined, 1, 2])('keeps controlled history on an unchanged schema %s echo', SchemaVersion => {
+    const doc = { ...createFixtureDocument(), SchemaVersion };
+    if (SchemaVersion !== 2) Object.assign(doc.Nodes[0]!, { AccentColor: 'invalid!', Extra: true });
+    const controller = new MJDiagramCanvasController(document.createElement('div'), { Document: doc, Controlled: true });
+    try {
+        const echo = () => controller.SetDocument(structuredClone(doc), { PreserveHistory: true });
+        echo();
+        expect([controller.CanUndo, controller.CanRedo]).toEqual([false, false]);
+        controller.On('BeforeDocumentMutation', e => controller.SetDocument(e.ProposedDocument, { PreserveHistory: true }));
+        controller.AutoLayout('vertical');
+        expect(controller.Undo()).toBe(true);
+        echo();
+        expect([controller.CanUndo, controller.CanRedo]).toEqual([false, true]);
+    } finally {
+        controller.Destroy();
+    }
+});
