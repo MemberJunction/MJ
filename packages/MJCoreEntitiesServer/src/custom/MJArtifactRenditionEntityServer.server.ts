@@ -206,6 +206,16 @@ export class MJArtifactRenditionEntityServer extends MJArtifactRenditionEntity {
             }
         }
 
+        if (!IsServerSystemUser(actor)) {
+            const fileIdDirty = isNew || readFieldOldValue(this, 'FileID').Dirty || readFieldOldValue(this, 'RequestedByUserID').Dirty;
+            if (fileIdDirty) {
+                const reuseAllowed = await this.enforceRestrictedFileIdReuse(provider, actor, action);
+                if (!reuseAllowed) {
+                    return false;
+                }
+            }
+        }
+
         return super.Save(options);
     }
 
@@ -377,6 +387,88 @@ export class MJArtifactRenditionEntityServer extends MJArtifactRenditionEntity {
                     'Cannot attach a restricted rendition to an artifact that already has unentitled readers.',
                 action
             );
+        }
+        return true;
+    }
+
+    private async enforceRestrictedFileIdReuse(
+        provider: IMetadataProvider,
+        actor: UserInfo | null | undefined,
+        action: 'create' | 'update'
+    ): Promise<boolean> {
+        const rawFileId = typeof this.FileID === 'string' ? this.FileID.trim() : '';
+        if (!rawFileId || !IsValidUUID(rawFileId)) {
+            return true;
+        }
+        const systemUser = UserCache.Instance.GetSystemUser();
+        if (!systemUser) {
+            return RecordRestrictedEntitlementDenial(
+                this,
+                'MJArtifactRenditionEntityServer',
+                actor,
+                'Cannot verify FileID restricted-data governance because the system user is unavailable.',
+                action
+            );
+        }
+        const selfExclude = this.IsSaved && this.ID && IsValidUUID(this.ID)
+            ? ` AND ID <> '${EscapeSQLString(this.ID.trim())}'`
+            : '';
+        const lookupParams: RunViewParams = {
+            EntityName: ARTIFACT_RENDITIONS_ENTITY_NAME,
+            ExtraFilter: `FileID = '${EscapeSQLString(rawFileId)}' AND ContainsRestrictedData = 1${selfExclude}`,
+            Fields: ['ID', 'ContainsRestrictedData', 'DataPolicyJSON'],
+            MaxRows: 25,
+            SkipTotalRowCount: true,
+            ResultType: 'simple'
+        };
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(lookupParams);
+        const rv = RunView.FromMetadataProvider(provider);
+        const result = await rv.RunView<PersistedRenditionPolicyProjection>(lookupParams, systemUser);
+        if (!result.Success) {
+            return RecordRestrictedEntitlementDenial(
+                this,
+                'MJArtifactRenditionEntityServer',
+                actor,
+                `Cannot verify FileID restricted-data governance: ${result.ErrorMessage ?? 'query failed'}.`,
+                action
+            );
+        }
+        if (result.Results.length === 0) {
+            return true;
+        }
+        const additionalReaderUserIds: string[] = [];
+        const requestedBy = typeof this.RequestedByUserID === 'string' ? this.RequestedByUserID.trim() : '';
+        if (!requestedBy || !IsValidUUID(requestedBy)) {
+            return RecordRestrictedEntitlementDenial(
+                this,
+                'MJArtifactRenditionEntityServer',
+                actor,
+                'RequestedByUserID must be a valid UUID when referencing a restricted rendition FileID.',
+                action
+            );
+        }
+        if (actor && !UUIDsEqual(requestedBy, actor.ID)) {
+            additionalReaderUserIds.push(requestedBy);
+        }
+        for (const existing of result.Results) {
+            const guardResult = await CheckRestrictedRenditionAgainstExistingArtifactReaders(
+                provider,
+                this.SourceArtifactVersionID,
+                this.OutputArtifactVersionID,
+                existing.DataPolicyJSON ?? null,
+                actor ?? null,
+                additionalReaderUserIds
+            );
+            if (!guardResult.Allowed) {
+                return RecordRestrictedEntitlementDenial(
+                    this,
+                    'MJArtifactRenditionEntityServer',
+                    actor,
+                    guardResult.Reason ??
+                        'Cannot reference a FileID owned by a restricted rendition without satisfying its DataPolicyJSON.',
+                    action
+                );
+            }
         }
         return true;
     }

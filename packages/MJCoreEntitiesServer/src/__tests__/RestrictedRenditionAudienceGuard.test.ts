@@ -1345,6 +1345,65 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
         });
     });
 
+    describe('MJArtifactRenditionEntityServer (unflagged rendition reusing restricted FileID)', () => {
+        it('blocks an unflagged rendition from reusing a restricted rendition FileID for an unentitled caller or RequestedByUserID', async () => {
+            const superSaveSpy = vi.spyOn(MJArtifactRenditionEntity.prototype, 'Save').mockResolvedValue(true);
+            const sharedFileId = '88888888-8888-4888-8888-888888888888';
+            const provider = createMockProvider(async (params) => {
+                if (params.EntityName === 'MJ: Artifact Renditions' && params.ExtraFilter?.includes(sharedFileId)) {
+                    return okResult([
+                        {
+                            ID: RENDITION_ID,
+                            ContainsRestrictedData: true,
+                            DataPolicyJSON: REQUIRE_GRANTEE_POLICY
+                        }
+                    ]);
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return okResult([{ ID: VERSION_SOURCE_ID, ArtifactID: ARTIFACT_SOURCE_ID }]);
+                }
+                if (params.EntityName === 'MJ: Artifacts') {
+                    return okResult([{ ID: ARTIFACT_SOURCE_ID, UserID: CLAIRE_HR_ID, DelegateEntityID: null, DelegateRecordID: null }]);
+                }
+                return emptyResult();
+            }, allMeta);
+
+            const makeUnflaggedRendition = (actor: UserInfo, requestedByUserId: string) => {
+                const ren = Object.create(MJArtifactRenditionEntityServer.prototype) as MJArtifactRenditionEntityServer;
+                const history: MJArtifactRenditionEntityServer['ResultHistory'] = [];
+                Object.defineProperty(ren, '_resultHistory', { value: history, writable: true });
+                Object.defineProperty(ren, 'ResultHistory', { get: () => history, configurable: true });
+                Object.defineProperty(ren, 'IsSaved', { value: false, writable: true });
+                Object.defineProperty(ren, 'ID', { value: '77777777-7777-4777-8777-777777777777', writable: true });
+                Object.defineProperty(ren, 'ContainsRestrictedData', { value: false, writable: true });
+                Object.defineProperty(ren, 'FileID', { value: sharedFileId, writable: true });
+                Object.defineProperty(ren, 'SourceArtifactVersionID', { value: VERSION_SOURCE_ID, writable: true });
+                Object.defineProperty(ren, 'OutputArtifactVersionID', { value: null, writable: true });
+                Object.defineProperty(ren, 'RequestedByUserID', { value: requestedByUserId, writable: true });
+                Object.defineProperty(ren, 'DataPolicyJSON', { value: null, writable: true });
+                Object.defineProperty(ren, 'ContextCurrentUser', { value: actor, writable: true });
+                Object.defineProperty(ren, 'ProviderToUse', { value: provider, configurable: true });
+                return { ren, history };
+            };
+
+            // Unentitled Bob cannot save an unflagged rendition pointing to restricted sharedFileId
+            const bobAttempt = makeUnflaggedRendition(bobUnentitled, BOB_READER_ID);
+            expect(await bobAttempt.ren.Save()).toBe(false);
+            expect(bobAttempt.history.length).toBeGreaterThan(0);
+            expect(superSaveSpy).not.toHaveBeenCalled();
+
+            // Entitled Claire cannot set RequestedByUserID to unentitled Bob on restricted sharedFileId
+            const claireForBob = makeUnflaggedRendition(claireHr, BOB_READER_ID);
+            expect(await claireForBob.ren.Save()).toBe(false);
+            expect(superSaveSpy).not.toHaveBeenCalled();
+
+            // Entitled Claire referencing restricted sharedFileId for entitled Diane succeeds
+            const claireForDiane = makeUnflaggedRendition(claireHr, DIANE_HR_ID);
+            expect(await claireForDiane.ren.Save()).toBe(true);
+            expect(superSaveSpy).toHaveBeenCalledTimes(1);
+        });
+    });
+
     describe('MJArtifactEntityServer (ownership transfer and polymorphic delegation on restricted artifacts)', () => {
         it('blocks transferring ownership or attaching delegation on an artifact with restricted renditions when DataPolicyJSON is not satisfied', async () => {
             const superSaveSpy = vi.spyOn(MJArtifactEntity.prototype, 'Save').mockResolvedValue(true);
