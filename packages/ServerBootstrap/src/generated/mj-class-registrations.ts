@@ -1867,7 +1867,7 @@ import {
     WhiteboardArtifactPreviewer,
 } from '@memberjunction/messaging-adapters';
 
-// @memberjunction/scheduling-engine (16 classes)
+// @memberjunction/scheduling-engine (21 classes)
 import {
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
@@ -1882,6 +1882,11 @@ import {
     RunUserRoutineNowAction,
     ScheduledJobEngineTelemetryStatus,
     TelemetryShareScheduledJobDriver,
+    TestingDetectEvalRegressionAction,
+    TestingFinalizeEvalTriageCycleAction,
+    TestingRunSampledAgentRubricEvalsAction,
+    TestingRunSampledEvalTriageWorkflowAction,
+    TestingTriageEvalRegressionAction,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
@@ -4075,6 +4080,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     RunUserRoutineNowAction,
     ScheduledJobEngineTelemetryStatus,
     TelemetryShareScheduledJobDriver,
+    TestingDetectEvalRegressionAction,
+    TestingFinalizeEvalTriageCycleAction,
+    TestingRunSampledAgentRubricEvalsAction,
+    TestingRunSampledEvalTriageWorkflowAction,
+    TestingTriageEvalRegressionAction,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
@@ -4101,15 +4111,15 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentSessionBridgeParticipantEntityServer,
     MJAIAgentSessionEntityServer,
     MJAIAgentSkillEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     MJAIAgentStepTypeEntityServer,
     MJAIAgentTypeEntityServer,
     MJAIAgentUserPolicyCommunicationChannelEntityServer,
     MJAIAgentUserPolicyEntityServer,
     MJAIBridgeAgentIdentityEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     MJAIBridgeProviderChannelEntityServer,
     MJAIBridgeProviderEntityServer,
     MJAIPromptEntityServer,
@@ -4305,15 +4315,15 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioScoreRecordSetAction,
     PredictiveStudioScoreRecordSetServerOperation,
     PredictiveStudioSignOffModelServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     PredictiveStudioStartExperimentSessionServerOperation,
     PredictiveStudioTrainModelAction,
     PredictiveStudioTrainModelServerOperation,
     PredictiveStudioWithdrawScoringBindingServerOperation,
     ProfilePredictionTargetAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     IntegrationTestDriver,
     AssignLearningPathAction,
     AuthorizationHeldPredicate,
@@ -4509,15 +4519,15 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ListMCPToolsAction,
     ListMyAgentRoutinesAction,
     ListMyPendingApprovalsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     ListObjectsAction,
     ListStorageAccountsAction,
     ListUserViewsAction,
     ListWorkspaceArtifactsAction,
     LoadAgentSpecAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     LoopAction,
     MCPToolAction,
     ManageAgentSuggestionsAction,
@@ -4713,15 +4723,15 @@ const CLASS_REGISTRATIONS_9: any[] = [
     OutlookGraphInboxProvider,
     RollbackInboxTriagePlanAction,
     SearchInboxMessagesAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     SendInboxMessageAction,
     SharedMailboxInboxProvider,
     SimulateInboxTriagePlanAction,
     SnoozeOrArchiveInboxThreadAction,
     TeamsDelegatedChatInboxProvider,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     DatabaseTransportDriverFactory,
     MJWorkQueueDeduplicationEntityServer,
     MJWorkQueueDeliveryEntityServer,
@@ -4825,7 +4835,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2082;
+export const CLASS_REGISTRATIONS_COUNT = 2087;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -1530,7 +1530,7 @@ import {
     WorkflowValidateServerOperation,
 } from '@memberjunction/task-graph';
 
-// @memberjunction/scheduling-engine (16 classes)
+// @memberjunction/scheduling-engine (21 classes)
 import {
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
@@ -1545,6 +1545,11 @@ import {
     RunUserRoutineNowAction,
     ScheduledJobEngineTelemetryStatus,
     TelemetryShareScheduledJobDriver,
+    TestingDetectEvalRegressionAction,
+    TestingFinalizeEvalTriageCycleAction,
+    TestingRunSampledAgentRubricEvalsAction,
+    TestingRunSampledEvalTriageWorkflowAction,
+    TestingTriageEvalRegressionAction,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
@@ -3365,6 +3370,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     RunUserRoutineNowAction,
     ScheduledJobEngineTelemetryStatus,
     TelemetryShareScheduledJobDriver,
+    TestingDetectEvalRegressionAction,
+    TestingFinalizeEvalTriageCycleAction,
+    TestingRunSampledAgentRubricEvalsAction,
+    TestingRunSampledEvalTriageWorkflowAction,
+    TestingTriageEvalRegressionAction,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
@@ -3556,15 +3566,15 @@ const CLASS_REGISTRATIONS_6: any[] = [
     AssembleMyBriefingAction,
     AssignUserRolesAction,
     BettyAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
     BusinessDaysCalculatorAction,
     CSVParserAction,
     CalculateExpressionAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     CancelAgentWakeAction,
     CensusDataLookupAction,
     CheckUserPermissionAction,
@@ -3760,15 +3770,15 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RunAgentLearningCycleAction,
     RunCanonDreamingCycleAction,
     RunCanonHarnessRefinerAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     RunCanonScorecardAction,
     RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     RunStoredQueryAction,
     ScheduleNextAgentWakeAction,
     ScheduledGeocodingAction,
@@ -3933,7 +3943,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1745;
+export const CLASS_REGISTRATIONS_COUNT = 1750;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
