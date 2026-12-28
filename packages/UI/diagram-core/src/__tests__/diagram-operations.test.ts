@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CloneDiagramValue, ValidateDiagramDocument } from '../index.js';
+import { CloneDiagramValue, DiagramDocumentStore, ValidateDiagramDocument } from '../index.js';
 import { AutoLayoutDiagramDocument, AutoSizeDiagramGroups, NormalizeDiagramLayoutDirection } from '../layout.js';
 import { MaterializeDiagram } from '../materialize.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
@@ -1335,5 +1335,286 @@ describe('Regression Coverage: Large Inverses, JSON Clear, Locked Groups, and Mi
             }),
         );
         assertExactUndo(mixedDoc, deletedPage);
+    });
+});
+
+describe('Regression Coverage: Multi-Op Inverse Replay, ZIndex Store Parity, and Move Alias Duplicates (F-1, F-2, F-3)', () => {
+    it('F-1: undoes valid multi-op batches whose inverse passes through transient cross-page, cross-layer, card-kind, and target-page states', () => {
+        // (a1) Edge e1 joins n1 and n2 on p1: move n1 to p2/l2 then delete_edge e1
+        const docA = baseDoc({ Annotations: [] });
+        const batchA1 = expectSuccess(
+            ApplyDiagramOperations(docA, [
+                { Type: 'update_node', NodeID: 'n1', Changes: { PageID: 'p2', LayerID: 'l2' } },
+                { Type: 'delete_edge', EdgeID: 'e1' },
+            ]),
+        );
+        assertExactUndo(docA, batchA1);
+
+        // (a2) Move n1 to p2/l2 then cascade-delete n2 (which deletes e1)
+        const batchA2 = expectSuccess(
+            ApplyDiagramOperations(docA, [
+                { Type: 'update_node', NodeID: 'n1', Changes: { PageID: 'p2', LayerID: 'l2' } },
+                { Type: 'delete_node', NodeID: 'n2', CascadeEdges: true },
+            ]),
+        );
+        assertExactUndo(docA, batchA2);
+
+        // (a3) Repoint e1 to a node on p2 then delete e1
+        const batchA3 = expectSuccess(
+            ApplyDiagramOperations(docA, [
+                { Type: 'update_edge', EdgeID: 'e1', Changes: { TargetNodeID: 'n-p2' } },
+                { Type: 'delete_edge', EdgeID: 'e1' },
+            ]),
+        );
+        assertExactUndo(docA, batchA3);
+
+        // (b) Node n1 and child group g2 are in group g1 on l1; move g1 to l1b then delete n1, g2, or g1 (delete-members)
+        const docB = baseDoc({
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'Primary', Order: 0, Visible: true, Locked: false },
+                { ID: 'l1b', PageID: 'p1', Name: 'Secondary', Order: 1, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'Page 2 Layer', Order: 0, Visible: true, Locked: false },
+            ],
+            Groups: [
+                makeGroup('g1', { PageID: 'p1', LayerID: 'l1' }),
+                makeGroup('g2', { PageID: 'p1', LayerID: 'l1', ParentGroupID: 'g1' }),
+            ],
+            Nodes: [
+                makeNode('n1', { PageID: 'p1', LayerID: 'l1', GroupID: 'g1' }),
+                makeNode('n2', { PageID: 'p1', LayerID: 'l1', GroupID: 'g2' }),
+            ],
+            Edges: [],
+            Annotations: [],
+        });
+        const batchB1 = expectSuccess(
+            ApplyDiagramOperations(docB, [
+                { Type: 'update_group', GroupID: 'g1', Changes: { LayerID: 'l1b' } },
+                { Type: 'delete_node', NodeID: 'n1' },
+                { Type: 'update_group', GroupID: 'g2', Changes: { LayerID: 'l1b' } },
+                { Type: 'update_node', NodeID: 'n2', Changes: { LayerID: 'l1b' } },
+            ]),
+        );
+        assertExactUndo(docB, batchB1);
+
+        const batchB2 = expectSuccess(
+            ApplyDiagramOperations(docB, [
+                { Type: 'update_group', GroupID: 'g1', Changes: { LayerID: 'l1b' } },
+                { Type: 'delete_group', GroupID: 'g1', Mode: 'delete-members' },
+            ]),
+        );
+        assertExactUndo(docB, batchB2);
+
+        const batchB3 = expectSuccess(
+            ApplyDiagramOperations(docB, [
+                { Type: 'update_group', GroupID: 'g1', Changes: { LayerID: 'l1b' } },
+                { Type: 'delete_group', GroupID: 'g2', Mode: 'delete-members' },
+                { Type: 'update_node', NodeID: 'n1', Changes: { LayerID: 'l1b' } },
+            ]),
+        );
+        assertExactUndo(docB, batchB3);
+
+        // (c) Callout a1 has a card: change Kind to sticky then remove_card
+        const docC = baseDoc({
+            Annotations: [
+                makeNote('a1', {
+                    Kind: 'callout',
+                    Card: { Kind: 'Artifact', ArtifactID: 'art-1', Display: 'link' },
+                }),
+            ],
+        });
+        const batchC = expectSuccess(
+            ApplyDiagramOperations(docC, [
+                { Type: 'update_annotation', AnnotationID: 'a1', Changes: { Kind: 'sticky' } },
+                { Type: 'remove_card', AnnotationID: 'a1' },
+            ]),
+        );
+        expect(batchC.Document.Annotations?.[0]?.Card).toBeUndefined();
+        expect(batchC.Document.Annotations?.[0]?.Kind).toBe('sticky');
+        assertExactUndo(docC, batchC);
+
+        // (d) n1 is a page-reference to p2: change Kind to process, delete empty p2, then clear TargetPageID
+        const docD = baseDoc({
+            Nodes: [
+                makeNode('n1', { PageID: 'p1', LayerID: 'l1', Kind: 'page-reference', TargetPageID: 'p2' }),
+            ],
+            Edges: [],
+            Groups: [],
+            Annotations: [],
+        });
+        const batchD = expectSuccess(
+            ApplyDiagramOperations(docD, [
+                { Type: 'update_node', NodeID: 'n1', Changes: { Kind: 'process' } },
+                { Type: 'delete_page', PageID: 'p2' },
+                { Type: 'update_node', NodeID: 'n1', Clear: ['TargetPageID'] },
+            ]),
+        );
+        expect(batchD.Document.Pages?.map((p) => p.ID)).toEqual(['p1']);
+        expect(batchD.Document.Nodes[0]?.TargetPageID).toBeUndefined();
+        assertExactUndo(docD, batchD);
+
+        // ApplyDiagramInverse STILL enforces final relational validation, locks, permissions, and ID uniqueness
+        const badInverseFinal = ApplyDiagramInverse(docA, [
+            { Type: 'update_node', NodeID: 'n1', Changes: { PageID: 'p2', LayerID: 'l2' } },
+        ]);
+        expect(badInverseFinal).toMatchObject({ Success: false, Code: 'validation-failed' });
+        const lockedInverse = ApplyDiagramInverse(docA, [
+            { Type: 'update_node', NodeID: 'n-locked-layer', Changes: { Label: 'Blocked' } },
+        ]);
+        expect(lockedInverse).toMatchObject({ Success: false, Code: 'locked' });
+    });
+
+    it('F-2: assigns append ZIndex parity with DiagramDocumentStore on forward adds, keeps adopted revision equal, and never re-ranks inverse restores', () => {
+        // Node a at ZIndex 5: adding node b without ZIndex gives b ZIndex 5 matching DiagramDocumentStore.AddNode
+        const doc = baseDoc({
+            Nodes: [makeNode('a', { ZIndex: 5 })],
+            Edges: [],
+            Groups: [],
+            Annotations: [],
+        });
+        const newNode = makeNode('b');
+        const store = new DiagramDocumentStore(doc);
+        store.AddNode(newNode);
+        const storeNodeB = store.Document.Nodes.find((n) => n.ID === 'b');
+
+        const added = expectSuccess(ApplyDiagramOperation(doc, { Type: 'add_node', Node: newNode }));
+        const opNodeB = added.Document.Nodes.find((n) => n.ID === 'b');
+        expect(opNodeB?.ZIndex).toBe(5);
+        expect(opNodeB?.ZIndex).toBe(storeNodeB?.ZIndex);
+        expect(ComputeDiagramRevision(store.Document)).toBe(added.Revision);
+
+        // Adopting candidate.Document into a store initialized from doc preserves candidate.Revision exactly
+        const adoptStore = new DiagramDocumentStore(doc);
+        adoptStore.ReplaceDocument(added.Document, { PreserveHistory: true, RecordInHistory: true });
+        expect(ComputeDiagramRevision(adoptStore.Document)).toBe(added.Revision);
+        assertExactUndo(doc, added);
+
+        // Adding a node whose ID sorts before an existing higher-ZIndex node ('a' < 'z') gets ZIndex 6 and paints in front
+        const docZ = baseDoc({
+            Nodes: [makeNode('z', { ZIndex: 5 })],
+            Edges: [],
+            Groups: [],
+            Annotations: [],
+        });
+        const addBeforeZ = expectSuccess(ApplyDiagramOperation(docZ, { Type: 'add_node', Node: makeNode('a') }));
+        const storeZ = new DiagramDocumentStore(docZ);
+        storeZ.AddNode(makeNode('a'));
+        expect(addBeforeZ.Document.Nodes.find((n) => n.ID === 'a')?.ZIndex).toBe(6);
+        expect(ComputeDiagramRevision(storeZ.Document)).toBe(addBeforeZ.Revision);
+        assertExactUndo(docZ, addBeforeZ);
+
+        // Adding a lower-ID node on a layer with an existing annotation (even locked) bumps peer ZIndex and still undoes/redoes cleanly
+        const docWithLockedNote = baseDoc({
+            Nodes: [makeNode('n1'), makeNode('n2')],
+            Edges: [],
+            Groups: [],
+            Annotations: [makeNote('a1', { Locked: true })],
+        });
+        const addAlpha = expectSuccess(ApplyDiagramOperation(docWithLockedNote, { Type: 'add_node', Node: makeNode('alpha') }));
+        const storeAlpha = new DiagramDocumentStore(docWithLockedNote);
+        storeAlpha.AddNode(makeNode('alpha'));
+        expect(ComputeDiagramRevision(storeAlpha.Document)).toBe(addAlpha.Revision);
+        assertExactUndo(docWithLockedNote, addAlpha);
+        const undoneAlpha = expectSuccess(
+            ApplyDiagramInverse(addAlpha.Document, addAlpha.Inverse, { ExpectedRevision: addAlpha.Revision }),
+        );
+        const redoneAlpha = expectSuccess(
+            ApplyDiagramInverse(undoneAlpha.Document, undoneAlpha.Inverse, { ExpectedRevision: undoneAlpha.Revision }),
+        );
+        expect(redoneAlpha.Revision).toBe(addAlpha.Revision);
+
+        // Adding a lower-ID node and locking its layer in the same batch still undoes peer ZIndex bumps cleanly
+        const addAndLockLayer = expectSuccess(
+            ApplyDiagramOperations(docWithLockedNote, [
+                { Type: 'add_node', Node: makeNode('alpha') },
+                { Type: 'upsert_layer', Layer: { ID: 'l1', PageID: 'p1', Name: 'Primary', Order: 0, Visible: true, Locked: true } },
+            ]),
+        );
+        assertExactUndo(docWithLockedNote, addAndLockLayer);
+
+        // Restoring a deleted element that had omitted ZIndex (behind a ZIndex 5 peer) must NOT re-rank it to 5
+        const docBehind = baseDoc({
+            Nodes: [makeNode('a', { ZIndex: 5 }), makeNode('b')],
+            Edges: [],
+            Groups: [],
+            Annotations: [],
+        });
+        const deletedBehind = expectSuccess(ApplyDiagramOperation(docBehind, { Type: 'delete_node', NodeID: 'b' }));
+        const undoneBehind = expectSuccess(
+            ApplyDiagramInverse(deletedBehind.Document, deletedBehind.Inverse, { ExpectedRevision: deletedBehind.Revision }),
+        );
+        expect(undoneBehind.Revision).toBe(deletedBehind.BaseRevision);
+        expect(undoneBehind.Document.Nodes.find((n) => n.ID === 'b')?.ZIndex).toBeUndefined();
+    });
+
+    it('F-3: rejects duplicate mixed-case UUID aliases in move_elements across nodes, groups, annotations, and edge waypoints', () => {
+        const nodeUuid = 'AAAAAAAA-0000-4000-8000-000000000001';
+        const node2Uuid = 'BBBBBBBB-0000-4000-8000-000000000002';
+        const groupUuid = 'CCCCCCCC-0000-4000-8000-000000000003';
+        const edgeUuid = 'DDDDDDDD-0000-4000-8000-000000000004';
+        const noteUuid = 'EEEEEEEE-0000-4000-8000-000000000005';
+
+        const doc = baseDoc({
+            Groups: [makeGroup(groupUuid, { Position: { X: 50, Y: 50 } })],
+            Nodes: [
+                makeNode(nodeUuid, { GroupID: groupUuid, Position: { X: 100, Y: 100 } }),
+                makeNode(node2Uuid, { Position: { X: 300, Y: 100 } }),
+            ],
+            Edges: [makeEdge(edgeUuid, nodeUuid, node2Uuid, { Waypoints: [{ X: 200, Y: 120 }] })],
+            Annotations: [makeNote(noteUuid, { Position: { X: 400, Y: 40 } })],
+        });
+        const rev = ComputeDiagramRevision(doc);
+
+        expect(
+            ApplyDiagramOperation(doc, {
+                Type: 'move_elements',
+                NodePositions: {
+                    [nodeUuid.toUpperCase()]: { X: 150, Y: 150 },
+                    [nodeUuid.toLowerCase()]: { X: 250, Y: 250 },
+                },
+            }),
+        ).toMatchObject({ Success: false, Code: 'invalid-operation', FailedIndex: 0, Revision: rev });
+
+        expect(
+            ApplyDiagramOperation(doc, {
+                Type: 'move_elements',
+                GroupPositions: {
+                    [groupUuid.toUpperCase()]: { X: 80, Y: 80 },
+                    [groupUuid.toLowerCase()]: { X: 120, Y: 120 },
+                },
+                IncludeGroupMembers: true,
+            }),
+        ).toMatchObject({ Success: false, Code: 'invalid-operation', FailedIndex: 0, Revision: rev });
+
+        expect(
+            ApplyDiagramOperation(doc, {
+                Type: 'move_elements',
+                AnnotationPositions: {
+                    [noteUuid.toUpperCase()]: { X: 410, Y: 50 },
+                    [noteUuid.toLowerCase()]: { X: 420, Y: 60 },
+                },
+            }),
+        ).toMatchObject({ Success: false, Code: 'invalid-operation', FailedIndex: 0, Revision: rev });
+
+        expect(
+            ApplyDiagramOperation(doc, {
+                Type: 'move_elements',
+                EdgeWaypoints: {
+                    [edgeUuid.toUpperCase()]: [{ X: 210, Y: 130 }],
+                    [edgeUuid.toLowerCase()]: [{ X: 220, Y: 140 }],
+                },
+            }),
+        ).toMatchObject({ Success: false, Code: 'invalid-operation', FailedIndex: 0, Revision: rev });
+
+        // Single mixed-case UUID move succeeds and restores exact base revision on undo
+        const validMove = expectSuccess(
+            ApplyDiagramOperation(doc, {
+                Type: 'move_elements',
+                GroupPositions: { [groupUuid.toLowerCase()]: { X: 90, Y: 90 } },
+                AnnotationPositions: { [noteUuid.toLowerCase()]: { X: 450, Y: 80 } },
+                EdgeWaypoints: { [edgeUuid.toLowerCase()]: [{ X: 220, Y: 150 }] },
+                IncludeGroupMembers: true,
+            }),
+        );
+        assertExactUndo(doc, validMove);
     });
 });
