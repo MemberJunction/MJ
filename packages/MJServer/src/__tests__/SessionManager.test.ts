@@ -51,11 +51,13 @@ vi.mock('../realtimeSessions/RecordingAssemblyScheduler.js', () => ({
 //     while leaving the rest of @memberjunction/core intact. RunViews runs each view through runViewMock. ---
 const runViewMock = vi.fn();
 const logStatusMock = vi.fn();
+const logWarningMock = vi.fn();
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
     return {
         ...actual,
         LogStatus: (...args: unknown[]) => logStatusMock(...args),
+        LogWarning: (...args: unknown[]) => logWarningMock(...args),
         RunView: {
             FromMetadataProvider: () => ({
                 RunView: runViewMock,
@@ -158,6 +160,7 @@ beforeEach(() => {
     runViewMock.mockReset();
     runViewMock.mockResolvedValue({ Success: true, Results: [] });
     scheduleAssemblyMock.mockReset();
+    logWarningMock.mockReset();
     getSystemUserMock.mockReset();
     getSystemUserMock.mockReturnValue(undefined);
 });
@@ -940,7 +943,7 @@ describe('SessionManager.MarkIdle', () => {
 });
 
 describe('SessionManager — server-side channel plugin lifecycle notifications', () => {
-    it('CreateSession notifies the channel-plugin host with the session context after the row persists', async () => {
+    it('CreateSession without CollectInitialContextNotes omits SendContextNote so plugins accurately see no sink and missing-sink diagnostics fire', async () => {
         hasPermissionMock.mockResolvedValue(true);
         const session = makeSessionEntity({ ID: 'session-new', AgentID: 'agent-1', UserID: 'user-1' });
         const { provider } = makeProvider(() => session);
@@ -961,40 +964,45 @@ describe('SessionManager — server-side channel plugin lifecycle notifications'
             ConversationID: 'conv-existing',
             // Verbatim per-session config blob handed to data-aware channels; null when unset.
             AgentSessionConfig: null,
-            // Collecting perception sink wired so startup notes (e.g. MediaChannelServer's [media-library]) are never dropped.
-            SendContextNote: expect.any(Function),
         });
+        expect((ctx as { SendContextNote?: unknown }).SendContextNote).toBeUndefined();
         expect((user as { ID: string }).ID).toBe('user-1');
         expect(prov).toBe(provider);
     });
 
-    it('CreateSession wires a collecting SendContextNote sink that captures initial channel notes and forwards them to OnInitialContextNote', async () => {
+    it('CreateSession with CollectInitialContextNotes wires a startup-only SendContextNote sink that warns if invoked after startup finishes', async () => {
         hasPermissionMock.mockResolvedValue(true);
-        const session = makeSessionEntity({ ID: 'session-media', AgentID: 'agent-1', UserID: 'user-1' });
+        const session = makeSessionEntity({ ID: 'session-media', AgentID: 'agent-media-1', UserID: 'user-1' });
         const { provider } = makeProvider(() => session);
-        const mediaNote = '[media-library] 1. "Architecture Diagram" (image) fileId: file-123';
+        let capturedSink: ((text: string, options?: { StateKey?: string }) => void) | undefined;
         hostSessionStartedMock.mockImplementationOnce(async (ctx: { SendContextNote?: (text: string, options?: { StateKey?: string }) => void }) => {
-            ctx.SendContextNote?.(mediaNote, { StateKey: 'agent-media-kit' });
-            ctx.SendContextNote?.('   '); // blank notes are ignored
+            capturedSink = ctx.SendContextNote;
+            // Accepted cleanly while OnSessionStarted is running (collected by RealtimeChannelServerHost).
+            capturedSink?.('[media-library] 1. "Architecture Diagram" (image) fileId: file-123', { StateKey: 'agent-media-kit' });
         });
-        const forwarded: Array<{ text: string; stateKey?: string }> = [];
         const mgr = new SessionManager();
 
-        const created = await mgr.CreateSession(
+        await mgr.CreateSession(
             {
-                agentID: 'agent-1',
+                agentID: 'agent-media-1',
                 userID: 'user-1',
                 conversationID: 'conv-existing',
-                OnInitialContextNote: (text, options) => {
-                    forwarded.push({ text, stateKey: options?.StateKey });
-                },
+                CollectInitialContextNotes: true,
             },
             makeUser(),
             provider,
         );
 
-        expect(forwarded).toEqual([{ text: mediaNote, stateKey: 'agent-media-kit' }]);
-        expect(mgr.GetInitialContextNotes(created)).toEqual([mediaNote]);
+        expect(capturedSink).toBeTypeOf('function');
+        expect(logWarningMock).not.toHaveBeenCalled();
+
+        // Any call AFTER OnSessionStarted returned must emit a clear diagnostic warning naming session + agent.
+        capturedSink?.('[late] mid-session update');
+        expect(logWarningMock).toHaveBeenCalledTimes(1);
+        const warningMessage = String(logWarningMock.mock.calls[0]?.[0] ?? '');
+        expect(warningMessage).toContain('session-media');
+        expect(warningMessage).toContain('agent-media-1');
+        expect(warningMessage).toContain('SendContextNote');
     });
 
     it('CreateSession does NOT notify the host when the session save fails (no half-open plugins)', async () => {

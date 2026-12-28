@@ -553,6 +553,30 @@ interface RemoteBrowserAudioChunkPayload {
 }
 
 /**
+ * One initial background context note emitted by a server-side channel plugin during session start
+ * (e.g. `MediaChannelServer`'s `[media-library]` kit manifest), carrying its emitting channel and
+ * reconnect-memory retention options across the wire.
+ */
+export interface RealtimeInitialContextNote {
+  /** The server channel that emitted this startup note (e.g. `'Media'`). */
+  ChannelName: string;
+  /** The formatted context note text to deliver via {@link RealtimeSessionRuntime.SendContextNote}. */
+  Text: string;
+  /**
+   * `true` when the emitting channel is server-only (no `ClientPluginClass` on its registry row);
+   * `false`/absent when it pairs with a browser plugin and requires that channel to be active or
+   * advertised in this session before delivery.
+   */
+  IsServerOnly?: boolean | null;
+  /** Optional replaceable reconnect-memory bucket key (`RealtimeContextNoteOptions.StateKey`). */
+  StateKey?: string | null;
+  /** Optional transient live-wire flag (`RealtimeContextNoteOptions.Ephemeral`). */
+  Ephemeral?: boolean | null;
+  /** Optional full-state reconnect-memory text (`RealtimeContextNoteOptions.MemoryText`). */
+  MemoryText?: string | null;
+}
+
+/**
  * Result shape returned by the `StartRealtimeClientSession` server mutation.
  * The browser uses these values to open a client-direct realtime session.
  *
@@ -635,10 +659,11 @@ export interface StartRealtimeClientSessionResult {
   ToolPolicy?: string | null;
   /**
    * OPTIONAL — initial background context notes emitted by server-side channel plugins during
-   * session start (e.g. `MediaChannelServer`'s `[media-library]` kit manifest). Delivered via
-   * {@link RealtimeSessionRuntime.SendContextNote} once the live control channel opens.
+   * session start (e.g. `MediaChannelServer`'s `[media-library]` kit manifest), preserving each
+   * note's emitting channel and retention options (`StateKey`, `Ephemeral`, `MemoryText`). Delivered
+   * via {@link RealtimeSessionRuntime.SendContextNote} once the live control channel opens.
    */
-  InitialContextNotes?: string[] | null;
+  InitialContextNotes?: RealtimeInitialContextNote[] | null;
 }
 
 /** The fields of a mint or refresh result that carry the session's catalog timing (see {@link StartRealtimeClientSessionResult}). */
@@ -2257,9 +2282,7 @@ export class RealtimeSessionRuntime {
       // Tell the model which channels exist and how to use them, from the channels' own descriptors —
       // as soon as the control channel is usable (which may be right now, or a moment after Connect).
       this.catalogNotePending = true;
-      this.pendingInitialContextNotes = (session.InitialContextNotes ?? [])
-        .map((note) => note?.trim() ?? '')
-        .filter((note) => note.length > 0);
+      this.pendingInitialContextNotes = this.normalizeInitialContextNotes(session.InitialContextNotes);
       this.flushChannelCatalogNote();
       this.flushInitialContextNotes();
       this.flushFocusedChannelNote();
@@ -3728,7 +3751,7 @@ export class RealtimeSessionRuntime {
   private catalogNotePending = false;
 
   /** Server-emitted initial channel context notes queued until the live control channel opens. */
-  private pendingInitialContextNotes: string[] = [];
+  private pendingInitialContextNotes: RealtimeInitialContextNote[] = [];
 
   /** Latest channel-requested spoken prompt queued while the realtime control channel is still connecting. */
   private pendingChannelSpokenResponse: string | null = null;
@@ -4585,7 +4608,14 @@ export class RealtimeSessionRuntime {
   /**
    * Delivers initial background context notes collected by server-side channel plugins at session
    * mint (e.g. `MediaChannelServer`'s `[media-library]` manifest) once the live control channel is
-   * usable. Sent once per session; cleared on flush and teardown.
+   * usable. Preserves each note's retention options (`StateKey`, `Ephemeral`, `MemoryText`) verbatim.
+   *
+   * Defense in depth for client-surface channels (`!note.IsServerOnly`): notes whose emitting channel
+   * is neither active nor advertised on this runtime are dropped so the model is never told to use a
+   * surface or tool the client did not mount. Server-only channels (`note.IsServerOnly === true`)
+   * have no browser plugin and are always delivered.
+   *
+   * Sent once per session; cleared on flush and teardown.
    */
   private flushInitialContextNotes(): void {
     if (this.pendingInitialContextNotes.length === 0 || !this.isSessionLive()) {
@@ -4594,12 +4624,67 @@ export class RealtimeSessionRuntime {
     const notes = this.pendingInitialContextNotes;
     this.pendingInitialContextNotes = [];
     for (const note of notes) {
-      if (note.startsWith('[media-library]')) {
-        this.SendContextNote(note, { StateKey: 'agent-media-kit' });
-      } else {
-        this.SendContextNote(note);
+      if (!this.shouldDeliverInitialContextNote(note)) {
+        continue;
       }
+      this.SendContextNote(note.Text, this.initialContextNoteOptions(note));
     }
+  }
+
+  /** Normalizes wire initial context notes, discarding blank or malformed entries. */
+  private normalizeInitialContextNotes(
+    notes: ReadonlyArray<RealtimeInitialContextNote> | null | undefined,
+  ): RealtimeInitialContextNote[] {
+    if (!notes || notes.length === 0) {
+      return [];
+    }
+    const normalized: RealtimeInitialContextNote[] = [];
+    for (const note of notes) {
+      const text = note?.Text?.trim() ?? '';
+      const channelName = note?.ChannelName?.trim() ?? '';
+      if (text.length === 0) {
+        continue;
+      }
+      normalized.push({
+        ChannelName: channelName,
+        Text: text,
+        IsServerOnly: note.IsServerOnly === true,
+        ...(note.StateKey != null ? { StateKey: note.StateKey } : {}),
+        ...(typeof note.Ephemeral === 'boolean' ? { Ephemeral: note.Ephemeral } : {}),
+        ...(note.MemoryText != null ? { MemoryText: note.MemoryText } : {}),
+      });
+    }
+    return normalized;
+  }
+
+  /**
+   * Server-only channel notes are always eligible for delivery; client-surface channel notes require
+   * the emitting channel to be active or advertised on this runtime.
+   */
+  private shouldDeliverInitialContextNote(note: RealtimeInitialContextNote): boolean {
+    if (note.IsServerOnly === true) {
+      return true;
+    }
+    const channelKey = note.ChannelName.trim();
+    if (channelKey.length === 0) {
+      return false;
+    }
+    return this.findDispatchableChannel(channelKey) !== null;
+  }
+
+  /** Rebuilds {@link RealtimeContextNoteOptions} verbatim from a wire {@link RealtimeInitialContextNote}. */
+  private initialContextNoteOptions(note: RealtimeInitialContextNote): RealtimeContextNoteOptions | undefined {
+    const stateKey = note.StateKey?.trim() || undefined;
+    const ephemeral = typeof note.Ephemeral === 'boolean' ? note.Ephemeral : undefined;
+    const memoryText = note.MemoryText?.trim() || undefined;
+    if (stateKey === undefined && ephemeral === undefined && memoryText === undefined) {
+      return undefined;
+    }
+    return {
+      ...(stateKey !== undefined ? { StateKey: stateKey } : {}),
+      ...(ephemeral !== undefined ? { Ephemeral: ephemeral } : {}),
+      ...(memoryText !== undefined ? { MemoryText: memoryText } : {}),
+    };
   }
 
   /** One catalog entry: a channel's descriptor, whether it is open, and whether its tools were declared natively. */

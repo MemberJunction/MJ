@@ -110,6 +110,14 @@ const onChannelStateSaveMock = vi.fn(
     async (_agentSessionID: string, _channelName: string, stateJson: string): Promise<string> => stateJson,
 );
 const pruneSessionChannelsMock = vi.fn((_agentSessionID: string, _channelNames: ReadonlyArray<string>): string[] => []);
+const consumeInitialContextNotesMock = vi.fn(
+    (_agentSessionID: string): Array<{
+        ChannelName: string;
+        Text: string;
+        IsServerOnly: boolean;
+        Options?: { StateKey?: string; Ephemeral?: boolean; MemoryText?: string };
+    }> | null => [],
+);
 // PARTIAL mock: the service + channel host are stubbed, but the PURE co-agent config module
 // (DeepMergeConfigs / ResolveEffectiveRealtimeConfig / EvaluateRuntimeOverrideAuthorization /
 // ParseRealtimeTypeConfiguration) stays REAL — the resolver's pairing/override gate is under test.
@@ -134,7 +142,11 @@ vi.mock('@memberjunction/ai-agents', async (importOriginal) => {
         },
         RealtimeChannelServerHost: {
             get Instance() {
-                return { OnChannelStateSave: onChannelStateSaveMock, PruneSessionChannels: pruneSessionChannelsMock };
+                return {
+                    OnChannelStateSave: onChannelStateSaveMock,
+                    PruneSessionChannels: pruneSessionChannelsMock,
+                    ConsumeInitialContextNotes: consumeInitialContextNotesMock,
+                };
             },
         },
         resolveRecordingStorageAccountID: resolveStorageMock,
@@ -326,6 +338,8 @@ beforeEach(() => {
     onChannelStateSaveMock.mockImplementation(
         async (_agentSessionID: string, _channelName: string, stateJson: string) => stateJson,
     );
+    consumeInitialContextNotesMock.mockReset();
+    consumeInitialContextNotesMock.mockReturnValue([]);
     createSessionMock.mockReset();
     closeSessionMock.mockClear();
     heartbeatMock.mockClear();
@@ -5390,16 +5404,26 @@ describe('RealtimeClientSessionResolver — conversation artifact hydration', ()
         expect(badMimeUpload.ErrorMessage).toMatch(/unsupported recording mime/i);
     });
 
-    it('surfaces initial server-channel context notes (e.g. [media-library]) on StartRealtimeClientSessionResult', async () => {
+    it('surfaces structured initial context notes with options from RealtimeChannelServerHost when the emitting client-surface channel is in ClientPolicy.Channels', async () => {
         hasPermissionMock.mockResolvedValue(true);
         currentProvider = makeProvider(() => makeSessionEntity());
         const mediaNote = '[media-library] 1. "Product Brochure" (pdf) fileId: f-brochure';
-        createSessionMock.mockImplementationOnce(async (input: { OnInitialContextNote?: (text: string) => void }) => {
-            input.OnInitialContextNote?.(mediaNote);
-            return makeSessionEntity({ ID: 'session-media-notes', ConversationID: 'conv-media' });
-        });
+        createSessionMock.mockResolvedValue(makeSessionEntity({ ID: 'session-media-notes', ConversationID: 'conv-media' }));
+        consumeInitialContextNotesMock.mockReturnValue([
+            {
+                ChannelName: 'Media',
+                Text: mediaNote,
+                IsServerOnly: false,
+                Options: { StateKey: 'agent-media-kit', Ephemeral: false, MemoryText: '[media-library] full' },
+            },
+        ]);
         prepareClientSessionMock.mockResolvedValue({
             Success: true,
+            ClientPolicy: {
+                Version: 1,
+                Channels: [{ Key: 'Media', DisplayPolicy: 'open-on-start', MaxExposure: 'state', Source: 'default' }],
+                ExcludedChannels: [],
+            },
             ClientConfig: {
                 Provider: 'openai',
                 Model: 'gpt-realtime',
@@ -5411,34 +5435,182 @@ describe('RealtimeClientSessionResolver — conversation artifact hydration', ()
 
         const result = await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-media');
 
-        expect(result.InitialContextNotes).toEqual([mediaNote]);
+        expect(createSessionMock).toHaveBeenCalledWith(
+            expect.objectContaining({ CollectInitialContextNotes: true }),
+            USER,
+            currentProvider,
+        );
+        expect(consumeInitialContextNotesMock).toHaveBeenCalledWith('session-media-notes');
+        expect(result.InitialContextNotes).toEqual([
+            {
+                ChannelName: 'Media',
+                Text: mediaNote,
+                IsServerOnly: false,
+                StateKey: 'agent-media-kit',
+                Ephemeral: false,
+                MemoryText: '[media-library] full',
+            },
+        ]);
     });
 
-    it('omits InitialContextNotes when the Media channel is excluded by ClientPolicy', async () => {
+    it('drops Media startup note on narrow/mobile viewports when candidates are reported without Media and Media is not in ExcludedChannels (F-1)', async () => {
         hasPermissionMock.mockResolvedValue(true);
         currentProvider = makeProvider(() => makeSessionEntity());
-        const mediaNote = '[media-library] 1. "Hidden Asset" (image) fileId: f-hidden';
-        createSessionMock.mockImplementationOnce(
-            async (input: { OnInitialContextNote?: (text: string, options?: { StateKey?: string }) => void }) => {
-                input.OnInitialContextNote?.(mediaNote, { StateKey: 'agent-media-kit' });
-                return makeSessionEntity({ ID: 'session-pruned-media', ConversationID: 'conv-media' });
+        createSessionMock.mockResolvedValue(makeSessionEntity({ ID: 'session-mobile', ConversationID: 'conv-mobile' }));
+        consumeInitialContextNotesMock.mockReturnValue([
+            {
+                ChannelName: 'Media',
+                Text: '[media-library] 1. "Preload Deck" (pdf) fileId: f-1 [PRELOAD: show at the start of the call]',
+                IsServerOnly: false,
+                Options: { StateKey: 'agent-media-kit' },
             },
-        );
+        ]);
+        // Mobile viewport reported ClientContextChannel + Camera only — Media is absent from BOTH Channels and ExcludedChannels.
         prepareClientSessionMock.mockResolvedValue({
             Success: true,
-            ClientPolicy: { Version: 1, Channels: [], ExcludedChannels: [{ Key: 'Media', Reason: 'disabled' }] },
+            ClientPolicy: {
+                Version: 1,
+                Channels: [
+                    { Key: 'ClientContextChannel', DisplayPolicy: 'headless', MaxExposure: 'state', Source: 'default' },
+                    { Key: 'Camera', DisplayPolicy: 'on-demand', MaxExposure: 'pixels', Source: 'host' },
+                ],
+                ExcludedChannels: [],
+            },
             ClientConfig: {
                 Provider: 'openai',
                 Model: 'gpt-realtime',
-                EphemeralToken: 'ek_media',
+                EphemeralToken: 'ek_mobile',
                 ExpiresAt: '2099-01-01T00:00:00Z',
                 SessionConfig: {},
             },
         });
 
-        const result = await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-media');
+        const result = await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-mobile');
 
-        expect(pruneSessionChannelsMock).toHaveBeenCalledWith('session-pruned-media', ['Media']);
+        expect(result.InitialContextNotes).toBeUndefined();
+    });
+
+    it('drops client-surface notes when ClientPolicy is undefined (no candidates reported) while delivering server-only notes (F-1)', async () => {
+        hasPermissionMock.mockResolvedValue(true);
+        currentProvider = makeProvider(() => makeSessionEntity());
+        createSessionMock.mockResolvedValue(makeSessionEntity({ ID: 'session-no-policy', ConversationID: 'conv-np' }));
+        consumeInitialContextNotesMock.mockReturnValue([
+            {
+                ChannelName: 'Media',
+                Text: '[media-library] 1. "Unusable Asset" (image) fileId: f-1',
+                IsServerOnly: false,
+                Options: { StateKey: 'agent-media-kit' },
+            },
+            {
+                ChannelName: 'ServerInsights',
+                Text: '[insights] session context ready',
+                IsServerOnly: true,
+                Options: { Ephemeral: true },
+            },
+        ]);
+        prepareClientSessionMock.mockResolvedValue({
+            Success: true,
+            // No ClientPolicy because client reported no candidates.
+            ClientConfig: {
+                Provider: 'openai',
+                Model: 'gpt-realtime',
+                EphemeralToken: 'ek_np',
+                ExpiresAt: '2099-01-01T00:00:00Z',
+                SessionConfig: {},
+            },
+        });
+
+        const result = await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-np');
+
+        expect(result.InitialContextNotes).toEqual([
+            {
+                ChannelName: 'ServerInsights',
+                Text: '[insights] session context ready',
+                IsServerOnly: true,
+                Ephemeral: true,
+            },
+        ]);
+    });
+
+    it('drops excluded non-Media custom channel startup notes while keeping in-scope sibling notes (F-2)', async () => {
+        hasPermissionMock.mockResolvedValue(true);
+        currentProvider = makeProvider(() => makeSessionEntity());
+        createSessionMock.mockResolvedValue(makeSessionEntity({ ID: 'session-pruned-crm', ConversationID: 'conv-crm' }));
+        // Simulate host notes even before/alongside pruning to verify resolver-side generic policy enforcement.
+        consumeInitialContextNotesMock.mockReturnValue([
+            {
+                ChannelName: 'CRM',
+                Text: '[crm] confidential account summary',
+                IsServerOnly: false,
+                Options: { StateKey: 'crm-context' },
+            },
+            {
+                ChannelName: 'Media',
+                Text: '[media-library] 1. "Public Overview" (pdf) fileId: f-pub',
+                IsServerOnly: false,
+                Options: { StateKey: 'agent-media-kit' },
+            },
+        ]);
+        prepareClientSessionMock.mockResolvedValue({
+            Success: true,
+            ClientPolicy: {
+                Version: 1,
+                Channels: [{ Key: 'Media', DisplayPolicy: 'open-on-start', MaxExposure: 'state', Source: 'default' }],
+                ExcludedChannels: [{ Key: 'CRM', Reason: 'excluded-by-config' }],
+            },
+            ClientConfig: {
+                Provider: 'openai',
+                Model: 'gpt-realtime',
+                EphemeralToken: 'ek_crm',
+                ExpiresAt: '2099-01-01T00:00:00Z',
+                SessionConfig: {},
+            },
+        });
+
+        const result = await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-crm');
+
+        expect(pruneSessionChannelsMock).toHaveBeenCalledWith('session-pruned-crm', ['CRM']);
+        expect(result.InitialContextNotes).toEqual([
+            {
+                ChannelName: 'Media',
+                Text: '[media-library] 1. "Public Overview" (pdf) fileId: f-pub',
+                IsServerOnly: false,
+                StateKey: 'agent-media-kit',
+            },
+        ]);
+    });
+
+    it('drops server-only channel notes when excluded by EffectiveConfig or narrowed out by HostNarrowing', async () => {
+        hasPermissionMock.mockResolvedValue(true);
+        currentProvider = makeProvider(() => makeSessionEntity());
+        createSessionMock.mockResolvedValue(makeSessionEntity({ ID: 'session-so-excl', ConversationID: 'conv-so' }));
+        consumeInitialContextNotesMock.mockReturnValue([
+            {
+                ChannelName: 'ServerInsights',
+                Text: '[insights] should be dropped by config exclude',
+                IsServerOnly: true,
+            },
+            {
+                ChannelName: 'ServerAudit',
+                Text: '[audit] should be dropped by host Only narrowing',
+                IsServerOnly: true,
+            },
+        ]);
+        prepareClientSessionMock.mockResolvedValue({
+            Success: true,
+            EffectiveConfig: { realtime: { channels: { exclude: ['ServerInsights'] } } },
+            HostNarrowing: { Channels: { Only: ['ClientContextChannel'] } },
+            ClientConfig: {
+                Provider: 'openai',
+                Model: 'gpt-realtime',
+                EphemeralToken: 'ek_so',
+                ExpiresAt: '2099-01-01T00:00:00Z',
+                SessionConfig: {},
+            },
+        });
+
+        const result = await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-so');
+
         expect(result.InitialContextNotes).toBeUndefined();
     });
 });

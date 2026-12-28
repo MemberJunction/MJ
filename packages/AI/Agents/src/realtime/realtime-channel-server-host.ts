@@ -48,6 +48,7 @@ interface RealtimeChannelServerDefinitionRow {
     ID: string;
     Name: string;
     ServerPluginClass: string | null;
+    ClientPluginClass: string | null;
 }
 
 /**
@@ -61,6 +62,12 @@ export interface CollectedChannelContextNote {
     ChannelName: string;
     /** The formatted context note text. */
     Text: string;
+    /**
+     * `true` when the emitting channel has no client plugin (`MJ: AI Agent Channels.ClientPluginClass`
+     * is null/blank — a server-only channel). `false` when the channel pairs with a browser plugin
+     * (e.g. `Media` → `RealtimeMediaChannel`).
+     */
+    IsServerOnly: boolean;
     /** Optional retention options (`StateKey`, `Ephemeral`, `MemoryText`) supplied by the plugin. */
     Options?: RealtimeContextNoteOptions;
 }
@@ -320,9 +327,10 @@ export class RealtimeChannelServerHost extends BaseSingleton<RealtimeChannelServ
         if (!entry) {
             return null;
         }
-        const notes = entry.initialContextNotes.map<CollectedChannelContextNote>(({ ChannelName, Text, Options }) => ({
+        const notes = entry.initialContextNotes.map<CollectedChannelContextNote>(({ ChannelName, Text, IsServerOnly, Options }) => ({
             ChannelName,
             Text,
+            IsServerOnly,
             ...(Options ? { Options } : {}),
         }));
         entry.initialContextNotes = [];
@@ -371,6 +379,7 @@ export class RealtimeChannelServerHost extends BaseSingleton<RealtimeChannelServ
         if (!entry || entry.disposeTimer) {
             return; // unknown session, or close hooks already fired and disposal is pending
         }
+        entry.initialContextNotes = [];
         for (const [name, plugin] of entry.plugins) {
             try {
                 await plugin.OnSessionClosed(closeReason);
@@ -433,6 +442,7 @@ export class RealtimeChannelServerHost extends BaseSingleton<RealtimeChannelServ
                     ID: c.ID,
                     Name: c.Name,
                     ServerPluginClass: c.ServerPluginClass ?? null,
+                    ClientPluginClass: c.ClientPluginClass ?? null,
                 }));
         } catch (error) {
             LogError(`[RealtimeChannelServerHost] Failed to load the channel registry from ${CHANNEL_ENTITY}: ${this.message(error)}`);
@@ -455,9 +465,10 @@ export class RealtimeChannelServerHost extends BaseSingleton<RealtimeChannelServ
                 continue;
             }
             const channelKey = this.channelKey(row.Name);
+            const isServerOnly = !(row.ClientPluginClass?.trim());
             const pluginInitialNotes: StoredInitialContextNote[] = [];
             let collectingInitialNotes = true;
-            const channelCtx = this.buildChannelStartContext(ctx, row.Name, channelKey, (note) => {
+            const channelCtx = this.buildChannelStartContext(ctx, row.Name, channelKey, isServerOnly, (note) => {
                 if (collectingInitialNotes) {
                     pluginInitialNotes.push(note);
                 }
@@ -494,6 +505,7 @@ export class RealtimeChannelServerHost extends BaseSingleton<RealtimeChannelServ
         ctx: RealtimeChannelServerContext,
         channelName: string,
         channelKey: string,
+        isServerOnly: boolean,
         onCollected: (note: StoredInitialContextNote) => void,
     ): RealtimeChannelServerContext {
         if (!ctx.SendContextNote) {
@@ -508,6 +520,7 @@ export class RealtimeChannelServerHost extends BaseSingleton<RealtimeChannelServ
                     onCollected({
                         channelKey,
                         ChannelName: channelName,
+                        IsServerOnly: isServerOnly,
                         Text: trimmed,
                         ...(options ? { Options: options } : {}),
                     });

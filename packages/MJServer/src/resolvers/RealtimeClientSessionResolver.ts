@@ -57,6 +57,7 @@ import {
     type PersistedRealtimeMintSnapshot,
     DelegatedRunArtifact,
     RealtimeChannelServerHost,
+    type CollectedChannelContextNote,
     ValidateRealtimeCardEntityLinks,
     IsNotetakerEnabledByOrg,
     IsNotetakerLiveCallAgentEnabledByOrg,
@@ -90,6 +91,8 @@ import {
     ParseRealtimeChannelCandidates,
     ParseRealtimeHostNarrowing,
     type RealtimeChannelCandidate,
+    type RealtimeChannelsConfig,
+    type RealtimeHostChannelNarrowing,
     type RealtimeHostNarrowing,
     type RealtimeSessionClientPolicy,
     type RealtimeToolPolicy,
@@ -339,6 +342,42 @@ interface RealtimeSessionConfig {
 }
 
 /**
+ * One initial background context note emitted by a server-side channel plugin during session start
+ * (e.g. `MediaChannelServer`'s `[media-library]` kit manifest), preserving its emitting channel and
+ * reconnect-memory retention options (`StateKey`, `Ephemeral`, `MemoryText`) across the wire.
+ */
+@ObjectType()
+export class RealtimeInitialContextNote {
+    /** The `MJ: AI Agent Channels` registry row name of the server channel that emitted this note. */
+    @Field(() => String)
+    ChannelName: string;
+
+    /** The formatted context note text to deliver via `SendContextNote`. */
+    @Field(() => String)
+    Text: string;
+
+    /**
+     * `true` when the emitting channel is server-only (no `ClientPluginClass` on its registry row);
+     * `false` when it pairs with a browser plugin (e.g. `Media` → `RealtimeMediaChannel`) and
+     * requires that channel to be in the session before delivery.
+     */
+    @Field(() => Boolean, { nullable: true })
+    IsServerOnly?: boolean;
+
+    /** Optional replaceable reconnect-memory bucket key (`RealtimeContextNoteOptions.StateKey`). */
+    @Field(() => String, { nullable: true })
+    StateKey?: string;
+
+    /** Optional transient live-wire flag (`RealtimeContextNoteOptions.Ephemeral`). */
+    @Field(() => Boolean, { nullable: true })
+    Ephemeral?: boolean;
+
+    /** Optional full-state reconnect-memory text (`RealtimeContextNoteOptions.MemoryText`). */
+    @Field(() => String, { nullable: true })
+    MemoryText?: string;
+}
+
+/**
  * Result of {@link RealtimeClientSessionResolver.StartRealtimeClientSession} — everything the
  * browser needs to open its own provider socket plus the durable session linkage.
  */
@@ -504,12 +543,13 @@ export class StartRealtimeClientSessionResult {
 
     /**
      * Initial background context notes emitted by server-side channel plugins during session start
-     * (e.g. `MediaChannelServer`'s `[media-library]` kit manifest). Delivered by the browser runtime
-     * via `SendContextNote` once the live model control channel connects. Null when no server channel
-     * emitted a startup note (or when the emitting channel was pruned out of scope).
+     * (e.g. `MediaChannelServer`'s `[media-library]` kit manifest), preserving each note's emitting
+     * channel and retention options (`StateKey`, `Ephemeral`, `MemoryText`). Delivered by the browser
+     * runtime via `SendContextNote` once the live model control channel connects. Null when no
+     * in-scope server channel emitted a startup note.
      */
-    @Field(() => [String], { nullable: true })
-    InitialContextNotes?: string[];
+    @Field(() => [RealtimeInitialContextNote], { nullable: true })
+    InitialContextNotes?: RealtimeInitialContextNote[];
 }
 
 /**
@@ -855,7 +895,6 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         const hostNarrowing = ParseRealtimeHostNarrowing(hostNarrowingJson);
         // Run session creation + recording metadata stamp IN PARALLEL with independent read-only
         // hydration of conversation history/artifacts and prior channel states.
-        const collectedInitialContextNotes: Array<{ text: string; stateKey?: string }> = [];
         const [session, { Messages: conversationMessages, Artifacts: conversationArtifacts }, priorChannelStatesJson] =
             await Promise.all([
                 RunWithTrustedSessionConfigWrites(() =>
@@ -867,12 +906,7 @@ export class RealtimeClientSessionResolver extends ResolverBase {
                             conversationOwnershipVerified: Boolean(verifiedConversationId),
                             lastSessionID: lastSessionId,
                             config: JSON.stringify(config),
-                            OnInitialContextNote: (text, options) => {
-                                collectedInitialContextNotes.push({
-                                    text,
-                                    ...(options?.StateKey ? { stateKey: options.StateKey } : {}),
-                                });
-                            },
+                            CollectInitialContextNotes: true,
                         },
                         contextUser,
                         provider,
@@ -889,7 +923,7 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         const result = await this.prepareClientSessionOrClose(
             session, coAgentID, effectiveTargetId, contextUser, provider, preferredModelId, clientTools, prior?.Text,
             configOverridesJson, maxSessionSeconds, applicationId, this.parseAppContext(appContextJson), conversationMessages,
-            channelCandidates, showsAgentVideo, conversationArtifacts, hostNarrowing, collectedInitialContextNotes,
+            channelCandidates, showsAgentVideo, conversationArtifacts, hostNarrowing,
         );
         await this.stampVerificationPolicy(session, result.EffectiveConfigJson, lastSessionId, contextUser, provider);
         result.PriorChannelStatesJson = priorChannelStatesJson ?? undefined;
@@ -2374,7 +2408,6 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         showsAgentVideo?: boolean,
         conversationArtifacts?: ConversationArtifactSummary[],
         hostNarrowing?: RealtimeHostNarrowing,
-        collectedInitialContextNotes?: ReadonlyArray<{ text: string; stateKey?: string }>,
     ): Promise<StartRealtimeClientSessionResult> {
         const prep = await this.clientSessionService.PrepareClientSession(
             {
@@ -2444,9 +2477,11 @@ export class RealtimeClientSessionResolver extends ResolverBase {
             prep.HostNarrowing,
         );
         this.pruneExcludedServerChannels(session.ID, prep.ClientPolicy);
-        const initialContextNotes = this.filterInitialContextNotesForPolicy(
-            collectedInitialContextNotes ?? [],
+        const initialContextNotes = this.collectInitialContextNotesForSession(
+            session.ID,
             prep.ClientPolicy,
+            prep.EffectiveConfig?.realtime?.channels,
+            prep.HostNarrowing?.Channels,
         );
 
         const cfg = prep.ClientConfig;
@@ -2479,26 +2514,87 @@ export class RealtimeClientSessionResolver extends ResolverBase {
     }
 
     /**
-     * Filters startup context notes collected during `SessionManager.CreateSession` against the
-     * resolved channel policy, dropping notes whose emitting channel was excluded out of scope
-     * (e.g. `MediaChannelServer`'s `agent-media-kit` / `[media-library]` note when `'Media'` is
-     * excluded). Returns `undefined` when no notes remain so the additive GraphQL field stays null.
+     * Consumes startup context notes recorded by {@link RealtimeChannelServerHost} during session
+     * creation (after {@link pruneExcludedServerChannels} has disposed any excluded server plugins
+     * and dropped their notes) and filters them against the session's resolved channel scope:
+     *
+     * - **Client-surface channels** (`!note.IsServerOnly`, e.g. `Media` / `Whiteboard` / custom
+     *   channels with a `ClientPluginClass`): kept **only when positively present in
+     *   `policy.Channels`**. When the client omitted a channel (e.g. narrow/mobile viewports filtering
+     *   out tab surfaces via `IsMobileCallChannelAllowed`) or reported no candidates at all
+     *   (`policy === undefined`), the browser has no surface or tools for that channel, so its startup
+     *   note is dropped rather than contradicting the session's declared tools and `[channels]` catalog.
+     * - **Server-only channels** (`note.IsServerOnly === true`, no `ClientPluginClass`): browsers
+     *   never report server-only channels in `channelCandidatesJson`, so they survive unless excluded
+     *   by `policy.ExcludedChannels`, `channelsConfig.exclude`, or `hostChannelNarrowing`.
+     *
+     * Returns `undefined` when no notes remain so the additive GraphQL field stays null.
      */
-    private filterInitialContextNotesForPolicy(
-        notes: ReadonlyArray<{ text: string; stateKey?: string }>,
+    private collectInitialContextNotesForSession(
+        agentSessionID: string,
         policy: RealtimeSessionClientPolicy | undefined,
-    ): string[] | undefined {
-        if (notes.length === 0) {
+        channelsConfig?: RealtimeChannelsConfig | null,
+        hostChannelNarrowing?: RealtimeHostChannelNarrowing | null,
+    ): RealtimeInitialContextNote[] | undefined {
+        const collected = RealtimeChannelServerHost.Instance.ConsumeInitialContextNotes(agentSessionID);
+        if (!collected || collected.length === 0) {
             return undefined;
         }
-        const mediaExcluded = (policy?.ExcludedChannels ?? []).some(
-            (excluded) => NormalizeChannelKey(excluded.Key) === 'media',
+        const inSessionKeys = new Set(
+            (policy?.Channels ?? []).map((channel) => NormalizeChannelKey(channel.Key)),
         );
-        const surviving = notes
-            .filter((note) => !(mediaExcluded && (note.stateKey === 'agent-media-kit' || note.text.startsWith('[media-library]'))))
-            .map((note) => note.text.trim())
-            .filter((text) => text.length > 0);
+        const excludedKeys = new Set<string>([
+            ...(policy?.ExcludedChannels ?? []).map((excluded) => NormalizeChannelKey(excluded.Key)),
+            ...(channelsConfig?.exclude ?? []).map((key) => NormalizeChannelKey(key)),
+            ...(hostChannelNarrowing?.Exclude ?? []).map((key) => NormalizeChannelKey(key)),
+        ]);
+        const hostOnlyKeys =
+            hostChannelNarrowing?.Only && hostChannelNarrowing.Only.length > 0
+                ? new Set(hostChannelNarrowing.Only.map((key) => NormalizeChannelKey(key)))
+                : null;
+
+        const surviving: RealtimeInitialContextNote[] = [];
+        for (const note of collected) {
+            const text = note.Text.trim();
+            if (text.length === 0) {
+                continue;
+            }
+            const key = NormalizeChannelKey(note.ChannelName);
+            if (excludedKeys.has(key)) {
+                continue;
+            }
+            if (note.IsServerOnly) {
+                if (hostOnlyKeys && !hostOnlyKeys.has(key)) {
+                    continue;
+                }
+            } else if (!inSessionKeys.has(key)) {
+                continue;
+            }
+            surviving.push(this.toGraphQLInitialContextNote(note, text));
+        }
         return surviving.length > 0 ? surviving : undefined;
+    }
+
+    /** Maps a host-collected startup note to the wire GraphQL shape, preserving all retention options. */
+    private toGraphQLInitialContextNote(
+        note: CollectedChannelContextNote,
+        trimmedText: string,
+    ): RealtimeInitialContextNote {
+        const out: RealtimeInitialContextNote = {
+            ChannelName: note.ChannelName,
+            Text: trimmedText,
+            IsServerOnly: note.IsServerOnly === true,
+        };
+        if (note.Options?.StateKey) {
+            out.StateKey = note.Options.StateKey;
+        }
+        if (note.Options?.Ephemeral !== undefined) {
+            out.Ephemeral = note.Options.Ephemeral;
+        }
+        if (note.Options?.MemoryText) {
+            out.MemoryText = note.Options.MemoryText;
+        }
+        return out;
     }
 
     /**

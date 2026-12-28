@@ -155,6 +155,16 @@ const UNSUPPORTED_EXTENSION_WARNINGS: Readonly<Record<keyof MintExtensions, stri
 /** The mint's catalog-timing fields, asked for together under the `Timing` extension. */
 const TIMING_FIELDS = ['ConnectionMaxSeconds', 'SessionMaxSeconds', 'ReconnectBufferSeconds', 'TrustNativeResumption'] as const;
 
+/** Structured GraphQL selection for server-emitted initial channel context notes. */
+const INITIAL_CONTEXT_NOTES_SELECTION = `InitialContextNotes {
+            ChannelName
+            Text
+            IsServerOnly
+            StateKey
+            Ephemeral
+            MemoryText
+          }`;
+
 /**
  * Returns true when `error` is a GraphQL schema validation rejection for `fieldOrArgument`
  * (e.g. `"Cannot query field \"<name>\"..."` or `"Unknown argument \"<name>\"..."`),
@@ -339,7 +349,7 @@ export class DefaultRealtimeSessionLauncher implements IRealtimeSessionLauncher 
       asked.OutputModePolicy ? 'OutputMode' : '',
       asked.OutputModePolicy ? 'ToolPolicy' : '',
       asked.DesktopControlNote ? 'DesktopControlNoteTemplate' : '',
-      asked.InitialContextNotes ? 'InitialContextNotes' : '',
+      asked.InitialContextNotes ? INITIAL_CONTEXT_NOTES_SELECTION : '',
     ]
       .filter((field) => field.length > 0)
       .map((field) => `\n          ${field}`)

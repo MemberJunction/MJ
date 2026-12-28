@@ -745,13 +745,27 @@ describe('RealtimeSessionRuntime.Launcher', () => {
         await legacy.runtime.EndRealtimeSession();
     });
 
-    it('requests InitialContextNotes on the mint and retries cleanly when an older server lacks it', async () => {
+    it('requests structured InitialContextNotes on the mint and retries cleanly when an older server lacks it', async () => {
         const provider = new MintProvider();
-        provider.MintOverrides = { InitialContextNotes: ['[media-library] 1. "Overview" (pdf) fileId: f-1'] };
+        const structuredNotes = [
+            {
+                ChannelName: 'Media',
+                Text: '[media-library] 1. "Overview" (pdf) fileId: f-1',
+                IsServerOnly: false,
+                StateKey: 'agent-media-kit',
+            },
+        ];
+        provider.MintOverrides = { InitialContextNotes: structuredNotes };
         const launcher = new DefaultRealtimeSessionLauncher();
         const result = await launcher.Launch(request(), { Provider: provider as unknown as IMetadataProvider });
-        expect(provider.mints()[0].query).toContain('InitialContextNotes');
-        expect(result.InitialContextNotes).toEqual(['[media-library] 1. "Overview" (pdf) fileId: f-1']);
+        const mintQuery = provider.mints()[0].query;
+        expect(mintQuery).toContain('InitialContextNotes {');
+        expect(mintQuery).toContain('ChannelName');
+        expect(mintQuery).toContain('IsServerOnly');
+        expect(mintQuery).toContain('StateKey');
+        expect(mintQuery).toContain('Ephemeral');
+        expect(mintQuery).toContain('MemoryText');
+        expect(result.InitialContextNotes).toEqual(structuredNotes);
 
         const legacyProvider = new MintProvider();
         legacyProvider.RejectInitialContextNotes = true;
