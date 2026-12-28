@@ -13,10 +13,12 @@ import {
   ApplyClientRedactions,
   BuildComposeSubmission,
   BuildReplySubmission,
+  BuildSendDraftSubmission,
   ClampUserGovernancePatch,
   CollectInboxRecordLinks,
   CoalesceInboxConnectedRecords,
   SelectInboxConnectedRecords,
+  ComputeInboxThreadSummaryFingerprint,
   ComputePreviewAudienceHash,
   ComputeViewCounts,
   CreateFailClosedGovernancePolicy,
@@ -26,6 +28,8 @@ import {
   CreateThreadReplyDraft,
   IsAddressExternal,
   IsChatChannelThread,
+  IsEligibleReplyAnchorMessage,
+  NormalizeRecipientClassification,
   DecideSurface,
   DetectRedactableCandidates,
   EvaluateInboxRules,
@@ -45,6 +49,7 @@ import {
   ValidateComposerDraft,
   type InboxChannelTypeModel,
   type InboxEffectiveGovernanceState,
+  type InboxParticipantModel,
   type InboxRuleModel,
   type InboxThreadModel,
 } from '../index.js';
@@ -189,12 +194,13 @@ describe('L0 Compose & Reply Engine (F-1 & F-2 invariants)', () => {
     expect(replyAll.ServerAudienceHash).toBeNull();
     replyAll.BodyPlainText = 'Renewal confirmed!';
 
-    // By default (RequireExternalConfirmation OFF), external recipients do not require the confirmation checkbox
+    // By default (RequireExternalConfirmation OFF), external recipients do not require the confirmation checkbox,
+    // and the submission accurately reflects that the user never checked an acknowledgement box (R3-H4).
     const defaultValid = ValidateComposerDraft(replyAll, defaultGov);
     expect(defaultValid.HasExternalRecipients).toBe(true);
     expect(defaultValid.RequiresExternalAck).toBe(false);
     expect(defaultValid.CanSend).toBe(true);
-    expect(BuildReplySubmission(replyAll, defaultValid).ExternalAcknowledged).toBe(true);
+    expect(BuildReplySubmission(replyAll, defaultValid).ExternalAcknowledged).toBe(false);
 
     // When RequireExternalConfirmation is explicitly enabled, unacknowledged external sends are blocked
     const unacked = ValidateComposerDraft(replyAll, defaultGov, { RequireExternalConfirmation: true });
@@ -1185,5 +1191,377 @@ describe('L0 Attachment Preview Engine (classification, safe decoding, SVG URL g
 
     // Corrupt / non-ZIP bytes degrade cleanly to null (fallback card)
     expect(await ExtractDocxParagraphs(new Uint8Array([1, 2, 3, 4]))).toBeNull();
+  });
+});
+
+describe('Chat reply AudienceHash & external guest confirmation invariants (Teams / Slack)', () => {
+  it('omits client-cached Recipients on chat replies while preserving ExpectedAudienceHash and federated UUID guest IsExternal', () => {
+    const teamsGroup = makeThread({
+      ChannelShape: 'Conversation',
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      SourceChannelKind: 'Teams',
+      Subject: 'Partner Launch Group',
+      AudienceHash: 'hmac-teams-group-1',
+      Participants: [
+        { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', IsSelf: true, IsExternal: false },
+        { Name: 'Marco Bellini', Address: 'marco@cheese-federation.org', IsExternal: false },
+        { Name: 'Federated Guest', Address: '00000000-0000-4000-8000-00000000e001', IsExternal: true },
+      ],
+    });
+
+    const draft = CreateThreadReplyDraft(
+      teamsGroup,
+      'reply',
+      'claire@cheese-federation.org',
+      'claire@cheese-federation.org',
+    );
+    expect(draft.IsChatReply).toBe(true);
+    expect(draft.ServerAudienceHash).toBe('hmac-teams-group-1');
+    // Raw UUID is hidden from display Address, preserved in ExternalUserID, and IsExternal=true stays intact!
+    const fedGuest = draft.To.find((p) => p.Name === 'Federated Guest');
+    expect(fedGuest?.Address).toBe('');
+    expect(fedGuest?.ExternalUserID).toBe('00000000-0000-4000-8000-00000000e001');
+    expect(fedGuest?.IsExternal).toBe(true);
+
+    const strictGov = {
+      EffectivePolicy: { ...CreateFailClosedGovernancePolicy(), InternalDomains: [], RequireExternalSendConfirm: true },
+      LockedByTier: {},
+      AppliedPolicyIDs: [],
+    };
+    const unacked = ValidateComposerDraft({ ...draft, BodyPlainText: 'Hi all!' }, strictGov);
+    expect(unacked.HasExternalRecipients).toBe(true);
+    expect(unacked.RequiresExternalAck).toBe(true);
+    expect(unacked.CanSend).toBe(false);
+
+    const ackedDraft = { ...draft, BodyPlainText: 'Hi all!', ExternalAcknowledged: true };
+    const acked = ValidateComposerDraft(ackedDraft, strictGov);
+    expect(acked.CanSend).toBe(true);
+
+    const replySub = BuildReplySubmission(ackedDraft, acked);
+    expect(replySub.Recipients).toEqual([]);
+    expect(replySub.ExpectedAudienceHash).toBe('hmac-teams-group-1');
+    expect(replySub.ExternalAcknowledged).toBe(true);
+
+    // ServerRequiresExternalConfirmation forces confirmation even when local draft.To is empty
+    const emptyChatDraft = {
+      ...draft,
+      To: [],
+      BodyPlainText: 'Hello',
+      ExternalAcknowledged: false,
+      ServerRequiresExternalConfirmation: true,
+    };
+    const forcedConfirm = ValidateComposerDraft(emptyChatDraft, {
+      EffectivePolicy: { ...CreateFailClosedGovernancePolicy(), InternalDomains: [], RequireExternalSendConfirm: false },
+      LockedByTier: {},
+      AppliedPolicyIDs: [],
+    });
+    expect(forcedConfirm.HasExternalRecipients).toBe(true);
+    expect(forcedConfirm.RequiresExternalAck).toBe(true);
+    expect(forcedConfirm.CanSend).toBe(false);
+
+    // R2-H2 + R2-M8: NormalizeRecipientClassification normalizes legacy same-domain IsExternal=true,
+    // and BuildSendDraftSubmission preserves external classification even when passed cloned recipient objects!
+    const normalizedLegacy = NormalizeRecipientClassification(
+      [
+        { Name: 'Marco', Address: 'marco@cheese-federation.org', Role: 'To', IsExternal: true },
+        { Name: 'Partner', Address: 'partner@outside.io', Role: 'CC', IsExternal: true },
+      ],
+      [],
+      'claire@cheese-federation.org',
+      false,
+    );
+    expect(normalizedLegacy[0]?.IsExternal).toBe(false);
+    expect(normalizedLegacy[1]?.IsExternal).toBe(true);
+
+    const draftForClone = {
+      Mode: 'compose' as const,
+      AccountID: 'acct-1',
+      AccountAddress: 'claire@cheese-federation.org',
+      ThreadID: null,
+      To: [{ Name: 'Partner', Address: 'partner@outside.io', Role: 'To' as const, IsExternal: true }],
+      CC: [],
+      BCC: [],
+      Subject: 'Hello',
+      BodyPlainText: 'Body',
+      Attachments: [],
+      ExternalAcknowledged: true,
+      IsDraftingAI: false,
+      ServerAudienceHash: 'hmac-ext-1',
+      SourceDraftMessageID: 'draft-clone-1',
+    };
+    const origVal = ValidateComposerDraft(draftForClone, strictGov);
+    const clonedDraft = {
+      ...draftForClone,
+      To: draftForClone.To.map((r) => ({ ...r })),
+    };
+    const clonedSub = BuildSendDraftSubmission(clonedDraft, origVal);
+    expect(clonedSub.Recipients[0]?.IsExternal).toBe(true);
+
+    // R2-M9: Outbound-only thread containing only a Queued message does NOT pre-populate reply recipients!
+    const queuedOnlyThread = makeThread({
+      SenderName: 'Claire Dubois',
+      SenderAddress: 'claire@cheese-federation.org',
+      Participants: [],
+      Messages: [
+        {
+          ID: 'msg-queued-only',
+          ThreadID: 'thread-1',
+          MessageKind: 'Original',
+          Direction: 'Outbound',
+          OutboxState: 'Queued',
+          SenderName: 'Claire Dubois',
+          SenderAddress: 'claire@cheese-federation.org',
+          Recipients: [{ Name: 'Outside', Address: 'queued@outside.io', Role: 'To', IsExternal: true }],
+          Subject: 'Queued outbound',
+          BodyPlainText: 'Pending undo window',
+          SentOrReceivedAt: '2026-12-28T16:00:00Z',
+          IsExternalAudience: true,
+          Attachments: [],
+          EntityReferences: [],
+        },
+      ],
+    });
+    expect(IsEligibleReplyAnchorMessage(queuedOnlyThread.Messages[0]!)).toBe(false);
+    const queuedReplyDraft = CreateThreadReplyDraft(
+      queuedOnlyThread,
+      'reply',
+      'claire@cheese-federation.org',
+      'claire@cheese-federation.org',
+    );
+    expect(queuedReplyDraft.To).toHaveLength(0);
+    expect(queuedReplyDraft.CC).toHaveLength(0);
+
+    // R3-H8 + R3-M8 + R4-L1: Historical BCC recipients are NEVER promoted into Reply/Reply All,
+    // and address-only wire recipients parsed without `Name` never throw TypeError!
+    const parsedWireRecipients: InboxParticipantModel[] = JSON.parse(
+      JSON.stringify([
+        { Address: 'visible@cheese-federation.org', Role: 'To', IsExternal: false },
+        { Name: 'Hidden Exec', Address: 'secret@outside.io', Role: 'BCC', IsExternal: true },
+      ]),
+    );
+    const bccAndNamelessThread = makeThread({
+      SenderName: 'Claire Dubois',
+      SenderAddress: 'claire@cheese-federation.org',
+      Participants: [],
+      Messages: [
+        {
+          ID: 'msg-outbound-bcc',
+          ThreadID: 'thread-1',
+          MessageKind: 'Original',
+          Direction: 'Outbound',
+          OutboxState: 'Sent',
+          SenderName: 'Claire Dubois',
+          SenderAddress: 'claire@cheese-federation.org',
+          Recipients: parsedWireRecipients,
+          Subject: 'Outbound with BCC',
+          BodyPlainText: 'Initial note',
+          SentOrReceivedAt: '2026-12-28T16:00:00Z',
+          IsExternalAudience: true,
+          Attachments: [],
+          EntityReferences: [],
+        },
+      ],
+    });
+    const safeReply = CreateThreadReplyDraft(
+      bccAndNamelessThread,
+      'replyAll',
+      'claire@cheese-federation.org',
+      'claire@cheese-federation.org',
+    );
+    expect(safeReply.To.map((r) => r.Address)).toEqual(['visible@cheese-federation.org']);
+    expect(safeReply.To[0]?.Name).toBe('visible@cheese-federation.org');
+    expect(safeReply.CC).toHaveLength(0);
+    expect(safeReply.BCC).toHaveLength(0);
+
+    // R4-H13: Historical participant visible in an earlier message who was BCC on the latest anchor
+    // MUST NEVER be reintroduced into Reply All as visible CC!
+    const historicalBccThread = makeThread({
+      SenderName: 'Claire Dubois',
+      SenderAddress: 'claire@cheese-federation.org',
+      Participants: [
+        { Name: 'Alice', Address: 'alice@partner.org', Role: 'To', IsExternal: true },
+        { Name: 'Bob', Address: 'bob@outside.io', Role: 'To', IsExternal: true },
+      ],
+      Messages: [
+        {
+          ID: 'msg-1',
+          ThreadID: 'thread-1',
+          MessageKind: 'Original',
+          Direction: 'Inbound',
+          OutboxState: 'None',
+          SenderName: 'Alice',
+          SenderAddress: 'alice@partner.org',
+          Recipients: [
+            { Name: 'Claire', Address: 'claire@cheese-federation.org', Role: 'To', IsExternal: false },
+            { Name: 'Bob', Address: 'bob@outside.io', Role: 'CC', IsExternal: true },
+          ],
+          Subject: 'Negotiation',
+          BodyPlainText: 'First round',
+          SentOrReceivedAt: '2026-12-28T15:00:00Z',
+          IsExternalAudience: true,
+          Attachments: [],
+          EntityReferences: [],
+        },
+        {
+          ID: 'msg-2',
+          ThreadID: 'thread-1',
+          MessageKind: 'Reply',
+          Direction: 'Inbound',
+          OutboxState: 'None',
+          SenderName: 'Alice',
+          SenderAddress: 'alice@partner.org',
+          Recipients: [
+            { Name: 'Claire', Address: 'claire@cheese-federation.org', Role: 'To', IsExternal: false },
+            { Name: 'Bob', Address: 'bob@outside.io', Role: 'BCC', IsExternal: true },
+          ],
+          Subject: 'Re: Negotiation',
+          BodyPlainText: 'Moved Bob to BCC on latest inbound',
+          SentOrReceivedAt: '2026-12-28T16:00:00Z',
+          IsExternalAudience: true,
+          Attachments: [],
+          EntityReferences: [],
+        },
+      ],
+    });
+    const noBccLeak = CreateThreadReplyDraft(
+      historicalBccThread,
+      'replyAll',
+      'claire@cheese-federation.org',
+      'claire@cheese-federation.org',
+    );
+    expect(noBccLeak.To.map((r) => r.Address)).toEqual(['alice@partner.org']);
+    expect(noBccLeak.CC.map((r) => r.Address)).toEqual([]);
+    expect(noBccLeak.BCC.map((r) => r.Address)).toEqual([]);
+
+    // R4-M4: CC-only outbound anchor MUST stay CC (matching server BuildCanonicalReplyAudience), not promote to To!
+    const ccOnlyAnchorThread = makeThread({
+      SenderName: 'Claire Dubois',
+      SenderAddress: 'claire@cheese-federation.org',
+      Participants: [],
+      Messages: [
+        {
+          ID: 'msg-cc-only',
+          ThreadID: 'thread-1',
+          MessageKind: 'Original',
+          Direction: 'Outbound',
+          OutboxState: 'Sent',
+          SenderName: 'Claire',
+          SenderAddress: 'claire@cheese-federation.org',
+          Recipients: [{ Name: 'Watcher', Address: 'watcher@partner.org', Role: 'CC', IsExternal: true }],
+          Subject: 'CC Only',
+          BodyPlainText: 'FYI',
+          SentOrReceivedAt: '2026-12-28T16:00:00Z',
+          IsExternalAudience: true,
+          Attachments: [],
+          EntityReferences: [],
+        },
+      ],
+    });
+    const ccReply = CreateThreadReplyDraft(
+      ccOnlyAnchorThread,
+      'reply',
+      'claire@cheese-federation.org',
+      'claire@cheese-federation.org',
+    );
+    expect(ccReply.To).toHaveLength(0);
+    expect(ccReply.CC.map((r) => r.Address)).toEqual(['watcher@partner.org']);
+
+    // R4-H11: Chat thread with server-authoritative AudienceRecipients retains every verified member
+    // (including a login-matching distinct participant or unnamed UUID), while legacy fallback clears
+    // ServerAudienceHash if filtering drops a candidate!
+    const teamsWithAuthoritative = makeThread({
+      ChannelShape: 'Conversation',
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      SourceChannelKind: 'Teams',
+      AudienceHash: 'hmac-auth-1',
+      AudienceRecipients: [
+        { Name: '', Address: '11111111-1111-4111-8111-111111111111', Role: 'To', IsExternal: true },
+        { Name: 'Shared Login', Address: 'login@company.org', Role: 'To', IsExternal: false },
+      ],
+      Participants: [],
+      Messages: [],
+    });
+    const authDraft = CreateThreadReplyDraft(
+      teamsWithAuthoritative,
+      'reply',
+      'login@company.org',
+      'shared-inbox@company.org',
+    );
+    expect(authDraft.ServerAudienceHash).toBe('hmac-auth-1');
+    expect(authDraft.To).toHaveLength(2);
+
+    const teamsLegacyDropped = makeThread({
+      ChannelShape: 'Conversation',
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      SourceChannelKind: 'Teams',
+      AudienceHash: 'hmac-stale-1',
+      Participants: [
+        { Name: '', Address: '11111111-1111-4111-8111-111111111111', Role: 'To', IsExternal: true },
+        { Name: 'Sam', Address: 'sam@company.org', Role: 'To', IsExternal: false },
+      ],
+      Messages: [],
+    });
+    const droppedDraft = CreateThreadReplyDraft(
+      teamsLegacyDropped,
+      'reply',
+      'alex@company.org',
+      'alex@company.org',
+    );
+    expect(droppedDraft.ServerAudienceHash).toBeNull();
+
+    // R5-H9: Chat draft flagged with ServerRequiresAudienceVerification blocks send without a
+    // verified ServerAudienceHash when no live preview callback is available, and unblocks once verified!
+    const govWithConfirm: InboxEffectiveGovernanceState = {
+      EffectivePolicy: {
+        AllowInternalAutoSend: true,
+        AllowExternalAutoSend: false,
+        RequireApprovalForExternal: false,
+        RequireExternalSendConfirm: true,
+        AllowAgentDrafting: true,
+        EnableAITriage: true,
+        UndoWindowSeconds: 0,
+        MaxAutoSendsPerHour: 10,
+        BodyRetentionDays: 90,
+        InternalDomains: ['company.org'],
+      },
+      LockedByTier: {},
+      AppliedPolicyIDs: [],
+    };
+    const blockedChat = ValidateComposerDraft(
+      {
+        ...authDraft,
+        BodyPlainText: 'Retry without preview',
+        ServerAudienceHash: null,
+        ServerRequiresAudienceVerification: true,
+        ExternalAcknowledged: true,
+      },
+      govWithConfirm,
+      { CanRefreshAudiencePreview: false },
+    );
+    expect(blockedChat.CanSend).toBe(false);
+    expect(blockedChat.BlockingReason).toMatch(/refresh chat recipients/i);
+
+    const verifiedChat = ValidateComposerDraft(
+      {
+        ...authDraft,
+        BodyPlainText: 'Retry with verified hash',
+        ServerAudienceHash: 'hmac-fresh-verified',
+        ServerRequiresAudienceVerification: false,
+        ExternalAcknowledged: true,
+      },
+      govWithConfirm,
+      { CanRefreshAudiencePreview: false },
+    );
+    expect(verifiedChat.CanSend).toBe(true);
+
+    // R5-H12: ComputeInboxThreadSummaryFingerprint changes when AudienceRecipients changes!
+    const fpA = ComputeInboxThreadSummaryFingerprint(teamsWithAuthoritative);
+    const fpB = ComputeInboxThreadSummaryFingerprint({
+      ...teamsWithAuthoritative,
+      AudienceRecipients: [
+        { Name: 'Different Peer', Address: 'other@outside.io', Role: 'To', IsExternal: true },
+      ],
+    });
+    expect(fpA).not.toBe(fpB);
   });
 });

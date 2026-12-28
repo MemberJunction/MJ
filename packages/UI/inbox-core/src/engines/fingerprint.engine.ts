@@ -209,6 +209,7 @@ export function ComputeInboxThreadSummaryFingerprint(thread: InboxThreadModel): 
     thread.MentionsCurrentUser,
     thread.SnoozedUntil ?? '',
     thread.AudienceHash ?? '',
+    projectParticipants(thread.AudienceRecipients ?? []),
     thread.Tags ?? [],
     thread.TriagePriority ?? '',
     thread.TriageCategoryName ?? '',

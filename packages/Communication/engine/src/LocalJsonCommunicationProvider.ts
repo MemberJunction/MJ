@@ -1088,13 +1088,23 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
 
             const nowIso = new Date().toISOString();
             const replyId = `mock-reply-${crypto.randomUUID()}`;
+            const hasExplicitCcOrBcc =
+                (Array.isArray(params.Message.CCRecipients) && params.Message.CCRecipients.length > 0) ||
+                (Array.isArray(params.Message.BCCRecipients) && params.Message.BCCRecipients.length > 0);
+            const hasExplicitEmptyTo =
+                Array.isArray(params.Message.ToRecipients) &&
+                params.Message.ToRecipients.length === 0 &&
+                !params.Message.To &&
+                hasExplicitCcOrBcc;
             const replyToList =
                 params.Message.ToRecipients && params.Message.ToRecipients.length > 0
                     ? [...params.Message.ToRecipients]
                     : params.Message.To
                       ? [params.Message.To]
-                      : [original.From];
-            const recipient = replyToList[0] || original.From;
+                      : hasExplicitEmptyTo
+                        ? []
+                        : [original.From];
+            const recipient = hasExplicitEmptyTo ? '' : (replyToList[0] || original.From);
             const subject =
                 params.Message.ProcessedSubject ||
                 params.Message.Subject ||
