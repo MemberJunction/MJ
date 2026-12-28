@@ -103,10 +103,12 @@ const MJSYNC_HASHED_VAR = /@\w+_[0-9a-f]{8}\b/;
 /** Includes the description procedures: they become COMMENT ON, so a file of only those still has DDL to emit. */
 const SCHEMA_DDL = /\b(CREATE\s+TABLE|ALTER\s+TABLE|CREATE\s+(?:UNIQUE\s+)?(?:CLUSTERED\s+|NONCLUSTERED\s+)?INDEX|DROP\s+(?:TABLE|INDEX|CONSTRAINT)|ADD\s+CONSTRAINT|sp_(?:add|update)extendedproperty)\b/i;
 /** Data DML — transpilable, but in an mj-sync file it is just the metadata seed.
- * No trailing \b: `UPDATE ${flyway:defaultSchema}.T` starts with `$` (non-word),
- * so a trailing word-boundary assertion would silently fail to match. The leading
- * `\b` + required whitespace (`\s+`) already prevents false matches inside words. */
-const DATA_DML = /\b(INSERT\s+INTO|UPDATE\s+|DELETE\s+FROM)/i;
+ * No trailing \b on `UPDATE `: `UPDATE ${flyway:defaultSchema}.T` starts with `$` (non-word).
+ * Recognizes `DELETE FROM`, `DELETE TOP (...)`, `DELETE <alias|schema.table> FROM`, and
+ * statement-leading `DELETE <target>` (including multi-line `DELETE i\nFROM ...`), while
+ * excluding FK `ON DELETE CASCADE/NO ACTION/SET NULL`, trigger `AFTER DELETE`, and `GRANT/REVOKE DELETE ON` (H8). */
+const DATA_DML =
+  /\b(?:INSERT\s+INTO|UPDATE\s+|DELETE\s+FROM\b|DELETE\s+TOP\s*(?:\(|\d)|DELETE\s+(?:\$\{[\w:]+\}|\[[^\]]+\]|"[^"]+"|[A-Za-z_]\w*)(?:\s*\.\s*(?:\[[^\]]+\]|"[^"]+"|[A-Za-z_]\w*))?\s+FROM\b)|(?:^|;)\s*DELETE\s+(?!ON\b|CASCADE\b|NO\b|SET\b|RESTRICT\b|TO\b|PUBLIC\b)(?:\$\{[\w:]+\}|\[[^\]]+\]|"[^"]+"|[A-Za-z_]\w*)/i;
 
 /** Max lines to walk up from a banner to its `/*` opener (header blocks are ~6-8 lines). */
 const MAX_HEADER_WALKUP = 25;

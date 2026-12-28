@@ -54,6 +54,19 @@ export function getAuthoredExcludeSchemas(fallback?: string[]): string[] {
 }
 
 /**
+ * Serializes a list of schema/field names as a SQL single-quoted string literal.
+ * Plain names use comma-delimited transport for backward compatibility with SQL Server
+ * and legacy callers; when any entry contains a comma or starts with `[`, encodes as a
+ * lossless JSON array so downstream routines never split names containing commas.
+ * Always escapes embedded single quotes (`'` -> `''`).
+ */
+function serializeRoutineListParam(items: readonly string[]): string {
+    const needsJsonArray = items.some((item) => item.includes(',') || item.startsWith('['));
+    const serialized = needsJsonArray ? JSON.stringify(items) : items.join(',');
+    return `'${serialized.replace(/'/g, "''")}'`;
+}
+
+/**
  * Named-parameter lists for a heal SP call.
  * `@IncludedSchemaNames` is omitted when `includeSchemas` is empty so classic
  * MJ (no include list) keeps the historical EXEC shape.
@@ -70,24 +83,27 @@ export function BuildHealSchemaRoutineParams(options: {
      */
     protectedFieldNames?: string[];
 }): HealSchemaRoutineParams {
-    const exclude = options.authoredExclude.join(',');
-    const values: string[] = [`'${exclude}'`];
+    const excludeItems = options.authoredExclude.map((s) => s.trim()).filter((s) => s.length > 0);
+    const values: string[] = [serializeRoutineListParam(excludeItems)];
     const names: string[] = ['ExcludedSchemaNames'];
 
     if (options.entityIDs !== undefined && options.entityIDs.length > 0) {
-        values.push(`'${options.entityIDs.join(',')}'`);
-        names.push('EntityIDs');
+        const cleanEntityIds = options.entityIDs.map((id) => id.trim()).filter((id) => id.length > 0);
+        if (cleanEntityIds.length > 0) {
+            values.push(`'${cleanEntityIds.join(',').replace(/'/g, "''")}'`);
+            names.push('EntityIDs');
+        }
     }
 
     const include = (options.includeSchemas ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
     if (include.length > 0) {
-        values.push(`'${include.join(',')}'`);
+        values.push(serializeRoutineListParam(include));
         names.push('IncludedSchemaNames');
     }
 
     const protectedFields = (options.protectedFieldNames ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
     if (protectedFields.length > 0) {
-        values.push(`'${protectedFields.join(',').replace(/'/g, "''")}'`);
+        values.push(serializeRoutineListParam(protectedFields));
         names.push('ProtectedFieldNames');
     }
 

@@ -53,6 +53,46 @@ function sqlLikePatternToRegExp(pattern: string): RegExp {
 }
 
 /**
+ * Escapes literal LIKE/ILIKE metacharacters (`\`, `_`, and on SQL Server `[`) while
+ * preserving `%` as the wildcard so SQL predicates emitted with `ESCAPE '\'` match the
+ * exact semantics of {@link sqlLikePatternToRegExp} (`tmp_%` never matches `TMPX`).
+ */
+export function EscapeSQLLikePattern(pattern: string, isPostgres: boolean): string {
+  // First escape the SQL LIKE escape char (`\`) and `_` (single-char wildcard); on SQL Server
+  // also escape `[` which starts a character class in T-SQL LIKE patterns.
+  let out = pattern.replace(/\\/g, '\\\\').replace(/_/g, '\\_');
+  if (!isPostgres) {
+    out = out.replace(/\[/g, '\\[');
+  }
+  return out;
+}
+
+/**
+ * Returns `true` when `schemaName` matches any entry in `excludeSchemas` (case-insensitively,
+ * supporting `%` wildcards with literal `_` and `[`, matching {@link IsTableExcludedByConfig}).
+ */
+export function IsSchemaExcludedByConfig(
+  schemaName: string,
+  excludeSchemas?: ReadonlyArray<string>,
+): boolean {
+  if (!excludeSchemas || excludeSchemas.length === 0) {
+    return false;
+  }
+  const normalizedSchema = (schemaName ?? '').trim();
+  for (const raw of excludeSchemas) {
+    if (!raw || raw.trim().length === 0) continue;
+    const pat = raw.trim();
+    const matches = pat.includes('%')
+      ? sqlLikePatternToRegExp(pat).test(normalizedSchema)
+      : pat.toLowerCase() === normalizedSchema.toLowerCase();
+    if (matches) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Returns `true` when `(schemaName, tableName)` matches any entry in `excludeTables`
  * (supporting SQL `%` wildcards in both schema and table patterns, case-insensitively).
  */

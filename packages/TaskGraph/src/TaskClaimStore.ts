@@ -366,12 +366,16 @@ export class TaskClaimStore {
         // procedure re-states the LEASE predicate, which is the part that has to be evaluated at
         // write time: a claim refreshed in between is correctly skipped rather than reclaimed on
         // stale information.
+        const currentInstantSQL =
+            typeof db.Dialect?.CurrentTimestampInstant === 'function'
+                ? db.Dialect.CurrentTimestampInstant()
+                : db.Dialect.CurrentTimestampUTC();
         const candidates = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; Name: string; ClaimedBy: string }>(
             {
                 EntityName: 'MJ: Tasks',
                 ExtraFilter:
                     `Status='In Progress' AND ${MachineTaskSQL()} AND ClaimedBy IS NOT NULL ` +
-                    `AND ClaimExpiresAt IS NOT NULL AND ClaimExpiresAt < ${db.Dialect.CurrentTimestampUTC()}`,
+                    `AND ClaimExpiresAt IS NOT NULL AND ClaimExpiresAt < ${currentInstantSQL}`,
                 Fields: ['ID', 'Name', 'ClaimedBy'],
                 ResultType: 'simple',
                 // The statement this replaced was an unbounded SELECT. Without this, `MJ: Tasks`

@@ -772,7 +772,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             this._invalidationTargetRef = null;
         }
         this._lingerInvalidationWired = false;
-        this._entityMutationVersions.clear();
+        this._entityMutationVersions?.clear();
     }
 
     protected ensureInflightViewInvalidation(): void {

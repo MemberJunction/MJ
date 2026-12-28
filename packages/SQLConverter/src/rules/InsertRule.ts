@@ -159,6 +159,36 @@ export function RewriteDeleteFromCte(sql: string): string {
   return `${prefix}WITH ${cteName} AS (${newBody}) DELETE FROM ${from[1]} WHERE ctid IN (SELECT mj_ctid FROM ${cteName}${predicate});${rest}`;
 }
 
+/** PostgreSQL reserved keywords that must be double-quoted when used as a schema identifier. */
+export const PG_RESERVED_SCHEMA_KEYWORDS: ReadonlySet<string> = new Set([
+  'all', 'analyse', 'analyze', 'and', 'any', 'array', 'as', 'asc', 'asymmetric',
+  'both', 'case', 'cast', 'check', 'collate', 'column', 'constraint', 'create',
+  'current_catalog', 'current_date', 'current_role', 'current_time', 'current_timestamp',
+  'current_user', 'default', 'deferrable', 'desc', 'distinct', 'do', 'else', 'end',
+  'except', 'false', 'fetch', 'for', 'foreign', 'from', 'grant', 'group', 'having',
+  'in', 'initially', 'intersect', 'into', 'lateral', 'leading', 'limit', 'localtime',
+  'localtimestamp', 'not', 'null', 'offset', 'on', 'only', 'or', 'order', 'placing',
+  'primary', 'references', 'returning', 'select', 'session_user', 'some', 'symmetric',
+  'system_user', 'table', 'then', 'to', 'trailing', 'true', 'union', 'unique', 'user',
+  'using', 'variadic', 'when', 'where', 'window', 'with',
+]);
+
+/**
+ * Formats a schema name for PostgreSQL identifier position (`CREATE SCHEMA`, `SET search_path`,
+ * `schema."Table"`). Preserves Flyway placeholders (`${...}`) and simple unquoted non-reserved
+ * ASCII identifiers, while double-quoting non-simple names (hyphens, spaces, quotes, digits)
+ * and PostgreSQL reserved keywords (`order`, `user`, `table`, …).
+ */
+export function QuotePgSchemaIdent(schema: string): string {
+  if (/^\$\{[A-Za-z0-9_.:-]+\}$/.test(schema)) {
+    return schema;
+  }
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(schema) && !PG_RESERVED_SCHEMA_KEYWORDS.has(schema.toLowerCase())) {
+    return schema;
+  }
+  return `"${schema.replace(/"/g, '""')}"`;
+}
+
 /**
  * Schemas created at runtime by application code with double-quoted, case-preserved names.
  * Must stay aligned with `ConditionalDDLRule.tryConvertConditionalSchema` so metadata rows
@@ -167,18 +197,27 @@ export function RewriteDeleteFromCte(sql: string): string {
 const RUNTIME_CREATED_SCHEMAS: ReadonlySet<string> = new Set(['__mj_UDT']);
 
 /**
- * Fold a mixed-case unquoted schema name literal to lowercase so `Entity."SchemaName"` and
- * `SchemaInfo."Name"` match PostgreSQL's folded `pg_namespace.nspname` (issue #5567 item 6).
- * Preserves placeholders (`${...}`), `RUNTIME_CREATED_SCHEMAS` (`__mj_UDT`), already-lowercase
- * names (`__mj`), and non-identifier strings.
+ * Canonical physical PostgreSQL schema name matching `pg_namespace.nspname` (M24):
+ * - Preserves templating placeholders (`${...}`) and `RUNTIME_CREATED_SCHEMAS` (`__mj_UDT`).
+ * - Unquoted simple non-reserved identifiers (`AppData`) fold to lowercase (`appdata`).
+ * - Quoted identifiers (reserved keywords like `ORDER` or non-simple names like `Sales-West`)
+ *   preserve their exact casing so metadata registration rows match the quoted physical schema.
  */
-export function FoldSchemaNameLiteral(raw: string): string {
+export function NormalizePgPhysicalSchemaName(raw: string): string {
   if (RUNTIME_CREATED_SCHEMAS.has(raw)) return raw;
   if (raw.includes('${')) return raw;
-  if (/^[A-Za-z_]\w*$/.test(raw) && /[A-Z]/.test(raw)) {
+  if (QuotePgSchemaIdent(raw) === raw && /[A-Z]/.test(raw)) {
     return raw.toLowerCase();
   }
   return raw;
+}
+
+/**
+ * Fold a schema name literal to its physical PostgreSQL `pg_namespace.nspname` spelling
+ * (unquoted simple non-reserved identifiers fold to lowercase; quoted/reserved schemas preserve case).
+ */
+export function FoldSchemaNameLiteral(raw: string): string {
+  return NormalizePgPhysicalSchemaName(raw);
 }
 
 /** Target column holding a schema name, keyed by lowercased table name. */
@@ -340,7 +379,16 @@ export function FoldSchemaRegistrationLiterals(sql: string): string {
     re.lastIndex = stmtEnd;
   }
 
-  return cursor === 0 ? sql : out + sql.slice(cursor);
+  let result = cursor === 0 ? sql : out + sql.slice(cursor);
+  // Also normalize SchemaName assignments inside inline metadata-sync DO blocks targeting
+  // spCreateEntity/spUpdateEntity (e.g. `p_SchemaName := 'AppData';` or `p_SchemaName => 'AppData'`).
+  if (/\bsp(?:Create|Update)Entity\b/i.test(result)) {
+    result = result.replace(
+      /(\bp_SchemaName(?:_[A-Za-z0-9_]+)?\s*(?::=|=>)\s*)'([^']*)'/gi,
+      (_match, prefix: string, val: string) => `${prefix}'${NormalizePgPhysicalSchemaName(val)}'`,
+    );
+  }
+  return result;
 }
 
 export class InsertRule implements IConversionRule {

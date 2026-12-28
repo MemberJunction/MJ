@@ -14,6 +14,8 @@ import {
   DiffFieldDefaults,
   SplitMigration,
   CollectTSQLBitColumns,
+  NormalizePgPhysicalSchemaName,
+  QuotePgSchemaIdent,
 } from '@memberjunction/sql-converter';
 import type {
   BatchConverterConfig,
@@ -26,7 +28,12 @@ import type {
   EntityFieldDefault,
   TableColumnRegistry,
 } from '@memberjunction/sql-converter';
-import { MJPostgresTranspiler, type BitColumnRef } from '@memberjunction/sqlglot-ts';
+import {
+  MJPostgresTranspiler,
+  type BitColumnRef,
+  type SchemaColumnDelta,
+  type TableColumnOrderRef,
+} from '@memberjunction/sqlglot-ts';
 // Type-only import: erased at runtime, so the heavy codegen-lib value graph is NOT loaded
 // by a plain `convert --split` — only the dynamic import() inside buildBaker() loads it.
 import type { DataSourceResult } from '@memberjunction/codegen-lib';
@@ -51,6 +58,73 @@ type ConvertedShape = Pick<MigrationConversionResult, 'status' | 'pgSQL' | 'unha
 
 /** Unhandled gap kind recorded by `IncrementalBaker` when a bake entity is missing from metadata. */
 export const BAKE_ENTITY_NOT_FOUND_KIND = 'BAKE-ENTITY-NOT-FOUND';
+
+/** Unhandled gap kind recorded when a prior migration's DDL delta extraction failed (H10). */
+export const REGISTRY_COVERAGE_INCOMPLETE_KIND = 'REGISTRY-COVERAGE-INCOMPLETE';
+
+/** One prior schema source whose DDL delta extraction failed during cross-file discovery. */
+export interface RegistryErrorEntry {
+  File: string;
+  Error: string;
+}
+
+/** Result of evaluating cross-file registry completeness before converting/baking a migration (H10). */
+export interface RegistryCompletenessEvaluation {
+  IsComplete: boolean;
+  Gaps: Array<{ kind: string; snippet: string }>;
+  Reason: string;
+}
+
+/**
+ * Evaluate whether the cross-file schema registry is complete BEFORE converting or baking a
+ * migration (H10). An authoritative live PostgreSQL catalog snapshot replaces missing static
+ * baseline coverage; otherwise any prior extraction failure returns `IsComplete: false` with
+ * `REGISTRY-COVERAGE-INCOMPLETE` gaps so the caller quarantines output as `.needs-hand` and
+ * halts dependent bakes without invoking conversion/baking.
+ */
+export function EvaluateRegistryCompleteness(
+  registryErrors: ReadonlyArray<RegistryErrorEntry>,
+  hasAuthoritativeLiveSnapshot: boolean,
+): RegistryCompletenessEvaluation {
+  if (hasAuthoritativeLiveSnapshot || registryErrors.length === 0) {
+    return { IsComplete: true, Gaps: [], Reason: '' };
+  }
+  const gaps = registryErrors.map((e) => ({
+    kind: REGISTRY_COVERAGE_INCOMPLETE_KIND,
+    snippet: `Prior schema source ${e.File} failed delta extraction (${e.Error}); BIT/INT coercion coverage is incomplete. Increase --transpile-timeout or resolve the source DDL.`,
+  }));
+  const reason = registryErrors.map((e) => `${e.File}: ${e.Error}`).join('; ');
+  return { IsComplete: false, Gaps: gaps, Reason: reason };
+}
+
+/** SQL queries built for `--bake-codegen` live EntityField default synchronization (M27). */
+export interface FieldDefaultSyncQueries {
+  SnapshotQuery: string;
+  SyncQuery: string;
+}
+
+/**
+ * Build the PostgreSQL queries used by `--bake-codegen` to snapshot and synchronize
+ * `EntityField.DefaultValue` rows after applying a migration (M27). Quotes `coreSchema` via
+ * `QuotePgSchemaIdent` at every identifier position while escaping SQL string literals.
+ */
+export function BuildFieldDefaultSyncQueries(
+  coreSchema: string,
+  entityIds: readonly string[],
+  excludedSchemas: readonly string[],
+): FieldDefaultSyncQueries {
+  const quotedCore = QuotePgSchemaIdent(coreSchema);
+  const lit = (v: string): string => `'${v.replaceAll("'", "''")}'`;
+  const excluded = excludedSchemas.join(',');
+  return {
+    SnapshotQuery:
+      `SELECT f."ID", e."Name" AS "EntityName", f."Name" AS "FieldName", f."DefaultValue"\n` +
+      `  FROM ${quotedCore}."EntityField" f JOIN ${quotedCore}."Entity" e ON e."ID" = f."EntityID"\n` +
+      ` WHERE f."EntityID" IN (${entityIds.map(lit).join(', ')})\n` +
+      ` ORDER BY e."Name", f."Sequence"`,
+    SyncQuery: `SELECT * FROM ${quotedCore}."spUpdateExistingEntityFieldsFromSchema"(${lit(excluded)}, ${lit(entityIds.join(','))})`,
+  };
+}
 
 /** Native PG CodeGen captured for one entity, optionally marked when missing in working-DB metadata. */
 export type CapturedEntityBakeResult = CapturedEntitySQL & {
@@ -105,9 +179,16 @@ export function DecideConvertWrite(
   const hasMissingBakeEntity =
     (result.MissingEntities?.length ?? 0) > 0 ||
     result.unhandled.some((u) => u.kind === BAKE_ENTITY_NOT_FOUND_KIND);
-  const writeAsNeedsHand = result.status === 'needs-hand-authoring' || isNoBakeGate || (bakeCodegen && hasMissingBakeEntity);
+  const hasIncompleteRegistry = result.unhandled.some(
+    (u) => u.kind === REGISTRY_COVERAGE_INCOMPLETE_KIND,
+  );
+  const writeAsNeedsHand =
+    result.status === 'needs-hand-authoring' ||
+    isNoBakeGate ||
+    hasIncompleteRegistry ||
+    (bakeCodegen && hasMissingBakeEntity);
   const isGap = writeAsNeedsHand || result.unhandled.length > 0 || hasMissingBakeEntity;
-  return { isGap, writeAsNeedsHand, haltBake: bakeCodegen && isNoBakeGate };
+  return { isGap, writeAsNeedsHand, haltBake: bakeCodegen && (isNoBakeGate || hasIncompleteRegistry) };
 }
 
 /** @deprecated Use {@link DecideConvertWrite}. */
@@ -197,14 +278,59 @@ function isBaselineSource(file: string): boolean {
   return /^B\d.*\.sql$/.test(file) && !file.endsWith('.pg.sql') && !file.endsWith('.pg-only.sql');
 }
 
-/** The newest T-SQL baseline among `files`, or undefined. */
-export function LatestBaseline(files: string[]): string | undefined {
-  return files.filter(isBaselineSource).sort().at(-1);
+/**
+ * The version key of a migration file name:
+ * - `V202602131500__…` → `202602131500`
+ * - `V1.10__…` → `1.10`
+ * - `B1.2.3__…` → `1.2.3`
+ * Preserves dotted multi-segment Flyway versions instead of truncating at the first dot.
+ */
+function migrationVersion(file: string): string {
+  return (file.match(/^[VB](\d+(?:\.\d+)*)(?=__|\.sql$|$)/) ?? file.match(/^[VB](\d+(?:\.\d+)*)/) ?? [])[1] ?? '';
 }
 
-/** The version key of a migration file name: `V202602131500__…` → `202602131500`. */
-function migrationVersion(file: string): string {
-  return (file.match(/^[VB](\d+)/) ?? [])[1] ?? '';
+/**
+ * Compare two numeric or dotted Flyway migration version strings by arbitrary-precision numeric
+ * segments (`BigInt`), so `B9 < V10`, `V1.9 < V1.10`, `B1.2 < V1.3`, and 14-digit timestamp
+ * versions compare accurately without precision loss.
+ */
+export function CompareMigrationVersions(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a) return -1;
+  if (!b) return 1;
+  const dotted = /^\d+(?:\.\d+)*$/;
+  if (dotted.test(a) && dotted.test(b)) {
+    const segA = a.split('.');
+    const segB = b.split('.');
+    const len = Math.max(segA.length, segB.length);
+    for (let i = 0; i < len; i++) {
+      const va = BigInt(segA[i] ?? '0');
+      const vb = BigInt(segB[i] ?? '0');
+      if (va !== vb) return va < vb ? -1 : 1;
+    }
+    return 0;
+  }
+  return a.localeCompare(b);
+}
+
+/**
+ * Compare two migration file names in chronological Flyway order: numeric version first,
+ * baselines (`B*`) before versioned (`V*`) on equal version, then filename tiebreak.
+ */
+export function CompareMigrationFileNames(a: string, b: string): number {
+  const va = migrationVersion(a);
+  const vb = migrationVersion(b);
+  const cmp = CompareMigrationVersions(va, vb);
+  if (cmp !== 0) return cmp;
+  const aBase = /^B/i.test(a) ? 0 : 1;
+  const bBase = /^B/i.test(b) ? 0 : 1;
+  if (aBase !== bBase) return aBase - bBase;
+  return a.localeCompare(b);
+}
+
+/** The newest T-SQL baseline among `files`, or undefined. */
+export function LatestBaseline(files: string[]): string | undefined {
+  return files.filter(isBaselineSource).sort(CompareMigrationFileNames).at(-1);
 }
 
 /** Normalize an optional baseline floor (`B202606011200__…`, `B202606011200`, or `202606011200`) to its digit key. */
@@ -228,14 +354,14 @@ export function FilterPreBaselineMigrations(
   const baselines = files.filter(isBaselineSource).map(migrationVersion).filter((v) => v);
   const externalFloor = normalizeVersionFloor(baselineFloor);
   if (externalFloor) baselines.push(externalFloor);
-  baselines.sort();
+  baselines.sort(CompareMigrationVersions);
   const floor = baselines.at(-1);
   if (!floor) return { kept: [...files], skipped: [] };
   const kept: string[] = [];
   const skipped: string[] = [];
   for (const f of files) {
     const version = migrationVersion(f);
-    if (/^V/.test(f) && version && version <= floor) skipped.push(f);
+    if (/^V/.test(f) && version && CompareMigrationVersions(version, floor) <= 0) skipped.push(f);
     else kept.push(f);
   }
   return { kept, skipped };
@@ -272,7 +398,7 @@ function eraDirectoriesFor(dir: string): string[] {
 
 /**
  * Discover all T-SQL `B*` baselines in `sourceDir` and (when `sourceDir` is a `v<N>` era folder)
- * its sibling `v*` era directories, sorted from oldest to newest by version/filename (#3345 item 1).
+ * its sibling `v*` era directories, sorted from oldest to newest by numeric version (#3345 item 1).
  */
 export function DiscoverSiblingBaselines(sourceDir: string): DiscoveredBaseline[] {
   const found: DiscoveredBaseline[] = [];
@@ -288,7 +414,7 @@ export function DiscoverSiblingBaselines(sourceDir: string): DiscoveredBaseline[
       });
     }
   }
-  return found.sort((a, b) => a.Version.localeCompare(b.Version) || a.File.localeCompare(b.File));
+  return found.sort((a, b) => CompareMigrationVersions(a.Version, b.Version) || a.File.localeCompare(b.File));
 }
 
 /**
@@ -297,6 +423,479 @@ export function DiscoverSiblingBaselines(sourceDir: string): DiscoveredBaseline[
  */
 export function FindLatestBaselineAcrossEras(sourceDir: string): DiscoveredBaseline | undefined {
   return DiscoverSiblingBaselines(sourceDir).at(-1);
+}
+
+/** A T-SQL versioned migration file (`V<version>__….sql`), excluding PG counterparts and artifacts. */
+function isVersionedSource(file: string): boolean {
+  return /^V\d.*\.sql$/.test(file) && !file.endsWith('.pg.sql') && !file.endsWith('.pg-only.sql');
+}
+
+/**
+ * Strip `--` line comments and nested `/* ... *\/` block comments from T-SQL while respecting
+ * single-quoted string literals, replacing comments with a single space so tokens separated by
+ * comments (e.g. `CREATE /*note*\/ TABLE`) remain whitespace-separated for DDL detection.
+ */
+function stripSqlCommentsForDdlScan(sql: string): string {
+  let out = '';
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = i + 1 < sql.length ? sql[i + 1] : '';
+    if (ch === "'") {
+      out += ch;
+      i++;
+      while (i < sql.length) {
+        out += sql[i];
+        if (sql[i] === "'") {
+          if (i + 1 < sql.length && sql[i + 1] === "'") {
+            out += sql[i + 1];
+            i += 2;
+          } else {
+            i++;
+            break;
+          }
+        } else {
+          i++;
+        }
+      }
+      continue;
+    }
+    if (ch === '-' && next === '-') {
+      out += ' ';
+      i += 2;
+      while (i < sql.length && sql[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      out += ' ';
+      i += 2;
+      let depth = 1;
+      while (i < sql.length && depth > 0) {
+        if (sql[i] === '/' && i + 1 < sql.length && sql[i + 1] === '*') {
+          depth++;
+          i += 2;
+        } else if (sql[i] === '*' && i + 1 < sql.length && sql[i + 1] === '/') {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+/** True when `sql` contains a `CREATE TABLE`, `ALTER TABLE`, or `DROP TABLE` outside comments. */
+function containsTableDdl(sql: string): boolean {
+  return /\b(?:CREATE|ALTER|DROP)\s+TABLE\b/i.test(stripSqlCommentsForDdlScan(sql));
+}
+
+/** Optional schema alias context for canonicalizing Flyway placeholders across migrations (H11). */
+export interface SchemaColumnStateOptions {
+  DefaultSchema?: string;
+  CoreSchema?: string;
+}
+
+function normalizeSchemaAliasOption(raw: string | undefined): string {
+  const cleaned = (raw ?? '').trim().replace(/^[\["]|[\]"]$/g, '').toLowerCase();
+  if (
+    !cleaned ||
+    cleaned === '${flyway:defaultschema}' ||
+    cleaned === '__mj_flyway_default_schema__' ||
+    cleaned === '${mjschema}' ||
+    cleaned === '__mj_flyway_mjschema__'
+  ) {
+    return '';
+  }
+  return cleaned;
+}
+
+/** Incremental schema-aware BIT / numeric / non-BIT column and ordered-column state built across migrations. */
+export class MigrationSchemaColumnState {
+  private readonly bitCols = new Map<string, BitColumnRef>();
+  private readonly nonBitCols = new Map<string, BitColumnRef>();
+  private readonly numericCols = new Map<string, BitColumnRef>();
+  private readonly tableColsOrder = new Map<string, { Schema: string; Table: string; Columns: string[] }>();
+  private readonly defaultSchema: string;
+  private readonly coreSchema: string;
+  /** Prior migration sources whose DDL delta extraction failed (M28: never silently ignored). */
+  public readonly FailedSources: Array<RegistryErrorEntry> = [];
+
+  constructor(options?: SchemaColumnStateOptions) {
+    this.defaultSchema = normalizeSchemaAliasOption(options?.DefaultSchema);
+    this.coreSchema = normalizeSchemaAliasOption(options?.CoreSchema);
+  }
+
+  public RecordFailedSource(file: string, error: string): void {
+    this.FailedSources.push({ File: file, Error: error });
+  }
+
+  private canonicalizeSchema(raw: string): string {
+    const s = raw.trim().replace(/^[\["]|[\]"]$/g, '').toLowerCase();
+    if (!s) return '';
+    if (s === '__mj_flyway_default_schema__' || s === '${flyway:defaultschema}') {
+      return this.defaultSchema || '__mj_flyway_default_schema__';
+    }
+    if (s === '__mj_flyway_mjschema__' || s === '${mjschema}') {
+      return this.coreSchema || '__mj_flyway_mjschema__';
+    }
+    return s;
+  }
+
+  private static key(table: string, col: string, schema: string): string {
+    return `${schema.toLowerCase()}\0${table.toLowerCase()}\0${col.toLowerCase()}`;
+  }
+
+  private static tableKey(table: string, schema: string): string {
+    return `${schema.toLowerCase()}\0${table.toLowerCase()}`;
+  }
+
+  private static toRef(table: string, col: string, schema: string): BitColumnRef {
+    const t = table.toLowerCase();
+    const c = col.toLowerCase();
+    const s = schema.toLowerCase();
+    return s ? [t, c, s] : [t, c];
+  }
+
+  private schemasOwningTable(t: string): Set<string> {
+    const schemas = new Set<string>();
+    for (const map of [this.bitCols, this.nonBitCols, this.numericCols]) {
+      for (const ref of map.values()) {
+        if (ref[0] === t) schemas.add((ref[2] ?? '').toLowerCase());
+      }
+    }
+    for (const entry of this.tableColsOrder.values()) {
+      if (entry.Table === t) schemas.add(entry.Schema);
+    }
+    return schemas;
+  }
+
+  private schemasOwningColumn(t: string, c: string): Set<string> {
+    const schemas = new Set<string>();
+    for (const map of [this.bitCols, this.nonBitCols, this.numericCols]) {
+      for (const ref of map.values()) {
+        if (ref[0] === t && ref[1] === c) schemas.add((ref[2] ?? '').toLowerCase());
+      }
+    }
+    return schemas;
+  }
+
+  private resolveOrderEntryKey(t: string, s: string): string | null {
+    const exactKey = MigrationSchemaColumnState.tableKey(t, s);
+    if (this.tableColsOrder.has(exactKey)) return exactKey;
+    if (!s) {
+      if (this.defaultSchema) {
+        const defKey = MigrationSchemaColumnState.tableKey(t, this.defaultSchema);
+        if (this.tableColsOrder.has(defKey)) return defKey;
+      }
+      const matching = [...this.tableColsOrder.entries()].filter(([, e]) => e.Table === t);
+      if (matching.length === 1) return matching[0][0];
+    } else if (s === this.defaultSchema) {
+      const bareKey = MigrationSchemaColumnState.tableKey(t, '');
+      if (this.tableColsOrder.has(bareKey)) return bareKey;
+    }
+    return null;
+  }
+
+  private appendOrderedColumn(t: string, s: string, rawCol: string): void {
+    if (!rawCol) return;
+    const entryKey = this.resolveOrderEntryKey(t, s);
+    if (!entryKey) return;
+    const entry = this.tableColsOrder.get(entryKey);
+    if (!entry) return;
+    const cLow = rawCol.toLowerCase();
+    if (!entry.Columns.some((existing) => existing.toLowerCase() === cLow)) {
+      entry.Columns.push(rawCol);
+    }
+  }
+
+  public ApplyDeltas(deltas: readonly SchemaColumnDelta[]): void {
+    for (const [op, rawTable, rawCol, rawSchema] of deltas) {
+      const t = rawTable.toLowerCase();
+      const c = rawCol.toLowerCase();
+      const s = this.canonicalizeSchema(rawSchema);
+      if (op === 'create_table') {
+        this.tableColsOrder.set(MigrationSchemaColumnState.tableKey(t, s), {
+          Schema: s,
+          Table: t,
+          Columns: [],
+        });
+      } else if (op === 'drop_table') {
+        if (s) {
+          for (const map of [this.bitCols, this.nonBitCols, this.numericCols]) {
+            for (const [k, ref] of map) {
+              if (ref[0] === t && (ref[2] ?? '').toLowerCase() === s) {
+                map.delete(k);
+              }
+            }
+          }
+          this.tableColsOrder.delete(MigrationSchemaColumnState.tableKey(t, s));
+        } else {
+          // Conservative unqualified DROP TABLE matching Python's `_apply_column_deltas`:
+          // drop unqualified entries first; next prefer active defaultSchema; only drop a
+          // schema-qualified table when unambiguously a single schema owns `t`.
+          const schemas = this.schemasOwningTable(t);
+          const targetSchema = schemas.has('')
+            ? ''
+            : this.defaultSchema && schemas.has(this.defaultSchema)
+              ? this.defaultSchema
+              : schemas.size === 1
+                ? [...schemas][0]
+                : null;
+          if (targetSchema !== null) {
+            for (const map of [this.bitCols, this.nonBitCols, this.numericCols]) {
+              for (const [k, ref] of map) {
+                if (ref[0] === t && (ref[2] ?? '').toLowerCase() === targetSchema) {
+                  map.delete(k);
+                }
+              }
+            }
+            this.tableColsOrder.delete(MigrationSchemaColumnState.tableKey(t, targetSchema));
+          }
+        }
+      } else if (op === 'drop_col') {
+        if (s) {
+          const k = MigrationSchemaColumnState.key(t, c, s);
+          this.bitCols.delete(k);
+          this.nonBitCols.delete(k);
+          this.numericCols.delete(k);
+          const orderEntry = this.tableColsOrder.get(MigrationSchemaColumnState.tableKey(t, s));
+          if (orderEntry) {
+            orderEntry.Columns = orderEntry.Columns.filter((col) => col.toLowerCase() !== c);
+          }
+        } else {
+          const schemas = this.schemasOwningColumn(t, c);
+          const targetSchema = schemas.has('')
+            ? ''
+            : this.defaultSchema && schemas.has(this.defaultSchema)
+              ? this.defaultSchema
+              : schemas.size === 1
+                ? [...schemas][0]
+                : null;
+          if (targetSchema !== null) {
+            const k = MigrationSchemaColumnState.key(t, c, targetSchema);
+            this.bitCols.delete(k);
+            this.nonBitCols.delete(k);
+            this.numericCols.delete(k);
+            const orderEntry = this.tableColsOrder.get(MigrationSchemaColumnState.tableKey(t, targetSchema));
+            if (orderEntry) {
+              orderEntry.Columns = orderEntry.Columns.filter((col) => col.toLowerCase() !== c);
+            }
+          }
+        }
+      } else if (op === 'bit') {
+        const k = MigrationSchemaColumnState.key(t, c, s);
+        this.nonBitCols.delete(k);
+        this.numericCols.delete(k);
+        this.bitCols.set(k, MigrationSchemaColumnState.toRef(t, c, s));
+        this.appendOrderedColumn(t, s, rawCol);
+      } else if (op === 'numeric') {
+        const k = MigrationSchemaColumnState.key(t, c, s);
+        const ref = MigrationSchemaColumnState.toRef(t, c, s);
+        this.bitCols.delete(k);
+        this.nonBitCols.set(k, ref);
+        this.numericCols.set(k, ref);
+        this.appendOrderedColumn(t, s, rawCol);
+      } else if (op === 'non_bit') {
+        const k = MigrationSchemaColumnState.key(t, c, s);
+        this.bitCols.delete(k);
+        this.numericCols.delete(k);
+        this.nonBitCols.set(k, MigrationSchemaColumnState.toRef(t, c, s));
+        this.appendOrderedColumn(t, s, rawCol);
+      }
+    }
+  }
+
+  public AddBitColumns(cols: readonly BitColumnRef[]): void {
+    for (const ref of cols) {
+      const s = this.canonicalizeSchema(ref[2] ?? '');
+      const k = MigrationSchemaColumnState.key(ref[0], ref[1], s);
+      this.nonBitCols.delete(k);
+      this.numericCols.delete(k);
+      this.bitCols.set(k, MigrationSchemaColumnState.toRef(ref[0], ref[1], s));
+    }
+  }
+
+  public GetBitColumns(): BitColumnRef[] {
+    return [...this.bitCols.values()];
+  }
+
+  public GetNonBitColumns(): BitColumnRef[] {
+    return [...this.nonBitCols.values()];
+  }
+
+  public GetNumericColumns(): BitColumnRef[] {
+    return [...this.numericCols.values()];
+  }
+
+  /** Ordered original-case column lists per table for cross-file `SELECT *` expansion (M20). */
+  public GetTableColumns(): TableColumnOrderRef[] {
+    const out: TableColumnOrderRef[] = [];
+    for (const entry of this.tableColsOrder.values()) {
+      if (entry.Columns.length === 0) continue;
+      out.push(
+        entry.Schema
+          ? [entry.Table, [...entry.Columns], entry.Schema]
+          : [entry.Table, [...entry.Columns]],
+      );
+    }
+    return out;
+  }
+}
+
+/** One ordered T-SQL migration file discovered for cross-file schema-type tracking. */
+export interface OrderedMigrationSource {
+  File: string;
+  FullPath: string;
+  Version: string;
+  IsBaseline: boolean;
+}
+
+/** Pre-indexed schema timeline built once per conversion invocation (L2). */
+export interface SchemaTimelineIndex {
+  GetSourcesBefore(beforeFile?: string): OrderedMigrationSource[];
+}
+
+/**
+ * Scan and sort `sourceDir` (and prior sibling `v*` era directories) ONCE into an in-memory index
+ * so multi-file split conversions never re-read or re-sort the directory tree per target file (L2).
+ */
+export function CreateSchemaTimelineIndex(sourceDir: string): SchemaTimelineIndex {
+  const resolvedSource = path.resolve(sourceDir);
+  const allEras = eraDirectoriesFor(resolvedSource);
+  const sourceEraIdx = allEras.findIndex((d) => path.resolve(d) === resolvedSource);
+  const relevantEras = sourceEraIdx >= 0 ? allEras.slice(0, sourceEraIdx + 1) : [resolvedSource];
+
+  const allBaselines = DiscoverSiblingBaselines(resolvedSource);
+  const allVersioned: OrderedMigrationSource[] = [];
+  for (const dir of relevantEras) {
+    if (!fs.existsSync(dir)) continue;
+    for (const file of fs.readdirSync(dir)) {
+      if (!isVersionedSource(file)) continue;
+      allVersioned.push({
+        File: file,
+        FullPath: path.join(dir, file),
+        Version: migrationVersion(file),
+        IsBaseline: false,
+      });
+    }
+  }
+  allVersioned.sort((a, b) => CompareMigrationFileNames(a.File, b.File));
+
+  return {
+    GetSourcesBefore(beforeFile?: string): OrderedMigrationSource[] {
+      const targetVer = beforeFile ? migrationVersion(beforeFile) : '';
+      const eligibleBaselines = targetVer
+        ? allBaselines.filter((b) => !b.Version || CompareMigrationVersions(b.Version, targetVer) <= 0)
+        : allBaselines;
+      const selectedBaseline = eligibleBaselines.at(-1);
+      const floor = selectedBaseline?.Version ?? '';
+      const timeline: OrderedMigrationSource[] = [];
+      if (selectedBaseline) {
+        timeline.push({
+          File: selectedBaseline.File,
+          FullPath: selectedBaseline.FullPath,
+          Version: selectedBaseline.Version,
+          IsBaseline: true,
+        });
+      }
+      for (const entry of allVersioned) {
+        if (floor && entry.Version && CompareMigrationVersions(entry.Version, floor) <= 0) continue;
+        timeline.push(entry);
+      }
+      return timeline;
+    },
+  };
+}
+
+/**
+ * Discover the ordered T-SQL schema timeline for `sourceDir`:
+ * 1. The newest `B*` baseline across `sourceDir` and sibling `v*` era folders whose version is
+ *    eligible for `options.beforeFile` (i.e. `<= beforeFile`'s version when specified, never
+ *    leaking a newer baseline like `B9` backward into `--file V8`),
+ * 2. Every `V*` migration strictly newer than that selected baseline across sibling era folders
+ *    up to and including `sourceDir`, sorted in numeric Flyway version order.
+ */
+export function DiscoverOrderedSchemaSources(
+  sourceDir: string,
+  options?: { beforeFile?: string },
+): OrderedMigrationSource[] {
+  return CreateSchemaTimelineIndex(sourceDir).GetSourcesBefore(options?.beforeFile);
+}
+
+/** Probe surface for cross-file BIT/non-BIT column discovery (supports delta or legacy bit-only probes). */
+export type BitColumnProbe = Pick<MJPostgresTranspiler, 'collectBitColumns'> &
+  Partial<Pick<MJPostgresTranspiler, 'CollectColumnDeltas'>>;
+
+/**
+ * Collect the cross-file BIT/BOOLEAN (and optionally non-BIT) column registry for `sourceDir`:
+ * 1. The newest eligible `B*` baseline (`<= options.beforeFile` when supplied) across `sourceDir`
+ *    and sibling `v*` era folders.
+ * 2. Every `V*` migration strictly newer than that baseline and strictly before `options.beforeFile`
+ *    across sibling era folders up to and including `sourceDir`.
+ */
+export async function CollectPriorMigrationBitColumns(
+  sourceDir: string,
+  probe: BitColumnProbe,
+  warn: (message: string) => void,
+  options?: { beforeFile?: string; defaultSchema?: string; coreSchema?: string },
+): Promise<BitColumnRef[]> {
+  const state = await CollectPriorMigrationColumnState(sourceDir, probe, warn, options);
+  return state.GetBitColumns();
+}
+
+/** Collect BIT, numeric, and non-BIT column state up to (strictly before) `options.beforeFile`. */
+export async function CollectPriorMigrationColumnState(
+  sourceDir: string,
+  probe: BitColumnProbe,
+  warn: (message: string) => void,
+  options?: { beforeFile?: string; defaultSchema?: string; coreSchema?: string },
+): Promise<MigrationSchemaColumnState> {
+  const state = new MigrationSchemaColumnState({
+    DefaultSchema: options?.defaultSchema,
+    CoreSchema: options?.coreSchema,
+  });
+  const beforeFile = options?.beforeFile;
+  const timeline = DiscoverOrderedSchemaSources(sourceDir, { beforeFile });
+
+  for (const entry of timeline) {
+    if (beforeFile && CompareMigrationFileNames(entry.File, beforeFile) >= 0) {
+      break;
+    }
+    const content = fs.readFileSync(entry.FullPath, 'utf8');
+    // For non-baseline versioned files, only invoke sqlglot when comment-stripped SQL contains
+    // table DDL (`CREATE`/`ALTER`/`DROP TABLE`) — avoids subprocess spawns on DML-only files
+    // while still catching `CREATE /*note*/ TABLE`, `DROP TABLE`, and `ALTER COLUMN`.
+    if (!entry.IsBaseline && !containsTableDdl(content)) {
+      continue;
+    }
+    try {
+      const callOpts =
+        options?.defaultSchema || options?.coreSchema
+          ? { DefaultSchema: options?.defaultSchema, CoreSchema: options?.coreSchema }
+          : undefined;
+      if (probe.CollectColumnDeltas) {
+        const deltas = await probe.CollectColumnDeltas(content, callOpts);
+        state.ApplyDeltas(deltas);
+      } else {
+        if (!entry.IsBaseline && !/\b(?:BIT|BOOLEAN)\b/i.test(stripSqlCommentsForDdlScan(content))) {
+          continue;
+        }
+        const cols = await probe.collectBitColumns(content, callOpts);
+        state.AddBitColumns(cols);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      state.RecordFailedSource(entry.File, msg);
+      warn(`Bit-column collection failed for ${entry.File}: ${msg}`);
+    }
+  }
+
+  return state;
 }
 
 /**
@@ -455,6 +1054,11 @@ export default class MigrateConvert extends Command {
         "MJ core schema substituted for ${mjSchema} (default __mj). Distinct from --schema, which is the app's OWN schema: an Open App migration references core as ${mjSchema} and itself as ${flyway:defaultSchema}, and for every app those differ.",
       default: MJ_CORE_SCHEMA,
     }),
+    'preserve-schema-placeholder': Flags.boolean({
+      description:
+        'With --split: preserve ${flyway:defaultSchema} verbatim in emitted PostgreSQL SQL (including the CREATE SCHEMA / search_path header) instead of substituting a literal --schema value. Incompatible with --bake-codegen.',
+      default: false,
+    }),
     'dry-run': Flags.boolean({
       description: 'Show what would be converted without writing files',
       default: false,
@@ -503,9 +1107,19 @@ export default class MigrateConvert extends Command {
     const timeoutErr = ValidateTranspileTimeout(flags['transpile-timeout']);
     if (timeoutErr) this.error(timeoutErr);
 
+    const preserveSchemaPlaceholder =
+      flags['preserve-schema-placeholder'] || flags.schema === '${flyway:defaultSchema}';
+
+    if (flags['preserve-schema-placeholder'] && !flags.split) {
+      this.error('--preserve-schema-placeholder requires --split.');
+    }
+
     if (flags['bake-codegen']) {
       if (!flags.split) this.error('--bake-codegen requires --split.');
       if (flags['dry-run']) this.error('--bake-codegen mutates a live working DB and is incompatible with --dry-run.');
+      if (preserveSchemaPlaceholder) {
+        this.error('--bake-codegen applies SQL to a live database and cannot preserve ${flyway:defaultSchema} placeholders.');
+      }
       // A baked set must deploy standalone via `mj migrate` alone, so it cannot ship with
       // accepted gaps — `--allow-gaps` contradicts the bake contract (issue #3252 Phase 4f).
       if (flags['allow-gaps'])
@@ -677,6 +1291,7 @@ export default class MigrateConvert extends Command {
     file?: string;
     schema: string;
     'core-schema': string;
+    'preserve-schema-placeholder': boolean;
     'dry-run': boolean;
     'no-header': boolean;
     'allow-gaps': boolean;
@@ -694,7 +1309,13 @@ export default class MigrateConvert extends Command {
       return;
     }
 
-    const transpiler = await this.buildTranspiler(sourceDir, flags['transpile-timeout']);
+    const { transpiler, advanceRegistryBefore, getRegistryErrors } = await this.buildIncrementalTranspiler(
+      sourceDir,
+      flags['transpile-timeout'],
+      unconverted[0]?.SourceFile,
+      flags.schema,
+      flags['core-schema'],
+    );
 
     // Select the per-migration conversion: inline-baking (live DB, CodeGen baked natively) or
     // the default transpile-only path (CodeGen regenerated by `mj codegen` at deploy).
@@ -707,6 +1328,7 @@ export default class MigrateConvert extends Command {
         : convertMigration(sql, fileName, {
             schema: flags.schema,
             coreSchema: flags['core-schema'],
+            preserveSchemaPlaceholder: flags['preserve-schema-placeholder'] || flags.schema === '${flyway:defaultSchema}',
             includeHeader: !flags['no-header'],
             transpiler,
           });
@@ -731,37 +1353,66 @@ export default class MigrateConvert extends Command {
     let halted: { file: string; reason: string } | null = null;
 
     for (const m of unconverted) {
-      const sql = fs.readFileSync(path.join(sourceDir, m.SourceFile), 'utf8');
+      // Advance the version-aware BIT/non-BIT/ordered-columns schema registry strictly up to
+      // (not including) `m`, so future DROP/ALTER/CREATE changes never leak backward into `m`.
+      if (!bakeCodegen) {
+        await advanceRegistryBefore(m.SourceFile);
+      }
+
+      // H10: Evaluate registry completeness BEFORE invoking conversion or baking! Unless an
+      // authoritative live PG catalog snapshot replaced missing baseline coverage, quarantine
+      // immediately as `.needs-hand` and halt dependent bakes without writing `.pg.sql` or
+      // mutating the working database.
+      const registryCheck = EvaluateRegistryCompleteness(
+        getRegistryErrors(),
+        bakeDriver?.hasLiveCatalogSnapshot() ?? false,
+      );
       let result: ConvertedShape;
-      try {
-        result = await convertOne(sql, m.SourceFile);
-      } catch (err) {
-        // NEVER `this.error` with zero artifacts (issue #3252 Phase 4e). Whatever threw
-        // (missing transpiler, a working-DB apply/capture failure in bake mode, infra), write
-        // a .needs-hand file carrying the error + record the gap, THEN halt after the loop.
-        const msg = err instanceof Error ? err.message : String(err);
-        const failName = `${m.OutputFile}.needs-hand`;
-        const failPath = path.join(outputDir, failName);
-        // A bake working-DB apply/capture failure carries the already-transpiled body (issue #3252
-        // review P2): preserve it under a failure banner so a human can finish it, instead of
-        // discarding the useful artifact for a bare stub. Other failures have no body → plain stub.
-        const preserved = err instanceof BakeApplyError ? err.transpiledBody : '';
-        const failBody = BuildConversionFailureArtifact(m.SourceFile, msg, preserved);
-        // Same "never clobber on re-run" guard as the normal write path — a human may have
-        // started hand-authoring the file from a prior failed run; don't overwrite their work.
-        if (!flags['dry-run'] && !fs.existsSync(failPath)) {
-          fs.writeFileSync(failPath, failBody);
-        }
-        gapReport.push({
-          sourceFile: m.SourceFile,
-          outputFile: failName,
-          status: 'conversion-failed',
+      if (!registryCheck.IsComplete) {
+        result = {
+          status: 'needs-hand-authoring',
+          pgSQL: BuildConversionFailureArtifact(
+            m.SourceFile,
+            `Incomplete cross-file schema registry (${registryCheck.Reason}); conversion skipped to prevent silent BIT/INT drift.`,
+            '',
+          ),
+          unhandled: registryCheck.Gaps,
           handProcedural: [],
-          unhandled: [{ kind: 'CONVERSION-ERROR', snippet: msg.slice(0, 300) }],
-        });
-        withUnhandled.push({ file: m.SourceFile, count: 1 });
-        halted = { file: m.SourceFile, reason: msg };
-        break;
+          warnings: [],
+          ...(bakeCodegen ? { mode: 'gap-no-bake' as const } : {}),
+        };
+      } else {
+        const sql = fs.readFileSync(path.join(sourceDir, m.SourceFile), 'utf8');
+        try {
+          result = await convertOne(sql, m.SourceFile);
+        } catch (err) {
+          // NEVER `this.error` with zero artifacts (issue #3252 Phase 4e). Whatever threw
+          // (missing transpiler, a working-DB apply/capture failure in bake mode, infra), write
+          // a .needs-hand file carrying the error + record the gap, THEN halt after the loop.
+          const msg = err instanceof Error ? err.message : String(err);
+          const failName = `${m.OutputFile}.needs-hand`;
+          const failPath = path.join(outputDir, failName);
+          // A bake working-DB apply/capture failure carries the already-transpiled body (issue #3252
+          // review P2): preserve it under a failure banner so a human can finish it, instead of
+          // discarding the useful artifact for a bare stub. Other failures have no body → plain stub.
+          const preserved = err instanceof BakeApplyError ? err.transpiledBody : '';
+          const failBody = BuildConversionFailureArtifact(m.SourceFile, msg, preserved);
+          // Same "never clobber on re-run" guard as the normal write path — a human may have
+          // started hand-authoring the file from a prior failed run; don't overwrite their work.
+          if (!flags['dry-run'] && !fs.existsSync(failPath)) {
+            fs.writeFileSync(failPath, failBody);
+          }
+          gapReport.push({
+            sourceFile: m.SourceFile,
+            outputFile: failName,
+            status: 'conversion-failed',
+            handProcedural: [],
+            unhandled: [{ kind: 'CONVERSION-ERROR', snippet: msg.slice(0, 300) }],
+          });
+          withUnhandled.push({ file: m.SourceFile, count: 1 });
+          halted = { file: m.SourceFile, reason: msg };
+          break;
+        }
       }
 
       warnings.push(...result.warnings);
@@ -896,11 +1547,11 @@ export default class MigrateConvert extends Command {
   }
 
   /**
-   * Construct the AST transpiler with the cross-file BIT/BOOLEAN column registry
-   * collected from the baselines (they declare the core tables, e.g. User.IsActive),
-   * so per-file transpiles can coerce 1/0 → TRUE/FALSE in seed INSERTs that target
-   * tables defined outside the migration being converted. Fails fast with install
-   * guidance when Python/sqlglot is unavailable.
+   * Construct the AST transpiler together with a version-aware incremental schema cursor.
+   * Before transpiling each migration `targetFile`, `advanceRegistryBefore(targetFile)` applies
+   * deltas from the latest baseline and every prior migration strictly older than `targetFile`
+   * (across sibling era folders up to `sourceDir`), so future DROP/CREATE/ALTER changes never
+   * bleed backward into earlier migrations.
    */
   private async buildTranspiler(sourceDir: string, timeoutMs?: number): Promise<MJPostgresTranspiler> {
     const probe = new MJPostgresTranspiler({ timeoutMs });
@@ -910,28 +1561,128 @@ export default class MigrateConvert extends Command {
       this.error(err instanceof Error ? err.message : String(err));
     }
 
-    // Only the LATEST baseline (across sibling v* era folders when applicable) feeds the
-    // cross-file BIT registry. A baseline is a full cumulative schema snapshot, so the newest one
-    // already contains every current table's BIT columns; older baselines only add stale/dropped
-    // columns. Collecting from ALL baselines both (a) bloats the registry with dead entries and
-    // (b) — since it is passed to the sqlglot subprocess as the MJ_EXTRA_BIT_COLS *environment
-    // variable* — pushes past the OS single-arg/env limit (Linux MAX_ARG_STRLEN, 128 KB)
-    // once enough baselines accumulate, making every spawn fail with `spawn E2BIG`.
-    // (Threshold first crossed at v5.46: 5 baselines = 4060 entries ≈ 134 KB. Latest
-    // baseline alone ≈ 1023 entries ≈ 34 KB.)
-    const latestBaseline = FindLatestBaselineAcrossEras(sourceDir);
-    const bitColumns: BitColumnRef[] = [];
-    if (latestBaseline) {
-      try {
-        const cols = await probe.collectBitColumns(fs.readFileSync(latestBaseline.FullPath, 'utf8'));
-        bitColumns.push(...cols);
-      } catch (err) {
-        // A baseline that fails bit-column collection degrades 1/0→TRUE/FALSE
-        // coercion for tables it declares — warn loudly, don't proceed silently.
-        this.warn(`Bit-column collection failed for ${latestBaseline.File}: ${err instanceof Error ? err.message : String(err)}`);
-      }
+    const state = await CollectPriorMigrationColumnState(sourceDir, probe, (msg) => this.warn(msg));
+    const nonBits = state.GetNonBitColumns();
+    const numerics = state.GetNumericColumns();
+    const tableCols = state.GetTableColumns();
+    return new MJPostgresTranspiler({
+      extraBitColumns: state.GetBitColumns(),
+      ...(nonBits.length > 0 ? { extraNonBitColumns: nonBits } : {}),
+      ...(numerics.length > 0 ? { extraNumericColumns: numerics } : {}),
+      ...(tableCols.length > 0 ? { ExtraTableColumns: tableCols } : {}),
+      timeoutMs,
+    });
+  }
+
+  private async buildIncrementalTranspiler(
+    sourceDir: string,
+    timeoutMs?: number,
+    initialTargetFile?: string,
+    defaultSchema?: string,
+    coreSchema?: string,
+  ): Promise<{
+    transpiler: MJPostgresTranspiler;
+    advanceRegistryBefore: (targetFile: string) => Promise<void>;
+    getRegistryErrors: () => ReadonlyArray<RegistryErrorEntry>;
+  }> {
+    const probe = new MJPostgresTranspiler({ timeoutMs, defaultSchema, coreSchema });
+    try {
+      await probe.preflight();
+    } catch (err) {
+      this.error(err instanceof Error ? err.message : String(err));
     }
-    return new MJPostgresTranspiler({ extraBitColumns: bitColumns, timeoutMs });
+
+    // L2: Index the migration timeline once per invocation instead of rescanning and re-sorting
+    // the era directories on every target migration.
+    const timelineIndex = CreateSchemaTimelineIndex(sourceDir);
+    let timeline = timelineIndex.GetSourcesBefore(initialTargetFile);
+    let loadedBaselineFile = timeline[0]?.IsBaseline ? timeline[0].File : '';
+    let state = new MigrationSchemaColumnState({ DefaultSchema: defaultSchema, CoreSchema: coreSchema });
+    let cursor = 0;
+
+    const applyEntry = async (entry: OrderedMigrationSource): Promise<boolean> => {
+      const content = fs.readFileSync(entry.FullPath, 'utf8');
+      if (!entry.IsBaseline && !containsTableDdl(content)) {
+        return false;
+      }
+      try {
+        if (typeof probe.CollectColumnDeltas === 'function') {
+          const deltas = await probe.CollectColumnDeltas(content, { DefaultSchema: defaultSchema, CoreSchema: coreSchema });
+          if (deltas.length > 0) {
+            state.ApplyDeltas(deltas);
+            return true;
+          }
+          return false;
+        }
+        state.AddBitColumns(await probe.collectBitColumns(content, { DefaultSchema: defaultSchema, CoreSchema: coreSchema }));
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        state.RecordFailedSource(entry.File, msg);
+        this.warn(`Bit-column collection failed for ${entry.File}: ${msg}`);
+        return false;
+      }
+    };
+
+    // Seed the eligible prior baseline (`< initialTargetFile` when provided) upfront so bake mode
+    // starts with baseline columns without ever inheriting a newer baseline like `B9` for `V8` or
+    // double-extracting a baseline that is itself the conversion target.
+    if (
+      timeline.length > 0 &&
+      timeline[0].IsBaseline &&
+      (!initialTargetFile || CompareMigrationFileNames(timeline[0].File, initialTargetFile) < 0)
+    ) {
+      cursor = 1;
+      await applyEntry(timeline[0]);
+    }
+
+    const initNonBits = state.GetNonBitColumns();
+    const initNumerics = state.GetNumericColumns();
+    const initTableCols = state.GetTableColumns();
+    const transpiler = new MJPostgresTranspiler({
+      extraBitColumns: state.GetBitColumns(),
+      ...(initNonBits.length > 0 ? { extraNonBitColumns: initNonBits } : {}),
+      ...(initNumerics.length > 0 ? { extraNumericColumns: initNumerics } : {}),
+      ...(initTableCols.length > 0 ? { ExtraTableColumns: initTableCols } : {}),
+      timeoutMs,
+      defaultSchema,
+      coreSchema,
+    });
+
+    const advanceRegistryBefore = async (targetFile: string): Promise<void> => {
+      const targetTimeline = timelineIndex.GetSourcesBefore(targetFile);
+      const targetBaseline = targetTimeline[0]?.IsBaseline ? targetTimeline[0].File : '';
+      let changed = false;
+
+      if (targetBaseline !== loadedBaselineFile) {
+        timeline = targetTimeline;
+        loadedBaselineFile = targetBaseline;
+        state = new MigrationSchemaColumnState({ DefaultSchema: defaultSchema, CoreSchema: coreSchema });
+        cursor = 0;
+        changed = true;
+      }
+
+      while (cursor < timeline.length) {
+        const entry = timeline[cursor];
+        if (CompareMigrationFileNames(entry.File, targetFile) >= 0) {
+          break;
+        }
+        cursor++;
+        if (await applyEntry(entry)) {
+          changed = true;
+        }
+      }
+      if (changed) {
+        transpiler.SetExtraColumnTypes(
+          state.GetBitColumns(),
+          state.GetNonBitColumns(),
+          state.GetNumericColumns(),
+          state.GetTableColumns(),
+        );
+      }
+    };
+
+    return { transpiler, advanceRegistryBefore, getRegistryErrors: () => state.FailedSources };
   }
 
   /**
@@ -948,7 +1699,11 @@ export default class MigrateConvert extends Command {
     transpiler: MJPostgresTranspiler,
     schema: string,
     coreSchema: string,
-  ): Promise<{ baker: IncrementalBaker; refreshBitColumns: () => Promise<void> }> {
+  ): Promise<{
+    baker: IncrementalBaker;
+    refreshBitColumns: () => Promise<void>;
+    hasLiveCatalogSnapshot: () => boolean;
+  }> {
     const { RunCodeGenBase, SQLCodeGenBase, PostgreSQLCodeGenProvider, initializeConfig, dbPlatform, configInfo } = await import('@memberjunction/codegen-lib');
 
     if (dbPlatform() !== 'postgresql') {
@@ -987,27 +1742,102 @@ export default class MigrateConvert extends Command {
     // run, so it warns loudly instead of aborting.
     // The catalog is read again after every applied migration (#6348): a column a migration in this
     // run adds is boolean in the working DB from then on, and a later file's view compares it.
+    const PG_NUMERIC_CATALOG_TYPES = new Set([
+      'smallint', 'integer', 'bigint', 'numeric', 'decimal', 'real', 'double precision', 'money',
+    ]);
+    let liveCatalogAuthoritative = false;
     const refreshBitColumns = async (initial: boolean): Promise<void> => {
       try {
-        // `CodeGenConnection.query` takes SQL only — no parameter array — so the two schema names are
-        // inlined as literals. They are configuration identifiers rather than user input, and are
-        // escaped by doubling any single quote so a schema name cannot terminate the literal.
-        const schemaList = [...new Set([coreSchema, schema])].map((n) => `'${n.replaceAll("'", "''")}'`).join(', ');
+        // M26: Query PostgreSQL's `information_schema.columns` using the exact physical
+        // schema spelling (`NormalizePgPhysicalSchemaName` folds unquoted simple names like
+        // `AppData` -> `appdata` while preserving exact case for quoted schemas like `Sales-West`
+        // or `ORDER`).
+        const physicalCore = NormalizePgPhysicalSchemaName(coreSchema);
+        const physicalTarget = NormalizePgPhysicalSchemaName(schema);
+        const physicalSchemas = [...new Set([physicalCore, physicalTarget])];
+        const schemaList = physicalSchemas.map((n) => `'${n.replaceAll("'", "''")}'`).join(', ');
         const { recordset } = await ds.connection.query(
-          `SELECT table_name, column_name
+          `SELECT table_schema, table_name, column_name, data_type, ordinal_position
              FROM information_schema.columns
-            WHERE data_type = 'boolean' AND table_schema IN (${schemaList})`,
+            WHERE table_schema IN (${schemaList})
+            ORDER BY table_schema, table_name, ordinal_position`,
         );
-        // The dialect's registry keys are LOWERCASED [table, column] pairs.
-        const catalogBitCols: BitColumnRef[] = recordset.map((r) => [
-          String(r.table_name).toLowerCase(),
-          String(r.column_name).toLowerCase(),
+        // Authoritatively replace the snapshot for both target schemas and their Flyway sentinel
+        // aliases (including non-boolean, numeric, and ordered original-case table columns) so
+        // altered/dropped BIT columns never linger in the registry across migrations.
+        const managedSchemas = new Set<string>([
+          '',
+          coreSchema.toLowerCase(),
+          schema.toLowerCase(),
+          physicalCore.toLowerCase(),
+          physicalTarget.toLowerCase(),
+          '__mj_flyway_default_schema__',
+          '__mj_flyway_mjschema__',
         ]);
-        transpiler.addExtraBitColumns(catalogBitCols);
+        const catalogBitCols: BitColumnRef[] = [];
+        const catalogNonBitCols: BitColumnRef[] = [];
+        const catalogNumericCols: BitColumnRef[] = [];
+        const tableOrderMap = new Map<string, { Schema: string; Table: string; Columns: string[] }>();
+        const pushWithAliases = (bucket: BitColumnRef[], rawSchema: string, t: string, c: string): void => {
+          const s = rawSchema.toLowerCase();
+          bucket.push([t, c, s]);
+          if (rawSchema === physicalTarget) {
+            bucket.push([t, c, '__mj_flyway_default_schema__']);
+          }
+          if (rawSchema === physicalCore) {
+            bucket.push([t, c, '__mj_flyway_mjschema__']);
+          }
+        };
+        const recordOrderedCol = (s: string, t: string, origCol: string): void => {
+          const key = `${s}\0${t}`;
+          let entry = tableOrderMap.get(key);
+          if (!entry) {
+            entry = { Schema: s, Table: t, Columns: [] };
+            tableOrderMap.set(key, entry);
+          }
+          entry.Columns.push(origCol);
+        };
+        for (const r of recordset) {
+          const rawS = String(r.table_schema);
+          const sLow = rawS.toLowerCase();
+          const t = String(r.table_name).toLowerCase();
+          const origC = String(r.column_name);
+          const c = origC.toLowerCase();
+          const dt = String(r.data_type ?? '').toLowerCase();
+          recordOrderedCol(sLow, t, origC);
+          if (rawS === physicalTarget) {
+            recordOrderedCol('__mj_flyway_default_schema__', t, origC);
+          }
+          if (rawS === physicalCore) {
+            recordOrderedCol('__mj_flyway_mjschema__', t, origC);
+          }
+          if (dt === 'boolean') {
+            pushWithAliases(catalogBitCols, rawS, t, c);
+          } else {
+            pushWithAliases(catalogNonBitCols, rawS, t, c);
+            if (PG_NUMERIC_CATALOG_TYPES.has(dt)) {
+              pushWithAliases(catalogNumericCols, rawS, t, c);
+            }
+          }
+        }
+        const catalogTableCols: TableColumnOrderRef[] = [...tableOrderMap.values()].map((e) => [
+          e.Table,
+          e.Columns,
+          e.Schema,
+        ]);
+        transpiler.ReplaceSchemaColumnTypes(
+          managedSchemas,
+          catalogBitCols,
+          catalogNonBitCols,
+          catalogNumericCols,
+          catalogTableCols,
+        );
+        liveCatalogAuthoritative = recordset.length > 0;
         if (initial && catalogBitCols.length === 0) {
           this.warn('No boolean columns found in the working database — bit/boolean coercion will rely on the baseline registry alone.');
         }
       } catch (err) {
+        liveCatalogAuthoritative = false;
         this.warn(
           `Could not read boolean columns from the working database (${err instanceof Error ? err.message : String(err)}). ` +
             'Seed INSERT/UPDATE values targeting core boolean columns may not be coerced.',
@@ -1069,16 +1899,11 @@ export default class MigrateConvert extends Command {
           .map((n) => ds.provider.EntityByName(n)?.ID)
           .filter((id): id is string => typeof id === 'string');
         if (ids.length === 0) return [];
-        const lit = (v: string) => `'${v.replaceAll("'", "''")}'`;
         const support = new PostgreSQLCodeGenProvider().getMetadataSupportObjectsSQL(coreSchema);
         if (support) await ds.connection.query(support);
+        const queries = BuildFieldDefaultSyncQueries(coreSchema, ids, configInfo.excludeSchemas ?? []);
         const snapshot = async (): Promise<EntityFieldDefault[]> => {
-          const { recordset } = await ds.connection.query(
-            `SELECT f."ID", e."Name" AS "EntityName", f."Name" AS "FieldName", f."DefaultValue"
-               FROM ${coreSchema}."EntityField" f JOIN ${coreSchema}."Entity" e ON e."ID" = f."EntityID"
-              WHERE f."EntityID" IN (${ids.map(lit).join(', ')})
-              ORDER BY e."Name", f."Sequence"`,
-          );
+          const { recordset } = await ds.connection.query(queries.SnapshotQuery);
           return recordset.map((r) => ({
             ID: String(r.ID),
             EntityName: String(r.EntityName),
@@ -1087,14 +1912,15 @@ export default class MigrateConvert extends Command {
           }));
         };
         const before = await snapshot();
-        const excluded = (configInfo.excludeSchemas ?? []).join(',');
-        await ds.connection.query(
-          `SELECT * FROM ${coreSchema}."spUpdateExistingEntityFieldsFromSchema"(${lit(excluded)}, ${lit(ids.join(','))})`,
-        );
+        await ds.connection.query(queries.SyncQuery);
         return DiffFieldDefaults(before, await snapshot());
       },
     };
-    return { baker: new IncrementalBaker({ transpiler, db, schema, coreSchema }), refreshBitColumns: () => refreshBitColumns(false) };
+    return {
+      baker: new IncrementalBaker({ transpiler, db, schema, coreSchema }),
+      refreshBitColumns: () => refreshBitColumns(false),
+      hasLiveCatalogSnapshot: () => liveCatalogAuthoritative,
+    };
   }
 
   /**
@@ -1177,7 +2003,7 @@ export default class MigrateConvert extends Command {
   ): Array<{ SourceFile: string; OutputFile: string }> {
     const allSourceFiles = fs.readdirSync(sourceDir)
       .filter((f: string) => f.endsWith('.sql') && !f.endsWith('.pg.sql') && !f.endsWith('.pg-only.sql'))
-      .sort();
+      .sort(CompareMigrationFileNames);
 
     if (specificFile && !allSourceFiles.includes(specificFile)) {
       this.error(`--file ${specificFile} not found in ${sourceDir}`);

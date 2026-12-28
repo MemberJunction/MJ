@@ -64,7 +64,7 @@ import {
     type TaskSecurityEnvelope,
     type HumanTaskRaiseResult,
 } from '@memberjunction/ai-core-plus';
-import { AssertRunViewNotTruncated, BaseEntity, type BaseEntityEvent, DatabaseProviderBase, IMetadataProvider, IRunQueryProvider, IsAccessDenied, IsConstraintViolation, IsTaskGraphIsolationLevel, LimitsConfigResolver, LogError, LogStatus, LogWarning, type MJLimitsOverride, RunView, ServerOperationScopeManager, type TaskGraphIsolationLevel, UserInfo, ValidateDecisionReadResult } from '@memberjunction/core';
+import { AssertRunViewNotTruncated, BaseEntity, type BaseEntityEvent, DatabaseProviderBase, type EntityTransactionScope, IMetadataProvider, IRunQueryProvider, IsAccessDenied, IsConstraintViolation, IsTaskGraphIsolationLevel, LimitsConfigResolver, LogError, LogStatus, LogWarning, type MJLimitsOverride, RunInEntityTransaction, RunView, ServerOperationScopeManager, type TaskGraphIsolationLevel, UserInfo, ValidateDecisionReadResult } from '@memberjunction/core';
 import { EscapeSQLString, GroupByUUID, IShutdownable, IndexByUUID, IsValidUUID, MJEventType, MJGlobal, NormalizeUUID, ShutdownRegistry, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { createHash } from 'node:crypto';
 import { RunAuthorizedTaskAction } from './action-context';
@@ -258,6 +258,62 @@ function asRunQueryProvider(provider: IMetadataProvider): IRunQueryProvider | un
     const candidate = provider as unknown as Partial<IRunQueryProvider>;
     return typeof candidate.RunQuery === 'function' ? (candidate as IRunQueryProvider) : undefined;
 }
+
+type SqlProbeProvider = IMetadataProvider &
+    Pick<DatabaseProviderBase, 'PlatformKey' | 'MJCoreSchemaName' | 'ExecuteSQL'>;
+
+function isSqlProbeProvider(provider: IMetadataProvider): provider is SqlProbeProvider {
+    return (
+        'PlatformKey' in provider &&
+        typeof provider.PlatformKey === 'string' &&
+        'MJCoreSchemaName' in provider &&
+        typeof provider.MJCoreSchemaName === 'string' &&
+        'ExecuteSQL' in provider &&
+        typeof provider.ExecuteSQL === 'function'
+    );
+}
+
+type SqlExecutableProvider = SqlProbeProvider & Pick<DatabaseProviderBase, 'Dialect'>;
+
+function isSqlExecutableProvider(provider: IMetadataProvider): provider is SqlExecutableProvider {
+    return (
+        isSqlProbeProvider(provider) &&
+        'Dialect' in provider &&
+        provider.Dialect !== null &&
+        typeof provider.Dialect === 'object'
+    );
+}
+
+type TransactionCapableProvider = IMetadataProvider & {
+    SupportsEntityTransactions: true;
+    BeginEntityTransaction(): Promise<EntityTransactionScope>;
+};
+
+function asTransactionCapableProvider(provider: IMetadataProvider): TransactionCapableProvider | undefined {
+    if (
+        'SupportsEntityTransactions' in provider &&
+        provider.SupportsEntityTransactions === true &&
+        'BeginEntityTransaction' in provider &&
+        typeof provider.BeginEntityTransaction === 'function'
+    ) {
+        return provider as TransactionCapableProvider;
+    }
+    return undefined;
+}
+
+/** Continuation delivery deferred until the pass/sweep provider has been released (M5). */
+type PendingContinuationDelivery = {
+    ParentID: string;
+    Mode: 'message' | 'reinvoke';
+    ReinvokeRefusal: string | null;
+    Params: TaskContinuationParams;
+};
+
+/** Guard coordinating claim liveness & heartbeat drain around pause/retry transitions (H4). */
+type ClaimTransitionGuard = {
+    IsStillAuthorized: () => boolean;
+    StopAndDrainHeartbeat: () => Promise<void>;
+};
 
 /**
  * True when a task's `InputPayload` is a well-formed name → value object, or absent entirely.
@@ -707,14 +763,18 @@ export class TaskGraphDispatcher implements IShutdownable {
      */
     private readonly undeliverableDeferredToPeer = new UUIDMap<{ CompletedAt: Date }>();
 
-    /** Live claim heartbeats by task ID, so the drain can silence the ones it gives up waiting for. */
-    private readonly heartbeats = new Map<string, ReturnType<typeof setInterval>>();
+    /** Live claim heartbeats by task ID and owning generation, so timed-out drain cleanup silences only retired generations. */
+    private readonly heartbeats = new Map<string, { handle: ReturnType<typeof setInterval>; generation: number }>();
 
-    /** Latched once the drain has given up waiting, so a late arrival does not re-register. */
-    private heartbeatsPurged = false;
+    /** Generation at or below which timed-out tasks must keep their heartbeats silenced (-1 = none). */
+    private purgedBeforeGeneration = -1;
     private readonly conditionEvaluator: DispatcherConditionEvaluator;
 
     private running = false;
+    /** Monotonic run generation incremented on each Start(); retired only after a timed-out Stop() drain. */
+    private lifecycleGeneration = 0;
+    /** Monotonic stop sequence incremented synchronously on EVERY Stop() call to cancel queued Start()s. */
+    private stopSeq = 0;
     private pollTimer: ReturnType<typeof setInterval> | null = null;
     private reconcileTimer: ReturnType<typeof setInterval> | null = null;
     private unregisterKick: (() => void) | null = null;
@@ -728,7 +788,9 @@ export class TaskGraphDispatcher implements IShutdownable {
     private readonly idleGraphs: IdleGraphBackoff;
     /** Tasks this instance is currently executing — bounds concurrency and drives heartbeats. */
     private readonly inFlight = new Set<string>();
-    /** Guards against a slow poll overlapping the next tick. */
+    /** Unique token for the currently active poll pass in the current generation, or null when idle. */
+    private activePollToken: symbol | null = null;
+    /** Guards against a slow poll overlapping the next tick (mirrors activePollToken !== null). */
     private polling = false;
 
     /**
@@ -740,6 +802,46 @@ export class TaskGraphDispatcher implements IShutdownable {
      * keeps writing.
      */
     private activePasses = 0;
+
+    /** In-flight startup sequence tracked so `Stop()` can await startup completion before returning. */
+    private startupPromise: Promise<void> | null = null;
+    /** In-flight stop sequence tracked so `Start()` serializes after an overlapping `Stop()`. */
+    private stopPromise: Promise<void> | null = null;
+    /** Auxiliary drain callbacks (e.g. startup notification recovery) awaited during `Stop()`. */
+    private readonly shutdownParticipants = new Set<() => Promise<void>>();
+
+    /** True while the dispatcher is actively running (false once `Stop()` has been invoked). */
+    public get IsRunning(): boolean {
+        return this.running;
+    }
+
+    /**
+     * Registers an auxiliary async cleanup/drain callback tied directly to this dispatcher's
+     * {@link Stop} lifecycle so callers (such as background startup recovery) cannot miss a
+     * `ShutdownRegistry.ShutdownAll()` snapshot. Returns an unregister function.
+     */
+    public RegisterShutdownParticipant(drain: () => Promise<void>): () => void {
+        this.shutdownParticipants.add(drain);
+        return () => {
+            this.shutdownParticipants.delete(drain);
+        };
+    }
+
+    /**
+     * Releases a minted provider safely: catches BOTH synchronous throws and async rejections from
+     * custom `ProviderFactory.ReleaseProvider` implementations so `finally` blocks never skip
+     * dispatcher state cleanup (`polling`, `activePasses`, `heartbeats`).
+     */
+    private async safeReleaseProvider(provider: IMetadataProvider | null | undefined): Promise<void> {
+        if (!provider || typeof this.providerFactory.ReleaseProvider !== 'function') {
+            return;
+        }
+        try {
+            await this.providerFactory.ReleaseProvider(provider);
+        } catch {
+            // Best-effort cleanup: provider release failures are isolated from caller cleanup.
+        }
+    }
 
     /** Graph → owning user, from the parent's durable metadata. Ownership never changes, so this never goes stale. */
     private readonly ownerByParentID = new Map<string, string | null>();
@@ -1031,15 +1133,20 @@ export class TaskGraphDispatcher implements IShutdownable {
      * alternative is discovering it one refused claim at a time, in a log line that reads like a lost
      * race. Never throws — a dispatcher that cannot probe should still start and try.
      */
+    private isGenerationRetired(generation: number): boolean {
+        return generation <= this.purgedBeforeGeneration;
+    }
+
     private async probeClaimPermission(): Promise<void> {
+        let provider: IMetadataProvider | null = null;
         try {
-            const db = (await this.providerFactory.CreateProvider()) as unknown as DatabaseProviderBase;
+            provider = await this.providerFactory.CreateProvider();
             // sys.fn_my_permissions is SQL Server-only; on other platforms a real problem still
             // surfaces at the first claim rather than as an error-shaped line at boot.
-            if (db.PlatformKey !== 'sqlserver') return;
-            const rows = await db.ExecuteSQL<{ permission_name: string }>(
+            if (!isSqlProbeProvider(provider) || provider.PlatformKey !== 'sqlserver') return;
+            const rows = await provider.ExecuteSQL<{ permission_name: string }>(
                 `SELECT permission_name FROM sys.fn_my_permissions(` +
-                `'${db.MJCoreSchemaName}.spTaskGraphClaimTask', 'OBJECT') WHERE permission_name = 'EXECUTE'`,
+                `'${provider.MJCoreSchemaName}.spTaskGraphClaimTask', 'OBJECT') WHERE permission_name = 'EXECUTE'`,
                 [],
                 { isMutation: false, description: 'TaskGraph claim permission probe' },
                 this.contextUser,
@@ -1047,12 +1154,14 @@ export class TaskGraphDispatcher implements IShutdownable {
             if (!rows || rows.length === 0) {
                 LogError(
                     `[TaskGraphDispatcher] The database principal lacks EXECUTE on ` +
-                    `${db.MJCoreSchemaName}.spTaskGraphClaimTask, so NO task will ever be claimed. ` +
+                    `${provider.MJCoreSchemaName}.spTaskGraphClaimTask, so NO task will ever be claimed. ` +
                     `Grant the cdp_Developer or cdp_Integration role to the principal and restart.`,
                 );
             }
         } catch {
             // A probe that cannot run is not itself a fault; the claim path reports the real thing.
+        } finally {
+            await this.safeReleaseProvider(provider);
         }
     }
 
@@ -1064,7 +1173,28 @@ export class TaskGraphDispatcher implements IShutdownable {
      * up front is what turns a crash from "work stranded forever" into "work resumes".
      */
     public async Start(): Promise<void> {
-        if (this.running) return;
+        // Capture stopSeq BEFORE waiting on an in-flight Stop() so a subsequent Stop() (e.g.
+        // ShutdownRegistry.ShutdownAll() joining the same stopPromise) cancels this queued Start().
+        const requestedStopSeq = this.stopSeq;
+        while (this.stopPromise) {
+            await this.stopPromise;
+        }
+        if (this.stopSeq !== requestedStopSeq || ShutdownRegistry.Instance.IsShuttingDown) {
+            return;
+        }
+        if (this.running) {
+            if (this.startupPromise) {
+                await this.startupPromise;
+            }
+            return;
+        }
+        const generation = ++this.lifecycleGeneration;
+        const startStopSeq = this.stopSeq;
+        // Clear any polling latch left behind by a hung pass from a previous timed-out generation
+        // so the restarted generation can poll immediately, while token-scoped cleanup prevents the
+        // old pass's `finally` from clearing this generation's active poll (M4).
+        this.activePollToken = null;
+        this.polling = false;
         this.running = true;
 
         // Self-register rather than make each host remember to stop us. A dispatcher that keeps
@@ -1072,60 +1202,81 @@ export class TaskGraphDispatcher implements IShutdownable {
         // which is exactly the orphaned-claim state reconciliation exists to clean up.
         ShutdownRegistry.Instance.Register(this);
 
-        LogStatus(`[TaskGraphDispatcher] Starting as instance '${this.config.InstanceID}'.`);
-        await this.probeClaimPermission();
-        await this.Reconcile();
-        // One wide pass over graphs that reached terminal without settling, mirroring what claim
-        // reconciliation above already does for tasks. The realistic producer of a >24h-stale
-        // unsettled graph is this process having been DOWN — an outage, a long deploy — which the
-        // steady-state window cannot see and which would otherwise leave those runs parked forever.
-        // Counted as a pass (R2-13). It settles graphs, delivers continuations and can start fresh
-        // reinvoke turns, and it runs AFTER this instance registers for shutdown — so a `Stop()`
-        // landing during it used to return immediately while the sweep carried on doing all of that
-        // against a host that believed the dispatcher had stopped.
-        this.activePasses++;
-        try {
-            // Server work, like every pass: see `pollOnce`.
-            await ServerOperationScopeManager.Instance.RunAsServerWork(() => this.sweepUnsettledGraphs(UNSETTLED_STARTUP_WINDOW_HOURS));
-        } finally {
-            this.activePasses--;
-        }
+        const isCurrentGeneration = (): boolean =>
+            this.running &&
+            this.lifecycleGeneration === generation &&
+            this.stopSeq === startStopSeq &&
+            !ShutdownRegistry.Instance.IsShuttingDown;
 
-        // A `Stop()` LANDING DURING THE BOOT AWAITS MUST NOT BE UNDONE HERE (R3-4).
-        //
-        // Everything above this line is awaited — reconciliation and the counted startup sweep,
-        // which R2-13's own fix makes `Stop()` wait out. So a host that shuts down during boot
-        // drains correctly, logs "Stopped.", and returns with both timer fields null — and then
-        // this continuation ran anyway and installed both timers on the stopped instance.
-        //
-        // `pollOnce` was inert (its own `running` guard), but `Reconcile` had no such guard: it
-        // minted a provider and ran `ReleaseExpiredClaims` — a real UPDATE returning tasks to
-        // Pending — every two minutes forever, against a pool the host may have torn down. Nothing
-        // would ever call `Stop()` again, since `ShutdownRegistry.ShutdownAll` clears its items
-        // after one pass, and the intervals pinned the event loop so the process could not exit.
-        if (!this.running) {
-            LogStatus(`[TaskGraphDispatcher] Stopped during startup; not installing timers.`);
-            return;
-        }
+        const startup = (async () => {
+            LogStatus(`[TaskGraphDispatcher] Starting as instance '${this.config.InstanceID}'.`);
+            await this.probeClaimPermission();
+            if (!isCurrentGeneration()) {
+                LogStatus(`[TaskGraphDispatcher] Stopped during startup probe; skipping reconciliation and sweep.`);
+                return;
+            }
+            await this.Reconcile();
+            if (!isCurrentGeneration()) {
+                LogStatus(`[TaskGraphDispatcher] Stopped during startup reconciliation; skipping startup sweep.`);
+                return;
+            }
+            // One wide pass over graphs that reached terminal without settling, mirroring what claim
+            // reconciliation above already does for tasks. The realistic producer of a >24h-stale
+            // unsettled graph is this process having been DOWN — an outage, a long deploy — which the
+            // steady-state window cannot see and which would otherwise leave those runs parked forever.
+            // Counted as a pass (R2-13). It settles graphs, delivers continuations and can start fresh
+            // reinvoke turns, and it runs AFTER this instance registers for shutdown — so a `Stop()`
+            // landing during it used to return immediately while the sweep carried on doing all of that
+            // against a host that believed the dispatcher had stopped.
+            this.activePasses++;
+            try {
+                // Server work, like every pass: see `pollOnce`.
+                await ServerOperationScopeManager.Instance.RunAsServerWork(() => this.sweepUnsettledGraphs(UNSETTLED_STARTUP_WINDOW_HOURS));
+            } finally {
+                this.activePasses--;
+            }
 
-        this.pollTimer = setInterval(() => { void this.pollOnce(); }, this.config.PollIntervalSeconds * 1000);
-        this.unregisterKick = RegisterTaskGraphKick(() => { this.Kick(); });
-        this.unsubscribeWakeEvents = this.subscribeToWakeEvents();
-        // Do not wait a full interval for work that already exists (or is about to be submitted).
-        this.Kick();
-        this.reconcileTimer = setInterval(
-            // Guarded HERE rather than inside `Reconcile` (R3-4). The defect is a stopped
-            // instance's TIMER executing `ReleaseExpiredClaims` — a real UPDATE — forever; the
-            // public method itself stays callable, because reconciling on demand before starting is
-            // a legitimate use (IT74's crash-recovery check does exactly that) and a guard there
-            // would silently no-op it, which is the class of failure this whole effort is about.
-            () => { if (this.running) void this.Reconcile(); },
-            this.config.ReconciliationIntervalSeconds * 1000,
-        );
-        // Belt and suspenders: `Stop()` remains the real teardown, but an un-`unref`'d interval
-        // keeps the event loop alive on its own, so a leaked instance can prevent process exit.
-        this.pollTimer.unref?.();
-        this.reconcileTimer.unref?.();
+            // A `Stop()` (or a newer Start generation) LANDING DURING THE BOOT AWAITS MUST NOT BE
+            // UNDONE HERE (R3-4 / M20).
+            if (!isCurrentGeneration()) {
+                LogStatus(`[TaskGraphDispatcher] Stopped during startup; not installing timers.`);
+                return;
+            }
+
+            if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
+            if (this.reconcileTimer) { clearInterval(this.reconcileTimer); this.reconcileTimer = null; }
+            this.unregisterKick?.();
+            this.unsubscribeWakeEvents?.();
+
+            this.pollTimer = setInterval(() => {
+                if (isCurrentGeneration()) void this.pollOnce();
+            }, this.config.PollIntervalSeconds * 1000);
+            this.unregisterKick = RegisterTaskGraphKick(() => {
+                if (isCurrentGeneration()) this.Kick();
+            });
+            this.unsubscribeWakeEvents = this.subscribeToWakeEvents();
+            // Do not wait a full interval for work that already exists (or is about to be submitted).
+            this.Kick();
+            this.reconcileTimer = setInterval(
+                // Guarded HERE rather than inside `Reconcile` (R3-4). The defect is a stopped
+                // instance's TIMER executing `ReleaseExpiredClaims` — a real UPDATE — forever; the
+                // public method itself stays callable, because reconciling on demand before starting is
+                // a legitimate use (IT74's crash-recovery check does exactly that) and a guard there
+                // would silently no-op it, which is the class of failure this whole effort is about.
+                () => { if (isCurrentGeneration()) void this.Reconcile(); },
+                this.config.ReconciliationIntervalSeconds * 1000,
+            );
+            // Belt and suspenders: `Stop()` remains the real teardown, but an un-`unref`'d interval
+            // keeps the event loop alive on its own, so a leaked instance can prevent process exit.
+            this.pollTimer.unref?.();
+            this.reconcileTimer.unref?.();
+        })().finally(() => {
+            if (this.startupPromise === startup) {
+                this.startupPromise = null;
+            }
+        });
+        this.startupPromise = startup;
+        await startup;
     }
 
     /**
@@ -1152,6 +1303,17 @@ export class TaskGraphDispatcher implements IShutdownable {
      * Letting the TTL do it is the safer failure mode.
      */
     public async Stop(): Promise<void> {
+        // Increment stopSeq synchronously on EVERY Stop() call (even when joining an active stopPromise)
+        // so any Start() queued behind the first Stop() is invalidated by global shutdown.
+        this.stopSeq++;
+        if (this.stopPromise) {
+            await this.stopPromise;
+            return;
+        }
+        // Stop accepting new work immediately, while preserving lifecycleGeneration so in-flight
+        // tasks keep renewing their leases throughout the graceful drain window (H8). Only tasks
+        // still running AFTER the drain deadline expires have their generation retired (H9).
+        const stopGeneration = this.lifecycleGeneration;
         this.running = false;
         this.unregisterKick?.();
         this.unregisterKick = null;
@@ -1160,36 +1322,106 @@ export class TaskGraphDispatcher implements IShutdownable {
         if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
         if (this.reconcileTimer) { clearInterval(this.reconcileTimer); this.reconcileTimer = null; }
 
-        // Short poll interval: a pass is usually milliseconds from done, and the old 250ms granularity
-        // was most of the cost of stopping a dispatcher that had nothing left to do.
-        const deadline = Date.now() + STOP_DRAIN_TIMEOUT_MS;
-        while ((this.activePasses > 0 || this.inFlight.size > 0) && Date.now() < deadline) {
-            await new Promise((r) => setTimeout(r, 25));
-        }
-        if (this.inFlight.size > 0) {
-            // The promise in this message was FALSE while the process lived (R2-13): each in-flight
-            // task heartbeats its own claim on its own timer, so an over-drain task renewed its lease
-            // indefinitely and the claim never expired — reconciliation could not reclaim the work,
-            // and the host's shutdown was waiting on something that had stopped being reclaimable.
-            // Stopping the heartbeats makes the sentence true. The task itself keeps running; its
-            // completion write is guarded on still owning the claim, so if another instance reclaims
-            // the task in the meantime, the abandoned executor's result is refused rather than raced.
-            // Latched, because the purge RACES the registration it is purging (C5). A task stalled
-            // in its two pre-heartbeat awaits — creating a provider, loading the row — registers
-            // AFTER this line and would renew its claim for the rest of the process's life, which is
-            // exactly the state the drain timeout means to end, under exactly the database duress
-            // that causes drain timeouts in the first place.
-            this.heartbeatsPurged = true;
-            for (const stop of this.heartbeats.values()) clearInterval(stop);
-            this.heartbeats.clear();
-            LogError(`[TaskGraphDispatcher] Stopped with ${this.inFlight.size} task(s) still in flight; their claims will now expire.`);
-        }
-        if (this.activePasses > 0) {
-            // Loud, because from here on this instance writes to a database the host believes it has
-            // finished with — the precise shape that produced connection-state errors downstream.
-            LogError(`[TaskGraphDispatcher] Stopped with ${this.activePasses} pass(es) still running; their writes may land after shutdown.`);
-        }
-        LogStatus(`[TaskGraphDispatcher] Stopped.`);
+        const stopWork = (async () => {
+            // Short poll interval: a pass is usually milliseconds from done, and the old 250ms granularity
+            // was most of the cost of stopping a dispatcher that had nothing left to do.
+            const deadline = Date.now() + STOP_DRAIN_TIMEOUT_MS;
+            if (this.startupPromise) {
+                const remaining = Math.max(0, deadline - Date.now());
+                let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+                try {
+                    await Promise.race([
+                        this.startupPromise.catch(() => undefined),
+                        new Promise<void>((resolve) => {
+                            timeoutHandle = setTimeout(resolve, remaining);
+                        }),
+                    ]);
+                } finally {
+                    if (timeoutHandle) clearTimeout(timeoutHandle);
+                }
+            }
+            while ((this.activePasses > 0 || this.inFlight.size > 0) && Date.now() < deadline) {
+                await new Promise((r) => setTimeout(r, 25));
+            }
+            if (this.inFlight.size > 0) {
+                // Retire ONLY tasks from stopGeneration or earlier; a subsequent Start() advances
+                // lifecycleGeneration past purgedBeforeGeneration so new tasks keep heartbeating (H9).
+                this.purgedBeforeGeneration = Math.max(this.purgedBeforeGeneration, stopGeneration);
+                for (const [hbTaskID, entry] of [...this.heartbeats.entries()]) {
+                    if (entry.generation <= stopGeneration) {
+                        clearInterval(entry.handle);
+                        this.heartbeats.delete(hbTaskID);
+                    }
+                }
+                LogError(`[TaskGraphDispatcher] Stopped with ${this.inFlight.size} task(s) still in flight; their claims will now expire.`);
+            }
+            if (this.activePasses > 0) {
+                // Loud, because from here on this instance writes to a database the host believes it has
+                // finished with — the precise shape that produced connection-state errors downstream.
+                LogError(`[TaskGraphDispatcher] Stopped with ${this.activePasses} pass(es) still running; their writes may land after shutdown.`);
+            }
+            // Drain auxiliary shutdown participants tied to this dispatcher (e.g. startup notification recovery).
+            if (this.shutdownParticipants.size > 0) {
+                const participants = [...this.shutdownParticipants];
+                const remaining = Math.max(0, deadline - Date.now());
+                let participantTimeout: ReturnType<typeof setTimeout> | null = null;
+                try {
+                    await Promise.race([
+                        Promise.all(
+                            participants.map((drain) =>
+                                Promise.resolve()
+                                    .then(() => drain())
+                                    .catch((err) => {
+                                        LogError(
+                                            `[TaskGraphDispatcher] Shutdown participant threw (ignored): ${
+                                                err instanceof Error ? err.message : String(err)
+                                            }`,
+                                        );
+                                    }),
+                            ),
+                        ).then(() => undefined),
+                        new Promise<void>((resolve) => {
+                            participantTimeout = setTimeout(resolve, remaining);
+                        }),
+                    ]);
+                } finally {
+                    if (participantTimeout) clearTimeout(participantTimeout);
+                }
+            }
+            // Drain any observer with async per-graph work (e.g. WorkflowEnrollmentTaskGraphObserver)
+            // so queued TaskStarted/GraphSettled enrollment writes finish before shutdown returns.
+            // Wrap in Promise.resolve().then(...) so synchronous throws inside Drain() are caught too.
+            if (typeof this.observer?.Drain === 'function') {
+                const observerRef = this.observer;
+                const remaining = Math.max(0, deadline - Date.now());
+                let drainTimeout: ReturnType<typeof setTimeout> | null = null;
+                try {
+                    await Promise.race([
+                        Promise.resolve()
+                            .then(() => observerRef.Drain?.())
+                            .catch((err) => {
+                                LogError(
+                                    `[TaskGraphDispatcher] Observer Drain threw (ignored): ${
+                                        err instanceof Error ? err.message : String(err)
+                                    }`,
+                                );
+                            }),
+                        new Promise<void>((resolve) => {
+                            drainTimeout = setTimeout(resolve, remaining);
+                        }),
+                    ]);
+                } finally {
+                    if (drainTimeout) clearTimeout(drainTimeout);
+                }
+            }
+            LogStatus(`[TaskGraphDispatcher] Stopped.`);
+        })().finally(() => {
+            if (this.stopPromise === stopWork) {
+                this.stopPromise = null;
+            }
+        });
+        this.stopPromise = stopWork;
+        await stopWork;
     }
 
     /** Name shown in the shutdown drain log. */
@@ -1275,6 +1507,8 @@ export class TaskGraphDispatcher implements IShutdownable {
             await this.announceReclaims(provider, released);
         } catch (e) {
             LogError(`[TaskGraphDispatcher] Reconciliation failed: ${e instanceof Error ? e.message : String(e)}`);
+        } finally {
+            await this.safeReleaseProvider(provider);
         }
     }
 
@@ -1363,20 +1597,32 @@ export class TaskGraphDispatcher implements IShutdownable {
     private async runPass(): Promise<void> {
         if (!this.running || this.polling) return;
 
+        // Capture generation, stop sequence, and a per-pass token BEFORE the first await so a
+        // slow pre-stop scan resolving after restart cannot capture the new generation, claim
+        // stale candidates, or clear the new generation's `polling` latch (M4).
+        const pollGeneration = this.lifecycleGeneration;
+        const pollStopSeq = this.stopSeq;
+        const pollToken = Symbol('TaskGraphDispatcher.poll');
+        const isCurrentPoll = (): boolean =>
+            this.running &&
+            this.lifecycleGeneration === pollGeneration &&
+            this.stopSeq === pollStopSeq &&
+            this.activePollToken === pollToken;
+
+        this.activePollToken = pollToken;
         this.polling = true;
         this.activePasses++;
         // One pass, one read of each graph's debug state — see `readDebugState`.
         this.debugStateByGraph.clear();
         const passNumber = ++this.passCounter;
+        let provider: IMetadataProvider | null = null;
+        const pendingDeliveries: PendingContinuationDelivery[] = [];
         try {
-            const provider = await this.providerFactory.CreateProvider();
-            // `running` is re-read after every await from here on. The entry check above only proves
-            // the dispatcher was live when the tick fired; each await is a point where `Stop` can
-            // land, and a stopped instance must neither mutate graph state nor take new work. Left
-            // unchecked, a stopped dispatcher goes on to roll up graphs (emitting GraphSettled to an
-            // observer nobody is listening to any more) and to claim tasks it will never run — which
-            // then sit claimed until their lease expires.
-            if (!this.running) return;
+            provider = await this.providerFactory.CreateProvider();
+            // `isCurrentPoll()` is re-checked after every await from here on. The entry check above
+            // only proves this generation was live when the tick fired; each await is a point where
+            // `Stop` (and even a subsequent `Start`) can land.
+            if (!isCurrentPoll()) return;
 
             // SETTLEMENT IS NOT GATED ON CAPACITY (R2-11).
             //
@@ -1388,7 +1634,8 @@ export class TaskGraphDispatcher implements IShutdownable {
             // two were the same line of code.
             //
             // Only CLAIMING consumes capacity, because only claiming starts work.
-            const activeGraphs = await this.propagateAndRollup(provider);
+            const activeGraphs = await this.propagateAndRollup(provider, undefined, pendingDeliveries);
+            if (!isCurrentPoll()) return;
 
             const capacity = this.config.MaxConcurrentTasks - this.inFlight.size;
             if (capacity <= 0) {
@@ -1396,25 +1643,17 @@ export class TaskGraphDispatcher implements IShutdownable {
                 return;
             }
 
-            // The rollup above can take seconds, and `Stop()` may have been called during it. Claiming
-            // now would start work the process has already decided to abandon — the claim then sits
-            // until its TTL expires and another instance reclaims it. Settling first and checking
-            // here is the right order: bookkeeping for finished work always completes, new work never
-            // starts after the decision to stop.
-            if (!this.running) return;
-
             const { tasks: candidates, stats } = await this.findClaimableTasks(provider, capacity, activeGraphs);
+            if (!isCurrentPoll()) return;
+
             const claimedByGraph = new Map<string, number>();
             // The claim scan stops at `capacity`, so a full wave may have left eligible work unscanned.
             let claimScanFinished = candidates.length < capacity;
             for (const candidate of candidates) {
                 const task = candidate.taskEntity;
-                // Re-checked EVERY iteration, not once before the loop (R2-13). Claiming is itself
-                // awaited, so a multi-task wave can straddle a `Stop`; and `findClaimableTasks` loads
-                // and resolves every active graph, so the scan before this loop can run for seconds.
-                // Unchecked, a shutting-down process takes ownership of work it is about to abandon,
-                // manufacturing the orphaned claims reconciliation exists to clean up.
-                if (!this.running) break;
+                // Re-checked EVERY iteration, not once before the loop (R2-13 / M4). Claiming is
+                // itself awaited, so a multi-task wave can straddle a `Stop` or restart.
+                if (!isCurrentPoll()) break;
                 if (this.inFlight.size >= this.config.MaxConcurrentTasks) break;
                 const candidateGraphID = task.ParentID ?? task.ID;
                 if (this.governance.IsLocallyPaused(candidateGraphID) && !IsFinallyAction(task)) continue;
@@ -1431,27 +1670,37 @@ export class TaskGraphDispatcher implements IShutdownable {
                     // Another instance won the race, or the task is no longer Pending. Normal.
                     continue;
                 }
+                // Guard against a delayed TryClaim resolving after Stop() began (or after restart):
+                // never launch execution for a stale claim — let its lease expire cleanly via TTL.
+                if (!isCurrentPoll()) {
+                    LogStatus(`[TaskGraphDispatcher] Stopped while claiming task ${task.ID}; skipping execution so lease expires cleanly.`);
+                    break;
+                }
                 const graphID = task.ParentID ?? task.ID;
                 claimedByGraph.set(graphID, (claimedByGraph.get(graphID) ?? 0) + 1);
                 this.inFlight.add(task.ID);
                 // Intentionally not awaited — the poll loop must keep dispatching while this runs.
-                void this.executeClaimed(task.ID, candidate).finally(() => {
+                void this.executeClaimed(task.ID, candidate, pollGeneration).finally(() => {
                     this.inFlight.delete(task.ID);
                     // The step's outcome is what the graph was waiting for — read it on the next poll.
                     this.idleGraphs.Wake(graphID);
                 });
             }
 
+            if (!isCurrentPoll()) return;
             this.observeIdleGraphs(activeGraphs, claimScanFinished ? stats : null);
 
             // The engine's heartbeat, per watched graph: what was ready, what was held, what this
             // instance took. A stuck run is a strip of these ticking with nothing moving, which is
             // the honest visual of a stall — and the reason this frame exists.
             for (const [graphID, s] of stats) {
+                if (!isCurrentPoll()) break;
+                const ownerUserID = await this.resolveOwner(provider, graphID);
+                if (!isCurrentPoll()) break;
                 this.emit({
                     Kind: 'PassCompleted',
                     ParentTaskID: graphID,
-                    OwnerUserID: await this.resolveOwner(provider, graphID),
+                    OwnerUserID: ownerUserID,
                     PassNumber: passNumber,
                     EligibleCount: s.eligible,
                     HeldCount: s.held,
@@ -1462,8 +1711,20 @@ export class TaskGraphDispatcher implements IShutdownable {
         } catch (e) {
             LogError(`[TaskGraphDispatcher] Poll failed: ${e instanceof Error ? e.message : String(e)}`);
         } finally {
-            this.polling = false;
-            this.activePasses--;
+            try {
+                await this.safeReleaseProvider(provider);
+                provider = null;
+                // Deliver continuations claimed during this pass AFTER releasing the pass provider
+                // so a 1-lease ProviderFactory cannot deadlock when the deliverer mints its own
+                // provider (M5). Kept inside activePasses so Stop() still drains them.
+                await this.executePendingContinuationDeliveries(pendingDeliveries);
+            } finally {
+                if (this.activePollToken === pollToken) {
+                    this.activePollToken = null;
+                    this.polling = false;
+                }
+                this.activePasses--;
+            }
         }
     }
 
@@ -1480,23 +1741,82 @@ export class TaskGraphDispatcher implements IShutdownable {
     private async executeClaimed(
         taskOrID: string | ClaimedTaskCandidate,
         prehydrated?: Partial<ClaimedTaskCandidate>,
+        authorizedGeneration?: number,
     ): Promise<void> {
         const hydrated: Partial<ClaimedTaskCandidate> | undefined =
             typeof taskOrID === 'string' ? prehydrated : taskOrID;
         const taskID = typeof taskOrID === 'string'
             ? taskOrID
             : (taskOrID.taskId ?? taskOrID.ID ?? taskOrID.taskEntity.ID);
+        const taskGeneration = authorizedGeneration ?? this.lifecycleGeneration;
         let heartbeat: ReturnType<typeof setInterval> | null = null;
+        let heartbeatStopped = false;
+        let claimLost = false;
+        let inFlightHeartbeat: Promise<void> | null = null;
+        const stopHeartbeatTimer = (): void => {
+            heartbeatStopped = true;
+            if (heartbeat) {
+                clearInterval(heartbeat);
+                heartbeat = null;
+            }
+            const registered = this.heartbeats.get(taskID);
+            if (registered && registered.generation === taskGeneration) {
+                this.heartbeats.delete(taskID);
+            }
+        };
+        const awaitInFlightHeartbeat = async (): Promise<void> => {
+            if (inFlightHeartbeat) {
+                const pending = inFlightHeartbeat;
+                await pending.catch(() => undefined);
+                if (inFlightHeartbeat === pending) {
+                    inFlightHeartbeat = null;
+                }
+            }
+        };
+        const stopAndDrainHeartbeat = async (): Promise<void> => {
+            stopHeartbeatTimer();
+            await awaitInFlightHeartbeat();
+        };
+        const isStillAuthorized = (): boolean => !this.isGenerationRetired(taskGeneration) && !claimLost;
+        const claimGuard: ClaimTransitionGuard = {
+            IsStillAuthorized: isStillAuthorized,
+            StopAndDrainHeartbeat: stopAndDrainHeartbeat,
+        };
+        if (this.isGenerationRetired(taskGeneration)) {
+            LogStatus(`[TaskGraphDispatcher] Generation ${taskGeneration} already retired before starting task ${taskID}; aborting.`);
+            return;
+        }
+        let provider: IMetadataProvider | null = null;
         try {
-            const provider = await this.providerFactory.CreateProvider();
+            provider = await this.providerFactory.CreateProvider();
+            if (this.isGenerationRetired(taskGeneration)) {
+                LogStatus(`[TaskGraphDispatcher] Generation ${taskGeneration} retired while acquiring provider for task ${taskID}; releasing provider.`);
+                return;
+            }
 
             let task: MJTaskEntity;
+            const loadedFromDB = !hydrated?.taskEntity;
             if (hydrated?.taskEntity) {
                 task = hydrated.taskEntity;
+                if (task.ClaimedBy != null && task.ClaimedBy !== this.config.InstanceID) {
+                    LogStatus(`[TaskGraphDispatcher] Task ${taskID} is claimed by '${task.ClaimedBy}', not '${this.config.InstanceID}'; aborting.`);
+                    return;
+                }
             } else {
                 task = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.contextUser);
                 if (!(await task.Load(taskID))) {
                     LogError(`[TaskGraphDispatcher] Claimed task ${taskID} could not be loaded.`);
+                    return;
+                }
+                if (this.isGenerationRetired(taskGeneration)) {
+                    LogStatus(`[TaskGraphDispatcher] Generation ${taskGeneration} retired while loading task ${taskID}; aborting.`);
+                    return;
+                }
+                if (task.Status !== 'In Progress' || task.ClaimedBy !== this.config.InstanceID) {
+                    LogStatus(
+                        `[TaskGraphDispatcher] Lost claim ownership on task ${taskID} before execution ` +
+                        `(Status=${task.Status}, ClaimedBy=${task.ClaimedBy ?? 'null'}); aborting.`,
+                    );
                     return;
                 }
             }
@@ -1505,33 +1825,60 @@ export class TaskGraphDispatcher implements IShutdownable {
             // instance actually took would be a lie a viewer cannot detect.
             const graphID = task.ParentID ?? taskID;
             const ownerUserID = await this.resolveOwner(provider, graphID);
+            if (this.isGenerationRetired(taskGeneration)) {
+                LogStatus(`[TaskGraphDispatcher] Generation ${taskGeneration} retired while resolving owner for task ${taskID}; aborting.`);
+                return;
+            }
 
             heartbeat = setInterval(() => {
-                void this.claims.Heartbeat(provider, taskID, this.contextUser).then((ok) => {
-                    if (!ok) {
-                        // Lost ownership — reconciliation reclaimed it, or a human intervened.
-                        LogError(`[TaskGraphDispatcher] Lost claim on task ${taskID} while executing; another instance may take it over.`);
-                        // Announced so a viewer sees "this step's worker lost its lease" the moment
-                        // it happens instead of discovering it in a forensic query later — the R2-1
-                        // wedge class, made visible.
-                        this.emit({
-                            Kind: 'ClaimChanged', ParentTaskID: graphID, OwnerUserID: ownerUserID,
-                            TaskID: taskID, TaskName: task.Name,
-                            ClaimEvent: 'heartbeat-lost', ClaimedBy: this.config.InstanceID,
-                        });
-                    }
-                });
+                if (
+                    heartbeatStopped ||
+                    inFlightHeartbeat ||
+                    !provider ||
+                    this.isGenerationRetired(taskGeneration)
+                ) {
+                    return;
+                }
+                const hbProvider = provider;
+                const hbPromise = this.claims.Heartbeat(hbProvider, taskID, this.contextUser)
+                    .then((ok) => {
+                        if (
+                            heartbeatStopped ||
+                            this.isGenerationRetired(taskGeneration)
+                        ) {
+                            return;
+                        }
+                        if (!ok) {
+                            claimLost = true;
+                            // Lost ownership — reconciliation reclaimed it, or a human intervened.
+                            LogError(`[TaskGraphDispatcher] Lost claim on task ${taskID} while executing; another instance may take it over.`);
+                            // Announced so a viewer sees "this step's worker lost its lease" the moment
+                            // it happens instead of discovering it in a forensic query later — the R2-1
+                            // wedge class, made visible.
+                            this.emit({
+                                Kind: 'ClaimChanged', ParentTaskID: graphID, OwnerUserID: ownerUserID,
+                                TaskID: taskID, TaskName: task.Name,
+                                ClaimEvent: 'heartbeat-lost', ClaimedBy: this.config.InstanceID,
+                            });
+                        }
+                    })
+                    .catch(() => undefined)
+                    .finally(() => {
+                        if (inFlightHeartbeat === hbPromise) {
+                            inFlightHeartbeat = null;
+                        }
+                    });
+                inFlightHeartbeat = hbPromise;
             }, this.config.HeartbeatIntervalSeconds * 1000);
-            // Registered so `Stop()` can reach it — unless the drain has already given up, in which
-            // case this task arrived too late to be waited for and must not renew its lease (C5).
-            // Its completion write stays guarded, so if another instance reclaims the task in the
-            // meantime this executor's result is refused rather than raced.
-            if (this.heartbeatsPurged || !this.running) {
-                clearInterval(heartbeat);
-                heartbeat = null;
-            } else {
-                this.heartbeats.set(taskID, heartbeat);
+            // Registered so `Stop()` can silence timers belonging to timed-out generations — while
+            // allowing draining tasks to keep renewing their leases until the drain deadline expires (H8/H9).
+            // If this generation is already retired, stop the timer and return immediately through cleanup (H3).
+            if (this.isGenerationRetired(taskGeneration)) {
+                stopHeartbeatTimer();
+                LogStatus(`[TaskGraphDispatcher] Generation ${taskGeneration} retired before executing task ${taskID}; aborting.`);
+                return;
             }
+            this.heartbeats.set(taskID, { handle: heartbeat, generation: taskGeneration });
 
             this.emit({ Kind: 'TaskStarted', ParentTaskID: graphID, OwnerUserID: ownerUserID, TaskID: taskID, TaskName: task.Name, Status: 'In Progress' });
             this.emit({
@@ -1549,6 +1896,24 @@ export class TaskGraphDispatcher implements IShutdownable {
                     Upstream: hydrated.upstreamTasks ?? [],
                 }
                 : await this.loadDependencies(provider, taskID);
+            // Recheck retirement and claim ownership after async hydration and right before running the task body (H3).
+            if (!isStillAuthorized()) {
+                LogStatus(`[TaskGraphDispatcher] Generation ${taskGeneration} retired or claim lost during hydration for task ${taskID}; aborting before execution.`);
+                return;
+            }
+            if (loadedFromDB && !hydrated?.dependencyOutputs) {
+                if (!(await task.Load(taskID)) || task.Status !== 'In Progress' || task.ClaimedBy !== this.config.InstanceID) {
+                    LogStatus(
+                        `[TaskGraphDispatcher] Lost claim ownership on task ${taskID} during dependency hydration ` +
+                        `(Status=${task.Status}, ClaimedBy=${task.ClaimedBy ?? 'null'}); aborting before execution.`,
+                    );
+                    return;
+                }
+                if (!isStillAuthorized()) {
+                    LogStatus(`[TaskGraphDispatcher] Generation ${taskGeneration} retired after ownership recheck for task ${taskID}; aborting.`);
+                    return;
+                }
+            }
             const dependencyOutputs = dependencies.Outputs;
             const nodeHydration = { ...hydrated, upstreamTasks: dependencies.Upstream };
             const parsed = ParseTaskInputPayload(taskID, task.InputPayload);
@@ -1579,7 +1944,9 @@ export class TaskGraphDispatcher implements IShutdownable {
             // is free once its moment comes — and nothing downstream reacts to a failure that may
             // still succeed.
             if (result.Paused) {
-                await this.persistPausedLoopTask(provider, taskID, result);
+                // Keep lease renewal running throughout asynchronous pause accounting; drain
+                // immediately before the guarded Pending transition inside persistPausedLoopTask (H4).
+                await this.persistPausedLoopTask(provider, taskID, result, claimGuard);
                 return;
             }
             const attemptAccounting = await this.buildAttemptAccounting(
@@ -1600,6 +1967,8 @@ export class TaskGraphDispatcher implements IShutdownable {
                     ErrorMessage: `Step cost ${attemptAccounting.CumulativeCostUsd} USD exceeded ${maxCost} USD.` };
             }
             if (!result.Success) {
+                // Keep lease renewal running throughout asynchronous retry accounting & governance;
+                // drain immediately before TryScheduleRetry inside scheduleRetryWithBillingAndGovernance (H4).
                 const retryOutcome = await this.scheduleRetryWithBillingAndGovernance(
                     provider,
                     task,
@@ -1607,6 +1976,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                     result,
                     ownerUserID,
                     attemptAccounting,
+                    claimGuard,
                 );
                 if (retryOutcome === 'scheduled' || retryOutcome === 'lost-ownership') {
                     return;
@@ -1621,6 +1991,10 @@ export class TaskGraphDispatcher implements IShutdownable {
             const settledCostEvents = attemptAccounting.CumulativeCostEvents.length > 0
                 ? attemptAccounting.CumulativeCostEvents
                 : result.CostEvents;
+            // Stop and drain any in-flight heartbeat BEFORE clearing the claim via CompleteClaimed
+            // so a heartbeat tick cannot overlap completion / governance settlement and falsely
+            // announce `heartbeat-lost` for the worker's own completed task.
+            await stopAndDrainHeartbeat();
             const recorded = await this.claims.CompleteClaimed(
                 provider,
                 taskID,
@@ -1687,17 +2061,36 @@ export class TaskGraphDispatcher implements IShutdownable {
             }
         } catch (e) {
             LogError(`[TaskGraphDispatcher] Execution failed for ${taskID}: ${e instanceof Error ? e.message : String(e)}`);
+            // 1) Stop scheduling new heartbeats immediately.
+            // 2) Unwind/release the failed execution provider FIRST (rolling back any abandoned
+            //    transaction) so an in-flight heartbeat waiting on a 1-connection pool unblocks (M6).
+            // 3) Drain the in-flight heartbeat before acquiring a fresh provider for failure persistence.
+            stopHeartbeatTimer();
+            if (provider) {
+                const failedProvider = provider;
+                provider = null;
+                await this.safeReleaseProvider(failedProvider);
+            }
+            await awaitInFlightHeartbeat();
+            let failureProvider: IMetadataProvider | null = null;
             try {
-                const provider = await this.providerFactory.CreateProvider();
+                failureProvider = await this.providerFactory.CreateProvider();
                 await this.claims.CompleteClaimed(
-                    provider, taskID,
+                    failureProvider, taskID,
                     { Status: 'Failed', ErrorMessage: e instanceof Error ? e.message : String(e) },
                     this.contextUser,
                 );
-            } catch { /* already logged; nothing further to do */ }
+            } catch { /* already logged; nothing further to do */ } finally {
+                await this.safeReleaseProvider(failureProvider);
+            }
         } finally {
-            if (heartbeat) clearInterval(heartbeat);
-            this.heartbeats.delete(taskID);
+            stopHeartbeatTimer();
+            if (provider) {
+                const remainingProvider = provider;
+                provider = null;
+                await this.safeReleaseProvider(remainingProvider);
+            }
+            await awaitInFlightHeartbeat();
         }
     }
 
@@ -1708,7 +2101,11 @@ export class TaskGraphDispatcher implements IShutdownable {
      * All four decisions — what is eligible, what must block, what the parent status is, whether the
      * graph is wedged — are delegated to the pure algorithms, unchanged from Phase 1.
      */
-    private async propagateAndRollup(provider: IMetadataProvider, graphIDs?: readonly string[]): Promise<GraphState[]> {
+    private async propagateAndRollup(
+        provider: IMetadataProvider,
+        graphIDs?: readonly string[],
+        pendingDeliveries?: PendingContinuationDelivery[],
+    ): Promise<GraphState[]> {
         const graphs = graphIDs ?? await this.findActiveGraphIDs(provider);
         if (!graphIDs) {
             // A set-aside graph that left the active set (another instance settled it) is never processed
@@ -1739,7 +2136,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             if (this.isBackingOffFailedGraph(parentID)) continue;
             if (!graphIDs && this.idleGraphs.IsResting(parentID, now)) continue;
             try {
-                const live = await this.propagateAndRollupGraph(provider, parentID);
+                const live = await this.propagateAndRollupGraph(provider, parentID, pendingDeliveries);
                 this.failedGraphs.Delete(parentID);
                 if (live) survivingGraphs.push(live);
                 else this.idleGraphs.Forget(parentID);
@@ -1861,7 +2258,11 @@ export class TaskGraphDispatcher implements IShutdownable {
      * {@link propagateAndRollup} for one graph: returns the graph when it is still live (so claiming can
      * reuse it), or `undefined` when it settled, emptied or is waiting on a retry.
      */
-    private async propagateAndRollupGraph(provider: IMetadataProvider, parentID: string): Promise<GraphState | undefined> {
+    private async propagateAndRollupGraph(
+        provider: IMetadataProvider,
+        parentID: string,
+        pendingDeliveries?: PendingContinuationDelivery[],
+    ): Promise<GraphState | undefined> {
         // Edge overrides apply to propagation exactly as they apply to claiming — a branch the
         // operator answered 'false' must cascade its skips here, not merely stop being claimed.
         // `loadGraphState` loads the parent row once and populates `debugStateByGraph` and
@@ -2145,7 +2546,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 this.keepRetryingSettlement(parentID);
                 return undefined;
             }
-            if (await this.deliverContinuation(provider, parent, graph, readiness.SubmitterCancelled)) {
+            if (await this.deliverContinuation(provider, parent, graph, readiness.SubmitterCancelled, pendingDeliveries)) {
                 // Delivered, expired, or lost the CAS to a peer — every one of those means this
                 // graph is somebody's finished business and needs nothing further from here.
                 this.retryingSettlement.delete(parentID);
@@ -2692,6 +3093,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         parent: MJTaskEntity,
         graph: GraphState,
         submitterCancelled: boolean,
+        pendingDeliveries?: PendingContinuationDelivery[],
     ): Promise<boolean> {
         const meta = this.readParentMetadata(parent);
         if (meta.continuationDeliveredAt) return true;
@@ -2793,32 +3195,55 @@ export class TaskGraphDispatcher implements IShutdownable {
             Summary: summary,
         };
 
-        try {
-            // Reinvoke degrades to a message when the host cannot start agent turns. Degrading is
-            // right rather than throwing: the work genuinely ran, and the user losing the results
-            // because nobody could start a follow-up turn would be the worse outcome.
-            const reinvokeRefusal = mode === 'reinvoke' ? this.reinvokeRefusal(security) : null;
-            if (mode === 'reinvoke' && this.continuationDeliverer.Reinvoke && !reinvokeRefusal) {
-                await this.continuationDeliverer.Reinvoke(params);
-            } else {
-                if (reinvokeRefusal) {
-                    LogError(`[TaskGraphDispatcher] Graph ${parent.ID}: not starting a continuation turn (${reinvokeRefusal}); delivering as a message.`);
-                } else if (mode === 'reinvoke') {
-                    LogStatus(`[TaskGraphDispatcher] Graph ${parent.ID}: host cannot reinvoke; delivering as a message.`);
-                }
-                await this.continuationDeliverer.PostMessage(params);
-            }
-        } catch (e) {
-            // Already marked delivered, so this will not retry. That is the deliberate trade stated
-            // on the marker: a missed notification visible in the record beats one repeated forever.
-            LogError(`[TaskGraphDispatcher] Continuation delivery failed for ${parent.ID}: ${e instanceof Error ? e.message : String(e)}`);
+        const reinvokeRefusal = mode === 'reinvoke' ? this.reinvokeRefusal(security) : null;
+        const delivery: PendingContinuationDelivery = {
+            ParentID: parent.ID,
+            Mode: mode,
+            ReinvokeRefusal: reinvokeRefusal,
+            Params: params,
+        };
+        if (pendingDeliveries) {
+            pendingDeliveries.push(delivery);
+            return true;
         }
+        await this.executePendingContinuationDelivery(delivery);
         // C1: the function is declared `Promise<boolean>` and fell off the end here, so EVERY
         // successfully delivered graph resolved `undefined` — read as "not resolved" by the caller,
         // which then re-queued it and paid another full settle pass (run-tree cost query included)
         // and polluted R2-6's retry accounting. No double delivery, because the CAS holds; just a
         // wasted pass per settlement and a retry counter measuring the wrong thing.
         return true;
+    }
+
+    private async executePendingContinuationDeliveries(
+        pendingDeliveries: readonly PendingContinuationDelivery[],
+    ): Promise<void> {
+        for (const delivery of pendingDeliveries) {
+            await this.executePendingContinuationDelivery(delivery);
+        }
+    }
+
+    private async executePendingContinuationDelivery(delivery: PendingContinuationDelivery): Promise<void> {
+        if (!this.continuationDeliverer) return;
+        try {
+            // Reinvoke degrades to a message when the host cannot start agent turns. Degrading is
+            // right rather than throwing: the work genuinely ran, and the user losing the results
+            // because nobody could start a follow-up turn would be the worse outcome.
+            if (delivery.Mode === 'reinvoke' && this.continuationDeliverer.Reinvoke && !delivery.ReinvokeRefusal) {
+                await this.continuationDeliverer.Reinvoke(delivery.Params);
+            } else {
+                if (delivery.ReinvokeRefusal) {
+                    LogError(`[TaskGraphDispatcher] Graph ${delivery.ParentID}: not starting a continuation turn (${delivery.ReinvokeRefusal}); delivering as a message.`);
+                } else if (delivery.Mode === 'reinvoke') {
+                    LogStatus(`[TaskGraphDispatcher] Graph ${delivery.ParentID}: host cannot reinvoke; delivering as a message.`);
+                }
+                await this.continuationDeliverer.PostMessage(delivery.Params);
+            }
+        } catch (e) {
+            // Already marked delivered, so this will not retry. That is the deliberate trade stated
+            // on the marker: a missed notification visible in the record beats one repeated forever.
+            LogError(`[TaskGraphDispatcher] Continuation delivery failed for ${delivery.ParentID}: ${e instanceof Error ? e.message : String(e)}`);
+        }
     }
 
     /**
@@ -2986,15 +3411,23 @@ export class TaskGraphDispatcher implements IShutdownable {
      * @param windowHours how far back to look — wide once at startup, narrow in steady state
      */
     private async sweepUnsettledGraphs(windowHours: number): Promise<void> {
+        let provider: IMetadataProvider | null = null;
+        const pendingDeliveries: PendingContinuationDelivery[] = [];
         try {
-            const provider = await this.providerFactory.CreateProvider();
+            provider = await this.providerFactory.CreateProvider();
             const ids = await this.findActiveGraphIDs(provider, windowHours);
             if (ids.length === 0) return;
             LogStatus(`[TaskGraphDispatcher] Startup sweep: reviewing ${ids.length} graph(s), including any that reached terminal without settling.`);
-            await this.propagateAndRollup(provider, ids);
+            await this.propagateAndRollup(provider, ids, pendingDeliveries);
         } catch (e) {
             LogError(`[TaskGraphDispatcher] Unsettled-graph sweep failed: ${e instanceof Error ? e.message : String(e)}`);
+        } finally {
+            await this.safeReleaseProvider(provider);
+            provider = null;
         }
+        // Execute pending continuation deliveries AFTER releasing the sweep provider so a 1-lease
+        // ProviderFactory cannot deadlock when the deliverer requests its own provider (M5).
+        await this.executePendingContinuationDeliveries(pendingDeliveries);
     }
 
     /**
@@ -5451,30 +5884,48 @@ export class TaskGraphDispatcher implements IShutdownable {
         provider: IMetadataProvider,
         task: MJTaskEntity,
         updatedConfig: string | undefined,
+        claimGuard?: ClaimTransitionGuard,
     ): Promise<boolean> {
         if (updatedConfig === undefined) {
             return true;
+        }
+        if (claimGuard && !claimGuard.IsStillAuthorized()) {
+            return false;
         }
         if (typeof provider.GetEntityObject !== 'function') {
             task.Configuration = updatedConfig;
             return true;
         }
-        const freshTask = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.contextUser);
-        const loaded = await freshTask.Load(task.ID);
-        if (!loaded) {
+        const persistLocked = async (): Promise<boolean> => {
+            if (claimGuard && !claimGuard.IsStillAuthorized()) {
+                return false;
+            }
+            if (isSqlExecutableProvider(provider)) {
+                const stillOwned = await this.claims.Heartbeat(provider, task.ID, this.contextUser);
+                if (!stillOwned) {
+                    return false;
+                }
+            }
+            const freshTask = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.contextUser);
+            const loaded = await freshTask.Load(task.ID);
+            if (!loaded) {
+                task.Configuration = updatedConfig;
+                return true;
+            }
+            if ((claimGuard && !claimGuard.IsStillAuthorized()) || freshTask.Status !== 'In Progress' || freshTask.ClaimedBy !== this.config.InstanceID) {
+                return false;
+            }
+            freshTask.Configuration = updatedConfig;
+            const saved = await this.saveWithRuntimeAuthority(freshTask);
+            if (!saved) {
+                return false;
+            }
             task.Configuration = updatedConfig;
             return true;
-        }
-        if (freshTask.Status !== 'In Progress' || freshTask.ClaimedBy !== this.config.InstanceID) {
-            return false;
-        }
-        freshTask.Configuration = updatedConfig;
-        const saved = await this.saveWithRuntimeAuthority(freshTask);
-        if (!saved) {
-            return false;
-        }
-        task.Configuration = updatedConfig;
-        return true;
+        };
+
+        const txProvider = asTransactionCapableProvider(provider);
+        return txProvider ? RunInEntityTransaction(txProvider, persistLocked) : persistLocked();
     }
 
     /**
@@ -5489,6 +5940,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         result: TaskBodyOutcome,
         ownerUserID: string | null | undefined,
         attemptAccounting: Awaited<ReturnType<TaskGraphDispatcher['buildAttemptAccounting']>>,
+        claimGuard?: ClaimTransitionGuard,
     ): Promise<'scheduled' | 'not-retryable' | 'lost-ownership'> {
         if (result.LimitExceeded || result.ResultCode === TAINTED_EGRESS_BLOCKED ||
             result.ResultCode === 'TASK_COST_EXCEEDED' || result.ResultCode === 'TASK_PAYLOAD_TOO_LARGE') return 'not-retryable';
@@ -5515,7 +5967,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             attemptAccounting.PriorPromptRunIDs,
             attemptAccounting.PriorAgentRunIDs,
         );
-        const persisted = await this.persistAttemptRuntimeWhileClaimed(provider, task, retryConfig);
+        const persisted = await this.persistAttemptRuntimeWhileClaimed(provider, task, retryConfig, claimGuard);
         if (!persisted) {
             LogError(`[TaskGraphDispatcher] Lost ownership on task ${task.ID} before recording failed attempt billing.`);
             return 'lost-ownership';
@@ -5533,6 +5985,19 @@ export class TaskGraphDispatcher implements IShutdownable {
             Observer: this.observer,
             DebugStateCache: this.debugStateByGraph,
         });
+
+        // Drain the heartbeat ONLY immediately before the atomic TryScheduleRetry transition (H4).
+        if (claimGuard) {
+            if (!claimGuard.IsStillAuthorized()) {
+                LogError(`[TaskGraphDispatcher] Lost ownership or generation retired before scheduling retry for task ${task.ID}.`);
+                return 'lost-ownership';
+            }
+            await claimGuard.StopAndDrainHeartbeat();
+            if (!claimGuard.IsStillAuthorized()) {
+                LogError(`[TaskGraphDispatcher] Lost ownership or generation retired while draining heartbeat before retry for task ${task.ID}.`);
+                return 'lost-ownership';
+            }
+        }
 
         const nextAttempt = attemptsSoFar + 1;
         const backoff = RetryBackoffMs(nextAttempt, this.config.RetryBackoffBaseMs);
@@ -7591,17 +8056,23 @@ export class TaskGraphDispatcher implements IShutdownable {
         provider: IMetadataProvider,
         taskID: string,
         result: TaskBodyOutcome,
+        claimGuard?: ClaimTransitionGuard,
     ): Promise<void> {
-        const freshTask = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.contextUser);
-        if (!(await freshTask.Load(taskID))) {
+        if (claimGuard && !claimGuard.IsStillAuthorized()) {
+            LogError(`[TaskGraphDispatcher] Claim lost or generation retired before pausing loop task ${taskID}; skipping cursor persistence.`);
+            return;
+        }
+        const initialTask = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.contextUser);
+        if (!(await initialTask.Load(taskID))) {
             LogError(`[TaskGraphDispatcher] Could not reload paused loop task ${taskID} to persist cursor.`);
             return;
         }
-        if (freshTask.Status !== 'In Progress' || freshTask.ClaimedBy !== this.config.InstanceID) {
+        if (initialTask.Status !== 'In Progress' || initialTask.ClaimedBy !== this.config.InstanceID) {
             LogError(`[TaskGraphDispatcher] Lost ownership on paused loop task ${taskID}; skipping cursor persistence.`);
             return;
         }
-        const graphID = freshTask.ParentID ?? taskID;
+        const graphID = initialTask.ParentID ?? taskID;
+        // Lease heartbeat stays LIVE throughout this async accounting call (H4).
         const metrics = await this.governance.ResolveOrRecoverNodeSettlementMetrics(
             provider,
             graphID,
@@ -7610,56 +8081,93 @@ export class TaskGraphDispatcher implements IShutdownable {
             {
                 CostUsd: result.CostUsd,
                 TokensUsed: result.TokensUsed,
-                AgentRunID: result.AgentRunID ?? freshTask.AgentRunID ?? null,
+                AgentRunID: result.AgentRunID ?? initialTask.AgentRunID ?? null,
                 PromptRunID: result.PromptRunID ?? null,
                 Iterations: result.Iterations,
-                Configuration: freshTask.Configuration,
+                Configuration: initialTask.Configuration,
             },
         );
-        const existingPausedConfig = this.parseConfiguration(freshTask) as TaskStepConfiguration | undefined;
-        const priorAttempts = Array.isArray(existingPausedConfig?.runtime?.attempts)
-            ? existingPausedConfig.runtime.attempts
-            : [];
-        const priorCostUsd = priorAttempts.reduce((sum, a) => sum + Math.max(0, a.costUsd), 0);
-        const priorTokensUsed = priorAttempts.reduce((sum, a) => sum + Math.max(0, a.tokensUsed), 0);
-        const priorEvents: BudgetCostEvent[] = [];
-        for (const att of priorAttempts) {
-            if (att.costEvents && att.costEvents.length > 0) {
-                priorEvents.push(...att.costEvents);
-            } else if (att.costUsd > 0 && Number.isFinite(att.recordedAtMs)) {
-                priorEvents.push({ TimestampMs: att.recordedAtMs, CostUsd: att.costUsd });
+        // Stop and drain lease renewal IMMEDIATELY before the guarded Pending transition, then
+        // verify generation + claim ownership atomically before saving (H4).
+        if (claimGuard) {
+            await claimGuard.StopAndDrainHeartbeat();
+            if (!claimGuard.IsStillAuthorized()) {
+                LogError(`[TaskGraphDispatcher] Claim lost or generation retired during pause accounting for ${taskID}; skipping cursor persistence.`);
+                return;
             }
         }
-        const combinedLoopCostUsd = priorCostUsd + (metrics?.CostUsd ?? result.CostUsd ?? 0);
-        const combinedLoopTokensUsed = priorTokensUsed + (metrics?.TokensUsed ?? result.TokensUsed ?? 0);
-        const combinedLoopEvents = [...priorEvents, ...(result.CostEvents ?? [])];
-        const updatedConfig = this.configurationWithRuntime(
-            freshTask,
-            result.PromptRunID,
-            result.ActionLogID,
-            result.Iterations,
-            result.PayloadAtStart,
-            result.IsOutputTainted,
-            result.ActionInput,
-            combinedLoopCostUsd,
-            combinedLoopTokensUsed,
-            result.LoopCursorState ?? null,
-            combinedLoopEvents.length > 0 ? combinedLoopEvents : undefined,
-        );
-        if (result.ChildGraphRootTaskIDs) {
-            const config: TaskStepConfiguration = JSON.parse(updatedConfig ?? freshTask.Configuration ?? '{}');
-            config.runtime = { ...config.runtime, childGraphRootTaskIDs: result.ChildGraphRootTaskIDs };
-            freshTask.Configuration = JSON.stringify(config);
-            freshTask.NextAttemptAt = new Date(Date.now() + this.config.PollIntervalSeconds * 1000);
-        } else if (updatedConfig !== undefined) {
-            freshTask.Configuration = updatedConfig;
-        }
-        freshTask.Status = 'Pending';
-        freshTask.ClaimedBy = null;
-        freshTask.ClaimExpiresAt = null;
-        const saved = await this.saveWithRuntimeAuthority(freshTask);
-        if (!saved) {
-            LogError(`[TaskGraphDispatcher] Failed to return paused loop task ${taskID} to Pending with cursor.`);
+
+        const commitPausedTransition = async (): Promise<void> => {
+            if (isSqlExecutableProvider(provider)) {
+                // Acquires a row-level lock on Task inside the transaction and atomically proves
+                // Status = 'In Progress' AND ClaimedBy = this.config.InstanceID before saving.
+                const stillOwned = await this.claims.Heartbeat(provider, taskID, this.contextUser);
+                if (!stillOwned) {
+                    LogError(`[TaskGraphDispatcher] Lost atomic claim guard while pausing loop task ${taskID}; skipping cursor persistence.`);
+                    return;
+                }
+            }
+            const freshTask = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.contextUser);
+            if (!(await freshTask.Load(taskID))) {
+                LogError(`[TaskGraphDispatcher] Could not reload paused loop task ${taskID} inside guarded pause transition.`);
+                return;
+            }
+            if ((claimGuard && !claimGuard.IsStillAuthorized()) || freshTask.Status !== 'In Progress' || freshTask.ClaimedBy !== this.config.InstanceID) {
+                LogError(`[TaskGraphDispatcher] Lost ownership on paused loop task ${taskID} after accounting; skipping cursor persistence.`);
+                return;
+            }
+            const existingPausedConfig = this.parseConfiguration(freshTask) as TaskStepConfiguration | undefined;
+            const priorAttempts = Array.isArray(existingPausedConfig?.runtime?.attempts)
+                ? existingPausedConfig.runtime.attempts
+                : [];
+            const priorCostUsd = priorAttempts.reduce((sum, a) => sum + Math.max(0, a.costUsd), 0);
+            const priorTokensUsed = priorAttempts.reduce((sum, a) => sum + Math.max(0, a.tokensUsed), 0);
+            const priorEvents: BudgetCostEvent[] = [];
+            for (const att of priorAttempts) {
+                if (att.costEvents && att.costEvents.length > 0) {
+                    priorEvents.push(...att.costEvents);
+                } else if (att.costUsd > 0 && Number.isFinite(att.recordedAtMs)) {
+                    priorEvents.push({ TimestampMs: att.recordedAtMs, CostUsd: att.costUsd });
+                }
+            }
+            const combinedLoopCostUsd = priorCostUsd + (metrics?.CostUsd ?? result.CostUsd ?? 0);
+            const combinedLoopTokensUsed = priorTokensUsed + (metrics?.TokensUsed ?? result.TokensUsed ?? 0);
+            const combinedLoopEvents = [...priorEvents, ...(result.CostEvents ?? [])];
+            const updatedConfig = this.configurationWithRuntime(
+                freshTask,
+                result.PromptRunID,
+                result.ActionLogID,
+                result.Iterations,
+                result.PayloadAtStart,
+                result.IsOutputTainted,
+                result.ActionInput,
+                combinedLoopCostUsd,
+                combinedLoopTokensUsed,
+                result.LoopCursorState ?? null,
+                combinedLoopEvents.length > 0 ? combinedLoopEvents : undefined,
+            );
+            if (result.ChildGraphRootTaskIDs) {
+                const config: TaskStepConfiguration = JSON.parse(updatedConfig ?? freshTask.Configuration ?? '{}');
+                config.runtime = { ...config.runtime, childGraphRootTaskIDs: result.ChildGraphRootTaskIDs };
+                freshTask.Configuration = JSON.stringify(config);
+                freshTask.NextAttemptAt = new Date(Date.now() + this.config.PollIntervalSeconds * 1000);
+            } else if (updatedConfig !== undefined) {
+                freshTask.Configuration = updatedConfig;
+            }
+            freshTask.Status = 'Pending';
+            freshTask.ClaimedBy = null;
+            freshTask.ClaimExpiresAt = null;
+            const saved = await this.saveWithRuntimeAuthority(freshTask);
+            if (!saved) {
+                LogError(`[TaskGraphDispatcher] Failed to return paused loop task ${taskID} to Pending with cursor.`);
+            }
+        };
+
+        const txProvider = asTransactionCapableProvider(provider);
+        if (txProvider) {
+            await RunInEntityTransaction(txProvider, commitPausedTransition);
+        } else {
+            await commitPausedTransition();
         }
     }
 

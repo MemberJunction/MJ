@@ -1,7 +1,17 @@
 import { execFileSync } from 'node:child_process';
 import { describe, it, expect } from 'vitest';
 import { MJPostgresTranspiler } from '@memberjunction/sqlglot-ts';
-import { ConvertMigration, ExtractKeptTSQL, type TSQLToPGTranspiler } from '../MigrationConverter.js';
+import {
+  ConvertMigration,
+  ExtractCatalogViews,
+  ExtractKeptTSQL,
+  NormalizePgPhysicalSchemaName,
+  QuotePgSchemaIdent,
+  ReplaceSchemaPlaceholderContextAware,
+  type TSQLToPGTranspiler,
+} from '../MigrationConverter.js';
+import { GetPGCatalogViewDefinition } from '../rules/CatalogViewRule.js';
+import { FieldDefaultUpdatesSQL, IncrementalBaker } from '../IncrementalBaker.js';
 import { SplitByStatement } from '../MigrationStatementSplitter.js';
 
 const sqlglotPythonPath = process.env.MJ_SQLGLOT_PYTHON ?? 'python3';
@@ -1162,4 +1172,376 @@ describe('convertMigration — ${mjSchema} Open App core & sibling references (i
     },
     30000,
   );
+});
+
+describe('convertMigration — target schema header & ${flyway:defaultSchema} preservation (PG-BUG-02)', () => {
+  it('emits CREATE SCHEMA IF NOT EXISTS and search_path for the target --schema, not hardcoded __mj', async () => {
+    const sql = 'CREATE TABLE [${flyway:defaultSchema}].[PortfolioAccount] ( [ID] UNIQUEIDENTIFIER NOT NULL );';
+    const r = await ConvertMigration(sql, 'V202612280900__v1.0.x__Init.sql', {
+      transpiler: passthrough,
+      schema: 'mj_quant',
+      coreSchema: '__mj',
+    });
+    expect(r.pgSQL).toContain('CREATE SCHEMA IF NOT EXISTS mj_quant;');
+    expect(r.pgSQL).toContain('SET search_path TO mj_quant, public;');
+    expect(r.pgSQL).not.toContain('CREATE SCHEMA IF NOT EXISTS __mj;');
+    expect(r.pgSQL).toContain('mj_quant');
+  });
+
+  it('preserves ${flyway:defaultSchema} in header and DDL/DML when preserveSchemaPlaceholder is true while resolving ${mjSchema}', async () => {
+    const stub: TSQLToPGTranspiler = {
+      transpile: async () => ({
+        sql: [
+          'CREATE TABLE ${flyway:defaultSchema}."PortfolioAccount" ("ID" UUID NOT NULL, "OwnerUserID" UUID NULL REFERENCES ${mjSchema}."User" ("ID"))',
+          'INSERT INTO ${mjSchema}."Entity" ("ID", "Name", "IncludeInAPI", "AllowCreateAPI") VALUES (\'11111111-1111-4111-8111-111111111111\', \'MJ Quant: Portfolio Accounts\', 1, 0)',
+        ],
+        unhandled: [],
+      }),
+    };
+    const r = await ConvertMigration(
+      'CREATE TABLE [${flyway:defaultSchema}].[PortfolioAccount] ( [ID] UNIQUEIDENTIFIER NOT NULL );',
+      'V202612280900__v1.0.x__Init.sql',
+      {
+        transpiler: stub,
+        schema: 'mj_quant',
+        coreSchema: '__mj',
+        preserveSchemaPlaceholder: true,
+      },
+    );
+    expect(r.pgSQL).toContain('CREATE SCHEMA IF NOT EXISTS ${flyway:defaultSchema};');
+    expect(r.pgSQL).toContain('SET search_path TO ${flyway:defaultSchema}, public;');
+    expect(r.pgSQL).toContain('CREATE TABLE ${flyway:defaultSchema}."PortfolioAccount"');
+    expect(r.pgSQL).toContain('REFERENCES __mj."User"');
+    expect(r.pgSQL).not.toContain('${mjSchema}');
+    expect(r.pgSQL).not.toContain('__mj_flyway_');
+    // Core metadata boolean coercion still works
+    expect(r.pgSQL).toContain("'MJ Quant: Portfolio Accounts', TRUE, FALSE");
+  });
+
+  it('quotes non-simple and reserved --schema identifiers consistently while preserving string literals (Astra M2)', async () => {
+    const stub: TSQLToPGTranspiler = {
+      transpile: async () => ({
+        sql: [
+          'CREATE TABLE ${flyway:defaultSchema}."OrderLine" ("ID" UUID NOT NULL)',
+          "INSERT INTO ${mjSchema}.\"Entity\" (\"ID\", \"Name\", \"SchemaName\") VALUES ('11111111-1111-4111-8111-111111111111', 'Order Lines', '${flyway:defaultSchema}')",
+        ],
+        unhandled: [],
+      }),
+    };
+    for (const schema of ['sales-west', 'order']) {
+      const r = await ConvertMigration(
+        'CREATE TABLE [${flyway:defaultSchema}].[OrderLine] ([ID] UNIQUEIDENTIFIER NOT NULL);',
+        'V202612280901__v1.0.x__Init.sql',
+        { transpiler: stub, schema, coreSchema: '__mj' },
+      );
+      expect(r.pgSQL).toContain(`CREATE SCHEMA IF NOT EXISTS "${schema}";`);
+      expect(r.pgSQL).toContain(`SET search_path TO "${schema}", public;`);
+      expect(r.pgSQL).toContain(`CREATE TABLE "${schema}"."OrderLine"`);
+      expect(r.pgSQL).toContain(`VALUES ('11111111-1111-4111-8111-111111111111', 'Order Lines', '${schema}')`);
+    }
+  });
+
+  it('does not corrupt user-table integer columns sharing a core-metadata boolean column name (Astra M18)', async () => {
+    const stub: TSQLToPGTranspiler = {
+      transpile: async () => ({
+        sql: [
+          'CREATE TABLE "I" ("ID" INT, "IsActive" INT)',
+          'CREATE TABLE "B" ("ID" INT, "IsActive" BOOLEAN)',
+          'SELECT * FROM "I" AS "i" JOIN "B" AS "b" ON "i"."ID" = "b"."ID" WHERE "i"."IsActive" = 1 AND "b"."IsActive" = TRUE',
+        ],
+        unhandled: [],
+      }),
+    };
+    const r = await ConvertMigration(
+      'CREATE TABLE [app].[I] ([ID] INT, [IsActive] INT);',
+      'V202612280902__v1.0.x__UserTableIsActive.sql',
+      { transpiler: stub, includeHeader: false },
+    );
+    expect(r.pgSQL).toContain('"i"."IsActive" = 1');
+    expect(r.pgSQL).toContain('"b"."IsActive" = TRUE');
+  });
+
+  it('chooses a collision-free sentinel when source data contains __mj_preserve_default_schema__ (Astra L2)', async () => {
+    const stub: TSQLToPGTranspiler = {
+      transpile: async () => ({
+        sql: [
+          'CREATE TABLE ${flyway:defaultSchema}."Notes" ("Body" TEXT)',
+          `INSERT INTO \${flyway:defaultSchema}."Notes" ("Body") VALUES ('__mj_preserve_default_schema__')`,
+        ],
+        unhandled: [],
+      }),
+    };
+    const r = await ConvertMigration(
+      'CREATE TABLE [${flyway:defaultSchema}].[Notes] ([Body] NVARCHAR(MAX));',
+      'V202612280903__v1.0.x__Sentinel.sql',
+      { transpiler: stub, preserveSchemaPlaceholder: true, includeHeader: false },
+    );
+    expect(r.pgSQL).toContain("VALUES ('__mj_preserve_default_schema__')");
+    expect(r.pgSQL).toContain('CREATE TABLE ${flyway:defaultSchema}."Notes"');
+  });
+
+  it('Astra Round 3 C1/M22/M23/M24/M25/M26: schema context forwarding, OpenApp preserveSchemaPlaceholder core isolation, scoped core UPDATE EXISTS, physical schema casing, composed identifiers, and baker quoting', async () => {
+    // C1 + H11: ConvertMigration forwards { DefaultSchema, CoreSchema } to transpiler.transpile
+    let receivedOpts: { DefaultSchema?: string; CoreSchema?: string } | undefined;
+    const captureStub: TSQLToPGTranspiler = {
+      transpile: async (_sql, opts) => {
+        receivedOpts = opts;
+        return {
+          sql: [
+            // M22: app.Entity under preserveSchemaPlaceholder must NOT be coerced as core __mj.Entity
+            'INSERT INTO ${flyway:defaultSchema}."Entity" ("AllowCreateAPI") VALUES (1)',
+            // M23: core UPDATE with nested EXISTS (SELECT 1 FROM app."Foo") must still coerce outer WHERE AllowCreateAPI = 0
+            'UPDATE ${mjSchema}."Entity" SET "AllowCreateAPI" = 1 WHERE "AllowCreateAPI" = 0 AND EXISTS (SELECT 1 FROM app."Foo" f WHERE f."EntityID" = ${mjSchema}."Entity"."ID" AND f."AllowCreateAPI" = 0)',
+          ],
+          unhandled: [],
+        };
+      },
+    };
+    const r22_23 = await ConvertMigration(
+      'CREATE TABLE [${flyway:defaultSchema}].[Entity] ([AllowCreateAPI] INT);',
+      'V202612280910__v1.0.x__ScopedCore.sql',
+      {
+        transpiler: captureStub,
+        schema: 'app',
+        coreSchema: '__mj',
+        preserveSchemaPlaceholder: true,
+        includeHeader: false,
+      },
+    );
+    expect(receivedOpts).toEqual({ DefaultSchema: 'app', CoreSchema: '__mj' });
+    // M22: app's Entity keeps integer `1`
+    expect(r22_23.pgSQL).toContain('INSERT INTO ${flyway:defaultSchema}."Entity" ("AllowCreateAPI") VALUES (1)');
+    // M23: core UPDATE coerces BOTH SET and outer WHERE, while leaving inner app."Foo" untouched
+    expect(r22_23.pgSQL).toContain('SET "AllowCreateAPI" = TRUE WHERE "AllowCreateAPI" = FALSE AND EXISTS');
+    expect(r22_23.pgSQL).toContain('f."AllowCreateAPI" = 0');
+
+    // M24: reserved keyword schema `ORDER` stays uppercase `'ORDER'` (quoted `"ORDER"`), while unquoted `AppData` folds to `'appdata'`
+    expect(QuotePgSchemaIdent('ORDER')).toBe('"ORDER"');
+    expect(NormalizePgPhysicalSchemaName('ORDER')).toBe('ORDER');
+    expect(NormalizePgPhysicalSchemaName('AppData')).toBe('appdata');
+    expect(NormalizePgPhysicalSchemaName('Sales-West')).toBe('Sales-West');
+    const orderStub: TSQLToPGTranspiler = {
+      transpile: async () => ({
+        sql: [
+          `INSERT INTO \${mjSchema}."Entity" ("ID", "Name", "SchemaName") VALUES ('11111111-1111-4111-8111-111111111111', 'Orders', 'ORDER')`,
+        ],
+        unhandled: [],
+      }),
+    };
+    const r24 = await ConvertMigration(
+      'CREATE TABLE [ORDER].[T] ([ID] INT);',
+      'V202612280911__v1.0.x__OrderSchema.sql',
+      { transpiler: orderStub, schema: 'ORDER', coreSchema: '__mj', includeHeader: true },
+    );
+    expect(r24.pgSQL).toContain('CREATE SCHEMA IF NOT EXISTS "ORDER";');
+    expect(r24.pgSQL).toContain("VALUES ('11111111-1111-4111-8111-111111111111', 'Orders', 'ORDER')");
+
+    // M25: Composed identifiers `[${flyway:defaultSchema}_CreatedAt]` and `${mjSchema}_BizAppsCommon` quote cleanly once
+    const composedStub: TSQLToPGTranspiler = {
+      transpile: async () => ({
+        sql: [
+          'CREATE TABLE ${flyway:defaultSchema}."Order" ("${flyway:defaultSchema}_CreatedAt" TIMESTAMPTZ, "Ref" UUID REFERENCES ${mjSchema}_BizAppsCommon."Account" ("ID"))',
+        ],
+        unhandled: [],
+      }),
+    };
+    const r25 = await ConvertMigration(
+      'CREATE TABLE [${flyway:defaultSchema}].[Order] ([${flyway:defaultSchema}_CreatedAt] DATETIMEOFFSET);',
+      'V202612280912__v1.0.x__Composed.sql',
+      { transpiler: composedStub, schema: 'Sales-West', coreSchema: 'Core-MJ', includeHeader: false },
+    );
+    expect(r25.pgSQL).toContain('"Sales-West_CreatedAt"');
+    expect(r25.pgSQL).not.toContain('""Sales-West"');
+    expect(r25.pgSQL).toContain('"Core-MJ_BizAppsCommon"."Account"');
+    expect(r25.pgSQL).not.toContain('"Core-MJ"_BizAppsCommon');
+
+    // M26: IncrementalBaker quotes hyphenated/reserved schema headers, search_path, and FieldDefaultUpdatesSQL
+    const appliedSql: string[] = [];
+    const baker = new IncrementalBaker({
+      schema: 'sales-west',
+      coreSchema: 'core-mj',
+      transpiler: {
+        transpile: async () => ({
+          sql: ['CREATE TABLE ${flyway:defaultSchema}."Deal" ("ID" UUID NOT NULL)'],
+          unhandled: [],
+        }),
+      },
+      db: {
+        apply: async (sql) => { appliedSql.push(sql); },
+        refreshMetadata: async () => undefined,
+        captureEntity: async () => ({ sql: '', permissionsSQL: '' }),
+        listBakeableEntities: async () => [],
+      },
+    });
+    const baked = await baker.BakeMigration(
+      'CREATE TABLE [${flyway:defaultSchema}].[Deal] ([ID] UNIQUEIDENTIFIER NOT NULL);',
+      'V202612280913__v1.0.x__BakedHyphen.sql',
+    );
+    expect(baked.pgSQL).toContain('CREATE SCHEMA IF NOT EXISTS "sales-west";');
+    expect(baked.pgSQL).toContain('SET search_path TO "sales-west", public;');
+    expect(appliedSql[0]).toContain('SET search_path TO "sales-west", public;');
+    expect(
+      FieldDefaultUpdatesSQL(
+        [{ ID: '11111111-1111-4111-8111-111111111111', EntityName: 'Deal', FieldName: 'Code', DefaultValue: 'A', PreviousDefaultValue: null }],
+        'core-mj',
+      ),
+    ).toContain('UPDATE "core-mj"."EntityField"');
+  });
+
+  it.skipIf(!hasSqlGlotPython)('does not detach an UPDATE from its source predicate and shares BIT metadata across physical/Flyway schemas (Astra Round 3 C1/H11)', async () => {
+    const c1Sql = [
+      'CREATE TABLE [${flyway:defaultSchema}].[Item](ID INT PRIMARY KEY, Flag INT);',
+      'INSERT INTO [${flyway:defaultSchema}].[Item](ID,Flag) VALUES(5,0),(6,0);',
+      'UPDATE Item SET Flag=1 FROM [${flyway:defaultSchema}].[Item] i WHERE i.ID=5;',
+    ].join('\nGO\n');
+
+    const c1Result = await ConvertMigration(c1Sql, 'V2__Seed.sql', {
+      schema: 'app',
+      transpiler: new MJPostgresTranspiler(),
+    });
+    expect(c1Result.status).toBe('converted');
+    expect(c1Result.unhandled).toEqual([]);
+    expect(c1Result.pgSQL).toMatch(/UPDATE\s+app\."Item"\s+AS\s+"i"\s+SET\s+"Flag"\s*=\s*1\s+WHERE\s+"i"\."ID"\s*=\s*5/i);
+    expect(c1Result.pgSQL).not.toMatch(
+      /UPDATE\s+"Item"\s+SET\s+"Flag"\s*=\s*1\s+FROM\s+app\."Item"\s+AS\s+"i"\s+WHERE\s+"i"\."ID"\s*=\s*5/i,
+    );
+
+    const h11Sql = [
+      'CREATE TABLE app.T(Flag BIT);',
+      'INSERT INTO [${flyway:defaultSchema}].T(Flag) VALUES(1);',
+    ].join('\nGO\n');
+    const h11Result = await ConvertMigration(h11Sql, 'V3__BitAlias.sql', {
+      schema: 'app',
+      transpiler: new MJPostgresTranspiler(),
+    });
+    expect(h11Result.status).toBe('converted');
+    expect(h11Result.unhandled).toEqual([]);
+    expect(h11Result.pgSQL).toMatch(/VALUES\s*\(TRUE\)/i);
+  });
+
+  it('Astra Round 4 H8, M26, M27, M28, M29, M30: standalone joined DELETE, composed regnamespace quoting, hyphenated catalog views, grouped EXISTS predicate, collision-free subquery mask, and core UNION/DISTINCT', async () => {
+    // H8: standalone joined DELETE is retained by ExtractKeptTSQL and classified as metadata-dml by SplitByStatement
+    const delSql = 'DELETE i FROM app.Item i JOIN app.Q q ON q.ID=i.ID;';
+    expect(ExtractKeptTSQL(delSql, 'V1__D.sql').tsql).toContain('DELETE i');
+    expect(SplitByStatement(delSql)[0].kind).toBe('metadata-dml');
+
+    // M26: composed `${flyway:defaultSchema}_Extra` in to_regnamespace / to_regclass expands before quoting
+    const regSql =
+      "SELECT to_regnamespace('${flyway:defaultSchema}_Extra'), to_regclass('${flyway:defaultSchema}_Extra.\"Item\"'), ${flyway:defaultSchema}_Extra.\"Item\";";
+    const regReplaced = ReplaceSchemaPlaceholderContextAware(
+      regSql,
+      ['${flyway:defaultSchema}'],
+      'Sales-West',
+    );
+    expect(regReplaced).toContain(`to_regnamespace('"Sales-West_Extra"')`);
+    expect(regReplaced).toContain(`to_regclass('"Sales-West_Extra"."Item"')`);
+    expect(regReplaced).toContain(`"Sales-West_Extra"."Item"`);
+    expect(regReplaced).not.toContain(`"Sales-West"_Extra`);
+
+    // M27: hyphenated --core-schema quotes identifiers in catalog views
+    const catView = GetPGCatalogViewDefinition('vwSQLTablesAndEntities', 'core-mj');
+    expect(catView).toBeDefined();
+    expect(catView).toContain('CREATE OR REPLACE VIEW "core-mj"."vwSQLTablesAndEntities"');
+    expect(catView).toContain('"core-mj"."Entity"');
+    expect(catView).not.toMatch(/(?<!")core-mj\./);
+    const extracted = ExtractCatalogViews('CREATE VIEW [core-mj].[vwSQLSchemas] AS SELECT * FROM sys.schemas;', 'core-mj');
+    expect(extracted.pgViews[0]).toContain('CREATE OR REPLACE VIEW "core-mj"."vwSQLSchemas"');
+
+    // M28 + M29: grouped core predicate containing EXISTS coerces outer AllowCreateAPI=0, and
+    // a string literal containing `__mj_scope_subq_0__` never collides with subquery masking
+    const groupedStub: TSQLToPGTranspiler = {
+      transpile: async () => ({
+        sql: [
+          `UPDATE __mj."Entity" SET "Description" = '__mj_scope_subq_0__' WHERE ("AllowCreateAPI" = 0 AND EXISTS (SELECT 1 FROM app."Foo" f WHERE f."AllowCreateAPI" = 0))`,
+        ],
+        unhandled: [],
+      }),
+    };
+    const r28_29 = await ConvertMigration(
+      "UPDATE __mj.Entity SET Description = '__mj_scope_subq_0__' WHERE (AllowCreateAPI = 0 AND EXISTS (SELECT 1 FROM app.Foo f WHERE f.AllowCreateAPI = 0));",
+      'V2__GroupedCore.sql',
+      { transpiler: groupedStub, schema: '__mj', coreSchema: '__mj', includeHeader: false },
+    );
+    expect(r28_29.pgSQL).toContain(`SET "Description" = '__mj_scope_subq_0__'`);
+    expect(r28_29.pgSQL).toContain('WHERE ("AllowCreateAPI" = FALSE AND EXISTS (SELECT 1 FROM app."Foo" f WHERE f."AllowCreateAPI" = 0))');
+    expect(r28_29.pgSQL).not.toMatch(/EXISTS\s*\(\s*__mj_scope_subq_/);
+
+    // M30 (stub fallback path): CastBooleanInsertValues handles UNION and DISTINCT on core Entity
+    const unionStub: TSQLToPGTranspiler = {
+      transpile: async () => ({
+        sql: [
+          'INSERT INTO __mj."Entity" ("AllowCreateAPI") SELECT 1 UNION SELECT 0',
+          'INSERT INTO __mj."Entity" ("AllowCreateAPI") SELECT DISTINCT 1',
+        ],
+        unhandled: [],
+      }),
+    };
+    const r30Stub = await ConvertMigration(
+      'INSERT INTO __mj.Entity(AllowCreateAPI) SELECT 1 UNION SELECT 0;\nINSERT INTO __mj.Entity(AllowCreateAPI) SELECT DISTINCT 1;',
+      'V3__CoreUnion.sql',
+      { transpiler: unionStub, schema: '__mj', coreSchema: '__mj', includeHeader: false },
+    );
+    expect(r30Stub.pgSQL).toContain('SELECT TRUE UNION SELECT FALSE;');
+    expect(r30Stub.pgSQL).toContain('SELECT DISTINCT TRUE;');
+  });
+
+  it.skipIf(!hasSqlGlotPython)('Astra Round 4 H8, H9, M30 end-to-end with real MJPostgresTranspiler', async () => {
+    // H8: standalone joined DELETE converts cleanly through full pipeline
+    const h8Res = await ConvertMigration(
+      'DELETE i FROM app.Item i JOIN app.Q q ON q.ID=i.ID;',
+      'V1__DelJoin.sql',
+      { transpiler: new MJPostgresTranspiler(), schema: 'app', includeHeader: false },
+    );
+    expect(h8Res.status).toBe('converted');
+    expect(h8Res.unhandled).toEqual([]);
+    expect(h8Res.pgSQL).toMatch(/DELETE FROM\s+app\."Item"\s+AS\s+"i"\s+USING\s+app\."Q"\s+AS\s+"q"\s+WHERE\s+"q"\."ID"\s*=\s*"i"\."ID"/i);
+
+    // H9: consistent physical schema across CREATE TABLE and aliased UPDATE with --schema AppData
+    const h9Res = await ConvertMigration(
+      'CREATE TABLE [${flyway:defaultSchema}].Item(ID INT,Flag INT); ' +
+        'UPDATE [${flyway:defaultSchema}].Item SET Flag=1 ' +
+        'FROM [AppData].Item i WHERE i.ID=5;',
+      'V1__D.sql',
+      {
+        schema: 'AppData',
+        transpiler: new MJPostgresTranspiler({ defaultSchema: 'AppData' }),
+        includeHeader: false,
+      },
+    );
+    expect(h9Res.unhandled).toEqual([]);
+    expect(h9Res.pgSQL).not.toContain('UPDATE "AppData"."Item"');
+    expect(h9Res.pgSQL).toContain('CREATE TABLE AppData."Item"');
+    expect(h9Res.pgSQL).toContain('UPDATE AppData."Item" AS "i"');
+
+    // M30: without any external registry, ConvertMigration seeds schema-qualified core booleans
+    // into MJPostgresTranspiler and coerces UNION and DISTINCT cleanly while isolating app.Entity
+    const m30Res = await ConvertMigration(
+      'INSERT INTO __mj.Entity(AllowCreateAPI) SELECT 1 UNION SELECT 0;\nGO\n' +
+        'INSERT INTO __mj.Entity(AllowCreateAPI) SELECT DISTINCT 1;',
+      'V2__CoreSeed.sql',
+      {
+        schema: '__mj',
+        coreSchema: '__mj',
+        transpiler: new MJPostgresTranspiler(),
+        includeHeader: false,
+      },
+    );
+    expect(m30Res.unhandled).toEqual([]);
+    expect(m30Res.pgSQL).toMatch(/SELECT\s+TRUE\s+UNION\s+SELECT\s+FALSE/i);
+    expect(m30Res.pgSQL).toMatch(/SELECT DISTINCT\s+TRUE/i);
+
+    // Core seed must NOT bleed into an OpenApp's own `app.Entity` table
+    const appEntityRes = await ConvertMigration(
+      'INSERT INTO [${flyway:defaultSchema}].Entity(AllowCreateAPI) SELECT 1 UNION SELECT 0;',
+      'V3__AppEntity.sql',
+      {
+        schema: 'app',
+        coreSchema: '__mj',
+        transpiler: new MJPostgresTranspiler(),
+        includeHeader: false,
+      },
+    );
+    expect(appEntityRes.unhandled).toEqual([]);
+    expect(appEntityRes.pgSQL).toMatch(/SELECT\s+1\s+UNION\s+SELECT\s+0/i);
+  }, 30000);
 });

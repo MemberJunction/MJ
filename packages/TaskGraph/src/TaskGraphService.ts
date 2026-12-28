@@ -92,7 +92,7 @@ import {
     type TaskGraphDebugState,
 } from './debug-state';
 import { KickTaskGraphDispatchers } from './task-graph-kick';
-import { EnvelopeWithCallerAPIKeyScope } from './task-security';
+import { EnvelopeWithCallerAPIKeyScope, EnvelopeWithCallerTenantContext } from './task-security';
 
 /**
  * Normalizes a caller-supplied reinvoke depth to a safe cap seed.
@@ -1032,6 +1032,15 @@ export class TaskGraphService {
      * the submitting server — which is the entire point of Task rows over in-run state (D8).
      */
     public async Submit(submitted: TaskGraphSpec, requestedContext: TaskGraphSubmitContext): Promise<TaskGraphSubmitResult> {
+        // 0-0. Validate the incoming security envelope BEFORE merging caller API-key or tenant scope.
+        //      `MergeTaskSecurityEnvelopes` projects known v1 fields onto a fresh v1 object, so merging
+        //      first would silently coerce an unsupported version (e.g. Version: 2) into v1 and drop
+        //      unrecognized constraints (M6).
+        const incomingEnvelopeRefusal = this.envelopeRefusal(requestedContext.SecurityEnvelope);
+        if (incomingEnvelopeRefusal) {
+            LogError(`[TaskGraphService] "${submitted.workflowName}" was not started: ${incomingEnvelopeRefusal}`);
+            return { Success: false, ErrorMessage: incomingEnvelopeRefusal };
+        }
         // 0-a. The submitter's request-level API-key scope rides in the security envelope. It lives only
         //      on the request's `UserInfo` clone; the dispatcher later resolves the submitter from its ID
         //      alone, so without this every node would run with the user's FULL access. Fail closed:
@@ -1041,9 +1050,17 @@ export class TaskGraphService {
             LogError(`[TaskGraphService] "${submitted.workflowName}" was not started: ${scoped.Refusal}`);
             return { Success: false, ErrorMessage: scoped.Refusal };
         }
-        const context: TaskGraphSubmitContext = scoped.Envelope === requestedContext.SecurityEnvelope
+        // 0-b. Carry the submitting user's request-level TenantContext into the persisted envelope so
+        //      durable execution (including After* entity actions) restores tenant isolation rather than
+        //      running against an unscoped UserCache instance.
+        const tenantScoped = EnvelopeWithCallerTenantContext(scoped.Envelope, requestedContext.ContextUser);
+        if ('Refusal' in tenantScoped) {
+            LogError(`[TaskGraphService] "${submitted.workflowName}" was not started: ${tenantScoped.Refusal}`);
+            return { Success: false, ErrorMessage: tenantScoped.Refusal };
+        }
+        const context: TaskGraphSubmitContext = tenantScoped.Envelope === requestedContext.SecurityEnvelope
             ? requestedContext
-            : { ...requestedContext, SecurityEnvelope: scoped.Envelope };
+            : { ...requestedContext, SecurityEnvelope: tenantScoped.Envelope };
         // 0. The install's default human-task provider, stamped onto every Human step that names none.
         //    Stamped here, once, rather than looked up when the step is reached: the row then records
         //    which provider was used, and a later change to the setting does not reroute a run in flight.
@@ -2466,7 +2483,14 @@ export class TaskGraphService {
 
     /** Why the submitted envelope cannot be stored and enforced, or null when it can (or there is none). */
     private envelopeRefusal(envelope: TaskSecurityEnvelope | undefined): string | null {
-        const parsed = ParseTaskSecurityEnvelope(SerializeTaskSecurityEnvelope(envelope));
+        if (envelope === undefined) return null;
+        let serialized: string | null;
+        try {
+            serialized = SerializeTaskSecurityEnvelope(envelope);
+        } catch (e) {
+            return `The task's security envelope cannot be enforced: it cannot be serialized (${e instanceof Error ? e.message : String(e)}).`;
+        }
+        const parsed = ParseTaskSecurityEnvelope(serialized);
         return parsed.Status === 'Invalid' ? parsed.Reason : null;
     }
 

@@ -1,10 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
   DecideConvertWrite,
+  EvaluateRegistryCompleteness,
+  BuildFieldDefaultSyncQueries,
   BuildConversionFailureArtifact,
   DecideLegacyConvertExit,
   FindCodeGenProcedures,
   BuildLegacyCodeGenWarning,
+  REGISTRY_COVERAGE_INCOMPLETE_KIND,
 } from '../commands/migrate/convert.js';
 import { CONVERSION_GAP_MARKERS } from '@memberjunction/sql-converter';
 
@@ -71,6 +74,45 @@ describe('decideConvertWrite (issue #3252 Phase 4)', () => {
     expect(d.writeAsNeedsHand).toBe(true); // the hand-authored gaps still need a human
     expect(d.isGap).toBe(true); // still surfaced in the gap report
     expect(d.haltBake).toBe(false); // but the bake batch continues — mode 'baked' == DB advanced
+  });
+
+  it('quarantines incomplete registry coverage as .needs-hand and halts dependent bakes (Astra R4 H10)', () => {
+    const unhandled = [
+      { kind: REGISTRY_COVERAGE_INCOMPLETE_KIND, snippet: 'timeout' },
+    ];
+    expect(DecideConvertWrite(res({ unhandled }), false)).toEqual({
+      isGap: true,
+      writeAsNeedsHand: true,
+      haltBake: false,
+    });
+    expect(DecideConvertWrite(res({ unhandled }), true)).toEqual({
+      isGap: true,
+      writeAsNeedsHand: true,
+      haltBake: true,
+    });
+  });
+});
+
+describe('EvaluateRegistryCompleteness & BuildFieldDefaultSyncQueries (Astra R4 H10 / M27)', () => {
+  it('blocks conversion/baking when prior schema extraction failed unless replaced by an authoritative live snapshot (H10)', () => {
+    const errors = [{ File: 'V1__Init.sql', Error: 'dialect invocation timed out after 120000ms' }];
+    const blocked = EvaluateRegistryCompleteness(errors, false);
+    expect(blocked.IsComplete).toBe(false);
+    expect(blocked.Gaps).toHaveLength(1);
+    expect(blocked.Gaps[0].kind).toBe(REGISTRY_COVERAGE_INCOMPLETE_KIND);
+    expect(blocked.Reason).toContain('V1__Init.sql');
+
+    const replacedByLive = EvaluateRegistryCompleteness(errors, true);
+    expect(replacedByLive.IsComplete).toBe(true);
+    expect(replacedByLive.Gaps).toEqual([]);
+  });
+
+  it('quotes hyphenated and reserved --core-schema names in live-default sync queries (M27)', () => {
+    const q = BuildFieldDefaultSyncQueries('core-mj', ['id-1'], ['sys', 'staging']);
+    expect(q.SnapshotQuery).toContain('FROM "core-mj"."EntityField" f JOIN "core-mj"."Entity" e');
+    expect(q.SyncQuery).toBe(`SELECT * FROM "core-mj"."spUpdateExistingEntityFieldsFromSchema"('sys,staging', 'id-1')`);
+    expect(q.SnapshotQuery).not.toMatch(/(?<!")core-mj\./);
+    expect(q.SyncQuery).not.toMatch(/(?<!")core-mj\./);
   });
 });
 

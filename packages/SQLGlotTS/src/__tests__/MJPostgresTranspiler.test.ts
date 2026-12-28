@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 import { execFileSync, execSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { MJPostgresTranspiler } from '../MJPostgresTranspiler.js';
 
 /**
@@ -264,5 +267,168 @@ describe('MJPostgresTranspiler — timeout resolution & validation (issue #5363)
       );
     },
     10000,
+  );
+
+  it.skipIf(!hasSqlGlotPython)(
+    'reuses a single temp directory and exit listener across repeated registry refreshes and replaces stale schema types (Astra Round 2 M10/L3)',
+    async () => {
+      const listenersBefore = process.listenerCount('exit');
+      const t = new MJPostgresTranspiler({
+        pythonPath,
+        extraBitColumns: [['metric', 'flag', 'app']],
+      });
+      const r1 = await t.Transpile('INSERT INTO [app].[Metric] ([Flag]) VALUES (1);');
+      expect(r1.sql.join('\n')).toMatch(/VALUES\s*\(TRUE\)/);
+
+      // Replace app schema snapshot: Flag is now numeric INT, not BIT
+      t.ReplaceSchemaColumnTypes(
+        new Set(['app', '']),
+        [],
+        [['metric', 'flag', 'app']],
+        [['metric', 'flag', 'app']],
+      );
+      const r2 = await t.Transpile('INSERT INTO [app].[Metric] ([Flag]) VALUES (1);');
+      expect(r2.sql.join('\n')).toMatch(/VALUES\s*\(1\)/);
+      expect(r2.sql.join('\n')).not.toMatch(/VALUES\s*\(TRUE\)/);
+
+      // Additional refreshes must NOT register extra exit listeners
+      for (let i = 0; i < 5; i++) {
+        t.SetExtraColumnTypes([['metric', `f${i}`, 'app']]);
+        await t.Transpile('SELECT 1;');
+      }
+      expect(process.listenerCount('exit') - listenersBefore).toBeLessThanOrEqual(1);
+    },
+    30000,
+  );
+});
+
+describe('MJPostgresTranspiler — Astra Round 4 regressions (C1, H6, H7, H9, M18–M25)', () => {
+  const originalBitFile = process.env.MJ_EXTRA_BIT_COLS_FILE;
+
+  afterEach(() => {
+    if (originalBitFile === undefined) {
+      delete process.env.MJ_EXTRA_BIT_COLS_FILE;
+    } else {
+      process.env.MJ_EXTRA_BIT_COLS_FILE = originalBitFile;
+    }
+  });
+
+  it.skipIf(!hasSqlGlotPython).each([
+    [
+      'UPDATE Item SET Flag=1 FROM (SELECT 5 AS ID) q JOIN Item i ON i.ID=q.ID;',
+      /WHERE\s+"i"\."ID"\s*=\s*"q"\."ID"/i,
+    ],
+    [
+      'CREATE TABLE I(A INT,B INT); CREATE TABLE Dest(F BIT,N INT); ' +
+        'INSERT INTO Dest(F,N) SELECT s.* FROM (SELECT * FROM I) s(B,A);',
+      /"s"\."B" <> 0/,
+    ],
+    [
+      'CREATE TABLE I(A INT); CREATE TABLE Dest(F BIT,N INT); ' +
+        'CREATE TABLE X(N INT); INSERT INTO Dest(F,N) ' +
+        'SELECT DISTINCT i.A,x.* FROM I i CROSS JOIN X x;',
+      /SELECT DISTINCT\s+"i"\."A"/,
+    ],
+  ] as const)('preserves DML semantics for %s (C1/H6/H7)', async (sql, pattern) => {
+    const result = await new MJPostgresTranspiler({ pythonPath }).Transpile(sql);
+    if (!result.unhandled.length) {
+      expect(result.sql.join(' ')).toMatch(pattern);
+    }
+  }, 30000);
+
+  it.skipIf(!hasSqlGlotPython)(
+    'carries ordered original-case table columns across files via ExtraTableColumns (M20)',
+    async () => {
+      const reg = new MJPostgresTranspiler({ pythonPath });
+      const deltas = await reg.CollectColumnDeltas('CREATE TABLE I(A INT); CREATE TABLE B(F BIT);');
+      expect(deltas).toContainEqual(['create_table', 'i', '', '']);
+      expect(deltas).toContainEqual(['numeric', 'i', 'A', '']);
+      expect(deltas).toContainEqual(['bit', 'b', 'F', '']);
+
+      const t = new MJPostgresTranspiler({
+        pythonPath,
+        extraBitColumns: [['b', 'f']],
+        extraNonBitColumns: [['i', 'a']],
+        extraNumericColumns: [['i', 'a']],
+        ExtraTableColumns: [
+          ['i', ['A']],
+          ['b', ['F']],
+        ],
+      });
+      const res = await t.Transpile('INSERT INTO B(F) SELECT * FROM I;');
+      expect(res.unhandled).toEqual([]);
+      expect(res.sql.join(' ')).toMatch(/\(\s*"A"\s*<>\s*0\s*\)/);
+    },
+    30000,
+  );
+
+  it.skipIf(!hasSqlGlotPython)(
+    'propagates missing or malformed MJ_EXTRA_BIT_COLS_FILE errors to the caller (M21)',
+    async () => {
+      const t = new MJPostgresTranspiler({ pythonPath });
+      process.env.MJ_EXTRA_BIT_COLS_FILE = '/nonexistent/mj-r4-missing-bit-cols.json';
+      await expect(t.Transpile('INSERT INTO B(F) VALUES (1);')).rejects.toThrow(/exited with code/i);
+
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'mj-bad-json-'));
+      try {
+        const badFile = path.join(dir, 'bad.json');
+        writeFileSync(badFile, '{broken-json', 'utf8');
+        process.env.MJ_EXTRA_BIT_COLS_FILE = badFile;
+        await expect(t.Transpile('INSERT INTO B(F) VALUES (1);')).rejects.toThrow(/exited with code/i);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30000,
+  );
+
+  it.skipIf(!hasSqlGlotPython)(
+    'handles M18, M19, M22, M23, M24, and M25 end-to-end through MJPostgresTranspiler',
+    async () => {
+      const t = new MJPostgresTranspiler({ pythonPath });
+
+      // M18: additive ALTER TABLE ADD does not leak backward into earlier SELECT *
+      const m18 = await t.Transpile(
+        'CREATE TABLE I(A INT); CREATE TABLE B(F BIT); INSERT INTO B(F) SELECT * FROM I; ALTER TABLE I ADD Future INT;',
+      );
+      expect(m18.unhandled).toEqual([]);
+      expect(m18.sql.join(' ')).not.toContain('"Future" FROM');
+
+      // M19: routine-definition bodies do not drop columns in delta extraction
+      const m19Deltas = await t.CollectColumnDeltas(
+        "CREATE PROC x AS BEGIN IF COL_LENGTH('dbo.T','Flag') IS NOT NULL BEGIN ALTER TABLE dbo.T DROP COLUMN Flag; END END",
+      );
+      expect(m19Deltas).toEqual([]);
+
+      // M22: query ORDER BY keeps NULLS FIRST
+      const m22 = await t.Transpile('SELECT TOP 1 A FROM I ORDER BY A;');
+      expect(m22.unhandled).toEqual([]);
+      expect(m22.sql.join(' ')).toMatch(/ORDER BY\s+"A"\s+NULLS FIRST/i);
+
+      // M23: MAX(A) and numeric CASE coerce consistently with and without TOP
+      const m23 = await t.Transpile(
+        'CREATE TABLE I(A INT); CREATE TABLE Dest(F BIT); ' +
+          'INSERT INTO Dest(F) SELECT MAX(A) FROM I; ' +
+          'INSERT INTO Dest(F) SELECT CASE WHEN A > 0 THEN A ELSE 0 END FROM I;',
+      );
+      expect(m23.unhandled).toEqual([]);
+      expect(m23.sql.join(' ')).toMatch(/MAX\("A"\)\s*<>\s*0/);
+      expect(m23.sql.join(' ')).toMatch(/CASE WHEN "A" > 0 THEN "A" ELSE 0 END\s*<>\s*0/);
+
+      // M24: derived BOOLEAN/INT union normalizes cleanly
+      const m24 = await t.Transpile(
+        'CREATE TABLE B(F BIT); CREATE TABLE I(A INT); SELECT * FROM (SELECT F FROM B UNION SELECT A FROM I) u WHERE u.F = 1;',
+      );
+      expect(m24.unhandled).toEqual([]);
+      expect(m24.sql.join(' ')).toMatch(/CAST\("F" AS INT\)/);
+
+      // M25: base-target UPDATE with CROSS APPLY reports UPDATE-APPLY gap
+      const m25 = await t.Transpile(
+        'UPDATE Item SET Flag = 1 FROM Item i CROSS APPLY (SELECT 1 AS X) a WHERE i.ID = a.X;',
+      );
+      expect(m25.unhandled.map((u) => u.kind)).toContain('UPDATE-APPLY');
+      expect(m25.sql).toEqual([]);
+    },
+    30000,
   );
 });

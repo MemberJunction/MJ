@@ -1,0 +1,1297 @@
+import { describe, expect, it, vi } from 'vitest';
+import { UserInfo, type IMetadataProvider, type TenantContext } from '@memberjunction/core';
+import { ShutdownRegistry } from '@memberjunction/global';
+import { PostgreSQLDialect, SQLServerDialect } from '@memberjunction/sql-dialect';
+import { TaskClaimStore } from '../TaskClaimStore.js';
+import { TaskGraphDispatcher } from '../TaskGraphDispatcher.js';
+import { EnvelopeWithCallerTenantContext } from '../task-security.js';
+import {
+  CombineTaskGraphObservers,
+  WorkflowEnrollmentTaskGraphObserver,
+} from '../WorkflowEnrollmentTaskGraphObserver.js';
+import type {
+  ProviderFactory,
+  TaskAgentRunner,
+  TaskContinuationDeliverer,
+  TaskContinuationParams,
+  TaskGraphFrame,
+  TaskGraphObserver,
+} from '../types.js';
+
+function createTestUser(): UserInfo {
+  return new UserInfo(undefined, {
+    ID: '11111111-1111-4111-8111-111111111111',
+    Name: 'System',
+    Email: 'system@memberjunction.org',
+    FirstName: 'System',
+    LastName: 'User',
+    IsActive: true,
+    UserRoles: [],
+  });
+}
+
+const noopAgentRunner: TaskAgentRunner = {
+  RunAgentForTask: async () => ({
+    Success: true,
+    ErrorMessage: undefined,
+    OutputPayload: null,
+    AgentRunID: '22222222-2222-4222-8222-222222222222',
+  }),
+};
+
+describe('TaskGraphDispatcher & WorkflowEnrollmentTaskGraphObserver hardening (M28, M29, M30, M32)', () => {
+  it('Stop() during pending Start() probe cancels reconciliation/sweep/timers and awaits observer.Drain() (M32)', async () => {
+    let releaseProbe: () => void = () => undefined;
+    const probeGate = new Promise<void>((resolve) => {
+      releaseProbe = resolve;
+    });
+    let releaseDrain: () => void = () => undefined;
+    const drainGate = new Promise<void>((resolve) => {
+      releaseDrain = resolve;
+    });
+
+    let probeStarted = false;
+    let createCount = 0;
+    const factory: ProviderFactory = {
+      CreateProvider: async () => {
+        createCount += 1;
+        probeStarted = true;
+        await probeGate;
+        return {} as IMetadataProvider;
+      },
+      ReleaseProvider: vi.fn(async () => undefined),
+    };
+
+    let drainCalled = false;
+    let drainResolved = false;
+    const observer: TaskGraphObserver = {
+      OnFrame: () => undefined,
+      Drain: async () => {
+        drainCalled = true;
+        await drainGate;
+        drainResolved = true;
+      },
+    };
+
+    const dispatcher = new TaskGraphDispatcher(
+      factory,
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'test-stop-during-start', PollIntervalSeconds: 60 },
+      undefined,
+      observer,
+    );
+
+    const startPromise = dispatcher.Start();
+    // Wait until CreateProvider inside probeClaimPermission has been entered
+    while (!probeStarted) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+
+    const stopPromise = dispatcher.Stop();
+    expect(dispatcher.IsRunning).toBe(false);
+
+    releaseProbe();
+    await startPromise;
+
+    // Drain should now be running and blocking Stop()
+    while (!drainCalled) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(drainResolved).toBe(false);
+
+    releaseDrain();
+    await stopPromise;
+    expect(drainResolved).toBe(true);
+    // Only the probe provider was created — reconciliation & unsettled sweep never ran!
+    expect(createCount).toBe(1);
+  });
+
+  it('sync-throwing ReleaseProvider never jams dispatcher activePasses or breaks WorkflowEnrollmentTaskGraphObserver chain (M30)', async () => {
+    let released = 0;
+    const throwingFactory: ProviderFactory = {
+      CreateProvider: async () => ({} as IMetadataProvider),
+      ReleaseProvider: () => {
+        released += 1;
+        throw new Error('sync release boom');
+      },
+    };
+
+    const observer = new WorkflowEnrollmentTaskGraphObserver(throwingFactory, createTestUser());
+    const combined = CombineTaskGraphObservers(observer);
+    expect(combined).toBeDefined();
+
+    // Emit two frames on the same graph; even if ReleaseProvider throws synchronously, the chain
+    // must recover and process the second frame cleanly and Drain() must settle without rejecting.
+    combined?.OnFrame({
+      Kind: 'TaskStarted',
+      ParentTaskID: '33333333-3333-4333-8333-333333333333',
+      OwnerUserID: '11111111-1111-4111-8111-111111111111',
+      TaskID: '44444444-4444-4444-8444-444444444444',
+      TaskName: 'Step 1',
+      Status: 'In Progress',
+    });
+    combined?.OnFrame({
+      Kind: 'TaskStarted',
+      ParentTaskID: '33333333-3333-4333-8333-333333333333',
+      OwnerUserID: '11111111-1111-4111-8111-111111111111',
+      TaskID: '55555555-5555-4555-8555-555555555555',
+      TaskName: 'Step 2',
+      Status: 'In Progress',
+    });
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(combined?.Drain?.()).resolves.toBeUndefined();
+    } finally {
+      errSpy.mockRestore();
+    }
+    expect(released).toBeGreaterThanOrEqual(2);
+  });
+
+  it('releases failed task provider BEFORE acquiring failureProvider under a 1-slot pool (M29) and stops heartbeat cleanly (M28)', async () => {
+    let activeProviders = 0;
+    let maxConcurrentProviders = 0;
+    const heartbeatCalls: number[] = [];
+
+    const singleSlotFactory: ProviderFactory = {
+      CreateProvider: async () => {
+        activeProviders += 1;
+        maxConcurrentProviders = Math.max(maxConcurrentProviders, activeProviders);
+        if (activeProviders > 1) {
+          throw new Error('1-slot pool exhausted: concurrent provider acquired before prior release');
+        }
+        return {
+          Entities: [],
+          GetEntityObject: async () => {
+            throw new Error('forced task load failure');
+          },
+        } as unknown as IMetadataProvider;
+      },
+      ReleaseProvider: async () => {
+        activeProviders -= 1;
+      },
+    };
+
+    const dispatcher = new TaskGraphDispatcher(
+      singleSlotFactory,
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'test-single-slot' },
+    );
+
+    // Stub internal claim store Heartbeat + CompleteClaimed so we verify provider ordering & heartbeat quiescence directly.
+    const internal = dispatcher as unknown as {
+      claims: {
+        Heartbeat: (provider: IMetadataProvider, taskID: string, user: UserInfo) => Promise<boolean>;
+        CompleteClaimed: (
+          provider: IMetadataProvider,
+          taskID: string,
+          outcome: { Status: string; ErrorMessage?: string },
+          user: UserInfo,
+        ) => Promise<boolean>;
+      };
+      executeClaimed: (taskID: string) => Promise<void>;
+    };
+    internal.claims.Heartbeat = async () => {
+      heartbeatCalls.push(Date.now());
+      return true;
+    };
+    const completeClaimedSpy = vi.spyOn(internal.claims, 'CompleteClaimed').mockResolvedValue(true);
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await internal.executeClaimed('66666666-6666-4666-8666-666666666666');
+    } finally {
+      errSpy.mockRestore();
+    }
+
+    expect(maxConcurrentProviders).toBe(1);
+    expect(activeProviders).toBe(0);
+    expect(completeClaimedSpy).toHaveBeenCalledTimes(1);
+    // Heartbeat must not fire after executeTask settled
+    const countAtEnd = heartbeatCalls.length;
+    await new Promise((r) => setTimeout(r, 30));
+    expect(heartbeatCalls.length).toBe(countAtEnd);
+  });
+
+  it('invalidates superseded Start() generations across overlapping Start -> Stop -> Start and catches synchronous observer Drain throws (Astra Round 2 M20/L4)', async () => {
+    let releaseFirstProbe!: () => void;
+    let createCalls = 0;
+    const factory: ProviderFactory = {
+      CreateProvider: async () => {
+        createCalls += 1;
+        if (createCalls === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirstProbe = resolve;
+          });
+        }
+        return {
+          Entities: [],
+          RunView: async () => ({ Success: true, Results: [] }),
+        } as unknown as IMetadataProvider;
+      },
+      ReleaseProvider: async () => undefined,
+    };
+
+    const syncThrowingObserver = {
+      OnFrame: () => undefined,
+      Drain: (): Promise<void> => {
+        throw new Error('synchronous observer drain boom');
+      },
+    };
+
+    const dispatcher = new TaskGraphDispatcher(
+      factory,
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'test-gen-overlap', PollIntervalSeconds: 60, ReconciliationIntervalSeconds: 60 },
+      undefined,
+      syncThrowingObserver,
+    );
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const firstStart = dispatcher.Start();
+      // Wait for CreateProvider #1 to be entered
+      await new Promise((r) => setTimeout(r, 15));
+      const stopPromise = dispatcher.Stop();
+      releaseFirstProbe();
+      await stopPromise;
+      await firstStart;
+
+      // Second Start() succeeds cleanly after Stop(), then final Stop() catches sync observer Drain throw
+      await dispatcher.Start();
+      expect(dispatcher.IsRunning).toBe(true);
+      await expect(dispatcher.Stop()).resolves.toBeUndefined();
+      expect(dispatcher.IsRunning).toBe(false);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('stops and drains an active in-flight heartbeat BEFORE CompleteClaimed on the success path (Astra Round 2 M21)', async () => {
+    const events: string[] = [];
+    let releaseHeartbeat!: () => void;
+    let heartbeatStarted!: () => void;
+    const hbStartedPromise = new Promise<void>((resolve) => {
+      heartbeatStarted = resolve;
+    });
+
+    const factory: ProviderFactory = {
+      CreateProvider: async () =>
+        ({
+          Entities: [],
+          Dialect: new PostgreSQLDialect(),
+          RunView: async () => ({ Success: true, Results: [] }),
+        }) as unknown as IMetadataProvider,
+      ReleaseProvider: async () => undefined,
+    };
+
+    const observerFrames: Array<{ Kind: string; ClaimEvent?: string }> = [];
+    const dispatcher = new TaskGraphDispatcher(
+      factory,
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'test-hb-drain', HeartbeatIntervalSeconds: 0.01 },
+      undefined,
+      {
+        OnFrame: (frame: TaskGraphFrame) => {
+          observerFrames.push(frame as { Kind: string; ClaimEvent?: string });
+        },
+      },
+    );
+
+    const internal = dispatcher as unknown as {
+      running: boolean;
+      claims: {
+        Heartbeat: (provider: IMetadataProvider, taskID: string, user: UserInfo) => Promise<boolean>;
+        CompleteClaimed: (provider: IMetadataProvider, taskID: string, outcome: object, user: UserInfo) => Promise<boolean>;
+      };
+      governance: {
+        RecordNodeSettlementAndEvaluate: () => Promise<void>;
+      };
+      resolveOwner: () => Promise<string | null>;
+      loadDependencies: () => Promise<{ Outputs: Map<string, unknown>; Upstream: unknown[] }>;
+      runTaskBody: () => Promise<{ Success: boolean; Output: { ok: boolean } }>;
+      buildAttemptAccounting: () => Promise<{
+        ShouldPersistGovernanceMetrics: boolean;
+        CumulativeCostUsd: number;
+        CumulativeTokensUsed: number;
+        CumulativeCostEvents: unknown[];
+        ShouldPersistAttempts: boolean;
+        UpdatedAttempts: unknown[];
+        PriorPromptRunIDs: string[];
+        PriorAgentRunIDs: string[];
+      }>;
+      executeClaimed: (candidate: {
+        taskId: string;
+        taskEntity: { ID: string; Name: string; ParentID: string | null; InputPayload: string | null; Configuration: string | null };
+      }) => Promise<void>;
+    };
+
+    internal.running = true;
+    internal.resolveOwner = async () => null;
+    internal.loadDependencies = async () => ({ Outputs: new Map(), Upstream: [] });
+    internal.buildAttemptAccounting = async () => ({
+      ShouldPersistGovernanceMetrics: false,
+      CumulativeCostUsd: 0,
+      CumulativeTokensUsed: 0,
+      CumulativeCostEvents: [],
+      ShouldPersistAttempts: false,
+      UpdatedAttempts: [],
+      PriorPromptRunIDs: [],
+      PriorAgentRunIDs: [],
+    });
+    internal.claims.Heartbeat = async () => {
+      events.push('hb-start');
+      heartbeatStarted();
+      await new Promise<void>((resolve) => {
+        releaseHeartbeat = resolve;
+      });
+      events.push('hb-end');
+      return false; // even if claim returned false, heartbeatStopped suppresses false heartbeat-lost
+    };
+    internal.claims.CompleteClaimed = async () => {
+      events.push('complete-claimed');
+      return true;
+    };
+    internal.governance.RecordNodeSettlementAndEvaluate = async () => {
+      events.push('governance-settle');
+    };
+    internal.runTaskBody = async () => {
+      await hbStartedPromise;
+      // Release heartbeat shortly after runTaskBody finishes so executeClaimed must drain it BEFORE CompleteClaimed
+      setTimeout(() => releaseHeartbeat(), 15);
+      return { Success: true, Output: { ok: true } };
+    };
+
+    await internal.executeClaimed({
+      taskId: '77777777-7777-4777-8777-777777777777',
+      taskEntity: {
+        ID: '77777777-7777-4777-8777-777777777777',
+        Name: 'Success Step',
+        ParentID: null,
+        InputPayload: '{}',
+        Configuration: null,
+      },
+    });
+
+    expect(events).toEqual(['hb-start', 'hb-end', 'complete-claimed', 'governance-settle']);
+    expect(observerFrames.some((f) => f.ClaimEvent === 'heartbeat-lost')).toBe(false);
+  });
+
+  it('keeps renewing live task leases during graceful Stop() drain and scopes retirement per generation after restart (Astra Round 3 H8/H9)', async () => {
+    const hbTicksByTask: Record<string, number> = { t1: 0, t2: 0 };
+    let releaseTask1!: () => void;
+    let releaseTask2!: () => void;
+    const factory: ProviderFactory = {
+      CreateProvider: async () =>
+        ({
+          Entities: [],
+          Dialect: new PostgreSQLDialect(),
+          RunView: async () => ({ Success: true, Results: [] }),
+        }) as unknown as IMetadataProvider,
+      ReleaseProvider: async () => undefined,
+    };
+
+    const dispatcher = new TaskGraphDispatcher(factory, noopAgentRunner, createTestUser(), {
+      InstanceID: 'test-h8-h9',
+      HeartbeatIntervalSeconds: 0.015,
+      PollIntervalSeconds: 60,
+      ReconciliationIntervalSeconds: 60,
+    });
+    const internal = dispatcher as unknown as {
+      lifecycleGeneration: number;
+      purgedBeforeGeneration: number;
+      inFlight: Set<string>;
+      claims: {
+        Heartbeat: (p: IMetadataProvider, taskID: string, user: UserInfo) => Promise<boolean>;
+        CompleteClaimed: () => Promise<boolean>;
+      };
+      governance: { RecordNodeSettlementAndEvaluate: () => Promise<void> };
+      resolveOwner: () => Promise<string | null>;
+      loadDependencies: () => Promise<{ Outputs: Map<string, unknown>; Upstream: unknown[] }>;
+      buildAttemptAccounting: () => Promise<Record<string, unknown>>;
+      runTaskBody: (task: { ID: string }) => Promise<{ Success: boolean; Output: { ok: boolean } }>;
+      executeClaimed: (candidate: {
+        taskId: string;
+        taskEntity: { ID: string; Name: string; ParentID: string | null; InputPayload: string | null; Configuration: string | null };
+      }, pre?: unknown, gen?: number) => Promise<void>;
+    };
+    internal.resolveOwner = async () => null;
+    internal.loadDependencies = async () => ({ Outputs: new Map(), Upstream: [] });
+    internal.buildAttemptAccounting = async () => ({
+      ShouldPersistGovernanceMetrics: false,
+      CumulativeCostUsd: 0,
+      CumulativeTokensUsed: 0,
+      CumulativeCostEvents: [],
+      ShouldPersistAttempts: false,
+      UpdatedAttempts: [],
+      PriorPromptRunIDs: [],
+      PriorAgentRunIDs: [],
+    });
+    internal.claims.CompleteClaimed = async () => true;
+    internal.governance.RecordNodeSettlementAndEvaluate = async () => undefined;
+    internal.claims.Heartbeat = async (_p, taskID) => {
+      hbTicksByTask[taskID] = (hbTicksByTask[taskID] ?? 0) + 1;
+      return true;
+    };
+    internal.runTaskBody = async (task) => {
+      if (task.ID === 't1') {
+        await new Promise<void>((r) => { releaseTask1 = r; });
+      } else {
+        await new Promise<void>((r) => { releaseTask2 = r; });
+      }
+      return { Success: true, Output: { ok: true } };
+    };
+
+    // Start generation 1 and launch t1
+    await dispatcher.Start();
+    const gen1 = internal.lifecycleGeneration;
+    internal.inFlight.add('t1');
+    const t1Promise = internal.executeClaimed({
+      taskId: 't1',
+      taskEntity: { ID: 't1', Name: 'Drain Task', ParentID: null, InputPayload: '{}', Configuration: null },
+    }, undefined, gen1).finally(() => internal.inFlight.delete('t1'));
+
+    // Begin graceful Stop() — H8: while draining, t1 MUST continue heartbeating!
+    await new Promise((r) => setTimeout(r, 25));
+    const stopPromise = dispatcher.Stop();
+    const ticksWhenStopStarted = hbTicksByTask.t1;
+    await new Promise((r) => setTimeout(r, 55));
+    expect(hbTicksByTask.t1).toBeGreaterThan(ticksWhenStopStarted);
+
+    // Simulate H9: retire generation 1 (as if drain timed out while t1 still in-flight),
+    // restart to generation 2 while t1 is STILL in-flight, and verify t2 heartbeats cleanly!
+    internal.purgedBeforeGeneration = gen1;
+    releaseTask1();
+    await t1Promise;
+    await stopPromise;
+
+    await dispatcher.Start();
+    const gen2 = internal.lifecycleGeneration;
+    expect(gen2).toBeGreaterThan(gen1);
+    internal.inFlight.add('t2');
+    const t2Promise = internal.executeClaimed({
+      taskId: 't2',
+      taskEntity: { ID: 't2', Name: 'Post-Restart Task', ParentID: null, InputPayload: '{}', Configuration: null },
+    }, undefined, gen2).finally(() => internal.inFlight.delete('t2'));
+
+    await new Promise((r) => setTimeout(r, 55));
+    expect(hbTicksByTask.t2).toBeGreaterThan(0);
+
+    releaseTask2();
+    await t2Promise;
+    await dispatcher.Stop();
+  });
+
+  it('invalidates queued Start() during ShutdownRegistry.ShutdownAll and releases failed provider before draining blocked heartbeat (Astra Round 3 M5/M6)', async () => {
+    ShutdownRegistry.Instance.ResetForTests();
+    let releaseProbe!: () => void;
+    const factory: ProviderFactory = {
+      CreateProvider: async () => {
+        await new Promise<void>((r) => { releaseProbe = r; });
+        return { Entities: [], RunView: async () => ({ Success: true, Results: [] }) } as unknown as IMetadataProvider;
+      },
+      ReleaseProvider: async () => undefined,
+    };
+
+    const dispatcher = new TaskGraphDispatcher(factory, noopAgentRunner, createTestUser(), {
+      InstanceID: 'test-m5',
+      PollIntervalSeconds: 60,
+      ReconciliationIntervalSeconds: 60,
+    });
+    const firstStart = dispatcher.Start();
+    await new Promise((r) => setTimeout(r, 10));
+    const stop1 = dispatcher.Stop();
+    // Queue a Start() behind stop1, THEN trigger global shutdown
+    const queuedStart = dispatcher.Start();
+    const globalShutdown = ShutdownRegistry.Instance.ShutdownAll();
+    releaseProbe();
+    await Promise.all([firstStart, stop1, queuedStart, globalShutdown]);
+
+    expect(dispatcher.IsRunning).toBe(false);
+    ShutdownRegistry.Instance.ResetForTests();
+
+    // M6: 1-connection pool where heartbeat waits for provider release before completing
+    let releaseBlockedHeartbeat!: () => void;
+    let heartbeatEntered!: () => void;
+    const hbEnteredP = new Promise<void>((r) => { heartbeatEntered = r; });
+    let providerReleased = false;
+    const m6Events: string[] = [];
+    const m6Factory: ProviderFactory = {
+      CreateProvider: async () => ({ Entities: [], RunView: async () => ({ Success: true, Results: [] }) }) as unknown as IMetadataProvider,
+      ReleaseProvider: async () => {
+        if (!providerReleased) {
+          providerReleased = true;
+          m6Events.push('provider-released');
+          releaseBlockedHeartbeat();
+        }
+      },
+    };
+    const m6Dispatcher = new TaskGraphDispatcher(m6Factory, noopAgentRunner, createTestUser(), {
+      InstanceID: 'test-m6',
+      HeartbeatIntervalSeconds: 0.01,
+    });
+    const m6Internal = m6Dispatcher as unknown as {
+      claims: {
+        Heartbeat: () => Promise<boolean>;
+        CompleteClaimed: () => Promise<boolean>;
+      };
+      resolveOwner: () => Promise<string | null>;
+      loadDependencies: () => Promise<{ Outputs: Map<string, unknown>; Upstream: unknown[] }>;
+      runTaskBody: () => Promise<never>;
+      executeClaimed: (candidate: {
+        taskId: string;
+        taskEntity: { ID: string; Name: string; ParentID: string | null; InputPayload: string | null; Configuration: string | null };
+      }) => Promise<void>;
+    };
+    m6Internal.resolveOwner = async () => null;
+    m6Internal.loadDependencies = async () => ({ Outputs: new Map(), Upstream: [] });
+    m6Internal.claims.Heartbeat = async () => {
+      m6Events.push('hb-blocked');
+      heartbeatEntered();
+      await new Promise<void>((r) => { releaseBlockedHeartbeat = r; });
+      m6Events.push('hb-unblocked');
+      return true;
+    };
+    m6Internal.claims.CompleteClaimed = async () => {
+      m6Events.push('failure-persisted');
+      return true;
+    };
+    m6Internal.runTaskBody = async () => {
+      await hbEnteredP;
+      throw new Error('runner boom while holding connection');
+    };
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await m6Internal.executeClaimed({
+        taskId: '88888888-8888-4888-8888-888888888888',
+        taskEntity: { ID: '88888888-8888-4888-8888-888888888888', Name: 'M6', ParentID: null, InputPayload: '{}', Configuration: null },
+      });
+    } finally {
+      errSpy.mockRestore();
+    }
+    expect(m6Events).toEqual(['hb-blocked', 'provider-released', 'hb-unblocked', 'failure-persisted']);
+  });
+
+  it('carries CallerTenantContext in EnvelopeWithCallerTenantContext and compares PG TIMESTAMPTZ claims against NOW() (Astra Round 3 H1/M7)', async () => {
+    interface ExtendedTenantContext extends TenantContext {
+      OrganizationID: string;
+    }
+    const user = createTestUser();
+    const tenantContext: ExtendedTenantContext = {
+      TenantID: '99999999-9999-4999-8999-999999999999',
+      Source: 'header',
+      OrganizationID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    };
+    user.TenantContext = tenantContext;
+
+    const merged = EnvelopeWithCallerTenantContext(undefined, user);
+    expect('Envelope' in merged && merged.Envelope?.CallerTenantContext?.TenantID).toBe('99999999-9999-4999-8999-999999999999');
+
+    // M7: PostgreSQL ReleaseExpiredClaims uses NOW() (TIMESTAMPTZ), SQL Server keeps GETUTCDATE()
+    const pgFilters: string[] = [];
+    const pgProvider = {
+      Dialect: new PostgreSQLDialect(),
+      RunView: async (params: { ExtraFilter?: string }) => {
+        pgFilters.push(params.ExtraFilter ?? '');
+        return { Success: true, Results: [] };
+      },
+    } as unknown as IMetadataProvider;
+    const store = new TaskClaimStore('inst-m7', 60);
+    await store.ReleaseExpiredClaims(pgProvider, user);
+    expect(pgFilters[0]).toContain('ClaimExpiresAt < NOW()');
+    expect(pgFilters[0]).not.toContain("AT TIME ZONE 'UTC'");
+
+    const ssFilters: string[] = [];
+    const ssProvider = {
+      Dialect: new SQLServerDialect(),
+      RunView: async (params: { ExtraFilter?: string }) => {
+        ssFilters.push(params.ExtraFilter ?? '');
+        return { Success: true, Results: [] };
+      },
+    } as unknown as IMetadataProvider;
+    await store.ReleaseExpiredClaims(ssProvider, user);
+    expect(ssFilters[0]).toContain('ClaimExpiresAt < GETUTCDATE()');
+  });
+
+  it('skips execution when a delayed TryClaim resolves after Stop() (Astra Round 3 M4)', async () => {
+    let releaseTryClaim!: () => void;
+    let tryClaimEntered!: () => void;
+    const tryClaimEnteredP = new Promise<void>((r) => { tryClaimEntered = r; });
+
+    const factory: ProviderFactory = {
+      CreateProvider: async () =>
+        ({
+          Entities: [],
+          Dialect: new PostgreSQLDialect(),
+          RunView: async () => ({
+            Success: true,
+            Results: [
+              { ID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', Name: 'DelayedClaim', ParentID: null, InputPayload: '{}', Configuration: null },
+            ],
+          }),
+        }) as unknown as IMetadataProvider,
+      ReleaseProvider: async () => undefined,
+    };
+
+    const dispatcher = new TaskGraphDispatcher(factory, noopAgentRunner, createTestUser(), {
+      InstanceID: 'test-m4',
+      PollIntervalSeconds: 60,
+      ReconciliationIntervalSeconds: 60,
+    });
+
+    const executed: string[] = [];
+    const internal = dispatcher as unknown as {
+      running: boolean;
+      propagateAndRollup: () => Promise<Map<string, unknown>>;
+      findClaimableTasks: () => Promise<{
+        tasks: Array<{ taskId: string; taskEntity: { ID: string; Name: string; ParentID: string | null; InputPayload: string | null; Configuration: string | null } }>;
+        stats: Map<string, { eligible: number; held: number }>;
+      }>;
+      claims: {
+        TryClaim: () => Promise<boolean>;
+      };
+      executeClaimed: (taskId: string) => Promise<void>;
+      pollOnce: () => Promise<void>;
+    };
+    internal.propagateAndRollup = async () => new Map();
+    internal.findClaimableTasks = async () => ({
+      tasks: [
+        {
+          taskId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          taskEntity: { ID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', Name: 'DelayedClaim', ParentID: null, InputPayload: '{}', Configuration: null },
+        },
+      ],
+      stats: new Map<string, { eligible: number; held: number }>(),
+    });
+    internal.claims.TryClaim = async () => {
+      tryClaimEntered();
+      await new Promise<void>((r) => { releaseTryClaim = r; });
+      return true;
+    };
+    internal.executeClaimed = async (taskId) => {
+      executed.push(taskId);
+    };
+
+    internal.running = true;
+    const pollPromise = internal.pollOnce();
+    await tryClaimEnteredP;
+    const stopPromise = dispatcher.Stop();
+    // TryClaim resolves AFTER Stop() has transitioned running=false and incremented stopSeq
+    releaseTryClaim();
+    await Promise.all([pollPromise, stopPromise]);
+    expect(executed).toEqual([]);
+  });
+
+  // ── Astra Round 4 regressions (H3, H4, M4, M5, L5, L6) ─────────────────────
+
+  it.each([true, false])('guards settlement, retired=%s (Astra Round 4 H3/H4)', async (retired) => {
+    const row = {
+      ID: 't',
+      Load: async () => true,
+      InputPayload: '{}',
+      Status: 'In Progress',
+      ClaimedBy: 'x',
+    };
+    const CreateProvider = vi.fn().mockResolvedValue({
+      GetEntityObject: async () => row,
+    });
+    const d = new TaskGraphDispatcher(
+      { CreateProvider },
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'x' },
+    );
+    const runTaskBody = vi.fn().mockResolvedValue({ Paused: true });
+    Object.assign(d, {
+      purgedBeforeGeneration: retired ? 1 : 0,
+      resolveOwner: async () => null,
+      loadDependencies: async () => ({}),
+      runTaskBody,
+      saveWithRuntimeAuthority: async () => true,
+    });
+    let live = false;
+    const dInternal = d as unknown as {
+      governance: Record<string, unknown>;
+      heartbeats: Map<string, { handle: ReturnType<typeof setInterval>; generation: number }>;
+      executeClaimed: (taskID: string, prehydrated?: undefined, authorizedGeneration?: number) => Promise<void>;
+    };
+    Object.assign(dInternal.governance, {
+      ResolveOrRecoverNodeSettlementMetrics: async () => {
+        live = dInternal.heartbeats.size > 0;
+        return null;
+      },
+    });
+    await dInternal.executeClaimed('t', undefined, 1);
+    if (retired) {
+      expect(runTaskBody).not.toHaveBeenCalled();
+    } else {
+      expect(live).toBe(true);
+    }
+  });
+
+  it('aborts retired execution immediately after delayed CreateProvider without emitting TaskStarted or running body, and releases provider (Astra Round 4 H3/L5)', async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseCreateProvider!: () => void;
+      const createProviderStarted = new Promise<void>((resolve) => {
+        // resolved synchronously inside CreateProvider
+        resolve();
+      });
+      let createEntered = false;
+      const emittedFrames: TaskGraphFrame[] = [];
+      const releasedProviders: IMetadataProvider[] = [];
+      const fakeProvider = {
+        GetEntityObject: vi.fn().mockResolvedValue({
+          ID: 't-h3-delay',
+          Name: 'Delayed Task',
+          ParentID: null,
+          Load: async () => true,
+          InputPayload: '{}',
+          Status: 'In Progress',
+          ClaimedBy: 'inst-h3',
+        }),
+      } as unknown as IMetadataProvider;
+
+      let createCount = 0;
+      const factory: ProviderFactory = {
+        CreateProvider: async () => {
+          createEntered = true;
+          createCount += 1;
+          if (createCount === 1) {
+            await new Promise<void>((resolve) => {
+              releaseCreateProvider = resolve;
+            });
+          }
+          return fakeProvider;
+        },
+        ReleaseProvider: async (p) => {
+          releasedProviders.push(p);
+        },
+      };
+
+      const dispatcher = new TaskGraphDispatcher(
+        factory,
+        noopAgentRunner,
+        createTestUser(),
+        { InstanceID: 'inst-h3', PollIntervalSeconds: 60, ReconciliationIntervalSeconds: 60 },
+        undefined,
+        { OnFrame: (frame) => emittedFrames.push(frame) },
+      );
+
+      const runTaskBody = vi.fn().mockResolvedValue({ Success: true });
+      const dInternal = dispatcher as unknown as {
+        running: boolean;
+        lifecycleGeneration: number;
+        inFlight: Set<string>;
+        resolveOwner: () => Promise<string | null>;
+        loadDependencies: () => Promise<{ Outputs: Map<string, unknown>; Upstream: unknown[] }>;
+        runTaskBody: typeof runTaskBody;
+        executeClaimed: (taskID: string, prehydrated?: undefined, authorizedGeneration?: number) => Promise<void>;
+      };
+      dInternal.running = true;
+      dInternal.lifecycleGeneration = 1;
+      dInternal.resolveOwner = async () => null;
+      dInternal.loadDependencies = async () => ({ Outputs: new Map(), Upstream: [] });
+      dInternal.runTaskBody = runTaskBody;
+
+      dInternal.inFlight.add('t-h3-delay');
+      const execPromise = dInternal.executeClaimed('t-h3-delay', undefined, 1).finally(() => {
+        dInternal.inFlight.delete('t-h3-delay');
+      });
+      await createProviderStarted;
+      expect(createEntered).toBe(true);
+
+      // Stop() and advance fake timers past the actual 30s STOP_DRAIN_TIMEOUT_MS deadline
+      const stopPromise = dispatcher.Stop();
+      await vi.advanceTimersByTimeAsync(30_100);
+      await stopPromise;
+
+      // Now CreateProvider resolves AFTER generation 1 was retired
+      releaseCreateProvider();
+      await execPromise;
+
+      expect(runTaskBody).not.toHaveBeenCalled();
+      expect(emittedFrames.some((f) => f.Kind === 'TaskStarted')).toBe(false);
+      expect(releasedProviders).toEqual([fakeProvider]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts before runTaskBody when claim ownership is lost during async loadDependencies (Astra Round 4 H3)', async () => {
+    const row = {
+      ID: 't-h3-lost',
+      Name: 'Reclaimed During Hydration',
+      ParentID: null,
+      InputPayload: '{}',
+      Status: 'In Progress',
+      ClaimedBy: 'inst-h3-owner',
+      Load: vi.fn().mockResolvedValue(true),
+    };
+    const releasedProviders: IMetadataProvider[] = [];
+    const provider = {
+      GetEntityObject: vi.fn().mockResolvedValue(row),
+    } as unknown as IMetadataProvider;
+    const dispatcher = new TaskGraphDispatcher(
+      {
+        CreateProvider: async () => provider,
+        ReleaseProvider: async (p) => {
+          releasedProviders.push(p);
+        },
+      },
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'inst-h3-owner' },
+    );
+
+    const runTaskBody = vi.fn().mockResolvedValue({ Success: true });
+    const dInternal = dispatcher as unknown as {
+      resolveOwner: () => Promise<string | null>;
+      loadDependencies: () => Promise<{ Outputs: Map<string, unknown>; Upstream: unknown[] }>;
+      runTaskBody: typeof runTaskBody;
+      executeClaimed: (taskID: string, prehydrated?: undefined, authorizedGeneration?: number) => Promise<void>;
+    };
+    dInternal.resolveOwner = async () => null;
+    dInternal.loadDependencies = async () => {
+      // Peer worker reclaimed the row while dependencies were loading
+      row.ClaimedBy = 'peer-worker-2';
+      return { Outputs: new Map(), Upstream: [] };
+    };
+    dInternal.runTaskBody = runTaskBody;
+
+    await dInternal.executeClaimed('t-h3-lost', undefined, 1);
+
+    expect(runTaskBody).not.toHaveBeenCalled();
+    expect(releasedProviders).toEqual([provider]);
+  });
+
+  it('refuses stale Pending save on pause when claim is lost during async accounting, and keeps heartbeat live during retry accounting (Astra Round 4 H4)', async () => {
+    // Part A: Pause path loses claim during ResolveOrRecoverNodeSettlementMetrics -> must NOT save Pending
+    const pauseRow = {
+      ID: 't-h4-pause',
+      Name: 'Paused Loop',
+      ParentID: null,
+      InputPayload: '{}',
+      Configuration: null as string | null,
+      Status: 'In Progress',
+      ClaimedBy: 'inst-h4' as string | null,
+      ClaimExpiresAt: new Date(Date.now() + 60_000) as Date | null,
+      Load: vi.fn().mockResolvedValue(true),
+    };
+    const saveSpy = vi.fn().mockResolvedValue(true);
+    const pauseDispatcher = new TaskGraphDispatcher(
+      { CreateProvider: async () => ({ GetEntityObject: async () => pauseRow }) as unknown as IMetadataProvider },
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'inst-h4' },
+    );
+    const pauseInternal = pauseDispatcher as unknown as {
+      governance: Record<string, unknown>;
+      resolveOwner: () => Promise<string | null>;
+      loadDependencies: () => Promise<{ Outputs: Map<string, unknown>; Upstream: unknown[] }>;
+      runTaskBody: () => Promise<{ Success: boolean; Paused: boolean }>;
+      saveWithRuntimeAuthority: typeof saveSpy;
+      executeClaimed: (taskID: string, prehydrated?: undefined, authorizedGeneration?: number) => Promise<void>;
+    };
+    pauseInternal.resolveOwner = async () => null;
+    pauseInternal.loadDependencies = async () => ({ Outputs: new Map(), Upstream: [] });
+    pauseInternal.runTaskBody = async () => ({ Success: false, Paused: true });
+    pauseInternal.saveWithRuntimeAuthority = saveSpy;
+    Object.assign(pauseInternal.governance, {
+      ResolveOrRecoverNodeSettlementMetrics: async () => {
+        // Another worker reclaimed the task during pause accounting!
+        pauseRow.ClaimedBy = 'newer-worker';
+        return null;
+      },
+    });
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await pauseInternal.executeClaimed('t-h4-pause', undefined, 1);
+    } finally {
+      errSpy.mockRestore();
+    }
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(pauseRow.Status).toBe('In Progress');
+    expect(pauseRow.ClaimedBy).toBe('newer-worker');
+
+    // Part B: Retry path keeps heartbeat alive during async retry accounting and drains before TryScheduleRetry
+    let heartbeatAliveDuringRetryGovernance = false;
+    let heartbeatAliveAtTryScheduleRetry = true;
+    const retryRow = {
+      ID: 't-h4-retry',
+      Name: 'Retryable Action',
+      ParentID: null,
+      InputPayload: '{}',
+      Configuration: JSON.stringify({ policy: { retryCount: 2 } }),
+      Status: 'In Progress',
+      ClaimedBy: 'inst-h4',
+      AttemptCount: 0,
+      PromptID: 'prompt-1',
+      ActionID: null,
+      AgentID: null,
+      Load: vi.fn().mockResolvedValue(true),
+    };
+    const retryDispatcher = new TaskGraphDispatcher(
+      { CreateProvider: async () => ({ GetEntityObject: async () => retryRow }) as unknown as IMetadataProvider },
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'inst-h4' },
+    );
+    const retryInternal = retryDispatcher as unknown as {
+      heartbeats: Map<string, { handle: ReturnType<typeof setInterval>; generation: number }>;
+      governance: Record<string, unknown>;
+      claims: { TryScheduleRetry: ReturnType<typeof vi.fn> };
+      resolveOwner: () => Promise<string | null>;
+      loadDependencies: () => Promise<{ Outputs: Map<string, unknown>; Upstream: unknown[] }>;
+      runTaskBody: () => Promise<{ Success: boolean; ErrorMessage: string }>;
+      saveWithRuntimeAuthority: () => Promise<boolean>;
+      executeClaimed: (taskID: string, prehydrated?: undefined, authorizedGeneration?: number) => Promise<void>;
+    };
+    retryInternal.resolveOwner = async () => null;
+    retryInternal.loadDependencies = async () => ({ Outputs: new Map(), Upstream: [] });
+    retryInternal.runTaskBody = async () => ({ Success: false, ErrorMessage: 'transient 503' });
+    retryInternal.saveWithRuntimeAuthority = async () => true;
+    Object.assign(retryInternal.governance, {
+      ResolveOrRecoverNodeSettlementMetrics: async () => null,
+      RecordAttemptAndEvaluate: async () => {
+        heartbeatAliveDuringRetryGovernance = retryInternal.heartbeats.size > 0;
+      },
+    });
+    retryInternal.claims.TryScheduleRetry = vi.fn().mockImplementation(async () => {
+      heartbeatAliveAtTryScheduleRetry = retryInternal.heartbeats.size > 0;
+      return true;
+    });
+
+    await retryInternal.executeClaimed('t-h4-retry', undefined, 1);
+
+    expect(heartbeatAliveDuringRetryGovernance).toBe(true);
+    expect(heartbeatAliveAtTryScheduleRetry).toBe(false);
+    expect(retryInternal.claims.TryScheduleRetry).toHaveBeenCalledTimes(1);
+    expect(retryInternal.heartbeats.size).toBe(0);
+
+    // Part C: Transactional SQL-capable provider runs spTaskGraphHeartbeat guard inside transaction before pause Save
+    const txEvents: string[] = [];
+    const sqlPauseRow = {
+      ID: 't-h4-sql-pause',
+      Name: 'SQL Paused Loop',
+      ParentID: null,
+      InputPayload: '{}',
+      Configuration: null as string | null,
+      Status: 'In Progress',
+      ClaimedBy: 'inst-h4',
+      ClaimExpiresAt: new Date(Date.now() + 60_000) as Date | null,
+      Load: vi.fn().mockResolvedValue(true),
+    };
+    const sqlSaveSpy = vi.fn(async () => {
+      txEvents.push('save');
+      return true;
+    });
+    const sqlProvider = {
+      PlatformKey: 'postgresql',
+      MJCoreSchemaName: '__mj',
+      Dialect: new PostgreSQLDialect(),
+      BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+      SupportsEntityTransactions: true,
+      BeginEntityTransaction: async () => {
+        txEvents.push('tx-begin');
+        return {
+          Commit: async () => { txEvents.push('tx-commit'); },
+          Rollback: async () => { txEvents.push('tx-rollback'); },
+        };
+      },
+      ExecuteSQL: vi.fn(async (sql: string) => {
+        if (sql.includes('spTaskGraphHeartbeat')) {
+          txEvents.push('atomic-heartbeat-guard');
+          return [{ AffectedRows: 0 }]; // Claim lost atomically!
+        }
+        return [];
+      }),
+      GetEntityObject: async () => sqlPauseRow,
+    } as unknown as IMetadataProvider;
+
+    const sqlDispatcher = new TaskGraphDispatcher(
+      { CreateProvider: async () => sqlProvider },
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'inst-h4' },
+    );
+    const sqlInternal = sqlDispatcher as unknown as {
+      governance: Record<string, unknown>;
+      resolveOwner: () => Promise<string | null>;
+      loadDependencies: () => Promise<{ Outputs: Map<string, unknown>; Upstream: unknown[] }>;
+      runTaskBody: () => Promise<{ Success: boolean; Paused: boolean }>;
+      saveWithRuntimeAuthority: typeof sqlSaveSpy;
+      executeClaimed: (taskID: string, prehydrated?: undefined, authorizedGeneration?: number) => Promise<void>;
+    };
+    sqlInternal.resolveOwner = async () => null;
+    sqlInternal.loadDependencies = async () => ({ Outputs: new Map(), Upstream: [] });
+    sqlInternal.runTaskBody = async () => ({ Success: false, Paused: true });
+    sqlInternal.saveWithRuntimeAuthority = sqlSaveSpy;
+    Object.assign(sqlInternal.governance, {
+      ResolveOrRecoverNodeSettlementMetrics: async () => null,
+    });
+
+    const errSpy2 = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await sqlInternal.executeClaimed('t-h4-sql-pause', undefined, 1);
+    } finally {
+      errSpy2.mockRestore();
+    }
+    expect(sqlSaveSpy).not.toHaveBeenCalled();
+    expect(txEvents).toEqual(['tx-begin', 'atomic-heartbeat-guard', 'tx-commit']);
+  });
+
+  it('prevents a pre-stop candidate scan resolving after restart from claiming stale candidates or clearing the new generation polling flag (Astra Round 4 M4)', async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseOldScan!: () => void;
+      let releaseNewScan!: () => void;
+      let scanCall = 0;
+
+      const factory: ProviderFactory = {
+        CreateProvider: async () =>
+          ({
+            Entities: [],
+            Dialect: new PostgreSQLDialect(),
+            RunView: async () => ({ Success: true, Results: [] }),
+          }) as unknown as IMetadataProvider,
+        ReleaseProvider: async () => undefined,
+      };
+
+      const dispatcher = new TaskGraphDispatcher(factory, noopAgentRunner, createTestUser(), {
+        InstanceID: 'test-m4-restart',
+        PollIntervalSeconds: 60,
+        ReconciliationIntervalSeconds: 60,
+      });
+
+      const claimedTaskIds: string[] = [];
+      const internal = dispatcher as unknown as {
+        polling: boolean;
+        running: boolean;
+        lifecycleGeneration: number;
+        propagateAndRollup: () => Promise<unknown[]>;
+        findClaimableTasks: () => Promise<{
+          tasks: Array<{ taskId: string; taskEntity: { ID: string; Name: string; ParentID: string | null; InputPayload: string | null; Configuration: string | null } }>;
+          stats: Map<string, { eligible: number; held: number }>;
+        }>;
+        claims: { TryClaim: (p: IMetadataProvider, taskID: string) => Promise<boolean> };
+        executeClaimed: () => Promise<void>;
+        pollOnce: () => Promise<void>;
+        Reconcile: () => Promise<void>;
+        sweepUnsettledGraphs: () => Promise<void>;
+      };
+
+      internal.Reconcile = async () => undefined;
+      internal.sweepUnsettledGraphs = async () => undefined;
+      internal.propagateAndRollup = async () => [];
+      internal.executeClaimed = async () => undefined;
+      internal.claims.TryClaim = vi.fn(async (_p, taskID) => {
+        claimedTaskIds.push(taskID);
+        return true;
+      });
+      internal.findClaimableTasks = async () => {
+        scanCall += 1;
+        if (scanCall === 1) {
+          await new Promise<void>((resolve) => {
+            releaseOldScan = resolve;
+          });
+          return {
+            tasks: [
+              {
+                taskId: 'stale-gen1-task',
+                taskEntity: { ID: 'stale-gen1-task', Name: 'Stale Gen1', ParentID: null, InputPayload: '{}', Configuration: null },
+              },
+            ],
+            stats: new Map(),
+          };
+        }
+        await new Promise<void>((resolve) => {
+          releaseNewScan = resolve;
+        });
+        return { tasks: [], stats: new Map() };
+      };
+
+      // Start generation 1 and kick off poll #1 (blocks inside findClaimableTasks)
+      internal.running = true;
+      internal.lifecycleGeneration = 1;
+      const oldPollPromise = internal.pollOnce();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(scanCall).toBe(1);
+
+      // Stop() times out draining while oldPoll is still stuck in findClaimableTasks
+      const stopPromise = dispatcher.Stop();
+      await vi.advanceTimersByTimeAsync(30_100);
+      await stopPromise;
+
+      // Restart to generation 2 — Start() kicks a fresh poll #2 that blocks in findClaimableTasks
+      const startPromise = dispatcher.Start();
+      await Promise.resolve();
+      await startPromise;
+      // Wait for poll #2 from Kick() to enter findClaimableTasks
+      for (let i = 0; i < 10 && scanCall < 2; i++) {
+        await Promise.resolve();
+      }
+      expect(scanCall).toBe(2);
+      expect(internal.polling).toBe(true);
+
+      // Now generation 1's stale scan resolves while generation 2's poll is STILL active!
+      releaseOldScan();
+      await oldPollPromise;
+
+      // Stale pass MUST NOT claim stale candidates AND MUST NOT clear generation 2's polling flag!
+      expect(claimedTaskIds).toEqual([]);
+      expect(internal.polling).toBe(true);
+
+      // Cleanly finish generation 2's poll and Stop
+      releaseNewScan();
+      for (let i = 0; i < 10 && internal.polling; i++) {
+        await Promise.resolve();
+      }
+      expect(internal.polling).toBe(false);
+      await dispatcher.Stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases sweep provider BEFORE executing continuation delivery so a 1-lease ProviderFactory never deadlocks (Astra Round 4 M5)', async () => {
+    let activeLeases = 0;
+    let maxLeases = 0;
+    const waiters: Array<() => void> = [];
+
+    const oneLeaseFactory: ProviderFactory = {
+      CreateProvider: async () => {
+        if (activeLeases >= 1) {
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => {
+              reject(new Error('1-lease factory deadlock: second lease requested before first was released'));
+            }, 250);
+            waiters.push(() => {
+              clearTimeout(timer);
+              resolve();
+            });
+          });
+        }
+        activeLeases += 1;
+        maxLeases = Math.max(maxLeases, activeLeases);
+        return { Entities: [] } as unknown as IMetadataProvider;
+      },
+      ReleaseProvider: async () => {
+        activeLeases -= 1;
+        const next = waiters.shift();
+        if (next) next();
+      },
+    };
+
+    const delivered: TaskContinuationParams[] = [];
+    const deliverer: TaskContinuationDeliverer = {
+      PostMessage: async (params) => {
+        const deliveryProvider = await oneLeaseFactory.CreateProvider();
+        try {
+          delivered.push(params);
+        } finally {
+          await oneLeaseFactory.ReleaseProvider?.(deliveryProvider);
+        }
+      },
+    };
+
+    const dispatcher = new TaskGraphDispatcher(
+      oneLeaseFactory,
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'test-m5-1lease' },
+      deliverer,
+    );
+
+    const internal = dispatcher as unknown as {
+      findActiveGraphIDs: () => Promise<string[]>;
+      claimContinuation: () => Promise<boolean>;
+      propagateAndRollupGraph: (
+        provider: IMetadataProvider,
+        parentID: string,
+        pendingDeliveries?: unknown[],
+      ) => Promise<undefined>;
+      deliverContinuation: (
+        provider: IMetadataProvider,
+        parent: Record<string, unknown>,
+        graph: { nodes: unknown[]; edges: unknown[]; entityById: Map<string, Record<string, unknown>>; parentMetadata?: Record<string, unknown> },
+        submitterCancelled: boolean,
+        pendingDeliveries?: unknown[],
+      ) => Promise<boolean>;
+      sweepUnsettledGraphs: (windowHours: number) => Promise<void>;
+    };
+
+    internal.findActiveGraphIDs = async () => ['graph-m5'];
+    internal.claimContinuation = async () => true;
+    internal.propagateAndRollupGraph = async (provider, _parentID, pendingDeliveries) => {
+      const parent = {
+        ID: 'graph-m5',
+        Name: 'Startup Sweep Workflow',
+        ConversationDetailID: 'detail-m5',
+        InputPayload: JSON.stringify({ continuation: 'message', submittedByUserID: 'u-1', reinvokeDepth: 0 }),
+        Status: 'Complete',
+        CompletedAt: new Date(),
+        SecurityEnvelope: null,
+      };
+      await internal.deliverContinuation(
+        provider,
+        parent,
+        { nodes: [], edges: [], entityById: new Map(), parentMetadata: { recordsTaint: true } },
+        false,
+        pendingDeliveries,
+      );
+      return undefined;
+    };
+
+    await internal.sweepUnsettledGraphs(24);
+
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].ParentTaskID).toBe('graph-m5');
+    expect(maxLeases).toBe(1);
+    expect(activeLeases).toBe(0);
+  });
+
+  it('probes SQL Server claim permissions via typed capability guard without throwing on non-SQL providers (Astra Round 4 L6)', async () => {
+    const bareProvider = { Entities: [] } as unknown as IMetadataProvider;
+    const executeSQL = vi.fn().mockResolvedValue([{ permission_name: 'EXECUTE' }]);
+    const sqlServerProvider = {
+      Entities: [],
+      PlatformKey: 'sqlserver',
+      MJCoreSchemaName: '__mj',
+      ExecuteSQL: executeSQL,
+    } as unknown as IMetadataProvider;
+
+    let releaseCount = 0;
+    const bareDispatcher = new TaskGraphDispatcher(
+      {
+        CreateProvider: async () => bareProvider,
+        ReleaseProvider: async () => { releaseCount += 1; },
+      },
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'test-l6-bare' },
+    );
+    await (bareDispatcher as unknown as { probeClaimPermission: () => Promise<void> }).probeClaimPermission();
+    expect(releaseCount).toBe(1);
+
+    const sqlDispatcher = new TaskGraphDispatcher(
+      {
+        CreateProvider: async () => sqlServerProvider,
+        ReleaseProvider: async () => { releaseCount += 1; },
+      },
+      noopAgentRunner,
+      createTestUser(),
+      { InstanceID: 'test-l6-sql' },
+    );
+    await (sqlDispatcher as unknown as { probeClaimPermission: () => Promise<void> }).probeClaimPermission();
+    expect(executeSQL).toHaveBeenCalledTimes(1);
+    expect(releaseCount).toBe(2);
+  });
+});

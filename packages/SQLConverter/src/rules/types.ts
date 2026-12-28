@@ -230,14 +230,20 @@ export interface OutputGroups {
 export function CreateConversionContext(
   sourceDialect: string,
   targetDialect: string,
-  schema: string = '__mj'
+  schema: string = '__mj',
+  seedCoreMetadataBooleans: boolean = true,
 ): ConversionContext {
   // Seed boolean column types for MJ's long-lived core metadata tables (Entity,
   // EntityField, EntityPermission, …). CodeGen emits metadata INSERTs into these
   // baseline tables from inside migrations that never re-create them, so without
   // this seed InsertRule can't know to rewrite BIT 0/1 literals to FALSE/TRUE.
+  // Callers that apply schema-scoped core metadata coercion downstream (e.g.
+  // convertSyncLogInline) pass `seedCoreMetadataBooleans = false` so non-core tables
+  // sharing a core table name (e.g. `app."Entity"`) are never coerced blindly.
   const tableColumns = new Map<string, Map<string, string>>();
-  SeedCoreMetadataBooleanColumns(tableColumns);
+  if (seedCoreMetadataBooleans) {
+    SeedCoreMetadataBooleanColumns(tableColumns);
+  }
 
   return {
     SourceDialect: sourceDialect,

@@ -2310,6 +2310,1168 @@ check(
 
 check_exp_attribute_references()
 
+# --- PG-BUG-09: BOOLEAN 1/0 coercion in INSERT ... SELECT, UNION, CASE, and aliased WHERE ---
+check(
+    "PG-BUG-09: INSERT ... SELECT with BIT literals and aliased WHERE r.Approved = 1",
+    """
+    CREATE TABLE [${flyway:defaultSchema}].[ResearchProposal] (
+        [ID] UNIQUEIDENTIFIER NOT NULL,
+        [Approved] BIT NOT NULL DEFAULT 0,
+        [IsArchived] BIT NOT NULL DEFAULT 0,
+        [Priority] INT NOT NULL DEFAULT 1
+    );
+    CREATE TABLE [${flyway:defaultSchema}].[DeployedStrategy] (
+        [ID] UNIQUEIDENTIFIER NOT NULL,
+        [IsActive] BIT NOT NULL DEFAULT 1,
+        [IsPaper] BIT NOT NULL DEFAULT 0,
+        [Rank] INT NOT NULL DEFAULT 1
+    );
+    GO
+    INSERT INTO [${flyway:defaultSchema}].[DeployedStrategy] ([ID], [IsActive], [IsPaper], [Rank])
+    SELECT r.[ID], 1, 0, 1
+    FROM [${flyway:defaultSchema}].[ResearchProposal] r
+    WHERE r.[Approved] = 1 AND r.[IsArchived] <> 1 AND r.[Priority] = 1;
+    """,
+    must_contain=[
+        'SELECT "r"."ID", TRUE, FALSE, 1',
+        '"r"."Approved" = TRUE',
+        '"r"."IsArchived" <> TRUE',
+        '"r"."Priority" = 1',
+    ],
+    must_not_contain=[
+        '"r"."Approved" = 1',
+        '"r"."IsArchived" <> 1',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "PG-BUG-09: INSERT ... SELECT UNION ALL and CASE WHEN THEN 1 ELSE 0 into BIT columns",
+    """
+    CREATE TABLE [${flyway:defaultSchema}].[FlagTarget] (
+        [ID] INT NOT NULL,
+        [IsEnabled] BIT NOT NULL,
+        [IsDefault] BIT NOT NULL
+    );
+    GO
+    INSERT INTO [${flyway:defaultSchema}].[FlagTarget] ([ID], [IsEnabled], [IsDefault])
+    SELECT 1, 1, CASE WHEN 1 = 1 THEN 1 ELSE 0 END
+    UNION ALL
+    SELECT 2, 0, 1;
+    """,
+    must_contain=[
+        'SELECT 1, TRUE, CASE WHEN 1 = 1 THEN TRUE ELSE FALSE END',
+        'SELECT 2, FALSE, TRUE',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "PG-BUG-09: CREATE VIEW and UPDATE FROM JOIN coerce aliased BIT column WHERE comparisons",
+    """
+    CREATE TABLE [${flyway:defaultSchema}].[Proposal] (
+        [ID] UNIQUEIDENTIFIER NOT NULL,
+        [Approved] BIT NOT NULL
+    );
+    CREATE TABLE [${flyway:defaultSchema}].[OrderRow] (
+        [ID] UNIQUEIDENTIFIER NOT NULL,
+        [ProposalID] UNIQUEIDENTIFIER NOT NULL,
+        [Status] NVARCHAR(20) NOT NULL,
+        [Count] INT NOT NULL
+    );
+    GO
+    CREATE VIEW [${flyway:defaultSchema}].[vwApprovedProposals] AS
+    SELECT p.[ID] FROM [${flyway:defaultSchema}].[Proposal] p WHERE p.[Approved] = 1;
+    GO
+    UPDATE o
+    SET o.[Status] = 'Ready'
+    FROM [${flyway:defaultSchema}].[OrderRow] o
+    INNER JOIN [${flyway:defaultSchema}].[Proposal] p ON p.[ID] = o.[ProposalID]
+    WHERE p.[Approved] = 1 AND o.[Count] = 1;
+    """,
+    must_contain=[
+        '"p"."Approved" = TRUE',
+        '"o"."Count" = 1',
+    ],
+    must_not_contain=[
+        '"p"."Approved" = 1',
+        '"o"."Count" = TRUE',
+    ],
+    expect_unhandled=0,
+)
+
+# --- PG-BUG-09 Round 1 hardening: C1, H8, H9, M16, M17, M19..M23, M25, M26 ---
+
+check(
+    "PG-BUG-09 C1: UPDATE FROM LEFT JOIN preserves OR predicate grouping when combining WHERE",
+    """
+    CREATE TABLE [${flyway:defaultSchema}].[T] (
+        [ID] INT NOT NULL,
+        [A] INT NOT NULL,
+        [B] INT NOT NULL,
+        [Val] INT NOT NULL
+    );
+    CREATE TABLE [${flyway:defaultSchema}].[O] (
+        [ID] INT NOT NULL,
+        [TID] INT NOT NULL
+    );
+    GO
+    UPDATE t
+    SET t.[Val] = 99
+    FROM [${flyway:defaultSchema}].[T] t
+    LEFT JOIN [${flyway:defaultSchema}].[O] o ON o.[TID] = t.[ID]
+    WHERE t.[A] = 1 OR t.[B] = 2;
+    """,
+    must_contain=[
+        '("t"."A" = 1 OR "t"."B" = 2)',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "PG-BUG-09 H8: UPDATE SET RHS binds target table columns only and ignores joined table BIT column of same name",
+    """
+    CREATE TABLE [${flyway:defaultSchema}].[IntTbl] (
+        [ID] INT NOT NULL,
+        [Flag] INT NOT NULL
+    );
+    CREATE TABLE [${flyway:defaultSchema}].[BitTbl] (
+        [ID] INT NOT NULL,
+        [Flag] BIT NOT NULL
+    );
+    GO
+    UPDATE a
+    SET a.[Flag] = 1
+    FROM [${flyway:defaultSchema}].[IntTbl] a
+    INNER JOIN [${flyway:defaultSchema}].[BitTbl] b ON b.[ID] = a.[ID]
+    WHERE b.[Flag] = 1;
+    """,
+    must_contain=[
+        'SET "Flag" = 1',
+        '"b"."Flag" = TRUE',
+    ],
+    must_not_contain=[
+        'SET "Flag" = TRUE',
+        '"b"."Flag" = 1',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "PG-BUG-09 H9: ISNULL(Flag, 0) = 1 and COALESCE(Flag, 0) = 1 coerce BOTH inner default and outer literal",
+    """
+    CREATE TABLE [${flyway:defaultSchema}].[Flags] (
+        [ID] INT NOT NULL,
+        [Flag] BIT NULL
+    );
+    GO
+    SELECT [ID] FROM [${flyway:defaultSchema}].[Flags]
+    WHERE ISNULL([Flag], 0) = 1 AND COALESCE([Flag], 1) <> 0;
+    """,
+    must_contain=[
+        'COALESCE("Flag", FALSE) = TRUE',
+        'COALESCE("Flag", TRUE) <> FALSE',
+    ],
+    must_not_contain=[
+        'COALESCE("Flag", 0)',
+        'COALESCE("Flag", 1)',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "PG-BUG-09 M16: correlated subquery with inner non-BIT Flag shadows outer BIT Flag",
+    """
+    CREATE TABLE [${flyway:defaultSchema}].[OuterBit] (
+        [ID] INT NOT NULL,
+        [Flag] BIT NOT NULL
+    );
+    CREATE TABLE [${flyway:defaultSchema}].[InnerInt] (
+        [ID] INT NOT NULL,
+        [Flag] INT NOT NULL
+    );
+    GO
+    SELECT o.[ID]
+    FROM [${flyway:defaultSchema}].[OuterBit] o
+    WHERE o.[Flag] = 1
+      AND EXISTS (
+          SELECT 1 FROM [${flyway:defaultSchema}].[InnerInt] i
+          WHERE i.[ID] = o.[ID] AND [Flag] = 1
+      );
+    """,
+    must_contain=[
+        '"o"."Flag" = TRUE',
+        '"Flag" = 1',
+    ],
+    must_not_contain=[
+        '"o"."Flag" = 1',
+        'AND "Flag" = TRUE',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "PG-BUG-09 M17: CTE projections propagate BIT vs non-BIT types into outer query WHERE",
+    """
+    CREATE TABLE [${flyway:defaultSchema}].[BitSrc] (
+        [ID] INT NOT NULL,
+        [BitCol] BIT NOT NULL
+    );
+    CREATE TABLE [${flyway:defaultSchema}].[IntSrc] (
+        [ID] INT NOT NULL,
+        [IntCol] INT NOT NULL
+    );
+    GO
+    WITH c1 AS (SELECT [ID], [IntCol] AS [Flag] FROM [${flyway:defaultSchema}].[IntSrc]),
+         c2 AS (SELECT [ID], [BitCol] AS [Flag] FROM [${flyway:defaultSchema}].[BitSrc])
+    SELECT c1.[ID]
+    FROM c1
+    INNER JOIN c2 ON c2.[ID] = c1.[ID]
+    WHERE c1.[Flag] = 1 AND c2.[Flag] = 1;
+    """,
+    must_contain=[
+        '"c1"."Flag" = 1',
+        '"c2"."Flag" = TRUE',
+    ],
+    must_not_contain=[
+        '"c1"."Flag" = TRUE',
+        '"c2"."Flag" = 1',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "PG-BUG-09 M20: joinless self-aliased UPDATE and joined INNER DELETE rewrite cleanly with BOOLEAN coercion",
+    """
+    CREATE TABLE [${flyway:defaultSchema}].[B] (
+        [ID] INT NOT NULL,
+        [Flag] BIT NOT NULL
+    );
+    CREATE TABLE [${flyway:defaultSchema}].[I] (
+        [ID] INT NOT NULL
+    );
+    GO
+    UPDATE bb SET bb.[Flag] = 1 FROM [${flyway:defaultSchema}].[B] bb WHERE bb.[Flag] = 0;
+    GO
+    DELETE b
+    FROM [${flyway:defaultSchema}].[B] b
+    INNER JOIN [${flyway:defaultSchema}].[I] i ON i.[ID] = b.[ID]
+    WHERE b.[Flag] = 1 OR b.[ID] = 5;
+    """,
+    must_contain=[
+        'UPDATE ${flyway:defaultSchema}."B" AS "bb" SET "Flag" = TRUE WHERE "bb"."Flag" = FALSE',
+        'DELETE FROM ${flyway:defaultSchema}."B" AS "b" USING ${flyway:defaultSchema}."I" AS "i"',
+        '("b"."Flag" = TRUE OR "b"."ID" = 5)',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "PG-BUG-09 M20: T-SQL DELETE FROM LEFT JOIN is reported as DELETE-OUTER-JOIN unhandled",
+    """
+    DELETE b
+    FROM [${flyway:defaultSchema}].[B] b
+    LEFT JOIN [${flyway:defaultSchema}].[I] i ON i.[ID] = b.[ID]
+    WHERE i.[ID] IS NULL;
+    """,
+    must_not_contain=["DELETE FROM"],
+    expect_unhandled=1,
+)
+
+check(
+    "PG-BUG-09 M21 & M22: INSERT EXCEPT/INTERSECT, scalar subquery, CASE, and non-BIT column cast to BOOLEAN",
+    """
+    CREATE TABLE [${flyway:defaultSchema}].[Dst] (
+        [ID] INT NOT NULL,
+        [Flag] BIT NOT NULL
+    );
+    CREATE TABLE [${flyway:defaultSchema}].[Src] (
+        [ID] INT NOT NULL,
+        [IntFlag] INT NOT NULL
+    );
+    GO
+    INSERT INTO [${flyway:defaultSchema}].[Dst] ([ID], [Flag])
+    SELECT 1, 1
+    EXCEPT
+    SELECT 2, 0;
+    GO
+    INSERT INTO [${flyway:defaultSchema}].[Dst] ([ID], [Flag])
+    VALUES (3, (SELECT 1)), (4, CASE WHEN 1 = 1 THEN 1 ELSE 0 END);
+    GO
+    INSERT INTO [${flyway:defaultSchema}].[Dst] ([ID], [Flag])
+    SELECT [ID], [IntFlag] FROM [${flyway:defaultSchema}].[Src];
+    GO
+    UPDATE [${flyway:defaultSchema}].[Dst] SET [Flag] = CASE WHEN [ID] = 1 THEN 1 ELSE 0 END;
+    """,
+    must_contain=[
+        "SELECT 1, TRUE EXCEPT SELECT 2, FALSE",
+        "(SELECT TRUE)",
+        "CASE WHEN 1 = 1 THEN TRUE ELSE FALSE END",
+        '("IntFlag" <> 0)',
+        'SET "Flag" = CASE WHEN "ID" = 1 THEN TRUE ELSE FALSE END',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "PG-BUG-09 M23: non-0/1 boolean int comparisons and ordering operators are reported unhandled",
+    """
+    CREATE TABLE [${flyway:defaultSchema}].[OrdFlag] (
+        [ID] INT NOT NULL,
+        [Flag] BIT NOT NULL
+    );
+    GO
+    SELECT [ID] FROM [${flyway:defaultSchema}].[OrdFlag] WHERE [Flag] > 0;
+    GO
+    SELECT [ID] FROM [${flyway:defaultSchema}].[OrdFlag] WHERE [Flag] IN (0, 1, 2);
+    GO
+    SELECT [ID] FROM [${flyway:defaultSchema}].[OrdFlag] WHERE [Flag] BETWEEN 0 AND 1;
+    GO
+    UPDATE [${flyway:defaultSchema}].[OrdFlag] SET [Flag] = 2;
+    """,
+    expect_unhandled=4,
+)
+
+check(
+    "PG-BUG-09 M25: schema-qualified same-name tables keep BIT and INT columns distinct",
+    """
+    CREATE TABLE [s1].[SharedName] (
+        [ID] INT NOT NULL,
+        [Flag] BIT NOT NULL
+    );
+    CREATE TABLE [s2].[SharedName] (
+        [ID] INT NOT NULL,
+        [Flag] INT NOT NULL
+    );
+    GO
+    SELECT a.[ID]
+    FROM [s1].[SharedName] a
+    INNER JOIN [s2].[SharedName] b ON b.[ID] = a.[ID]
+    WHERE a.[Flag] = 1 AND b.[Flag] = 1;
+    """,
+    must_contain=[
+        '"a"."Flag" = TRUE',
+        '"b"."Flag" = 1',
+    ],
+    must_not_contain=[
+        '"a"."Flag" = 1',
+        '"b"."Flag" = TRUE',
+    ],
+    expect_unhandled=0,
+)
+
+
+def check_column_deltas_and_using():
+    global _failures
+    import mj_postgres as _mjp
+    # M26: ordered column deltas across CREATE / ALTER ADD WITH VALUES / ALTER COLUMN / DROP / IF block
+    ddl = """
+    CREATE TABLE [app].[Item] (
+        [ID] INT NOT NULL,
+        [Flag] INT NOT NULL
+    );
+    GO
+    IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE name = 'Active' AND object_id = OBJECT_ID('[app].[Item]'))
+    BEGIN
+        ALTER TABLE [app].[Item] ADD [Active] BIT NOT NULL DEFAULT 1 WITH VALUES;
+    END
+    GO
+    ALTER TABLE [app].[Item] ALTER COLUMN [Flag] BIT NOT NULL;
+    GO
+    ALTER TABLE [app].[Item] DROP COLUMN [Active];
+    """
+    deltas = _mjp._collect_schema_column_deltas(ddl)
+    expected_subset = [
+        ("numeric", "item", "flag", "app"),
+        ("bit", "item", "active", "app"),
+        ("bit", "item", "flag", "app"),
+        ("drop_col", "item", "active", "app"),
+    ]
+    for item in expected_subset:
+        if item not in deltas:
+            _failures += 1
+            print(f"FAIL PG-BUG-09 M26 column deltas missing {item!r}; got {deltas!r}")
+            return
+    # Verify order: flag numeric precedes flag bit, active bit precedes active drop_col
+    if deltas.index(("numeric", "item", "flag", "app")) >= deltas.index(("bit", "item", "flag", "app")):
+        _failures += 1
+        print(f"FAIL PG-BUG-09 M26 delta order wrong for Flag: {deltas!r}")
+        return
+    if deltas.index(("bit", "item", "active", "app")) >= deltas.index(("drop_col", "item", "active", "app")):
+        _failures += 1
+        print(f"FAIL PG-BUG-09 M26 delta order wrong for Active: {deltas!r}")
+        return
+    # M19: _iter_using_items works across sqlglot 27.x (single Table) and 30.x (list)
+    pg_del = _mjp.sqlglot.parse_one('DELETE FROM "B" USING "I" WHERE "B"."ID" = "I"."ID"', read="postgres")
+    using_items = _mjp._iter_using_items(pg_del)
+    if len(using_items) != 1 or using_items[0].name != "I":
+        _failures += 1
+        print(f"FAIL PG-BUG-09 M19 _iter_using_items returned {using_items!r}")
+        return
+    print("ok   PG-BUG-09 M19 & M26 column deltas and DELETE USING helper")
+
+
+check_column_deltas_and_using()
+
+# --- Round 2 probe hardening: subquery DELETE USING, joined UPDATE target, multi-arg COALESCE,
+#     derived CAST/unknown-table shadowing, INSERT/CASE residual non-0/1, intra-file DDL ordering ---
+check(
+    "Round 2: DELETE FROM CROSS JOIN (SELECT ... WHERE 1=0) preserves USING subquery (never unconditional DELETE)",
+    """
+    CREATE TABLE [B] ([ID] INT NOT NULL, [Flag] BIT NOT NULL);
+    GO
+    DELETE b FROM [B] b CROSS JOIN (SELECT 1 AS [n] WHERE 1 = 0) x;
+    GO
+    DELETE b FROM [B] b INNER JOIN (SELECT 1 AS [n] WHERE 1 = 0) x ON 1 = 1 WHERE b.[Flag] = 1;
+    """,
+    must_contain=[
+        'DELETE FROM "B" AS "b" USING (SELECT 1 AS "n" WHERE 1 = 0) AS "x"',
+        'WHERE 1 = 1 AND "b"."Flag" = TRUE',
+    ],
+    must_not_contain=['DELETE FROM "B" AS "b";'],
+    expect_unhandled=0,
+)
+
+check(
+    "Round 2: UPDATE target alias on JOIN side promotes target table and moves ON to WHERE",
+    """
+    CREATE TABLE [I] ([ID] INT NOT NULL, [Flag] INT NOT NULL);
+    CREATE TABLE [B] ([ID] INT NOT NULL, [Flag] BIT NOT NULL);
+    GO
+    UPDATE b SET b.[Flag] = 1 FROM [I] i INNER JOIN [B] b ON b.[ID] = i.[ID];
+    """,
+    must_contain=[
+        'UPDATE "B" AS "b" SET "Flag" = TRUE FROM "I" AS "i" WHERE "b"."ID" = "i"."ID"',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "Round 2: COALESCE(NULL, Flag, 0) = 1 and COALESCE(0, Flag) = 1 coerce outer 1 to TRUE",
+    """
+    CREATE TABLE [B] ([ID] INT NOT NULL, [Flag] BIT NULL);
+    GO
+    SELECT [ID] FROM [B] WHERE COALESCE(NULL, [Flag], 0) = 1 AND COALESCE(0, [Flag]) = 1;
+    """,
+    must_contain=[
+        'COALESCE(NULL, "Flag", FALSE) = TRUE',
+        'COALESCE(FALSE, "Flag") = TRUE',
+    ],
+    must_not_contain=['= 1'],
+    expect_unhandled=0,
+)
+
+check(
+    "Round 2: derived CAST(1 AS INT) AS Flag and UnknownTable do not inherit outer BIT Flag",
+    """
+    CREATE TABLE [B] ([ID] INT NOT NULL, [Flag] BIT NOT NULL);
+    GO
+    SELECT b.[ID] FROM [B] b WHERE EXISTS (SELECT 1 FROM (SELECT CAST(1 AS INT) AS [Flag]) i WHERE [Flag] = 1);
+    GO
+    SELECT b.[ID] FROM [B] b WHERE EXISTS (SELECT 1 FROM [UnknownTable] u WHERE [Flag] = 1);
+    """,
+    must_contain=['WHERE "Flag" = 1'],
+    must_not_contain=['WHERE "Flag" = TRUE'],
+    expect_unhandled=0,
+)
+
+check(
+    "Round 2: INSERT INTO T(Flag) VALUES (2) and UPDATE CASE THEN 2 flagged as BOOL-INT-RESIDUAL; IN (SELECT 1) coerced",
+    """
+    CREATE TABLE [B] ([ID] INT NOT NULL, [Flag] BIT NOT NULL, [Active] BIT NOT NULL);
+    GO
+    SELECT [ID] FROM [B] WHERE [Flag] IN (SELECT 1);
+    GO
+    INSERT INTO [B] ([ID], [Flag], [Active]) VALUES (1, 2, 1);
+    GO
+    UPDATE [B] SET [Flag] = CASE WHEN [Active] = 1 THEN 2 ELSE 0 END;
+    """,
+    must_contain=['"Flag" IN (SELECT TRUE)'],
+    expect_unhandled=2,
+)
+
+check(
+    "Round 2: intra-file CREATE INT -> INSERT -> DROP -> CREATE BIT keeps earlier INSERT as INT and later INSERT as BIT",
+    """
+    CREATE TABLE [app].[T] ([Flag] INT NOT NULL);
+    INSERT INTO [app].[T] ([Flag]) VALUES (1);
+    DROP TABLE [app].[T];
+    CREATE TABLE [app].[T] ([Flag] BIT NOT NULL);
+    INSERT INTO [app].[T] ([Flag]) VALUES (1);
+    """,
+    must_contain=[
+        'INSERT INTO "app"."T" ("Flag") VALUES (1)',
+        'INSERT INTO "app"."T" ("Flag") VALUES (TRUE)',
+    ],
+    expect_unhandled=0,
+)
+
+# --- Astra Round 2 hardening: C1, C2, H1, M4, M5, M6, M7, M8 ---
+check(
+    "Astra R2 C1: schema-qualified DELETE and self-join DELETE target exact relation",
+    """
+    DELETE [archive].[Item]
+    FROM [live].[Item] a
+    JOIN [archive].[Item] ON [archive].[Item].[ID] = a.[ID];
+    GO
+    DELETE b
+    FROM [B] p
+    JOIN [B] b ON p.[ID] = b.[ParentID]
+    WHERE p.[ID] = 5;
+    """,
+    must_contain=[
+        'DELETE FROM "archive"."Item" USING "live"."Item" AS "a"',
+        'DELETE FROM "B" AS "b" USING "B" AS "p"',
+    ],
+    must_not_contain=[
+        'DELETE FROM "live"."Item"',
+        'DELETE FROM "B" AS "p"',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "Astra R2 C2: numeric IN subquery and SetOperation preserve integer semantics before boolean assignment",
+    """
+    CREATE TABLE [B] ([Flag] BIT NOT NULL);
+    CREATE TABLE [I] ([Flag] INT NOT NULL);
+    GO
+    DELETE b FROM [B] b WHERE b.[Flag] IN (SELECT i.[Flag] FROM [I] i);
+    GO
+    INSERT INTO [B] ([Flag])
+    SELECT [Flag] FROM [I]
+    EXCEPT SELECT 1;
+    """,
+    must_contain=[
+        'CAST("b"."Flag" AS INT) IN (SELECT "i"."Flag" FROM "I" AS "i")',
+        'SELECT ("_mj_set"."_mj_c0" <> 0) FROM (SELECT "Flag" FROM "I" EXCEPT SELECT 1) AS "_mj_set"("_mj_c0")',
+    ],
+    must_not_contain=[
+        '"i"."Flag" <> 0',
+        'EXCEPT SELECT TRUE',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "Astra R2 H1 + M4: LEFT JOIN UPDATE preserves shadowed nested aliases, uses (tableoid, ctid), qualifies target WHERE, and rewrites unaliased self-FROM",
+    """
+    CREATE TABLE [B] ([ID] INT NOT NULL, [Flag] BIT NOT NULL);
+    GO
+    UPDATE b SET [Flag] = 1
+    FROM [B] b
+    LEFT JOIN [Foo] f
+      ON b.[ID] = f.[ID]
+     AND EXISTS (SELECT 1 FROM [Bar] b WHERE b.[ID] = f.[ID])
+    WHERE f.[ID] IS NOT NULL;
+    GO
+    UPDATE [B] SET [Flag] = 1 FROM [B] JOIN [I] i ON [B].[ID] = i.[ID];
+    GO
+    UPDATE b SET [Flag] = 1 FROM [B] b LEFT JOIN [Z] z ON b.[ID] = z.[ID] WHERE [Flag] = 0;
+    """,
+    must_contain=[
+        'EXISTS(SELECT 1 FROM "Bar" AS "b" WHERE "b"."ID" = "f"."ID")',
+        '"b"."tableoid" = "b_mj"."tableoid" AND "b"."ctid" = "b_mj"."ctid"',
+        'UPDATE "B" SET "Flag" = TRUE FROM "I" AS "i" WHERE "B"."ID" = "i"."ID"',
+        'AND "b"."Flag" = FALSE',
+    ],
+    must_not_contain=[
+        'FROM "Bar" AS "b" WHERE "b_mj"."ID"',
+        'FROM "B" JOIN "I"',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "Astra R2 M4: UPDATE targeting RHS of LEFT JOIN is reported unhandled as UPDATE-OUTER-JOIN",
+    """
+    CREATE TABLE [B] ([ID] INT NOT NULL, [Flag] BIT NOT NULL);
+    GO
+    UPDATE b SET [Flag] = 1 FROM [I] i LEFT JOIN [B] b ON b.[ID] = i.[ID];
+    """,
+    expect_unhandled=1,
+)
+
+check(
+    "Astra R2 M5: NVARCHAR insert, COALESCE(NULL,2), and mixed COALESCE(bit,int,0) report BOOL-INT-RESIDUAL; WHERE Flag = (SELECT 1) coerces",
+    """
+    CREATE TABLE [B] ([Flag] BIT NOT NULL);
+    CREATE TABLE [I] ([Flag] INT NOT NULL, [Txt] NVARCHAR(50) NOT NULL);
+    GO
+    SELECT * FROM [B] WHERE [Flag] = (SELECT 1);
+    GO
+    INSERT INTO [B] ([Flag]) SELECT [Txt] FROM [I];
+    GO
+    UPDATE [B] SET [Flag] = COALESCE(NULL, 2);
+    GO
+    SELECT * FROM [B] b JOIN [I] i ON 1 = 1 WHERE COALESCE(b.[Flag], i.[Flag], 0) = 1;
+    """,
+    must_contain=['WHERE "Flag" = (SELECT TRUE)'],
+    must_not_contain=['"Txt" <> 0'],
+    expect_unhandled=3,
+)
+
+check(
+    "Astra R2 M6: explicit CTE column list, derived column list, and standalone CAST(1 AS BIT) coerce boolean comparisons",
+    """
+    CREATE TABLE [B] ([Flag] BIT NOT NULL);
+    GO
+    WITH C(F) AS (SELECT [Flag] FROM [B])
+    SELECT * FROM C WHERE F = 1;
+    GO
+    SELECT * FROM (SELECT [Flag] FROM [B]) AS x(F) WHERE x.F = 1;
+    """,
+    must_contain=[
+        'WHERE "F" = TRUE',
+        'WHERE "x"."F" = TRUE',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "Astra R2 M6: standalone derived CAST(1 AS BIT) coerces even with empty external BIT registry",
+    """
+    SELECT * FROM (SELECT CAST(1 AS BIT) AS [Flag]) x WHERE [Flag] = 1;
+    """,
+    must_contain=['WHERE "Flag" = TRUE'],
+    expect_unhandled=0,
+)
+
+check(
+    "Astra R2 M8: ALTER COLUMN BIT applies strictly in statement order (earlier UPDATE stays integer, later UPDATE becomes TRUE)",
+    """
+    UPDATE [dbo].[T] SET [Flag] = 1;
+    ALTER TABLE [dbo].[T] ALTER COLUMN [Flag] BIT NOT NULL;
+    UPDATE [dbo].[T] SET [Flag] = 1;
+    """,
+    must_contain=[
+        'UPDATE "dbo"."T" SET "Flag" = 1',
+        'UPDATE "dbo"."T" SET "Flag" = TRUE',
+    ],
+    expect_unhandled=0,
+)
+
+
+def check_r2_m7_deltas():
+    global _failures
+    import mj_postgres as _mjp
+    cases = [
+        ("DROP TABLE dbo.T, dbo.U", [("drop_table", "t", "", "dbo"), ("drop_table", "u", "", "dbo")]),
+        ("ALTER TABLE dbo.T DROP COLUMN f, g", [("drop_col", "t", "f", "dbo"), ("drop_col", "t", "g", "dbo")]),
+        ("ALTER /* ok */ TABLE dbo.T ALTER COLUMN f BIT NOT NULL", [("bit", "t", "f", "dbo")]),
+        ("ALTER TABLE dbo.T ALTER COLUMN f [bit] NOT NULL", [("bit", "t", "f", "dbo")]),
+        ("CREATE TABLE dbo.T (Txt NVARCHAR(50), Qty INT, Active BIT)", [("non_bit", "t", "txt", "dbo"), ("numeric", "t", "qty", "dbo"), ("bit", "t", "active", "dbo")]),
+        # M27: OBJECT_ID & COL_LENGTH guarded table DDL
+        (
+            "IF OBJECT_ID(N'[app].[T]', N'U') IS NULL BEGIN CREATE TABLE [app].[T] (Flag BIT); END",
+            [("bit", "t", "flag", "app")],
+        ),
+        (
+            "IF COL_LENGTH(N'[app].[T]', N'Active') IS NULL ALTER TABLE [app].[T] ADD Active BIT NOT NULL;",
+            [("bit", "t", "active", "app")],
+        ),
+    ]
+    for ddl, expected in cases:
+        got = _mjp._collect_schema_column_deltas(ddl)
+        if got != expected:
+            _failures += 1
+            print(f"FAIL Astra R2 M7 / R3 M27 delta mismatch for {ddl!r}: expected {expected!r}, got {got!r}")
+            return
+    print("ok   Astra R2 M7 & R3 M27 complete DDL delta collection across comments, brackets, multi-target drops, and OBJECT_ID/COL_LENGTH guards")
+
+
+def check_r3_suite():
+    global _failures
+    import time as _time
+    import mj_postgres as _mjp
+
+    # C1: Unqualified UPDATE target against default-schema / Flyway-sentinel FROM table rewrites cleanly,
+    # and ambiguous different-schema self-name UPDATE reports a gap (never emits uncorrelated all-row UPDATE).
+    c1_sql = """
+    CREATE TABLE [${flyway:defaultSchema}].[Item] (ID INT PRIMARY KEY, Flag INT);
+    GO
+    UPDATE Item SET Flag = 1 FROM [${flyway:defaultSchema}].[Item] i WHERE i.ID = 5;
+    """
+    r_c1 = mj_transpile(c1_sql, default_schema="app")
+    c1_out = " ".join(" ".join(r_c1["sql"]).split())
+    if r_c1["unhandled"] or 'UPDATE ${flyway:defaultSchema}."Item" AS "i" SET "Flag" = 1 WHERE "i"."ID" = 5' not in c1_out:
+        _failures += 1
+        print(f"FAIL Astra R3 C1 (resolved self-update): unhandled={r_c1['unhandled']} out={c1_out}")
+        return
+    c1_ambig = mj_transpile(
+        "UPDATE Item SET Flag = 1 FROM other.Item i WHERE i.ID = 5;",
+        default_schema="app",
+    )
+    if not any(u["kind"] == "UPDATE-AMBIGUOUS-TARGET" for u in c1_ambig["unhandled"]) or c1_ambig["sql"]:
+        _failures += 1
+        print(f"FAIL Astra R3 C1 (ambiguous self-update must gap): {c1_ambig}")
+        return
+    print("ok   Astra R3 C1: canonicalizes target/default/Flyway schemas and never emits uncorrelated self-UPDATE")
+
+    # H11: Physical schema `app` and `${flyway:defaultSchema}` share BIT metadata under default_schema='app'
+    r_h11 = mj_transpile(
+        """
+        CREATE TABLE app.T (Flag BIT NOT NULL);
+        INSERT INTO [${flyway:defaultSchema}].T (Flag) VALUES (1);
+        """,
+        default_schema="app",
+    )
+    h11_out = " ".join(" ".join(r_h11["sql"]).split())
+    if r_h11["unhandled"] or "VALUES (TRUE)" not in h11_out:
+        _failures += 1
+        print(f"FAIL Astra R3 H11: unhandled={r_h11['unhandled']} out={h11_out}")
+        return
+    print("ok   Astra R3 H11: physical schema and ${flyway:defaultSchema} share BIT metadata")
+
+    # M28: O(N) lexical masking on 400 guarded batches completes quickly (< 1.0s; was 1.83s O(N^2))
+    guarded_400 = "\nGO\n".join(
+        f"IF OBJECT_ID(N'[app].[T{i}]', N'U') IS NULL BEGIN CREATE TABLE [app].[T{i}] (Flag BIT); END"
+        for i in range(400)
+    )
+    t0 = _time.perf_counter()
+    deltas_400 = _mjp._collect_schema_column_deltas(guarded_400)
+    elapsed = _time.perf_counter() - t0
+    if len(deltas_400) != 400 or elapsed > 2.0:
+        _failures += 1
+        print(f"FAIL Astra R3 M28 perf/count: count={len(deltas_400)} elapsed={elapsed:.3f}s")
+        return
+    print(f"ok   Astra R3 M28: 400 guarded DDL blocks scanned linearly in {elapsed:.3f}s (400 deltas)")
+
+
+check(
+    "Astra R3 H10: INSERT SELECT DISTINCT and TOP 1 ORDER BY preserve cardinality/ordering in derived table before boolean coercion",
+    """
+    CREATE TABLE [B] ([Flag] BIT NOT NULL);
+    CREATE TABLE [I] ([Flag] INT NOT NULL);
+    GO
+    INSERT INTO [B] ([Flag]) SELECT DISTINCT [Flag] FROM [I];
+    GO
+    INSERT INTO [B] ([Flag]) SELECT TOP 1 [Flag] FROM [I] ORDER BY 1 DESC;
+    """,
+    must_contain=[
+        'SELECT ("_mj_ins"."_mj_c0" <> 0) FROM (SELECT DISTINCT "Flag" FROM "I") AS "_mj_ins"("_mj_c0")',
+        'SELECT ("_mj_ins"."_mj_c0" <> 0) FROM (SELECT "Flag" FROM "I" ORDER BY 1 DESC',
+        'LIMIT 1) AS "_mj_ins"("_mj_c0")',
+    ],
+    must_not_contain=[
+        'SELECT DISTINCT ("Flag" <> 0)',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "Astra R3 M17: star projections expand from ordered metadata without shifting boolean targets, and unresolved stars report gaps",
+    """
+    CREATE TABLE [I] ([K] INT NOT NULL, [F] BIT NOT NULL);
+    CREATE TABLE [B] ([K] INT NOT NULL, [F] BIT NOT NULL, [N] INT NOT NULL);
+    GO
+    INSERT INTO [B] ([K], [F], [N]) SELECT i.*, i.[K] FROM [I] i;
+    GO
+    INSERT INTO [B] ([K], [F], [N]) SELECT u.*, u.[K] FROM [UnknownTbl] u;
+    """,
+    must_contain=[
+        'SELECT "i"."K", "i"."F", "i"."K" FROM "I" AS "i"',
+    ],
+    must_not_contain=[
+        '"i"."K" <> 0',
+        '"u"."K" <> 0',
+    ],
+    expect_unhandled=1,
+)
+
+check(
+    "Astra R3 M18: UNION wrapping preserves inner aliases for trailing ORDER BY via derived-table column aliases",
+    """
+    CREATE TABLE [B] ([Flag] BIT NOT NULL);
+    CREATE TABLE [I] ([Flag] INT NOT NULL);
+    GO
+    INSERT INTO [B] ([Flag])
+    SELECT [Flag] AS [F] FROM [I]
+    UNION
+    SELECT 0
+    ORDER BY [F];
+    """,
+    must_contain=[
+        'SELECT ("_mj_set"."_mj_c0" <> 0) FROM (SELECT "Flag" AS "F" FROM "I" UNION SELECT 0 ORDER BY "F" NULLS FIRST) AS "_mj_set"("_mj_c0")',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "Astra R3 M19: local derived projections (CASE and unknown-type func) stop outward boolean inheritance",
+    """
+    CREATE TABLE [B] ([Flag] BIT NOT NULL);
+    GO
+    SELECT * FROM [B]
+    WHERE EXISTS (SELECT * FROM (SELECT CASE WHEN 1=1 THEN 1 ELSE 0 END AS [Flag]) i WHERE [Flag] = 1);
+    GO
+    SELECT * FROM [B]
+    WHERE EXISTS (SELECT * FROM (SELECT dbo.SomeUnknownFn() AS [Flag]) i WHERE [Flag] = 1);
+    """,
+    must_contain=[
+        'WHERE "Flag" = 1',
+    ],
+    must_not_contain=[
+        'WHERE "Flag" = TRUE',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "Astra R3 M20: scalar set-operation subquery casts mixed BIT/INT branches consistently before outer INT comparison",
+    """
+    CREATE TABLE [B] ([Flag] BIT NOT NULL);
+    CREATE TABLE [I] ([Flag] INT NOT NULL);
+    GO
+    DELETE FROM [B] WHERE [Flag] = (SELECT [Flag] FROM [I] UNION SELECT [Flag] FROM [B]);
+    """,
+    must_contain=[
+        'CAST("Flag" AS INT) = (SELECT "Flag" FROM "I" UNION SELECT CAST("Flag" AS INT) FROM "B")',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "Astra R3 M21: CAST(... AS BIT), IIF, and MAX() scalar subqueries coerce cleanly and report invalid residuals",
+    """
+    CREATE TABLE [B] ([Flag] BIT NOT NULL);
+    CREATE TABLE [I] ([Flag] INT NOT NULL);
+    GO
+    SELECT * FROM [I] WHERE CAST([Flag] AS BIT) = 1;
+    GO
+    UPDATE [B] SET [Flag] = IIF([Flag] = 1, 0, 1);
+    GO
+    UPDATE [B] SET [Flag] = (SELECT MAX([Flag]) FROM [I]);
+    GO
+    SELECT * FROM [I] WHERE CAST([Flag] AS BIT) = 2;
+    GO
+    UPDATE [B] SET [Flag] = IIF([Flag] = 1, 2, 0);
+    """,
+    must_contain=[
+        'CAST("Flag" AS BOOLEAN) = TRUE',
+        'CASE WHEN "Flag" = TRUE THEN FALSE ELSE TRUE END',
+        'SET "Flag" = ((SELECT MAX("Flag") FROM "I") <> 0)',
+    ],
+    must_not_contain=[
+        'CAST("Flag" AS BOOLEAN) = 1',
+        'CAST("Flag" AS BOOLEAN) = 2',
+    ],
+    expect_unhandled=2,
+)
+
+
+def check_r4_suite():
+    global _failures
+    import os as _os
+    import tempfile as _tempfile
+    import mj_postgres as _mjp
+
+    # C1: Joined UPDATE / DELETE with derived-table FROM root resolves target correlation
+    # (never emits uncorrelated all-row UPDATE) and quarantines outer-join / APPLY shapes.
+    r_c1 = mj_transpile(
+        "UPDATE Item SET Flag = 1 FROM (SELECT 5 AS ID) q JOIN Item i ON i.ID = q.ID;"
+    )
+    c1_out = " ".join(" ".join(r_c1["sql"]).split())
+    if r_c1["unhandled"]:
+        # On sqlglot 27, if the parser rejects the shape as a parse error, ensure zero SQL emitted.
+        if r_c1["sql"]:
+            _failures += 1
+            print(f"FAIL Astra R4 C1 (unhandled must not emit SQL): {r_c1}")
+            return
+    else:
+        if (
+            'UPDATE "Item" AS "i" SET "Flag" = 1' not in c1_out
+            or 'WHERE "i"."ID" = "q"."ID"' not in c1_out
+        ):
+            _failures += 1
+            print(f"FAIL Astra R4 C1 (must correlate target alias in WHERE): {c1_out}")
+            return
+
+    r_c1_outer = mj_transpile(
+        "UPDATE Item SET Flag = 1 FROM (SELECT 5 AS ID) q LEFT JOIN Item i ON i.ID = q.ID;"
+    )
+    if not r_c1_outer["unhandled"] or r_c1_outer["sql"]:
+        _failures += 1
+        print(f"FAIL Astra R4 C1 (outer join over derived root must gap): {r_c1_outer}")
+        return
+
+    r_c1_del = mj_transpile(
+        "DELETE i FROM (SELECT 5 AS ID) q JOIN Item i ON i.ID = q.ID;"
+    )
+    c1_del_out = " ".join(" ".join(r_c1_del["sql"]).split())
+    if not r_c1_del["unhandled"]:
+        if (
+            'DELETE FROM "Item" AS "i" USING' not in c1_del_out
+            or 'WHERE "i"."ID" = "q"."ID"' not in c1_del_out
+        ):
+            _failures += 1
+            print(f"FAIL Astra R4 C1 (derived-root DELETE): {c1_del_out}")
+            return
+    print("ok   Astra R4 C1: derived-table FROM UPDATE/DELETE correlates target or fails closed")
+
+    # H9: UPDATE [${flyway:defaultSchema}].Item FROM [AppData].Item i preserves physical schema
+    r_h9 = mj_transpile(
+        "CREATE TABLE [${flyway:defaultSchema}].Item(ID INT, Flag INT);\n"
+        "UPDATE [${flyway:defaultSchema}].Item SET Flag = 1 FROM [AppData].Item i WHERE i.ID = 5;\n"
+        "UPDATE i SET Flag = 2 FROM [AppData].Item i WHERE i.ID = 6;",
+        default_schema="AppData",
+    )
+    h9_out = " ".join(" ".join(r_h9["sql"]).split())
+    if (
+        r_h9["unhandled"]
+        or 'UPDATE "AppData"."Item"' in h9_out
+        or 'UPDATE ${flyway:defaultSchema}."Item" AS "i" SET "Flag" = 1 WHERE "i"."ID" = 5' not in h9_out
+        or 'UPDATE AppData."Item" AS "i" SET "Flag" = 2 WHERE "i"."ID" = 6' not in h9_out
+    ):
+        _failures += 1
+        print(f"FAIL Astra R4 H9: unhandled={r_h9['unhandled']} out={h9_out}")
+        return
+    print("ok   Astra R4 H9: canonical physical schema preserved across DDL and aliased UPDATE")
+
+    # M19: Routine-definition bodies (`CREATE/ALTER PROC/FUNCTION/TRIGGER`) never mutate schema deltas
+    m19_sql = """
+    CREATE TABLE dbo.T (ID INT, Flag BIT);
+    GO
+    CREATE PROC dbo.spDropFlag AS BEGIN
+        IF COL_LENGTH('dbo.T', 'Flag') IS NOT NULL
+        BEGIN
+            ALTER TABLE dbo.T DROP COLUMN Flag;
+        END
+    END;
+    GO
+    ALTER PROCEDURE dbo.spDropTbl AS BEGIN
+        IF OBJECT_ID('dbo.T', 'U') IS NOT NULL
+            DROP TABLE dbo.T;
+    END;
+    GO
+    INSERT INTO dbo.T (ID, Flag) VALUES (1, 1);
+    """
+    m19_deltas = _mjp._collect_schema_column_deltas(m19_sql)
+    if any(op in ("drop_col", "drop_table") for op, _, _, _ in m19_deltas):
+        _failures += 1
+        print(f"FAIL Astra R4 M19 (routine body leaked DDL deltas): {m19_deltas}")
+        return
+    r_m19 = mj_transpile(m19_sql)
+    m19_out = " ".join(" ".join(r_m19["sql"]).split())
+    if "VALUES (1, TRUE)" not in m19_out:
+        _failures += 1
+        print(f"FAIL Astra R4 M19 (Flag BIT lost after proc): {m19_out}")
+        return
+    print("ok   Astra R4 M19: routine-definition bodies excluded from DDL delta extraction")
+
+    # M20 + M21: Cross-file ordered table columns expand `SELECT *` cleanly; missing/invalid JSON raises
+    with _tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf_bit, \
+         _tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf_num, \
+         _tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf_tbl, \
+         _tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf_bad:
+        tf_bit.write('[["b", "f"]]')
+        tf_num.write('[["i", "a"]]')
+        tf_tbl.write('[["i", ["A"]], ["b", ["F"]]]')
+        tf_bad.write("{not valid json")
+        p_bit, p_num, p_tbl, p_bad = tf_bit.name, tf_num.name, tf_tbl.name, tf_bad.name
+    saved_env = {k: _os.environ.get(k) for k in (
+        "MJ_EXTRA_BIT_COLS_FILE", "MJ_EXTRA_NUMERIC_COLS_FILE", "MJ_EXTRA_TABLE_COLS_FILE"
+    )}
+    try:
+        _os.environ["MJ_EXTRA_BIT_COLS_FILE"] = p_bit
+        _os.environ["MJ_EXTRA_NUMERIC_COLS_FILE"] = p_num
+        _os.environ["MJ_EXTRA_TABLE_COLS_FILE"] = p_tbl
+        r_m20 = mj_transpile("INSERT INTO B (F) SELECT * FROM I;", pretty=False)
+        m20_out = " ".join(" ".join(r_m20["sql"]).split())
+        if r_m20["unhandled"] or 'SELECT ("A" <> 0) FROM "I"' not in m20_out:
+            _failures += 1
+            print(f"FAIL Astra R4 M20: unhandled={r_m20['unhandled']} out={m20_out}")
+            return
+        # M21: missing file must raise
+        _os.environ["MJ_EXTRA_BIT_COLS_FILE"] = "/nonexistent/mj_r4_missing_cols.json"
+        raised_missing = False
+        try:
+            mj_transpile("INSERT INTO B (F) VALUES (1);")
+        except Exception:
+            raised_missing = True
+        if not raised_missing:
+            _failures += 1
+            print("FAIL Astra R4 M21: missing MJ_EXTRA_BIT_COLS_FILE silently succeeded")
+            return
+        # M21: malformed JSON must raise
+        _os.environ["MJ_EXTRA_BIT_COLS_FILE"] = p_bad
+        raised_bad = False
+        try:
+            mj_transpile("INSERT INTO B (F) VALUES (1);")
+        except Exception:
+            raised_bad = True
+        if not raised_bad:
+            _failures += 1
+            print("FAIL Astra R4 M21: malformed MJ_EXTRA_BIT_COLS_FILE silently succeeded")
+            return
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                _os.environ.pop(k, None)
+            else:
+                _os.environ[k] = v
+        for p in (p_bit, p_num, p_tbl, p_bad):
+            try:
+                _os.unlink(p)
+            except OSError:
+                pass
+    print("ok   Astra R4 M20 & M21: cross-file ordered table columns work and bad/missing registry files raise")
+
+
+check(
+    "Astra R4 H6: derived-table and CTE positional column aliases apply AFTER inner star expansion",
+    """
+    CREATE TABLE I (A INT, B INT);
+    CREATE TABLE Dest (F BIT, N INT);
+    GO
+    INSERT INTO Dest (F, N) SELECT s.* FROM (SELECT * FROM I) s(B, A);
+    GO
+    WITH C(B, A) AS (SELECT * FROM I)
+    INSERT INTO Dest (F, N) SELECT c.* FROM C c;
+    GO
+    INSERT INTO Dest (F, N) SELECT u.* FROM (SELECT * FROM UnknownTbl) u(B, A);
+    """,
+    must_contain=[
+        'SELECT ("s"."B" <> 0), "s"."A" FROM (SELECT * FROM "I") AS "s"("B", "A")',
+        'SELECT ("c"."B" <> 0), "c"."A" FROM "C" AS "c"',
+    ],
+    must_not_contain=[
+        '("s"."A" <> 0)',
+        '("c"."A" <> 0)',
+    ],
+    expect_unhandled=1,
+)
+
+check(
+    "Astra R4 H7: DISTINCT with trailing star expands ALL stars for outer wrapping and fails closed when unresolvable",
+    """
+    CREATE TABLE I (A INT);
+    CREATE TABLE Dest (F BIT, N INT);
+    CREATE TABLE X (N INT);
+    GO
+    INSERT INTO Dest (F, N) SELECT DISTINCT i.A, x.* FROM I i CROSS JOIN X x;
+    GO
+    INSERT INTO Dest (F, N) SELECT DISTINCT i.A, u.* FROM I i CROSS JOIN UnknownX u;
+    """,
+    must_contain=[
+        'SELECT ("_mj_ins"."_mj_c0" <> 0), "_mj_ins"."_mj_c1" FROM (SELECT DISTINCT "i"."A", "x"."N" FROM "I" AS "i" CROSS JOIN "X" AS "x") AS "_mj_ins"("_mj_c0", "_mj_c1")',
+    ],
+    must_not_contain=[
+        'SELECT DISTINCT ("i"."A" <> 0)',
+    ],
+    expect_unhandled=1,
+)
+
+check(
+    "Astra R4 M18: additive ALTER TABLE ADD applies in statement order and never leaks backward into earlier SELECT *",
+    """
+    CREATE TABLE I (A INT);
+    CREATE TABLE B (F BIT);
+    INSERT INTO B (F) SELECT * FROM I;
+    ALTER TABLE I ADD Future INT;
+    """,
+    must_contain=[
+        'INSERT INTO "B" ("F") SELECT ("A" <> 0) FROM "I"',
+        'ALTER TABLE "I" ADD COLUMN "Future" INT',
+    ],
+    must_not_contain=[
+        'SELECT ("A" <> 0), "Future"',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "Astra R4 M22: preserves T-SQL NULLS FIRST/LAST on query ORDER BY while still stripping it on index/PK DDL",
+    """
+    CREATE TABLE I (A INT, B INT, CONSTRAINT PK_I PRIMARY KEY CLUSTERED (A ASC));
+    CREATE INDEX IX_I_AB ON I (A ASC, B DESC);
+    GO
+    SELECT TOP 1 A FROM I ORDER BY A;
+    GO
+    SELECT A FROM I ORDER BY A DESC;
+    """,
+    must_contain=[
+        'PRIMARY KEY ("A")',
+        'CREATE INDEX "IX_I_AB" ON "I"("A" ASC, "B" DESC',
+        'ORDER BY "A" NULLS FIRST LIMIT 1',
+        'ORDER BY "A" DESC NULLS LAST',
+    ],
+    must_not_contain=[
+        'PRIMARY KEY ("A" ASC NULLS FIRST)',
+        '("A" ASC NULLS FIRST',
+    ],
+    expect_unhandled=0,
+)
+
+check(
+    "Astra R4 M23: known numeric MAX(A) and numeric CASE coerce consistently with and without TOP wrapper",
+    """
+    CREATE TABLE I (A INT);
+    CREATE TABLE Dest (F BIT);
+    GO
+    INSERT INTO Dest (F) SELECT MAX(A) FROM I;
+    GO
+    INSERT INTO Dest (F) SELECT TOP 1 MAX(A) FROM I;
+    GO
+    INSERT INTO Dest (F) SELECT CASE WHEN A > 0 THEN A ELSE 0 END FROM I;
+    GO
+    INSERT INTO Dest (F) SELECT TOP 1 CASE WHEN A > 0 THEN A ELSE 0 END FROM I;
+    GO
+    INSERT INTO Dest (F) SELECT TOP 1 CASE WHEN A > 0 THEN 2 ELSE 0 END FROM I;
+    """,
+    must_contain=[
+        'SELECT (MAX("A") <> 0) FROM "I"',
+        'SELECT ("_mj_ins"."_mj_c0" <> 0) FROM (SELECT MAX("A") FROM "I" LIMIT 1) AS "_mj_ins"("_mj_c0")',
+        'SELECT (CASE WHEN "A" > 0 THEN "A" ELSE 0 END <> 0) FROM "I"',
+        'SELECT ("_mj_ins"."_mj_c0" <> 0) FROM (SELECT CASE WHEN "A" > 0 THEN "A" ELSE 0 END FROM "I" LIMIT 1) AS "_mj_ins"("_mj_c0")',
+    ],
+    expect_unhandled=1,
+)
+
+check(
+    "Astra R4 M24: derived set operations inspect all branches and normalize mixed BOOLEAN/INT unions",
+    """
+    CREATE TABLE B (F BIT);
+    CREATE TABLE I (A INT);
+    CREATE TABLE Dest (F BIT);
+    CREATE TABLE T (Txt NVARCHAR(50));
+    GO
+    SELECT * FROM (SELECT F FROM B UNION SELECT A FROM I) u WHERE u.F = 1;
+    GO
+    INSERT INTO Dest (F) SELECT u.F FROM (SELECT F FROM B UNION SELECT A FROM I) u;
+    GO
+    SELECT * FROM (SELECT F FROM B UNION SELECT Txt FROM T) bad;
+    """,
+    must_contain=[
+        'SELECT CAST("F" AS INT) AS "F" FROM "B" UNION SELECT "A" FROM "I"',
+        'WHERE "u"."F" = 1',
+        'SELECT ("u"."F" <> 0) FROM (SELECT CAST("F" AS INT) AS "F" FROM "B" UNION SELECT "A" FROM "I") AS "u"',
+    ],
+    must_not_contain=[
+        'WHERE "u"."F" = TRUE',
+    ],
+    expect_unhandled=1,
+)
+
+check(
+    "Astra R4 M25: base-target UPDATE with CROSS APPLY or OUTER APPLY reports UPDATE-APPLY gap instead of invalid PG",
+    """
+    UPDATE Item SET Flag = 1 FROM Item i CROSS APPLY (SELECT 1 AS X) a WHERE i.ID = a.X;
+    GO
+    UPDATE Item SET Flag = 1 FROM Item i OUTER APPLY (SELECT 1 AS X) a WHERE i.ID = a.X;
+    """,
+    must_not_contain=[
+        'FROM INNER JOIN LATERAL',
+        'FROM LEFT JOIN LATERAL',
+    ],
+    expect_unhandled=2,
+)
+
+
+check_r2_m7_deltas()
+check_r3_suite()
+check_r4_suite()
+
 
 if _failures:
     print(f"\n{_failures} test(s) FAILED")

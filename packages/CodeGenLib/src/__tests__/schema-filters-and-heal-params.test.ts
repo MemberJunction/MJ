@@ -104,6 +104,23 @@ describe('buildHealSchemaRoutineParams', () => {
         );
         expect(sql).not.toMatch(/BizAppsOrders/);
     });
+
+    it('M10: escapes apostrophes in authoredExclude and includeSchemas without breaking SQL literals', () => {
+        const p = BuildHealSchemaRoutineParams({
+            authoredExclude: ["O'Brien", 'staging'],
+            includeSchemas: ["D'Angelo"],
+        });
+        expect(p.Values).toEqual([`'O''Brien,staging'`, `'D''Angelo'`]);
+    });
+
+    it('M10: encodes schema lists containing commas or leading brackets as lossless JSON arrays', () => {
+        const p = BuildHealSchemaRoutineParams({
+            authoredExclude: ["O'Brien,LLC", 'staging'],
+            includeSchemas: ['Sales,West', '[Custom]'],
+        });
+        expect(p.Values[0]).toBe(`'["O''Brien,LLC","staging"]'`);
+        expect(p.Values[1]).toBe(`'["Sales,West","[Custom]"]'`);
+    });
 });
 
 describe('authored exclude snapshot vs include compile', () => {
