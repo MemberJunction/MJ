@@ -1,6 +1,8 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { PubSubEngine } from 'type-graphql';
+import type * as Agents from '@memberjunction/ai-agents';
+import type * as Prompts from '@memberjunction/ai-prompts';
 
 const { agentRunSpy, executePromptSpy, aiPrompts } = vi.hoisted(() => ({
     agentRunSpy: vi.fn(),
@@ -12,7 +14,9 @@ vi.mock('../config.js', () => ({
     configInfo: {},
 }));
 
-vi.mock('@memberjunction/ai-prompts', () => ({
+vi.mock('@memberjunction/ai-prompts', async importOriginal => ({
+    // Preserve the decision runner and other exports used by the registered workflow operations.
+    ...await importOriginal<typeof Prompts>(),
     AIPromptRunner: class {
         public async ExecutePrompt(params: Record<string, unknown>): Promise<Record<string, unknown>> {
             return executePromptSpy(params);
@@ -20,7 +24,8 @@ vi.mock('@memberjunction/ai-prompts', () => ({
     },
 }));
 
-vi.mock('@memberjunction/ai-agents', () => ({
+vi.mock('@memberjunction/ai-agents', async importOriginal => ({
+    ...await importOriginal<typeof Agents>(),
     AgentRunner: class {
         public async RunAgent(params: Record<string, unknown>): Promise<Record<string, unknown>> {
             return agentRunSpy(params);

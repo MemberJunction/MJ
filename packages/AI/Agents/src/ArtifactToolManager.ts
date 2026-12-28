@@ -43,6 +43,7 @@ import {
   ResolvePresenceDomain,
   SetArtifactLiveMutationHook,
 } from './artifact-presence-locator';
+import { ExecuteOpenWorkflowDraftTool, MatchesArtifactId } from './artifact-tools/workflow-draft-tool-handler';
 import type { SlideDeckToolContext } from './artifact-tools/slide-deck-design-tools.helper';
 import { DecodeBinaryArtifactContent } from './artifact-tools/artifact-tool-helpers';
 import { GetPdfJsModule } from './artifact-tools/PDFToolLibrary';
@@ -640,6 +641,7 @@ export class ArtifactToolManager {
       }
     }
     if (this.IsWorkspaceEnabled()) {
+      if (this.agentName === 'Agent Manager') names.add('create_workflow_draft');
       names.add('create_artifact');
       names.add('open_artifact');
       names.add('list_workspace_artifacts');
@@ -875,6 +877,7 @@ export class ArtifactToolManager {
   async ExecuteSingleToolCall(call: ArtifactToolCall): Promise<StoredToolResult> {
     const startedAt = Date.now();
 
+    if (call.tool === 'create_workflow_draft') return this.handleWorkflowDraft(call, startedAt);
     if (call.tool === 'create_artifact') {
       return this.handleCreateArtifactTool(call, startedAt);
     }
@@ -2731,6 +2734,22 @@ export class ArtifactToolManager {
       });
     }
     return { operations: ops.length > 0 ? ops : undefined };
+  }
+
+  private async handleWorkflowDraft(call: ArtifactToolCall, startedAt: number): Promise<StoredToolResult> {
+    const out = await ExecuteOpenWorkflowDraftTool(call.input, {
+      WorkspaceEnabled: this.IsWorkspaceEnabled(),
+      ContextUser: this.contextUser,
+      Provider: this.provider,
+      AgentName: this.agentName,
+      AgentRunId: this.agentRunId ?? this.getAgentRun?.()?.ID,
+      InheritedTrust: this.resolveCreationTrust(),
+      FindExistingAlphaId: (id) => [...this.artifacts.values()].find((e) => MatchesArtifactId(e.artifactId, id))?.alphaId,
+      RegisterArtifact: (artifact) => this.RegisterArtifact(artifact),
+      GetAvailableToolNames: (alphaId) => this.artifacts.get(alphaId)?.library.GetToolList().map((t) => t.name),
+      RecordTouchedSummary: (summary) => this.recordTouchedArtifactSummary(summary),
+    });
+    return this.recordToolResult(call, startedAt, out.Result, out.Trust);
   }
 
   private async handleCreateArtifactTool(

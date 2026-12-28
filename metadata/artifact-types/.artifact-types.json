@@ -545,5 +545,20 @@
       "lastModified": "2026-11-18T00:23:28.537Z",
       "checksum": "621a9836c12aa4d7b287ab295d37ebc4428c38e1804c79c795ab5cd9edb80b44"
     }
+  },
+  {
+    "fields": {
+      "Name": "Workflow",
+      "Description": "Collaborative Flow workflow draft with steps, paths, triggers and sample references.",
+      "ParentID": null,
+      "DriverClass": "WorkflowArtifactViewerPlugin",
+      "ToolLibraryClass": "WorkflowToolLibrary",
+      "ContentType": "application/json",
+      "IsEnabled": true,
+      "Icon": "fa-solid fa-diagram-project"
+    },
+    "primaryKey": {
+      "ID": "F79C8599-A2F6-4AC4-B5CF-A58DB3FFD232"
+    }
   }
 ]

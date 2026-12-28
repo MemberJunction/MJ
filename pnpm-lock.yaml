@@ -479,6 +479,9 @@ importers:
 
   packages/AI/AgentManager/core:
     dependencies:
+      '@memberjunction/actions-base':
+        specifier: 6.3.0-edge.7
+        version: link:../../../Actions/Base
       '@memberjunction/ai-agents':
         specifier: 6.3.0-edge.7
         version: link:../../Agents
@@ -585,6 +588,9 @@ importers:
       '@memberjunction/templates':
         specifier: 6.3.0-edge.7
         version: link:../../Templates/engine
+      '@memberjunction/workflow-studio-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/workflow-studio-core
       dotenv:
         specifier: ^17.2.4
         version: 17.2.4
@@ -846,6 +852,9 @@ importers:
       '@memberjunction/templates-base-types':
         specifier: 6.3.0-edge.7
         version: link:../../Templates/base-types
+      '@memberjunction/workflow-studio-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/workflow-studio-core
       date-fns:
         specifier: ^4.1.0
         version: 4.4.0
@@ -4921,6 +4930,9 @@ importers:
       '@memberjunction/ng-tours':
         specifier: 6.3.0-edge.7
         version: link:../Generic/tours
+      '@memberjunction/ng-workflow-studio':
+        specifier: 6.3.0-edge.7
+        version: link:../Generic/workflow-studio
       '@memberjunction/rubrics-base':
         specifier: 6.3.0-edge.7
         version: link:../../Rubrics/Base
@@ -5046,6 +5058,9 @@ importers:
       '@memberjunction/ng-tours':
         specifier: 6.3.0-edge.7
         version: link:../Generic/tours
+      '@memberjunction/ng-workflow-studio':
+        specifier: 6.3.0-edge.7
+        version: link:../Generic/workflow-studio
       '@memberjunction/rubrics-base':
         specifier: 6.3.0-edge.7
         version: link:../../Rubrics/Base
@@ -5595,6 +5610,9 @@ importers:
       '@memberjunction/ng-word-cloud':
         specifier: 6.3.0-edge.7
         version: link:../../Generic/word-cloud
+      '@memberjunction/ng-workflow-studio':
+        specifier: 6.3.0-edge.7
+        version: link:../../Generic/workflow-studio
       '@memberjunction/predictive-studio-core':
         specifier: 6.3.0-edge.7
         version: link:../../../AI/PredictiveStudio/Core
@@ -5637,6 +5655,9 @@ importers:
       '@memberjunction/work-queue-core':
         specifier: 6.3.0-edge.7
         version: link:../../../WorkQueue/core
+      '@memberjunction/workflow-studio-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/workflow-studio-core
       ag-grid-angular:
         specifier: ^35.0.1
         version: 35.0.1(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
@@ -9336,6 +9357,9 @@ importers:
       '@memberjunction/ng-ui-components':
         specifier: 6.3.0-edge.7
         version: link:../ui-components
+      '@memberjunction/workflow-studio-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/workflow-studio-core
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
@@ -12008,6 +12032,73 @@ importers:
       '@memberjunction/ng-test-utils':
         specifier: 6.3.0-edge.7
         version: link:../test-utils
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
+  packages/Angular/Generic/workflow-studio:
+    dependencies:
+      '@angular/common':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2)
+      '@angular/core':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)
+      '@angular/forms':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(@angular/platform-browser@21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(rxjs@7.8.2)
+      '@angular/platform-browser':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
+      '@memberjunction/ai-core-plus':
+        specifier: 6.3.0-edge.7
+        version: link:../../../AI/CorePlus
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.7
+        version: link:../../../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.7
+        version: link:../../../MJGlobal
+      '@memberjunction/ng-artifacts':
+        specifier: 6.3.0-edge.7
+        version: link:../artifacts
+      '@memberjunction/ng-base-types':
+        specifier: 6.3.0-edge.7
+        version: link:../base-types
+      '@memberjunction/ng-flow-editor':
+        specifier: 6.3.0-edge.7
+        version: link:../flow-editor
+      '@memberjunction/ng-ui-components':
+        specifier: 6.3.0-edge.7
+        version: link:../ui-components
+      '@memberjunction/workflow-studio-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/workflow-studio-core
+      angular-split:
+        specifier: ^20.0.0
+        version: 20.0.0(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2)
+      rxjs:
+        specifier: ^7.8.2
+        version: 7.8.2
+      tslib:
+        specifier: ^2.8.1
+        version: 2.8.1
+    devDependencies:
+      '@angular/compiler':
+        specifier: 21.2.22
+        version: 21.2.22
+      '@angular/compiler-cli':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
+      '@memberjunction/ng-test-utils':
+        specifier: 6.3.0-edge.7
+        version: link:../test-utils
+      sass:
+        specifier: ^1.97.3
+        version: 1.97.3
       vitest:
         specifier: ^4.0.18
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
@@ -19280,6 +19371,9 @@ importers:
       '@memberjunction/actions-base':
         specifier: 6.3.0-edge.7
         version: link:../Actions/Base
+      '@memberjunction/ai-agent-manager':
+        specifier: 6.3.0-edge.7
+        version: link:../AI/AgentManager/core
       '@memberjunction/ai-agents':
         specifier: 6.3.0-edge.7
         version: link:../AI/Agents
@@ -19313,6 +19407,9 @@ importers:
       '@memberjunction/sql-dialect':
         specifier: 6.3.0-edge.7
         version: link:../SQLDialect
+      '@memberjunction/workflow-studio-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/workflow-studio-core
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
@@ -19725,6 +19822,9 @@ importers:
       '@memberjunction/ai-agent-harness':
         specifier: 6.3.0-edge.7
         version: link:../../AI/AgentHarness
+      '@memberjunction/ai-agent-manager':
+        specifier: 6.3.0-edge.7
+        version: link:../../AI/AgentManager/core
       '@memberjunction/ai-agents':
         specifier: 6.3.0-edge.7
         version: link:../../AI/Agents
@@ -20007,6 +20107,9 @@ importers:
       '@memberjunction/work-queue-server':
         specifier: 6.3.0-edge.7
         version: link:../../WorkQueue/server
+      '@memberjunction/workflow-studio-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/workflow-studio-core
       dotenv:
         specifier: 17.2.4
         version: 17.2.4
@@ -20780,6 +20883,24 @@ importers:
       '@types/node':
         specifier: 24.10.11
         version: 24.10.11
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
+  packages/UI/workflow-studio-core:
+    devDependencies:
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
       rimraf:
         specifier: ^5.0.10
         version: 5.0.10

@@ -23,6 +23,27 @@
         Placeholder="Search runs"
         (ValueChange)="OnSearch($event)"></mj-page-search>
 
+      <div class="wfr-select-filters" role="group" aria-label="Filter runs">
+        <select class="wfr-select" aria-label="Filter by workflow" [ngModel]="WorkflowFilter" (ngModelChange)="OnFilterByWorkflow($event)">
+          <option value="all">All workflows</option>
+          @for (wf of WorkflowFilterOptions; track wf.Key) {
+            <option [value]="wf.Key">{{ wf.Label }}@if (WorkflowFilter === 'all' && DateRangeFilter === 'all' && wf.Count > 0) { ({{ wf.Count }}) }</option>
+          }
+        </select>
+
+        <select class="wfr-select" aria-label="Filter by trigger type" [ngModel]="TriggerFilter" (ngModelChange)="OnFilterByTrigger($event)">
+          @for (opt of TriggerFilterOptions; track opt.Value) {
+            <option [value]="opt.Value">{{ opt.Label }}</option>
+          }
+        </select>
+
+        <select class="wfr-select" aria-label="Filter by date range" [ngModel]="DateRangeFilter" (ngModelChange)="OnFilterByDateRange($event)">
+          @for (opt of DateRangeFilterOptions; track opt.Value) {
+            <option [value]="opt.Value">{{ opt.Label }}</option>
+          }
+        </select>
+      </div>
+
       <div class="wfr-status-filters">
         @for (status of StatusFilters; track status) {
           <button
@@ -34,6 +55,11 @@
             {{ StatusFilterLabel(status) }}
           </button>
         }
+        @if (HasActiveFilters) {
+          <button type="button" mjButton variant="flat" size="sm" (click)="OnClearAllFilters()">
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i> Clear
+          </button>
+        }
       </div>
     </div>
   </mj-page-header>
@@ -43,19 +69,32 @@
       <mj-loading text="Loading runs..."></mj-loading>
     } @else if (LoadError) {
       <mj-alert Variant="error" [Message]="LoadError"></mj-alert>
-    } @else if (Runs.length === 0) {
+    } @else if (Runs.length === 0 && !HasActiveFilters && !SelectedRun) {
       <mj-empty-state
         Icon="fa-solid fa-timeline"
         Title="Nothing has run yet"
         Message="When a workflow runs — started by hand, on a schedule, or by an agent — it will appear here.">
       </mj-empty-state>
-    } @else if (VisibleRuns.length === 0) {
-      <mj-empty-state
-        Icon="fa-solid fa-filter"
-        Title="No runs match"
-        Message="Nothing matches the current filter. Clear it to see everything that has run.">
-      </mj-empty-state>
+    } @else if (VisibleRuns.length === 0 && !SelectedRun) {
+      <div class="wfr-empty-with-action">
+        <mj-empty-state
+          Icon="fa-solid fa-filter"
+          Title="No runs match"
+          Message="Nothing matches the current filter. Clear it to see everything that has run.">
+        </mj-empty-state>
+        @if (HasActiveFilters) {
+          <button mjButton variant="outline" size="sm" (click)="OnClearAllFilters()">
+            <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Clear filters
+          </button>
+        }
+      </div>
     } @else {
+      @if (RunsTruncated) {
+        <div class="wfr-truncated-note" role="status">
+          <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+          Showing the latest 200 matching runs. Narrow the date range or workflow filter to inspect older runs.
+        </div>
+      }
       <as-split class="wfr-split" direction="horizontal" unit="percent"
                 [gutterSize]="8" [disabled]="!SelectedRun || RunRailCollapsed" (dragEnd)="OnSplitDragEnd($event.sizes)">
         <as-split-area
@@ -88,7 +127,8 @@
               [class.wfr-row-selected]="run.ID === SelectedRunID"
               (click)="OnSelectRun(run)">
               <span class="wfr-col-name wfr-row-name">
-                {{ run.Name }}
+                <span class="wfr-row-name-text">{{ run.Name }}</span>
+                <span class="wfr-trigger-badge" [attr.data-trigger]="run.TriggerType">{{ TriggerLabel(run.TriggerType) }}</span>
                 @if (run.HasPendingPersonStep) {
                   <span class="wfr-person-dot" title="Waiting on a person step">
                     <i class="fa-solid fa-user-check" aria-hidden="true"></i>

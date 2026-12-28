@@ -1,6 +1,7 @@
 import { Component, Input, Output, EventEmitter, ViewEncapsulation, ChangeDetectionStrategy } from '@angular/core';
 import { MJAIAgentStepEntity, MJAIAgentStepPathEntity } from '@memberjunction/core-entities';
 import { FlowConnection, PromptOption } from '../interfaces/flow-types';
+import { ReadWorkflowCompensation, WithWorkflowCompensation, type WorkflowObject } from '@memberjunction/workflow-studio-core';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
   FlowDecisionKeyProblem,
@@ -29,15 +30,15 @@ import { FlowStepDomainPresetRegistry, ReadStepPresetKey, type FlowStepDomainPre
 
 /** Step type accent color mapping */
 const STEP_TYPE_COLORS: Record<string, string> = {
-  Action: '#3b82f6',
-  Prompt: '#8b5cf6',
-  Decision: '#0891b2',
-  'Sub-Agent': '#10b981',
-  ForEach: '#f59e0b',
-  While: '#f59e0b',
-  Human: '#7b1fa2',
-  External: '#0891b2',
-  Wait: '#64748b'
+  Action: 'var(--mj-brand-primary)',
+  Prompt: 'var(--mj-text-violet)',
+  Decision: 'var(--mj-status-info)',
+  'Sub-Agent': 'var(--mj-status-success)',
+  ForEach: 'var(--mj-status-warning)',
+  While: 'var(--mj-status-warning)',
+  Human: 'var(--mj-text-violet)',
+  External: 'var(--mj-status-info)',
+  Wait: 'var(--mj-text-muted)'
 };
 
 /** Step type icon mapping */
@@ -185,12 +186,27 @@ export class AgentPropertiesPanelComponent {
     this.writeConfig(WithStepConfigField(this.Step?.Configuration, 'executionMode', mode || undefined));
   }
 
+  public get Compensation(): WorkflowObject {
+    try {
+      return ReadWorkflowCompensation(this.Step?.Configuration ?? undefined);
+    } catch {
+      // Leave invalid JSON intact for the raw editor.
+      return {};
+    }
+  }
+
   public OnSagaCompensationActionChange(actionId: string): void {
-    this.writeConfig(WithStepConfigField(this.Step?.Configuration, 'compensationActionId', actionId || undefined));
+    this.changeCompensation({ compensationActionId: actionId.trim() });
   }
 
   public OnSagaFailurePolicyChange(policy: string): void {
-    this.writeConfig(WithStepConfigField(this.Step?.Configuration, 'compensationFailurePolicy', policy || undefined));
+    this.changeCompensation({ onCompensationFailure: policy });
+  }
+
+  private changeCompensation(changes: WorkflowObject): void {
+    if (!this.Step || this.ReadOnly) return;
+    const config = WithWorkflowCompensation(this.Step.Configuration ?? undefined, changes);
+    this.writeConfig(JSON.stringify(config, null, 2));
   }
 
   // ── Computed Properties ─────────────────────────────────────
@@ -332,7 +348,7 @@ export class AgentPropertiesPanelComponent {
   }
 
   get StepTypeColor(): string {
-    return STEP_TYPE_COLORS[this.Step?.StepType ?? ''] ?? '#64748b';
+    return STEP_TYPE_COLORS[this.Step?.StepType ?? ''] ?? 'var(--mj-text-muted)';
   }
 
   /** @deprecated Use {@link StepTypeColor}. */
@@ -351,10 +367,10 @@ export class AgentPropertiesPanelComponent {
 
   get StatusColor(): string {
     switch (this.Step?.Status) {
-      case 'Active': return '#10b981';
-      case 'Disabled': return '#94a3b8';
-      case 'Pending': return '#f59e0b';
-      default: return '#94a3b8';
+      case 'Active': return 'var(--mj-status-success)';
+      case 'Disabled': return 'var(--mj-text-disabled)';
+      case 'Pending': return 'var(--mj-status-warning)';
+      default: return 'var(--mj-text-disabled)';
     }
   }
 
@@ -399,7 +415,7 @@ export class AgentPropertiesPanelComponent {
 
   /** Path accent color */
   get PathAccentColor(): string {
-    return this.IsConditionalPath ? '#f59e0b' : '#94a3b8';
+    return this.IsConditionalPath ? 'var(--mj-status-warning)' : 'var(--mj-text-disabled)';
   }
 
   /** @deprecated Use {@link PathAccentColor}. */

@@ -63,6 +63,16 @@ describe('TaskGraph Isolation Defaults, Metadata & Validation', () => {
         expect(containerDoc.Prerequisites.join(' ')).toContain('Docker');
     });
 
+    it('preserves an Enqueue draft with its worker routing, retries and payload', () => {
+        const task = TaskNode.Enqueue(
+            { tempId: 'queue', name: 'ICF review', description: 'Review the coffee sample', dependsOn: [] },
+            { topic: 'icf.review', handlerKey: 'ICFReview', maxRetries: 3, payload: { sample: 'ICF' }, expiresInHours: 1 },
+        );
+        const output = new TestableWorkflowDraftOperation().AcceptDraftForTest({ workflowName: 'ICF', tasks: [task] }, 'ICF');
+        expect(output.success).toBe(true);
+        expect(output.graph?.tasks[0]).toEqual(task);
+    });
+
     it('defaults Workflow.Draft output graphs to Worker while honoring explicit overrides and LimitsConfigResolver', () => {
         const op = new TestableWorkflowDraftOperation();
         const draft: TaskGraphSpec = {
