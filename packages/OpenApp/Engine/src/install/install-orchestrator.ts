@@ -18,7 +18,7 @@ import type { GitHubClientOptions, ManifestFetchResult, MigrationDownloadResult 
 import { ResolveAppSource, SubpathFromLocator, type OpenAppSource, type SourceContext } from '../source/open-app-source.js';
 import { IsLocalAppLocator } from '../source/local-app-source.js';
 import semver from 'semver';
-import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, EnsurePostgreSQLAppSchemaPrivileges, SchemaExists, ValidateSchemaName, MJ_APP_SCHEMA_PREFIX, type SchemaNameValidation, type SchemaOperationResult, type ValidateSchemaNameOptions } from './schema-manager.js';
+import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, EnsurePostgreSQLAppSchemaPrivileges, SchemaExists, ValidateSchemaName, WithPostgreSQLAppSchemaRlsBypassCreate, MJ_APP_SCHEMA_PREFIX, type SchemaNameValidation, type SchemaOperationResult, type ValidateSchemaNameOptions } from './schema-manager.js';
 import { RunFkGraphTeardown, BuildRootDoomedPredicate } from './entity-teardown.js';
 import { OfferTemplateUser } from './template-user.js';
 import { ExtractApplicationIds } from './migration-application-ids.js';
@@ -3035,15 +3035,20 @@ async function HandleMigrations(manifest: MJAppManifest, context: OrchestratorCo
 
     context.Callbacks?.OnProgress?.('Migration', `Running ${downloadResult.Files?.length ?? 0} migration(s)...`);
 
-    const migrationResult = await RunAppMigrations({
-      MigrationsDir: tempDir,
-      SchemaName: manifest.schema.name,
-      DatabaseConfig: context.DatabaseConfig,
-      MJCoreSchema: context.MJCoreSchema,
-      ExtraPlaceholders: context.MigrationPlaceholders,
-      // Select the Skyway provider matching the live DB platform.
-      Platform: platform,
-    });
+    const migrationResult = await WithPostgreSQLAppSchemaRlsBypassCreate(
+      manifest.schema.name,
+      context.DatabaseProvider,
+      () => RunAppMigrations({
+        MigrationsDir: tempDir,
+        SchemaName: manifest.schema!.name,
+        DatabaseConfig: context.DatabaseConfig,
+        MJCoreSchema: context.MJCoreSchema,
+        ExtraPlaceholders: context.MigrationPlaceholders,
+        // Select the Skyway provider matching the live DB platform.
+        Platform: platform,
+      }),
+      (warning) => context.Callbacks?.OnWarn?.('Migration', warning)
+    );
 
     return { Success: migrationResult.Success, ErrorMessage: migrationResult.ErrorMessage };
   } finally {
