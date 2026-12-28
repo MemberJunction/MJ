@@ -189,6 +189,7 @@ export class DiagramDocumentStore {
         nextDocument: DiagramDocument,
         options?: { PreserveHistory?: boolean; RecordInHistory?: boolean; Reason?: string },
     ): void {
+        const sameDocument = CanonicalDiagramKey(this.document.ID) === CanonicalDiagramKey(nextDocument.ID);
         const preEditSnapshot = this.transactionBase ?? this.document;
         this.transactionBase = null;
         this.transactionDirty = false;
@@ -198,7 +199,11 @@ export class DiagramDocumentStore {
             this.history.Push(preEditSnapshot);
         }
         this.document = normalizeDocument(nextDocument);
-        this.pruneSelection();
+        if (!sameDocument) {
+            this.selection = emptySelection();
+        } else {
+            this.pruneSelection();
+        }
         this.notify(options?.Reason ?? 'replace');
     }
 
@@ -463,7 +468,6 @@ export class DiagramDocumentStore {
             }),
             'remove-elements',
         );
-        this.pruneSelection();
     }
 
     public ApplyAutoLayout(options?: DiagramHierarchicalLayoutOptions): void {
@@ -654,6 +658,7 @@ export class DiagramDocumentStore {
             this.transactionDirty = true;
         }
         this.document = next;
+        this.pruneSelection();
         this.notify(reason);
     }
 

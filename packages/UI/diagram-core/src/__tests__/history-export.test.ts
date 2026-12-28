@@ -412,5 +412,16 @@ describe('Validation, Versioned JSON, SVG & Mermaid Export (L0)', () => {
         store.PasteClipboard();
         expect(store.Document.Nodes).toHaveLength(4);
         expect(() => ImportDiagramFromJson(ExportDiagramToJson(store.Document))).not.toThrow();
+
+        // R5-M7: RemoveElements notifies subscribers with already-pruned selection (no deleted IDs)
+        const observedSelections: Array<{ Nodes: string[]; Edges: string[] }> = [];
+        store.Subscribe((snap) => {
+            if (snap.Reason === 'remove-elements') {
+                observedSelections.push({ Nodes: [...snap.Selection.NodeIDs], Edges: [...snap.Selection.EdgeIDs] });
+            }
+        });
+        store.Select({ NodeIDs: ['a'], EdgeIDs: ['e-delim'], GroupIDs: [] });
+        store.RemoveElements({ NodeIDs: ['a'], EdgeIDs: ['e-delim'], GroupIDs: [] });
+        expect(observedSelections).toEqual([{ Nodes: [], Edges: [] }]);
     });
 });

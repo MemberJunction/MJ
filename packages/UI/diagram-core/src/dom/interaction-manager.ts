@@ -380,6 +380,8 @@ export class DiagramInteractionManager {
         const accepted = this.selectSingleOrToggle('group', groupID, event.shiftKey);
         if (!accepted || this.host.GetDocument() !== docBefore) return;
         if (this.host.IsReadOnly()) return;
+        const activeGroupSel = new DiagramIdSet(this.host.GetSelection().GroupIDs);
+        if (!activeGroupSel.Has(groupID)) return;
 
         const doc = this.host.GetDocument();
         const rootKey = CanonicalDiagramKey(groupID);
@@ -429,8 +431,10 @@ export class DiagramInteractionManager {
     }
 
     private startMarquee(event: PointerEvent): void {
+        const docBefore = this.host.GetDocument();
         if (!event.shiftKey) {
-            this.host.RequestSelect({ NodeIDs: [], EdgeIDs: [], GroupIDs: [] });
+            const accepted = this.host.RequestSelect({ NodeIDs: [], EdgeIDs: [], GroupIDs: [] });
+            if (!accepted || this.host.GetDocument() !== docBefore) return;
         }
         const pt = this.stageLocalPoint(event.clientX, event.clientY);
         this.capturePointer(event.pointerId);
@@ -855,15 +859,21 @@ export class DiagramInteractionManager {
             if (focusedNodeEl?.dataset['nodeId']) {
                 event.preventDefault();
                 const id = focusedNodeEl.dataset['nodeId'];
+                const docBefore = this.host.GetDocument();
                 this.selectSingleOrToggle('node', id, event.shiftKey);
-                this.host.OnElementActivated('node', id);
+                if (this.host.GetDocument() === docBefore) {
+                    this.host.OnElementActivated('node', id);
+                }
                 return;
             }
             const edgeID = focusedEdgeEl?.getAttribute('data-edge-id');
             if (edgeID) {
                 event.preventDefault();
+                const docBefore = this.host.GetDocument();
                 this.selectSingleOrToggle('edge', edgeID, event.shiftKey);
-                this.host.OnElementActivated('edge', edgeID);
+                if (this.host.GetDocument() === docBefore) {
+                    this.host.OnElementActivated('edge', edgeID);
+                }
                 return;
             }
         }

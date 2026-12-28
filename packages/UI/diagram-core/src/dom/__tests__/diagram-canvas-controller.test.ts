@@ -1075,4 +1075,164 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
             c6.Destroy();
         }
     });
+
+    it('protects canceled controlled undo/layout echoes, no-op clears, After* replacement, marquee/Enter isolation, cross-doc DOM/selection reset, throwing selection hooks, delimiter-safe signatures, and Shift-deselect group drags (R5-M1..M6, L1..L2)', () => {
+        // R5-M1 & R5-M2: Canceled controlled Undo echoing unchanged doc does NOT consume snapshot; no-op DeleteSelected does NOT clear pending async Undo
+        const c1 = new MJDiagramCanvasController(document.createElement('div'), {
+            Document: createFixtureDocument(),
+            Controlled: true,
+            LayoutDirection: 'vertical',
+            AutoFitOnMount: false,
+        });
+        try {
+            let cancelNext = false;
+            let asyncUndoDoc: DiagramDocument | null = null;
+            c1.On('BeforeDocumentMutation', (e) => {
+                if (e.Reason === 'auto-layout') {
+                    if (cancelNext) {
+                        e.Cancel = true;
+                        c1.SetDocument(c1.Document, { PreserveHistory: true });
+                    } else {
+                        c1.SetDocument(e.ProposedDocument, { PreserveHistory: true });
+                    }
+                } else if (e.Reason === 'undo') {
+                    if (cancelNext) {
+                        e.Cancel = true;
+                        c1.SetDocument(c1.Document, { PreserveHistory: true });
+                    } else {
+                        asyncUndoDoc = e.ProposedDocument;
+                    }
+                }
+            });
+            c1.AutoLayout('vertical');
+            expect(c1.CanUndo).toBe(true);
+            cancelNext = true;
+            expect(c1.Undo()).toBe(false);
+            expect(c1.CanUndo).toBe(true);
+            expect(c1.CanRedo).toBe(false);
+            c1.AutoLayout('horizontal');
+            expect(c1.ExportMermaid()).toContain('flowchart TD');
+
+            // R5-M2: No-op DeleteSelected while async controlled Undo is pending preserves pending Undo -> Redo
+            cancelNext = false;
+            expect(c1.Undo()).toBe(true);
+            expect(c1.DeleteSelected()).toBe(false);
+            c1.SetDocument(asyncUndoDoc!, { PreserveHistory: true });
+            expect(c1.CanRedo).toBe(true);
+        } finally {
+            c1.Destroy();
+        }
+
+        // R5-M3: SetDocument(B) inside AfterNodeMove suppresses stale DocumentChanged for B
+        const h2 = document.createElement('div');
+        const c2 = new MJDiagramCanvasController(h2, { Document: createFixtureDocument(), AutoFitOnMount: false });
+        try {
+            const seenChanges: Array<[string, string]> = [];
+            c2.On('AfterNodeMove', () => c2.SetDocument({ ID: 'B', Nodes: [], Edges: [], Groups: [] }));
+            c2.On('DocumentChanged', (e) => seenChanges.push([e.Reason, e.Document.ID]));
+            c2.Select({ NodeIDs: ['n1'] });
+            h2.firstElementChild!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+            expect(seenChanges).toEqual([['move-nodes', 'dom-test-diagram']]);
+        } finally {
+            c2.Destroy();
+        }
+
+        // R5-M4: Marquee stops if BeforeSelectionChange switches documents; Enter stops activating A's ID against B
+        const h3 = document.createElement('div');
+        const c3 = new MJDiagramCanvasController(h3, { Document: createFixtureDocument(), AutoFitOnMount: false });
+        try {
+            const activated: string[] = [];
+            c3.On('ElementActivated', (e) => activated.push(e.ElementID));
+            c3.On('BeforeSelectionChange', () => c3.SetDocument({ ...createFixtureDocument(), ID: 'B' }));
+            const stage = h3.querySelector<HTMLElement>('.mj-diagram-stage')!;
+            stage.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 0, clientY: 0 }));
+            window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 400, clientY: 400 }));
+            window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 400, clientY: 400 }));
+            expect(c3.Selection.NodeIDs).toEqual([]);
+
+            const n1 = h3.querySelector<HTMLElement>('[data-node-id="n1"]')!;
+            n1.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+            expect(activated).toEqual([]);
+        } finally {
+            c3.Destroy();
+        }
+
+        // R5-M5 & R5-L1: Switching documents clears selection and custom input DOM; pipe-delimited Label/Subtitle change re-renders
+        const h4 = document.createElement('div');
+        const d4a = createFixtureDocument();
+        d4a.Nodes[0]!.Kind = 'custom';
+        d4a.Nodes[1]!.Label = 'A|B';
+        d4a.Nodes[1]!.Subtitle = 'C';
+        const c4 = new MJDiagramCanvasController(h4, {
+            Document: d4a,
+            AutoFitOnMount: false,
+            RenderCustomNode: (_n, container) => {
+                const input = document.createElement('input');
+                input.className = 'draft-input';
+                container.appendChild(input);
+            },
+        });
+        try {
+            c4.Select({ NodeIDs: ['n1'] });
+            const draftInput = h4.querySelector<HTMLInputElement>('.draft-input')!;
+            draftInput.value = 'unsaved A draft';
+            // Same-doc pipe-swap must re-render subtitle cleanly (R5-L1)
+            const d4aSwap = JSON.parse(c4.ExportJson(false)) as DiagramDocument;
+            d4aSwap.Nodes[1]!.Label = 'A';
+            d4aSwap.Nodes[1]!.Subtitle = 'B|C';
+            c4.SetDocument(d4aSwap, { PreserveHistory: true });
+            const n2El = h4.querySelector<HTMLElement>('[data-node-id="n2"]')!;
+            expect(n2El.querySelector('.mj-diagram-node-title')?.textContent).toBe('A');
+            expect(n2El.querySelector('.mj-diagram-node-subtitle')?.textContent).toBe('B|C');
+
+            // Switching to document B clears selection and discards A's stateful DOM input (R5-M5)
+            const d4b = { ...createFixtureDocument(), ID: 'DOC-B' };
+            d4b.Nodes[0]!.Kind = 'custom';
+            c4.SetDocument(d4b);
+            expect(c4.Selection.NodeIDs).toEqual([]);
+            expect(h4.querySelector<HTMLInputElement>('.draft-input')!.value).toBe('');
+        } finally {
+            c4.Destroy();
+        }
+
+        // R5-M6: Throwing BeforeSelectionChange during stencil add still renders the committed node and emits DocumentChanged
+        const h5 = document.createElement('div');
+        const c5 = new MJDiagramCanvasController(h5, { Document: createFixtureDocument(), AutoFitOnMount: false });
+        let selErr: unknown = null;
+        const onWinErr = (ev: ErrorEvent) => {
+            ev.preventDefault();
+            selErr = ev.error;
+        };
+        window.addEventListener('error', onWinErr);
+        try {
+            const changedCounts: number[] = [];
+            c5.On('DocumentChanged', (e) => changedCounts.push(e.Document.Nodes.length));
+            c5.On('BeforeSelectionChange', () => {
+                throw new Error('selection listener boom');
+            });
+            h5.querySelector<HTMLButtonElement>('.mj-diagram-palette-item')!.click();
+            expect(selErr).toBeInstanceOf(Error);
+            expect(c5.Document.Nodes).toHaveLength(4);
+            expect(h5.querySelectorAll('.mj-diagram-node')).toHaveLength(4);
+            expect(changedCounts).toEqual([4]);
+        } finally {
+            window.removeEventListener('error', onWinErr);
+            c5.Destroy();
+        }
+
+        // R5-L2: Shift-click deselecting a selected group does NOT start a group drag
+        const h6 = document.createElement('div');
+        const c6 = new MJDiagramCanvasController(h6, { Document: createFixtureDocument(), AutoFitOnMount: false, ShowGrid: false });
+        try {
+            c6.Select({ GroupIDs: ['lane-1'] });
+            const handle = h6.querySelector<HTMLElement>('[data-group-drag-handle="lane-1"]')!;
+            handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, shiftKey: true, clientX: 0, clientY: 0 }));
+            window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 80, clientY: 0 }));
+            window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 80, clientY: 0 }));
+            expect(c6.Selection.GroupIDs).toEqual([]);
+            expect(c6.Document.Groups[0]!.Position.X).toBe(20);
+        } finally {
+            c6.Destroy();
+        }
+    });
 });

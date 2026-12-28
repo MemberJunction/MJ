@@ -191,8 +191,14 @@ function computeNodeBodySignature(node: DiagramNode, customRenderer?: DiagramNod
             return `custom:${getCustomRendererSignature(customRenderer)}|non-serializable:${Math.random()}`;
         }
     }
-    const badgesKey = node.Badges?.map((b) => `${b.Label}:${b.Value}:${b.Tone ?? ''}`).join(',') ?? '';
-    return `${node.Kind}|${node.Label}|${node.Subtitle ?? ''}|${node.Size.Width}x${node.Size.Height}|${badgesKey}`;
+    return JSON.stringify([
+        node.Kind,
+        node.Label,
+        node.Subtitle ?? '',
+        node.Size.Width,
+        node.Size.Height,
+        node.Badges?.map((b) => [b.Label, b.Value, b.Tone ?? '', b.Icon ?? '', b.Color ?? '']) ?? [],
+    ]);
 }
 
 function renderNodeStencilBody(

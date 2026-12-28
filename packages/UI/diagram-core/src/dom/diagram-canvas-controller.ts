@@ -216,11 +216,11 @@ export class MJDiagramCanvasController {
     private pendingHistoryTransition: {
         Kind: 'undo' | 'redo';
         ExpectedDocumentJson: string;
-        Synchronous: boolean;
+        BeforeArgs: BeforeDiagramDocumentMutationEventArgs<MJDiagramCanvasController>;
     } | null = null;
     private pendingExplicitLayoutDirection: {
         Direction: DiagramLayoutDirection;
-        Synchronous: boolean;
+        BeforeArgs: BeforeDiagramDocumentMutationEventArgs<MJDiagramCanvasController>;
     } | null = null;
 
     private readonly rootEl: HTMLElement;
@@ -371,6 +371,7 @@ export class MJDiagramCanvasController {
             this.abortGestureAndTransaction();
         }
 
+        const sameDocument = CanonicalDiagramKey(this.store.Document.ID) === CanonicalDiagramKey(document.ID);
         const explicitAction = options?.HistoryAction;
         const pending = this.pendingHistoryTransition;
         const pendingLayout = this.pendingExplicitLayoutDirection;
@@ -379,8 +380,9 @@ export class MJDiagramCanvasController {
 
         if (
             pendingLayout !== null &&
+            !pendingLayout.BeforeArgs.Cancel &&
             this.hostOverrides.LayoutDirection !== undefined &&
-            (pendingLayout.Synchronous || document.Direction === pendingLayout.Direction)
+            document.Direction === pendingLayout.Direction
         ) {
             this.hostOverrides.LayoutDirection = pendingLayout.Direction;
         }
@@ -392,21 +394,30 @@ export class MJDiagramCanvasController {
         } else if (explicitAction === 'none') {
             this.store.ReplaceDocument(document, { PreserveHistory: true, RecordInHistory: false });
         } else if (options?.PreserveHistory) {
+            const incomingJson = serializeDiagramDocumentForHistory(document);
             const matchesPendingHistory =
                 pending !== null &&
-                (pending.Synchronous || serializeDiagramDocumentForHistory(document) === pending.ExpectedDocumentJson);
+                !pending.BeforeArgs.Cancel &&
+                incomingJson === pending.ExpectedDocumentJson;
             if (matchesPendingHistory && pending) {
                 this.store.ApplyControlledHistoryTransition(pending.Kind, document);
             } else if (this.options.Controlled) {
                 const changed =
                     this.store.HasActiveTransaction ||
-                    serializeDiagramDocumentForHistory(document) !== serializeDiagramDocumentForHistory(this.store.Document);
+                    incomingJson !== serializeDiagramDocumentForHistory(this.store.Document);
                 this.store.ReplaceDocument(document, { PreserveHistory: true, RecordInHistory: changed });
             } else {
                 this.store.ReplaceDocument(document, { PreserveHistory: true, RecordInHistory: false });
             }
         } else {
             this.store.ReplaceDocument(document, { PreserveHistory: false });
+        }
+
+        if (!sameDocument) {
+            // Switching to a different diagram ID tears down cached DOM nodes/edges so no stateful inputs carry across documents
+            this.nodesLayerEl.replaceChildren();
+            this.edgesSvgEl.replaceChildren();
+            this.edgeLabelsEl.replaceChildren();
         }
 
         this.refreshDocumentDerivedSettings();
@@ -551,16 +562,11 @@ export class MJDiagramCanvasController {
         this.pendingExplicitLayoutDirection = null;
         const dir = direction ?? this.options.LayoutDirection;
         const versionBefore = this.documentVersion;
-        const explicitTransition =
-            direction !== undefined ? { Direction: direction, Synchronous: true } : null;
-        this.pendingExplicitLayoutDirection = explicitTransition;
         const proposed = AutoLayoutDiagramDocument(this.store.Document, { Direction: dir });
         const before = new BeforeDiagramDocumentMutationEventArgs(this, 'auto-layout', proposed, this.store.Selection);
-        try {
-            this.emit('BeforeDocumentMutation', before);
-        } finally {
-            if (explicitTransition) explicitTransition.Synchronous = false;
-        }
+        const explicitTransition = direction !== undefined ? { Direction: direction, BeforeArgs: before } : null;
+        this.pendingExplicitLayoutDirection = explicitTransition;
+        this.emit('BeforeDocumentMutation', before);
         if (before.Cancel || this.destroyed || this.options.ReadOnly) {
             if (this.pendingExplicitLayoutDirection === explicitTransition) {
                 this.pendingExplicitLayoutDirection = null;
@@ -577,19 +583,20 @@ export class MJDiagramCanvasController {
         }
         this.options.LayoutDirection = dir;
         this.documentVersion++;
+        const postCommitVersion = this.documentVersion;
         this.store.ApplyAutoLayout({ Direction: dir });
         this.routeCache.InvalidateAll();
         this.syncRouteObstacles();
         this.FitToView(true);
-        this.emitDocumentChanged('auto-layout');
-        this.announce(`Auto-arranged diagram (${dir === 'horizontal' ? 'left to right' : 'top to bottom'}).`);
+        if (!this.destroyed && this.documentVersion === postCommitVersion) {
+            this.emitDocumentChanged('auto-layout');
+            this.announce(`Auto-arranged diagram (${dir === 'horizontal' ? 'left to right' : 'top to bottom'}).`);
+        }
     }
 
     public AlignSelected(alignment: DiagramAlignment): void {
         if (this.destroyed || this.options.ReadOnly) return;
         this.abortGestureAndTransaction();
-        this.pendingHistoryTransition = null;
-        this.pendingExplicitLayoutDirection = null;
         const selSet = new DiagramIdSet(this.store.Selection.NodeIDs);
         const selectedNodes = this.store.Document.Nodes.filter((n) => selSet.Has(n.ID));
         const movedMap = AlignDiagramNodes(selectedNodes, alignment);
@@ -604,6 +611,8 @@ export class MJDiagramCanvasController {
         }
         if (moves.length === 0) return;
 
+        this.pendingHistoryTransition = null;
+        this.pendingExplicitLayoutDirection = null;
         const proposedDoc = this.buildProposedNodeMoveDocument(moves);
         const versionBefore = this.documentVersion;
         const before = new BeforeDiagramNodeMoveEventArgs(this, moves);
@@ -619,21 +628,23 @@ export class MJDiagramCanvasController {
         this.emit('BeforeDocumentMutation', beforeDoc);
         if (beforeDoc.Cancel || this.destroyed || this.options.ReadOnly || this.documentVersion !== versionBefore) return;
 
+        let postCommitVersion = versionBefore;
         if (!this.options.Controlled) {
             this.documentVersion++;
+            postCommitVersion = this.documentVersion;
             this.store.ApplyPreparedDocument(proposedDoc, `align-${alignment}`);
             this.syncRouteObstacles();
             this.Render();
             this.emitDocumentChanged(`align-${alignment}`);
         }
-        this.emit('AfterNodeMove', new AfterDiagramNodeMoveEventArgs(this, moves));
+        if (!this.destroyed && this.documentVersion === postCommitVersion) {
+            this.emit('AfterNodeMove', new AfterDiagramNodeMoveEventArgs(this, moves));
+        }
     }
 
     public DistributeSelected(axis: DiagramDistributionAxis): void {
         if (this.destroyed || this.options.ReadOnly) return;
         this.abortGestureAndTransaction();
-        this.pendingHistoryTransition = null;
-        this.pendingExplicitLayoutDirection = null;
         const selSet = new DiagramIdSet(this.store.Selection.NodeIDs);
         const selectedNodes = this.store.Document.Nodes.filter((n) => selSet.Has(n.ID));
         const movedMap = DistributeDiagramNodes(selectedNodes, axis);
@@ -648,6 +659,8 @@ export class MJDiagramCanvasController {
         }
         if (moves.length === 0) return;
 
+        this.pendingHistoryTransition = null;
+        this.pendingExplicitLayoutDirection = null;
         const proposedDoc = this.buildProposedNodeMoveDocument(moves);
         const versionBefore = this.documentVersion;
         const before = new BeforeDiagramNodeMoveEventArgs(this, moves);
@@ -663,36 +676,36 @@ export class MJDiagramCanvasController {
         this.emit('BeforeDocumentMutation', beforeDoc);
         if (beforeDoc.Cancel || this.destroyed || this.options.ReadOnly || this.documentVersion !== versionBefore) return;
 
+        let postCommitVersion = versionBefore;
         if (!this.options.Controlled) {
             this.documentVersion++;
+            postCommitVersion = this.documentVersion;
             this.store.ApplyPreparedDocument(proposedDoc, `distribute-${axis}`);
             this.syncRouteObstacles();
             this.Render();
             this.emitDocumentChanged(`distribute-${axis}`);
         }
-        this.emit('AfterNodeMove', new AfterDiagramNodeMoveEventArgs(this, moves));
+        if (!this.destroyed && this.documentVersion === postCommitVersion) {
+            this.emit('AfterNodeMove', new AfterDiagramNodeMoveEventArgs(this, moves));
+        }
     }
 
     public Undo(): boolean {
         if (this.destroyed || this.options.ReadOnly) return false;
         this.abortGestureAndTransaction();
-        this.pendingExplicitLayoutDirection = null;
         const peeked = this.store.PeekUndoDocument();
         if (!peeked) return false;
 
+        this.pendingExplicitLayoutDirection = null;
         const versionBefore = this.documentVersion;
+        const before = new BeforeDiagramDocumentMutationEventArgs(this, 'undo', peeked, this.store.Selection);
         const transition = {
             Kind: 'undo' as const,
             ExpectedDocumentJson: serializeDiagramDocumentForHistory(peeked),
-            Synchronous: true,
+            BeforeArgs: before,
         };
         this.pendingHistoryTransition = transition;
-        const before = new BeforeDiagramDocumentMutationEventArgs(this, 'undo', peeked, this.store.Selection);
-        try {
-            this.emit('BeforeDocumentMutation', before);
-        } finally {
-            transition.Synchronous = false;
-        }
+        this.emit('BeforeDocumentMutation', before);
         if (before.Cancel || this.destroyed || this.options.ReadOnly) {
             if (this.pendingHistoryTransition === transition) {
                 this.pendingHistoryTransition = null;
@@ -717,23 +730,19 @@ export class MJDiagramCanvasController {
     public Redo(): boolean {
         if (this.destroyed || this.options.ReadOnly) return false;
         this.abortGestureAndTransaction();
-        this.pendingExplicitLayoutDirection = null;
         const peeked = this.store.PeekRedoDocument();
         if (!peeked) return false;
 
+        this.pendingExplicitLayoutDirection = null;
         const versionBefore = this.documentVersion;
+        const before = new BeforeDiagramDocumentMutationEventArgs(this, 'redo', peeked, this.store.Selection);
         const transition = {
             Kind: 'redo' as const,
             ExpectedDocumentJson: serializeDiagramDocumentForHistory(peeked),
-            Synchronous: true,
+            BeforeArgs: before,
         };
         this.pendingHistoryTransition = transition;
-        const before = new BeforeDiagramDocumentMutationEventArgs(this, 'redo', peeked, this.store.Selection);
-        try {
-            this.emit('BeforeDocumentMutation', before);
-        } finally {
-            transition.Synchronous = false;
-        }
+        this.emit('BeforeDocumentMutation', before);
         if (before.Cancel || this.destroyed || this.options.ReadOnly) {
             if (this.pendingHistoryTransition === transition) {
                 this.pendingHistoryTransition = null;
@@ -758,25 +767,29 @@ export class MJDiagramCanvasController {
     public DeleteSelected(): boolean {
         if (this.destroyed || this.options.ReadOnly) return false;
         this.abortGestureAndTransaction();
-        this.pendingHistoryTransition = null;
-        this.pendingExplicitLayoutDirection = null;
         const sel = this.store.Selection;
         if (sel.NodeIDs.length === 0 && sel.EdgeIDs.length === 0 && sel.GroupIDs.length === 0) return false;
 
+        this.pendingHistoryTransition = null;
+        this.pendingExplicitLayoutDirection = null;
         const versionBefore = this.documentVersion;
         const before = new BeforeDiagramDeleteEventArgs(this, sel);
         this.emit('BeforeDelete', before);
         if (before.Cancel || this.destroyed || this.options.ReadOnly || this.documentVersion !== versionBefore) return false;
 
+        let postCommitVersion = versionBefore;
         if (!this.options.Controlled) {
             this.documentVersion++;
+            postCommitVersion = this.documentVersion;
             this.store.RemoveElements(sel);
             this.syncRouteObstacles();
             this.Render();
             this.emitDocumentChanged('delete');
         }
-        this.emit('AfterDelete', new AfterDiagramDeleteEventArgs(this, sel));
-        this.announce('Deleted selected diagram elements.');
+        if (!this.destroyed && this.documentVersion === postCommitVersion) {
+            this.emit('AfterDelete', new AfterDiagramDeleteEventArgs(this, sel));
+            this.announce('Deleted selected diagram elements.');
+        }
         return true;
     }
 
@@ -927,16 +940,22 @@ export class MJDiagramCanvasController {
                     }
                     return;
                 }
+                let postCommitVersion = versionBefore;
                 if (this.options.Controlled) {
                     this.store.CancelTransaction();
                 } else {
                     this.documentVersion++;
+                    postCommitVersion = this.documentVersion;
                     this.store.CommitTransaction('move-nodes');
                 }
                 this.syncRouteObstacles();
                 this.Render();
-                this.emit('AfterNodeMove', new AfterDiagramNodeMoveEventArgs(this, moves));
-                if (!this.options.Controlled) this.emitDocumentChanged('move-nodes');
+                if (!this.options.Controlled) {
+                    this.emitDocumentChanged('move-nodes');
+                }
+                if (!this.destroyed && this.documentVersion === postCommitVersion) {
+                    this.emit('AfterNodeMove', new AfterDiagramNodeMoveEventArgs(this, moves));
+                }
             },
             OnCancelGesture: () => {
                 this.snapGuides = [];
@@ -1004,19 +1023,25 @@ export class MJDiagramCanvasController {
                     }
                     return;
                 }
+                let postCommitVersion = versionBefore;
                 if (this.options.Controlled) {
                     this.store.CancelTransaction();
                 } else {
                     this.documentVersion++;
+                    postCommitVersion = this.documentVersion;
                     this.store.CommitTransaction('move-group');
                 }
                 this.syncRouteObstacles();
                 this.Render();
-                this.emit('AfterGroupMove', new AfterDiagramGroupMoveEventArgs(this, groupMoves, memberMoves));
-                if (memberMoves.length > 0) {
-                    this.emit('AfterNodeMove', new AfterDiagramNodeMoveEventArgs(this, memberMoves));
+                if (!this.options.Controlled) {
+                    this.emitDocumentChanged('move-group');
                 }
-                if (!this.options.Controlled) this.emitDocumentChanged('move-group');
+                if (!this.destroyed && this.documentVersion === postCommitVersion) {
+                    this.emit('AfterGroupMove', new AfterDiagramGroupMoveEventArgs(this, groupMoves, memberMoves));
+                    if (memberMoves.length > 0 && !this.destroyed && this.documentVersion === postCommitVersion) {
+                        this.emit('AfterNodeMove', new AfterDiagramNodeMoveEventArgs(this, memberMoves));
+                    }
+                }
             },
             OnConnectPreview: (pathD) => {
                 this.previewPathD = pathD;
@@ -1113,16 +1138,16 @@ export class MJDiagramCanvasController {
         this.store.AdvancePasteCount();
         if (this.options.Controlled || this.documentVersion !== versionBefore) return;
         this.documentVersion++;
+        const postCommitVersion = this.documentVersion;
         this.store.ApplyPreparedDocument(preview.Document, 'paste');
         this.syncRouteObstacles();
-        const postCommitVersion = this.documentVersion;
-        const selected = this.Select(preview.Selection);
-        if (this.destroyed || this.documentVersion !== postCommitVersion) return;
-        if (!selected) {
-            this.Render();
-        }
+        this.Render();
         this.emitDocumentChanged('paste');
-        this.announce(`Pasted ${preview.Selection.NodeIDs.length} shape(s).`);
+        if (this.destroyed || this.documentVersion !== postCommitVersion) return;
+        this.Select(preview.Selection);
+        if (!this.destroyed && this.documentVersion === postCommitVersion) {
+            this.announce(`Pasted ${preview.Selection.NodeIDs.length} shape(s).`);
+        }
     }
 
     private createEdgeBetween(
@@ -1182,14 +1207,18 @@ export class MJDiagramCanvasController {
         this.emit('BeforeEdgeCreate', before);
         if (before.Cancel || this.destroyed || this.options.ReadOnly || this.documentVersion !== versionBefore) return;
 
+        let postCommitVersion = versionBefore;
         if (!this.options.Controlled) {
             this.documentVersion++;
+            postCommitVersion = this.documentVersion;
             this.store.AddEdge(edge);
             this.Render();
             this.emitDocumentChanged('add-edge');
         }
-        this.emit('AfterEdgeCreate', new AfterDiagramEdgeCreateEventArgs(this, edge));
-        this.announce('Created connector between shapes.');
+        if (!this.destroyed && this.documentVersion === postCommitVersion) {
+            this.emit('AfterEdgeCreate', new AfterDiagramEdgeCreateEventArgs(this, edge));
+            this.announce('Created connector between shapes.');
+        }
     }
 
     private addNodeFromStencil(stencil: DiagramStencilDefinition, explicitCanvasPos?: DiagramPoint): void {
@@ -1212,14 +1241,18 @@ export class MJDiagramCanvasController {
             this.emit('BeforeGroupAdd', beforeGroup);
             if (beforeGroup.Cancel || this.destroyed || this.options.ReadOnly || this.documentVersion !== versionBefore) return;
 
+            let postCommitVersion = versionBefore;
             if (!this.options.Controlled) {
                 this.documentVersion++;
+                postCommitVersion = this.documentVersion;
                 this.store.AddGroup(group);
                 this.Render();
                 this.emitDocumentChanged('add-group');
             }
-            this.emit('AfterGroupAdd', new AfterDiagramGroupAddEventArgs(this, group));
-            this.announce(`Added ${stencil.Label}.`);
+            if (!this.destroyed && this.documentVersion === postCommitVersion) {
+                this.emit('AfterGroupAdd', new AfterDiagramGroupAddEventArgs(this, group));
+                this.announce(`Added ${stencil.Label}.`);
+            }
             return;
         }
 
@@ -1244,21 +1277,21 @@ export class MJDiagramCanvasController {
         this.emit('BeforeNodeAdd', before);
         if (before.Cancel || this.destroyed || this.options.ReadOnly || this.documentVersion !== versionBefore) return;
 
+        let postCommitVersion = versionBefore;
         if (!this.options.Controlled) {
             this.documentVersion++;
+            postCommitVersion = this.documentVersion;
             this.store.AddNode(node);
             this.syncRouteObstacles();
-            const postCommitVersion = this.documentVersion;
-            const selected = this.Select({ NodeIDs: [node.ID], EdgeIDs: [], GroupIDs: [] });
-            if (this.destroyed || this.documentVersion !== postCommitVersion) return;
-            // Always render the newly added node even if selection change was vetoed
-            if (!selected) {
-                this.Render();
-            }
+            this.Render();
             this.emitDocumentChanged('add-node');
+            if (this.destroyed || this.documentVersion !== postCommitVersion) return;
+            this.Select({ NodeIDs: [node.ID], EdgeIDs: [], GroupIDs: [] });
         }
-        this.emit('AfterNodeAdd', new AfterDiagramNodeAddEventArgs(this, node));
-        this.announce(`Added ${stencil.Label} shape.`);
+        if (!this.destroyed && this.documentVersion === postCommitVersion) {
+            this.emit('AfterNodeAdd', new AfterDiagramNodeAddEventArgs(this, node));
+            this.announce(`Added ${stencil.Label} shape.`);
+        }
     }
 
     private nextClickPlacementPoint(w: number, h: number): DiagramPoint {
