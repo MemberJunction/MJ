@@ -1071,13 +1071,148 @@ describe('Adversarial Security, Layout & UX Regressions (DOM Clobbering, Scroll,
     expect(host.querySelector('[data-testid="inbox-chat-media-placeholder-msg-mixed-media"]')).not.toBeNull();
     ctrl.Destroy();
 
-    // L2: Text nested >48 levels deep is preserved as plain text instead of vanishing
-    const deepHtml = `${'<div>'.repeat(55)}Deeply nested pavilion note${'</div>'.repeat(55)}`;
+    // L2: Text nested >48 levels deep is preserved as plain text instead of vanishing (even 120 levels deep!)
+    const deepHtml = `${'<div>'.repeat(120)}Deeply nested pavilion note${'</div>'.repeat(120)}`;
     const deepRes = ParseAndSanitizeChatMessage(document, { BodyHTML: deepHtml, BodyPlainText: '' });
     expect(deepRes.HasBodyContent).toBe(true);
     const h2 = document.createElement('div');
     h2.appendChild(deepRes.Fragment);
     expect(h2.textContent).toContain('Deeply nested pavilion note');
+
+    // L6: Copy/Quote PlainTextSummary preserves leading indentation inside <pre> blocks
+    const preRes = ParseAndSanitizeChatMessage(document, {
+      BodyHTML: '<pre>def confirm_booth():\n    return "A12"</pre>',
+      BodyPlainText: '',
+    });
+    expect(preRes.PlainTextSummary).toBe('def confirm_booth():\n    return "A12"');
+  });
+
+  it('refocuses chat editor on Send button click before disabling Send, clears attachment chip, merges original+follow-up on failure, preserves follow-up across thread switch, and syncs external checkbox (R3 H1, H2, M3, M4, L8)', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    // 1. Click Send (not Enter) during slow send -> focus moves immediately back to editor before sendBtn disables,
+    //    attachment chip disappears immediately, AND failure merges BOTH original + follow-up!
+    let resolveSlow!: (res: { Success: boolean; ThreadID?: string; MessageID?: string; OutboxState: 'Sent' | 'None'; ErrorMessage?: string }) => void;
+    const slowSend = vi.fn(
+      () =>
+        new Promise<{ Success: boolean; ThreadID?: string; MessageID?: string; OutboxState: 'Sent' | 'None'; ErrorMessage?: string }>((r) => {
+          resolveSlow = r;
+        }),
+    );
+
+    const threadA = makeTeamsThread({
+      ID: 'thr-chat-a',
+      IsExternalAudience: true,
+      Participants: [
+        { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', IsExternal: false, IsSelf: true },
+        { Name: 'External Partner', Address: 'partner@artisan-creamery.example', IsExternal: true },
+      ],
+      Messages: [
+        makeTeamsMessage({
+          ID: 'msg-ext-1',
+          ThreadID: 'thr-chat-a',
+          SenderName: 'External Partner',
+          SenderAddress: 'partner@artisan-creamery.example',
+          IsExternalAudience: true,
+        }),
+      ],
+    });
+    const threadB = makeTeamsThread({ ID: 'thr-chat-b', Subject: 'Secondary Crew' });
+
+    const ctrl = new MJInboxComposerController({
+      Thread: threadA,
+      Governance: {
+        ...makeGovernance(),
+        EffectivePolicy: {
+          ...makeGovernance().EffectivePolicy,
+          RequireExternalSendConfirm: true,
+        },
+      },
+      RequireExternalConfirmation: true,
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      OnSendReply: slowSend,
+    });
+    ctrl.Mount(host);
+
+    // Seed body + attachment + check external ack checkbox
+    ctrl.SetDraftBody('ORIGINAL', null);
+    const snapshotWithAtt = ctrl.GetDraftSnapshot()!;
+    ctrl.RestoreDraft(
+      {
+        ...snapshotWithAtt,
+        ExternalAcknowledged: true,
+        Attachments: [
+          {
+            ID: 'att-1',
+            FileName: 'budget.xlsx',
+            MimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            SizeBytes: 2048,
+            ContentBase64: 'UEsDBBQ=',
+          },
+        ],
+      },
+      { Force: true },
+    );
+    expect(host.querySelector('[data-testid="inbox-composer-attachments"]')).not.toBeNull();
+
+    const sendBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!;
+    const ackBox = host.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+    ackBox.click();
+    expect(ackBox.checked).toBe(true);
+    // Simulate real browser click: focus lands on sendBtn first, then click fires
+    sendBtn.focus();
+    sendBtn.click();
+
+    // H1: focus moved into editor BEFORE sendBtn became disabled (never fell to <body>!)
+    const surface = host.querySelector<HTMLElement & { value: string }>('[data-testid="inbox-composer-textarea"]')!;
+    expect(sendBtn.disabled).toBe(true);
+    expect(document.activeElement === surface || surface.contains(document.activeElement)).toBe(true);
+    // M4: sent attachment chip removed immediately from DOM
+    expect(host.querySelector('[data-testid="inbox-composer-attachments"]')).toBeNull();
+    // L8: external ack checkbox unchecked in sync with reset ExternalAcknowledged
+    expect(ackBox.checked).toBe(false);
+
+    // Type follow-up while send is in flight, then fail the send -> H2: BOTH texts merged, neither lost!
+    surface.value = 'and also check power';
+    surface.dispatchEvent(new Event('input'));
+    resolveSlow({ Success: false, OutboxState: 'None', ErrorMessage: 'Network timeout' });
+    await flushMicrotasks();
+
+    const mergedDraft = ctrl.GetDraftSnapshot()!;
+    expect(mergedDraft.BodyPlainText).toContain('ORIGINAL');
+    expect(mergedDraft.BodyPlainText).toContain('and also check power');
+    expect(mergedDraft.Attachments).toHaveLength(1);
+    expect(mergedDraft.Attachments[0]!.FileName).toBe('budget.xlsx');
+
+    // M3: Send succeeds AFTER switching to another thread -> follow-up typed before switch is preserved!
+    let resolveSwitchSend!: (res: { Success: boolean; ThreadID?: string; MessageID?: string; OutboxState: 'Sent' | 'None' }) => void;
+    const switchSend = vi.fn(
+      () =>
+        new Promise<{ Success: boolean; ThreadID?: string; MessageID?: string; OutboxState: 'Sent' | 'None' }>((r) => {
+          resolveSwitchSend = r;
+        }),
+    );
+    ctrl.Update({ Thread: threadB, OnSendReply: switchSend });
+    const surfB = host.querySelector<HTMLElement & { value: string }>('[data-testid="inbox-composer-textarea"]')!;
+    surfB.focus();
+    surfB.value = 'First message';
+    surfB.dispatchEvent(new Event('input'));
+    surfB.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+
+    // Immediately type follow-up on Thread B, then switch away to Thread A before send finishes
+    surfB.value = 'Follow-up after switch';
+    surfB.dispatchEvent(new Event('input'));
+    ctrl.Update({ Thread: threadA });
+
+    resolveSwitchSend({ Success: true, ThreadID: 'thr-chat-b', MessageID: 'sent-b-1', OutboxState: 'Sent' });
+    await flushMicrotasks();
+
+    // Switch back to Thread B -> follow-up MUST still be intact!
+    ctrl.Update({ Thread: threadB });
+    expect(ctrl.GetDraftSnapshot()?.BodyPlainText).toBe('Follow-up after switch');
+
+    ctrl.Destroy();
   });
 
   it('runs in linear time on adversarial repeated open tags and ignores pretty-printed HTML indentation in email height estimation (M6, M7)', () => {

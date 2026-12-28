@@ -318,33 +318,47 @@ function parseInertHtmlDocument(doc: Document, rawHtml: string): Document {
   return inert;
 }
 
-/** Extract clean plain text from an inert element, preserving Teams emoji `alt` characters. */
-function extractSafePlainText(node: Node, depth = 0): string {
-  if (depth > MAX_DOM_RECURSION_DEPTH) {
-    return '';
-  }
-  const nType = safeNodeType(node);
-  if (nType === 3) {
-    return safeTextContent(node);
-  }
-  if (nType !== 1) {
-    return '';
-  }
-  const el = node as Element;
-  const tag = safeTagName(el);
-  if (DROPPED_SUBTREE_TAGS.has(tag) || tag === 'attachment') {
-    return '';
-  }
-  if (tag === 'img' || tag === 'emoji') {
-    const isEmoji = tag === 'emoji' || SKYPE_EMOJI_ITEMTYPE_RE.test(safeGetAttr(el, 'itemtype') ?? '');
-    return isEmoji ? (safeGetAttr(el, 'alt') ?? '').trim() : '';
-  }
-  if (tag === 'br') {
-    return ' ';
-  }
+/**
+ * Iteratively extract clean plain text from an inert DOM subtree of arbitrary nesting depth
+ * (zero call-stack recursion, immune to deep nesting > 1000 levels), skipping active/dropped tags
+ * and preserving Teams emoji `alt` characters.
+ */
+function extractSafePlainText(root: Node): string {
+  const stack: Node[] = [root];
   let out = '';
-  for (let child = safeFirstChild(el); child; child = safeNextSibling(child)) {
-    out += extractSafePlainText(child, depth + 1);
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    const nType = safeNodeType(node);
+    if (nType === 3) {
+      out += safeTextContent(node);
+      continue;
+    }
+    if (nType !== 1) {
+      continue;
+    }
+    const el = node as Element;
+    const tag = safeTagName(el);
+    if (DROPPED_SUBTREE_TAGS.has(tag) || tag === 'attachment') {
+      continue;
+    }
+    if (tag === 'img' || tag === 'emoji') {
+      const isEmoji = tag === 'emoji' || SKYPE_EMOJI_ITEMTYPE_RE.test(safeGetAttr(el, 'itemtype') ?? '');
+      if (isEmoji) {
+        out += (safeGetAttr(el, 'alt') ?? '').trim();
+      }
+      continue;
+    }
+    if (tag === 'br') {
+      out += ' ';
+      continue;
+    }
+    const children: Node[] = [];
+    for (let child = safeFirstChild(el); child; child = safeNextSibling(child)) {
+      children.push(child);
+    }
+    for (let i = children.length - 1; i >= 0; i--) {
+      stack.push(children[i]!);
+    }
   }
   return out;
 }
@@ -666,13 +680,41 @@ const PLAIN_SUMMARY_BLOCK_TAGS: ReadonlySet<string> = new Set([
   'OL',
 ]);
 
-function appendNodeToPlainSummary(node: Node, chunks: string[], inPre: boolean): void {
+interface PlainSummaryLine {
+  Text: string;
+  PreserveIndent: boolean;
+}
+
+function pushSummaryNewline(lines: PlainSummaryLine[], preserveIndent: boolean): void {
+  const last = lines[lines.length - 1];
+  if (last && last.Text.length === 0 && !preserveIndent) {
+    return;
+  }
+  lines.push({ Text: '', PreserveIndent: preserveIndent });
+}
+
+function appendNodeToPlainSummary(node: Node, lines: PlainSummaryLine[], inPre: boolean): void {
   if (node.nodeType === 3) {
     const raw = (node.nodeValue ?? '').replace(/\u00a0/g, ' ');
     if (inPre) {
-      chunks.push(raw);
+      const preParts = raw.replace(/\r\n?/g, '\n').split('\n');
+      for (let i = 0; i < preParts.length; i++) {
+        if (i > 0) {
+          lines.push({ Text: '', PreserveIndent: true });
+        }
+        if (lines.length === 0) {
+          lines.push({ Text: '', PreserveIndent: true });
+        }
+        const curr = lines[lines.length - 1]!;
+        curr.PreserveIndent = true;
+        curr.Text += preParts[i]!;
+      }
     } else {
-      chunks.push(raw.replace(/\s+/g, ' '));
+      const collapsed = raw.replace(/\s+/g, ' ');
+      if (lines.length === 0) {
+        lines.push({ Text: '', PreserveIndent: false });
+      }
+      lines[lines.length - 1]!.Text += collapsed;
     }
     return;
   }
@@ -680,39 +722,39 @@ function appendNodeToPlainSummary(node: Node, chunks: string[], inPre: boolean):
   const el = node as Element;
   const tag = el.tagName.toUpperCase();
   if (tag === 'BR') {
-    chunks.push('\n');
+    lines.push({ Text: '', PreserveIndent: inPre });
     return;
   }
   const isBlock = PLAIN_SUMMARY_BLOCK_TAGS.has(tag);
   const childInPre = inPre || tag === 'PRE';
-  if (isBlock && chunks.length > 0 && !chunks[chunks.length - 1]!.endsWith('\n')) {
-    chunks.push('\n');
+  if (isBlock && lines.length > 0 && lines[lines.length - 1]!.Text.length > 0) {
+    pushSummaryNewline(lines, childInPre);
   }
   for (let child = el.firstChild; child; child = child.nextSibling) {
-    appendNodeToPlainSummary(child, chunks, childInPre);
+    appendNodeToPlainSummary(child, lines, childInPre);
   }
-  if (isBlock && chunks.length > 0 && !chunks[chunks.length - 1]!.endsWith('\n')) {
-    chunks.push('\n');
+  if (isBlock && lines.length > 0 && lines[lines.length - 1]!.Text.length > 0) {
+    pushSummaryNewline(lines, inPre);
   }
 }
 
 /**
  * Extract clean plain text from an already-sanitized fragment for Copy/Quote actions.
- * Preserves `<br>`, paragraph, and list-item line breaks while keeping inline formatting
- * (`<strong>`, `<em>`, `<a>`, `<code>`, `@mention`) on the same line.
+ * Preserves `<br>`, paragraph, and list-item line breaks AND exact indentation inside `<pre>`
+ * blocks while keeping inline formatting (`<strong>`, `<em>`, `<a>`, `<code>`, `@mention`) on one line.
  */
 function extractFragmentTextSummary(frag: DocumentFragment): string {
-  const chunks: string[] = [];
+  const lines: PlainSummaryLine[] = [];
   for (let child = frag.firstChild; child; child = child.nextSibling) {
-    appendNodeToPlainSummary(child, chunks, false);
+    appendNodeToPlainSummary(child, lines, false);
   }
-  return chunks
-    .join('')
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line, idx, arr) => line.length > 0 || (idx > 0 && idx < arr.length - 1 && arr[idx - 1] !== ''))
-    .join('\n')
-    .trim();
+  const formatted = lines.map((line) => (line.PreserveIndent ? line.Text.trimEnd() : line.Text.trim()));
+  let start = 0;
+  while (start < formatted.length && formatted[start] === '') start++;
+  let end = formatted.length - 1;
+  while (end >= start && formatted[end] === '') end--;
+  if (start > end) return '';
+  return formatted.slice(start, end + 1).join('\n');
 }
 
 /** Split leading `> ...` quote lines from a plain-text chat message when reply lines follow. */

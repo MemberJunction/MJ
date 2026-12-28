@@ -3879,6 +3879,7 @@
     flex-direction: column;
     padding: 16px 0 12px;
     min-width: 0;
+    container-type: inline-size;
   }
 
   .mj-inbox-chat-load-earlier-wrap {
@@ -4291,9 +4292,12 @@
     z-index: var(--mj-z-dropdown);
     display: inline-flex;
     align-items: center;
+    flex-wrap: wrap;
+    width: max-content;
+    max-width: calc(100cqi - 38px);
     gap: 2px;
     padding: 2px 4px;
-    border-radius: var(--mj-radius-full);
+    border-radius: 14px;
     background: var(--mj-inbox-bg-elevated);
     border: 1px solid var(--mj-inbox-border-hairline);
     box-shadow: var(--mj-inbox-shadow-md);
@@ -4305,6 +4309,7 @@
   .mj-inbox-chat-row[data-self='true'] .mj-inbox-chat-hover-pill {
     left: auto;
     right: 0;
+    max-width: 100cqi;
   }
 
   .mj-inbox-chat-row:hover .mj-inbox-chat-hover-pill,
