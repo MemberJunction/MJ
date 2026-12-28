@@ -842,6 +842,76 @@ describe('GetBusinessCentralGLAccountsAction', () => {
     expect(summary.blockedAccounts).toBe(1);
   });
 
+  it('should decode OData-encoded category and accountType enum values in GLAccounts, Accounts, and Summary', async () => {
+    vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({
+      value: [
+        {
+          id: 'acct-cogs',
+          number: '50100',
+          displayName: 'Cost of Retail Goods',
+          category: 'Cost_x0020_of_x0020_Goods_x0020_Sold',
+          subCategory: 'Direct Costs',
+          accountType: 'Posting',
+          directPosting: true,
+          blocked: false,
+          netChange: 1200,
+          lastModifiedDateTime: '2026-04-15T14:32:18Z',
+        },
+        {
+          id: 'acct-begin',
+          number: '50000',
+          displayName: 'COGS Section',
+          category: '_x0020_',
+          subCategory: '',
+          accountType: 'Begin_x002D_Total',
+          directPosting: false,
+          blocked: false,
+          netChange: 0,
+          lastModifiedDateTime: '2026-04-15T14:32:18Z',
+        },
+        {
+          id: 'acct-end',
+          number: '50999',
+          displayName: 'Total COGS',
+          category: 'Cost of Goods Sold',
+          subCategory: '',
+          accountType: 'End_x0020_Total',
+          directPosting: false,
+          blocked: false,
+          netChange: 1200,
+          lastModifiedDateTime: '2026-04-15T14:32:18Z',
+        },
+      ],
+    } as never);
+    const params = inputs({ CompanyID: 'comp-1' });
+
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    const glAccounts = params.find((p) => p.Name === 'GLAccounts')?.Value as Array<{
+      id: string;
+      category: string;
+      accountType: string;
+    }>;
+    expect(glAccounts.map((a) => [a.id, a.category, a.accountType])).toEqual([
+      ['acct-cogs', 'Cost of Goods Sold', 'Posting'],
+      ['acct-begin', '', 'Begin-Total'],
+      ['acct-end', 'Cost of Goods Sold', 'End Total'],
+    ]);
+    const chart = params.find((p) => p.Name === 'Accounts')?.Value as Array<{ id: string; accountType: string }>;
+    expect(chart.map((a) => [a.id, a.accountType])).toEqual([
+      ['acct-cogs', 'Posting'],
+      ['acct-begin', 'Begin-Total'],
+      ['acct-end', 'End Total'],
+    ]);
+    const summary = params.find((p) => p.Name === 'Summary')?.Value as {
+      accountsByCategory: Record<string, number>;
+      accountsByType: Record<string, number>;
+    };
+    expect(summary.accountsByCategory).toEqual({ 'Cost of Goods Sold': 2, '': 1 });
+    expect(summary.accountsByType).toEqual({ Posting: 1, 'Begin-Total': 1, 'End Total': 1 });
+  });
+
   it('should filter MinBalance and MaxBalance post-read without sending balance filters to OData', async () => {
     const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({
       value: [
@@ -1617,6 +1687,53 @@ describe('GetBusinessCentralAccountBalancesAction', () => {
     const endpoint = String(spy.mock.calls[0][0]);
     expect(endpoint).toContain("(category eq 'Assets' or category eq 'Owner''s Equity')");
   });
+
+  it('should map OData-encoded and plain Cost of Goods Sold categories to Expense', async () => {
+    vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({
+      value: [
+        {
+          id: 'a-cogs-encoded',
+          number: '50100',
+          displayName: 'COGS Encoded',
+          netChange: 450,
+          category: 'Cost_x0020_of_x0020_Goods_x0020_Sold',
+          accountType: 'Posting',
+          blocked: false,
+        },
+        {
+          id: 'a-cogs-plain',
+          number: '50200',
+          displayName: 'COGS Plain',
+          netChange: 300,
+          category: 'Cost of Goods Sold',
+          accountType: 'Posting',
+          blocked: false,
+        },
+        {
+          id: 'a-blank-encoded',
+          number: '99999',
+          displayName: 'Unclassified',
+          netChange: 10,
+          category: '_x0020_',
+          accountType: 'Posting',
+          blocked: false,
+        },
+      ],
+    } as never);
+
+    const result = await run(action, inputs({ CompanyID: 'comp-1' }));
+
+    expect(result.Success).toBe(true);
+    const balances = outParam(result, 'AccountBalances') as Array<{
+      accountId: string;
+      accountType: string;
+    }>;
+    expect(balances.map((b) => [b.accountId, b.accountType])).toEqual([
+      ['a-cogs-encoded', 'Expense'],
+      ['a-cogs-plain', 'Expense'],
+      ['a-blank-encoded', 'Other'],
+    ]);
+  });
 });
 
 // ─── Business Central: GetDimensions ────────────────────────────────────────
@@ -1687,6 +1804,50 @@ class TestBusinessCentralAction extends BusinessCentralBaseAction {
     return { Success: true, ResultCode: 'SUCCESS', Params: params.Params };
   }
 }
+
+describe('BusinessCentralBaseAction enum decoding and mapping', () => {
+  let action: TestBusinessCentralAction;
+
+  beforeEach(() => {
+    action = new TestBusinessCentralAction();
+  });
+
+  it('should decode OData hex-escaped enum tokens while preserving plain text', () => {
+    expect(action['DecodeBCODataEnumValue']('Cost_x0020_of_x0020_Goods_x0020_Sold')).toBe('Cost of Goods Sold');
+    expect(action['DecodeBCODataEnumValue']('Begin_x002D_Total')).toBe('Begin-Total');
+    expect(action['DecodeBCODataEnumValue']('End_x002d_Total')).toBe('End-Total');
+    expect(action['DecodeBCODataEnumValue']('_x0020_')).toBe(' ');
+    expect(action['DecodeBCODataEnumValue']('Assets')).toBe('Assets');
+    expect(action['DecodeBCODataEnumValue']('Cost of Goods Sold')).toBe('Cost of Goods Sold');
+  });
+
+  it('should map both plain and OData-encoded account categories', () => {
+    expect(action['mapAccountCategory']('Assets')).toBe('Asset');
+    expect(action['mapAccountCategory']('Liabilities')).toBe('Liability');
+    expect(action['mapAccountCategory']('Equity')).toBe('Equity');
+    expect(action['mapAccountCategory']('Income')).toBe('Revenue');
+    expect(action['mapAccountCategory']('Expense')).toBe('Expense');
+    expect(action['mapAccountCategory']('Cost of Goods Sold')).toBe('Expense');
+    expect(action['mapAccountCategory']('Cost_x0020_of_x0020_Goods_x0020_Sold')).toBe('Expense');
+    expect(action['mapAccountCategory']('_x0020_')).toBe('Other');
+    expect(action['mapAccountCategory']('')).toBe('Other');
+  });
+
+  it('should map both plain and OData-encoded account types', () => {
+    expect(action['mapAccountType']('Posting')).toBe('Posting');
+    expect(action['mapAccountType']('Heading')).toBe('Header');
+    expect(action['mapAccountType']('Total')).toBe('Total');
+    expect(action['mapAccountType']('Begin-Total')).toBe('Subtotal');
+    expect(action['mapAccountType']('Begin Total')).toBe('Subtotal');
+    expect(action['mapAccountType']('Begin_x002D_Total')).toBe('Subtotal');
+    expect(action['mapAccountType']('Begin_x0020_Total')).toBe('Subtotal');
+    expect(action['mapAccountType']('End-Total')).toBe('Subtotal');
+    expect(action['mapAccountType']('End Total')).toBe('Subtotal');
+    expect(action['mapAccountType']('End_x002D_Total')).toBe('Subtotal');
+    expect(action['mapAccountType']('End_x0020_Total')).toBe('Subtotal');
+    expect(action['mapAccountType']('_x0020_')).toBe('Other');
+  });
+});
 
 const CONNECTOR_COLUMNS = {
   ID: CI_UAT,

@@ -479,24 +479,43 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
     }
 
     /**
-     * Maps Business Central account types to standard categories
+     * Decodes OData/XML hex-escaped enum tokens (`_xHHHH_`, e.g. `_x0020_` -> space,
+     * `_x002D_` -> hyphen) emitted by Business Central API v2.0 `EnumType` properties
+     * while leaving plain captions untouched.
+     */
+    protected DecodeBCODataEnumValue(value: string): string {
+        return value.replace(/_x([0-9a-fA-F]{4})_/g, (_, hex: string) =>
+            String.fromCharCode(parseInt(hex, 16))
+        );
+    }
+
+    /**
+     * Maps Business Central account types to standard categories.
+     * Handles both plain captions and OData/XML-encoded enum names (e.g. `Begin-Total`,
+     * `Begin Total`, `Begin_x002D_Total`, `Begin_x0020_Total`).
      */
     protected mapAccountType(bcAccountType: string): string {
+        const normalized = this.DecodeBCODataEnumValue(bcAccountType || '').trim();
         const typeMap: Record<string, string> = {
             'Posting': 'Posting',
             'Heading': 'Header',
             'Total': 'Total',
             'Begin-Total': 'Subtotal',
-            'End-Total': 'Subtotal'
+            'Begin Total': 'Subtotal',
+            'End-Total': 'Subtotal',
+            'End Total': 'Subtotal'
         };
 
-        return typeMap[bcAccountType] || 'Other';
+        return typeMap[normalized] || 'Other';
     }
 
     /**
-     * Maps Business Central account category to standard type
+     * Maps Business Central account category to standard type.
+     * Handles both plain captions (e.g. `Cost of Goods Sold`) and OData/XML-encoded
+     * enum names (e.g. `Cost_x0020_of_x0020_Goods_x0020_Sold`).
      */
     protected mapAccountCategory(category: string): string {
+        const normalized = this.DecodeBCODataEnumValue(category || '').trim();
         const categoryMap: Record<string, string> = {
             'Assets': 'Asset',
             'Liabilities': 'Liability',
@@ -506,7 +525,7 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
             'Expense': 'Expense'
         };
 
-        return categoryMap[category] || 'Other';
+        return categoryMap[normalized] || 'Other';
     }
 
     /**

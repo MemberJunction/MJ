@@ -265,13 +265,15 @@ export class GetBusinessCentralGLAccountsAction extends BusinessCentralBaseActio
         // BC API v2.0 `accounts` exposes `netChange` (the G/L Account Net Change FlowField,
         // which equals cumulative balance without a date filter) and has no `balance` field.
         const balance = bcAccount.balance ?? netChange;
+        const category = bcAccount.category ? this.DecodeBCODataEnumValue(bcAccount.category).trim() : '';
+        const accountType = bcAccount.accountType ? this.DecodeBCODataEnumValue(bcAccount.accountType).trim() : '';
         return {
             id: bcAccount.id,
             number: bcAccount.number,
             displayName: bcAccount.displayName,
-            category: bcAccount.category || '',
+            category,
             subCategory: bcAccount.subCategory || '',
-            accountType: bcAccount.accountType || '',
+            accountType,
             directPosting: bcAccount.directPosting || false,
             balance,
             blocked: bcAccount.blocked || false,

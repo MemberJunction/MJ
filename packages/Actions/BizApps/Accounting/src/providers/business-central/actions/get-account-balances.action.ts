@@ -177,7 +177,7 @@ export class GetBusinessCentralAccountBalancesAction extends BusinessCentralBase
     }
 
     private mapAccount(account: BCAccountBalanceRecord, asOfDate: Date): AccountBalance {
-        const category = account.category || '';
+        const category = this.DecodeBCODataEnumValue(account.category || '').trim();
         return {
             accountId: account.id,
             accountCode: account.number,
