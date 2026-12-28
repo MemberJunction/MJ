@@ -70,6 +70,7 @@
     "@memberjunction/ng-container-directives": "6.3.0-edge.7",
     "@memberjunction/ng-core-entity-forms": "6.3.0-edge.7",
     "@memberjunction/ng-dashboards": "6.3.0-edge.7",
+    "@memberjunction/ng-diagram-studio": "6.3.0-edge.7",
     "@memberjunction/ng-entity-viewer": "6.3.0-edge.7",
     "@memberjunction/ng-explorer-app": "6.3.0-edge.7",
     "@memberjunction/ng-explorer-core": "6.3.0-edge.7",
