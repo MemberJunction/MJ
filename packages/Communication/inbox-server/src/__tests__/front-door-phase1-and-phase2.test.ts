@@ -3193,7 +3193,7 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
           return { Success: true, Results: [{ ID: acctId, AccountScope: 'Personal', OwnerUserID: alice.ID }] };
         }
         if (p.EntityName === 'MJ: Inbox Messages') {
-          return { Success: true, Results: [{ ID: msgA, ThreadID: thrId, AccountID: acctId, OwnerUserID: alice.ID, Direction: 'Inbound', SenderAddress: 'maya@dual.io', SenderName: 'Maya', ReceivedAt: new Date(), MetadataJSON: null, Save: async () => true, LatestResult: { CompleteMessage: '' } }] };
+          return { Success: true, TotalRowCount: 1, Results: [{ ID: msgA, ThreadID: thrId, AccountID: acctId, OwnerUserID: alice.ID, Direction: 'Inbound', SenderAddress: 'maya@dual.io', SenderName: 'Maya', ReceivedAt: new Date(), MetadataJSON: null, Save: async () => true, LatestResult: { CompleteMessage: '' } }] };
         }
         if (p.EntityName === 'MJ: Inbox Entity Links') {
           return { Success: true, Results: linkStore.map((row) => ({ ...row, GetAll: () => ({ ...row }), Save: async () => true })) };
@@ -4651,6 +4651,7 @@ describe('Round 5 Adversarial Regression Suite (R3-C1, R3-H1, R2-H1, R2-H2, R2-H
           if (params.EntityName === 'MJ: Inbox Messages') {
             return {
               Success: true,
+              TotalRowCount: 1,
               Results: [
                 {
                   ID: r2h2MsgId,
