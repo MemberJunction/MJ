@@ -92,14 +92,19 @@ const NON_SEND_EMAIL_OPERATIONS: ReadonlySet<string> = new Set<string>([
 
 /**
  * Whether an action record has confirmed runtime execution evidence:
- * - `true`: runtime confirmed the action ran (standalone step, executed top-level pipeline stage,
- *   `map(N)` with `N > 0` where at least one element completed, or a completed `let` sub-pipeline).
- * - `false`: runtime confirmed the action did NOT run (e.g. `map(0)` over an empty array, a
- *   pipeline rejected before executing any stage with `OutputData.steps = []`, a `map`/`let`
- *   pre-check failure before entering sub-stages, or a top-level stage that failed before dispatch).
- * - `'unknown'`: execution cannot be confirmed or ruled out from persisted step data (e.g.
- *   sub-stages of a failed `map`/`let` that aborted mid-way, a `map(N)` where every element failed,
- *   a `map` nested inside another `map`/`let`, or a pipeline step whose `OutputData` was omitted).
+ * - `true`: runtime confirmed the action ran (completed/logged standalone step, executed top-level
+ *   pipeline stage with success/log ID/artifact tool, `map(N)` with `N > 0` where at least one
+ *   element completed, or a completed `let` sub-pipeline).
+ * - `false`: runtime confirmed the action did NOT run (e.g. cancelled unlogged standalone step,
+ *   `map(0)` over an empty array, a pipeline rejected before executing any stage with
+ *   `OutputData.steps = []`, a `map`/`let` pre-check failure before entering sub-stages, or a
+ *   top-level stage that failed before dispatch with a pre-invocation error).
+ * - `'unknown'`: execution cannot be confirmed or ruled out from persisted step data (e.g. a
+ *   `Failed` standalone step with no `TargetLogID` or a failed top-level `Action` pipeline stage
+ *   with no `ActionExecutionLogID` — such as pre-dispatch circuit-breaker, user-policy, read-only,
+ *   or taint refusals that never call `ActionEngineServer.RunAction` — sub-stages of a failed
+ *   `map`/`let` that aborted mid-way, a `map(N)` where every element failed, a `map` nested inside
+ *   another `map`/`let`, or a pipeline step whose `OutputData` was omitted).
  */
 export type ActionExecutionState = true | false | 'unknown';
 
@@ -351,12 +356,11 @@ function resolveToolStageExecutionState(
     if (stageSuccess) {
         return { Executed: true, Success: true };
     }
-    const invokedCapability =
-        outStep.ActionExecutionLogID !== null ||
-        outStep.ProviderKind === 'Action' ||
-        outStep.ProviderKind === 'ArtifactTool';
-    if (invokedCapability) {
+    if (outStep.ActionExecutionLogID !== null || outStep.ProviderKind === 'ArtifactTool') {
         return { Executed: true, Success: false };
+    }
+    if (outStep.ProviderKind === 'Action') {
+        return { Executed: 'unknown', Success: false };
     }
     if (isPreInvocationToolError(outStep.Error)) {
         return { Executed: false, Success: false };
@@ -756,15 +760,33 @@ function resolveStandaloneActionParams(step: StepRow, log: ActionExecutionLogRow
     return candidates.find((c): c is string => c !== null) ?? null;
 }
 
+function resolveStandaloneExecutionState(
+    step: StepRow,
+    targetLogId: string | null,
+    log: ActionExecutionLogRow | undefined,
+): ActionExecutionState {
+    if (log) {
+        return true;
+    }
+    if (step.Status === 'Cancelled') {
+        return false;
+    }
+    if (step.Status === 'Failed' && targetLogId === null) {
+        return 'unknown';
+    }
+    return true;
+}
+
 function buildStandaloneActionRecord(step: StepRow, logsById: UUIDMap<ActionExecutionLogRow>): ActionStepRecord {
-    const log = step.TargetLogID ? logsById.Get(step.TargetLogID) : undefined;
+    const targetLogId = readNonEmptyString(step.TargetLogID);
+    const log = targetLogId ? logsById.Get(targetLogId) : undefined;
     return {
         StepName: step.StepName ?? '',
         ActionName: resolveStandaloneActionName(step, log),
-        ActionExecutionLogID: step.TargetLogID ?? null,
+        ActionExecutionLogID: targetLogId,
         ResultCode: log?.ResultCode ?? null,
         Success: step.Status === 'Completed',
-        Executed: step.Status === 'Cancelled' && !log ? false : true,
+        Executed: resolveStandaloneExecutionState(step, targetLogId, log),
         OutputSummary: combineOutputSummary(String(step.OutputData ?? ''), log?.Message),
         ActionParams: resolveStandaloneActionParams(step, log),
         StepStartedAt: normalizeTimestampIso(step.StartedAt),
@@ -826,9 +848,10 @@ function analyzeRunSteps(
             }
             analyzed.push({ Step: step, IsPipeline: true, UnpackedActions: actions });
         } else {
-            if (step.TargetLogID) {
-                standaloneLogIds.Add(step.TargetLogID);
-                allLogIds.Add(step.TargetLogID);
+            const targetLogId = readNonEmptyString(step.TargetLogID);
+            if (targetLogId) {
+                standaloneLogIds.Add(targetLogId);
+                allLogIds.Add(targetLogId);
             }
             analyzed.push({ Step: step, IsPipeline: false, UnpackedActions: [] });
         }
@@ -848,10 +871,11 @@ function buildChildActionDedupState(
         if (!isActionOrToolStep(child) || hasPipelineStepName(child.StepName)) {
             continue;
         }
-        if (child.TargetLogID) {
-            childLogIds.Add(child.TargetLogID);
+        const childLogId = readNonEmptyString(child.TargetLogID);
+        if (childLogId) {
+            childLogIds.Add(childLogId);
         }
-        const childLog = child.TargetLogID ? logsById.Get(child.TargetLogID) : undefined;
+        const childLog = childLogId ? logsById.Get(childLogId) : undefined;
         const key = normalizeActionKey(resolveStandaloneActionName(child, childLog));
         if (key) {
             childNameCounts.set(key, (childNameCounts.get(key) ?? 0) + 1);

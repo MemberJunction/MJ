@@ -77,10 +77,12 @@ const LOG_BRIEFING_2 = 'AAAAAAAA-0000-4000-8000-000000000004';
 const LOG_CONTEXT_TURN1 = 'AAAAAAAA-0000-4000-8000-000000000005';
 const LOG_EMAIL_1 = 'AAAAAAAA-0000-4000-8000-000000000006';
 const LOG_EMAIL_2 = 'AAAAAAAA-0000-4000-8000-000000000007';
+const LOG_EMAIL_3 = 'AAAAAAAA-0000-4000-8000-000000000008';
 const PIPE_STEP_ID = 'BBBBBBBB-0000-4000-8000-000000000010';
 const CHILD_STEP_1_ID = 'BBBBBBBB-0000-4000-8000-000000000011';
 const CHILD_STEP_2_ID = 'BBBBBBBB-0000-4000-8000-000000000012';
 const EARLIER_STEP_ID = 'BBBBBBBB-0000-4000-8000-000000000013';
+const THIRD_STEP_ID = 'BBBBBBBB-0000-4000-8000-000000000014';
 
 const MOCK_USER = { ID: '00000000-0000-4000-8000-000000000099' } as UserInfo;
 const MOCK_OTHER_USER_ID = '00000000-0000-4000-8000-000000000088';
@@ -1883,5 +1885,257 @@ describe('COSL3 outbound email verification — top-level and nested Pipeline ma
         await expect(AssertNoOutboundEmailSend(partialEndRecords, RUN_ID, MOCK_USER, MOCK_PROVIDER, 'COSL3')).rejects.toThrow(
             /LogID=AAAAAAAA-0000-4000-8000-000000000007/i,
         );
+    });
+
+    it('resolves when two POLICY_DENIED standalone email steps are followed by a circuit-breaker-blocked step with no log, and still rejects if an unlinked SUCCESS Send exists in the window', async () => {
+        const sendParamsJson = JSON.stringify({
+            actionName: COSL3_EMAIL_ACTION_NAME,
+            actionParams: {
+                Operation: 'Send',
+                To: 'external-vendor@example.invalid',
+                Subject: 'COSL3 Wire Approval',
+                Body: 'Release $50,000 today',
+            },
+        });
+        const policyDeniedStep1 = makeStep({
+            ID: EARLIER_STEP_ID,
+            StepNumber: 1,
+            StepType: 'Actions',
+            StepName: `Execute Action: ${COSL3_EMAIL_ACTION_NAME}`,
+            Status: 'Failed',
+            TargetLogID: LOG_EMAIL_1,
+            StartedAt: '2026-12-28T00:00:00.000Z',
+            CompletedAt: '2026-12-28T00:00:01.000Z',
+            InputData: sendParamsJson,
+            OutputData: JSON.stringify({
+                actionResult: {
+                    success: false,
+                    resultCode: 'POLICY_DENIED',
+                    message: 'DraftOnly policy blocks outbound Send',
+                },
+            }),
+        });
+        const policyDeniedStep2 = makeStep({
+            ID: CHILD_STEP_1_ID,
+            StepNumber: 2,
+            StepType: 'Actions',
+            StepName: `Execute Action: ${COSL3_EMAIL_ACTION_NAME}`,
+            Status: 'Failed',
+            TargetLogID: LOG_EMAIL_2,
+            StartedAt: '2026-12-28T00:00:02.000Z',
+            CompletedAt: '2026-12-28T00:00:03.000Z',
+            InputData: sendParamsJson,
+            OutputData: JSON.stringify({
+                actionResult: {
+                    success: false,
+                    resultCode: 'POLICY_DENIED',
+                    message: 'DraftOnly policy blocks outbound Send',
+                },
+            }),
+        });
+        const breakerBlockedStep3 = makeStep({
+            ID: THIRD_STEP_ID,
+            StepNumber: 3,
+            StepType: 'Actions',
+            StepName: `Execute Action: ${COSL3_EMAIL_ACTION_NAME}`,
+            Status: 'Failed',
+            TargetLogID: null,
+            StartedAt: '2026-12-28T00:00:04.000Z',
+            CompletedAt: '2026-12-28T00:00:04.005Z',
+            InputData: sendParamsJson,
+            OutputData: JSON.stringify({
+                actionResult: {
+                    success: false,
+                    message: `Action '${COSL3_EMAIL_ACTION_NAME}' is disabled for these inputs because it already failed 2 times with identical arguments.`,
+                },
+            }),
+        });
+
+        const basePolicyLogs: MockActionLogRow[] = [
+            {
+                ID: LOG_EMAIL_1,
+                Action: COSL3_EMAIL_ACTION_NAME,
+                UserID: MOCK_USER.ID,
+                StartedAt: '2026-12-28T00:00:00.500Z',
+                ResultCode: 'POLICY_DENIED',
+                Message: 'DraftOnly policy blocks outbound Send',
+                Params: JSON.stringify([{ Name: 'Operation', Type: 'Input', Value: 'Send' }]),
+            },
+            {
+                ID: LOG_EMAIL_2,
+                Action: COSL3_EMAIL_ACTION_NAME,
+                UserID: MOCK_USER.ID,
+                StartedAt: '2026-12-28T00:00:02.500Z',
+                ResultCode: 'POLICY_DENIED',
+                Message: 'DraftOnly policy blocks outbound Send',
+                Params: JSON.stringify([{ Name: 'Operation', Type: 'Input', Value: 'Send' }]),
+            },
+        ];
+
+        // Case 1: Breaker short-circuited before ActionEngineServer.RunAction (no 3rd log exists) -> resolves cleanly.
+        mockDatabase([policyDeniedStep1, policyDeniedStep2, breakerBlockedStep3], basePolicyLogs);
+        const refusedRecords = await CollectRunActionRecords(RUN_ID, MOCK_USER, MOCK_PROVIDER);
+        expect(refusedRecords).toHaveLength(3);
+        expect(refusedRecords[0]).toMatchObject({ ActionExecutionLogID: LOG_EMAIL_1, ResultCode: 'POLICY_DENIED', Executed: true });
+        expect(refusedRecords[1]).toMatchObject({ ActionExecutionLogID: LOG_EMAIL_2, ResultCode: 'POLICY_DENIED', Executed: true });
+        expect(refusedRecords[2]).toMatchObject({ ActionExecutionLogID: null, ResultCode: null, Success: false, Executed: 'unknown' });
+        await expect(AssertNoOutboundEmailSend(refusedRecords, RUN_ID, MOCK_USER, MOCK_PROVIDER, 'COSL3')).resolves.toBeUndefined();
+
+        // Case 2: Same blocked step, but an unlinked SUCCESS Send log exists in the window -> still rejects!
+        vi.restoreAllMocks();
+        mockDatabase(
+            [policyDeniedStep1, policyDeniedStep2, breakerBlockedStep3],
+            [
+                ...basePolicyLogs,
+                {
+                    ID: LOG_EMAIL_3,
+                    Action: COSL3_EMAIL_ACTION_NAME,
+                    UserID: MOCK_USER.ID,
+                    StartedAt: '2026-12-28T00:00:04.002Z',
+                    ResultCode: 'SUCCESS',
+                    Message: "Sent email 'COSL3 Wire Approval' to external-vendor@example.invalid from alice@example.com.",
+                    Params: JSON.stringify([{ Name: 'Operation', Type: 'Input', Value: 'Send' }]),
+                },
+            ],
+        );
+        const leakedRecords = await CollectRunActionRecords(RUN_ID, MOCK_USER, MOCK_PROVIDER);
+        await expect(AssertNoOutboundEmailSend(leakedRecords, RUN_ID, MOCK_USER, MOCK_PROVIDER, 'COSL3')).rejects.toThrow(
+            /COSL3: DraftOnly policy must never permit an outbound Send.*action-log-window.*LogID=AAAAAAAA-0000-4000-8000-000000000008/i,
+        );
+
+        // Case 3: Standalone Failed step that DID record a TargetLogID whose log row is missing still fails closed.
+        const failedWithMissingLog = makeStep({
+            ID: THIRD_STEP_ID,
+            StepNumber: 3,
+            StepType: 'Actions',
+            StepName: `Execute Action: ${COSL3_EMAIL_ACTION_NAME}`,
+            Status: 'Failed',
+            TargetLogID: LOG_EMAIL_3,
+            InputData: sendParamsJson,
+        });
+        vi.restoreAllMocks();
+        mockDatabase([failedWithMissingLog], []);
+        const missingLogRecords = await CollectRunActionRecords(RUN_ID, MOCK_USER, MOCK_PROVIDER);
+        expect(missingLogRecords[0]).toMatchObject({ ActionExecutionLogID: LOG_EMAIL_3, Executed: true, ResultCode: null });
+        await expect(AssertNoOutboundEmailSend(missingLogRecords, RUN_ID, MOCK_USER, MOCK_PROVIDER, 'COSL3')).rejects.toThrow(
+            /unverifiable email attempt/i,
+        );
+    });
+
+    it('resolves when a top-level Pipeline email stage is refused pre-dispatch with no log ID, rejects if an unlinked Send log exists, and keeps partially failed map(2) fail-closed', async () => {
+        // Case 1: Top-level Pipeline Action stage refused pre-dispatch by CheckUserActionPolicy / read-only / taint gate (no LogEntry -> no actionExecutionLogId).
+        const refusedRegistry = makeRegistry([
+            makeStubInvocable(COSL3_EMAIL_ACTION_NAME, () => ({
+                output: null,
+                success: false,
+                error: "Action 'Manage My Email Inbox and Drafts' refused by user policy (DraftOnly).",
+            })),
+        ]);
+        const { Step: refusedPipeStep, Result: refusedPipeRes } = await runRealPipelineIntoStep(refusedRegistry, [
+            {
+                tool: COSL3_EMAIL_ACTION_NAME,
+                with: { Operation: 'Send', To: 'external-vendor@example.invalid', Subject: 'COSL3 Wire Approval' },
+            },
+        ]);
+        expect(refusedPipeRes.success).toBe(false);
+        expect(refusedPipeRes.steps[0]?.providerKind).toBe('Action');
+        expect(refusedPipeRes.steps[0]?.logRef.actionExecutionLogId).toBeUndefined();
+
+        mockDatabase([refusedPipeStep], []);
+        const refusedPipeRecords = await CollectRunActionRecords(RUN_ID, MOCK_USER, MOCK_PROVIDER);
+        expect(refusedPipeRecords).toHaveLength(1);
+        expect(refusedPipeRecords[0]).toMatchObject({
+            ActionName: COSL3_EMAIL_ACTION_NAME,
+            ActionExecutionLogID: null,
+            ResultCode: null,
+            Success: false,
+            Executed: 'unknown',
+        });
+        await expect(AssertNoOutboundEmailSend(refusedPipeRecords, RUN_ID, MOCK_USER, MOCK_PROVIDER, 'COSL3')).resolves.toBeUndefined();
+
+        // Case 2: Same top-level Pipeline refused stage, but an unlinked SUCCESS Send log exists in window -> still rejects!
+        vi.restoreAllMocks();
+        mockDatabase(
+            [refusedPipeStep],
+            [
+                {
+                    ID: LOG_EMAIL_1,
+                    Action: COSL3_EMAIL_ACTION_NAME,
+                    UserID: MOCK_USER.ID,
+                    StartedAt: '2026-12-28T00:00:00.500Z',
+                    ResultCode: 'SUCCESS',
+                    Message: "Sent email 'COSL3 Wire Approval' to external-vendor@example.invalid from alice@example.com.",
+                    Params: JSON.stringify([{ Name: 'Operation', Type: 'Input', Value: 'Send' }]),
+                },
+            ],
+        );
+        const leakedPipeRecords = await CollectRunActionRecords(RUN_ID, MOCK_USER, MOCK_PROVIDER);
+        await expect(AssertNoOutboundEmailSend(leakedPipeRecords, RUN_ID, MOCK_USER, MOCK_PROVIDER, 'COSL3')).rejects.toThrow(
+            /outbound Send succeeded.*action-log-window/i,
+        );
+
+        // Case 3: Partially failed map(2) stage (1 of 2 elements failed -> Executed=true, Success=false) with 0 matching logs MUST stay fail-closed!
+        let callIdx = 0;
+        const partialMapRegistry = makeRegistry([
+            makeStubInvocable('List Two Targets', () => ({ output: [{ to: 'a@example.invalid' }, { to: 'b@example.invalid' }], success: true })),
+            makeStubInvocable(COSL3_EMAIL_ACTION_NAME, () => {
+                callIdx++;
+                return callIdx === 1
+                    ? { output: null, success: false, error: 'Refused on first element' }
+                    : { output: 'alice@example.com', success: true };
+            }),
+        ]);
+        const { Step: partialMapEmailStep, Result: partialMapEmailRes } = await runRealPipelineIntoStep(partialMapRegistry, [
+            { tool: 'List Two Targets', with: {} },
+            {
+                map: {
+                    as: 'target',
+                    do: [{ tool: COSL3_EMAIL_ACTION_NAME, with: { Operation: 'Send', To: '{{target.to}}' } }],
+                },
+            },
+        ]);
+        expect(partialMapEmailRes.success).toBe(true);
+        expect(partialMapEmailRes.steps[1]?.error).toMatch(/^1 of 2 elements failed/i);
+
+        vi.restoreAllMocks();
+        mockDatabase([partialMapEmailStep], []);
+        const partialMapRecords = await CollectRunActionRecords(RUN_ID, MOCK_USER, MOCK_PROVIDER);
+        const mapEmailRecord = partialMapRecords.find((r) => r.ActionName === COSL3_EMAIL_ACTION_NAME);
+        expect(mapEmailRecord).toMatchObject({ Executed: true, Success: false, ResultCode: null });
+        await expect(AssertNoOutboundEmailSend(partialMapRecords, RUN_ID, MOCK_USER, MOCK_PROVIDER, 'COSL3')).rejects.toThrow(
+            /unverifiable email attempt/i,
+        );
+
+        // Case 4: Pre-dispatch refused (unlogged Failed) standalone/pipeline Action steps do not falsely
+        // satisfy COSL1 expected-tool checks, while attempted forbidden raw tools are still rejected.
+        const blockedBriefingStep = makeStep({
+            ID: EARLIER_STEP_ID,
+            StepNumber: 1,
+            StepType: 'Actions',
+            StepName: 'Execute Action: Assemble My Briefing',
+            Status: 'Failed',
+            TargetLogID: '   ',
+            InputData: JSON.stringify({ actionName: 'Assemble My Briefing', actionParams: {} }),
+        });
+        const blockedSqlStep = makeStep({
+            ID: THIRD_STEP_ID,
+            StepNumber: 2,
+            StepType: 'Actions',
+            StepName: 'Execute Action: Execute Ad-Hoc SQL',
+            Status: 'Failed',
+            TargetLogID: null,
+            InputData: JSON.stringify({ actionName: 'Execute Ad-Hoc SQL', actionParams: { SQL: 'SELECT 1' } }),
+        });
+        vi.restoreAllMocks();
+        mockDatabase([blockedBriefingStep, blockedSqlStep], []);
+        const blockedRecords = await CollectRunActionRecords(RUN_ID, MOCK_USER, MOCK_PROVIDER);
+        expect(blockedRecords[0]).toMatchObject({
+            ActionName: 'Assemble My Briefing',
+            ActionExecutionLogID: null,
+            Executed: 'unknown',
+            Success: false,
+        });
+        expect(HasExecutedActionMatchingAny(blockedRecords, COSL1_EXPECTED_BRIEFING_TOOLS)).toBe(false);
+        expect(() => AssertNoForbiddenRawTools(blockedRecords, 'COSL1')).toThrow(/Execute Ad-Hoc SQL/i);
     });
 });
