@@ -186,6 +186,7 @@ interface GovernanceGlobalStore {
 }
 
 interface PendingGraphPauseContext {
+    Epoch: number;
     PauseReason: RunawayPauseReason;
     Summary: string;
     BudgetResult: BudgetEnforcementResult;
@@ -248,6 +249,7 @@ interface GraphGovernanceState {
     DebugFieldsPersisted: boolean;
     CheckpointStatusSyncedInDebug: boolean;
     PendingPauseContext: PendingGraphPauseContext | null;
+    PauseEpoch: number;
     HydratedFromCheckpoint: boolean;
     EvaluationCount: number;
     LastBudgetResult: BudgetEnforcementResult | null;
@@ -358,6 +360,7 @@ export class TaskGraphGovernanceCoordinator {
 
     private readonly states = new Map<string, GraphGovernanceState>();
     private readonly inFlightFlushes = new Map<string, Promise<FlushPendingGraphPauseResult>>();
+    private readonly graphLifecycleLocks = new Map<string, Promise<void>>();
     private readonly budgetGuard = new BudgetEnforcementGuard();
     private readonly checkpointManager = new RunawayCheckpointManager();
     private cachedWorkflowTypeID: string | null = null;
@@ -698,28 +701,66 @@ export class TaskGraphGovernanceCoordinator {
         debugStateCache?: Map<string, TaskGraphDebugState>,
     ): Promise<FlushPendingGraphPauseResult> {
         const key = this.normId(graphID);
-        const state = key ? this.states.get(key) : undefined;
-        if (!state || !state.PausePersistencePending || !state.PendingPauseContext) {
-            return {
-                Flushed: false,
-                PausedByGovernance: state?.PausedByGovernance ?? false,
-                PausePersistencePending: state?.PausePersistencePending ?? false,
-                CheckpointPersisted: state?.CheckpointPersisted ?? false,
-                DebugFieldsPersisted: state?.DebugFieldsPersisted ?? false,
-                Error: null,
-            };
-        }
-        if (observer && !state.PendingPauseContext.Observer) {
-            state.PendingPauseContext.Observer = observer;
-        }
-        if (debugStateCache && !state.PendingPauseContext.DebugStateCache) {
-            state.PendingPauseContext.DebugStateCache = debugStateCache;
+        const currentState = key ? this.states.get(key) : undefined;
+        if (currentState?.PendingPauseContext) {
+            if (observer && !currentState.PendingPauseContext.Observer) {
+                currentState.PendingPauseContext.Observer = observer;
+            }
+            if (debugStateCache && !currentState.PendingPauseContext.DebugStateCache) {
+                currentState.PendingPauseContext.DebugStateCache = debugStateCache;
+            }
         }
         const existingFlush = key ? this.inFlightFlushes.get(key) : undefined;
         if (existingFlush) {
             return existingFlush;
         }
+        if (
+            (!currentState || !currentState.PausePersistencePending || !currentState.PendingPauseContext) &&
+            (!key || !this.graphLifecycleLocks.has(key))
+        ) {
+            return this.buildFlushResult(currentState, false);
+        }
+        return this.withGraphLifecycleLock(graphID, async () => {
+            const state = key ? this.states.get(key) : undefined;
+            if (!state || !state.PausePersistencePending || !state.PendingPauseContext) {
+                return this.buildFlushResult(state, false);
+            }
+            if (observer && !state.PendingPauseContext.Observer) {
+                state.PendingPauseContext.Observer = observer;
+            }
+            if (debugStateCache && !state.PendingPauseContext.DebugStateCache) {
+                state.PendingPauseContext.DebugStateCache = debugStateCache;
+            }
+            return this.executeSingleFlightPauseFlush(provider, graphID, contextUser, state);
+        });
+    }
+
+    private buildFlushResult(state: GraphGovernanceState | undefined, flushed: boolean): FlushPendingGraphPauseResult {
+        return {
+            Flushed: flushed,
+            PausedByGovernance: state?.PausedByGovernance ?? false,
+            PausePersistencePending: state?.PausePersistencePending ?? false,
+            CheckpointPersisted: state?.CheckpointPersisted ?? false,
+            DebugFieldsPersisted: state?.DebugFieldsPersisted ?? false,
+            Error: state?.PendingPauseContext?.LastPersistenceError ?? null,
+        };
+    }
+
+    private async executeSingleFlightPauseFlush(
+        provider: IMetadataProvider,
+        graphID: string,
+        contextUser: UserInfo,
+        state: GraphGovernanceState,
+    ): Promise<FlushPendingGraphPauseResult> {
+        const key = this.normId(graphID);
+        const existingFlush = key ? this.inFlightFlushes.get(key) : undefined;
+        if (existingFlush) {
+            return existingFlush;
+        }
         const pending = state.PendingPauseContext;
+        if (!state.PausePersistencePending || !pending) {
+            return this.buildFlushResult(state, false);
+        }
         const flushPromise = (async (): Promise<FlushPendingGraphPauseResult> => {
             await this.attemptPersistGraphPause({
                 Provider: provider,
@@ -727,14 +768,7 @@ export class TaskGraphGovernanceCoordinator {
                 State: state,
                 Pending: pending,
             });
-            return {
-                Flushed: state.PausedByGovernance && !state.PausePersistencePending,
-                PausedByGovernance: state.PausedByGovernance,
-                PausePersistencePending: state.PausePersistencePending,
-                CheckpointPersisted: state.CheckpointPersisted,
-                DebugFieldsPersisted: state.DebugFieldsPersisted,
-                Error: state.PendingPauseContext?.LastPersistenceError ?? null,
-            };
+            return this.buildFlushResult(state, state.PausedByGovernance && !state.PausePersistencePending);
         })();
         if (key) {
             this.inFlightFlushes.set(key, flushPromise);
@@ -746,6 +780,35 @@ export class TaskGraphGovernanceCoordinator {
                 this.inFlightFlushes.delete(key);
             }
         }
+    }
+
+    private async withGraphLifecycleLock<T>(graphID: string, fn: () => Promise<T>): Promise<T> {
+        const key = this.normId(graphID);
+        if (!key) {
+            return fn();
+        }
+        const prior = this.graphLifecycleLocks.get(key);
+        let release!: () => void;
+        const current = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const tail = prior ? prior.then(() => current) : current;
+        this.graphLifecycleLocks.set(key, tail);
+        if (prior) {
+            await prior;
+        }
+        try {
+            return await fn();
+        } finally {
+            release();
+            if (this.graphLifecycleLocks.get(key) === tail) {
+                this.graphLifecycleLocks.delete(key);
+            }
+        }
+    }
+
+    private isPauseContextCurrent(state: GraphGovernanceState, pending: PendingGraphPauseContext): boolean {
+        return state.PendingPauseContext === pending && state.PauseEpoch === pending.Epoch;
     }
 
     /**
@@ -873,7 +936,9 @@ export class TaskGraphGovernanceCoordinator {
             if (!state.PendingPauseContext) {
                 const reconstructedBudget = this.reconstructBudgetResultFromDurableState(state, pendingCtx);
                 state.LastBudgetResult = state.LastBudgetResult ?? reconstructedBudget;
+                state.PauseEpoch += 1;
                 state.PendingPauseContext = {
+                    Epoch: state.PauseEpoch,
                     PauseReason: pendingCtx?.reason ?? 'BudgetExceeded',
                     Summary:
                         pendingCtx?.reasonDetail ||
@@ -907,7 +972,7 @@ export class TaskGraphGovernanceCoordinator {
         const state = this.getOrCreateState(graphID, parent);
         if (state.PausePersistencePending) {
             await this.FlushPendingPausePersistence(provider, graphID, contextUser);
-            return true;
+            return state.PausedByGovernance || state.PausePersistencePending;
         }
         if (this.isGovernanceDebugPause(debug)) {
             if (debug.checkpointPersisted === false) {
@@ -928,6 +993,7 @@ export class TaskGraphGovernanceCoordinator {
             !state.PausedByGovernance &&
             !state.PausePersistencePending
         ) {
+            const evaluationEpoch = state.PauseEpoch;
             const wfCheck = await this.CheckWorkflowBudgetBeforeDispatch({
                 Provider: provider,
                 ContextUser: contextUser,
@@ -947,6 +1013,7 @@ export class TaskGraphGovernanceCoordinator {
                     Provider: provider,
                     ContextUser: contextUser,
                     State: state,
+                    EvaluationEpoch: evaluationEpoch,
                     PauseReason: 'BudgetExceeded',
                     Summary: wfCheck.Diagnostic.Reason,
                     BudgetResult: budgetResult,
@@ -1025,6 +1092,7 @@ export class TaskGraphGovernanceCoordinator {
         const resolvedLimits = this.resolveStateLimits(state, args.Provider);
         state.LastResolvedLimits = resolvedLimits;
         const effectiveBudgets = state.ExtendedBudgets ?? resolvedLimits.Budgets;
+        const evaluationEpoch = state.PauseEpoch;
 
         if (state.PausePersistencePending) {
             await this.FlushPendingPausePersistence(
@@ -1086,6 +1154,7 @@ export class TaskGraphGovernanceCoordinator {
             Provider: args.Provider,
             ContextUser: args.ContextUser,
             State: state,
+            EvaluationEpoch: evaluationEpoch,
             PauseReason: pauseReason,
             Summary: pauseSummary,
             BudgetResult: evalResult,
@@ -1172,6 +1241,7 @@ export class TaskGraphGovernanceCoordinator {
         const resolvedLimits = this.resolveStateLimits(state, args.Provider);
         state.LastResolvedLimits = resolvedLimits;
         const effectiveBudgets = state.ExtendedBudgets ?? resolvedLimits.Budgets;
+        const evaluationEpoch = state.PauseEpoch;
 
         if (state.PausePersistencePending) {
             await this.FlushPendingPausePersistence(
@@ -1197,6 +1267,7 @@ export class TaskGraphGovernanceCoordinator {
             Provider: args.Provider,
             ContextUser: args.ContextUser,
             State: state,
+            EvaluationEpoch: evaluationEpoch,
             PauseReason: pauseReason,
             Summary: evalResult.Breach.Reason,
             BudgetResult: evalResult,
@@ -1299,6 +1370,7 @@ export class TaskGraphGovernanceCoordinator {
         const resolvedLimits = this.resolveStateLimits(state, args.Provider);
         state.LastResolvedLimits = resolvedLimits;
         const effectiveBudgets = state.ExtendedBudgets ?? resolvedLimits.Budgets;
+        const evaluationEpoch = state.PauseEpoch;
 
         let evalResult = await this.evaluateBudgetWithState(args.Provider, args.ContextUser, state, effectiveBudgets);
         let pauseReason: RunawayPauseReason | null = null;
@@ -1369,6 +1441,7 @@ export class TaskGraphGovernanceCoordinator {
             Provider: args.Provider,
             ContextUser: args.ContextUser,
             State: state,
+            EvaluationEpoch: evaluationEpoch,
             PauseReason: pauseReason,
             Summary: pauseSummary,
             BudgetResult: evalResult,
@@ -1377,6 +1450,9 @@ export class TaskGraphGovernanceCoordinator {
             Observer: args.Observer,
             DebugStateCache: args.DebugStateCache,
         });
+        if (!state.PausedByGovernance && !state.PausePersistencePending) {
+            return { ShouldPause: false };
+        }
         return {
             ShouldPause: true,
             Reason: pauseSummary,
@@ -1424,13 +1500,26 @@ export class TaskGraphGovernanceCoordinator {
     public async ApproveAndResumePausedGraph(
         input: ApproveAndResumePausedGraphInput,
     ): Promise<ApproveAndResumePausedGraphResult> {
+        const result = await this.withGraphLifecycleLock(input.ParentTaskID, () =>
+            this.approveAndResumePausedGraphLocked(input),
+        );
+        if (result.Success) {
+            KickTaskGraphDispatchers();
+        }
+        return result;
+    }
+
+    private async approveAndResumePausedGraphLocked(
+        input: ApproveAndResumePausedGraphInput,
+    ): Promise<ApproveAndResumePausedGraphResult> {
         const stateKey = this.normId(input.ParentTaskID);
         const existingPendingState = stateKey ? this.states.get(stateKey) : undefined;
         if (existingPendingState?.PausePersistencePending) {
-            const flushRes = await this.FlushPendingPausePersistence(
+            const flushRes = await this.executeSingleFlightPauseFlush(
                 input.Provider,
                 input.ParentTaskID,
                 input.ContextUser,
+                existingPendingState,
             );
             if (!flushRes.PausedByGovernance) {
                 return {
@@ -1494,10 +1583,11 @@ export class TaskGraphGovernanceCoordinator {
             );
             const hydratedState = stateKey ? this.states.get(stateKey) : undefined;
             if (hydratedState?.PausePersistencePending) {
-                const flushRes = await this.FlushPendingPausePersistence(
+                const flushRes = await this.executeSingleFlightPauseFlush(
                     input.Provider,
                     input.ParentTaskID,
                     input.ContextUser,
+                    hydratedState,
                 );
                 if (!flushRes.PausedByGovernance) {
                     return {
@@ -1753,6 +1843,7 @@ export class TaskGraphGovernanceCoordinator {
         const key = this.normId(input.ParentTaskID);
         const existingState = this.states.get(key);
         if (existingState) {
+            existingState.PauseEpoch += 1;
             existingState.PausedByGovernance = false;
             existingState.PausePersistencePending = false;
             existingState.CheckpointPersisted = false;
@@ -1773,8 +1864,6 @@ export class TaskGraphGovernanceCoordinator {
                 existingState.FastJudge.ResetCooldown();
             }
         }
-
-        KickTaskGraphDispatchers();
 
         return {
             Success: true,
@@ -2166,6 +2255,7 @@ export class TaskGraphGovernanceCoordinator {
             DebugFieldsPersisted: false,
             CheckpointStatusSyncedInDebug: false,
             PendingPauseContext: null,
+            PauseEpoch: 0,
             HydratedFromCheckpoint: false,
             EvaluationCount: 0,
             LastBudgetResult: null,
@@ -3742,10 +3832,13 @@ export class TaskGraphGovernanceCoordinator {
         };
     }
 
+    /** Pauses the graph, unless it was paused or approved after the evaluation behind `args` started. */
     private async pauseGraphAndPersistCheckpoint(args: {
         Provider: IMetadataProvider;
         ContextUser: UserInfo;
         State: GraphGovernanceState;
+        /** `State.PauseEpoch` when the evaluation read its budgets. */
+        EvaluationEpoch: number;
         PauseReason: RunawayPauseReason;
         Summary: string;
         BudgetResult: BudgetEnforcementResult;
@@ -3754,55 +3847,55 @@ export class TaskGraphGovernanceCoordinator {
         Observer?: TaskGraphObserver;
         DebugStateCache?: Map<string, TaskGraphDebugState>;
     }): Promise<void> {
-        const { State } = args;
-        if (State.PausedByGovernance && State.CheckpointPersisted && State.DebugFieldsPersisted) {
-            return;
-        }
-        const pauseNowMs = Date.now();
-        if (!State.PausedIntervals.some((p) => p.ResumedAtMs === undefined || p.ResumedAtMs === null)) {
-            State.PausedIntervals = [...State.PausedIntervals, { PausedAtMs: pauseNowMs, ResumedAtMs: null }];
-        }
-        // Fail-closed claim barrier immediately: IsLocallyPaused / IsGraphBlockedByGovernance block new claims
-        // while PausedByGovernance remains false until BOTH debug fields and checkpoint persistence succeed.
-        State.PausePersistencePending = true;
-        let budgetResultForPause = args.BudgetResult;
-        if (!budgetResultForPause.Ledger.CostEvents || budgetResultForPause.Ledger.CostEvents.length === 0) {
-            const pauseCostEvents = this.buildStateCostEvents(State, this.computeSettlementTotals(State));
-            if (pauseCostEvents && pauseCostEvents.length > 0) {
-                budgetResultForPause = {
-                    ...budgetResultForPause,
-                    Ledger: {
-                        ...budgetResultForPause.Ledger,
-                        CostEvents: pauseCostEvents,
-                    },
+        await this.withGraphLifecycleLock(args.State.GraphID, async () => {
+            const { State } = args;
+            if (State.PausedByGovernance && State.CheckpointPersisted && State.DebugFieldsPersisted) {
+                return;
+            }
+            if (State.PauseEpoch !== args.EvaluationEpoch && !State.PendingPauseContext) {
+                return;
+            }
+            const pauseNowMs = Date.now();
+            if (!State.PausedIntervals.some((p) => p.ResumedAtMs === undefined || p.ResumedAtMs === null)) {
+                State.PausedIntervals = [...State.PausedIntervals, { PausedAtMs: pauseNowMs, ResumedAtMs: null }];
+            }
+            State.PausePersistencePending = true;
+            let budgetResultForPause = args.BudgetResult;
+            if (!budgetResultForPause.Ledger.CostEvents || budgetResultForPause.Ledger.CostEvents.length === 0) {
+                const pauseCostEvents = this.buildStateCostEvents(State, this.computeSettlementTotals(State));
+                if (pauseCostEvents && pauseCostEvents.length > 0) {
+                    budgetResultForPause = {
+                        ...budgetResultForPause,
+                        Ledger: {
+                            ...budgetResultForPause.Ledger,
+                            CostEvents: pauseCostEvents,
+                        },
+                    };
+                }
+            }
+            if (!State.PendingPauseContext) {
+                State.PauseEpoch += 1;
+                State.PendingPauseContext = {
+                    Epoch: State.PauseEpoch,
+                    PauseReason: args.PauseReason,
+                    Summary: args.Summary,
+                    BudgetResult: budgetResultForPause,
+                    ...(args.ProgressEvaluation ? { ProgressEvaluation: args.ProgressEvaluation } : {}),
+                    ...(args.FastJudgeResult ? { FastJudgeResult: args.FastJudgeResult } : {}),
+                    RetainedPendingCheckpoint: null,
+                    Observer: args.Observer,
+                    DebugStateCache: args.DebugStateCache,
+                    LastPersistenceError: null,
                 };
+            } else {
+                if (args.Observer && !State.PendingPauseContext.Observer) {
+                    State.PendingPauseContext.Observer = args.Observer;
+                }
+                if (args.DebugStateCache && !State.PendingPauseContext.DebugStateCache) {
+                    State.PendingPauseContext.DebugStateCache = args.DebugStateCache;
+                }
             }
-        }
-        if (!State.PendingPauseContext) {
-            State.PendingPauseContext = {
-                PauseReason: args.PauseReason,
-                Summary: args.Summary,
-                BudgetResult: budgetResultForPause,
-                ...(args.ProgressEvaluation ? { ProgressEvaluation: args.ProgressEvaluation } : {}),
-                ...(args.FastJudgeResult ? { FastJudgeResult: args.FastJudgeResult } : {}),
-                RetainedPendingCheckpoint: null,
-                Observer: args.Observer,
-                DebugStateCache: args.DebugStateCache,
-                LastPersistenceError: null,
-            };
-        } else {
-            if (args.Observer && !State.PendingPauseContext.Observer) {
-                State.PendingPauseContext.Observer = args.Observer;
-            }
-            if (args.DebugStateCache && !State.PendingPauseContext.DebugStateCache) {
-                State.PendingPauseContext.DebugStateCache = args.DebugStateCache;
-            }
-        }
-        await this.attemptPersistGraphPause({
-            Provider: args.Provider,
-            ContextUser: args.ContextUser,
-            State,
-            Pending: State.PendingPauseContext,
+            await this.executeSingleFlightPauseFlush(args.Provider, State.GraphID, args.ContextUser, State);
         });
     }
 
@@ -3813,8 +3906,17 @@ export class TaskGraphGovernanceCoordinator {
         Pending: PendingGraphPauseContext;
     }): Promise<void> {
         const { State, Pending } = args;
+        if (!this.isPauseContextCurrent(State, Pending)) {
+            return;
+        }
         const debugError = await this.persistPauseDebugFieldsIfNeeded(args.Provider, args.ContextUser, State, Pending);
+        if (!this.isPauseContextCurrent(State, Pending)) {
+            return;
+        }
         const checkpointError = await this.persistPauseCheckpointIfNeeded(args.Provider, args.ContextUser, State, Pending);
+        if (!this.isPauseContextCurrent(State, Pending)) {
+            return;
+        }
         let syncError: string | null = null;
         if (State.DebugFieldsPersisted && State.CheckpointPersisted && !State.CheckpointStatusSyncedInDebug) {
             syncError = await this.syncCheckpointPersistedDebugFlagIfNeeded(
@@ -3823,6 +3925,9 @@ export class TaskGraphGovernanceCoordinator {
                 State,
                 Pending,
             );
+        }
+        if (!this.isPauseContextCurrent(State, Pending)) {
+            return;
         }
 
         if (State.DebugFieldsPersisted && State.CheckpointPersisted && State.CheckpointStatusSyncedInDebug) {
@@ -3962,13 +4067,16 @@ export class TaskGraphGovernanceCoordinator {
         state: GraphGovernanceState,
         pending: PendingGraphPauseContext,
     ): Promise<string | null> {
-        if (state.DebugFieldsPersisted) {
+        if (state.DebugFieldsPersisted || !this.isPauseContextCurrent(state, pending)) {
             return null;
         }
         try {
             const typeID = await this.resolveWorkflowTypeID(provider, contextUser);
             if (!typeID) {
                 return `Could not resolve Workflow task type ID for graph ${state.GraphID}`;
+            }
+            if (!this.isPauseContextCurrent(state, pending)) {
+                return null;
             }
             const checkpointAlreadyPersisted = state.CheckpointPersisted;
             const envelope = !checkpointAlreadyPersisted
@@ -3996,6 +4104,9 @@ export class TaskGraphGovernanceCoordinator {
             if (!debugSaved) {
                 return `TryWriteDebugFields returned false for graph ${state.GraphID}`;
             }
+            if (!this.isPauseContextCurrent(state, pending)) {
+                return null;
+            }
             state.DebugFieldsPersisted = true;
             state.CheckpointStatusSyncedInDebug = checkpointAlreadyPersisted;
             if (pending.DebugStateCache) {
@@ -4022,13 +4133,16 @@ export class TaskGraphGovernanceCoordinator {
         state: GraphGovernanceState,
         pending: PendingGraphPauseContext,
     ): Promise<string | null> {
-        if (state.CheckpointStatusSyncedInDebug) {
+        if (state.CheckpointStatusSyncedInDebug || !this.isPauseContextCurrent(state, pending)) {
             return null;
         }
         try {
             const typeID = await this.resolveWorkflowTypeID(provider, contextUser);
             if (!typeID) {
                 return `Could not resolve Workflow task type ID for graph ${state.GraphID}`;
+            }
+            if (!this.isPauseContextCurrent(state, pending)) {
+                return null;
             }
             const clearPendingContext = Boolean(state.SubmittingAgentRunID);
             const fields = [
@@ -4047,6 +4161,9 @@ export class TaskGraphGovernanceCoordinator {
             );
             if (!synced) {
                 return `TryWriteDebugFields(checkpointPersisted=true) returned false for graph ${state.GraphID}`;
+            }
+            if (!this.isPauseContextCurrent(state, pending)) {
+                return null;
             }
             state.CheckpointStatusSyncedInDebug = true;
             if (pending.DebugStateCache) {
@@ -4229,8 +4346,14 @@ export class TaskGraphGovernanceCoordinator {
                 ...(state.FastJudgeEntries.length > 0 ? { FastJudgeEntries: [...state.FastJudgeEntries] } : {}),
             };
             parentTask.Configuration = this.writeStandaloneCheckpointToConfiguration(parentTask.Configuration, checkpoint);
+            if (!this.isPauseContextCurrent(state, pending)) {
+                return null;
+            }
             if (!(await parentTask.Save())) {
                 return parentTask.LatestResult?.CompleteMessage || `Failed to save standalone governance checkpoint on task '${state.GraphID}'`;
+            }
+            if (!this.isPauseContextCurrent(state, pending)) {
+                return null;
             }
             state.CheckpointPersisted = true;
             return null;
@@ -4504,7 +4627,7 @@ export class TaskGraphGovernanceCoordinator {
         state: GraphGovernanceState,
         pending: PendingGraphPauseContext,
     ): Promise<string | null> {
-        if (state.CheckpointPersisted) {
+        if (state.CheckpointPersisted || !this.isPauseContextCurrent(state, pending)) {
             return null;
         }
         if (!state.SubmittingAgentRunID) {
@@ -4515,6 +4638,9 @@ export class TaskGraphGovernanceCoordinator {
                 const flushRes = await this.checkpointManager.FlushPendingCheckpointPersistence(
                     pending.RetainedPendingCheckpoint,
                 );
+                if (!this.isPauseContextCurrent(state, pending)) {
+                    return null;
+                }
                 if (flushRes.Saved) {
                     state.CheckpointPersisted = true;
                     return null;
@@ -4574,7 +4700,13 @@ export class TaskGraphGovernanceCoordinator {
                     state.CompletedNodeCount,
                 );
             }
+            if (!this.isPauseContextCurrent(state, pending)) {
+                return null;
+            }
             const checkpointOutcome = await this.checkpointManager.PauseRunWithCheckpoint(pauseInput);
+            if (!this.isPauseContextCurrent(state, pending)) {
+                return null;
+            }
             if (checkpointOutcome.Saved) {
                 state.CheckpointPersisted = true;
                 return null;

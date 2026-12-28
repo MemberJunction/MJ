@@ -3,7 +3,7 @@
   <div class="mj-qv-sr-only" aria-live="polite" aria-atomic="true">{{ LiveAnnouncement }}</div>
 
   <!-- Header bar when query is loaded -->
-  @if (QueryInfo && !HideHeader) {
+  @if (QueryInfo && ShowHeader && !HideHeader) {
     <div class="query-header">
       <div class="query-info">
         <h3 class="query-name">{{ QueryInfo.Name }}</h3>
@@ -171,13 +171,122 @@
           </button>
         }
         <!-- Execution stats -->
-        @if (ExecutionTimeMs !== null) {
+        @if (ShowExecutionMetadata && ExecutionTimeMs !== null) {
           <span class="execution-stats" [attr.aria-label]="'Execution time ' + ExecutionTimeMs + ' milliseconds'">
             <i class="fa-solid fa-clock" aria-hidden="true"></i>
             {{ ExecutionTimeMs }}ms
           </span>
         }
       </div>
+    </div>
+  } @else if (QueryInfo && !ShowHeader && !HideHeader && (ShowToolbar || (ShowExecutionMetadata && ExecutionTimeMs !== null))) {
+    <div class="query-header-compact-params" role="toolbar" aria-label="Query actions">
+      @if (ShowToolbar) {
+        @if (CanOpenInExcel) {
+          <div
+            class="qv-excel-dropdown"
+            (click)="$event.stopPropagation()"
+            (keydown.escape)="OnExcelMenuEscape($event)">
+            <button
+              #excelMenuTrigger
+              mjButton
+              Variant="outline"
+              Size="sm"
+              type="button"
+              class="qv-excel-trigger"
+              [disabled]="IsPreparingExport || IsOpeningInExcel"
+              [attr.aria-expanded]="ShowExcelMenu"
+              [attr.aria-controls]="ExcelMenuId"
+              title="Excel &amp; export options"
+              aria-label="Export options"
+              (click)="ToggleExcelMenu()">
+              <i
+                class="fa-solid"
+                [class.fa-file-excel]="!IsPreparingExport && !IsOpeningInExcel"
+                [class.fa-spinner]="IsPreparingExport || IsOpeningInExcel"
+                [class.fa-spin]="IsPreparingExport || IsOpeningInExcel"
+                aria-hidden="true"></i>
+              Export
+              <i class="fa-solid fa-chevron-down qv-excel-caret" [class.rotated]="ShowExcelMenu" aria-hidden="true"></i>
+            </button>
+            @if (ShowExcelMenu) {
+              <div class="qv-excel-menu" [id]="ExcelMenuId">
+                <button
+                  type="button"
+                  class="qv-excel-item qv-open-in-excel-btn"
+                  [disabled]="IsOpeningInExcel"
+                  [title]="OpenInExcelTooltip"
+                  (click)="OnOpenInExcelFromMenu()">
+                  <span class="qv-excel-icon qv-excel-icon-live">
+                    <i class="fa-solid fa-table-cells" aria-hidden="true"></i>
+                  </span>
+                  <span class="qv-excel-copy">
+                    <span class="qv-excel-title">
+                      <span>Open in Excel</span>
+                      <span class="qv-excel-live-pill">Live</span>
+                    </span>
+                    <span class="qv-excel-desc">Connected workbook — sign in &amp; refresh this query live</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="qv-excel-item qv-export-snapshot-btn"
+                  [disabled]="QueryData.length === 0 || IsPreparingExport"
+                  title="Download a static Excel, CSV, or JSON file"
+                  (click)="OnExportSnapshotFromMenu()">
+                  <span class="qv-excel-icon">
+                    <i class="fa-solid fa-file-arrow-down" aria-hidden="true"></i>
+                  </span>
+                  <span class="qv-excel-copy">
+                    <span class="qv-excel-title">Export Snapshot…</span>
+                    <span class="qv-excel-desc">Download a static Excel, CSV, or JSON file</span>
+                  </span>
+                </button>
+              </div>
+            }
+          </div>
+        } @else {
+          <button
+            mjButton
+            Variant="outline"
+            Size="sm"
+            type="button"
+            class="qv-export-snapshot-btn"
+            [disabled]="QueryData.length === 0 || IsPreparingExport"
+            title="Export data"
+            aria-label="Export data"
+            (click)="OpenExportDialog()">
+            <i
+              class="fa-solid"
+              [class.fa-file-excel]="!IsPreparingExport"
+              [class.fa-spinner]="IsPreparingExport"
+              [class.fa-spin]="IsPreparingExport"
+              aria-hidden="true"></i>
+            {{ IsPreparingExport ? 'Preparing…' : 'Export' }}
+          </button>
+        }
+        @if (HasParameters) {
+          <button
+            mjButton
+            Variant="outline"
+            Size="sm"
+            type="button"
+            (click)="OpenParametersPanel()"
+            [disabled]="IsLoading"
+            class="btn-compact-params"
+            title="Edit parameters"
+            aria-label="Edit parameters">
+            <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+            Parameters
+          </button>
+        }
+      }
+      @if (ShowExecutionMetadata && ExecutionTimeMs !== null) {
+        <span class="execution-stats" [attr.aria-label]="'Execution time ' + ExecutionTimeMs + ' milliseconds'">
+          <i class="fa-solid fa-clock" aria-hidden="true"></i>
+          {{ ExecutionTimeMs }}ms
+        </span>
+      }
     </div>
   }
 

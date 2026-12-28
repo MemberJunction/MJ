@@ -1109,4 +1109,118 @@ describe('LiveKitRoomController', () => {
       expect(controller.State).toMatchObject({ Status: 'connected', RoomName: 'test-room', Local: { DisplayName: 'Ada' } });
     });
   });
+
+  describe('Connect / Disconnect concurrency and room ownership guards', () => {
+    it('does not leak hot-swap listeners or emit connected when Disconnect runs during SpeakerDeviceId switch in Connect', async () => {
+      let releaseSwitch!: () => void;
+      room.switchActiveDevice.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            releaseSwitch = () => resolve(true);
+          }),
+      );
+      const listeners = new Set<() => void>();
+      const fakeMediaDevices = {
+        addEventListener: (_type: 'devicechange', fn: () => void) => listeners.add(fn),
+        removeEventListener: (_type: 'devicechange', fn: () => void) => listeners.delete(fn),
+      };
+      controller = new LiveKitRoomController({
+        RoomFactory: () => room as unknown as Room,
+        RequestScreenShare: picker.Request,
+        MediaDevices: fakeMediaDevices,
+      });
+      const connected = vi.fn();
+      controller.Events.On('connected', connected);
+
+      const connecting = controller.Connect('wss://x', 'token', { SpeakerDeviceId: 'spk-1' });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      await controller.Disconnect();
+      releaseSwitch();
+      await connecting;
+
+      expect(controller.Status).toBe('disconnected');
+      expect(connected).not.toHaveBeenCalled();
+      expect(listeners.size).toBe(0);
+    });
+
+    it('ignores delayed Disconnected and room events from a superseded room after reconnecting', async () => {
+      const room1 = new FakeRoom();
+      room1.name = 'room-1';
+      const room2 = new FakeRoom();
+      room2.name = 'room-2';
+      const queue = [room1, room2];
+      controller = new LiveKitRoomController({
+        RoomFactory: () => queue.shift() as unknown as Room,
+        RequestScreenShare: picker.Request,
+      });
+
+      await controller.Connect('wss://x', 'tok-1');
+      await controller.Connect('wss://x', 'tok-2');
+      expect(controller.Status).toBe('connected');
+      expect(controller.State.RoomName).toBe('room-2');
+
+      const disconnected = vi.fn();
+      controller.Events.On('disconnected', disconnected);
+
+      // Delayed events from the superseded first room must not tear down room-2
+      room1.emit(RoomEvent.Disconnected, DisconnectReason.ROOM_DELETED);
+      room1.emit(RoomEvent.ConnectionStateChanged, ConnectionState.Disconnected);
+
+      expect(controller.Status).toBe('connected');
+      expect(controller.State.RoomName).toBe('room-2');
+      expect(disconnected).not.toHaveBeenCalled();
+    });
+
+    it('does not overwrite a newer room status with error when a superseded Connect rejects', async () => {
+      let rejectRoom1!: (err: Error) => void;
+      const room1 = new FakeRoom();
+      room1.connect = () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectRoom1 = reject;
+        });
+      const room2 = new FakeRoom();
+      room2.name = 'room-2';
+      const queue = [room1, room2];
+      controller = new LiveKitRoomController({
+        RoomFactory: () => queue.shift() as unknown as Room,
+        RequestScreenShare: picker.Request,
+      });
+
+      const firstConnect = controller.Connect('wss://x', 'tok-1');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      await controller.Connect('wss://x', 'tok-2');
+      expect(controller.Status).toBe('connected');
+
+      rejectRoom1(new Error('stale room1 timeout'));
+      await expect(firstConnect).rejects.toThrow('stale room1 timeout');
+
+      expect(controller.Status).toBe('connected');
+      expect(controller.State.RoomName).toBe('room-2');
+    });
+
+    it('resets SharePolicy and AllowAnnotations on Disconnect so the next room does not inherit prior restrictions', async () => {
+      const room1 = new FakeRoom();
+      const room2 = new FakeRoom();
+      room2.name = 'fresh-room';
+      const queue = [room1, room2];
+      controller = new LiveKitRoomController({
+        RoomFactory: () => queue.shift() as unknown as Room,
+        RequestScreenShare: picker.Request,
+      });
+
+      await controller.Connect('wss://x', 'tok-1');
+      await controller.SetSharePolicy('Disabled');
+      await controller.SetAllowAnnotations(false);
+      expect(controller.State.SharePolicy).toBe('Disabled');
+      expect(controller.State.AllowAnnotations).toBe(false);
+
+      await controller.Disconnect();
+      await controller.Connect('wss://x', 'tok-2');
+
+      expect(controller.State.SharePolicy).toBe('Everyone');
+      expect(controller.State.AllowAnnotations).toBe(true);
+    });
+  });
 });
