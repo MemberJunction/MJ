@@ -42,7 +42,6 @@ import { FileStorageEngine, StorageAccessEvaluator, StorageFileLocation } from '
  */
 export const INLINE_EPHEMERAL_FILE_PREFIX = 'inline:' as const;
 
-/** Bounded in-process fallback store ceiling for ephemeral inline media blobs when no storage account is configured. */
 const MAX_EPHEMERAL_FILES = 256;
 
 /** Entities that may never be targeted as arbitrary record-link owners. */

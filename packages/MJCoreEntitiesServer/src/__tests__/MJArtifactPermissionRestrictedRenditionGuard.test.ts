@@ -350,6 +350,57 @@ describe('MJArtifactPermissionEntityServer Restricted-Data Entitlement Guard', (
             expect(entity.LatestResult?.Message).toContain('Salary');
         });
 
+        it('pushes a fresh update refusal entry onto ResultHistory without mutating prior load results when widening fails', async () => {
+            const superSaveSpy = vi
+                .spyOn(MJArtifactPermissionEntityExtended.prototype, 'Save')
+                .mockResolvedValue(true);
+
+            const provider = createMockProvider(
+                async (params) => {
+                    if (params.EntityName === 'MJ: Artifact Versions') {
+                        return { Success: true, Results: [{ ID: SOURCE_VERSION_ID }] } as RunViewResult;
+                    }
+                    if (params.EntityName === 'MJ: Artifact Renditions') {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: RENDITION_ID,
+                                    SourceArtifactVersionID: SOURCE_VERSION_ID,
+                                    OutputArtifactVersionID: null,
+                                    ContainsRestrictedData: true,
+                                    DataPolicyJSON: JSON.stringify({
+                                        RestrictedFields: [{ EntityName: 'ICF: Compensation Records', Fields: ['Salary'] }]
+                                    })
+                                }
+                            ]
+                        } as RunViewResult;
+                    }
+                    return { Success: true, Results: [] } as RunViewResult;
+                },
+                [compensationEntity]
+            );
+
+            const entity = createPermissionEntity(provider, restrictedAnalyst, {
+                isSaved: true,
+                canRead: true,
+                canEdit: true,
+                oldFlags: { CanRead: true, CanEdit: false, CanDelete: false, CanShare: false }
+            });
+            entity.ResultHistory.push({ Success: true, Type: 'load', Message: 'Loaded' } as unknown as MJArtifactPermissionEntityServer['ResultHistory'][number]);
+
+            const saved = await entity.Save();
+
+            expect(saved).toBe(false);
+            expect(superSaveSpy).not.toHaveBeenCalled();
+            expect(entity.ResultHistory).toHaveLength(2);
+            expect(entity.ResultHistory[0].Success).toBe(true);
+            expect(entity.ResultHistory[0].Type).toBe('load');
+            expect(entity.LatestResult?.Success).toBe(false);
+            expect(entity.LatestResult?.Type).toBe('update');
+            expect(entity.LatestResult?.Message).toContain('Salary');
+        });
+
         it('allows creating a share on restricted output when caller is entitled via DataPolicyJSON', async () => {
             const superSaveSpy = vi
                 .spyOn(MJArtifactPermissionEntityExtended.prototype, 'Save')

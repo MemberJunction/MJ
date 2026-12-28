@@ -511,13 +511,10 @@ function recordEntitlementDenial(
     const action: 'create' | 'update' = isNewShare ? 'create' : 'update';
     const actorLabel = actor ? `${actor.ID} (${actor.Email ?? actor.Name ?? 'unspecified'})` : 'unknown';
     LogError(`MJArtifactPermissionEntityServer: user ${actorLabel} blocked from widening restricted artifact share — ${reason}`);
-    const latest = entity.LatestResult;
-    if (latest) {
-        latest.Success = false;
-        latest.Message = reason;
-    } else {
-        entity.ResultHistory.push(new BaseEntityResult(false, reason, action));
-    }
+    const result = new BaseEntityResult(false, reason, action);
+    result.StartedAt = new Date();
+    result.EndedAt = new Date();
+    entity.ResultHistory.push(result);
     return false;
 }
 
