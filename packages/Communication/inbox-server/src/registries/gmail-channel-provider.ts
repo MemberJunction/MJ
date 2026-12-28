@@ -1221,9 +1221,12 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     const extracted = ExtractGmailMimeContent(msg.payload);
     const plainBody = extracted.PlainText || (msg.snippet ?? '');
     const hasSentLabel = labelIds.includes('SENT');
+    const isUnreadWithoutSent = !hasSentLabel && labelIds.includes('UNREAD');
+    // Unread mail sitting in Gmail without the SENT label (e.g. forged From or website contact form)
+    // must remain Inbound and unread rather than being misclassified as Outbound / "You: ".
     const isOutbound =
       hasSentLabel ||
-      (senderAddress.length > 0 && senderAddress.toLowerCase() === mailbox.toLowerCase());
+      (!isUnreadWithoutSent && senderAddress.length > 0 && senderAddress.toLowerCase() === mailbox.toLowerCase());
     const isRead = hasSentLabel ? true : !labelIds.includes('UNREAD');
     const isArchived = !labelIds.includes('INBOX') && !hasSentLabel;
 

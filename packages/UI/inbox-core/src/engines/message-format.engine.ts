@@ -75,7 +75,7 @@ const MAX_EMPTY_WRAPPER_COLLAPSE_PASSES = 3; // bounds nested <div><p><span></sp
 const EMPTY_WRAPPER_TAG_RE = /<(div|p|span)(?:\s[^>]*)?>(?:&nbsp;|<br\s*\/?>|\s)*<\/\1>/gi;
 const SINGLE_BR_TAG_RE = /^<br\s*\/?>$/i;
 const TEAMS_HOSTED_IMG_TAG_RE =
-  /<img\b[^>]*\bsrc\s*=\s*(?:"https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta)\/chats\/[^"\s]+\/messages\/[^"\s]+\/hostedContents\/[^"\s]+\/\$value"|'https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta)\/chats\/[^'\s]+\/messages\/[^'\s]+\/hostedContents\/[^'\s]+\/\$value')[^>]*\/?>/gi;
+  /<img\b[^>]*\bsrc\s*=\s*(?:"https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta)\/chats\/[^/"\s]+\/messages\/[^/"\s]+\/hostedContents\/[^/"\s?]+\/\$value"|'https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta)\/chats\/[^/'\s]+\/messages\/[^/'\s]+\/hostedContents\/[^/'\s?]+\/\$value')[^>]*\/?>/gi;
 const SAFE_INLINE_IMG_TAG_RE =
   /<img\b[^>]*\bsrc\s*=\s*(?:"(?:data:|blob:)|'(?:data:|blob:)|(?:data:|blob:))/i;
 
@@ -130,18 +130,31 @@ export function StripTeamsAttachmentPlaceholders(rawHtml: string): string {
   let out = '';
   let cursor = 0;
   let removedAny = false;
+  let cachedClose: { Index: number; End: number } | null | undefined = undefined;
+  let nextOpen: RegExpExecArray | null = openRe.exec(rawHtml);
 
-  for (;;) {
-    openRe.lastIndex = cursor;
-    const openMatch = openRe.exec(rawHtml);
-    if (!openMatch) {
-      out += rawHtml.slice(cursor);
-      break;
+  const findNextCloseAtOrAfter = (pos: number): { Index: number; End: number } | null => {
+    if (cachedClose === null) return null;
+    if (cachedClose !== undefined && cachedClose.Index >= pos) {
+      return cachedClose;
     }
-    const openIdx = openMatch.index;
+    closeRe.lastIndex = pos;
+    const match = closeRe.exec(rawHtml);
+    cachedClose = match ? { Index: match.index, End: match.index + match[0].length } : null;
+    return cachedClose;
+  };
+
+  while (nextOpen !== null) {
+    if (nextOpen.index < cursor) {
+      openRe.lastIndex = cursor;
+      nextOpen = openRe.exec(rawHtml);
+      continue;
+    }
+    const openIdx = nextOpen.index;
     const openEnd = rawHtml.indexOf('>', openIdx);
     if (openEnd === -1) {
       out += rawHtml.slice(cursor);
+      cursor = rawHtml.length;
       break;
     }
 
@@ -149,23 +162,33 @@ export function StripTeamsAttachmentPlaceholders(rawHtml: string): string {
     removedAny = true;
 
     const isSelfClosing = rawHtml[openEnd - 1] === '/';
+    openRe.lastIndex = openEnd + 1;
+    const followingOpen = openRe.exec(rawHtml);
+
     if (isSelfClosing) {
       cursor = openEnd + 1;
+      nextOpen = followingOpen;
       continue;
     }
 
-    // Check whether a matching </attachment> appears before any subsequent <attachment open tag.
-    // If another <attachment opens first, treat this tag as unclosed and strip only its opening tag.
-    closeRe.lastIndex = openEnd + 1;
-    const closeMatch = closeRe.exec(rawHtml);
-    openRe.lastIndex = openEnd + 1;
-    const nextOpenMatch = openRe.exec(rawHtml);
-
-    if (!closeMatch || (nextOpenMatch && nextOpenMatch.index < closeMatch.index)) {
+    // Advance cachedClose monotonically (strictly O(n) even on repeated unclosed <attachment> tags).
+    // If another <attachment opens before </attachment>, treat this tag as unclosed and strip only its opening tag.
+    const closeMatch = findNextCloseAtOrAfter(openEnd + 1);
+    if (!closeMatch || (followingOpen !== null && followingOpen.index < closeMatch.Index)) {
       cursor = openEnd + 1;
+      nextOpen = followingOpen;
       continue;
     }
-    cursor = closeMatch.index + closeMatch[0].length;
+    cursor = closeMatch.End;
+    if (followingOpen !== null && followingOpen.index >= cursor) {
+      nextOpen = followingOpen;
+    } else {
+      openRe.lastIndex = cursor;
+      nextOpen = openRe.exec(rawHtml);
+    }
+  }
+  if (cursor < rawHtml.length) {
+    out += rawHtml.slice(cursor);
   }
 
   if (!removedAny) {

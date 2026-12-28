@@ -1666,7 +1666,7 @@ async function upsertSyncedMessage(
     ctx.ChannelType.DriverClass === 'TeamsDelegatedChat' || data.SourceChannelKind === 'Teams';
 
   const isVerifiedOutbound = data.Direction === 'Outbound' && data.OutboundVerified !== false;
-  const effectiveIsRead = data.Direction === 'Outbound' ? true : Boolean(data.IsRead);
+  const effectiveIsRead = isVerifiedOutbound ? true : Boolean(data.IsRead);
 
   const normalizedBody = NormalizeCanonicalText(data.BodyPlainText);
   const rawSnippetSource =
@@ -4367,6 +4367,36 @@ export function ExtractTeamsAttachmentFallbackText(
   return parts.join('\n').trim().slice(0, TEAMS_ATTACHMENT_FALLBACK_TEXT_LIMIT);
 }
 
+function extractHtmlTagAttribute(attrs: string, attrName: string): string {
+  const re = new RegExp(`\\b${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
+  const m = re.exec(attrs);
+  return (m?.[1] ?? m?.[2] ?? '').trim();
+}
+
+function replaceEmptyTeamsEmojiTags(html: string): string {
+  if (!html || !html.toLowerCase().includes('<emoji')) return html;
+  return html
+    .replace(/<emoji\b([^>]*)>\s*<\/emoji>/gi, (_m, attrs: string) => {
+      return extractHtmlTagAttribute(attrs, 'alt') || extractHtmlTagAttribute(attrs, 'title');
+    })
+    .replace(/<emoji\b([^>]*)\/>/gi, (_m, attrs: string) => {
+      return extractHtmlTagAttribute(attrs, 'alt') || extractHtmlTagAttribute(attrs, 'title');
+    });
+}
+
+function extractTeamsImageAltFallback(html: string): string {
+  if (!html || !html.toLowerCase().includes('<img')) return '';
+  const alts: string[] = [];
+  const imgRe = /<img\b([^>]*)\/?>/gi;
+  let m: RegExpExecArray | null = imgRe.exec(html);
+  while (m !== null) {
+    const alt = extractHtmlTagAttribute(m[1] ?? '', 'alt');
+    if (alt) alts.push(alt);
+    m = imgRe.exec(html);
+  }
+  return alts.join(' ').trim();
+}
+
 function tryParseJsonRecord(raw: string | null | undefined): Record<string, unknown> | null {
   if (!raw || !raw.trim()) return null;
   try {
@@ -4951,9 +4981,12 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         });
         const hasRawAttachments = Array.isArray(m.attachments) && m.attachments.length > 0;
         const cleanedHtml = isHtml
-          ? StripTeamsHostedContentImages(StripTeamsAttachmentPlaceholders(rawContent))
+          ? replaceEmptyTeamsEmojiTags(StripTeamsHostedContentImages(StripTeamsAttachmentPlaceholders(rawContent)))
           : '';
         let plainText = isHtml ? StripHtmlToPlainText(cleanedHtml) : rawContent.trim();
+        if (!plainText && isHtml && parsedAttachments.length === 0) {
+          plainText = extractTeamsImageAltFallback(cleanedHtml);
+        }
         if (!plainText && parsedAttachments.length === 0 && hasRawAttachments) {
           plainText = ExtractTeamsAttachmentFallbackText(m.attachments);
         }

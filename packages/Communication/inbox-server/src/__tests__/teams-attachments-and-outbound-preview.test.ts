@@ -13,6 +13,7 @@ import type {
 } from '@memberjunction/core-entities';
 import {
   ExtractTeamsAttachmentFallbackText,
+  GmailOAuthInboxProvider,
   InboxService,
   LoadInboxServer,
   OutlookGraphInboxProvider,
@@ -1564,5 +1565,161 @@ describe('Adversarial hardening regressions (H1, H2, H3, H5, M1, M3, M5, L2, L3)
     expect(evilRes.Success).toBe(true);
     expect(evilRes.Base64Content).toBeUndefined();
     expect(evilRes.ExternalUrl).toBe(spEvilRedirectUrl);
+  });
+
+  it('Round 2 fixes: preserves emoji-only and GIF-only Teams messages and keeps unread Gmail forged-From messages Inbound & unread', async () => {
+    const tables: Record<string, MockRow[]> = {};
+
+    vi.spyOn(
+      DefaultUserDelegatedOAuthTokenResolver.prototype,
+      'ResolveTokenForCommunicationProvider',
+    ).mockResolvedValue({
+      AccessToken: 'delegated-token',
+      ConnectedAccountID: 'uca-teams-claire',
+      ExternalEmail: 'claire@cheese-federation.org',
+    } as Awaited<
+      ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>
+    >);
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('gmail.googleapis.com/gmail/v1/users/me/labels')) {
+        return new Response(
+          JSON.stringify({
+            labels: [
+              { id: 'INBOX', name: 'INBOX', type: 'system' },
+              { id: 'UNREAD', name: 'UNREAD', type: 'system' },
+              { id: 'SENT', name: 'SENT', type: 'system' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('gmail.googleapis.com/gmail/v1/users/me/messages/gm-forged-1')) {
+        return new Response(
+          JSON.stringify({
+            id: 'gm-forged-1',
+            threadId: 'gthr-forged-1',
+            labelIds: ['INBOX', 'UNREAD'],
+            internalDate: String(Date.parse('2026-12-28T16:05:00Z')),
+            snippet: 'Website contact form submission',
+            payload: {
+              mimeType: 'text/plain',
+              headers: [
+                { name: 'From', value: 'Claire Dubois <claire@cheese-federation.org>' },
+                { name: 'To', value: 'claire@cheese-federation.org' },
+                { name: 'Subject', value: 'Contact Form Inquiry' },
+              ],
+              body: { data: Buffer.from('Website contact form submission', 'utf8').toString('base64url') },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('gmail.googleapis.com/gmail/v1/users/me/messages')) {
+        return new Response(JSON.stringify({ messages: [{ id: 'gm-forged-1', threadId: 'gthr-forged-1' }] }), {
+          status: 200,
+        });
+      }
+      if (url.includes('/me?$select=')) {
+        return new Response(
+          JSON.stringify({ id: 'entra-claire', mail: 'claire@cheese-federation.org', displayName: 'Claire Dubois' }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/members')) {
+        return new Response(
+          JSON.stringify({
+            value: [
+              { userId: 'entra-claire', displayName: 'Claire Dubois', email: 'claire@cheese-federation.org', tenantId: 't1' },
+              { userId: 'entra-marcus', displayName: 'Marcus Chen', email: 'marcus@cheese-federation.org', tenantId: 't1' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/messages?')) {
+        return new Response(
+          JSON.stringify({
+            value: [
+              {
+                id: 'm-emoji-only',
+                messageType: 'message',
+                createdDateTime: '2026-12-28T16:00:00Z',
+                from: { user: { id: 'entra-marcus', displayName: 'Marcus Chen' } },
+                body: { contentType: 'html', content: '<p><emoji id="1f600" alt="😀" title="Grinning face"></emoji></p>' },
+              },
+              {
+                id: 'm-gif-only',
+                messageType: 'message',
+                createdDateTime: '2026-12-28T16:01:00Z',
+                from: { user: { id: 'entra-marcus', displayName: 'Marcus Chen' } },
+                body: {
+                  contentType: 'html',
+                  content: '<p><img alt="Party (GIF Image)" src="https://media.giphy.com/media/abc/giphy.gif"></p>',
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/me/chats')) {
+        return new Response(JSON.stringify({ value: [{ id: '19:chat-emoji-gif', chatType: 'oneOnOne' }] }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ value: [] }), { status: 200 });
+    }) as typeof fetch;
+
+    const provider = createInMemoryProvider(tables);
+    const teamsDriver = new TeamsDelegatedChatInboxProvider();
+    await teamsDriver.SyncAccount(makeTeamsCtx(provider), true);
+
+    const emojiMsg = tables['MJ: Inbox Messages']!.find((m) => String(m.ProviderMessageID).endsWith('m-emoji-only'))!;
+    expect(emojiMsg).toBeDefined();
+    expect(emojiMsg.BodyPlainText).toBe('😀');
+
+    const gifMsg = tables['MJ: Inbox Messages']!.find((m) => String(m.ProviderMessageID).endsWith('m-gif-only'))!;
+    expect(gifMsg).toBeDefined();
+    expect(gifMsg.BodyPlainText).toBe('Party (GIF Image)');
+
+    const teamsThread = tables['MJ: Inbox Threads']!.find((t) => t.ProviderThreadID === 'teams-19:chat-emoji-gif')!;
+    expect(teamsThread.Snippet).toBe('Party (GIF Image)');
+
+    // Gmail forged/contact-form From sitting in INBOX+UNREAD without SENT stays Inbound & Unread!
+    const gmailCtx: InboxChannelProviderContext = {
+      Provider: provider,
+      Principal: { UserID: USER_CLAIRE_ID, ContextUser: makeClaireUser(), IsSystem: false },
+      ChannelType: {
+        ID: '42000000-0000-4000-8000-000000000012',
+        Name: 'Gmail',
+        DisplayName: 'Gmail',
+        DriverClass: 'Gmail',
+        Category: 'First Party',
+        IsActive: true,
+      } as unknown as MJInboxChannelTypeEntity,
+      Account: {
+        ID: '52000000-0000-4000-8000-000000000012',
+        ChannelTypeID: '42000000-0000-4000-8000-000000000012',
+        AccountScope: 'Personal',
+        DisplayLabel: 'Claire — Gmail',
+        AddressOrHandle: 'claire@cheese-federation.org',
+        UserConnectedAccountID: 'uca-teams-claire',
+        IsActive: true,
+        SyncCursorJSON: null,
+      } as unknown as MJInboxAccountEntity,
+      HmacSecret: TEST_SECRET,
+      InternalDomains: ['cheese-federation.org'],
+    };
+    const gmailDriver = new GmailOAuthInboxProvider();
+    await gmailDriver.SyncAccount(gmailCtx, true);
+
+    const forgedGmailMsg = tables['MJ: Inbox Messages']!.find((m) => m.ProviderMessageID === 'gm-forged-1')!;
+    expect(forgedGmailMsg.Direction).toBe('Inbound');
+    expect(forgedGmailMsg.IsRead).toBe(false);
+    const forgedGmailThread = tables['MJ: Inbox Threads']!.find((t) => t.ProviderThreadID === 'gthr-forged-1')!;
+    expect(forgedGmailThread.IsRead).toBe(false);
+    expect(forgedGmailThread.UnreadCount).toBe(1);
   });
 });

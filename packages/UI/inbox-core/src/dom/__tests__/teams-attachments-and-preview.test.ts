@@ -454,18 +454,24 @@ describe('Bug 2 — Middle-rail thread preview attribution ("You: ") and read-st
 });
 
 describe('Security & edge-case regressions (ReDoS, URL encoding, Unicode, hosted images, unclosed tags)', () => {
-  it('C1: StripTeamsAttachmentPlaceholders executes in linear time without backtracking on adversarial NBSP and <br> inputs', () => {
+  it('C1: StripTeamsAttachmentPlaceholders and StripTeamsHostedContentImages execute in linear time on adversarial NBSP, <br>, unclosed <attachment>, and repeated hostedContents URLs', () => {
     const nbspAttack = `<attachment id="x"></attachment><p>${'\u00a0'.repeat(500)}x</p>`;
     const brAttack = `<attachment id="x"></attachment>hi${'<br>\r\n'.repeat(500)}x`;
+    const hostedImgAttack = `<img src="https://graph.microsoft.com/v1.0/chats/${'/messages/a/hostedContents/a'.repeat(1500)}">`;
+    const unclosedAttAttack = `${'<attachment id="1">'.repeat(3000)}tail`;
 
     const t0 = performance.now();
     const out1 = StripTeamsAttachmentPlaceholders(nbspAttack);
     const out2 = StripTeamsAttachmentPlaceholders(brAttack);
+    const out3 = StripTeamsHostedContentImages(hostedImgAttack);
+    const out4 = StripTeamsAttachmentPlaceholders(unclosedAttAttack);
     const elapsedMs = performance.now() - t0;
 
     expect(out1).toBe(`<p>${'\u00a0'.repeat(500)}x</p>`);
     expect(out2.startsWith('hi')).toBe(true);
     expect(out2.endsWith('x')).toBe(true);
+    expect(out3).toBe(hostedImgAttack);
+    expect(out4).toBe('tail');
     expect(elapsedMs).toBeLessThan(200);
   });
 
