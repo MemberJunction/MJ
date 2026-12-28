@@ -4,6 +4,7 @@
  */
 
 export * from './dom-helpers.js';
+export * from './chat-html-sanitizer.js';
 export * from './thread-list.controller.js';
 export * from './thread-detail.controller.js';
 export * from './composer.controller.js';

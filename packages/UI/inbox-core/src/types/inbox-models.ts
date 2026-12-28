@@ -951,6 +951,8 @@ export type InboxSourceChannelKind =
   | 'Calendar'
   | 'Slack'
   | 'Teams'
+  | 'SMS'
+  | 'Chat'
   | 'Collaboration'
   | 'Shared Mailbox'
   | 'Community'
@@ -965,6 +967,14 @@ export type InboxChannelType = InboxSourceChannelKind;
 export interface InboxRecordSources {
   RecordLinks?: readonly InboxEntityLinkModel[];
   EntityReferences?: readonly InboxEntityLinkModel[];
+}
+
+/** Optional structured quoted-reply reference metadata attached to a chat message. */
+export interface InboxMessageReplyToModel {
+  MessageID?: string | null;
+  SenderName?: string | null;
+  Timestamp?: string | null;
+  PreviewText: string;
 }
 
 /** Individual message inside a thread (`MJ: Inbox Messages`). */
@@ -983,6 +993,8 @@ export interface InboxMessageModel extends InboxRecordSources {
   BodyPlainText: string;
   BodyHTML?: string | null;
   QuotedText?: string | null;
+  /** Optional structured reply-to quote context (Teams/Slack/SMS threaded replies). */
+  ReplyTo?: InboxMessageReplyToModel | null;
   SentOrReceivedAt: string;
   IsExternalAudience: boolean;
   OutboxState?: InboxOutboxState;
