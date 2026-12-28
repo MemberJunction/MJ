@@ -65,6 +65,8 @@ minimumReleaseAgeExclude:
   - yaml@2.8.3
   # Renovate security update: pnpm@10.34.5
   - pnpm@10.34.5
+  # Renovate security update: compression@1.8.2
+  - compression@1.8.2
 
 packages:
   - 'packages/*'
