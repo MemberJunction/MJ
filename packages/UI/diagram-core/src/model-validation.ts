@@ -541,20 +541,23 @@ type PaintEntry = { item: Item; rank: number; z: number; appended: boolean };
 // ties follow canonical IDs, and implicit additions follow their existing peers.
 function preservePaintOrder(doc: DiagramDocument, previous?: DiagramDocument): void {
     const categories = ['Groups', 'Edges', 'Nodes', 'Annotations'] as const;
-    if (previous && categories.every(key => (doc[key]?.length ?? 0) <= (previous[key]?.length ?? 0))) return;
     const layers = new DiagramIdMap<PaintEntry[]>();
     const floors = new DiagramIdMap<number>();
     for (const [rank, key] of categories.entries()) {
-        const priorLength = previous?.[key]?.length ?? 0;
-        for (const [i, item] of (doc[key] ?? []).entries()) {
+        const existing = previous && new DiagramIdSet(previous[key]?.map(item => item.ID));
+        const peers = doc[key] ?? [];
+        // An addition can precede a retained peer or replace a removed one in the same edit.
+        for (const item of peers) {
+            const layer = item.LayerID!;
+            floors.Set(layer, Math.max(floors.Get(layer) ?? 0, item.ZIndex ?? 0));
+        }
+        for (const item of peers) {
             const layer = item.LayerID!;
             const entries = layers.Get(layer) ?? [];
-            const appended = !!previous && i >= priorLength && item.ZIndex === undefined;
-            const floor = floors.Get(layer) ?? 0;
-            const z = appended ? floor : item.ZIndex ?? 0;
+            const appended = !!existing && !existing.Has(item.ID) && item.ZIndex === undefined;
+            const z = appended ? floors.Get(layer)! : item.ZIndex ?? 0;
             entries.push({ item, rank, z, appended });
             layers.Set(layer, entries);
-            floors.Set(layer, Math.max(floor, z));
         }
     }
     for (const entries of layers.Values()) {
@@ -736,7 +739,8 @@ export function NormalizeDiagramDocument(
     UpgradeImplicitPlacement(doc);
     doc.SchemaVersion = DIAGRAM_SCHEMA_VERSION;
     validateGraph(doc, report);
-    if (legacy || previous) preservePaintOrder(doc, previous);
+    if (legacy) preservePaintOrder(doc);
+    else if (previous && DiagramIdsEqual(doc.ID, previous.ID)) preservePaintOrder(doc, previous);
     // Defaults and synthesized placement can push a previously small input over
     // the wire budget. Check the default pretty export before accepting edits.
     if (!wire)
@@ -747,15 +751,26 @@ export function NormalizeDiagramDocument(
                 2,
             ),
         );
-    if (wire) {
-        doc.Direction ??= 'horizontal';
-        doc.DefaultRouting ??= 'orthogonal';
-        doc.Nodes.sort(CompareDiagramOrder);
-        doc.Edges.sort(CompareDiagramOrder);
-        doc.Groups.sort(CompareDiagramOrder);
-        doc.Annotations?.sort(CompareDiagramOrder);
-    }
-    return doc;
+    return wire ? DiagramWireSnapshot(doc) : doc;
+}
+
+export function DiagramWireSnapshot(doc: DiagramDocument): DiagramDocument {
+    return {
+        ...OrderedDiagramSnapshot(doc),
+        Direction: doc.Direction ?? 'horizontal',
+        DefaultRouting: doc.DefaultRouting ?? 'orthogonal',
+    };
+}
+
+/** Propose snapshots in persistence order without sorting live arrays or overriding host defaults. */
+export function OrderedDiagramSnapshot(doc: DiagramDocument): DiagramDocument {
+    return {
+        ...doc,
+        Nodes: doc.Nodes.slice().sort(CompareDiagramOrder),
+        Edges: doc.Edges.slice().sort(CompareDiagramOrder),
+        Groups: doc.Groups.slice().sort(CompareDiagramOrder),
+        ...(doc.Annotations && { Annotations: doc.Annotations.slice().sort(CompareDiagramOrder) }),
+    };
 }
 
 export function SerializeDiagramJson(doc: DiagramDocument, pretty: boolean): string {

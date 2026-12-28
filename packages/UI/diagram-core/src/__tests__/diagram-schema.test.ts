@@ -899,3 +899,106 @@ describe('PR1-S03 Cycle 6 review regressions (F-1..F-4)', () => {
         }))).toThrow();
     });
 });
+
+describe('semantic clipboard', () => {
+    const roundTrip = (store: DiagramDocumentStore) => ImportDiagramFromJson(ExportDiagramToJson(store.Document)).SemanticModel;
+
+    it('copies only selected ER columns, isolates previews and restores them on redo', () => {
+        const id = 'ABCD1234-1111-2222-3333-444444444444';
+        const columns = [{ Name: 'ID', Type: 'int', PK: true }];
+        const selected = { [id.toLowerCase()]: columns };
+        const store = new DiagramDocumentStore({ ...base, Nodes: [node, { ...node, ID: id }],
+            SemanticModel: { Kind: 'er', Entities: { ...selected, page: [] } } });
+        store.Select({ NodeIDs: [id.toLowerCase()] });
+        const clipboard = store.CopySelection()!;
+        expect(clipboard).toMatchObject({ SemanticModel: { Kind: 'er', Entities: selected } });
+        const before = roundTrip(store);
+        const preview = store.PreviewPaste()!;
+        expect(preview.Document.SemanticModel).toMatchObject({ Entities: { [preview.Selection.NodeIDs[0]!]: columns } });
+        expect(roundTrip(store)).toEqual(before);
+        const pasted = store.PasteClipboard();
+        const after = { Kind: 'er', Entities: { ...selected, page: [], [pasted.NodeIDs[0]!]: columns } };
+        expect(roundTrip(store)).toEqual(after);
+        expect(store.Undo()).toBe(true);
+        expect(roundTrip(store)).toEqual(before);
+        expect(store.Redo()).toBe(true);
+        expect(roundTrip(store)).toEqual(after);
+    });
+
+    it('pastes class members and internal relationships together across documents of the same kind', () => {
+        const members = [{ Name: 'run', Method: true, Visibility: '+' as const }];
+        const store = new DiagramDocumentStore({ ...extended, SemanticModel: {
+            Kind: 'class', Classes: { A: members, page: [] }, Relationships: { e: 'inheritance' },
+        } });
+        store.SelectAll();
+        store.CopySelection();
+        const target = { Kind: 'class' as const, Classes: { page: [] }, Relationships: {} };
+        store.ReplaceDocument({ ...base, ID: 'other-doc', SemanticModel: target });
+        const { NodeIDs, EdgeIDs } = store.PasteClipboard();
+        expect(roundTrip(store)).toEqual({ Kind: 'class', Classes: { page: [], [NodeIDs[0]!]: members, [NodeIDs[1]!]: [] },
+            Relationships: { [EdgeIDs[0]!]: 'inheritance' } });
+        expect(store.Undo()).toBe(true);
+        expect(roundTrip(store)).toEqual(target);
+        store.ReplaceDocument({ ...base, SemanticModel: { Kind: 'er', Entities: {} } });
+        store.PasteClipboard();
+        expect(roundTrip(store)).toEqual({ Kind: 'er', Entities: {} });
+    });
+
+    it('remaps composite state parents and transitions and detaches an unselected parent', () => {
+        const store = new DiagramDocumentStore({ ...extended, SemanticModel: {
+            Kind: 'state', States: { A: { Kind: 'composite' }, page: { Kind: 'choice', ParentID: 'A' } }, Transitions: ['e'],
+        } });
+        store.SelectAll();
+        store.CopySelection();
+        const { NodeIDs, EdgeIDs } = store.PasteClipboard();
+        expect(roundTrip(store)).toMatchObject({ States: { [NodeIDs[0]!]: { Kind: 'composite' },
+            [NodeIDs[1]!]: { Kind: 'choice', ParentID: NodeIDs[0] } }, Transitions: ['e', EdgeIDs[0]] });
+        store.Select({ NodeIDs: ['page'] });
+        store.CopySelection();
+        const child = store.PasteClipboard().NodeIDs[0]!;
+        const model = roundTrip(store);
+        expect(model?.Kind === 'state' && model.States[child]).toEqual({ Kind: 'choice' });
+    });
+
+    it('preserves flowchart group directions', () => {
+        const store = new DiagramDocumentStore({ ...base, Groups: [group],
+            SemanticModel: { Kind: 'flowchart', Directions: { zone: 'LR' } } });
+        store.Select({ GroupIDs: ['zone'] });
+        store.CopySelection();
+        const pasted = store.PasteClipboard().GroupIDs[0]!;
+        expect(roundTrip(store)).toEqual({ Kind: 'flowchart', Directions: { zone: 'LR', [pasted]: 'LR' } });
+    });
+
+    it('copies sequence control fragments only with the full sequence', () => {
+        const store = new DiagramDocumentStore({ ...extended, SemanticModel: {
+            Kind: 'sequence', Participants: ['page', 'A'], Events: [
+                { Kind: 'loop', Label: 'Repeat' }, { Kind: 'call', EdgeID: 'e' },
+                { Kind: 'note', AnnotationID: 'note' }, { Kind: 'end' },
+            ],
+        } });
+        store.Select({ NodeIDs: ['page', 'A'] });
+        expect(store.CopySelection()?.SemanticModel).toEqual({
+            Kind: 'sequence', Participants: ['page', 'A'], Events: [{ Kind: 'call', EdgeID: 'e' }],
+        });
+        store.SelectAll();
+        store.CopySelection();
+        const { EdgeIDs, AnnotationIDs } = store.PasteClipboard();
+        const model = roundTrip(store);
+        expect(model?.Kind === 'sequence' && model.Events.slice(4)).toEqual([
+            { Kind: 'loop', Label: 'Repeat' }, { Kind: 'call', EdgeID: EdgeIDs[0] },
+            { Kind: 'note', AnnotationID: AnnotationIDs![0] }, { Kind: 'end' },
+        ]);
+    });
+
+    it('appends sequence participants and message and note events in authored order', () => {
+        const store = new DiagramDocumentStore(extended);
+        store.SelectAll();
+        store.CopySelection();
+        const { NodeIDs, EdgeIDs, AnnotationIDs } = store.PasteClipboard();
+        expect(roundTrip(store)).toEqual({
+            Kind: 'sequence', Participants: ['page', 'A', NodeIDs[1], NodeIDs[0]],
+            Events: [{ Kind: 'call', EdgeID: 'e' }, { Kind: 'note', AnnotationID: 'note' },
+                { Kind: 'call', EdgeID: EdgeIDs[0] }, { Kind: 'note', AnnotationID: AnnotationIDs![0] }],
+        });
+    });
+});

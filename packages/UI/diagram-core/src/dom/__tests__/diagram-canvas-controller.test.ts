@@ -1603,3 +1603,107 @@ it.each([undefined, 1, 2])('keeps controlled history on an unchanged schema %s e
         controller.Destroy();
     }
 });
+
+describe('controlled paint order and JSON history', () => {
+    function controlled() {
+        const doc = createFixtureDocument();
+        doc.Nodes.pop();
+        doc.Edges.pop();
+        const controller = new MJDiagramCanvasController(document.createElement('div'), { Document: doc, Controlled: true });
+        controller.On('BeforeDocumentMutation', e => {
+            controller.SetDocument(ImportDiagramFromJson(ExportDiagramToJson(e.ProposedDocument)), { PreserveHistory: true });
+        });
+        return controller;
+    }
+
+    function addNode(controller: MJDiagramCanvasController) {
+        const doc = controller.Document;
+        const added = { ...doc.Nodes[0]!, ID: 'm3', Label: 'Added', Ports: [] };
+        controller.SetDocument({ ...doc, Nodes: [...doc.Nodes, added] }, { PreserveHistory: true });
+    }
+
+    it('keeps a host addition above its peers in the live document, SVG and JSON', () => {
+        const controller = controlled();
+        try {
+            addNode(controller);
+            const order = ['n1', 'n2', 'm3'];
+            expect(controller.Document.Nodes.map(n => n.ID)).toEqual(order);
+            expect(Array.from(controller.ExportSvg().matchAll(/data-node-id="([^"]+)"/g), m => m[1])).toEqual(order);
+            expect(ImportDiagramFromJson(controller.ExportJson()).Nodes.map(n => n.ID)).toEqual(order);
+        } finally {
+            controller.Destroy();
+        }
+    });
+
+    it('undoes a rename and an addition through JSON acknowledgements without looping', () => {
+        const controller = controlled();
+        try {
+            addNode(controller);
+            const doc = controller.Document;
+            controller.SetDocument({ ...doc, Nodes: doc.Nodes.map(n => n.ID === 'm3' ? { ...n, Label: 'Edited' } : n) },
+                { PreserveHistory: true });
+            expect(controller.Undo()).toBe(true);
+            expect(controller.Document.Nodes.find(n => n.ID === 'm3')?.Label).toBe('Added');
+            expect(controller.Undo()).toBe(true);
+            expect(controller.Document.Nodes.map(n => n.ID)).toEqual(['n1', 'n2']);
+            expect(controller.CanUndo).toBe(false);
+            expect(controller.Redo()).toBe(true);
+            expect(controller.Redo()).toBe(true);
+            expect(controller.Document.Nodes.at(-1)?.Label).toBe('Edited');
+        } finally {
+            controller.Destroy();
+        }
+    });
+
+    it('recognizes additions in a same-length replacement and restores original implicit order on undo', () => {
+        const controller = controlled();
+        try {
+            const doc = controller.Document;
+            const added = { ...doc.Nodes[0]!, ID: 'm3' };
+            controller.SetDocument({ ...doc, Nodes: [doc.Nodes[1]!, added], Edges: [] }, { PreserveHistory: true });
+            expect(ImportDiagramFromJson(controller.ExportJson()).Nodes.map(n => n.ID)).toEqual(['n2', 'm3']);
+            expect(controller.Undo()).toBe(true);
+            expect(controller.Document).toEqual(doc);
+        } finally {
+            controller.Destroy();
+        }
+    });
+
+    it('does not record a wire reorder after an explicit z-index edit', () => {
+        const controller = controlled();
+        try {
+            const doc = controller.Document;
+            controller.SetDocument({ ...doc, Nodes: [{ ...doc.Nodes[0]!, ZIndex: 5 }, doc.Nodes[1]!] }, { PreserveHistory: true });
+            const saved = ImportDiagramFromJson(ExportDiagramToJson(controller.Document));
+            expect(saved.Nodes.map(n => n.ID)).toEqual(['n2', 'n1']);
+            controller.SetDocument(saved, { PreserveHistory: true });
+            expect(controller.Undo()).toBe(true);
+            expect(controller.Document).toEqual(doc);
+            expect(controller.CanUndo).toBe(false);
+        } finally {
+            controller.Destroy();
+        }
+    });
+
+    it('acknowledges undo and redo of snapshots with explicit z-indices', () => {
+        const controller = controlled();
+        try {
+            const doc = controller.Document;
+            controller.SetDocument({ ...doc, Nodes: [{ ...doc.Nodes[0]!, ZIndex: 5 }, doc.Nodes[1]!] }, { PreserveHistory: true });
+            const edited = controller.Document;
+            controller.SetDocument({ ...edited, Title: 'New' }, { PreserveHistory: true });
+            expect(controller.Undo()).toBe(true);
+            expect(controller.CanRedo).toBe(true);
+            controller.SetDocument(ImportDiagramFromJson(ExportDiagramToJson(edited)), { PreserveHistory: true });
+            expect(controller.CanRedo).toBe(true);
+            expect(controller.Undo()).toBe(true);
+            expect(controller.CanUndo).toBe(false);
+            expect(controller.Redo()).toBe(true);
+            expect(controller.Document.Nodes.map(n => n.ID)).toEqual(['n2', 'n1']);
+            expect(controller.Redo()).toBe(true);
+            expect(controller.Document.Title).toBe('New');
+        } finally {
+            controller.Destroy();
+        }
+    });
+});

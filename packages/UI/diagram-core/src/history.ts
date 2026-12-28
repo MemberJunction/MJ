@@ -14,12 +14,16 @@ import {
     DistributeDiagramNodes,
     type DiagramHierarchicalLayoutOptions,
 } from './layout.js';
-import { CompareDiagramOrder, DiagramPaintComparator, EditableDiagramLayers, NormalizeDiagramDocument } from './model-validation.js';
+import {
+    CompareDiagramOrder, DiagramPaintComparator, DiagramWireSnapshot, EditableDiagramLayers,
+    NormalizeDiagramDocument, OrderedDiagramSnapshot,
+} from './model-validation.js';
 import { GetEffectiveNodePorts } from './routing.js';
 import type {
     DiagramAlignment,
     DiagramAnnotation,
     DiagramSemanticModel,
+    DiagramSequenceEvent,
     DiagramDistributionAxis,
     DiagramDocument,
     DiagramEdge,
@@ -107,6 +111,8 @@ export interface DiagramClipboardPayload {
     Edges: DiagramEdge[];
     Groups: DiagramGroup[];
     Annotations?: DiagramAnnotation[];
+    /** Internal references only. Sequence fragments without element IDs travel with complete sequences. */
+    SemanticModel?: DiagramSemanticModel;
     PasteCount: number;
 }
 
@@ -184,44 +190,28 @@ export class DiagramDocumentStore {
         nextDocument: DiagramDocument,
         options?: { PreserveHistory?: boolean; RecordInHistory?: boolean; Reason?: string },
     ): void {
-        const normalized = NormalizeDiagramDocument(nextDocument);
-        const sameDocument = CanonicalDiagramKey(this.document.ID) === CanonicalDiagramKey(nextDocument.ID);
+        const normalized = NormalizeDiagramDocument(nextDocument, false, undefined, this.document);
         const preEditSnapshot = this.transactionBase ?? this.document;
         this.transactionBase = null;
         this.transactionDirty = false;
         if (!options?.PreserveHistory) {
             this.history.Clear();
-        } else if (options.RecordInHistory && !sameData(preEditSnapshot, normalized)) {
+        } else if (options.RecordInHistory && !sameData(DiagramWireSnapshot(preEditSnapshot), DiagramWireSnapshot(normalized))) {
             this.history.Push(preEditSnapshot);
         }
-        this.document = normalized;
-        if (!sameDocument) {
-            this.selection = emptySelection();
-        } else {
-            this.pruneSelection();
-        }
-        this.notify(options?.Reason ?? 'replace');
+        this.adoptDocument(normalized, options?.Reason ?? 'replace');
     }
 
     /** Applies an accepted controlled undo/redo transition while advancing the internal history stacks cleanly. */
     public ApplyControlledHistoryTransition(kind: 'undo' | 'redo', acceptedDocument: DiagramDocument): void {
+        // Restored elements already have their historical rank, including an implicit zero.
         const normalized = NormalizeDiagramDocument(acceptedDocument);
         if (this.transactionBase !== null) {
             this.CancelTransaction();
         }
-        const sameDocument = CanonicalDiagramKey(this.document.ID) === CanonicalDiagramKey(acceptedDocument.ID);
-        if (kind === 'undo') {
-            this.history.Undo(this.document);
-        } else {
-            this.history.Redo(this.document);
-        }
-        this.document = normalized;
-        if (!sameDocument) {
-            this.selection = emptySelection();
-        } else {
-            this.pruneSelection();
-        }
-        this.notify(kind);
+        if (kind === 'undo') this.history.Undo(this.document);
+        else this.history.Redo(this.document);
+        this.adoptDocument(normalized, kind);
     }
 
     /** Commits a pre-computed next document snapshot (such as an already-proposed paste) into history. */
@@ -432,7 +422,7 @@ export class DiagramDocumentStore {
         this.mutate(
             (doc) => ({
                 ...doc,
-                SemanticModel: pruneModel(doc.SemanticModel, removed),
+                SemanticModel: filterModel(doc.SemanticModel, id => !removed.Has(id), 'delete'),
                 Annotations: doc.Annotations?.filter(a => !removedNotes.Has(a.ID)).map(a =>
                     a.Anchor && a.Anchor.Kind !== 'canvas' && removed.Has(a.Anchor.ElementID) ? { ...a, Anchor: undefined } : a),
                 Nodes: doc.Nodes
@@ -493,6 +483,10 @@ export class DiagramDocumentStore {
             Annotations: notes && CloneDiagramValue(notes),
             PasteCount: 0,
         };
+        if (this.document.SemanticModel) {
+            const copied = new DiagramIdSet([...nodes, ...edges, ...groups, ...(notes ?? [])].map(item => item.ID));
+            this.clipboard.SemanticModel = filterModel(this.document.SemanticModel, id => copied.Has(id), 'copy');
+        }
         const snapshot = CloneDiagramValue(this.clipboard);
         // Only the internal copy uses relative ranks. Preserve the caller's authored z-indices.
         const clip = this.clipboard;
@@ -514,95 +508,27 @@ export class DiagramDocumentStore {
 
         const existingGroups = new DiagramIdMap<DiagramGroup>();
         for (const group of this.document.Groups) existingGroups.Set(group.ID, group);
-        const groupIdMap = new DiagramIdMap<string>();
-        const nodeIdMap = new DiagramIdMap<string>();
-        // Nested node -> port map avoids any delimiter collisions between arbitrary opaque IDs
-        const portKeyMap = new Map<string, Map<string, string>>();
-        const setMappedPort = (nodeID: string, portID: string, nextPortID: string): void => {
-            const nk = CanonicalDiagramKey(nodeID);
-            let inner = portKeyMap.get(nk);
-            if (!inner) {
-                inner = new Map<string, string>();
-                portKeyMap.set(nk, inner);
-            }
-            inner.set(CanonicalDiagramKey(portID), nextPortID);
-        };
-        const getMappedPort = (nodeID: string, portID: string): string | undefined =>
-            portKeyMap.get(CanonicalDiagramKey(nodeID))?.get(CanonicalDiagramKey(portID));
-
-        for (const g of this.clipboard.Groups) groupIdMap.Set(g.ID, CreateDiagramId('group'));
-        for (const n of this.clipboard.Nodes) {
-            const newNodeID = CreateDiagramId('node');
-            nodeIdMap.Set(n.ID, newNodeID);
-            if (n.Ports.length > 0) {
-                for (const p of n.Ports) {
-                    setMappedPort(n.ID, p.ID, `${newNodeID}-${p.Side}-${p.Direction}-${CreateDiagramId('p').slice(-6)}`);
-                }
-            } else {
-                // Remap generated cardinal handles (e.g. "n1-right" -> "<newNodeID>-right")
-                const oldEffective = GetEffectiveNodePorts(n);
-                const newEffective = GetEffectiveNodePorts({ ID: newNodeID, Ports: [] });
-                for (let i = 0; i < oldEffective.length && i < newEffective.length; i++) {
-                    setMappedPort(n.ID, oldEffective[i]!.ID, newEffective[i]!.ID);
-                }
-            }
-        }
-
-        const resolveGroupRef = (ref: string | null | undefined, layer?: string): string | null => {
-            if (!ref) return null;
-            const remapped = groupIdMap.Get(ref);
-            if (remapped) return remapped;
-            return DiagramIdsEqual(existingGroups.Get(ref)?.LayerID, layer) ? ref : null;
-        };
-
-        const newGroups: DiagramGroup[] = this.clipboard.Groups.map((g) => ({
-            ...CloneDiagramValue(g),
-            ID: groupIdMap.Get(g.ID)!,
-            ParentGroupID: resolveGroupRef(g.ParentGroupID, g.LayerID),
-            Position: { X: g.Position.X + offset, Y: g.Position.Y + offset },
-        }));
-
-        const newNodes: DiagramNode[] = this.clipboard.Nodes.map((n) => ({
-            ...CloneDiagramValue(n),
-            ID: nodeIdMap.Get(n.ID)!,
-            GroupID: resolveGroupRef(n.GroupID, n.LayerID),
-            Position: { X: n.Position.X + offset, Y: n.Position.Y + offset },
-            Ports: n.Ports.map((p) => ({
-                ...p,
-                ID: getMappedPort(n.ID, p.ID) ?? CreateDiagramId('port'),
-            })),
-        }));
-
-        const newEdges: DiagramEdge[] = this.clipboard.Edges.map((e) => {
-            const cloned = CloneDiagramValue(e);
-            return {
-                ...cloned,
-                ID: CreateDiagramId('edge'),
-                SourceNodeID: nodeIdMap.Get(e.SourceNodeID)!,
-                TargetNodeID: nodeIdMap.Get(e.TargetNodeID)!,
-                SourcePortID: e.SourcePortID ? (getMappedPort(e.SourceNodeID, e.SourcePortID) ?? e.SourcePortID) : undefined,
-                TargetPortID: e.TargetPortID ? (getMappedPort(e.TargetNodeID, e.TargetPortID) ?? e.TargetPortID) : undefined,
-                Waypoints: cloned.Waypoints?.map((wp) => ({ X: wp.X + offset, Y: wp.Y + offset })),
-            };
-        });
-
+        const { Nodes: newNodes, Edges: newEdges, Groups: newGroups, Annotations: notes = [], SemanticModel } = CloneDiagramValue(this.clipboard);
         const remap = new DiagramIdMap<string>();
-        for (const [from, to] of [...groupIdMap.Entries(), ...nodeIdMap.Entries()]) remap.Set(from, to);
-        this.clipboard.Edges.forEach((e, i) => remap.Set(e.ID, newEdges[i]!.ID));
-        const notes = CloneDiagramValue(this.clipboard.Annotations ?? []);
-        for (const a of notes) remap.Set(a.ID, CreateDiagramId('annotation'));
-        for (const a of notes) {
-            a.ID = remap.Get(a.ID)!;
-            a.Position.X += offset;
-            a.Position.Y += offset;
-            if (a.Anchor?.Kind === 'canvas') {
-                a.Anchor.Point.X += offset;
-                a.Anchor.Point.Y += offset;
-            } else if (a.Anchor) {
-                const mapped = remap.Get(a.Anchor.ElementID);
-                if (mapped) a.Anchor.ElementID = mapped;
-                else delete a.Anchor;
-            }
+        for (const group of newGroups) remap.Set(group.ID, CreateDiagramId('group'));
+        for (const node of newNodes) remap.Set(node.ID, CreateDiagramId('node'));
+        for (const edge of newEdges) remap.Set(edge.ID, CreateDiagramId('edge'));
+        for (const note of notes) remap.Set(note.ID, CreateDiagramId('annotation'));
+
+        const resolveGroup = (id?: string | null, layer?: string) =>
+            remap.Get(id) ?? (id && DiagramIdsEqual(existingGroups.Get(id)?.LayerID, layer) ? id : null);
+        for (const group of newGroups) group.ParentGroupID = resolveGroup(group.ParentGroupID, group.LayerID);
+        for (const node of newNodes) node.GroupID = resolveGroup(node.GroupID, node.LayerID);
+        remapConnections(newNodes, newEdges, remap, offset);
+        for (const item of [...newGroups, ...newNodes, ...notes]) {
+            item.ID = remap.Get(item.ID)!;
+            item.Position = translate(item.Position, offset);
+        }
+        for (const note of notes) {
+            const anchor = note.Anchor;
+            if (anchor?.Kind === 'canvas') anchor.Point = translate(anchor.Point, offset);
+            else if (anchor && remap.Has(anchor.ElementID)) anchor.ElementID = remap.Get(anchor.ElementID)!;
+            else delete note.Anchor;
         }
         const proposedDoc = CloneDiagramValue(this.document);
         if (!preparePastePlacement(proposedDoc, newGroups, newNodes, newEdges, notes, existingGroups)) return null;
@@ -610,6 +536,7 @@ export class DiagramDocumentStore {
         proposedDoc.Nodes.push(...newNodes);
         proposedDoc.Edges.push(...newEdges);
         if (notes.length) (proposedDoc.Annotations ??= []).push(...notes);
+        pasteModel(SemanticModel, proposedDoc.SemanticModel, remap);
         const proposedSelection: DiagramSelection = {
             NodeIDs: newNodes.map((n) => n.ID),
             EdgeIDs: newEdges.map((e) => e.ID),
@@ -633,45 +560,33 @@ export class DiagramDocumentStore {
 
     /** Returns the document that Undo would restore without mutating state. */
     public PeekUndoDocument(): DiagramDocument | null {
-        return this.history.PeekUndo();
+        const snapshot = this.history.PeekUndo();
+        return snapshot && OrderedDiagramSnapshot(snapshot);
     }
 
     /** Returns the document that Redo would restore without mutating state. */
     public PeekRedoDocument(): DiagramDocument | null {
-        return this.history.PeekRedo();
+        const snapshot = this.history.PeekRedo();
+        return snapshot && OrderedDiagramSnapshot(snapshot);
     }
 
     public Undo(): boolean {
-        if (this.transactionBase !== null) {
-            this.CancelTransaction();
-        }
-        const prevDocID = this.document.ID;
-        const previous = this.history.Undo(this.document);
-        if (!previous) return false;
-        this.document = previous;
-        if (CanonicalDiagramKey(prevDocID) !== CanonicalDiagramKey(previous.ID)) {
-            this.selection = emptySelection();
-        } else {
-            this.pruneSelection();
-        }
-        this.notify('undo');
-        return true;
+        if (this.transactionBase !== null) this.CancelTransaction();
+        return this.adoptDocument(this.history.Undo(this.document), 'undo');
     }
 
     public Redo(): boolean {
-        if (this.transactionBase !== null) {
-            this.CancelTransaction();
-        }
-        const prevDocID = this.document.ID;
-        const restored = this.history.Redo(this.document);
-        if (!restored) return false;
-        this.document = restored;
-        if (CanonicalDiagramKey(prevDocID) !== CanonicalDiagramKey(restored.ID)) {
-            this.selection = emptySelection();
-        } else {
-            this.pruneSelection();
-        }
-        this.notify('redo');
+        if (this.transactionBase !== null) this.CancelTransaction();
+        return this.adoptDocument(this.history.Redo(this.document), 'redo');
+    }
+
+    private adoptDocument(next: DiagramDocument | null, reason: string): boolean {
+        if (!next) return false;
+        const sameDocument = DiagramIdsEqual(this.document.ID, next.ID);
+        this.document = next;
+        if (sameDocument) this.pruneSelection();
+        else this.selection = emptySelection();
+        this.notify(reason);
         return true;
     }
 
@@ -730,12 +645,15 @@ function checkedPoint(point: DiagramPoint): DiagramPoint {
     return point;
 }
 
-function pruneModel(source: DiagramSemanticModel | undefined, removed: DiagramIdSet): DiagramSemanticModel | undefined {
+function filterModel(
+    source: DiagramSemanticModel | undefined,
+    retained: (id: string) => boolean,
+    action: 'copy' | 'delete',
+): DiagramSemanticModel | undefined {
     if (!source) return;
     const model = CloneDiagramValue(source);
-    const retained = (id: string) => !removed.Has(id);
     function prune(map: Record<string, object | string>): void {
-        for (const key of Object.keys(map)) if (removed.Has(key)) delete map[key];
+        for (const key of Object.keys(map)) if (!retained(key)) delete map[key];
     }
     switch (model.Kind) {
         case 'class':
@@ -744,17 +662,83 @@ function pruneModel(source: DiagramSemanticModel | undefined, removed: DiagramId
             break;
         case 'er': prune(model.Entities); break;
         case 'flowchart': prune(model.Directions); break;
-        case 'sequence':
+        case 'sequence': {
+            const references = [...model.Participants, ...model.Events.map(eventReference).filter(id => id !== undefined)];
+            // Unanchored phases and control fragments travel only with a complete sequence.
+            const keepFragments = action === 'delete' || (references.length > 0 && references.every(retained));
             model.Participants = model.Participants.filter(retained);
-            model.Events = model.Events.filter(event => !('EdgeID' in event && removed.Has(event.EdgeID)) &&
-                !('AnnotationID' in event && removed.Has(event.AnnotationID)));
+            model.Events = model.Events.filter(event => {
+                const id = eventReference(event);
+                return id ? retained(id) : keepFragments;
+            });
             break;
+        }
         case 'state':
             prune(model.States);
-            for (const state of Object.values(model.States)) if (removed.Has(state.ParentID)) delete state.ParentID;
+            for (const state of Object.values(model.States)) if (state.ParentID && !retained(state.ParentID)) delete state.ParentID;
             model.Transitions = model.Transitions.filter(retained);
     }
     return model;
+}
+
+function eventReference(event: DiagramSequenceEvent): string | undefined {
+    if ('EdgeID' in event) return event.EdgeID;
+    if ('AnnotationID' in event) return event.AnnotationID;
+}
+
+/** Merge the clipboard's closed subset into the private preview, preserving authored list order. */
+function pasteModel(source: DiagramSemanticModel | undefined, target: DiagramSemanticModel | undefined, remap: DiagramIdMap<string>): void {
+    if (!source || !target) return;
+    const mapped = (id: string) => remap.Get(id)!;
+    function merge<T>(from: Record<string, T>, to: Record<string, T>): void {
+        for (const [id, value] of Object.entries(from)) to[CanonicalDiagramKey(mapped(id))] = value;
+    }
+    if (source.Kind === 'er' && target.Kind === 'er') {
+        merge(source.Entities, target.Entities);
+    } else if (source.Kind === 'class' && target.Kind === 'class') {
+        merge(source.Classes, target.Classes);
+        merge(source.Relationships, target.Relationships);
+    } else if (source.Kind === 'flowchart' && target.Kind === 'flowchart') {
+        merge(source.Directions, target.Directions);
+    } else if (source.Kind === 'state' && target.Kind === 'state') {
+        for (const [id, state] of Object.entries(source.States)) {
+            target.States[CanonicalDiagramKey(mapped(id))] = state.ParentID ? { ...state, ParentID: mapped(state.ParentID) } : state;
+        }
+        target.Transitions.push(...source.Transitions.map(mapped));
+    } else if (source.Kind === 'sequence' && target.Kind === 'sequence') {
+        target.Participants.push(...source.Participants.map(mapped));
+        for (const event of source.Events) {
+            if ('EdgeID' in event) target.Events.push({ ...event, EdgeID: mapped(event.EdgeID) });
+            else if ('AnnotationID' in event) target.Events.push({ ...event, AnnotationID: mapped(event.AnnotationID) });
+            else target.Events.push(event);
+        }
+    }
+}
+
+function translate(point: DiagramPoint, offset: number): DiagramPoint {
+    return { X: point.X + offset, Y: point.Y + offset };
+}
+
+function remapConnections(nodes: DiagramNode[], edges: DiagramEdge[], remap: DiagramIdMap<string>, offset: number): void {
+    // Port IDs are scoped to their node, even when opaque IDs contain delimiters.
+    const ports = new DiagramIdMap<DiagramIdMap<string>>();
+    for (const node of nodes) {
+        const mapped = new DiagramIdMap<string>();
+        const ID = remap.Get(node.ID)!;
+        const before = GetEffectiveNodePorts(node);
+        node.Ports = node.Ports.map(p => ({ ...p, ID: `${ID}-${p.Side}-${p.Direction}-${CreateDiagramId('p').slice(-6)}` }));
+        const after = GetEffectiveNodePorts({ ID, Ports: node.Ports });
+        before.forEach((port, i) => mapped.Set(port.ID, after[i]!.ID));
+        ports.Set(node.ID, mapped);
+    }
+    for (const edge of edges) {
+        edge.ID = remap.Get(edge.ID)!;
+        if (edge.SourcePortID) edge.SourcePortID = ports.Get(edge.SourceNodeID)!.Get(edge.SourcePortID)!;
+        if (edge.TargetPortID) edge.TargetPortID = ports.Get(edge.TargetNodeID)!.Get(edge.TargetPortID)!;
+        edge.SourceNodeID = remap.Get(edge.SourceNodeID)!;
+        edge.TargetNodeID = remap.Get(edge.TargetNodeID)!;
+        edge.Waypoints = edge.Waypoints?.map(point => translate(point, offset));
+    }
 }
 
 function preparePastePlacement(
