@@ -694,7 +694,9 @@ export class MJInboxComposerController {
       InitialHtml: draft.BodyHTML ?? null,
       MinHeight: isExpanded ? '12rem' : '1.45rem',
       MaxHeight: isExpanded ? null : '10rem',
-      Disabled: this.isActiveThreadSending(),
+      // Keep the chat editor enabled during in-flight sends so focus never drops to <body>
+      // and single-key workspace shortcuts (`s` snooze, `e` archive) can never fire mid-typing.
+      Disabled: false,
       InitialShowToolbar: showToolbar,
       EnterToSubmit: true,
       OnBodyChange: (nextPlain, nextHtml) => this.handleEditorBodyChange(nextPlain, nextHtml),
@@ -703,7 +705,7 @@ export class MJInboxComposerController {
       },
     });
     row.appendChild(editorHost);
-    row.appendChild(this.buildCompactChatActions(doc, card, validation));
+    row.appendChild(this.buildCompactChatActions(doc, card, validation, isExpanded));
     card.appendChild(row);
 
     if (draft.Attachments.length > 0) {
@@ -721,33 +723,37 @@ export class MJInboxComposerController {
     doc: Document,
     card: HTMLElement,
     validation: ReturnType<typeof ValidateComposerDraft>,
+    isExpanded: boolean,
   ): HTMLElement {
     const actions = CreateEl(doc, 'div', 'mj-inbox-chat-composer-actions');
     const sending = this.isActiveThreadSending();
     const undoSec = this.getEffectiveUndoSeconds();
 
-    const formatBtn = CreateBtn(
-      doc,
-      'mj-inbox-icon-btn mj-inbox-chat-format-btn',
-      '',
-      'inbox-chat-format-toggle',
-    );
-    formatBtn.title = this.chatToolbarOpen ? 'Hide formatting toolbar' : 'Show formatting toolbar';
-    formatBtn.setAttribute('aria-label', formatBtn.title);
-    formatBtn.setAttribute('aria-pressed', String(this.chatToolbarOpen));
-    const fmtIcon = CreateEl(doc, 'i', 'fa-solid fa-font');
-    fmtIcon.setAttribute('aria-hidden', 'true');
-    formatBtn.appendChild(fmtIcon);
-    this.listeners.Add(formatBtn, 'click', () => {
-      this.chatToolbarOpen = !this.chatToolbarOpen;
-      const open = Boolean(this.options.IsExpanded) || this.chatToolbarOpen;
-      card.dataset['toolbarOpen'] = String(open);
-      this.editorHandle?.SetToolbarVisible(open);
-      formatBtn.setAttribute('aria-pressed', String(this.chatToolbarOpen));
+    if (!isExpanded) {
+      const formatBtn = CreateBtn(
+        doc,
+        'mj-inbox-icon-btn mj-inbox-chat-format-btn',
+        '',
+        'inbox-chat-format-toggle',
+      );
       formatBtn.title = this.chatToolbarOpen ? 'Hide formatting toolbar' : 'Show formatting toolbar';
       formatBtn.setAttribute('aria-label', formatBtn.title);
-      this.editorHandle?.Focus();
-    });
+      formatBtn.setAttribute('aria-pressed', String(this.chatToolbarOpen));
+      const fmtIcon = CreateEl(doc, 'i', 'fa-solid fa-font');
+      fmtIcon.setAttribute('aria-hidden', 'true');
+      formatBtn.appendChild(fmtIcon);
+      this.listeners.Add(formatBtn, 'click', () => {
+        this.chatToolbarOpen = !this.chatToolbarOpen;
+        const open = Boolean(this.options.IsExpanded) || this.chatToolbarOpen;
+        card.dataset['toolbarOpen'] = String(open);
+        this.editorHandle?.SetToolbarVisible(open);
+        formatBtn.setAttribute('aria-pressed', String(this.chatToolbarOpen));
+        formatBtn.title = this.chatToolbarOpen ? 'Hide formatting toolbar' : 'Show formatting toolbar';
+        formatBtn.setAttribute('aria-label', formatBtn.title);
+        this.editorHandle?.Focus();
+      });
+      actions.appendChild(formatBtn);
+    }
 
     const draftBtn = CreateBtn(
       doc,
@@ -786,14 +792,14 @@ export class MJInboxComposerController {
       : undoSec > 0
         ? `Send (${undoSec}s)`
         : 'Send';
-    sendBtn.append(sendIcon, CreateEl(doc, 'span', undefined, sendLabel));
+    sendBtn.append(sendIcon, CreateEl(doc, 'span', 'mj-inbox-chat-send-label', sendLabel));
     sendBtn.title = 'Send message (Enter)';
     sendBtn.disabled = sending || !validation.CanSend;
     this.listeners.Add(sendBtn, 'click', () => {
       void this.handleSend();
     });
 
-    actions.append(formatBtn, draftBtn, sendBtn);
+    actions.append(draftBtn, sendBtn);
     return actions;
   }
 
@@ -1662,12 +1668,31 @@ export class MJInboxComposerController {
 
   private updateSendButtonState(): void {
     if (!this.container || !this.draft) return;
+    const sending = this.isActiveThreadSending();
+    const validation = this.validateDraft(this.draft);
     const sendBtn = this.container.querySelector<HTMLButtonElement>(
       '[data-testid="inbox-composer-send-btn"]',
     );
-    if (!sendBtn) return;
-    const validation = this.validateDraft(this.draft);
-    sendBtn.disabled = this.isActiveThreadSending() || !validation.CanSend;
+    if (sendBtn) {
+      sendBtn.disabled = sending || !validation.CanSend;
+      const labelSpan = sendBtn.querySelector<HTMLElement>('.mj-inbox-chat-send-label');
+      if (labelSpan) {
+        const undoSec = this.getEffectiveUndoSeconds();
+        labelSpan.textContent = sending
+          ? undoSec > 0
+            ? 'Queueing...'
+            : 'Sending...'
+          : undoSec > 0
+            ? `Send (${undoSec}s)`
+            : 'Send';
+      }
+    }
+    const draftBtn = this.container.querySelector<HTMLButtonElement>(
+      '[data-testid="inbox-composer-draft-btn"]',
+    );
+    if (draftBtn) {
+      draftBtn.disabled = sending || !validation.CanRequestAIDraft || Boolean(this.draft.IsDraftingAI);
+    }
   }
 
   private async handleDraftReply(): Promise<void> {
@@ -1832,10 +1857,17 @@ export class MJInboxComposerController {
       Attachments: [...this.draft.Attachments],
     };
 
+    const isChat = IsChatChannelThread(this.options.Thread);
+    const shouldRestoreFocusAfterSend = Boolean(this.editorHandle?.HasFocus()) || isChat;
+
     let validation = this.validateDraft(capturedDraft);
     if (!validation.CanSend) {
+      if (shouldRestoreFocusAfterSend) {
+        this.restoreFocusAfterSendThreadId = targetThreadId;
+      }
       this.statusNotice = validation.BlockingReason;
       this.Render();
+      this.restoreComposerFocusIfAppropriate(targetThreadId, Boolean(this.draft?.BodyPlainText.trim()));
       return;
     }
 
@@ -1848,21 +1880,41 @@ export class MJInboxComposerController {
         (a) => !a.ContentBase64 || !a.ContentBase64.trim(),
       );
       if (missingContent.length > 0) {
+        if (shouldRestoreFocusAfterSend) {
+          this.restoreFocusAfterSendThreadId = targetThreadId;
+        }
         const names = missingContent.map((a) => `"${a.FileName}"`).join(', ');
         this.statusNotice = `Cannot send attachment ${names} because its file content is stored on the server draft. Remove and re-attach it before sending.`;
         this.Render();
+        this.restoreComposerFocusIfAppropriate(targetThreadId, Boolean(this.draft?.BodyPlainText.trim()));
         return;
       }
     }
 
-    const shouldRestoreFocusAfterSend =
-      Boolean(this.editorHandle?.HasFocus()) || IsChatChannelThread(this.options.Thread);
     if (shouldRestoreFocusAfterSend) {
       this.restoreFocusAfterSendThreadId = targetThreadId;
     }
 
     this.sendingThreadKeys.add(targetKey);
-    this.Render();
+    if (isChat) {
+      // Optimistically clear the chat composer in place WITHOUT destroying the mounted editor,
+      // keeping focus locked inside the input while the send is in flight so rapid follow-up typing
+      // never falls through to <body> and triggers single-key workspace shortcuts (s/e/etc.).
+      this.draft = {
+        ...this.draft,
+        BodyPlainText: '',
+        BodyHTML: null,
+        Attachments: [],
+      };
+      this.statusNotice = null;
+      this.saveActiveDraft();
+      this.editorHandle?.SetContent('', null);
+      this.container?.querySelector('[data-testid="inbox-composer-status"]')?.remove();
+      this.container?.querySelector('.mj-inbox-composer-attachments')?.remove();
+      this.updateSendButtonState();
+    } else {
+      this.Render();
+    }
 
     // Obtain a server HMAC AudienceHash before external sends when none is cached yet.
     if (
@@ -1878,11 +1930,14 @@ export class MJInboxComposerController {
       validation = this.validateDraft(capturedDraft);
       if (!validation.CanSend) {
         this.sendingThreadKeys.delete(targetKey);
-        this.draftsByThread.set(targetKey, capturedDraft);
+        this.restoreOptimisticallyClearedChatDraft(targetThreadId, targetKey, capturedDraft, isChat, true);
         if (this.isThreadActive(targetThreadId)) {
-          this.draft = capturedDraft;
           this.statusNotice = validation.BlockingReason;
           this.Render();
+          this.restoreComposerFocusIfAppropriate(
+            targetThreadId,
+            Boolean(this.draft?.BodyPlainText.trim()),
+          );
         }
         return;
       }
@@ -1893,8 +1948,13 @@ export class MJInboxComposerController {
     this.options.OnBeforeReplySend?.(before);
     if (before.Cancel) {
       this.sendingThreadKeys.delete(targetKey);
+      this.restoreOptimisticallyClearedChatDraft(targetThreadId, targetKey, capturedDraft, isChat, false);
       if (this.isThreadActive(targetThreadId)) {
         this.Render();
+        this.restoreComposerFocusIfAppropriate(
+          targetThreadId,
+          Boolean(this.draft?.BodyPlainText.trim()),
+        );
       }
       return;
     }
@@ -1945,8 +2005,51 @@ export class MJInboxComposerController {
       result,
       canUseSendDraft,
       sourceDraftMessageId,
+      isChat,
     );
     this.options.OnAfterReplySend?.(new AfterReplySendEventArgs(payload, result));
+  }
+
+  private restoreComposerFocusIfAppropriate(targetThreadId: string, toEnd = false): void {
+    if (!InboxIdsEqual(this.restoreFocusAfterSendThreadId, targetThreadId)) {
+      return;
+    }
+    this.restoreFocusAfterSendThreadId = null;
+    const doc = this.container?.ownerDocument;
+    const active = doc?.activeElement;
+    const userMovedElsewhere =
+      active instanceof HTMLElement &&
+      active !== doc?.body &&
+      active !== doc?.documentElement &&
+      !this.container?.contains(active);
+    if (!userMovedElsewhere) {
+      if (toEnd) {
+        this.editorHandle?.FocusAtEnd();
+      } else {
+        this.editorHandle?.Focus();
+      }
+    }
+  }
+
+  private restoreOptimisticallyClearedChatDraft(
+    targetThreadId: string,
+    targetKey: string,
+    capturedDraft: InboxComposerDraftState,
+    isChat: boolean,
+    forceOverwrite: boolean,
+  ): void {
+    const stillActive = this.isThreadActive(targetThreadId);
+    const existing = stillActive ? this.draft : (this.draftsByThread.get(targetKey) ?? null);
+    const hasNewTyping =
+      isChat &&
+      Boolean(existing && (existing.BodyPlainText.trim() || (existing.BodyHTML && existing.BodyHTML.trim())));
+    if (!forceOverwrite && hasNewTyping) {
+      return;
+    }
+    this.draftsByThread.set(targetKey, capturedDraft);
+    if (stillActive) {
+      this.draft = capturedDraft;
+    }
   }
 
   private applySendCompletion(
@@ -1956,10 +2059,15 @@ export class MJInboxComposerController {
     result: InboxSendResultModel,
     usedSendDraft: boolean,
     sourceDraftMessageId: string | null,
+    isChat: boolean,
   ): void {
     const stillActive = this.isThreadActive(targetThreadId);
 
     if (result.Success) {
+      const followUpPlain = isChat && stillActive ? (this.draft?.BodyPlainText ?? '') : '';
+      const followUpHtml = isChat && stillActive ? (this.draft?.BodyHTML ?? null) : null;
+      const hasFollowUp = Boolean(followUpPlain.trim() || (followUpHtml && followUpHtml.trim()));
+
       const supersededDraftId =
         sourceDraftMessageId ?? this.sourceDraftMessageIdByThread.get(targetKey) ?? null;
       this.sourceDraftMessageIdByThread.delete(targetKey);
@@ -1988,12 +2096,15 @@ export class MJInboxComposerController {
         }
       }
       if (stillActive && this.options.Thread) {
-        this.draft = CreateThreadReplyDraft(
+        const freshDraft = CreateThreadReplyDraft(
           this.options.Thread,
           'reply',
           this.options.CurrentUserAddress,
           this.options.AccountAddress,
         );
+        this.draft = hasFollowUp
+          ? { ...freshDraft, BodyPlainText: followUpPlain, BodyHTML: followUpHtml }
+          : freshDraft;
         this.draftSourceKeyByThread.set(
           targetKey,
           computeThreadReplySourceKey(
@@ -2009,29 +2120,21 @@ export class MJInboxComposerController {
             : result.OutboxState === 'Sent'
               ? 'Reply sent.'
               : 'Queued in Server Undo Outbox.';
-        this.Render();
-        if (InboxIdsEqual(this.restoreFocusAfterSendThreadId, targetThreadId)) {
+        if (hasFollowUp && this.editorHandle?.HasFocus()) {
+          // User is actively typing a follow-up message in the live chat editor — update controls
+          // without destroying the editor DOM or disrupting their caret.
+          this.updateSendButtonState();
           this.restoreFocusAfterSendThreadId = null;
-          const doc = this.container?.ownerDocument;
-          const active = doc?.activeElement;
-          const userMovedElsewhere =
-            active instanceof HTMLElement &&
-            active !== doc?.body &&
-            active !== doc?.documentElement &&
-            !this.container?.contains(active);
-          if (!userMovedElsewhere) {
-            this.editorHandle?.Focus();
-          }
+        } else {
+          this.Render();
+          this.restoreComposerFocusIfAppropriate(targetThreadId, hasFollowUp);
         }
       }
       return;
     }
 
-    if (InboxIdsEqual(this.restoreFocusAfterSendThreadId, targetThreadId)) {
-      this.restoreFocusAfterSendThreadId = null;
-    }
-
     if (IsExternalSendConfirmationError(result)) {
+      this.restoreOptimisticallyClearedChatDraft(targetThreadId, targetKey, capturedDraft, isChat, false);
       const baseDraft = stillActive
         ? (this.draft ?? capturedDraft)
         : (this.draftsByThread.get(targetKey) ?? capturedDraft);
@@ -2045,13 +2148,19 @@ export class MJInboxComposerController {
         this.draft = updatedDraft;
         this.statusNotice = `${result.ErrorMessage ?? 'Please confirm the verified audience'} — check Confirm external send and click Send again.`;
         this.Render();
+        this.restoreComposerFocusIfAppropriate(targetThreadId, true);
       }
       return;
     }
 
+    this.restoreOptimisticallyClearedChatDraft(targetThreadId, targetKey, capturedDraft, isChat, false);
     if (stillActive) {
       this.statusNotice = result.ErrorMessage ?? 'Send failed.';
       this.Render();
+      this.restoreComposerFocusIfAppropriate(
+        targetThreadId,
+        Boolean(this.draft?.BodyPlainText.trim()),
+      );
     }
   }
 }

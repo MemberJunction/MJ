@@ -317,6 +317,8 @@ function buildChatBubble(
 
   const isRawView = ctx.RawViewMessageIds.has(message.ID.toLowerCase());
   const hasAttachments = Boolean(message.Attachments && message.Attachments.length > 0);
+  const hasStrippedMedia =
+    !hasAttachments && (sanitized.StrippedImageCount > 0 || sanitized.StrippedAttachmentTagCount > 0);
   if (isRawView) {
     const rawPre = CreateEl(
       doc,
@@ -326,23 +328,20 @@ function buildChatBubble(
     );
     rawPre.dataset['testid'] = `inbox-chat-raw-${message.ID}`;
     bubble.appendChild(rawPre);
-  } else if (sanitized.HasBodyContent) {
+  } else {
     const bodyEl = CreateEl(doc, 'div', 'mj-inbox-chat-body');
     bodyEl.dataset['testid'] = `inbox-chat-body-${message.ID}`;
-    bodyEl.appendChild(sanitized.Fragment);
-
-    const activeLinks = ctx.AllLinks.filter(
-      (l) =>
-        l.State !== 'Dismissed' &&
-        l.State !== 'Retracted' &&
-        (!l.MessageID || InboxIdsEqual(l.MessageID, message.ID)),
-    );
-    OverlayInlineEntityLinksOnDom(doc, bodyEl, activeLinks, ctx.BindEntityTrigger);
-    bubble.appendChild(bodyEl);
-  } else if (!hasAttachments) {
-    const bodyEl = CreateEl(doc, 'div', 'mj-inbox-chat-body');
-    bodyEl.dataset['testid'] = `inbox-chat-body-${message.ID}`;
-    if (sanitized.StrippedImageCount > 0 || sanitized.StrippedAttachmentTagCount > 0) {
+    if (sanitized.HasBodyContent) {
+      bodyEl.appendChild(sanitized.Fragment);
+      const activeLinks = ctx.AllLinks.filter(
+        (l) =>
+          l.State !== 'Dismissed' &&
+          l.State !== 'Retracted' &&
+          (!l.MessageID || InboxIdsEqual(l.MessageID, message.ID)),
+      );
+      OverlayInlineEntityLinksOnDom(doc, bodyEl, activeLinks, ctx.BindEntityTrigger);
+    }
+    if (hasStrippedMedia) {
       const placeholder = CreateEl(doc, 'span', 'mj-inbox-chat-media-placeholder');
       placeholder.dataset['testid'] = `inbox-chat-media-placeholder-${message.ID}`;
       const icon = CreateEl(
@@ -359,7 +358,7 @@ function buildChatBubble(
             : 'Attachment (view in source channel)';
       placeholder.append(icon, doc.createTextNode(label));
       bodyEl.appendChild(placeholder);
-    } else if (!sanitized.QuotedReply) {
+    } else if (!sanitized.HasBodyContent && !hasAttachments && !sanitized.QuotedReply) {
       bodyEl.appendChild(CreateEl(doc, 'span', 'mj-inbox-chat-empty-note', '(Empty message)'));
     }
     if (bodyEl.childNodes.length > 0) {

@@ -4286,7 +4286,8 @@
   .mj-inbox-chat-hover-pill {
     position: absolute;
     top: -16px;
-    right: 6px;
+    left: 0;
+    right: auto;
     z-index: var(--mj-z-dropdown);
     display: inline-flex;
     align-items: center;
@@ -4302,8 +4303,8 @@
   }
 
   .mj-inbox-chat-row[data-self='true'] .mj-inbox-chat-hover-pill {
-    right: auto;
-    left: 6px;
+    left: auto;
+    right: 0;
   }
 
   .mj-inbox-chat-row:hover .mj-inbox-chat-hover-pill,

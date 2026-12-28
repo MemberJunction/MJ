@@ -949,4 +949,212 @@ describe('Adversarial Security, Layout & UX Regressions (DOM Clobbering, Scroll,
     expect(elapsedMs).toBeLessThan(50);
     expect(h).toBeGreaterThanOrEqual(44);
   });
+
+  it('keeps chat editor enabled and focused during slow in-flight send so follow-up typing never drops focus to <body>, and restores draft/focus on failure or cancel (H1, L3)', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    let resolveSend!: (res: { Success: boolean; ThreadID: string; MessageID: string; OutboxState: 'Sent' | 'None'; ErrorMessage?: string }) => void;
+    const sendSpy = vi.fn(
+      () =>
+        new Promise<{ Success: boolean; ThreadID: string; MessageID: string; OutboxState: 'Sent' | 'None'; ErrorMessage?: string }>((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+
+    const ctrl = new MJInboxComposerController({
+      Thread: makeTeamsThread(),
+      Governance: makeGovernance(),
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      OnSendReply: sendSpy,
+    });
+    ctrl.Mount(host);
+
+    const surface = host.querySelector<HTMLElement & { value: string }>('[data-testid="inbox-composer-textarea"]')!;
+    surface.focus();
+    surface.value = 'On my way';
+    surface.dispatchEvent(new Event('input'));
+
+    // Trigger send via Enter while network request stays pending
+    const enterEvt = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    surface.dispatchEvent(enterEvt);
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+
+    // Editor MUST remain mounted, enabled, focused, and optimistically cleared while sending!
+    const liveSurface = host.querySelector<HTMLElement & { value: string }>('[data-testid="inbox-composer-textarea"]')!;
+    expect(liveSurface).toBe(surface);
+    expect(document.activeElement === liveSurface || liveSurface.contains(document.activeElement)).toBe(true);
+    expect(liveSurface.value).toBe('');
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.disabled).toBe(true);
+
+    // User immediately types follow-up while first send is still in flight -> preserved cleanly!
+    liveSurface.value = 'see you shortly';
+    liveSurface.dispatchEvent(new Event('input'));
+    resolveSend({ Success: true, ThreadID: 'thr-teams-icf', MessageID: 'sent-1', OutboxState: 'Sent' });
+    await flushMicrotasks();
+
+    expect(ctrl.GetDraftSnapshot()?.BodyPlainText).toBe('see you shortly');
+    expect(document.activeElement === liveSurface || liveSurface.contains(document.activeElement)).toBe(true);
+
+    // Send failure restores the optimistically cleared draft when editor is empty AND keeps focus
+    const failSend = vi.fn(async () => ({
+      Success: false,
+      OutboxState: 'None' as const,
+      ErrorMessage: 'Network timeout',
+    }));
+    ctrl.Update({ OnSendReply: failSend });
+    const surfaceBeforeFail = host.querySelector<HTMLElement & { value: string }>('[data-testid="inbox-composer-textarea"]')!;
+    surfaceBeforeFail.focus();
+    surfaceBeforeFail.value = 'Retry this message';
+    surfaceBeforeFail.dispatchEvent(new Event('input'));
+    surfaceBeforeFail.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flushMicrotasks();
+
+    expect(ctrl.GetDraftSnapshot()?.BodyPlainText).toBe('Retry this message');
+    const surfaceAfterFail = host.querySelector<HTMLElement>('[data-testid="inbox-composer-textarea"]')!;
+    expect(document.activeElement === surfaceAfterFail || surfaceAfterFail.contains(document.activeElement)).toBe(true);
+
+    // Expanded chat composer hides redundant Aa format toggle button (L3)
+    expect(host.querySelector('[data-testid="inbox-chat-format-toggle"]')).not.toBeNull();
+    ctrl.Update({ IsExpanded: true });
+    expect(host.querySelector('[data-testid="inbox-chat-format-toggle"]')).toBeNull();
+
+    ctrl.Destroy();
+  });
+
+  it('renders plain-text HTML tag mentions safely, preserves line breaks & inline runs in PlainTextSummary, shows media indicator alongside text, and preserves deep text (M4, M5, M8, L2)', () => {
+    // M4: Plain-text message (no BodyHTML) mentioning HTML tags MUST render as text, not "(Empty message)"
+    const plainTagRes = ParseAndSanitizeChatMessage(document, {
+      BodyHTML: '',
+      BodyPlainText: 'Wrap the header in a <div> and add a <br> after it',
+    });
+    expect(plainTagRes.HasBodyContent).toBe(true);
+    const h1 = document.createElement('div');
+    h1.appendChild(plainTagRes.Fragment);
+    expect(h1.textContent).toBe('Wrap the header in a <div> and add a <br> after it');
+    expect(h1.querySelector('div, br')).toBeNull();
+
+    // M5: PlainTextSummary preserves <br> and <li> newlines without breaking inline formatting onto new lines
+    const brRes = ParseAndSanitizeChatMessage(document, {
+      BodyHTML: '<p>Line one<br>Line two</p>',
+      BodyPlainText: '',
+    });
+    expect(brRes.PlainTextSummary).toBe('Line one\nLine two');
+
+    const listRes = ParseAndSanitizeChatMessage(document, {
+      BodyHTML: '<ul><li>Alpha</li><li>Beta</li></ul>',
+      BodyPlainText: '',
+    });
+    expect(listRes.PlainTextSummary).toBe('Alpha\nBeta');
+
+    const inlineRes = ParseAndSanitizeChatMessage(document, {
+      BodyHTML: '<p>Hello <strong>team</strong>, please review</p>',
+      BodyPlainText: '',
+    });
+    expect(inlineRes.PlainTextSummary).toBe('Hello team, please review');
+
+    // M8: Message with BOTH text and stripped <img> displays text AND media placeholder
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const mixedMsg = makeTeamsMessage({
+      ID: 'msg-mixed-media',
+      BodyHTML: '<p>See the booth layout chart:</p><img src="https://example.org/chart.png" />',
+      BodyPlainText: 'See the booth layout chart:',
+    });
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: makeTeamsThread({ Messages: [mixedMsg] }),
+    });
+    ctrl.Mount(host);
+    expect(host.querySelector('[data-testid="inbox-chat-body-msg-mixed-media"]')?.textContent).toContain(
+      'See the booth layout chart:',
+    );
+    expect(host.querySelector('[data-testid="inbox-chat-media-placeholder-msg-mixed-media"]')).not.toBeNull();
+    ctrl.Destroy();
+
+    // L2: Text nested >48 levels deep is preserved as plain text instead of vanishing
+    const deepHtml = `${'<div>'.repeat(55)}Deeply nested pavilion note${'</div>'.repeat(55)}`;
+    const deepRes = ParseAndSanitizeChatMessage(document, { BodyHTML: deepHtml, BodyPlainText: '' });
+    expect(deepRes.HasBodyContent).toBe(true);
+    const h2 = document.createElement('div');
+    h2.appendChild(deepRes.Fragment);
+    expect(h2.textContent).toContain('Deeply nested pavilion note');
+  });
+
+  it('runs in linear time on adversarial repeated open tags and ignores pretty-printed HTML indentation in email height estimation (M6, M7)', () => {
+    // M6: Linear time against 30,000 repeated unclosed tags
+    const t0 = performance.now();
+    ParseAndSanitizeChatMessage(document, {
+      BodyHTML: '<p><img src="x" /></p>',
+      BodyPlainText: '<p '.repeat(30_000),
+    });
+    EstimateSandboxedHtmlHeightPx('<hr '.repeat(30_000));
+    EstimateSandboxedHtmlHeightPx('<head>'.repeat(30_000));
+    expect(performance.now() - t0).toBeLessThan(250);
+
+    // M7: Pretty-printed 5-row HTML table is NOT inflated by source indentation newlines
+    const prettyTable = `<table>\n${Array.from(
+      { length: 5 },
+      (_, i) => `  <tr>\n    <td>Booth A${i + 1}</td>\n    <td>Confirmed</td>\n  </tr>`,
+    ).join('\n')}\n</table>`;
+    const tableHeight = EstimateSandboxedHtmlHeightPx(prettyTable);
+    expect(tableHeight).toBeGreaterThanOrEqual(120);
+    expect(tableHeight).toBeLessThan(260);
+  });
+
+  it('pins scroll window across the 20-message boundary when scrolled up and snaps to bottom for new self messages (M2, L1)', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const baseMs = Date.parse('2026-12-28T10:00:00.000Z');
+    const makeSeries = (count: number) =>
+      Array.from({ length: count }, (_, idx) =>
+        makeTeamsMessage({
+          ID: `pin-${idx + 1}`,
+          Direction: 'Inbound',
+          SenderName: 'Marcus Chen',
+          SenderAddress: 'marcus@cheese-federation.org',
+          SentOrReceivedAt: new Date(baseMs + idx * 60_000).toISOString(),
+          BodyHTML: `<p>Msg ${idx + 1}</p>`,
+          BodyPlainText: `Msg ${idx + 1}`,
+        }),
+      );
+
+    let mockScrollHeight = 1200;
+    const mockClientHeight = 500;
+    Object.defineProperty(host, 'scrollHeight', { configurable: true, get: () => mockScrollHeight });
+    Object.defineProperty(host, 'clientHeight', { configurable: true, get: () => mockClientHeight });
+
+    // Start at exactly 20 messages (not yet truncated), scroll up to top, then receive 1 inbound message -> 21
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: makeTeamsThread({ Messages: makeSeries(20), MessageCount: 20 }),
+      CurrentUserAddress: 'claire@cheese-federation.org',
+    });
+    ctrl.Mount(host);
+    host.scrollTop = 50; // scrolled up while reading pin-1
+    mockScrollHeight = 1260;
+
+    ctrl.Update({ Thread: makeTeamsThread({ Messages: makeSeries(21), MessageCount: 21 }) });
+    // M2: pin-1 MUST NOT be evicted! All 21 rows remain visible so scroll stays pinned
+    expect(host.querySelectorAll('.mj-inbox-chat-row')).toHaveLength(21);
+    expect(host.querySelector('[data-testid="inbox-msg-pin-1"]')).not.toBeNull();
+    expect(host.scrollTop).toBe(50);
+
+    // L1: User sends their own outbound message while scrolled up -> MUST snap to bottom!
+    const withSelfSent = [
+      ...makeSeries(21),
+      makeTeamsMessage({
+        ID: 'pin-self-22',
+        Direction: 'Outbound',
+        SenderName: 'Claire Dubois',
+        SenderAddress: 'claire@cheese-federation.org',
+        SentOrReceivedAt: new Date(baseMs + 22 * 60_000).toISOString(),
+        BodyHTML: '<p>Just sent this!</p>',
+        BodyPlainText: 'Just sent this!',
+      }),
+    ];
+    mockScrollHeight = 1320;
+    ctrl.Update({ Thread: makeTeamsThread({ Messages: withSelfSent, MessageCount: 22 }) });
+    expect(host.scrollTop).toBe(1320);
+
+    ctrl.Destroy();
+  });
 });

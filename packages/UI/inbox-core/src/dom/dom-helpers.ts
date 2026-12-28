@@ -150,25 +150,97 @@ function stripHtmlCommentsLinear(html: string): string {
 }
 
 /**
+ * Strip a paired HTML tag subtree (`head`, `style`, `script`) in strictly linear `O(n)` time
+ * so repeated unclosed opening tags (`<head><head>...`) can never trigger quadratic regex backtracking.
+ */
+function stripTagSubtreeLinear(html: string, tagName: string): string {
+  const lower = html.toLowerCase();
+  const openNeedle = `<${tagName}`;
+  const closeNeedle = `</${tagName}`;
+  let out = '';
+  let pos = 0;
+  while (pos < html.length) {
+    const start = lower.indexOf(openNeedle, pos);
+    if (start < 0) {
+      out += html.slice(pos);
+      break;
+    }
+    const afterName = lower[start + openNeedle.length] ?? '';
+    // Ensure word boundary after tag name (`<head>`, `<head `, `<head\n`, `<head/`), not `<header>`.
+    if (afterName && !/[\s/>]/.test(afterName)) {
+      out += html.slice(pos, start + openNeedle.length);
+      pos = start + openNeedle.length;
+      continue;
+    }
+    const openEnd = html.indexOf('>', start + openNeedle.length);
+    if (openEnd < 0) {
+      out += html.slice(pos);
+      break;
+    }
+    const closeStart = lower.indexOf(closeNeedle, openEnd + 1);
+    if (closeStart < 0) {
+      // No closing tag exists anywhere in the remainder of the string — stop in strictly O(n) time.
+      out += html.slice(pos);
+      break;
+    }
+    const closeEnd = html.indexOf('>', closeStart + closeNeedle.length);
+    out += html.slice(pos, start);
+    pos = closeEnd < 0 ? html.length : closeEnd + 1;
+  }
+  return out;
+}
+
+/**
+ * Collapse source HTML indentation/newlines into single spaces while keeping `<pre>` blocks intact,
+ * so pretty-printed HTML (e.g. multi-line formatted tables) does not inflate estimated visual line counts.
+ */
+function collapseSourceWhitespaceOutsidePre(html: string): string {
+  const lower = html.toLowerCase();
+  if (!lower.includes('<pre')) {
+    return html.replace(/\s+/g, ' ');
+  }
+  let out = '';
+  let pos = 0;
+  while (pos < html.length) {
+    const preStart = lower.indexOf('<pre', pos);
+    if (preStart < 0) {
+      out += html.slice(pos).replace(/\s+/g, ' ');
+      break;
+    }
+    out += html.slice(pos, preStart).replace(/\s+/g, ' ');
+    const preClose = lower.indexOf('</pre>', preStart);
+    if (preClose < 0) {
+      out += html.slice(preStart);
+      break;
+    }
+    out += html.slice(preStart, preClose + 6);
+    pos = preClose + 6;
+  }
+  return out;
+}
+
+/**
  * Estimate a tight, non-clipping pixel height for a sandboxed HTML email iframe.
- * Strips `<head>`, `<style>`, `<script>`, and HTML comments (linearly) while preserving
- * internal blank lines (`<br><br>`, `<p>&nbsp;</p>`), headings (`h1`-`h6`), and `<hr>`
- * so 1-line HTML emails stay tight (`~46-50px`) without clipping multi-block HTML emails.
+ * Strips `<head>`, `<style>`, `<script>`, and HTML comments in linear `O(n)` time, collapses
+ * raw HTML source indentation before converting HTML line breaks (`<br>`, `</p>`, `</tr>`, `<hr>`, etc.),
+ * and preserves intentional internal blank lines, headings (`h1`-`h6`), and `<hr>` dividers.
  */
 export function EstimateSandboxedHtmlHeightPx(rawHtml: string): number {
-  const withoutMetadata = stripHtmlCommentsLinear(rawHtml)
-    .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, '')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+  let withoutMetadata = stripHtmlCommentsLinear(rawHtml);
+  withoutMetadata = stripTagSubtreeLinear(withoutMetadata, 'head');
+  withoutMetadata = stripTagSubtreeLinear(withoutMetadata, 'style');
+  withoutMetadata = stripTagSubtreeLinear(withoutMetadata, 'script');
+
   const imgCount = (withoutMetadata.match(/<\s*img\b/gi) ?? []).length;
   const trCount = (withoutMetadata.match(/<\s*tr\b/gi) ?? []).length;
   const headingCount = (withoutMetadata.match(/<\s*h[1-6]\b/gi) ?? []).length;
   const hrCount = (withoutMetadata.match(/<\s*hr\b/gi) ?? []).length;
-  const withBreaks = withoutMetadata
-    .replace(/<\s*br\s*\/?>/gi, '\n')
-    .replace(/<\/\s*(p|div|li|tr|h[1-6]|blockquote|section|article)\s*>/gi, '\n')
-    .replace(/<\s*hr\b[^>]*\/?>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
+  const normalizedSource = collapseSourceWhitespaceOutsidePre(withoutMetadata);
+  const withBreaks = normalizedSource
+    .replace(/<\s*br\b[^<>]*\/?>/gi, '\n')
+    .replace(/<\/\s*(?:p|div|li|tr|h[1-6]|blockquote|section|article)\s*>/gi, '\n')
+    .replace(/<\s*hr\b[^<>]*\/?>/gi, '\n')
+    .replace(/<[^<>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ');
   const rawLines = withBreaks.split(/\r?\n/);
 

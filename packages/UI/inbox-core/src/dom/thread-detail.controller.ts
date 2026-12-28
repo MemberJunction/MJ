@@ -17,6 +17,7 @@ import {
 import {
   CHAT_LOAD_EARLIER_PAGE_SIZE,
   DEFAULT_CHAT_INITIAL_VISIBLE_COUNT,
+  IsChatMessageFromSelf,
   IsChatStreamThread,
 } from '../engines/chat-stream.engine.js';
 import { ComputeInboxThreadDetailFingerprint } from '../engines/fingerprint.engine.js';
@@ -598,26 +599,42 @@ export class MJInboxThreadDetailController {
     }
 
     const isChatMode = IsChatStreamThread(thread);
-    const visibleChatMessagesCount = isChatMode
-      ? thread.Messages.filter((m) => !this.isHiddenRestoredUndoMessage(m)).length
-      : 0;
+    const visibleChatMessages = isChatMode
+      ? thread.Messages.filter((m) => !this.isHiddenRestoredUndoMessage(m))
+      : [];
+    const visibleChatMessagesCount = visibleChatMessages.length;
+    const latestChatMsg =
+      visibleChatMessagesCount > 0 ? visibleChatMessages[visibleChatMessagesCount - 1]! : null;
+    const latestChatIsFromSelf =
+      latestChatMsg !== null &&
+      IsChatMessageFromSelf(
+        latestChatMsg,
+        this.options.CurrentUserAddress,
+        this.options.AccountAddress,
+        thread.Participants,
+      );
 
-    // Pin the top of the loaded chat window when new messages arrive while the user is reading history
-    // above the bottom, so newly appended messages never evict top items and jump scroll position (M7).
+    // Pin the top of the loaded chat window when incoming messages from others arrive while the user
+    // is reading history above the bottom, including when crossing the initial 20-message boundary.
     if (
       isChatMode &&
       !threadChanged &&
       InboxIdsEqual(this.lastScrolledChatThreadId, thread.ID) &&
       !wasNearBottom &&
+      !latestChatIsFromSelf &&
       this.lastChatMessageCount > 0 &&
       visibleChatMessagesCount > this.lastChatMessageCount
     ) {
       const threadKey = thread.ID.toLowerCase();
       const currentVisible =
         this.chatVisibleCountByThread.get(threadKey) ?? DEFAULT_CHAT_INITIAL_VISIBLE_COUNT;
-      if (this.lastChatMessageCount > currentVisible) {
+      if (visibleChatMessagesCount > currentVisible) {
         const delta = visibleChatMessagesCount - this.lastChatMessageCount;
-        this.chatVisibleCountByThread.set(threadKey, currentVisible + delta);
+        const pinnedVisible = Math.max(
+          currentVisible,
+          Math.min(this.lastChatMessageCount, currentVisible) + delta,
+        );
+        this.chatVisibleCountByThread.set(threadKey, pinnedVisible);
       }
     }
 
@@ -636,6 +653,7 @@ export class MJInboxThreadDetailController {
       thread,
       isChatMode,
       visibleChatMessagesCount,
+      latestChatIsFromSelf,
       threadChanged,
       prevScrollTop,
       wasNearBottom,
@@ -646,7 +664,9 @@ export class MJInboxThreadDetailController {
       const focusTarget = this.contentHostEl.querySelector<HTMLElement>(
         `[data-testid="${targetId}"]`,
       );
-      focusTarget?.focus();
+      // Prevent scrolling to top when restoring focus on "Load earlier", which would jump reading position
+      // and immediately fire the top scroll-up auto-loader for a second page.
+      focusTarget?.focus({ preventScroll: true });
     }
     if (
       !this.isExpandingInspectorFromPill &&
@@ -676,6 +696,7 @@ export class MJInboxThreadDetailController {
     thread: InboxThreadModel,
     isChatMode: boolean,
     visibleChatMessagesCount: number,
+    latestChatIsFromSelf: boolean,
     threadChanged: boolean,
     prevScrollTop: number,
     wasNearBottom: boolean,
@@ -706,7 +727,7 @@ export class MJInboxThreadDetailController {
       const newMessagesArrived = visibleChatMessagesCount > this.lastChatMessageCount;
       this.lastScrolledChatThreadId = thread.ID;
       this.lastChatMessageCount = visibleChatMessagesCount;
-      if (isInitialChatOpen || (newMessagesArrived && wasNearBottom)) {
+      if (isInitialChatOpen || (newMessagesArrived && (wasNearBottom || latestChatIsFromSelf))) {
         scrollEl.scrollTop = scrollEl.scrollHeight;
         this.pendingInitialChatBottomSnap = true;
       } else {
