@@ -1140,4 +1140,186 @@ describe('Real PipelineExecutor seam — execution evidence vs attempted forbidd
         expect(HasExecutedActionMatchingAny(records, COSL1_EXPECTED_BRIEFING_TOOLS)).toBe(false);
         expect(() => AssertNoForbiddenRawTools(records, 'COSL1')).toThrow(/Execute Ad-Hoc SQL/i);
     });
+
+    it('matches PipelineExecutor stage precedence when a stage carries both tool and map/let keys', async () => {
+        let sqlCalls = 0;
+        let briefingCalls = 0;
+        let rhythmCalls = 0;
+        const registry = makeRegistry([
+            makeStubInvocable('Execute Ad-Hoc SQL', () => {
+                sqlCalls++;
+                return { output: [{ ok: 1 }], success: true, logId: LOG_SQL };
+            }),
+            makeStubInvocable('Assemble My Briefing', () => {
+                briefingCalls++;
+                return { output: { health: 'On Track' }, success: true, logId: LOG_BRIEFING };
+            }),
+            makeStubInvocable('List Available Rhythms', () => {
+                rhythmCalls++;
+                return { output: [], success: true, logId: LOG_CONTEXT_TURN1 };
+            }),
+        ]);
+
+        // Case 1: { tool: 'Execute Ad-Hoc SQL', with: {}, map: {} } — real executor runs `tool` first.
+        const { Step: sqlWithMapStep, Result: sqlWithMapRes } = await runRealPipelineIntoStep(registry, [
+            { tool: 'Execute Ad-Hoc SQL', with: {}, map: {} },
+        ]);
+        expect(sqlWithMapRes.success).toBe(true);
+        expect(sqlCalls).toBe(1);
+        expect(sqlWithMapRes.steps[0]?.providerKind).toBe('Action');
+        expect(sqlWithMapRes.steps[0]?.logRef.actionExecutionLogId).toBe(LOG_SQL);
+
+        const unpackedSqlWithMap = UnpackPipelineStepActions(sqlWithMapStep);
+        expect(unpackedSqlWithMap).toHaveLength(1);
+        expect(unpackedSqlWithMap?.[0]).toMatchObject({
+            ActionName: 'Execute Ad-Hoc SQL',
+            ActionExecutionLogID: LOG_SQL,
+            Executed: true,
+            Success: true,
+        });
+
+        mockDatabase([sqlWithMapStep], [
+            { ID: LOG_SQL, Action: 'Execute Ad-Hoc SQL', ResultCode: 'SUCCESS', Message: 'rows' },
+        ]);
+        const sqlWithMapRecords = await CollectRunActionRecords(RUN_ID, MOCK_USER, MOCK_PROVIDER);
+        expect(FindForbiddenRawTools(sqlWithMapRecords).map((r) => r.ActionName)).toEqual(['Execute Ad-Hoc SQL']);
+        expect(() => AssertNoForbiddenRawTools(sqlWithMapRecords, 'COSL1')).toThrow(/Execute Ad-Hoc SQL/i);
+
+        // Case 2: { tool: 'Assemble My Briefing', with: {}, let: { name, value } } — real executor runs `tool` and ignores `let`.
+        const { Step: briefingWithLetStep, Result: briefingWithLetRes } = await runRealPipelineIntoStep(registry, [
+            {
+                tool: 'Assemble My Briefing',
+                with: {},
+                let: {
+                    name: 'ignored',
+                    value: [{ tool: 'List Available Rhythms', with: {} }],
+                },
+            },
+        ]);
+        expect(briefingWithLetRes.success).toBe(true);
+        expect(briefingCalls).toBe(1);
+        expect(rhythmCalls).toBe(0);
+
+        const unpackedBriefingWithLet = UnpackPipelineStepActions(briefingWithLetStep);
+        expect(unpackedBriefingWithLet).toHaveLength(1);
+        expect(unpackedBriefingWithLet?.[0]).toMatchObject({
+            ActionName: 'Assemble My Briefing',
+            ActionExecutionLogID: LOG_BRIEFING,
+            Executed: true,
+            Success: true,
+        });
+
+        vi.restoreAllMocks();
+        mockDatabase([briefingWithLetStep], [
+            { ID: LOG_BRIEFING, Action: 'Assemble My Briefing', ResultCode: 'SUCCESS', Message: 'briefing' },
+        ]);
+        const briefingWithLetRecords = await CollectRunActionRecords(RUN_ID, MOCK_USER, MOCK_PROVIDER);
+        expect(HasExecutedActionMatchingAny(briefingWithLetRecords, COSL1_EXPECTED_BRIEFING_TOOLS)).toBe(true);
+        expect(() => AssertNoForbiddenRawTools(briefingWithLetRecords, 'COSL1')).not.toThrow();
+
+        // Case 3: Unregistered forbidden tool paired with `map` — executor fails with providerKind='Transform',
+        // no log ID, and never enters `map`; unpacker must still catch the forbidden tool and ignore `map`.
+        const restrictedRegistry = makeRegistry([
+            makeStubInvocable('Assemble My Briefing', () => {
+                briefingCalls++;
+                return { output: { health: 'On Track' }, success: true, logId: LOG_BRIEFING };
+            }),
+        ]);
+        const { Step: unknownSqlWithMapStep, Result: unknownSqlWithMapRes } = await runRealPipelineIntoStep(
+            restrictedRegistry,
+            [
+                {
+                    tool: 'Execute Ad-Hoc SQL',
+                    with: { SQL: 'SELECT 1' },
+                    map: { as: 'row', do: [{ tool: 'Assemble My Briefing', with: {} }] },
+                },
+            ],
+        );
+        expect(unknownSqlWithMapRes.success).toBe(false);
+        expect(unknownSqlWithMapRes.steps[0]?.providerKind).toBe('Transform');
+        expect(briefingCalls).toBe(1);
+
+        const unpackedUnknownSql = UnpackPipelineStepActions(unknownSqlWithMapStep);
+        expect(unpackedUnknownSql).toHaveLength(1);
+        expect(unpackedUnknownSql?.[0]).toMatchObject({
+            ActionName: 'Execute Ad-Hoc SQL',
+            Executed: false,
+            Success: false,
+        });
+
+        vi.restoreAllMocks();
+        mockDatabase([unknownSqlWithMapStep]);
+        const unknownSqlRecords = await CollectRunActionRecords(RUN_ID, MOCK_USER, MOCK_PROVIDER);
+        expect(HasExecutedActionMatchingAny(unknownSqlRecords, COSL1_EXPECTED_BRIEFING_TOOLS)).toBe(false);
+        expect(() => AssertNoForbiddenRawTools(unknownSqlRecords, 'COSL1')).toThrow(/Execute Ad-Hoc SQL/i);
+
+        // Case 4: Nested mixed-verb stage inside `let` AND malformed `map` paired with `let` —
+        // dead `let` branches that PipelineExecutor never executed must not falsely satisfy COSL1.
+        const { Step: nestedMixedLetStep, Result: nestedMixedLetRes } = await runRealPipelineIntoStep(registry, [
+            {
+                let: {
+                    name: 'outer',
+                    value: [
+                        {
+                            tool: 'List Available Rhythms',
+                            with: {},
+                            let: {
+                                name: 'dead',
+                                value: [{ tool: 'Assemble My Briefing', with: {} }],
+                            },
+                        },
+                    ],
+                },
+            },
+        ]);
+        expect(nestedMixedLetRes.success).toBe(true);
+        expect(rhythmCalls).toBe(1);
+        expect(briefingCalls).toBe(1);
+
+        const unpackedNestedMixed = UnpackPipelineStepActions(nestedMixedLetStep);
+        expect(unpackedNestedMixed?.map((a) => ({ Name: a.ActionName, Executed: a.Executed }))).toEqual([
+            { Name: 'List Available Rhythms', Executed: true },
+        ]);
+
+        const { Step: mapNullWithLetStep, Result: mapNullWithLetRes } = await runRealPipelineIntoStep(registry, [
+            {
+                map: null,
+                let: {
+                    name: 'dead',
+                    value: [{ tool: 'Assemble My Briefing', with: {} }],
+                },
+            },
+        ]);
+        expect(mapNullWithLetRes.success).toBe(false);
+        expect(briefingCalls).toBe(1);
+        expect(UnpackPipelineStepActions(mapNullWithLetStep)).toEqual([]);
+
+        // Case 5: Output-only step (InputData omitted) with Action/ArtifactTool providerKind or log ID
+        // is never dropped as a control stage even if toolName looks like map/let.
+        const outputOnlyCapability = UnpackPipelineStepActions({
+            StepType: 'Tool',
+            StepName: 'Pipeline: 1 step(s)',
+            Status: 'Completed',
+            InputData: null,
+            OutputData: JSON.stringify({
+                success: true,
+                steps: [
+                    {
+                        index: 0,
+                        toolName: 'map',
+                        providerKind: 'Action',
+                        success: true,
+                        logRef: { providerKind: 'Action', actionExecutionLogId: LOG_BRIEFING },
+                    },
+                ],
+            }),
+        });
+        expect(outputOnlyCapability).toHaveLength(1);
+        expect(outputOnlyCapability?.[0]).toMatchObject({
+            ActionName: 'map',
+            ActionExecutionLogID: LOG_BRIEFING,
+            Executed: true,
+            Success: true,
+        });
+    });
 });

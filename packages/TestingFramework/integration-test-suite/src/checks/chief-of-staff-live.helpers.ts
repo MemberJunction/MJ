@@ -331,6 +331,65 @@ function resolveLetExecutionState(
     return { Executed: executed, Success: false };
 }
 
+function extractToolActionsFromSingleStage(
+    stage: Record<string, unknown>,
+    defaultSuccess: boolean,
+    defaultExecuted: ActionExecutionState,
+    nestedMapExecuted: ActionExecutionState,
+    defaultSummary: string,
+): UnpackedPipelineAction[] {
+    // Mirror PipelineExecutor.runStage precedence: tool -> map -> let -> graphExpand -> operator.
+    if ('tool' in stage) {
+        const toolName = readNonEmptyString(stage.tool);
+        if (!toolName) {
+            return [];
+        }
+        return [
+            {
+                ActionName: toolName,
+                ActionExecutionLogID: null,
+                Success: defaultSuccess,
+                Executed: defaultExecuted,
+                OutputSummary: defaultSummary,
+            },
+        ];
+    }
+    if ('map' in stage) {
+        if (isPlainRecord(stage.map) && Array.isArray(stage.map.do)) {
+            return extractToolActionsFromStages(
+                stage.map.do.filter(isPlainRecord),
+                false,
+                nestedMapExecuted,
+                defaultSummary,
+            );
+        }
+        return [];
+    }
+    if ('let' in stage) {
+        if (isPlainRecord(stage.let) && Array.isArray(stage.let.value)) {
+            return extractToolActionsFromStages(
+                stage.let.value.filter(isPlainRecord),
+                defaultSuccess,
+                defaultExecuted,
+                defaultSummary,
+            );
+        }
+        return [];
+    }
+    if ('graphExpand' in stage || stage.stageType === 'graphExpand') {
+        return [];
+    }
+    if (Array.isArray(stage.steps)) {
+        return extractToolActionsFromStages(
+            stage.steps.filter(isPlainRecord),
+            defaultSuccess,
+            defaultExecuted,
+            defaultSummary,
+        );
+    }
+    return [];
+}
+
 function extractToolActionsFromStages(
     stages: readonly Record<string, unknown>[],
     defaultSuccess: boolean,
@@ -343,46 +402,15 @@ function extractToolActionsFromStages(
     const nestedMapExecuted: ActionExecutionState = defaultExecuted === false ? false : 'unknown';
 
     for (const stage of stages) {
-        const toolName = readNonEmptyString(stage.tool);
-        if (toolName) {
-            results.push({
-                ActionName: toolName,
-                ActionExecutionLogID: null,
-                Success: defaultSuccess,
-                Executed: defaultExecuted,
-                OutputSummary: defaultSummary,
-            });
-        }
-        if (isPlainRecord(stage.map) && Array.isArray(stage.map.do)) {
-            results.push(
-                ...extractToolActionsFromStages(
-                    stage.map.do.filter(isPlainRecord),
-                    false,
-                    nestedMapExecuted,
-                    defaultSummary,
-                ),
-            );
-        }
-        if (isPlainRecord(stage.let) && Array.isArray(stage.let.value)) {
-            results.push(
-                ...extractToolActionsFromStages(
-                    stage.let.value.filter(isPlainRecord),
-                    defaultSuccess,
-                    defaultExecuted,
-                    defaultSummary,
-                ),
-            );
-        }
-        if (Array.isArray(stage.steps)) {
-            results.push(
-                ...extractToolActionsFromStages(
-                    stage.steps.filter(isPlainRecord),
-                    defaultSuccess,
-                    defaultExecuted,
-                    defaultSummary,
-                ),
-            );
-        }
+        results.push(
+            ...extractToolActionsFromSingleStage(
+                stage,
+                defaultSuccess,
+                defaultExecuted,
+                nestedMapExecuted,
+                defaultSummary,
+            ),
+        );
     }
     return results;
 }
@@ -396,7 +424,17 @@ function buildPipelineStageSummary(outStep: RawPipelineOutputStep): string {
 }
 
 function isControlStage(outStep: RawPipelineOutputStep, inStage: Record<string, unknown> | null): boolean {
-    if (inStage && (isPlainRecord(inStage.map) || isPlainRecord(inStage.let))) {
+    if (
+        outStep.ProviderKind === 'Action' ||
+        outStep.ProviderKind === 'ArtifactTool' ||
+        outStep.ActionExecutionLogID !== null
+    ) {
+        return false;
+    }
+    if (inStage && 'tool' in inStage) {
+        return false;
+    }
+    if (inStage && ('map' in inStage || 'let' in inStage)) {
         return true;
     }
     return /^(?:map(?:\(\d+\))?|let(?:\s+.+)?)$/i.test(outStep.ToolName);
@@ -408,12 +446,18 @@ function unpackControlStage(
     stepSucceeded: boolean,
 ): UnpackedPipelineAction[] {
     const stageSummary = buildPipelineStageSummary(outStep);
-    if (isPlainRecord(inStage.map)) {
+    if ('map' in inStage) {
+        if (!isPlainRecord(inStage.map)) {
+            return [];
+        }
         const state = resolveMapExecutionState(outStep, stepSucceeded);
         const subStages = Array.isArray(inStage.map.do) ? inStage.map.do.filter(isPlainRecord) : [];
         return extractToolActionsFromStages(subStages, state.Success, state.Executed, stageSummary);
     }
-    if (isPlainRecord(inStage.let)) {
+    if ('let' in inStage) {
+        if (!isPlainRecord(inStage.let)) {
+            return [];
+        }
         const state = resolveLetExecutionState(outStep, stepSucceeded);
         const subStages = Array.isArray(inStage.let.value) ? inStage.let.value.filter(isPlainRecord) : [];
         return extractToolActionsFromStages(subStages, state.Success, state.Executed, stageSummary);
