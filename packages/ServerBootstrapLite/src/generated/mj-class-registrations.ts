@@ -300,7 +300,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (671 classes)
+// @memberjunction/core-entities (672 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -464,6 +464,7 @@ import {
     MJArtifactGuestShareLinkEntity,
     MJArtifactPermissionEntity,
     MJArtifactPermissionEntityExtended,
+    MJArtifactRenditionEntity,
     MJArtifactTypeEntity,
     MJArtifactUseEntity,
     MJArtifactVersionAttributeEntity,
@@ -2400,6 +2401,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJArtifactGuestShareLinkEntity,
     MJArtifactPermissionEntity,
     MJArtifactPermissionEntityExtended,
+    MJArtifactRenditionEntity,
     MJArtifactTypeEntity,
     MJArtifactUseEntity,
     MJArtifactVersionAttributeEntity,
@@ -2512,11 +2514,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJDashboardPermissionEntityExtended,
     MJDashboardUserPreferenceEntity,
     MJDashboardUserStateEntity,
-    MJDataContextEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJDataContextEntity,
     MJDataContextItemEntity,
     MJDatasetEntity,
     MJDatasetItemEntity,
@@ -2716,11 +2718,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
     MJProjectEntity,
-    MJProjectEntityExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJProjectEntityExtended,
     MJPublicEndpointEntity,
     MJPublicLinkEntity,
     MJQueryCategoryEntity,
@@ -2920,11 +2922,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJActionEntityExtended,
     MJEntityActionEntityExtended,
     LoopbackBridge,
-    OpenAISipBridge,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    OpenAISipBridge,
     MJAIAgentEntityExtended,
     MJAIAgentRunEntityExtended,
     MJAIAgentRunStepEntityExtended,
@@ -3124,11 +3126,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetQuickBooksAccountBalancesAction,
     GetQuickBooksDimensionsAction,
     GetQuickBooksGLCodesAction,
-    GetQuickBooksTransactionsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    GetQuickBooksTransactionsAction,
     GetSalesInvoicesAction,
     GetVendorBillsAction,
     AttachedFileTranscriptSource,
@@ -3328,11 +3330,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
     MaterializationRefreshScheduledJobDriver,
-    NotetakerAudioRetentionJanitorDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
     ScheduledJobEngineTelemetryStatus,
@@ -3532,11 +3534,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CheckUserPermissionAction,
     CloneRecordAction,
     CloneRecordsAction,
-    ColorConverterAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    ColorConverterAction,
     ComposeListsAction,
     ConditionalAction,
     ConfigureAgentUserPolicyAction,
@@ -3736,11 +3738,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     SummarizeContentAction,
     SyncMCPToolsAction,
     SyncMeetingRecordingsAction,
-    TavilySearchAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    TavilySearchAction,
     TeamsWebhookAction,
     TestMCPConnectionAction,
     TestRuntimeActionAction,
@@ -3877,7 +3879,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1717;
+export const CLASS_REGISTRATIONS_COUNT = 1718;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

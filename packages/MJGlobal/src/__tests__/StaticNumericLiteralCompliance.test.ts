@@ -252,7 +252,6 @@ const UNDOCUMENTED_STATIC_NUMERIC_BASELINE: Record<string, number> = {
     'AI/VideoStudio/Engine/src/render/fake-render-driver.ts': 3,
     'AI/VideoStudio/Engine/src/render/local-worker-render-driver.ts': 1,
     'AI/VideoStudio/Engine/src/review/critic-input.ts': 1,
-    'AI/VideoStudio/Engine/src/storage.ts': 1,
     'Actions/ApolloEnrichment/src/accounts.ts': 1,
     'Actions/ApolloEnrichment/src/people/ApolloPeopleClient.ts': 2,
     'Actions/BizApps/FormBuilders/src/shared/file-content-processor.ts': 1,

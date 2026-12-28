@@ -343,7 +343,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (671 classes)
+// @memberjunction/core-entities (672 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -507,6 +507,7 @@ import {
     MJArtifactGuestShareLinkEntity,
     MJArtifactPermissionEntity,
     MJArtifactPermissionEntityExtended,
+    MJArtifactRenditionEntity,
     MJArtifactTypeEntity,
     MJArtifactUseEntity,
     MJArtifactVersionAttributeEntity,
@@ -2948,6 +2949,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJArtifactGuestShareLinkEntity,
     MJArtifactPermissionEntity,
     MJArtifactPermissionEntityExtended,
+    MJArtifactRenditionEntity,
     MJArtifactTypeEntity,
     MJArtifactUseEntity,
     MJArtifactVersionAttributeEntity,
@@ -3045,11 +3047,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJConversationEntity,
     MJConversationSkillEntity,
     MJConversationTypeEntity,
-    MJConversationWidgetInstanceEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJConversationWidgetInstanceEntity,
     MJCountryEntity,
     MJCredentialCategoryEntity,
     MJCredentialEntity,
@@ -3249,11 +3251,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJOAuthAuthorizationStateEntity,
     MJOAuthClientRegistrationEntity,
     MJOAuthTokenEntity,
-    MJOpenAppDependencyEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJOpenAppDependencyEntity,
     MJOpenAppEntity,
     MJOpenAppInstallHistoryEntity,
     MJOutputDeliveryTypeEntity,
@@ -3453,11 +3455,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJvwLatestFeatureValuesEntity,
     NoteLineageEdgeProvider,
     ParentArtifactPermissionDelegate,
-    ProposalLineageEdgeProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    ProposalLineageEdgeProvider,
     QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
@@ -3657,11 +3659,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SnowflakeExternalDataSourceDriver,
     SQLServerExternalDataSourceDriver,
     MJFeaturePipelineVersionEntityExtended,
-    MJRecordProcessEntityExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    MJRecordProcessEntityExtended,
     GeocodioGeocodingProvider,
     GoogleGeocodingProvider,
     HereGeocodingProvider,
@@ -3861,11 +3863,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     InteractiveComponentChannelServer,
     JSONToolLibrary,
     LimitsGetDiagnosticsServerOperation,
-    LimitsPauseRunServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    LimitsPauseRunServerOperation,
     LimitsResumePausedRunServerOperation,
     LoopAgentType,
     MJAIAgentRequestEntityServer,
@@ -4065,11 +4067,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentTypeEntityServer,
     MJAIAgentUserPolicyCommunicationChannelEntityServer,
     MJAIAgentUserPolicyEntityServer,
-    MJAIBridgeAgentIdentityEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJAIBridgeAgentIdentityEntityServer,
     MJAIBridgeProviderChannelEntityServer,
     MJAIBridgeProviderEntityServer,
     MJAIPromptEntityServer,
@@ -4269,11 +4271,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioTrainModelAction,
     PredictiveStudioTrainModelServerOperation,
     PredictiveStudioWithdrawScoringBindingServerOperation,
-    ProfilePredictionTargetAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    ProfilePredictionTargetAction,
     IntegrationTestDriver,
     AssignLearningPathAction,
     AuthorizationHeldPredicate,
@@ -4473,11 +4475,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     PDFExtractorAction,
     ParallelExecuteAction,
     PasswordStrengthAction,
-    PerplexitySearchAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    PerplexitySearchAction,
     PostalCodeLookupAction,
     PrepareOutboundCallBriefAction,
     PreviewDocumentAction,
@@ -4677,11 +4679,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CommsSimulateComplianceGateServerOperation,
     CommsTransitionPrincipalPreferenceServerOperation,
     CommsVerifySendingDomainServerOperation,
-    CommunicationSubscriptionRenewalDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
     CreatePageFromBriefAction,
     EngagementIngestWorkHandler,
@@ -4745,7 +4747,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2042;
+export const CLASS_REGISTRATIONS_COUNT = 2043;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

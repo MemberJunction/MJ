@@ -1,13 +1,40 @@
 /**
  * @fileoverview Shared file storage helper for MemberJunction Video Studio Engine.
  *
+ * Supports:
+ * - Bounded in-process ephemeral file storage (`inline:<uuid>`) when no persistent
+ *   `FileStorageAccount` resolves during a run.
+ * - Direct MJ Storage uploads (`StoreFile`) and reads (`ReadStoredFile`, `ReadStoredFileWithType`).
+ * - Idempotent file-to-record linking (`LinkStoredFileToEntityRecord`) via
+ *   `MJ: File Entity Record Links` to attach primary media and sidecars (posters, captions,
+ *   waveform peaks, masks) to `MJ: Artifacts` or `MJ: Artifact Renditions`.
+ * - Trusted system-user upload + record-link elevation (`UseTrustedSystemUpload`) strictly
+ *   after caller authorization on the owning record and storage account, allowing `UI`-only
+ *   users (who lack direct `CanCreate` on `MJ: Files` / `MJ: File Entity Record Links`) to
+ *   persist >2 MiB media without hitting inline base64 limits.
+ *
  * @module @memberjunction/video-studio
  */
 
 import { randomUUID } from 'node:crypto';
-import { IMetadataProvider, IRunViewProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, IsValidUUID } from '@memberjunction/global';
-import { FileStorageEngine, StorageFileLocation } from '@memberjunction/storage';
+import {
+    CompositeKey,
+    EntityInfo,
+    IMetadataProvider,
+    IRunViewProvider,
+    LogError,
+    Metadata,
+    RunView,
+    UserInfo,
+    WellKnownUserSource,
+} from '@memberjunction/core';
+import {
+    ArtifactPermissionEngine,
+    MJArtifactRenditionEntity,
+    MJFileEntityRecordLinkEntity,
+} from '@memberjunction/core-entities';
+import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { FileStorageEngine, StorageAccessEvaluator, StorageFileLocation } from '@memberjunction/storage';
 
 /**
  * Prefix applied to ephemeral in-process file identifiers minted when no
@@ -15,7 +42,14 @@ import { FileStorageEngine, StorageFileLocation } from '@memberjunction/storage'
  */
 export const INLINE_EPHEMERAL_FILE_PREFIX = 'inline:' as const;
 
+/** Bounded in-process fallback store ceiling for ephemeral inline media blobs when no storage account is configured. */
 const MAX_EPHEMERAL_FILES = 256;
+
+/** Entities that may never be targeted as arbitrary record-link owners. */
+const BLOCKED_RECORD_LINK_ENTITY_NAMES = new Set<string>([
+    'mj: files',
+    'mj: file entity record links',
+]);
 
 /**
  * Metadata and content stored in the bounded in-process ephemeral file store.
@@ -94,6 +128,29 @@ export function GetEphemeralFileMetadata(
 }
 
 /**
+ * Input parameters for {@link LinkStoredFileToEntityRecord}.
+ */
+export interface LinkStoredFileToEntityRecordInput {
+    /** The `MJ: Files` UUID to link. */
+    FileID: string;
+    /** Canonical owning entity name (e.g., `'MJ: Artifacts'` or `'MJ: Artifact Renditions'`). */
+    EntityName: string;
+    /** Primary key (or compact URL segment) of the owning record. */
+    RecordID: string;
+    /** Calling user whose authorization on the owning record is verified prior to linking. */
+    ContextUser: UserInfo;
+    /** Optional metadata provider override for multi-provider environments. */
+    Provider?: IMetadataProvider;
+    /**
+     * When `true`, performs the `MJ: File Entity Record Links` lookup and insert under the MJ
+     * system user strictly after caller authorization succeeds on `(EntityName, RecordID)`.
+     * Enables `UI`-only users (who lack direct `CanCreate` on `MJ: File Entity Record Links`)
+     * to bind stored media and sidecars to records they are authorized to edit.
+     */
+    UseTrustedSystemUser?: boolean;
+}
+
+/**
  * Input parameters for {@link StoreFile}.
  */
 export interface StoreFileInput {
@@ -105,22 +162,357 @@ export interface StoreFileInput {
     MimeType: string;
     /** Optional provenance or human-readable description stored on the `MJ: Files` row. */
     Description?: string;
-    /** Server-side user context governing storage access and entity creation. */
+    /** Server-side user context governing storage access and entity authorization. */
     ContextUser: UserInfo;
     /** Optional `MJ: File Storage Accounts` ID to target; falls back to the engine's default account. */
     StorageAccountID?: string;
     /** Optional metadata provider override for multi-provider environments. */
     Provider?: IMetadataProvider;
+    /**
+     * Optional owning entity name (e.g., `'MJ: Artifacts'` or `'MJ: Artifact Renditions'`)
+     * to link the uploaded `MJ: Files` row to via `MJ: File Entity Record Links`.
+     * Required when `UseTrustedSystemUpload` is `true`.
+     */
+    OwningEntityName?: string;
+    /**
+     * Primary key (or compact URL segment) of the owning record identified by `OwningEntityName`.
+     * Required when `UseTrustedSystemUpload` is `true`.
+     */
+    OwningRecordID?: string;
+    /**
+     * When `true`, verifies `ContextUser` authorization on `(OwningEntityName, OwningRecordID)`
+     * and storage-account `Write` access, then uploads the file and creates the
+     * `MJ: File Entity Record Links` row under the MJ system user. Allows `UI`-only users
+     * to store >2 MiB media in MJ Storage without falling back to inline base64.
+     */
+    UseTrustedSystemUpload?: boolean;
+}
+
+function resolveProvider(provider?: IMetadataProvider): IMetadataProvider {
+    return provider ?? Metadata.Provider;
+}
+
+function resolveOwningEntityAndKey(
+    entityName: string,
+    recordId: string,
+    provider: IMetadataProvider,
+): { EntityInfo: EntityInfo; RecordKey: string } {
+    const trimmedName = entityName.trim();
+    if (!trimmedName) {
+        throw new Error('Owning EntityName is required.');
+    }
+    if (BLOCKED_RECORD_LINK_ENTITY_NAMES.has(trimmedName.toLowerCase())) {
+        throw new Error(`Entity '${trimmedName}' cannot be targeted as a file record-link owner.`);
+    }
+    const entityInfo = provider.EntityByName(trimmedName);
+    if (!entityInfo) {
+        throw new Error(`Owning entity not found in metadata: '${trimmedName}'.`);
+    }
+    const trimmedRecordId = recordId.trim();
+    if (!trimmedRecordId) {
+        throw new Error(`Owning RecordID is required for entity '${entityInfo.Name}'.`);
+    }
+    const parsedKey = CompositeKey.FromURLSegment(entityInfo, trimmedRecordId);
+    if (!parsedKey || parsedKey.KeyValuePairs.length === 0) {
+        throw new Error(`Invalid RecordID '${recordId}' for entity '${entityInfo.Name}'.`);
+    }
+    return {
+        EntityInfo: entityInfo,
+        RecordKey: parsedKey.ToCompactURLSegment(),
+    };
+}
+
+async function assertCallerCanEditArtifact(
+    artifactId: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    if (!IsValidUUID(artifactId)) {
+        throw new Error(`Invalid owning Artifact ID: '${artifactId}'.`);
+    }
+    const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
+        provider,
+        artifactId,
+        contextUser,
+    );
+    if (!perms.CanEdit) {
+        throw new Error(`User does not have edit permission on MJ: Artifacts record '${artifactId}'.`);
+    }
+}
+
+async function assertCallerCanLinkRendition(
+    renditionId: string,
+    entityInfo: EntityInfo,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    if (!IsValidUUID(renditionId)) {
+        throw new Error(`Invalid owning Artifact Rendition ID: '${renditionId}'.`);
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<Pick<MJArtifactRenditionEntity, 'ID' | 'RequestedByUserID' | 'SourceArtifactVersionID'>>(
+        {
+            EntityName: 'MJ: Artifact Renditions',
+            ExtraFilter: `ID = '${EscapeSQLString(renditionId)}'`,
+            Fields: ['ID', 'RequestedByUserID', 'SourceArtifactVersionID'],
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        },
+        contextUser,
+    );
+    if (!res.Success || res.Results.length === 0) {
+        throw new Error(`Caller does not have access to MJ: Artifact Renditions record '${renditionId}'.`);
+    }
+    const rendition = res.Results[0];
+    if (UUIDsEqual(rendition.RequestedByUserID, contextUser.ID)) {
+        return;
+    }
+    if (entityInfo.GetUserPermisions(contextUser).CanUpdate) {
+        return;
+    }
+    const versionRes = await rv.RunView<{ ID: string; ArtifactID: string }>(
+        {
+            EntityName: 'MJ: Artifact Versions',
+            ExtraFilter: `ID = '${EscapeSQLString(rendition.SourceArtifactVersionID)}'`,
+            Fields: ['ID', 'ArtifactID'],
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        },
+        contextUser,
+    );
+    const artifactId = versionRes.Success ? versionRes.Results[0]?.ArtifactID : undefined;
+    if (artifactId && IsValidUUID(artifactId)) {
+        await assertCallerCanEditArtifact(artifactId, contextUser, provider);
+        return;
+    }
+    throw new Error(`Caller is not authorized to attach files to MJ: Artifact Renditions record '${renditionId}'.`);
+}
+
+async function assertCallerAuthorizedForOwningRecord(
+    entityInfo: EntityInfo,
+    recordKey: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    if (!contextUser || !contextUser.ID) {
+        throw new Error('A valid ContextUser is required to authorize owning record access.');
+    }
+    const normalizedName = entityInfo.Name.trim().toLowerCase();
+    if (normalizedName === 'mj: artifacts') {
+        await assertCallerCanEditArtifact(recordKey, contextUser, provider);
+        return;
+    }
+    if (normalizedName === 'mj: artifact renditions') {
+        await assertCallerCanLinkRendition(recordKey, entityInfo, contextUser, provider);
+        return;
+    }
+
+    const entityPerms = entityInfo.GetUserPermisions(contextUser);
+    if (!entityPerms.CanRead || !entityPerms.CanUpdate) {
+        throw new Error(`Caller lacks read/update permissions on '${entityInfo.Name}'.`);
+    }
+    const key = CompositeKey.FromURLSegment(entityInfo, recordKey);
+    const rv = RunView.FromMetadataProvider(provider);
+    const checkRes = await rv.RunView<Record<string, unknown>>(
+        {
+            EntityName: entityInfo.Name,
+            ExtraFilter: key.ToWhereClause(),
+            Fields: entityInfo.PrimaryKeys.map((pk) => pk.Name),
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        },
+        contextUser,
+    );
+    if (!checkRes.Success || checkRes.Results.length === 0) {
+        throw new Error(`Caller cannot access target record '${recordKey}' on '${entityInfo.Name}'.`);
+    }
+}
+
+async function findExistingFileEntityRecordLink(
+    fileId: string,
+    entityId: string,
+    recordKey: string,
+    execUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string | undefined> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const existing = await rv.RunView<{ ID: string }>(
+        {
+            EntityName: 'MJ: File Entity Record Links',
+            ExtraFilter:
+                `FileID = '${EscapeSQLString(fileId)}' AND ` +
+                `EntityID = '${EscapeSQLString(entityId)}' AND ` +
+                `RecordID = '${EscapeSQLString(recordKey)}'`,
+            Fields: ['ID'],
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        },
+        execUser,
+    );
+    if (!existing.Success) {
+        throw new Error(
+            `Failed checking existing MJ: File Entity Record Links for file '${fileId}': ${existing.ErrorMessage ?? 'unknown error'}`,
+        );
+    }
+    return existing.Results[0]?.ID;
+}
+
+/**
+ * Links an `MJ: Files` record to an owning entity record (such as `MJ: Artifacts` or
+ * `MJ: Artifact Renditions`) by creating (or returning an existing) `MJ: File Entity Record Links`
+ * row.
+ *
+ * Always verifies `ContextUser` authorization on the owning record before writing. When
+ * `UseTrustedSystemUser` is `true`, persists the link under the MJ system user (failing closed
+ * if no system user is configured) so `UI`-only users can bind primary renders and sidecars
+ * without holding direct `CanCreate` on `MJ: File Entity Record Links`.
+ *
+ * @returns The `MJ: File Entity Record Links` record ID.
+ */
+export async function LinkStoredFileToEntityRecord(
+    input: LinkStoredFileToEntityRecordInput,
+): Promise<string> {
+    if (!IsValidUUID(input.FileID)) {
+        throw new Error(`Invalid FileID for entity record link: '${input.FileID}'.`);
+    }
+    const provider = resolveProvider(input.Provider);
+    const { EntityInfo: entityInfo, RecordKey: recordKey } = resolveOwningEntityAndKey(
+        input.EntityName,
+        input.RecordID,
+        provider,
+    );
+    await assertCallerAuthorizedForOwningRecord(entityInfo, recordKey, input.ContextUser, provider);
+
+    let execUser = input.ContextUser;
+    if (input.UseTrustedSystemUser) {
+        const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+        if (!systemUser) {
+            throw new Error(
+                'Trusted system-user record link creation failed: no MJ system user could be resolved.',
+            );
+        }
+        execUser = systemUser;
+    }
+
+    const existingId = await findExistingFileEntityRecordLink(
+        input.FileID,
+        entityInfo.ID,
+        recordKey,
+        execUser,
+        provider,
+    );
+    if (existingId) {
+        return existingId;
+    }
+
+    const link = await provider.GetEntityObject<MJFileEntityRecordLinkEntity>(
+        'MJ: File Entity Record Links',
+        execUser,
+    );
+    link.NewRecord();
+    link.FileID = input.FileID;
+    link.EntityID = entityInfo.ID;
+    link.RecordID = recordKey;
+
+    const saved = await link.Save();
+    if (!saved) {
+        const detail = link.LatestResult?.CompleteMessage ?? 'unknown save error';
+        throw new Error(
+            `Failed saving MJ: File Entity Record Links (FileID='${input.FileID}', Entity='${entityInfo.Name}', RecordID='${recordKey}'): ${detail}`,
+        );
+    }
+    return link.ID;
+}
+
+async function uploadWithTrustedSystemUser(
+    input: StoreFileInput,
+    provider: IMetadataProvider,
+): Promise<string | undefined> {
+    if (!input.OwningEntityName || !input.OwningRecordID) {
+        LogError(
+            `VideoStudio StoreFile refused trusted system upload for "${input.FileName}": OwningEntityName and OwningRecordID are required.`,
+        );
+        return undefined;
+    }
+
+    const { EntityInfo: entityInfo, RecordKey: recordKey } = resolveOwningEntityAndKey(
+        input.OwningEntityName,
+        input.OwningRecordID,
+        provider,
+    );
+    await assertCallerAuthorizedForOwningRecord(entityInfo, recordKey, input.ContextUser, provider);
+
+    const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+    if (!systemUser) {
+        LogError(
+            `VideoStudio StoreFile refused trusted system upload for "${input.FileName}": no MJ system user could be resolved.`,
+        );
+        return undefined;
+    }
+
+    await FileStorageEngine.Instance.Config(false, systemUser, provider);
+    if (!FileStorageEngine.Instance.HasStorageAccounts) {
+        return undefined;
+    }
+
+    const resolvedAccount = FileStorageEngine.Instance.ResolveStorageAccount(input.StorageAccountID);
+    if (!resolvedAccount) {
+        return undefined;
+    }
+
+    await StorageAccessEvaluator.Instance.AssertAccountAccess(
+        resolvedAccount.account.ID,
+        input.ContextUser,
+        'Write',
+        provider,
+    );
+
+    const result = await FileStorageEngine.Instance.UploadFile({
+        content: input.Content,
+        fileName: input.FileName,
+        mimeType: input.MimeType,
+        description: input.Description,
+        contextUser: systemUser,
+        storageAccountId: resolvedAccount.account.ID,
+        provider,
+    });
+
+    await LinkStoredFileToEntityRecord({
+        FileID: result.FileID,
+        EntityName: entityInfo.Name,
+        RecordID: recordKey,
+        ContextUser: input.ContextUser,
+        Provider: provider,
+        UseTrustedSystemUser: true,
+    });
+
+    return result.FileID;
 }
 
 /**
  * Uploads a buffer to `FileStorageEngine` and returns the created `MJ: Files` ID.
  *
- * Returns `undefined` when no storage accounts are configured or when `Config` / `UploadFile`
- * throws. Never throws so callers can fall back to inline payloads or emit non-fatal warnings.
+ * When `UseTrustedSystemUpload` is `true`, authorizes `ContextUser` on `(OwningEntityName, OwningRecordID)`
+ * and storage-account `Write` access, then uploads and links the file under the MJ system user so
+ * `UI`-only users can store >2 MiB media without hitting inline base64 limits.
+ *
+ * When `OwningEntityName` and `OwningRecordID` are supplied without `UseTrustedSystemUpload`,
+ * uploads as `ContextUser` and links the stored file via {@link LinkStoredFileToEntityRecord}.
+ *
+ * Returns `undefined` when no storage accounts are configured or when upload/authorization fails.
+ * Never throws so callers can fall back cleanly or emit structured warnings.
  */
 export async function StoreFile(input: StoreFileInput): Promise<string | undefined> {
     try {
+        const provider = resolveProvider(input.Provider);
+        if (input.UseTrustedSystemUpload) {
+            return await uploadWithTrustedSystemUser(input, provider);
+        }
+
         await FileStorageEngine.Instance.Config(false, input.ContextUser, input.Provider);
         if (!FileStorageEngine.Instance.HasStorageAccounts) {
             return undefined;
@@ -134,6 +526,17 @@ export async function StoreFile(input: StoreFileInput): Promise<string | undefin
             storageAccountId: input.StorageAccountID,
             provider: input.Provider,
         });
+
+        if (input.OwningEntityName && input.OwningRecordID) {
+            await LinkStoredFileToEntityRecord({
+                FileID: result.FileID,
+                EntityName: input.OwningEntityName,
+                RecordID: input.OwningRecordID,
+                ContextUser: input.ContextUser,
+                Provider: provider,
+                UseTrustedSystemUser: false,
+            });
+        }
         return result.FileID;
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);

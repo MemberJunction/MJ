@@ -1,0 +1,439 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+    EntityInfo,
+    IMetadataProvider,
+    IRunViewProvider,
+    RunViewParams,
+    RunViewResult,
+    UserInfo,
+    WellKnownUserSource,
+} from '@memberjunction/core';
+import {
+    ArtifactPermissionEngine,
+    MJFileEntity,
+    MJFileStorageAccountEntity,
+    MJFileStorageProviderEntity,
+} from '@memberjunction/core-entities';
+import { FileStorageEngine, StorageAccessEvaluator } from '@memberjunction/storage';
+import {
+    LinkStoredFileToEntityRecord,
+    StoreFile,
+} from '../storage.js';
+
+const SYSTEM_USER_ID = '00000000-0000-4000-8000-000000000001';
+const CLAIRE_USER_ID = '11111111-1111-4111-8111-111111111111';
+const OTHER_USER_ID = '22222222-2222-4222-8222-222222222222';
+const ARTIFACT_ENTITY_ID = 'f48d2341-8667-40bb-bca8-87d7f80e16cd';
+const RENDITION_ENTITY_ID = '81e9ff8b-4569-43c5-adc9-55c24988feb5';
+const ARTIFACT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+const RENDITION_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
+const FILE_ID = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1';
+const EXISTING_LINK_ID = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1';
+const CREATED_LINK_ID = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd2';
+const ACCOUNT_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1';
+
+function makeUser(id: string, email: string): UserInfo {
+    const user = new UserInfo();
+    user.ID = id;
+    user.Email = email;
+    user.Name = email;
+    user.IsActive = true;
+    return user;
+}
+
+function makeEntityInfo(id: string, name: string, canUpdate = false): EntityInfo {
+    return {
+        ID: id,
+        Name: name,
+        PrimaryKeys: [{ Name: 'ID', IsPrimaryKey: true }],
+        FirstPrimaryKey: { Name: 'ID', IsPrimaryKey: true },
+        GetUserPermisions: () => ({
+            CanRead: true,
+            CanCreate: false,
+            CanUpdate: canUpdate,
+            CanDelete: false,
+        }),
+    } as unknown as EntityInfo;
+}
+
+interface SavedLinkCapture {
+    FileID?: string;
+    EntityID?: string;
+    RecordID?: string;
+    User?: UserInfo;
+}
+
+function createMockProvider(options: {
+    entities: EntityInfo[];
+    runViewHandler: (params: RunViewParams, contextUser?: UserInfo) => Promise<RunViewResult>;
+    savedLinks: SavedLinkCapture[];
+    saveLinkResult?: boolean;
+}): IMetadataProvider & IRunViewProvider {
+    const byName = new Map<string, EntityInfo>();
+    for (const entity of options.entities) {
+        byName.set(entity.Name.toLowerCase(), entity);
+    }
+    return {
+        ProviderType: 'Database',
+        Entities: options.entities,
+        EntityByName: (name: string) => byName.get(name.trim().toLowerCase()),
+        RunView: (async <T>(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult<T>> => {
+            return (await options.runViewHandler(params, contextUser)) as RunViewResult<T>;
+        }) as IRunViewProvider['RunView'],
+        GetEntityObject: async <T>(entityName: string, contextUser?: UserInfo): Promise<T> => {
+            if (entityName !== 'MJ: File Entity Record Links') {
+                throw new Error(`Unexpected GetEntityObject('${entityName}')`);
+            }
+            const record: Record<string, unknown> = {
+                ID: CREATED_LINK_ID,
+                FileID: '',
+                EntityID: '',
+                RecordID: '',
+                NewRecord: () => undefined,
+                LatestResult: { Success: options.saveLinkResult ?? true, CompleteMessage: 'mock save error' },
+                Save: async () => {
+                    if (options.saveLinkResult === false) {
+                        return false;
+                    }
+                    options.savedLinks.push({
+                        FileID: String(record.FileID),
+                        EntityID: String(record.EntityID),
+                        RecordID: String(record.RecordID),
+                        User: contextUser,
+                    });
+                    return true;
+                },
+            };
+            return record as unknown as T;
+        },
+    } as unknown as IMetadataProvider & IRunViewProvider;
+}
+
+describe('VideoStudio storage: LinkStoredFileToEntityRecord & trusted system upload', () => {
+    const systemUser = makeUser(SYSTEM_USER_ID, 'system@icf.example');
+    const claireUiOnly = makeUser(CLAIRE_USER_ID, 'claire.dubois@icf.example');
+    const otherUser = makeUser(OTHER_USER_ID, 'viewer@icf.example');
+    const artifactEntityInfo = makeEntityInfo(ARTIFACT_ENTITY_ID, 'MJ: Artifacts', false);
+    const renditionEntityInfo = makeEntityInfo(RENDITION_ENTITY_ID, 'MJ: Artifact Renditions', false);
+
+    beforeEach(() => {
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    describe('LinkStoredFileToEntityRecord', () => {
+        it('links a stored media file to an MJ: Artifacts record when caller has CanEdit', async () => {
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+                ArtifactID: ARTIFACT_ID,
+                CanRead: true,
+                CanEdit: true,
+                CanDelete: false,
+                CanShare: false,
+                Source: 'Owner',
+                Reason: 'Owner',
+            });
+
+            const savedLinks: SavedLinkCapture[] = [];
+            const provider = createMockProvider({
+                entities: [artifactEntityInfo, renditionEntityInfo],
+                savedLinks,
+                runViewHandler: async () => ({ Success: true, Results: [] }) as RunViewResult,
+            });
+
+            const linkId = await LinkStoredFileToEntityRecord({
+                FileID: FILE_ID,
+                EntityName: 'MJ: Artifacts',
+                RecordID: ARTIFACT_ID,
+                ContextUser: claireUiOnly,
+                Provider: provider,
+                UseTrustedSystemUser: true,
+            });
+
+            expect(linkId).toBe(CREATED_LINK_ID);
+            expect(savedLinks).toHaveLength(1);
+            expect(savedLinks[0]).toEqual({
+                FileID: FILE_ID,
+                EntityID: ARTIFACT_ENTITY_ID,
+                RecordID: ARTIFACT_ID,
+                User: systemUser,
+            });
+        });
+
+        it('links a sidecar file to an MJ: Artifact Renditions record when caller is RequestedByUserID', async () => {
+            const savedLinks: SavedLinkCapture[] = [];
+            const provider = createMockProvider({
+                entities: [artifactEntityInfo, renditionEntityInfo],
+                savedLinks,
+                runViewHandler: async (params) => {
+                    if (params.EntityName === 'MJ: Artifact Renditions') {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: RENDITION_ID,
+                                    RequestedByUserID: CLAIRE_USER_ID,
+                                    SourceArtifactVersionID: ARTIFACT_ID,
+                                },
+                            ],
+                        } as RunViewResult;
+                    }
+                    return { Success: true, Results: [] } as RunViewResult;
+                },
+            });
+
+            const linkId = await LinkStoredFileToEntityRecord({
+                FileID: FILE_ID,
+                EntityName: 'MJ: Artifact Renditions',
+                RecordID: RENDITION_ID,
+                ContextUser: claireUiOnly,
+                Provider: provider,
+                UseTrustedSystemUser: true,
+            });
+
+            expect(linkId).toBe(CREATED_LINK_ID);
+            expect(savedLinks[0].EntityID).toBe(RENDITION_ENTITY_ID);
+            expect(savedLinks[0].RecordID).toBe(RENDITION_ID);
+        });
+
+        it('returns existing link ID idempotently without creating duplicate links', async () => {
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+                ArtifactID: ARTIFACT_ID,
+                CanRead: true,
+                CanEdit: true,
+                CanDelete: false,
+                CanShare: false,
+                Source: 'Owner',
+                Reason: 'Owner',
+            });
+
+            const savedLinks: SavedLinkCapture[] = [];
+            const provider = createMockProvider({
+                entities: [artifactEntityInfo],
+                savedLinks,
+                runViewHandler: async (params) => {
+                    if (params.EntityName === 'MJ: File Entity Record Links') {
+                        return { Success: true, Results: [{ ID: EXISTING_LINK_ID }] } as RunViewResult;
+                    }
+                    return { Success: true, Results: [] } as RunViewResult;
+                },
+            });
+
+            const linkId = await LinkStoredFileToEntityRecord({
+                FileID: FILE_ID,
+                EntityName: 'MJ: Artifacts',
+                RecordID: ARTIFACT_ID,
+                ContextUser: claireUiOnly,
+                Provider: provider,
+            });
+
+            expect(linkId).toBe(EXISTING_LINK_ID);
+            expect(savedLinks).toHaveLength(0);
+        });
+
+        it('refuses unauthorized callers and blocked target entities', async () => {
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+                ArtifactID: ARTIFACT_ID,
+                CanRead: true,
+                CanEdit: false,
+                CanDelete: false,
+                CanShare: false,
+                Source: 'ArtifactPermission',
+                Reason: 'Read only',
+            });
+
+            const savedLinks: SavedLinkCapture[] = [];
+            const provider = createMockProvider({
+                entities: [artifactEntityInfo],
+                savedLinks,
+                runViewHandler: async () => ({ Success: true, Results: [] }) as RunViewResult,
+            });
+
+            await expect(
+                LinkStoredFileToEntityRecord({
+                    FileID: FILE_ID,
+                    EntityName: 'MJ: Artifacts',
+                    RecordID: ARTIFACT_ID,
+                    ContextUser: otherUser,
+                    Provider: provider,
+                    UseTrustedSystemUser: true,
+                }),
+            ).rejects.toThrow(/edit permission/i);
+
+            await expect(
+                LinkStoredFileToEntityRecord({
+                    FileID: FILE_ID,
+                    EntityName: 'MJ: Files',
+                    RecordID: FILE_ID,
+                    ContextUser: claireUiOnly,
+                    Provider: provider,
+                }),
+            ).rejects.toThrow(/cannot be targeted/i);
+        });
+    });
+
+    describe('StoreFile with trusted system-user upload for >2 MiB media', () => {
+        it('authorizes UI-only caller, uploads >2 MiB buffer as system user, and links MJ: File Entity Record Links', async () => {
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+                ArtifactID: ARTIFACT_ID,
+                CanRead: true,
+                CanEdit: true,
+                CanDelete: false,
+                CanShare: false,
+                Source: 'Owner',
+                Reason: 'Owner',
+            });
+            vi.spyOn(FileStorageEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(FileStorageEngine.Instance, 'HasStorageAccounts', 'get').mockReturnValue(true);
+            vi.spyOn(FileStorageEngine.Instance, 'ResolveStorageAccount').mockReturnValue({
+                account: { ID: ACCOUNT_ID } as unknown as MJFileStorageAccountEntity,
+                provider: { ID: 'prov-1' } as unknown as MJFileStorageProviderEntity,
+            });
+            const assertAccountSpy = vi
+                .spyOn(StorageAccessEvaluator.Instance, 'AssertAccountAccess')
+                .mockResolvedValue(undefined);
+            const uploadSpy = vi.spyOn(FileStorageEngine.Instance, 'UploadFile').mockResolvedValue({
+                FileID: FILE_ID,
+                File: {} as unknown as MJFileEntity,
+                StoragePath: 'artifacts/2026-12-28/icf-briefing.mp4',
+            });
+
+            const savedLinks: SavedLinkCapture[] = [];
+            const provider = createMockProvider({
+                entities: [artifactEntityInfo, renditionEntityInfo],
+                savedLinks,
+                runViewHandler: async () => ({ Success: true, Results: [] }) as RunViewResult,
+            });
+
+            // 3 MiB payload (>2 MiB inline base64 cap) uploaded by UI-only user Claire Dubois
+            const threeMiBPayload = Buffer.alloc(3 * 1024 * 1024, 0x2a);
+            const storedFileId = await StoreFile({
+                Content: threeMiBPayload,
+                FileName: 'icf-briefing-16x9.mp4',
+                MimeType: 'video/mp4',
+                Description: 'ICF quarterly media briefing MP4',
+                ContextUser: claireUiOnly,
+                Provider: provider,
+                OwningEntityName: 'MJ: Artifacts',
+                OwningRecordID: ARTIFACT_ID,
+                UseTrustedSystemUpload: true,
+            });
+
+            expect(storedFileId).toBe(FILE_ID);
+            expect(assertAccountSpy).toHaveBeenCalledWith(ACCOUNT_ID, claireUiOnly, 'Write', provider);
+            expect(uploadSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    fileName: 'icf-briefing-16x9.mp4',
+                    mimeType: 'video/mp4',
+                    contextUser: systemUser,
+                    storageAccountId: ACCOUNT_ID,
+                }),
+            );
+            expect(savedLinks).toHaveLength(1);
+            expect(savedLinks[0]).toEqual({
+                FileID: FILE_ID,
+                EntityID: ARTIFACT_ENTITY_ID,
+                RecordID: ARTIFACT_ID,
+                User: systemUser,
+            });
+        });
+
+        it('refuses trusted system upload without calling UploadFile when caller lacks owning-record edit permission', async () => {
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+                ArtifactID: ARTIFACT_ID,
+                CanRead: true,
+                CanEdit: false,
+                CanDelete: false,
+                CanShare: false,
+                Source: 'ArtifactPermission',
+                Reason: 'Read only',
+            });
+            const uploadSpy = vi.spyOn(FileStorageEngine.Instance, 'UploadFile');
+
+            const provider = createMockProvider({
+                entities: [artifactEntityInfo],
+                savedLinks: [],
+                runViewHandler: async () => ({ Success: true, Results: [] }) as RunViewResult,
+            });
+
+            const storedFileId = await StoreFile({
+                Content: Buffer.alloc(3 * 1024 * 1024, 0x11),
+                FileName: 'blocked.mp4',
+                MimeType: 'video/mp4',
+                ContextUser: otherUser,
+                Provider: provider,
+                OwningEntityName: 'MJ: Artifacts',
+                OwningRecordID: ARTIFACT_ID,
+                UseTrustedSystemUpload: true,
+            });
+
+            expect(storedFileId).toBeUndefined();
+            expect(uploadSpy).not.toHaveBeenCalled();
+        });
+
+        it('refuses trusted system upload when OwningEntityName or OwningRecordID is omitted', async () => {
+            const uploadSpy = vi.spyOn(FileStorageEngine.Instance, 'UploadFile');
+            const provider = createMockProvider({
+                entities: [artifactEntityInfo],
+                savedLinks: [],
+                runViewHandler: async () => ({ Success: true, Results: [] }) as RunViewResult,
+            });
+
+            const storedFileId = await StoreFile({
+                Content: Buffer.alloc(3 * 1024 * 1024, 0x11),
+                FileName: 'unscoped.mp4',
+                MimeType: 'video/mp4',
+                ContextUser: claireUiOnly,
+                Provider: provider,
+                UseTrustedSystemUpload: true,
+            });
+
+            expect(storedFileId).toBeUndefined();
+            expect(uploadSpy).not.toHaveBeenCalled();
+        });
+
+        it('refuses trusted system upload when StorageAccessEvaluator denies storage account Write access', async () => {
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+                ArtifactID: ARTIFACT_ID,
+                CanRead: true,
+                CanEdit: true,
+                CanDelete: false,
+                CanShare: false,
+                Source: 'Owner',
+                Reason: 'Owner',
+            });
+            vi.spyOn(FileStorageEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(FileStorageEngine.Instance, 'HasStorageAccounts', 'get').mockReturnValue(true);
+            vi.spyOn(FileStorageEngine.Instance, 'ResolveStorageAccount').mockReturnValue({
+                account: { ID: ACCOUNT_ID } as unknown as MJFileStorageAccountEntity,
+                provider: { ID: 'prov-1' } as unknown as MJFileStorageProviderEntity,
+            });
+            vi.spyOn(StorageAccessEvaluator.Instance, 'AssertAccountAccess').mockRejectedValue(
+                new Error('Storage account write access denied'),
+            );
+            const uploadSpy = vi.spyOn(FileStorageEngine.Instance, 'UploadFile');
+
+            const provider = createMockProvider({
+                entities: [artifactEntityInfo],
+                savedLinks: [],
+                runViewHandler: async () => ({ Success: true, Results: [] }) as RunViewResult,
+            });
+
+            const storedFileId = await StoreFile({
+                Content: Buffer.alloc(3 * 1024 * 1024, 0x11),
+                FileName: 'denied-account.mp4',
+                MimeType: 'video/mp4',
+                ContextUser: claireUiOnly,
+                Provider: provider,
+                OwningEntityName: 'MJ: Artifacts',
+                OwningRecordID: ARTIFACT_ID,
+                UseTrustedSystemUpload: true,
+            });
+
+            expect(storedFileId).toBeUndefined();
+            expect(uploadSpy).not.toHaveBeenCalled();
+        });
+    });
+});

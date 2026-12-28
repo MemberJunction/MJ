@@ -84,3 +84,35 @@ export function ParseRange(rangeHeader: string, total: number): ParsedRange | un
 export function parseRange(rangeHeader: string, total: number): ParsedRange | undefined {
   return ParseRange(rangeHeader, total);
 }
+
+/**
+ * Clamps a closed, total-bounded byte range so a single HTTP Range response never exceeds
+ * `maxChunkBytes`. Keeps `start` intact and pulls `end` down to `start + maxChunkBytes - 1`
+ * whenever the requested window is larger than the ceiling.
+ */
+export function ClampRangeToMaxBytes(range: ParsedRange, maxChunkBytes: number): ParsedRange {
+  if (!Number.isFinite(maxChunkBytes) || maxChunkBytes <= 0) {
+    return range;
+  }
+  const cap = Math.max(1, Math.floor(maxChunkBytes));
+  const maxEnd = range.start + cap - 1;
+  return {
+    start: range.start,
+    end: Math.min(range.end, maxEnd),
+  };
+}
+
+/**
+ * Clamps a streaming-path byte range (which may be open-ended `bytes=start-`) to at most
+ * `maxChunkBytes` bytes, returning a closed inclusive range `{ start, end }` so browsers
+ * request media in bounded chunks and re-hit permission checks between chunks.
+ */
+export function ClampOpenRangeToMaxBytes(range: ParsedOpenRange, maxChunkBytes: number): ParsedRange {
+  const cap = Math.max(1, Number.isFinite(maxChunkBytes) && maxChunkBytes > 0 ? Math.floor(maxChunkBytes) : 1);
+  const maxEnd = range.start + cap - 1;
+  const end = range.end === undefined ? maxEnd : Math.min(range.end, maxEnd);
+  return {
+    start: range.start,
+    end: Math.max(range.start, end),
+  };
+}

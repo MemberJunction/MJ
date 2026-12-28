@@ -240,7 +240,7 @@ describe('GET /media/:fileId delivery through the compression middleware', () =>
         app.use('/media', (_req, res, next) => {
             closed = new Promise<void>(resolve => res.once('close', resolve));
             next();
-        }, CreateMediaStreamRouter());
+        }, CreateMediaStreamRouter({ CheckFilePermission: async () => true }));
         server = app.listen(0, '127.0.0.1');
         await once(server, 'listening');
         port = (server.address() as AddressInfo).port;
