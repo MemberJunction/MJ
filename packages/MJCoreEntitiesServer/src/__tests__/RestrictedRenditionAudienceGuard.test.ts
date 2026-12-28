@@ -26,6 +26,9 @@ import {
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { UUIDsEqual } from '@memberjunction/global';
 import { MJArtifactEntityServer } from '../custom/MJArtifactEntityServer.server';
+import { MJConversationDetailAttachmentEntityServer } from '../custom/MJConversationDetailAttachmentEntityServer.server';
+import { MJConversationEntityServer } from '../custom/MJConversationEntityServer.server';
+import { MJConversationDetailAttachmentEntity, MJConversationEntity } from '@memberjunction/core-entities';
 import { MJArtifactPermissionEntityServer } from '../custom/MJArtifactPermissionEntityServer.server';
 import { MJArtifactRenditionEntityServer } from '../custom/MJArtifactRenditionEntityServer.server';
 import { MJArtifactVersionEntityServer } from '../custom/MJArtifactVersionEntityServer.server';
@@ -2754,6 +2757,96 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
             });
             expect(await systemDelete.Delete()).toBe(true);
             expect(superDeleteSpy).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('MJConversationDetailAttachmentEntityServer & MJConversationEntityServer (restricted FileID guard)', () => {
+        it('blocks attaching a restricted rendition FileID (direct or sidecar) on create or update for both entitled and unentitled users, while allowing unrestricted files', async () => {
+            const attachSaveSpy = vi.spyOn(MJConversationDetailAttachmentEntity.prototype, 'Save').mockResolvedValue(true);
+            const convSaveSpy = vi.spyOn(MJConversationEntity.prototype, 'Save').mockResolvedValue(true);
+            const restrictedFileId = '88888888-8888-4888-8888-888888888891';
+            const unrestrictedFileId = '88888888-8888-4888-8888-888888888892';
+            const otherFileId = '88888888-8888-4888-8888-888888888893';
+
+            const provider = createMockProvider(async (params) => {
+                if (params.EntityName === 'MJ: Artifact Renditions' && params.ExtraFilter?.includes(restrictedFileId)) {
+                    return okResult([
+                        {
+                            ID: RENDITION_ID,
+                            SourceArtifactVersionID: VERSION_SOURCE_ID,
+                            OutputArtifactVersionID: null,
+                            FileID: restrictedFileId,
+                            ContainsRestrictedData: true,
+                            DataPolicyJSON: REQUIRE_GRANTEE_POLICY,
+                        },
+                    ]);
+                }
+                return emptyResult();
+            }, allMeta);
+
+            const makeAttachment = (actor: UserInfo, fileId: string, isSaved: boolean, oldFileId: string | null = null) => {
+                const att = Object.create(MJConversationDetailAttachmentEntityServer.prototype) as MJConversationDetailAttachmentEntityServer;
+                const history: MJConversationDetailAttachmentEntityServer['ResultHistory'] = [];
+                Object.defineProperty(att, '_resultHistory', { value: history, writable: true });
+                Object.defineProperty(att, 'ResultHistory', { get: () => history, configurable: true });
+                Object.defineProperty(att, 'IsSaved', { value: isSaved, writable: true });
+                Object.defineProperty(att, 'ID', { value: '99999999-9999-4999-8999-999999999901', writable: true });
+                Object.defineProperty(att, 'ConversationDetailID', { value: '99999999-9999-4999-8999-999999999902', writable: true });
+                Object.defineProperty(att, 'FileID', { value: fileId, writable: true });
+                Object.defineProperty(att, 'ArtifactVersionID', { value: '99999999-9999-4999-8999-999999999903', writable: true });
+                Object.defineProperty(att, 'ContextCurrentUser', { value: actor, writable: true });
+                Object.defineProperty(att, 'ProviderToUse', { value: provider, configurable: true });
+                const fields = [{ Name: 'FileID', OldValue: oldFileId }];
+                Object.defineProperty(att, 'Fields', { value: fields, configurable: true });
+                Object.defineProperty(att, 'GetFieldByName', {
+                    value: (name: string) => fields.find((f) => f.Name === name),
+                    configurable: true,
+                });
+                return { att, history };
+            };
+
+            // 1. Entitled user attaching restricted FileID to a conversation is blocked (fail-closed)
+            const entitledCreate = makeAttachment(claireHr, restrictedFileId, false);
+            expect(await entitledCreate.att.Save()).toBe(false);
+            expect(entitledCreate.history[0]?.Success).toBe(false);
+            expect(attachSaveSpy).not.toHaveBeenCalled();
+
+            // 2. Unentitled user attaching restricted FileID is blocked
+            const unentitledCreate = makeAttachment(bobUnentitled, restrictedFileId, false);
+            expect(await unentitledCreate.att.Save()).toBe(false);
+            expect(unentitledCreate.history[0]?.Success).toBe(false);
+            expect(attachSaveSpy).not.toHaveBeenCalled();
+
+            // 3. Updating an existing attachment FileID to a restricted FileID is blocked
+            const fileIdUpdate = makeAttachment(claireHr, restrictedFileId, true, otherFileId);
+            expect(await fileIdUpdate.att.Save()).toBe(false);
+            expect(fileIdUpdate.history[0]?.Success).toBe(false);
+            expect(attachSaveSpy).not.toHaveBeenCalled();
+
+            // 4. Unrestricted file still succeeds cleanly
+            const unrestrictedCreate = makeAttachment(bobUnentitled, unrestrictedFileId, false);
+            expect(await unrestrictedCreate.att.Save()).toBe(true);
+            expect(attachSaveSpy).toHaveBeenCalledTimes(1);
+
+            // 5. Conversation.RecordingFileID pointing to a restricted rendition FileID is blocked
+            const conv = Object.create(MJConversationEntityServer.prototype) as MJConversationEntityServer;
+            const convHistory: MJConversationEntityServer['ResultHistory'] = [];
+            Object.defineProperty(conv, '_resultHistory', { value: convHistory, writable: true });
+            Object.defineProperty(conv, 'ResultHistory', { get: () => convHistory, configurable: true });
+            Object.defineProperty(conv, 'IsSaved', { value: true, writable: true });
+            Object.defineProperty(conv, 'ID', { value: '99999999-9999-4999-8999-999999999910', writable: true });
+            Object.defineProperty(conv, 'RecordingFileID', { value: restrictedFileId, writable: true });
+            Object.defineProperty(conv, 'ContextCurrentUser', { value: claireHr, writable: true });
+            Object.defineProperty(conv, 'ProviderToUse', { value: provider, configurable: true });
+            const convFields = [{ Name: 'RecordingFileID', OldValue: null }];
+            Object.defineProperty(conv, 'Fields', { value: convFields, configurable: true });
+            Object.defineProperty(conv, 'GetFieldByName', {
+                value: (name: string) => convFields.find((f) => f.Name === name),
+                configurable: true,
+            });
+            expect(await conv.Save()).toBe(false);
+            expect(convHistory[0]?.Success).toBe(false);
+            expect(convSaveSpy).not.toHaveBeenCalled();
         });
     });
 
