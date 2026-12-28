@@ -39,7 +39,12 @@ import {
     ParseDocumentBlocks as CoreParseDocumentBlocks,
     ParseDocumentLocks as CoreParseDocumentLocks,
     ReplaceDocumentBlock as CoreReplaceDocumentBlock,
+    ProjectMarkdownFrozenBlocks,
+    DocumentBlockSourceFingerprint,
+    type DocumentExportDataOptions,
     ResolveFrozenSnapshotSigningSecret,
+    ResolveInlineDocumentArtifactIsolated,
+    SpreadsheetEngine as CoreSpreadsheetEngine,
     SerializeDocumentBlock as CoreSerializeDocumentBlock,
     SetFrozenSnapshotSigningSecret,
     ToggleHeadingLockInMarkdown as CoreToggleHeadingLockInMarkdown,
@@ -830,7 +835,7 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
                 ? await DocumentLiveBlockEngine.Instance.LoadArtifactFileBytes(versionRow.FileID, user, provider)
                 : null;
             if (fileBytes) {
-                if (spec.SheetChartID || spec.SheetRange) {
+                if (spec.EmbedMode !== 'Inline' && (spec.SheetChartID || spec.SheetRange)) {
                     const dataset = await DocumentLiveBlockEngine.Instance.ExtractSpreadsheetXlsxChartDatasetAsync(
                         fileBytes,
                         versionRow.Configuration ?? null,
@@ -844,14 +849,7 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
                             `Requested spreadsheet chart or range (${spec.SheetChartID || spec.SheetRange}) could not be extracted from File-backed workbook.`
                         );
                     }
-                    const slicedPayload = JSON.stringify({
-                        Kind: 'SpreadsheetSlice',
-                        SheetID: spec.SheetID ?? null,
-                        ChartID: spec.SheetChartID ?? null,
-                        Range: spec.SheetRange ?? null,
-                        Columns: dataset.Columns,
-                        Rows: dataset.Rows
-                    });
+                    const slicedPayload = this.serializeSpreadsheetSlice(spec, dataset);
                     return {
                         BlockID: spec.BlockID,
                         Kind: spec.Kind,
@@ -895,6 +893,20 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
             }
         }
 
+        if (spec.EmbedMode === 'Inline') {
+            const result = await ResolveInlineDocumentArtifactIsolated(
+                new CoreSpreadsheetEngine(), { ...spec, ArtifactType: resolvedType }, resolvedContent, versionRow?.Configuration
+            );
+            return {
+                ...result,
+                ArtifactContent: result.Success && (spec.SheetChartID || spec.SheetRange)
+                    ? this.serializeSpreadsheetSlice(spec, result) : result.ArtifactContent,
+                ArtifactName: artifactRow.Name,
+                ArtifactVersionNumber: versionRow?.VersionNumber ?? 1,
+                CanEditArtifact: perms.CanEdit && !spec.VersionID
+            };
+        }
+
         if (spec.SheetChartID || spec.SheetRange) {
             const dataset = await DocumentLiveBlockEngine.Instance.ExtractSpreadsheetChartDatasetAsync(
                 resolvedContent,
@@ -910,14 +922,7 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
                     `Requested spreadsheet chart or range (${spec.SheetChartID || spec.SheetRange}) could not be extracted.`
                 );
             }
-            const slicedPayload = JSON.stringify({
-                Kind: 'SpreadsheetSlice',
-                SheetID: spec.SheetID ?? null,
-                ChartID: spec.SheetChartID ?? null,
-                Range: spec.SheetRange ?? null,
-                Columns: dataset.Columns,
-                Rows: dataset.Rows
-            });
+            const slicedPayload = this.serializeSpreadsheetSlice(spec, dataset);
             return {
                 BlockID: spec.BlockID,
                 Kind: spec.Kind,
@@ -960,6 +965,17 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
             ArtifactVersionNumber: versionRow?.VersionNumber ?? 1,
             CanEditArtifact: perms.CanEdit && !spec.VersionID
         };
+    }
+
+    private serializeSpreadsheetSlice(spec: DocumentBlockSpec, dataset: SpreadsheetChartExtractResult): string {
+        return JSON.stringify({
+            Kind: 'SpreadsheetSlice',
+            SheetID: spec.SheetID ?? null,
+            ChartID: spec.SheetChartID ?? null,
+            Range: spec.SheetRange ?? null,
+            Columns: dataset.Columns,
+            Rows: dataset.Rows
+        });
     }
 }
 
@@ -1239,7 +1255,10 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
         if (!handler) {
             return buildErrorResult(spec, `Unsupported block kind '${spec.Kind}'.`);
         }
-        return await handler.Execute(spec, activeProvider, user, serverParameters);
+        const request = structuredClone(spec);
+        const DescriptorFingerprint = DocumentBlockSourceFingerprint(request);
+        const result = await handler.Execute(request, activeProvider, user, serverParameters);
+        return { ...result, DescriptorFingerprint };
     }
 
     /**
@@ -1465,9 +1484,38 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
         return BuildFrozenSnapshotCacheKey(spec, hostArtifactId, explicitSnapshot);
     }
 
+    /** Verify host binding and project snapshot rows before handing Markdown to a transfer adapter. */
+    public ProjectMarkdownForExport(
+        markdown: string, user: UserInfo, provider: IMetadataProvider, hostArtifactId: string,
+        policy?: Pick<DocumentExportDataOptions, 'Strict' | 'AllowSampledData'>
+    ): string {
+        return ProjectMarkdownFrozenBlocks(markdown, {
+            ...policy, ...this.DocumentExportOptionsForViewer(user, provider, hostArtifactId),
+        });
+    }
+
+    public DocumentExportOptionsForViewer(
+        user: UserInfo, provider: IMetadataProvider, hostArtifactId: string
+    ): DocumentExportDataOptions {
+        return {
+            VerifyFrozenSnapshot: spec => ValidateFrozenBlockSnapshot(
+                spec.FrozenSnapshot, undefined, BuildBlockIdentityBinding(spec, hostArtifactId)
+            ).Valid,
+            ProjectFrozenSnapshot: spec => this.ProjectFrozenSnapshotForViewer(spec, user, provider)
+        };
+    }
+
+    /** Compare the whole entity key, including fields fetched solely for record navigation.
+     * Only names are resolved here. Both sets of values must come from viewer-projected rows. */
+    public GetSnapshotPrimaryKeyFields(snapshot: FrozenBlockSnapshot, provider?: IMetadataProvider | null): string[] {
+        const name = snapshot.EntityName?.trim() || boundSnapshotEntityName(snapshot);
+        const entity = name ? provider?.EntityByName(name) : undefined;
+        return entity?.PrimaryKeys?.map(field => field.Name) ?? [];
+    }
+
     /**
      * Projects a frozen snapshot's columns and rows through viewer-scoped FLS.
-     * Resolves entity metadata exclusively from authenticated snapshot identity (`snap.EntityName`),
+     * Resolves entity metadata exclusively from authenticated snapshot identity (name or binding),
      * rejects conflicting outer metadata, and fails closed (returning empty `Columns` and `Rows`)
      * whenever FLS projection cannot be established for an entity-backed block.
      */
@@ -1506,6 +1554,7 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
             Allowed: true,
             Snapshot: {
                 ...snap,
+                ...(projected.EntityName ? { EntityName: projected.EntityName } : {}),
                 Columns: projected.Columns,
                 Rows: projected.Rows
             },
@@ -1946,6 +1995,16 @@ async function resolveEntityViewMetadata(
     };
 }
 
+/** Legacy bindings can carry a bare entity name or an entity-view:<id>|<name> pair.
+ * Query names and view-only identifiers do not identify an entity. */
+function boundSnapshotEntityName(snapshot: FrozenBlockSnapshot): string | undefined {
+    const binding = snapshot.Binding;
+    const target = binding?.SourceTargetID?.trim();
+    if (!target || (binding?.Kind && binding.Kind !== 'EntityView')) return undefined;
+    if (/^entity-view:/i.test(target)) return target.split('|')[1]?.trim();
+    return /^view-name:/i.test(target) || IsValidUUID(target) ? undefined : target;
+}
+
 /**
  * Resolves the authenticated entity name for a frozen snapshot exclusively from signed snapshot
  * metadata (`snap.EntityName` or an entity-authenticated `snap.Binding.SourceTargetID`), rejecting
@@ -2017,7 +2076,7 @@ function scrubFrozenSnapshotForViewer(
     spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID'>,
     provider?: IMetadataProvider | null,
     user?: UserInfo
-): { Allowed: boolean; Columns: DocumentBlockColumn[]; Rows: BlockRecord[]; ErrorMessage?: string } {
+): { Allowed: boolean; EntityName?: string; Columns: DocumentBlockColumn[]; Rows: BlockRecord[]; ErrorMessage?: string } {
     const identity = resolveAuthenticatedFrozenEntityName(snap, spec);
     if (!identity.Valid) {
         return { Allowed: false, Columns: [], Rows: [], ErrorMessage: identity.ErrorMessage };
@@ -2042,13 +2101,14 @@ function scrubFrozenSnapshotForViewer(
             ErrorMessage: `Cannot enforce field-level security: entity metadata for '${identity.EntityName}' could not be resolved.`
         };
     }
+    const visibleSnapshot = { Allowed: true, EntityName: identity.EntityName, Columns: snap.Columns, Rows: snap.Rows };
     if (!entityInfo.FieldLevelSecurityApplies) {
-        return { Allowed: true, Columns: snap.Columns, Rows: snap.Rows };
+        return visibleSnapshot;
     }
     // fls-guard: project FrozenBlockSnapshot rows and columns against viewer FLS before returning
     const deniedFields = new Set(Array.from(entityInfo.GetDeniedReadFields(user)).map((f) => f.trim().toLowerCase()));
     if (deniedFields.size === 0) {
-        return { Allowed: true, Columns: snap.Columns, Rows: snap.Rows };
+        return visibleSnapshot;
     }
     const visibleColumns = snap.Columns.filter((col) => !deniedFields.has(col.Name.trim().toLowerCase()));
     const projected = (ProjectEntityValueRowsForUser(provider, entityInfo, snap.Rows, user) ?? []) as BlockRecord[];
@@ -2061,7 +2121,7 @@ function scrubFrozenSnapshotForViewer(
         }
         return clean;
     });
-    return { Allowed: true, Columns: visibleColumns, Rows: scrubbedRows };
+    return { Allowed: true, EntityName: identity.EntityName, Columns: visibleColumns, Rows: scrubbedRows };
 }
 
 function buildFrozenExecutionResult(

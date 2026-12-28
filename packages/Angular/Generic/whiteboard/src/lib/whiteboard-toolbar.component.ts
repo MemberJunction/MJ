@@ -1,5 +1,4 @@
-import { Component, EventEmitter, Input, Output } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { ChangeDetectorRef, Component, ElementRef, EventEmitter, Input, Output, inject } from '@angular/core';
 import { IsWhiteboardHexColor, WHITEBOARD_FONT_SIZES, WHITEBOARD_PEN_COLORS, WhiteboardFontFamily, WhiteboardShapeKind } from './whiteboard-state';
 // WhiteboardTool is imported, never re-exported: public-api.ts `export *`s this file and the
 // roster module, and two modules exporting the same name that way is a TS2308 ambiguity.
@@ -67,13 +66,45 @@ interface FontFamilyEntry {
 @Component({
   standalone: true,
   selector: 'mj-realtime-whiteboard-toolbar',
-  imports: [CommonModule],
+  imports: [],
   templateUrl: './whiteboard-toolbar.component.html',
   styleUrl: './whiteboard-toolbar.component.css'
 })
 export class RealtimeWhiteboardToolbarComponent {
-  /** The currently active tool. */
-  @Input() ActiveTool: WhiteboardTool = 'select';
+  /** Human-readable names for the default pen palette and common black/white overrides. */
+  private static readonly colorNames: Readonly<Record<string, string>> = {
+    '#cbd5e1': 'Slate',
+    '#fbbf24': 'Amber',
+    '#5cc0ed': 'Sky blue',
+    '#4ade80': 'Green',
+    '#f87171': 'Red',
+    '#000000': 'Black',
+    '#000': 'Black',
+    '#ffffff': 'White',
+    '#fff': 'White',
+  };
+
+  private readonly hostRef: ElementRef<HTMLElement> = inject(ElementRef);
+  private readonly cdr: ChangeDetectorRef = inject(ChangeDetectorRef);
+  private _activeTool: WhiteboardTool = 'select';
+  private flyoutDismissed = false;
+
+  /** The currently active tool. Changing tools clears any Escape-dismissed flyout state. */
+  @Input()
+  set ActiveTool(value: WhiteboardTool) {
+    if (value !== this._activeTool) {
+      const previousTool = this._activeTool;
+      const focusWasInFlyout = this.isFocusInsideOpenFlyout();
+      this._activeTool = value;
+      this.flyoutDismissed = false;
+      if (focusWasInFlyout) {
+        this.focusSurvivingControl(value, previousTool);
+      }
+    }
+  }
+  get ActiveTool(): WhiteboardTool {
+    return this._activeTool;
+  }
   /**
    * Which tools the palette offers. `null` (default) is all eleven, today's rendering. A host
    * that narrows this also narrows the keyboard shortcuts and the canvas context menu, because
@@ -86,7 +117,9 @@ export class RealtimeWhiteboardToolbarComponent {
   @Input()
   set ToolRoster(value: WhiteboardToolRoster) {
     this._toolRoster = value ?? null;
-    this.VisibleTools = VisibleToolbarEntries(this.Tools, this._toolRoster);
+    const nextVisible = VisibleToolbarEntries(this.Tools, this._toolRoster);
+    this.preserveFocusBeforeRosterChange(nextVisible);
+    this.VisibleTools = nextVisible;
   }
   get ToolRoster(): WhiteboardToolRoster {
     return this._toolRoster;
@@ -181,8 +214,173 @@ export class RealtimeWhiteboardToolbarComponent {
     { Key: 'mono', Title: 'Monospace', Stack: 'var(--mj-font-mono, ui-monospace, "SF Mono", Menlo, monospace)' }
   ];
 
+  public HasFlyout(tool: WhiteboardTool): boolean {
+    return tool === 'pen' || tool === 'text' || tool === 'shape';
+  }
+
+  public IsFlyoutOpen(tool: WhiteboardTool): boolean {
+    return this.HasFlyout(tool) && this._activeTool === tool && !this.flyoutDismissed;
+  }
+
+  /**
+   * Reopen the flyout for `tool` when it is currently active and was dismissed
+   * (e.g. via Escape or clicking the active trigger button). Hosts call this on
+   * explicit tool requests such as "Restyle…" or tool shortcuts targeting the
+   * already-active tool, where the `[ActiveTool]` input value does not change.
+   */
+  public OpenFlyout(tool: WhiteboardTool): void {
+    if (!this.HasFlyout(tool) || tool !== this._activeTool) {
+      return;
+    }
+    if (this.flyoutDismissed) {
+      this.flyoutDismissed = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  public IsPenColorSelected(color: string): boolean {
+    return SameWhiteboardPenColor(this.PenColor, color);
+  }
+
+  public IsTextColorSelected(color: string): boolean {
+    return this.TextColor !== null && SameWhiteboardPenColor(this.TextColor, color);
+  }
+
+  public ColorLabel(color: string): string {
+    const name = RealtimeWhiteboardToolbarComponent.colorNames[color.trim().toLowerCase()];
+    return `Color: ${name ?? color}`;
+  }
+
+  public WidthLabel(width: number): string {
+    return `Width: ${width} px`;
+  }
+
   public SelectTool(tool: WhiteboardTool): void {
+    if (tool === this._activeTool && this.HasFlyout(tool)) {
+      const closing = !this.flyoutDismissed;
+      this.flyoutDismissed = closing;
+      if (closing && this.isFocusInsideOpenFlyout()) {
+        this.focusToolTrigger(tool);
+      }
+    } else {
+      this.flyoutDismissed = false;
+    }
     this.ToolChange.emit(tool);
+  }
+
+  public OnFlyoutKeydown(event: KeyboardEvent, tool: WhiteboardTool): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.flyoutDismissed = true;
+      this.focusToolTrigger(tool);
+      return;
+    }
+
+    const target = event.target instanceof HTMLButtonElement ? event.target : null;
+    if (!target) {
+      return;
+    }
+
+    const group = target.closest('[role="toolbar"]');
+    if (group) {
+      this.handleGroupArrowKey(event, group, target);
+    }
+  }
+
+  private isFocusInsideOpenFlyout(): boolean {
+    if (typeof document === 'undefined') {
+      return false;
+    }
+    const active = document.activeElement;
+    if (!(active instanceof Element)) {
+      return false;
+    }
+    const flyout = active.closest('.pen-flyout');
+    return flyout !== null && this.hostRef.nativeElement.contains(flyout);
+  }
+
+  private findToolTrigger(tool: WhiteboardTool): HTMLButtonElement | null {
+    return this.hostRef.nativeElement.querySelector<HTMLButtonElement>(`button.tool[data-tool="${tool}"]`);
+  }
+
+  private focusToolTrigger(tool: WhiteboardTool): boolean {
+    const trigger = this.findToolTrigger(tool);
+    if (!trigger) {
+      return false;
+    }
+    trigger.focus();
+    return true;
+  }
+
+  private focusHostFallback(): void {
+    const focusableHost = this.hostRef.nativeElement.closest<HTMLElement>('[tabindex]');
+    focusableHost?.focus({ preventScroll: true });
+  }
+
+  private focusSurvivingControl(nextTool: WhiteboardTool, previousTool: WhiteboardTool): void {
+    if (this.focusToolTrigger(nextTool)) {
+      return;
+    }
+    if (this.focusToolTrigger(previousTool)) {
+      return;
+    }
+    this.focusHostFallback();
+  }
+
+  private preserveFocusBeforeRosterChange(nextVisible: readonly ToolbarEntry[]): void {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    const active = document.activeElement;
+    if (!(active instanceof Element) || !this.hostRef.nativeElement.contains(active)) {
+      return;
+    }
+    const toolItem = active.closest('.tool-item');
+    const focusedTool = toolItem?.querySelector<HTMLButtonElement>('button.tool[data-tool]')?.getAttribute('data-tool') ?? null;
+    if (!focusedTool || nextVisible.some((entry) => entry.Tool === focusedTool)) {
+      return;
+    }
+    if (nextVisible.some((entry) => entry.Tool === this._activeTool) && this.focusToolTrigger(this._activeTool)) {
+      return;
+    }
+    for (const entry of nextVisible) {
+      if (this.focusToolTrigger(entry.Tool)) {
+        return;
+      }
+    }
+    this.focusHostFallback();
+  }
+
+  private handleGroupArrowKey(event: KeyboardEvent, group: Element, current: HTMLButtonElement): void {
+    const buttons = Array.from(group.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+    const currentIndex = buttons.indexOf(current);
+    if (currentIndex < 0 || buttons.length === 0) {
+      return;
+    }
+
+    let nextIndex: number | null = null;
+    switch (event.key) {
+      case 'ArrowRight':
+      case 'ArrowDown':
+        nextIndex = (currentIndex + 1) % buttons.length;
+        break;
+      case 'ArrowLeft':
+      case 'ArrowUp':
+        nextIndex = (currentIndex - 1 + buttons.length) % buttons.length;
+        break;
+      case 'Home':
+        nextIndex = 0;
+        break;
+      case 'End':
+        nextIndex = buttons.length - 1;
+        break;
+      default:
+        return;
+    }
+
+    event.preventDefault();
+    buttons[nextIndex].focus();
   }
 
   // Each pick updates the chosen style for NEW text AND restyles the current

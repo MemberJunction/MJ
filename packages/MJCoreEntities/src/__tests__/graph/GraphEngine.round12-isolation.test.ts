@@ -74,8 +74,8 @@ describe('Round 12 MJCoreEntities Graph & Canon isolation (Astra H10, Opus H5/M4
     });
 
     it('Opus H5: Preload mode with two providers sharing MJ Canon graph ID serves strictly isolated edges', async () => {
-        const graphA = { ID: CANON_GRAPH_ID, Name: 'MJ Canon', LoadMode: 'Preload', Status: 'Active' };
-        const graphB = { ID: CANON_GRAPH_ID, Name: 'MJ Canon', LoadMode: 'Preload', Status: 'Active' };
+        const graphA = { ID: CANON_GRAPH_ID, Name: 'MJ Canon', LoadMode: 'Preload', Status: 'Active', ScopeEntityID: null };
+        const graphB = { ID: CANON_GRAPH_ID, Name: 'MJ Canon', LoadMode: 'Preload', Status: 'Active', ScopeEntityID: null };
         const conceptsA = [
             { ID: SHARED_CONCEPT_1, GraphID: CANON_GRAPH_ID, Name: 'Tenant A Concept 1', Status: 'Approved' },
             { ID: SHARED_CONCEPT_2, GraphID: CANON_GRAPH_ID, Name: 'Tenant A Concept 2', Status: 'Approved' },
@@ -174,6 +174,12 @@ describe('Round 12 MJCoreEntities Graph & Canon isolation (Astra H10, Opus H5/M4
         const provA = makeGraphProvider('primary-m10', async () => ({ Success: true, Results: [] }));
         let conceptAttempts = 0;
         const provB = makeGraphProvider('transient-econnreset', async (q) => {
+            if (q.EntityName === 'MJ: Graphs') {
+                return {
+                    Success: true,
+                    Results: [{ ID: CANON_GRAPH_ID, Name: 'MJ Canon', Status: 'Active', LoadMode: 'OnDemand', ScopeEntityID: null }],
+                };
+            }
             if (q.EntityName === 'MJ: Graph Concepts') {
                 conceptAttempts++;
                 if (conceptAttempts === 1) {
@@ -193,8 +199,11 @@ describe('Round 12 MJCoreEntities Graph & Canon isolation (Astra H10, Opus H5/M4
             RunView: (prov as unknown as { RunView: typeof RunView.prototype.RunView }).RunView,
         }) as unknown as RunView);
 
-        await expect(engine.EnsureGraphConceptsLoaded(CANON_GRAPH_ID, USER_CLAIRE, provB)).rejects.toThrow(/ECONNRESET/);
-        // Immediate retry MUST re-attempt the database load and succeed (not reuse rejected promise)!
+        // First attempt hits transient ECONNRESET — returns [] without poisoning cache or in-flight map
+        const firstAttempt = await engine.EnsureGraphConceptsLoaded(CANON_GRAPH_ID, USER_CLAIRE, provB);
+        expect(firstAttempt).toEqual([]);
+        expect(engine.GetConceptsForProvider(provB)).toEqual([]);
+        // Immediate retry MUST re-attempt the database load and succeed (not reuse rejected/empty promise)!
         const loaded = await engine.EnsureGraphConceptsLoaded(CANON_GRAPH_ID, USER_CLAIRE, provB);
         expect(conceptAttempts).toBe(2);
         expect(loaded.map((c) => c.Name)).toEqual(['ICF Gruyère']);
@@ -222,7 +231,7 @@ describe('Round 12 MJCoreEntities Graph & Canon isolation (Astra H10, Opus H5/M4
             if (q.EntityName === 'MJ: Graphs') {
                 return {
                     Success: true,
-                    Results: [{ ID: CANON_GRAPH_ID, Name: 'MJ Canon', Status: 'Active', LoadMode: 'OnDemand', GraphTypeID: 'gt-canon' }],
+                    Results: [{ ID: CANON_GRAPH_ID, Name: 'MJ Canon', Status: 'Active', LoadMode: 'OnDemand', GraphTypeID: 'gt-canon', ScopeEntityID: null }],
                 };
             }
             if (q.EntityName === 'MJ: Graph Types') {
@@ -239,13 +248,13 @@ describe('Round 12 MJCoreEntities Graph & Canon isolation (Astra H10, Opus H5/M4
         vi.spyOn(engine, 'Config').mockResolvedValue(undefined);
         vi.spyOn(engine, 'CanUserReadGraph').mockResolvedValue(true);
         vi.spyOn(engine, 'FilterReadableGraphs').mockResolvedValue([
-            { ID: CANON_GRAPH_ID, Name: 'MJ Canon', Status: 'Active', LoadMode: 'OnDemand', GraphTypeID: 'gt-canon' },
+            { ID: CANON_GRAPH_ID, Name: 'MJ Canon', Status: 'Active', LoadMode: 'OnDemand', GraphTypeID: 'gt-canon', ScopeEntityID: null },
         ] as never);
         // Primary cache is empty (cold)
         vi.spyOn(engine, 'Concepts', 'get').mockReturnValue([]);
         vi.spyOn(engine, 'ConceptsByID', 'get').mockReturnValue(new Map() as never);
         vi.spyOn(engine, 'Graphs', 'get').mockReturnValue([
-            { ID: CANON_GRAPH_ID, Name: 'MJ Canon', Status: 'Active', LoadMode: 'OnDemand', GraphTypeID: 'gt-canon' },
+            { ID: CANON_GRAPH_ID, Name: 'MJ Canon', Status: 'Active', LoadMode: 'OnDemand', GraphTypeID: 'gt-canon', ScopeEntityID: null },
         ] as never);
         vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(USER_CLAIRE);
         vi.spyOn(RunView, 'FromMetadataProvider').mockImplementation((prov) => ({
@@ -292,7 +301,7 @@ describe('Round 12 MJCoreEntities Graph & Canon isolation (Astra H10, Opus H5/M4
             if (q.EntityName === 'MJ: Graphs') {
                 return {
                     Success: true,
-                    Results: [{ ID: bOnlyGraphId, Name: 'ICF Cheese Canon', Status: 'Active', LoadMode: 'OnDemand', GraphTypeID: gtCanonBId }],
+                    Results: [{ ID: bOnlyGraphId, Name: 'ICF Cheese Canon', Status: 'Active', LoadMode: 'OnDemand', GraphTypeID: gtCanonBId, ScopeEntityID: null }],
                 };
             }
             if (q.EntityName === 'MJ: Graph Types') {
@@ -377,7 +386,7 @@ describe('Round 12 MJCoreEntities Graph & Canon isolation (Astra H10, Opus H5/M4
                 bMetaLoadCount++;
                 return {
                     Success: true,
-                    Results: [{ ID: bGraphId, Name: bGraphName, Status: 'Active', LoadMode: 'OnDemand', GraphTypeID: bGtCanonId }],
+                    Results: [{ ID: bGraphId, Name: bGraphName, Status: 'Active', LoadMode: 'OnDemand', GraphTypeID: bGtCanonId, ScopeEntityID: null }],
                 };
             }
             if (q.EntityName === 'MJ: Graph Types') {

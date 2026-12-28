@@ -46,6 +46,29 @@ describe('Slide authoring integrity', () => {
         expect(copy?.Regions[0].BlockSpec?.BlockID).not.toBe(slide.Regions[0].BlockSpec?.BlockID);
     });
 
+    it.each(['owner', 'editor'])('preserves prose and skips locked slides and regions for %s', actor => {
+        const options = { ActorUserID: actor, OwnerUserID: 'owner', IsEditor: true };
+        const source = 'Before\n- Revenue: 10\nBetween\n- Cost: 2\n- Net: 8\nAfter';
+        const slides = ['locked', 'protected', 'editable'].map(id => {
+            const slide = engine.CreateSlide('TitleAndBody');
+            slide.SlideID = id;
+            slide.Regions[0].MarkdownContent = source;
+            return slide;
+        });
+        Object.assign(slides[0], { Locked: true, LockedByUserID: 'owner' });
+        Object.assign(slides[1].Regions[0], { Locked: true, LockedByUserID: 'owner' });
+        const deck = { ...engine.CreateDefaultDeck(), Slides: slides };
+        const original = structuredClone(slides);
+        expect(engine.BeautifySlide(deck, 'protected', options).UpdatedSlide).toBeNull();
+        const polished = engine.BeautifyDeck(deck, options).Deck;
+        expect(polished.Slides.slice(0, 2)).toEqual(original.slice(0, 2));
+        for (const slide of [polished.Slides[2], engine.BeautifySlide(deck, 'editable', options).UpdatedSlide!]) {
+            expect(slide.Layout).toBe('KpiStrip');
+            expect(slide.Regions.map(r => r.MarkdownContent.trim()).join('\n')).toBe('Before\nBetween\n\nAfter');
+        }
+        expect(slides).toEqual(original);
+    });
+
     it('preserves complete financial ranges, units, signs and comparators', () => {
         for (const values of [
             ['12–18%', '12 bps', '21 million'],

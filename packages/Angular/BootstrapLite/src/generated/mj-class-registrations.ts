@@ -97,7 +97,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (670 classes)
+// @memberjunction/core-entities (671 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -138,6 +138,7 @@ import {
     GraphConceptVisibilityRule,
     GraphEdgeCanonMemberAdapter,
     GraphPermissionProvider,
+    InboxEntityLinkEdgeProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
     MJAIActionEntity,
@@ -850,13 +851,14 @@ import {
     RichRecordInspectorDrawerComponent,
 } from '@memberjunction/ng-base-forms';
 
-// @memberjunction/ng-artifacts (17 classes)
+// @memberjunction/ng-artifacts (18 classes)
 import {
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
     DocxArtifactViewerComponent,
+    EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     ImageArtifactViewerComponent,
     JsonArtifactViewerComponent,
@@ -1051,6 +1053,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     GraphConceptVisibilityRule,
     GraphEdgeCanonMemberAdapter,
     GraphPermissionProvider,
+    InboxEntityLinkEdgeProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
     MJAIActionEntity,
@@ -1145,11 +1148,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAPIKeyEntity,
     MJAPIKeyScopeEntity,
     MJAPIKeyUsageLogEntity,
-    MJAPIScopeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAPIScopeEntity,
     MJAccessControlRuleEntity,
     MJAccessControlRuleEntityExtended,
     MJActionAuthorizationEntity,
@@ -1349,11 +1352,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJExperimentSessionIterationEntity,
     MJExplorerNavigationItemEntity,
     MJExternalDataSourceEntity,
-    MJExternalDataSourceTypeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJExternalDataSourceTypeEntity,
     MJFeaturePipelineRederivationLeaseEntity,
     MJFeaturePipelineTypeEntity,
     MJFeaturePipelineVersionEntity,
@@ -1553,11 +1556,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,
     MJScopedNotificationTargetEntity,
-    MJScopedPromptConfigEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJScopedPromptConfigEntity,
     MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
     MJSearchProviderEntity,
@@ -1738,6 +1741,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
     DocxArtifactViewerComponent,
+    EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     ImageArtifactViewerComponent,
     JsonArtifactViewerComponent,
@@ -1756,12 +1760,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ArtifactPartComponent,
     ComponentConfigPanelComponent,
     ComponentPartComponent,
-    QueryConfigPanelComponent,
-    QueryPartComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    QueryConfigPanelComponent,
+    QueryPartComponent,
     ViewConfigPanelComponent,
     ViewPartComponent,
     WebURLConfigPanelComponent,
@@ -1807,7 +1811,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 830;
+export const CLASS_REGISTRATIONS_COUNT = 832;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

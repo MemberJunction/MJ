@@ -311,7 +311,8 @@ export class AgentParallelSubAgentHelper {
                 ctx,
                 parentPayload as Record<string, unknown>,
                 contextPaths,
-                params
+                params,
+                subAgentEntity.ID
             );
             return { initialPayload, contextMessage, upstreamPaths: [] };
         }

@@ -6,6 +6,8 @@
   "include": [
     "src/lib/agent-editor/flow-agent-editor.component.ts",
     "src/lib/agent-editor/flow-agent-editor.component.dom.test.ts",
+    "src/lib/components/diagram-canvas.component.ts",
+    "src/lib/components/diagram-canvas.component.dom.test.ts",
     "src/lib/components/flow-toolbar.component.ts",
     "src/lib/components/flow-status-bar.component.ts",
     "src/lib/components/flow-palette.component.ts",

@@ -10,6 +10,25 @@ import {
 } from '../document-design-presets.js';
 
 describe('DocumentDesignPresets & Frontmatter helpers', () => {
+    it('counts only editorial content around comments, artwork, frontmatter and governed blocks', () => {
+        const markdown = [
+            '---', 'designPreset: modern-clean', '---', '# Annual results', '<!-- hidden',
+            'details -->Our <!-- marker --> report', '```svg', '<svg>hidden text</svg>', '```',
+            ':::mj-block', '{"BlockID":"b1","Kind":"EntityView"}', ':::', '~~~SVG', '<svg />', '~~~', 'End'
+        ].join('\r\n');
+        expect(ComputeDocumentStats(markdown)).toMatchObject({
+            WordCount: 5, LiveBlockCount: 1, HeadingCount: 1, EstimatedReadMinutes: 1, EstimatedPages: 1
+        });
+    });
+
+    it('treats comment starts in block JSON literally and excludes artwork with metadata', () => {
+        const body = [
+            'Before', ':::mj-block', '{"BlockID":"b1","Kind":"EntityView","Title":"<!--"}', ':::',
+            '~~~SVG chart-title', '<svg><title>Not prose</title></svg>', '~~~~', 'After block',
+        ].join('\n');
+        expect(ComputeDocumentStats(body)).toMatchObject({ WordCount: 3, LiveBlockCount: 1 });
+    });
+
     it('exposes five distinct design presets with valid hex color palettes', () => {
         expect(DOCUMENT_DESIGN_PRESETS).toHaveLength(5);
         for (const preset of DOCUMENT_DESIGN_PRESETS) {

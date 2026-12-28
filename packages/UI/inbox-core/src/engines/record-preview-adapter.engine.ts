@@ -100,9 +100,12 @@ export function DoesInboxHovercardMatchLink(
 }
 
 /** Build the loading-state `RecordPreviewData` skeleton shown while RLS/FLS verification is in flight. */
-export function BuildLoadingInboxRecordPreview(link: InboxEntityLinkModel): RecordPreviewData {
+export function BuildLoadingInboxRecordPreview(
+  link: InboxEntityLinkModel,
+  maskDisplayName: boolean = false,
+): RecordPreviewData {
   const friendlyEntity = FormatFriendlyInboxEntityDisplayName(link.EntityName);
-  const rawTitle = link.DisplayName.trim() || link.RecordID;
+  const rawTitle = maskDisplayName ? friendlyEntity : link.DisplayName.trim() || link.RecordID;
   return {
     EntityName: link.EntityName,
     EntityDisplayName: friendlyEntity,
@@ -135,8 +138,9 @@ export function BuildResolvedInboxRecordPreview(
   const recordID = resolved.RecordID.trim() || link.RecordID;
 
   if (!resolved.Allowed) {
+    // Fail closed: NEVER fall back to stale pre-revocation link.DisplayName when access is denied.
     const restrictedTitle = FormatPreviewTitle(
-      link.DisplayName.trim() || recordID,
+      resolved.DisplayName.trim() || 'Restricted record',
       recordID,
       friendlyEntity,
     );

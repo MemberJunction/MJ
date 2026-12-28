@@ -19,6 +19,7 @@ export * from './lib/services/orthogonal-router.util';
 export * from './lib/services/orthogonal-connection-builder.service';
 
 // Generic Components
+export * from './lib/components/diagram-canvas.component';
 export * from './lib/components/flow-editor.component';
 export * from './lib/components/flow-node.component';
 export * from './lib/components/flow-palette.component';

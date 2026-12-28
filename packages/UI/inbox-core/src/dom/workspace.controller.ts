@@ -62,6 +62,11 @@ import {
   NormalizeInboxLayoutPrefs,
   type InboxAccountFoldersResult,
   type InboxAttachSubmission,
+  type InboxConfirmSenderCandidateRequest,
+  type InboxConfirmSenderCandidateResult,
+  type InboxSaveUserViewRequest,
+  type InboxSaveUserViewResult,
+  type InboxUserViewModel,
   type InboxAudiencePreviewRequest,
   type InboxAudiencePreviewResult,
   type InboxChannelTypeModel,
@@ -133,6 +138,7 @@ import {
 } from './dom-helpers.js';
 import { InboxPaneSplitters } from './pane-splitter.js';
 import { MJInboxRulesController } from './rules.controller.js';
+import { MJInboxUserViewsModalController } from './views-advanced-modal.controller.js';
 import { MJInboxThreadDetailController } from './thread-detail.controller.js';
 import { MJInboxThreadListController } from './thread-list.controller.js';
 
@@ -248,6 +254,16 @@ export interface InboxWorkspaceControllerCallbacks {
   ) => Promise<{ Success: boolean; Plugin?: InboxChannelTypeModel; ErrorMessage?: string } | void> | void;
   OnRecordOpenRequested?: (args: RecordOpenRequestedEventArgs) => void;
   OnOpenConnectedAccountsRequested?: (args: OpenConnectedAccountsRequestedEventArgs) => void;
+  /** Confirm a candidate in the inline sender disambiguation picker ("Which Maya Chen?"). */
+  OnConfirmSenderCandidate?: (
+    request: InboxConfirmSenderCandidateRequest,
+  ) => Promise<InboxConfirmSenderCandidateResult>;
+  /** Activate a standard or custom `MJ: User Views` view while keeping calm native thread rendering. */
+  OnSelectUserView?: (view: InboxUserViewModel | null) => Promise<void> | void;
+  /** Create or update a custom `MJ: User Views` record (`Entity = 'MJ: Inbox Threads'`). */
+  OnSaveUserView?: (request: InboxSaveUserViewRequest) => Promise<InboxSaveUserViewResult>;
+  /** Delete a user-owned custom `MJ: User Views` record. */
+  OnDeleteUserView?: (userViewID: string) => Promise<{ Success: boolean; ErrorMessage?: string }>;
   OnViewStateChanged?: (args: InboxViewStateChangedEventArgs) => void;
 }
 
@@ -318,6 +334,7 @@ export class MJInboxWorkspaceController {
   >();
   private readonly notifiedOutboxFailureIds = new Set<string>();
   private readonly cancellingOutboxIds = new Set<string>();
+  private revocationEpoch = 0;
   private readonly pendingUndoDraftsByMessageId = new Map<string, InboxComposerDraftState>();
   private readonly restoredUndoneMessageIds = new Set<string>();
   private latestQueuedDraft: { Source: 'reply' | 'compose'; Draft: InboxComposerDraftState } | null = null;
@@ -331,6 +348,7 @@ export class MJInboxWorkspaceController {
   private attachModalCtrl: MJInboxAttachModalController | null = null;
   private attachmentPreviewModalCtrl: MJInboxAttachmentPreviewModalController | null = null;
   private rulesCtrl: MJInboxRulesController | null = null;
+  private viewsModalCtrl: MJInboxUserViewsModalController | null = null;
 
   // Persistent DOM region references
   private rootEl: HTMLElement | null = null;
@@ -582,6 +600,17 @@ export class MJInboxWorkspaceController {
     this.channelRegistryCtrl?.Open('active');
   }
 
+  /** Open the Advanced custom `MJ: User Views` manager modal. */
+  public OpenAdvancedViewsModal(viewToEdit?: InboxUserViewModel | null): void {
+    this.viewsModalCtrl?.Open(viewToEdit ?? null);
+  }
+
+  /** Invalidate cached right-rail record previews (e.g. on refresh or `SpaceGrantRevoked`). */
+  public InvalidatePreviewCache(recordKey?: string): void {
+    this.revocationEpoch++;
+    this.threadDetailCtrl?.InvalidatePreviewCache(recordKey);
+  }
+
   public OpenAttachmentPreview(
     message: Pick<InboxMessageModel, 'ID'>,
     attachment: InboxAttachmentModel,
@@ -672,6 +701,7 @@ export class MJInboxWorkspaceController {
     this.attachModalCtrl?.Destroy();
     this.attachmentPreviewModalCtrl?.Destroy();
     this.rulesCtrl?.Destroy();
+    this.viewsModalCtrl?.Destroy();
     this.threadListCtrl = null;
     this.threadDetailCtrl = null;
     this.composerCtrl = null;
@@ -680,6 +710,7 @@ export class MJInboxWorkspaceController {
     this.attachModalCtrl = null;
     this.attachmentPreviewModalCtrl = null;
     this.rulesCtrl = null;
+    this.viewsModalCtrl = null;
   }
 
   /**
@@ -940,6 +971,16 @@ export class MJInboxWorkspaceController {
       ChannelTypes: this.data.ChannelTypes,
     });
     this.rulesCtrl.Mount(rulesHost);
+
+    const viewsModalHost = CreateEl(doc, 'div');
+    root.appendChild(viewsModalHost);
+    this.viewsModalCtrl = new MJInboxUserViewsModalController({
+      Views: this.data.UserViews ?? [],
+      OnSaveUserView: (req) => this.handleSaveUserView(req),
+      OnDeleteUserView: (id) => this.handleDeleteUserView(id),
+      OnSelectUserView: (view) => this.selectUserView(view),
+    });
+    this.viewsModalCtrl.Mount(viewsModalHost);
     root.appendChild(rulesHost);
   }
 
@@ -1073,6 +1114,9 @@ export class MJInboxWorkspaceController {
       },
       OnToggleMessageReaction: this.callbacks.OnToggleMessageReaction,
       OnResolveParticipantAvatar: this.callbacks.OnResolveParticipantAvatar,
+      OnConfirmSenderCandidate: this.callbacks.OnConfirmSenderCandidate
+        ? (req) => this.handleConfirmSenderCandidate(req)
+        : undefined,
       OnNotifyError: (msg) => this.pushToast(msg, 'error'),
       OnTriageThread: this.callbacks.OnTriageThread
         ? (threadID) => this.runTriageForThread(threadID)
@@ -1279,6 +1323,10 @@ export class MJInboxWorkspaceController {
       },
       OnAttachToRecord: this.callbacks.OnAttachToRecord,
       OnSearchTargets: this.callbacks.OnSearchPromotionTargets,
+    });
+
+    this.viewsModalCtrl?.Update({
+      Views: this.data.UserViews ?? [],
     });
 
     this.rulesCtrl?.Update({
@@ -1578,9 +1626,20 @@ export class MJInboxWorkspaceController {
       a.GroupLabel ?? '',
       a.IncludedFolders ?? [],
     ]);
+    const userViews = (this.data.UserViews ?? []).map((v) => [
+      v.ID.trim().toLowerCase(),
+      v.Name,
+      v.IsStandard,
+      v.StandardViewKey ?? '',
+      v.IsCustom,
+      v.SmartFilterEnabled,
+    ]);
     return JSON.stringify([
       navMode,
       this.streamState.ActiveView,
+      (this.streamState.ActiveUserViewID ?? '').trim().toLowerCase(),
+      Boolean(this.callbacks.OnSaveUserView),
+      userViews,
       (this.streamState.ChannelTypeID ?? '').trim().toLowerCase(),
       this.streamState.UnreadOnly,
       this.isSyncingAccounts,
@@ -1624,6 +1683,16 @@ export class MJInboxWorkspaceController {
 
     const railHead = CreateEl(doc, 'div', 'mj-inbox-rail-head');
     railHead.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-label', 'Views'));
+    if (this.callbacks.OnSaveUserView || (this.data.UserViews && this.data.UserViews.length > 0)) {
+      const advBtn = CreateInboxIconButton(
+        doc,
+        'fa-solid fa-sliders',
+        'Advanced — Manage / Create Custom Views',
+        'inbox-views-advanced-btn',
+      );
+      this.railListeners.Add(advBtn, 'click', () => this.OpenAdvancedViewsModal());
+      railHead.appendChild(advBtn);
+    }
     if (this.callbacks.OnSyncAllAccounts || this.callbacks.OnSyncAccount) {
       const syncAllBtn = CreateInboxIconButton(
         doc,
@@ -1709,7 +1778,15 @@ export class MJInboxWorkspaceController {
     for (const viewKey of INBOX_VIEW_ORDER) {
       const li = CreateEl(doc, 'li');
       const btn = CreateBtn(doc, 'mj-inbox-rail-item', '', `inbox-view-${viewKey}`);
-      if (this.streamState.ActiveView === viewKey && !this.streamState.ChannelTypeID) {
+      const activeCustomId = this.streamState.ActiveUserViewID ?? null;
+      const matchingStdView = (this.data.UserViews ?? []).find(
+        (v) => v.IsStandard && v.StandardViewKey === viewKey,
+      );
+      const isActiveStandard =
+        !this.streamState.ChannelTypeID &&
+        ((activeCustomId && matchingStdView && InboxIdsEqual(activeCustomId, matchingStdView.ID)) ||
+          (!activeCustomId && this.streamState.ActiveView === viewKey));
+      if (isActiveStandard) {
         btn.setAttribute('aria-current', 'page');
       }
       btn.append(
@@ -1718,7 +1795,18 @@ export class MJInboxWorkspaceController {
       );
       this.railListeners.Add(btn, 'click', () => {
         this.pendingSelectedThreadID = null;
-        this.streamState = { ...this.streamState, ActiveView: viewKey, ChannelTypeID: null };
+        this.streamState = {
+          ...this.streamState,
+          ActiveView: viewKey,
+          ActiveUserViewID: matchingStdView?.ID ?? null,
+          ActiveUserViewIsCustom: false,
+          ChannelTypeID: null,
+        };
+        if (matchingStdView) {
+          void this.callbacks.OnSelectUserView?.(matchingStdView);
+        } else {
+          void this.callbacks.OnSelectUserView?.(null);
+        }
         this.ensureValidSelection();
         this.syncView(true);
       });
@@ -1726,8 +1814,105 @@ export class MJInboxWorkspaceController {
       viewsList.appendChild(li);
     }
     viewsWrap.appendChild(viewsList);
+
+    // Custom MJ: User Views rendered in the same calm native Inbox thread list & reading pane
+    const customViews = (this.data.UserViews ?? []).filter((v) => v.IsCustom);
+    if (customViews.length > 0) {
+      const customHead = CreateEl(doc, 'div', 'mj-inbox-views-custom-head');
+      customHead.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-label', 'Custom Views'));
+      viewsWrap.appendChild(customHead);
+
+      const customList = CreateEl(doc, 'ul', 'mj-inbox-rail-list mj-inbox-views-custom-list');
+      for (const view of customViews) {
+        const li = CreateEl(doc, 'li');
+        const btn = CreateBtn(doc, 'mj-inbox-rail-item', '', `inbox-custom-view-${view.ID}`);
+        if (!this.streamState.ChannelTypeID && InboxIdsEqual(this.streamState.ActiveUserViewID, view.ID)) {
+          btn.setAttribute('aria-current', 'page');
+        }
+        btn.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-item-name', view.Name));
+        if (view.SmartFilterEnabled) {
+          const badge = CreateEl(doc, 'span', 'mj-inbox-pill', 'Smart');
+          btn.appendChild(badge);
+        }
+        this.railListeners.Add(btn, 'click', () => this.selectUserView(view));
+        li.appendChild(btn);
+        customList.appendChild(li);
+      }
+      viewsWrap.appendChild(customList);
+    }
+
     return viewsWrap;
 
+  }
+
+  private selectUserView(view: InboxUserViewModel): void {
+    this.pendingSelectedThreadID = null;
+    this.streamState = {
+      ...this.streamState,
+      ActiveView: view.StandardViewKey ?? 'inbox',
+      ActiveUserViewID: view.ID,
+          ActiveUserViewIsCustom: view.IsCustom,
+      ChannelTypeID: null,
+    };
+    void this.callbacks.OnSelectUserView?.(view);
+    this.ensureValidSelection();
+    this.syncView(true);
+  }
+
+  private async handleSaveUserView(request: InboxSaveUserViewRequest): Promise<InboxSaveUserViewResult> {
+    if (!this.callbacks.OnSaveUserView) {
+      return { Success: false, ErrorMessage: 'Custom view saving is not configured.' };
+    }
+    const res = await this.callbacks.OnSaveUserView(request);
+    if (res.Success && res.View) {
+      const existing = [...(this.data.UserViews ?? [])];
+      const idx = existing.findIndex((v) => InboxIdsEqual(v.ID, res.View!.ID));
+      if (idx >= 0) existing[idx] = res.View;
+      else existing.push(res.View);
+      this.data = { ...this.data, UserViews: existing };
+      this.pushToast(`Saved view "${res.View.Name}".`, 'success');
+      this.syncView(false);
+    }
+    return res;
+  }
+
+  private async handleDeleteUserView(userViewID: string): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    if (!this.callbacks.OnDeleteUserView) {
+      return { Success: false, ErrorMessage: 'Custom view deletion is not configured.' };
+    }
+    const res = await this.callbacks.OnDeleteUserView(userViewID);
+    if (res.Success) {
+      const remaining = (this.data.UserViews ?? []).filter((v) => !InboxIdsEqual(v.ID, userViewID));
+      this.data = { ...this.data, UserViews: remaining };
+      if (InboxIdsEqual(this.streamState.ActiveUserViewID, userViewID)) {
+        this.streamState = { ...this.streamState, ActiveView: 'inbox', ActiveUserViewID: null };
+        void this.callbacks.OnSelectUserView?.(null);
+      }
+      this.pushToast('Custom view deleted.', 'info');
+      this.syncView(true);
+    }
+    return res;
+  }
+
+  private async handleConfirmSenderCandidate(
+    request: InboxConfirmSenderCandidateRequest,
+  ): Promise<InboxConfirmSenderCandidateResult> {
+    if (!this.callbacks.OnConfirmSenderCandidate) {
+      return { Success: false, ErrorMessage: 'Sender disambiguation is not configured.' };
+    }
+    const res = await this.callbacks.OnConfirmSenderCandidate(request);
+    if (res.Success && res.FrontDoorContext) {
+      this.data = {
+        ...this.data,
+        Threads: this.data.Threads.map((t) =>
+          InboxIdsEqual(t.ID, request.ThreadID) ? { ...t, FrontDoorContext: res.FrontDoorContext } : t,
+        ),
+      };
+      this.InvalidatePreviewCache();
+      this.pushToast('Sender confirmed.', 'success');
+      this.syncView(false);
+    }
+    return res;
   }
 
   private navModeButton(doc: Document, mode: InboxNavMode, icon: string, label: string, testId: string): HTMLButtonElement {
@@ -1750,7 +1935,15 @@ export class MJInboxWorkspaceController {
     };
     const select = (view: InboxViewKey, unread: boolean) => {
       this.pendingSelectedThreadID = null;
-      this.streamState = { ...this.streamState, ActiveView: view, ChannelTypeID: null, UnreadOnly: unread };
+      this.streamState = {
+        ...this.streamState,
+        ActiveView: view,
+        ActiveUserViewID: null,
+        ActiveUserViewIsCustom: false,
+        ChannelTypeID: null,
+        UnreadOnly: unread,
+      };
+      void this.callbacks.OnSelectUserView?.(null);
       this.ensureValidSelection();
       this.syncView(true);
     };
@@ -2378,16 +2571,25 @@ export class MJInboxWorkspaceController {
     if (!this.callbacks.OnTriageThread) {
       return { Success: false, ThreadID: threadID, ErrorMessage: 'AI triage is unavailable.' };
     }
+    // R2-H10: Fence in-flight triage responses against revocation invalidation and respect explicit null clears!
+    const revEpoch = this.revocationEpoch;
     const res = await this.callbacks.OnTriageThread(threadID);
-    if (res.Success && !this.isDestroyed) {
+    if (this.isDestroyed || this.revocationEpoch !== revEpoch) {
+      return {
+        Success: false,
+        ThreadID: threadID,
+        ErrorMessage: 'Discarded stale triage response after permission revocation.',
+      };
+    }
+    if (res.Success) {
       this.data.Threads = this.data.Threads.map((t) =>
         InboxIdsEqual(t.ID, threadID)
           ? {
               ...t,
-              TriagePriority: res.Priority ?? t.TriagePriority ?? null,
-              TriageCategoryName: res.CategoryName ?? t.TriageCategoryName ?? null,
-              TriageSummary: res.Summary ?? t.TriageSummary ?? null,
-              TriageProvenance: res.Provenance ?? t.TriageProvenance ?? null,
+              TriagePriority: res.Priority !== undefined ? res.Priority : (t.TriagePriority ?? null),
+              TriageCategoryName: res.CategoryName !== undefined ? res.CategoryName : (t.TriageCategoryName ?? null),
+              TriageSummary: res.Summary !== undefined ? res.Summary : (t.TriageSummary ?? null),
+              TriageProvenance: res.Provenance !== undefined ? res.Provenance : (t.TriageProvenance ?? null),
               NeedsReply: res.NeedsReply !== undefined ? res.NeedsReply : t.NeedsReply,
               Tags: res.SuggestedTags && res.SuggestedTags.length > 0
                 ? [...new Set([...t.Tags, ...res.SuggestedTags])]
@@ -3513,6 +3715,7 @@ export class MJInboxWorkspaceController {
         this.attachModalCtrl?.GetIsOpen() ||
         this.attachmentPreviewModalCtrl?.GetIsOpen() ||
         this.rulesCtrl?.GetIsOpen() ||
+        this.viewsModalCtrl?.GetIsOpen() ||
         this.threadDetailCtrl?.IsActionPopoverOpen(),
     );
   }
@@ -3602,6 +3805,7 @@ export class MJInboxWorkspaceController {
         this.attachModalCtrl?.Close();
         this.attachmentPreviewModalCtrl?.Close();
         this.rulesCtrl?.Close();
+        this.viewsModalCtrl?.Close();
         this.threadDetailCtrl?.CloseHovercard();
         break;
       default:

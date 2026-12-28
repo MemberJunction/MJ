@@ -444,11 +444,14 @@ export class BeforeChartPointSelectEventArgs extends MJCancellableEventArgs {
   public readonly Category: string;
   public readonly SeriesName: string;
   public readonly Value: number | null;
-  constructor(source: unknown, category: string, seriesName: string, value: number | null) {
+  /** Observation index, independent of the display label. */
+  public readonly CategoryIndex?: number;
+  constructor(source: unknown, category: string, seriesName: string, value: number | null, categoryIndex?: number) {
     super(source);
     this.Category = category;
     this.SeriesName = seriesName;
     this.Value = value;
+    this.CategoryIndex = categoryIndex;
   }
 }
 
@@ -456,11 +459,14 @@ export class AfterChartPointSelectEventArgs extends MJEventArgs {
   public readonly Category: string;
   public readonly SeriesName: string;
   public readonly Value: number | null;
-  constructor(source: unknown, category: string, seriesName: string, value: number | null) {
+  /** Observation index, independent of the display label. */
+  public readonly CategoryIndex?: number;
+  constructor(source: unknown, category: string, seriesName: string, value: number | null, categoryIndex?: number) {
     super(source);
     this.Category = category;
     this.SeriesName = seriesName;
     this.Value = value;
+    this.CategoryIndex = categoryIndex;
   }
 }
 

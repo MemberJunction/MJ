@@ -141,6 +141,10 @@ export interface InboxTriageProvenance {
   EscalationReasons?: InboxDecisionEscalationReason[];
   AppliedAt: string;
   ExecutedActions: InboxExecutedAutomationSummary[];
+  /** Supporting records fed into triage summary/proposal generation for live revocation revalidation (R3-H1). */
+  SourceManifest?: ReadonlyArray<{ EntityID: string; RecordID: string }>;
+  /** True when live source-manifest revalidation detected a revoked supporting record (R3-H1). */
+  RevokedStale?: boolean;
 }
 
 const UNTRUSTED_CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
@@ -1083,6 +1087,11 @@ export class InboxAIService {
       Subject: string;
       Instructions?: string;
       ThreadHistory: string;
+      VerifiedFacts?: ReadonlyArray<string>;
+      PermittedExternalWording?: string | null;
+      InternalOnlyDoNotDisclose?: ReadonlyArray<string>;
+      Discrepancies?: ReadonlyArray<string>;
+      UserStylePreferences?: string;
     },
   ): Promise<InboxDraftGenerationResult> {
     if (!resolvedPolicy.EffectivePolicy.AllowAgentDrafting) {
@@ -1111,6 +1120,21 @@ export class InboxAIService {
     params.prompt = prompt;
     params.contextUser = user;
     params.provider = provider;
+    const verifiedFactsText = (input.VerifiedFacts ?? [])
+      .map((f) => f.trim())
+      .filter(Boolean)
+      .map((f) => `- ${f}`)
+      .join('\n');
+    const internalOnlyText = (input.InternalOnlyDoNotDisclose ?? [])
+      .map((f) => f.trim())
+      .filter(Boolean)
+      .map((f) => `- ${f}`)
+      .join('\n');
+    const discrepanciesText = (input.Discrepancies ?? [])
+      .map((d) => d.trim())
+      .filter(Boolean)
+      .map((d) => `- ${d}`)
+      .join('\n');
     params.data = {
       channelKind: input.ChannelKind,
       messageKind: input.MessageKind,
@@ -1118,6 +1142,11 @@ export class InboxAIService {
       subject: input.Subject,
       instructions: input.Instructions ?? 'Write a clear, concise, polite reply.',
       threadHistory: input.ThreadHistory,
+      verifiedFacts: verifiedFactsText,
+      permittedExternalWording: input.PermittedExternalWording?.trim() ?? '',
+      internalOnlyDoNotDisclose: internalOnlyText,
+      discrepancies: discrepanciesText,
+      userStylePreferences: input.UserStylePreferences?.trim() ?? '',
     };
 
     const draftRunner = this.runnerFactory();

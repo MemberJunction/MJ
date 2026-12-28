@@ -3,15 +3,18 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "de94aedd",
-  "RecordedAt": "2026-12-26T22:58:24.648Z",
+  "RecordedAt": "2026-12-28T10:00:20.952Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [],
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
   "Steps": [
     {
-      "Instruction": "A welcome tour modal is blocking the page. I will click 'Not now' to dismiss it.",
+      "Instruction": "Dismiss the Welcome to MemberJunction tour modal by clicking 'Not now'.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -37,7 +40,7 @@
       }
     },
     {
-      "Instruction": "The welcome modal is dismissed. I will click 'Open Data Explorer' (element 17) to navigate to Data Explorer.",
+      "Instruction": "Tour modal is dismissed. Now I will click 'Open Data Explorer' to go to Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -46,11 +49,11 @@
         "Target": {
           "Role": "button",
           "Name": "Open Data Explorer",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/div[2]/mj-dashboard-viewer[1]/div[1]/div[2]/div[1]/div[2]/div[1]/mj-component-part[1]/div[1]/mj-home-quick-access-widget[1]/div[1]/section[1]/div[1]/mj-card[6]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/div[2]/mj-dashboard-viewer[1]/div[1]/div[2]/div[1]/div[2]/div[1]/mj-component-part[1]/div[1]/mj-home-quick-access-widget[1]/div[1]/section[1]/div[1]/mj-card[7]",
           "BoundingBox": {
-            "XMin": 32,
-            "YMin": 479,
-            "XMax": 266,
+            "XMin": 278,
+            "YMin": 461,
+            "XMax": 511,
             "YMax": 566
           }
         }
@@ -65,7 +68,32 @@
       }
     },
     {
-      "Instruction": "I am in Data Explorer. There is a 'Working with a Record' guided tour popup that I can dismiss with 'Not now' [59]. I will also type 'Employees' into the left sidebar filter box [14] to find the exact",
+      "Instruction": "Data Explorer is loaded. I will type 'Employees' into the left sidebar filter box [16] to find the Employees entity.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "type",
+        "Text": "Employees",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Filter 837 entities or views...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 10,
+            "YMin": 104,
+            "XMax": 269,
+            "YMax": 134
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "Dismiss the 'Working with a Record' guided tour modal by clicking 'Not now' [38], then click 'Employees' [26] in the left sidebar.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -91,31 +119,7 @@
       }
     },
     {
-      "Instruction": "I am in Data Explorer. There is a 'Working with a Record' guided tour popup that I can dismiss with 'Not now' [59]. I will also type 'Employees' into the left sidebar filter box [14] to find the exact",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
-      "Action": {
-        "Method": "type",
-        "Text": "Employees",
-        "PressEnter": false,
-        "Target": {
-          "Role": "textbox",
-          "Name": "Filter 832 entities or views...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[1]/input[1]",
-          "BoundingBox": {
-            "XMin": 10,
-            "YMin": 104,
-            "XMax": 269,
-            "YMax": 134
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false
-      }
-    },
-    {
-      "Instruction": "The 'Employees' entity is visible under 'Admin (Deprecated)' in the left sidebar as element [24]. I will click it to open the Employees entity grid.",
+      "Instruction": "Dismiss the 'Working with a Record' guided tour modal by clicking 'Not now' [38], then click 'Employees' [26] in the left sidebar.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -135,15 +139,14 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+        "ReadyBeacon": false
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
       }
     },
     {
-      "Instruction": "The Employees grid has loaded with 121 records. I will type 'Castillo' into the quick filter box [27] to filter for Avery Castillo.",
+      "Instruction": "The Employees grid is loaded. I will type 'Castillo' into the quick filter box [29] to find Avery Castillo.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "type",
@@ -154,9 +157,9 @@
           "Name": "Quick filter rows... (press / to focus)",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/div[2]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 712,
+            "XMin": 714,
             "YMin": 68,
-            "XMax": 1132,
+            "XMax": 1134,
             "YMax": 99
           }
         }
@@ -168,7 +171,32 @@
       }
     },
     {
-      "Instruction": "I typed 'Castillo' into the quick filter box [27], and the grid still shows 100 of 121 records without filtering. I will press Enter to trigger the filter.",
+      "Instruction": "The quick filter box [29] contains 'Castillo' but the grid hasn't filtered yet. I will click the quick filter box and press Enter to apply the filter.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Quick filter rows... (press / to focus)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 733,
+            "YMin": 68,
+            "XMax": 1153,
+            "YMax": 99
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
+      }
+    },
+    {
+      "Instruction": "The quick filter box [29] contains 'Castillo' but the grid hasn't filtered yet. I will click the quick filter box and press Enter to apply the filter.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "keypress",
@@ -176,208 +204,11 @@
       },
       "Precondition": {
         "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      }
-    },
-    {
-      "Instruction": "The quick filter box [27] has 'Castillo' and pressing Enter + waiting did not filter the grid (still 100 of 121 records). I will try searching 'Castillo' in the global 'Search everything...' box [8] t",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
-      "Action": {
-        "Method": "type",
-        "Text": "Castillo",
-        "PressEnter": true,
-        "Target": {
-          "Role": "textbox",
-          "Name": "Search everything...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
-          "BoundingBox": {
-            "XMin": 847,
-            "YMin": 11,
-            "XMax": 1002,
-            "YMax": 49
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/home/search/Castillo?minRelevance=30"
-      }
-    },
-    {
-      "Instruction": "Global search returned semantic matches for metadata entities instead of Avery Castillo. I will navigate back to the Employees entity grid directly and find Avery Castillo there.",
-      "UrlBefore": "http://localhost:4200/app/home/search/Castillo?minRelevance=30",
-      "Action": {
-        "Method": "navigate",
-        "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/home/search/Castillo?minRelevance=30"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      }
-    },
-    {
-      "Instruction": "The Employees grid has loaded with 121 records. There is a 'Make Home Yours' guided tour popup covering part of the grid. I will dismiss it by clicking 'Not now' [121], then type 'Castillo' into the '",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Not now",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
-          "Scope": "region:Suggested guided tour",
-          "BoundingBox": {
-            "XMin": 572,
-            "YMin": 648,
-            "XMax": 656,
-            "YMax": 681
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      }
-    },
-    {
-      "Instruction": "The Employees grid has loaded with 121 records. There is a 'Make Home Yours' guided tour popup covering part of the grid. I will dismiss it by clicking 'Not now' [121], then type 'Castillo' into the '",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
-      "Action": {
-        "Method": "type",
-        "Text": "Castillo",
-        "PressEnter": true,
-        "Target": {
-          "Role": "textbox",
-          "Name": "Quick filter rows... (press / to focus)",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/div[2]/div[1]/input[1]",
-          "BoundingBox": {
-            "XMin": 712,
-            "YMin": 68,
-            "XMax": 1132,
-            "YMax": 99
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
         "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The quick filter box contains 'Castillo' but the grid still shows 100 of 121 records (Page 1 of 2). Since there are only 2 pages (121 records total), I will click 'Next page' [101] to check Page 2 for",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Next page",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/div[3]/mj-pagination[1]/nav[1]/div[1]/button[3]",
-          "Scope": "navigation:Pagination",
-          "BoundingBox": {
-            "XMin": 1132,
-            "YMin": 686,
-            "XMax": 1160,
-            "YMax": 714
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      }
-    },
-    {
-      "Instruction": "Page 2 of 2 is loaded with 21 records (101-121 of 121), and Avery Castillo is not among them. The quick filter box has 'Castillo' but isn't filtering the grid. I will click 'Configure view settings' [",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Configure view settings — New: Expandable Master-Detail Rows!",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 440,
-            "YMin": 116,
-            "XMax": 472,
-            "YMax": 148
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      }
-    },
-    {
-      "Instruction": "I will click 'Cancel' [118] to close the 'Personal Default Layout for Employees' panel and return to the Employees grid.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Cancel",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[3]/button[1]",
-          "BoundingBox": {
-            "XMin": 1107,
-            "YMin": 673,
-            "XMax": 1188,
-            "YMax": 708
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      }
-    },
-    {
-      "Instruction": "The 'Personal Default Layout for Employees' panel is now closed. We are on Page 2 of 2 (records 101-121 of 121), and Avery Castillo is not on this page. I will click 'Previous page' [100] to go to Pag",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Previous page",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/div[3]/mj-pagination[1]/nav[1]/div[1]/button[2]",
-          "Scope": "navigation:Pagination",
-          "BoundingBox": {
-            "XMin": 1007,
-            "YMin": 686,
-            "XMax": 1035,
-            "YMax": 714
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      }
-    },
-    {
-      "Instruction": "We are on Page 1 of 2 of the Employees grid. The quick filter box has 'Castillo' but is not filtering the grid. I will click the 'LAST NAME' column header [123] to sort by last name alphabetically so ",
+      "Instruction": "The quick filter 'Castillo' did not filter the grid even after pressing Enter. Clicking the 'LAST NAME' column header [106] will sort the grid alphabetically by last name so we can easily find Avery C",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -403,33 +234,7 @@
       }
     },
     {
-      "Instruction": "Sorting by LAST NAME worked! Avery Castillo is now visible in the interactive elements list at index [89]. There is also a 'Working with a Record' guided tour popup covering the grid. I will click 'No",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Not now",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
-          "Scope": "region:Suggested guided tour",
-          "BoundingBox": {
-            "XMin": 572,
-            "YMin": 648,
-            "XMax": 656,
-            "YMax": 681
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      }
-    },
-    {
-      "Instruction": "Sorting by LAST NAME worked! Avery Castillo is now visible in the interactive elements list at index [89]. There is also a 'Working with a Record' guided tour popup covering the grid. I will click 'No",
+      "Instruction": "Avery Castillo's row [72] is present in the sorted grid. Clicking it will scroll it into view and open its preview.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -450,40 +255,12 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
-      }
-    },
-    {
-      "Instruction": "Avery Castillo's preview drawer is open on the right. I will dismiss the guided tour popup by clicking 'Not now' [161], then click 'Open full record' [131] to open the full record form.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Not now",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
-          "Scope": "region:Suggested guided tour",
-          "BoundingBox": {
-            "XMin": 572,
-            "YMin": 648,
-            "XMax": 656,
-            "YMax": 681
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
       }
     },
     {
-      "Instruction": "Avery Castillo's preview drawer is open on the right. I will dismiss the guided tour popup by clicking 'Not now' [161], then click 'Open full record' [131] to open the full record form.",
+      "Instruction": "Avery Castillo's preview inspector is open on the right. I will click 'Open full record' [110] to open the full record form.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}",
       "Action": {
         "Method": "click",
@@ -503,14 +280,15 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
       }
     },
     {
-      "Instruction": "The Avery Castillo full record is now loaded. I will click the '... More' button ([20] 'More actions') in the record toolbar at the top-left to open the panel and find the 'Tags' item.",
+      "Instruction": "The full record for Avery Castillo is loaded. I will click the '... More' button ('More actions' [21]) in the top-left record toolbar to find the 'Tags' item.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -535,7 +313,7 @@
       }
     },
     {
-      "Instruction": "The 'More' panel is open and shows the 'Tags' menu item ([29] 'View tags'). I will click it to open the tags panel for Avery Castillo.",
+      "Instruction": "The 'More' dropdown menu is open on Avery Castillo's record. I will click the 'Tags' item ([30] button 'View tags') to open the tags panel.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",

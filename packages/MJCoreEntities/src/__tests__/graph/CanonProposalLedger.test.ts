@@ -459,6 +459,12 @@ function runInMemoryContentAndUserViews(state: InMemoryProviderState, params: Ru
 }
 
 function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: RunViewParams, filter: string) {
+    if (params.EntityName === 'MJ: Graphs') {
+        let rows = Array.from(state.graphs.values()).map((g) => ({ ScopeEntityID: null, ScopeRecordID: null, ...g }));
+        const idMatch = /ID\s*=\s*'([^']+)'/i.exec(filter);
+        if (idMatch) rows = rows.filter((g) => String(g.ID ?? '').toLowerCase() === idMatch[1].toLowerCase());
+        return makeOkRunView(rows);
+    }
     if (params.EntityName === 'MJ: Graph Edge Types') {
         return makeOkRunView([{ ID: 'et-sourced-from', GraphID: null, Name: 'SourcedFrom', DefaultWeight: 0.9 }]);
     }

@@ -343,7 +343,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (670 classes)
+// @memberjunction/core-entities (671 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -384,6 +384,7 @@ import {
     GraphConceptVisibilityRule,
     GraphEdgeCanonMemberAdapter,
     GraphPermissionProvider,
+    InboxEntityLinkEdgeProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
     MJAIActionEntity,
@@ -2191,7 +2192,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (257 classes)
+// @memberjunction/core-actions (266 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -2227,11 +2228,13 @@ import {
     ConditionalAction,
     ConfigureAgentUserPolicyAction,
     CopyObjectAction,
+    CreateDashboardAction,
     CreateDirectoryAction,
     CreateDocumentAction,
     CreateEmployeeAction,
     CreateFormContributionAction,
     CreateGovernedArtifactAction,
+    CreateInteractiveChartAction,
     CreateInteractiveFormAction,
     CreateListAction,
     CreateListFromQueryAction,
@@ -2285,6 +2288,7 @@ import {
     GetActiveFormForEntityAction,
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
+    GetDashboardAction,
     GetDefaultFormScaffoldForEntityAction,
     GetDocumentOutlineAction,
     GetDownloadUrlAction,
@@ -2338,6 +2342,7 @@ import {
     JSONTransformAction,
     ListAvailableRhythmsAction,
     ListConnectedChatChannelsAction,
+    ListDashboardsAction,
     ListMCPToolsAction,
     ListMyAgentRoutinesAction,
     ListMyPendingApprovalsAction,
@@ -2372,9 +2377,11 @@ import {
     ProposeCanonDomainsAction,
     ProposeCanonRetrospectivesAction,
     QRCodeAction,
+    QueryPersonalGraphAction,
     ReadConnectedChatMessagesAction,
     ReadDocumentSectionAction,
     ReadRSSFeedAction,
+    RecordPersonalContextAction,
     RedactTextAction,
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
@@ -2407,6 +2414,7 @@ import {
     ScopedSearchAction,
     ScrubStructuredDataAction,
     SearchAction,
+    SearchDashboardSourcesAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
@@ -2426,12 +2434,14 @@ import {
     TestMCPConnectionAction,
     TestRuntimeActionAction,
     TextAnalyzerAction,
+    TraverseUserContextAction,
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
     UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
+    UpdateDashboardAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
     UpdateSavedQueryAction,
@@ -2466,7 +2476,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (74 classes)
+// @memberjunction/inbox-server (81 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2486,6 +2496,8 @@ import {
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
+    InboxConfirmSenderCandidateServerOperation,
+    InboxDeleteUserViewServerOperation,
     InboxDiscardDraftServerOperation,
     InboxDraftReplyServerOperation,
     InboxEvaluateDeterministicRulesAction,
@@ -2497,6 +2509,7 @@ import {
     InboxGetAgentSlotContributionsServerOperation,
     InboxGetAttachmentContentServerOperation,
     InboxGetEffectiveGovernancePolicyServerOperation,
+    InboxGetFrontDoorContextServerOperation,
     InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
     InboxHandleUrgentEscalationAction,
@@ -2505,9 +2518,12 @@ import {
     InboxListMessageActionsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
+    InboxListThreadsByUserViewServerOperation,
     InboxListThreadsServerOperation,
+    InboxListUserViewsServerOperation,
     InboxLoadTriageContextAction,
     InboxMarkReadServerOperation,
+    InboxNotifySpaceGrantRevokedServerOperation,
     InboxPreviewAudienceServerOperation,
     InboxPreviewPromotionServerOperation,
     InboxReplyToThreadServerOperation,
@@ -2515,6 +2531,7 @@ import {
     InboxRollbackTriagePlanServerOperation,
     InboxSaveGovernancePolicyServerOperation,
     InboxSaveRuleServerOperation,
+    InboxSaveUserViewServerOperation,
     InboxSearchServerOperation,
     InboxSendDraftServerOperation,
     InboxSendMessageServerOperation,
@@ -2834,6 +2851,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     GraphConceptVisibilityRule,
     GraphEdgeCanonMemberAdapter,
     GraphPermissionProvider,
+    InboxEntityLinkEdgeProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
     MJAIActionEntity,
@@ -2854,11 +2872,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentLearningCycleProposalSourceEntity,
     MJAIAgentModalityEntity,
-    MJAIAgentModelEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAIAgentModelEntity,
     MJAIAgentNoteEntity,
     MJAIAgentNoteSourceEntity,
     MJAIAgentNoteTypeEntity,
@@ -3058,11 +3076,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJConversationSkillEntity,
     MJConversationTypeEntity,
     MJConversationWidgetInstanceEntity,
-    MJCountryEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJCountryEntity,
     MJCredentialCategoryEntity,
     MJCredentialEntity,
     MJCredentialTypeEntity,
@@ -3262,11 +3280,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJOAuthClientRegistrationEntity,
     MJOAuthTokenEntity,
     MJOpenAppDependencyEntity,
-    MJOpenAppEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJOpenAppEntity,
     MJOpenAppInstallHistoryEntity,
     MJOutputDeliveryTypeEntity,
     MJOutputFormatTypeEntity,
@@ -3466,11 +3484,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     NoteLineageEdgeProvider,
     ParentArtifactPermissionDelegate,
     ProposalLineageEdgeProvider,
-    QueryCanonMemberAdapter,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
     QueryPermissionProvider,
@@ -3670,11 +3688,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SQLServerExternalDataSourceDriver,
     MJFeaturePipelineVersionEntityExtended,
     MJRecordProcessEntityExtended,
-    GeocodioGeocodingProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    GeocodioGeocodingProvider,
     GoogleGeocodingProvider,
     HereGeocodingProvider,
     AiProviderReadinessProbe,
@@ -3874,11 +3892,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     JSONToolLibrary,
     LimitsGetDiagnosticsServerOperation,
     LimitsPauseRunServerOperation,
-    LimitsResumePausedRunServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    LimitsResumePausedRunServerOperation,
     LoopAgentType,
     MJAIAgentRequestEntityServer,
     MediaChannelServer,
@@ -4078,11 +4096,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentUserPolicyCommunicationChannelEntityServer,
     MJAIAgentUserPolicyEntityServer,
     MJAIBridgeAgentIdentityEntityServer,
-    MJAIBridgeProviderChannelEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJAIBridgeProviderChannelEntityServer,
     MJAIBridgeProviderEntityServer,
     MJAIPromptEntityServer,
     MJAIPromptRunEntityServer,
@@ -4282,11 +4300,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioTrainModelServerOperation,
     PredictiveStudioWithdrawScoringBindingServerOperation,
     ProfilePredictionTargetAction,
-    IntegrationTestDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    IntegrationTestDriver,
     AssignLearningPathAction,
     AuthorizationHeldPredicate,
     GetTourProgressAction,
@@ -4353,11 +4371,13 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ConditionalAction,
     ConfigureAgentUserPolicyAction,
     CopyObjectAction,
+    CreateDashboardAction,
     CreateDirectoryAction,
     CreateDocumentAction,
     CreateEmployeeAction,
     CreateFormContributionAction,
     CreateGovernedArtifactAction,
+    CreateInteractiveChartAction,
     CreateInteractiveFormAction,
     CreateListAction,
     CreateListFromQueryAction,
@@ -4411,6 +4431,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GetActiveFormForEntityAction,
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
+    GetDashboardAction,
     GetDefaultFormScaffoldForEntityAction,
     GetDocumentOutlineAction,
     GetDownloadUrlAction,
@@ -4464,6 +4485,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     JSONTransformAction,
     ListAvailableRhythmsAction,
     ListConnectedChatChannelsAction,
+    ListDashboardsAction,
     ListMCPToolsAction,
     ListMyAgentRoutinesAction,
     ListMyPendingApprovalsAction,
@@ -4482,15 +4504,15 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ModifyDocumentSectionAction,
     ModifyFormContributionAction,
     ModifyInteractiveFormAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     MoveListMembersAction,
     MoveObjectAction,
     MutateGovernedArtifactAction,
     OAuthFlowAction,
     ObjectExistsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     OpenAgentChannelAction,
     PDFExtractorAction,
     ParallelExecuteAction,
@@ -4502,9 +4524,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ProposeCanonDomainsAction,
     ProposeCanonRetrospectivesAction,
     QRCodeAction,
+    QueryPersonalGraphAction,
     ReadConnectedChatMessagesAction,
     ReadDocumentSectionAction,
     ReadRSSFeedAction,
+    RecordPersonalContextAction,
     RedactTextAction,
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
@@ -4537,6 +4561,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ScopedSearchAction,
     ScrubStructuredDataAction,
     SearchAction,
+    SearchDashboardSourcesAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
@@ -4556,12 +4581,14 @@ const CLASS_REGISTRATIONS_9: any[] = [
     TestMCPConnectionAction,
     TestRuntimeActionAction,
     TextAnalyzerAction,
+    TraverseUserContextAction,
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
     UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
+    UpdateDashboardAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
     UpdateSavedQueryAction,
@@ -4608,6 +4635,8 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
+    InboxConfirmSenderCandidateServerOperation,
+    InboxDeleteUserViewServerOperation,
     InboxDiscardDraftServerOperation,
     InboxDraftReplyServerOperation,
     InboxEvaluateDeterministicRulesAction,
@@ -4619,6 +4648,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxGetAgentSlotContributionsServerOperation,
     InboxGetAttachmentContentServerOperation,
     InboxGetEffectiveGovernancePolicyServerOperation,
+    InboxGetFrontDoorContextServerOperation,
     InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
     InboxHandleUrgentEscalationAction,
@@ -4627,9 +4657,12 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxListMessageActionsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
+    InboxListThreadsByUserViewServerOperation,
     InboxListThreadsServerOperation,
+    InboxListUserViewsServerOperation,
     InboxLoadTriageContextAction,
     InboxMarkReadServerOperation,
+    InboxNotifySpaceGrantRevokedServerOperation,
     InboxPreviewAudienceServerOperation,
     InboxPreviewPromotionServerOperation,
     InboxReplyToThreadServerOperation,
@@ -4637,6 +4670,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxRollbackTriagePlanServerOperation,
     InboxSaveGovernancePolicyServerOperation,
     InboxSaveRuleServerOperation,
+    InboxSaveUserViewServerOperation,
     InboxSearchServerOperation,
     InboxSendDraftServerOperation,
     InboxSendMessageServerOperation,
@@ -4674,6 +4708,10 @@ const CLASS_REGISTRATIONS_9: any[] = [
     WorkQueueDiscardDeliveryServerOperation,
     WorkQueueGetBacklogServerOperation,
     WorkQueueGetSubscriptionStatsServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     WorkQueueListDeadLettersServerOperation,
     WorkQueueListPartitionsServerOperation,
     WorkQueueReplayDeadLetterServerOperation,
@@ -4691,10 +4729,6 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CommsBlockEndpointServerOperation,
     CommsCreateSendingDomainServerOperation,
     CommsDeleteSendingDomainServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     CommsDispatchWorkHandler,
     CommsEraseEndpointPIIServerOperation,
     CommsGetLogAggregatesServerOperation,
@@ -4771,7 +4805,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2055;
+export const CLASS_REGISTRATIONS_COUNT = 2072;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

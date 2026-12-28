@@ -1,5 +1,7 @@
 # Extensible Inbox Triage, Declarative Provider Actions & Compiled Workflow Engine
 
+> **Companion guides:** See the **[Unified Inbox Guide](UNIFIED_INBOX_GUIDE.md)** for core workspace architecture, Front Door context, `MJ: User Views`, `BaseInboxMessageAction`, Personal Context Graph, and semantic search; see the **[User Connected Accounts Guide](USER_CONNECTED_ACCOUNTS_GUIDE.md)** for OAuth PKCE custody and agent bindings.
+
 > **Zero database migrations.** Every capability in this architecture layers cleanly onto existing Unified Inbox v3 tables and JSON columns (`InboxGovernancePolicy.ConfigJSON`, `InboxRule.ConditionsJSON`/`ActionsJSON`, `InboxMessage.MetadataJSON`, `InboxChannelType.CapabilitiesJSON`, `MJ: User Settings`, `MJ: Actions`, `MJ: AI Prompts`).
 
 ---

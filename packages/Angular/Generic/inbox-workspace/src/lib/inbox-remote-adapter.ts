@@ -75,6 +75,12 @@ import {
   type InboxChannelCategory,
   type InboxChannelTypeModel,
   type InboxComposeSubmission,
+  type InboxConfirmSenderCandidateRequest,
+  type InboxConfirmSenderCandidateResult,
+  type InboxFrontDoorContextModel,
+  type InboxSaveUserViewRequest,
+  type InboxSaveUserViewResult,
+  type InboxUserViewModel,
   type InboxDiscardDraftResult,
   type InboxDraftRequestModel,
   type InboxDraftResultModel,
@@ -903,6 +909,123 @@ class InboxSetThreadTagsClientOperation extends BaseRemotableOperation<
 }
 
 /** Lightweight client proxy for `Inbox.TriageThread` server operation. */
+class InboxGetFrontDoorContextClientOperation extends BaseRemotableOperation<
+  { ThreadID: string },
+  {
+    Found: boolean;
+    FrontDoorContextJSON?: string;
+    ErrorCode?: string;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.GetFrontDoorContext';
+  protected override async InternalExecute(): Promise<{ Found: boolean }> {
+    throw new Error('Inbox.GetFrontDoorContext executes on the MJ server.');
+  }
+}
+
+class InboxConfirmSenderCandidateClientOperation extends BaseRemotableOperation<
+  InboxConfirmSenderCandidateRequest,
+  {
+    Success: boolean;
+    LinkID?: string;
+    FrontDoorContextJSON?: string;
+    ErrorCode?: string;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.ConfirmSenderCandidate';
+  protected override async InternalExecute(): Promise<{ Success: boolean }> {
+    throw new Error('Inbox.ConfirmSenderCandidate executes on the MJ server.');
+  }
+}
+
+class InboxListUserViewsClientOperation extends BaseRemotableOperation<
+  { IncludeCustom?: boolean },
+  { ViewsJSON: string }
+> {
+  public readonly OperationKey = 'Inbox.ListUserViews';
+  protected override async InternalExecute(): Promise<{ ViewsJSON: string }> {
+    throw new Error('Inbox.ListUserViews executes on the MJ server.');
+  }
+}
+
+class InboxListThreadsByUserViewClientOperation extends BaseRemotableOperation<
+  {
+    UserViewID: string;
+    AccountID?: string;
+    ChannelTypeID?: string;
+    TagName?: string;
+    Query?: string;
+    StartRow?: number;
+    Limit?: number;
+  },
+  { ThreadsJSON: string; ThreadSummariesJSON?: string; TotalCount: number }
+> {
+  public readonly OperationKey = 'Inbox.ListThreadsByUserView';
+  protected override async InternalExecute(): Promise<{ ThreadsJSON: string; TotalCount: number }> {
+    throw new Error('Inbox.ListThreadsByUserView executes on the MJ server.');
+  }
+}
+
+class InboxSaveUserViewClientOperation extends BaseRemotableOperation<
+  {
+    ID?: string;
+    Name: string;
+    Description?: string;
+    FilterSpecJSON?: string;
+    SmartFilterEnabled?: boolean;
+    SmartFilterPrompt?: string;
+    SortStateJSON?: string;
+    ReplaceUnstructuredFilter?: boolean;
+  },
+  { Success: boolean; ViewJSON?: string; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Inbox.SaveUserView';
+  protected override async InternalExecute(): Promise<{ Success: boolean }> {
+    throw new Error('Inbox.SaveUserView executes on the MJ server.');
+  }
+}
+
+class InboxDeleteUserViewClientOperation extends BaseRemotableOperation<
+  { UserViewID: string },
+  { Success: boolean; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Inbox.DeleteUserView';
+  protected override async InternalExecute(): Promise<{ Success: boolean }> {
+    throw new Error('Inbox.DeleteUserView executes on the MJ server.');
+  }
+}
+
+class InboxNotifySpaceGrantRevokedClientOperation extends BaseRemotableOperation<
+  {
+    AccountID?: string;
+    ThreadID?: string;
+    MessageID?: string;
+    SourceEntityID?: string;
+    SourceRecordID?: string;
+    Reason?: string;
+  },
+  {
+    Success: boolean;
+    CachesInvalidated: boolean;
+    VectorsDeleted: boolean;
+    RetractedPersonalGraphEdges: number;
+    ExtensionsNotified: number;
+  }
+> {
+  public readonly OperationKey = 'Inbox.NotifySpaceGrantRevoked';
+  protected override async InternalExecute(): Promise<{
+    Success: boolean;
+    CachesInvalidated: boolean;
+    VectorsDeleted: boolean;
+    RetractedPersonalGraphEdges: number;
+    ExtensionsNotified: number;
+  }> {
+    throw new Error('Inbox.NotifySpaceGrantRevoked executes on the MJ server.');
+  }
+}
+
 class InboxTriageThreadClientOperation extends BaseRemotableOperation<
   { ThreadID: string },
   {
@@ -1076,6 +1199,34 @@ class InboxExecuteMessageActionClientOperation extends BaseRemotableOperation<
  * Typed client adapter routing all Unified Inbox v3 operations through `IMetadataProvider` (RO-3).
  * Never touches global `Metadata.Provider` or Angular Router.
  */
+/**
+ * Canonical browser-side thread scrubbing helper shared across denied hydration, background
+ * hydration failures, and revocation invalidation (R2-H10). Clears all potentially restricted
+ * prose, triage metadata, messages, preview snapshots, and Front Door context.
+ */
+export function ScrubRevokedThreadState(
+  thread: InboxThreadModel,
+  hydrationError?: string | null,
+): InboxThreadModel {
+  return {
+    ...thread,
+    Subject: '',
+    Snippet: '',
+    TriageSummary: null,
+    TriageProvenance: null,
+    TriageCategoryName: null,
+    TriagePriority: null,
+    TriagePromptRunID: null,
+    AudienceHash: null,
+    FrontDoorContext: null,
+    Messages: [],
+    EntityLinks: thread.EntityLinks?.map((l) => ({ ...l, Preview: undefined })) ?? [],
+    RecordLinks: thread.RecordLinks?.map((l) => ({ ...l, Preview: undefined })) ?? [],
+    IsHydrated: false,
+    ...(hydrationError !== undefined ? { HydrationError: hydrationError } : {}),
+  };
+}
+
 export class InboxRemoteDataAdapter {
   private readonly avatarCache = new Map<string, string | null>();
   private readonly avatarInFlight = new Map<string, Promise<string | null>>();
@@ -1166,9 +1317,10 @@ export class InboxRemoteDataAdapter {
       ? ParseSlotContributionsJSON(slotsRes.Output?.ContributionsJSON, null)
       : [];
 
-    const [candidates, promotionTargets] = await Promise.all([
+    const [candidates, promotionTargets, userViews] = await Promise.all([
       this.loadRecipientCandidates(governance.EffectivePolicy.InternalDomains),
       this.loadInitialPromotionTargets(),
+      this.LoadUserViews(),
     ]);
 
     return {
@@ -1183,6 +1335,7 @@ export class InboxRemoteDataAdapter {
       RecipientCandidates: candidates,
       TriagePromptOptions: promptOptions.Triage,
       DraftPromptOptions: promptOptions.Draft,
+      UserViews: userViews,
       SlotContributions: slotContributions,
       SlotContributionsThreadID: null,
       LoadError: null,
@@ -1270,12 +1423,14 @@ export class InboxRemoteDataAdapter {
       }
     }
     const baseThread = this.mapThreadRow(rawThread, accountById, channelById, undefined);
-    return this.applyGetThreadPayload(baseThread, res.Output, effectiveAccounts, internalDomains);
+    const hydrated = this.applyGetThreadPayload(baseThread, res.Output, effectiveAccounts, internalDomains);
+    const frontDoor = this.parseFrontDoorContextFromGetThreadOutput(res.Output);
+    return { ...hydrated, FrontDoorContext: frontDoor };
   }
 
   /**
-   * Hydrate full messages, server-reanchored RLS-verified entity links, participants/sender metadata,
-   * and AudienceHash for a single thread. Surfaces hydration errors explicitly instead of leaving an empty pane.
+   * Hydrate full messages, server-reanchored RLS-verified entity links, deterministic Front Door context,
+   * participants/sender metadata, and AudienceHash for a single thread in a single server roundtrip (R2-L1).
    */
   public async HydrateThread(
     thread: InboxThreadModel,
@@ -1287,14 +1442,181 @@ export class InboxRemoteDataAdapter {
       { provider: this.provider },
     );
     if (!res.Success || !res.Output?.Found) {
+      // Scrub all cached sensitive thread state (including Subject, Snippet, TriageSummary, TriageProvenance) on denied re-hydration (R2-H10).
       return {
         ...thread,
+        Subject: '',
+        Snippet: '',
+        TriageSummary: null,
+        TriageProvenance: null,
+        TriageCategoryName: null,
+        TriagePriority: null,
+        TriagePromptRunID: null,
+        Messages: [],
+        EntityLinks: [],
+        RecordLinks: [],
+        FrontDoorContext: null,
+        AudienceHash: null,
         IsHydrated: false,
         HydrationError: res.ErrorMessage ?? 'Unable to load thread messages from server.',
       };
     }
 
-    return this.applyGetThreadPayload(thread, res.Output, accounts, internalDomains);
+    const hydrated = this.applyGetThreadPayload(thread, res.Output, accounts, internalDomains);
+    const frontDoor = this.parseFrontDoorContextFromGetThreadOutput(res.Output);
+    return { ...hydrated, FrontDoorContext: frontDoor };
+  }
+
+  private parseFrontDoorContextFromGetThreadOutput(
+    output: { Found?: boolean; FrontDoorContextJSON?: string | null },
+  ): InboxFrontDoorContextModel | null {
+    if (typeof output.FrontDoorContextJSON === 'string' && output.FrontDoorContextJSON.trim()) {
+      return safeParseRecord<InboxFrontDoorContextModel | null>(output.FrontDoorContextJSON, null);
+    }
+    return null;
+  }
+
+  /** Fetch `$0` deterministic Front Door context (`SenderFactStrip`, `SenderDisambiguation`, `Discrepancies`). */
+  public async GetFrontDoorContext(threadID: string): Promise<InboxFrontDoorContextModel | null> {
+    try {
+      const res = await new InboxGetFrontDoorContextClientOperation().Execute(
+        { ThreadID: threadID },
+        { provider: this.provider },
+      );
+      if (!res.Success || !res.Output?.Found || !res.Output.FrontDoorContextJSON) {
+        return null;
+      }
+      return safeParseRecord<InboxFrontDoorContextModel | null>(res.Output.FrontDoorContextJSON, null);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Confirm a candidate in the inline sender disambiguation picker ("Which Maya Chen?"). */
+  public async ConfirmSenderCandidate(
+    request: InboxConfirmSenderCandidateRequest,
+  ): Promise<InboxConfirmSenderCandidateResult> {
+    const res = await new InboxConfirmSenderCandidateClientOperation().Execute(request, {
+      provider: this.provider,
+    });
+    if (!res.Success || !res.Output) {
+      return {
+        Success: false,
+        ErrorMessage: res.ErrorMessage ?? 'Unable to confirm sender record.',
+      };
+    }
+    return {
+      Success: Boolean(res.Output.Success),
+      LinkID: res.Output.LinkID,
+      FrontDoorContext: res.Output.FrontDoorContextJSON
+        ? safeParseRecord<InboxFrontDoorContextModel | null>(res.Output.FrontDoorContextJSON, null)
+        : null,
+      ErrorMessage: res.Output.ErrorMessage,
+    };
+  }
+
+  /** Load standard + user-created `MJ: User Views` backing the Inbox left-rail views primitive. */
+  public async LoadUserViews(): Promise<InboxUserViewModel[]> {
+    try {
+      const res = await new InboxListUserViewsClientOperation().Execute(
+        { IncludeCustom: true },
+        { provider: this.provider },
+      );
+      if (!res.Success || !res.Output?.ViewsJSON) {
+        return [];
+      }
+      return safeParseArray<InboxUserViewModel>(res.Output.ViewsJSON);
+    } catch {
+      return [];
+    }
+  }
+
+  /** Fetch threads evaluated through an `MJ: User Views` record (`Entity = 'MJ: Inbox Threads'`). */
+  public async ListThreadsForUserView(
+    userViewID: string,
+    accounts: ReadonlyArray<InboxAccountModel>,
+    channelTypes: ReadonlyArray<InboxChannelTypeModel>,
+    startRow = 0,
+    limit = DEFAULT_INBOX_PAGE_SIZE,
+    channelTypeID?: string | null,
+  ): Promise<{ Threads: InboxThreadModel[]; TotalCount: number }> {
+    const res = await new InboxListThreadsByUserViewClientOperation().Execute(
+      {
+        UserViewID: userViewID,
+        ChannelTypeID: channelTypeID ?? undefined,
+        StartRow: startRow,
+        Limit: limit,
+      },
+      { provider: this.provider },
+    );
+    if (!res.Success || !res.Output) {
+      throw new Error(res.ErrorMessage ?? 'Failed to load Inbox view threads.');
+    }
+    const { accountById, channelById } = this.indexAccountsAndChannels(accounts, channelTypes);
+    const summaryByThreadId = this.indexThreadSummaries(res.Output.ThreadSummariesJSON);
+    const rawThreads = safeParseArray<InboxThreadRow>(res.Output.ThreadsJSON);
+    return {
+      Threads: rawThreads.map((row) =>
+        this.mapThreadRow(row, accountById, channelById, summaryByThreadId.Get(row.ID)),
+      ),
+      TotalCount: res.Output.TotalCount ?? rawThreads.length,
+    };
+  }
+
+  /** Create or update a custom `MJ: User Views` record on `MJ: Inbox Threads`. */
+  public async SaveUserView(request: InboxSaveUserViewRequest): Promise<InboxSaveUserViewResult> {
+    const res = await new InboxSaveUserViewClientOperation().Execute(
+      {
+        ID: request.ID,
+        Name: request.Name,
+        Description: request.Description,
+        FilterSpecJSON: request.FilterSpec ? JSON.stringify(request.FilterSpec) : undefined,
+        SmartFilterEnabled: request.SmartFilterEnabled,
+        SmartFilterPrompt: request.SmartFilterPrompt,
+        SortStateJSON: request.SortItems ? JSON.stringify(request.SortItems) : undefined,
+        ...(request.ReplaceUnstructuredFilter !== undefined
+          ? { ReplaceUnstructuredFilter: request.ReplaceUnstructuredFilter }
+          : {}),
+      },
+      { provider: this.provider },
+    );
+    if (!res.Success || !res.Output) {
+      return { Success: false, ErrorMessage: res.ErrorMessage ?? 'Failed to save custom view.' };
+    }
+    return {
+      Success: Boolean(res.Output.Success),
+      View: res.Output.ViewJSON
+        ? (safeParseRecord<InboxUserViewModel | null>(res.Output.ViewJSON, null) ?? undefined)
+        : undefined,
+      ErrorMessage: res.Output.ErrorMessage,
+    };
+  }
+
+  /** Delete a user-owned custom `MJ: User Views` record. */
+  public async DeleteUserView(userViewID: string): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    const res = await new InboxDeleteUserViewClientOperation().Execute(
+      { UserViewID: userViewID },
+      { provider: this.provider },
+    );
+    if (!res.Success || !res.Output) {
+      return { Success: false, ErrorMessage: res.ErrorMessage ?? 'Failed to delete custom view.' };
+    }
+    return { Success: Boolean(res.Output.Success), ErrorMessage: res.Output.ErrorMessage };
+  }
+
+  /** Propagate a `SpaceGrantRevoked` invalidation signal to server caches, vectors, and extensions. */
+  public async NotifySpaceGrantRevoked(input: {
+    AccountID?: string;
+    ThreadID?: string;
+    MessageID?: string;
+    SourceEntityID?: string;
+    SourceRecordID?: string;
+    Reason?: string;
+  }): Promise<boolean> {
+    const res = await new InboxNotifySpaceGrantRevokedClientOperation().Execute(input, {
+      provider: this.provider,
+    });
+    return Boolean(res.Success && res.Output?.Success);
   }
 
   /** Reload agent slot contributions scoped to the currently selected thread (or global when null). */
@@ -2974,7 +3296,7 @@ export class InboxRemoteDataAdapter {
         break;
       }
     }
-    let latestProvenance: InboxTriageProvenanceModel | null = thread.TriageProvenance ?? null;
+    let latestProvenance: InboxTriageProvenanceModel | null = null;
     for (let i = rawMessages.length - 1; i >= 0; i--) {
       const meta = safeParseRecord<{ triageProvenance?: InboxTriageProvenanceModel }>(
         rawMessages[i]?.MetadataJSON,
@@ -3014,8 +3336,8 @@ export class InboxRemoteDataAdapter {
       ...thread,
       ChannelDisplayName: resolvedChannelDisplayName,
       SourceChannelKind: resolvedSourceKind,
-      Subject: rawThread?.Subject ?? thread.Subject,
-      Snippet: rawThread?.Snippet ?? thread.Snippet,
+      Subject: rawThread && 'Subject' in rawThread ? (rawThread.Subject ?? '') : thread.Subject,
+      Snippet: rawThread && 'Snippet' in rawThread ? (rawThread.Snippet ?? '') : thread.Snippet,
       LastActivityAt: rawThread?.LastMessageAt
         ? toIsoString(rawThread.LastMessageAt, thread.LastActivityAt)
         : thread.LastActivityAt,
@@ -3024,10 +3346,10 @@ export class InboxRemoteDataAdapter {
       IsStarred: rawThread ? Boolean(rawThread.IsStarred) : thread.IsStarred,
       NeedsReply: rawThread ? Boolean(rawThread.NeedsReply) : thread.NeedsReply,
       IsExternalAudience: rawThread ? Boolean(rawThread.IsExternalAudience) : thread.IsExternalAudience,
-      TriagePriority: rawThread?.TriagePriority ?? thread.TriagePriority ?? null,
-      TriageCategoryName: rawThread?.TriageCategory ?? thread.TriageCategoryName ?? null,
-      TriageSummary: rawThread?.TriageSummary ?? thread.TriageSummary ?? null,
-      TriagePromptRunID: rawThread?.TriagePromptRunID ?? thread.TriagePromptRunID ?? null,
+      TriagePriority: rawThread && 'TriagePriority' in rawThread ? (rawThread.TriagePriority ?? null) : (thread.TriagePriority ?? null),
+      TriageCategoryName: rawThread && 'TriageCategory' in rawThread ? (rawThread.TriageCategory ?? null) : (thread.TriageCategoryName ?? null),
+      TriageSummary: rawThread && 'TriageSummary' in rawThread ? (rawThread.TriageSummary ?? null) : (thread.TriageSummary ?? null),
+      TriagePromptRunID: rawThread && 'TriagePromptRunID' in rawThread ? (rawThread.TriagePromptRunID ?? null) : (thread.TriagePromptRunID ?? null),
       TriageProvenance: latestProvenance,
       PromotionState: rawThread?.PromotionState ?? thread.PromotionState,
       MessageCount: rawThread?.MessageCount ?? (messages.length || thread.MessageCount),

@@ -5,13 +5,16 @@ vi.mock('@angular/core', () => ({
   Injectable: () => (target: Function) => target,
 }));
 
+const defaultUserApps = [
+  { ID: 'ua-home', ApplicationID: '11111111-1111-4111-8111-111111111111', Sequence: 1, IsActive: true },
+  { ID: 'ua-nt', ApplicationID: '45869FB3-9BB8-475A-803B-E9F4510CF150', Sequence: 2, IsActive: true },
+];
+
 const userEngine = {
   IsPermissionConstrained: false,
   AllPropertiesLoadedSuccessfully: true,
-  UserApplications: [
-    { ID: 'ua-home', ApplicationID: '11111111-1111-4111-8111-111111111111', Sequence: 1, IsActive: true },
-    { ID: 'ua-nt', ApplicationID: '45869FB3-9BB8-475A-803B-E9F4510CF150', Sequence: 2, IsActive: true },
-  ],
+  UserApplications: [...defaultUserApps],
+  CreateDefaultApplications: vi.fn().mockResolvedValue([...defaultUserApps]),
   Config: vi.fn().mockResolvedValue(undefined),
   DataChange$: new Subject<{ config: { EntityName?: string } }>(),
   UserHasApplicationAccess: vi.fn().mockReturnValue(true),
@@ -87,6 +90,9 @@ describe('ApplicationManager — Notetaker org governance (Notetaker.Enabled)', 
   beforeEach(() => {
     delete instanceConfigFlags[NOTETAKER_ENABLED_CONFIG_KEY];
     instanceConfigEngine.GetBoolean.mockClear();
+    userEngine.UserApplications = [...defaultUserApps];
+    userEngine.CreateDefaultApplications.mockReset();
+    userEngine.CreateDefaultApplications.mockResolvedValue([...defaultUserApps]);
   });
 
   function createManager(): ApplicationManager {
@@ -137,5 +143,115 @@ describe('ApplicationManager — Notetaker org governance (Notetaker.Enabled)', 
 
     expect(manager.GetAllSystemApps().map(a => a.Name)).toEqual(['Home', 'Notetaker']);
     expect(manager.GetAllApps().map(a => a.Name)).toEqual(['Home', 'Notetaker']);
+  });
+
+  it('does not leak org-disabled Notetaker when ApplyInstanceConfiguration runs while createDefaultUserApplications is awaiting', async () => {
+    userEngine.UserApplications = [];
+    let resolveDefaults!: (rows: typeof defaultUserApps) => void;
+    userEngine.CreateDefaultApplications.mockImplementationOnce(
+      () => new Promise<typeof defaultUserApps>(resolve => { resolveDefaults = resolve; })
+    );
+
+    const manager = createManager();
+    const loadPromise = (manager as unknown as InternalAppManager).loadApplications();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // InstanceConfigEngine finishes loading Notetaker.Enabled=false while defaults are being created
+    instanceConfigFlags[NOTETAKER_ENABLED_CONFIG_KEY] = false;
+    manager.ApplyInstanceConfiguration();
+
+    resolveDefaults([...defaultUserApps]);
+    await loadPromise;
+
+    expect(manager.GetAllSystemApps().map(a => a.Name)).toEqual(['Home']);
+    expect(manager.GetAllApps().map(a => a.Name)).toEqual(['Home']);
+    expect(manager.GetUserAppConfigs().map(c => c.app.Name)).toEqual(['Home']);
+  });
+
+  it('guards SetActiveApp against concurrent switches and org-disable during async activation', async () => {
+    const manager = createManager();
+    await (manager as unknown as InternalAppManager).loadApplications();
+
+    const homeApp = manager.GetAppById('11111111-1111-4111-8111-111111111111')!;
+    const ntApp = manager.GetAppById(NOTETAKER_APPLICATION_ID)!;
+
+    // 1. Org-disable during async OnActivate must prevent activating Notetaker
+    let resolveNtActivate!: () => void;
+    vi.spyOn(ntApp, 'OnActivate').mockImplementationOnce(
+      () => new Promise<void>(resolve => { resolveNtActivate = resolve; })
+    );
+    const ntSwitch = manager.SetActiveApp(NOTETAKER_APPLICATION_ID);
+    await Promise.resolve();
+
+    instanceConfigFlags[NOTETAKER_ENABLED_CONFIG_KEY] = false;
+    manager.ApplyInstanceConfiguration();
+    resolveNtActivate();
+    await ntSwitch;
+    expect(manager.GetActiveApp()).toBeNull();
+
+    // Re-enable Notetaker for concurrent switch test
+    instanceConfigFlags[NOTETAKER_ENABLED_CONFIG_KEY] = true;
+    manager.ApplyInstanceConfiguration();
+
+    // 2. Newer SetActiveApp(Home) must not be overwritten by slower SetActiveApp(Notetaker)
+    let resolveSlowActivate!: () => void;
+    vi.spyOn(ntApp, 'OnActivate').mockImplementationOnce(
+      () => new Promise<void>(resolve => { resolveSlowActivate = resolve; })
+    );
+    const slowSwitch = manager.SetActiveApp(NOTETAKER_APPLICATION_ID);
+    await Promise.resolve();
+
+    await manager.SetActiveApp(homeApp.ID);
+    expect(manager.GetActiveApp()?.ID).toBe(homeApp.ID);
+
+    resolveSlowActivate();
+    await slowSwitch;
+    expect(manager.GetActiveApp()?.ID).toBe(homeApp.ID);
+  });
+
+  it('selecting the active app again cancels a pending switch and activates that app again', async () => {
+    const manager = createManager();
+    await (manager as unknown as InternalAppManager).loadApplications();
+    const home = manager.GetAppById('11111111-1111-4111-8111-111111111111')!;
+    const other = manager.GetAppById(NOTETAKER_APPLICATION_ID)!;
+    await manager.SetActiveApp(home.ID);
+    let finish!: () => void;
+    vi.spyOn(other, 'OnActivate').mockImplementationOnce(() => new Promise<void>(r => { finish = r; }));
+    const slow = manager.SetActiveApp(other.ID);
+    await Promise.resolve(); await Promise.resolve();
+    const reactivated = vi.spyOn(home, 'OnActivate');
+    await manager.SetActiveApp(home.ID);
+    expect(reactivated).toHaveBeenCalledTimes(1);
+    finish();
+    await slow;
+    expect(manager.GetActiveApp()?.ID).toBe(home.ID);
+  });
+
+  it('persists adopted org-enabled session apps across ApplyInstanceConfiguration and syncFromEngine', async () => {
+    const scopedAppId = '22222222-2222-4222-8222-222222222222';
+    const manager = new ApplicationManager();
+    manager.Provider = {
+      CurrentUser: { ID: 'user-1', Name: 'Alice' },
+      Applications: [
+        makeAppInfo('11111111-1111-4111-8111-111111111111', 'Home'),
+        makeAppInfo(NOTETAKER_APPLICATION_ID, 'Notetaker'),
+        makeAppInfo(scopedAppId, 'ScopedApp'),
+      ],
+    } as unknown as ApplicationManager['Provider'];
+
+    (manager as unknown as InternalAppManager).subscribeToEngineChanges();
+    await (manager as unknown as InternalAppManager).loadApplications();
+
+    expect(manager.AdoptSessionApplication(scopedAppId)).toBe(true);
+    expect(manager.GetAppById(scopedAppId)?.Name).toBe('ScopedApp');
+
+    instanceConfigFlags[NOTETAKER_ENABLED_CONFIG_KEY] = false;
+    manager.ApplyInstanceConfiguration();
+    expect(manager.GetAppById(scopedAppId)?.Name).toBe('ScopedApp');
+    expect(manager.GetAppById(NOTETAKER_APPLICATION_ID)).toBeUndefined();
+
+    userEngine.DataChange$.next({ config: { EntityName: 'MJ: User Applications' } });
+    expect(manager.GetAppById(scopedAppId)?.Name).toBe('ScopedApp');
   });
 });

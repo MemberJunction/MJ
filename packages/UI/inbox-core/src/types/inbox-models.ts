@@ -1006,8 +1006,153 @@ export interface InboxThreadModel extends InboxRecordSources {
   PromotionState?: 'None' | 'Private Link' | 'Shared Snapshot';
   EntityLinks: InboxEntityLinkModel[];
   Messages: InboxMessageModel[];
+  /** Deterministic `$0` Front Door context (verified sender fact strip, disambiguation, cross-system discrepancies). */
+  FrontDoorContext?: InboxFrontDoorContextModel | null;
   IsHydrated?: boolean;
   HydrationError?: string | null;
+}
+
+/** Concise 1-line verified fact displayed under the sender header (`$0` deterministic). */
+export interface InboxSenderFactItemModel {
+  FieldName: string;
+  Label: string;
+  Value: string;
+}
+
+/** Verified 1-line sender fact strip rendered under the sender header (0px when unverified/ambiguous). */
+export interface InboxSenderFactStripModel {
+  EntityID: string;
+  EntityName: string;
+  RecordID: string;
+  DisplayName: string;
+  SenderAddress: string | null;
+  VerificationState: 'Confirmed' | 'Matched';
+  Facts: InboxSenderFactItemModel[];
+  SummaryLine: string;
+}
+
+/** Candidate record surfaced in the inline "Which <Sender>?" disambiguation picker. */
+export interface InboxSenderDisambiguationCandidateModel {
+  EntityID: string;
+  EntityName: string;
+  RecordID: string;
+  DisplayName: string;
+  Subtitle: string | null;
+  MatchedEmail: string | null;
+  Fields: Record<string, unknown>;
+}
+
+/** Inline sender disambiguation prompt when >1 distinct records match a sender. */
+export interface InboxSenderDisambiguationModel {
+  MessageID: string;
+  SenderAddress: string | null;
+  SenderName: string | null;
+  Prompt: string;
+  Reason?: 'ambiguous' | 'shared_role' | 'incomplete';
+  Candidates: InboxSenderDisambiguationCandidateModel[];
+}
+
+/** Source attribution for one side of a cross-system factual conflict. */
+export interface InboxDiscrepancySourceModel {
+  EntityID: string;
+  EntityName: string;
+  RecordID: string;
+  DisplayName: string;
+  FieldName: string;
+  Value: string;
+}
+
+/** Explicit cross-system discrepancy badge surfaced whenever live-verified sources disagree. */
+export interface InboxCrossSystemDiscrepancyModel {
+  FieldKey: string;
+  Label: string;
+  Summary: string;
+  Severity: 'Warning' | 'Info';
+  Sources: InboxDiscrepancySourceModel[];
+}
+
+/** Deterministic `$0` Front Door payload for an open thread (zero LLM brief generation). */
+export interface InboxFrontDoorContextModel {
+  ThreadID: string;
+  SenderFactStrip: InboxSenderFactStripModel | null;
+  SenderDisambiguation: InboxSenderDisambiguationModel | null;
+  Discrepancies: InboxCrossSystemDiscrepancyModel[];
+  EvaluatedAt: string;
+}
+
+/** Request payload to confirm a candidate in the inline sender disambiguation picker. */
+export interface InboxConfirmSenderCandidateRequest {
+  ThreadID: string;
+  MessageID?: string;
+  EntityID: string;
+  RecordID: string;
+}
+
+/** Result returned after confirming a sender disambiguation candidate (`State = 'Confirmed'`). */
+export interface InboxConfirmSenderCandidateResult {
+  Success: boolean;
+  LinkID?: string;
+  FrontDoorContext?: InboxFrontDoorContextModel | null;
+  ErrorMessage?: string;
+}
+
+export type InboxUserViewFilterOperator = 'eq' | 'neq' | 'contains' | 'startswith' | 'gt' | 'lt';
+
+export interface InboxUserViewFilterRuleModel {
+  Field: string;
+  Operator: InboxUserViewFilterOperator;
+  Value: string | number | boolean;
+}
+
+export interface InboxUserViewFilterSpecModel {
+  Logic: 'and' | 'or';
+  Filters: InboxUserViewFilterRuleModel[];
+}
+
+export interface InboxUserViewSortItemModel {
+  Field: string;
+  Direction: 'asc' | 'desc';
+}
+
+/** Standard or custom `MJ: User Views` record backing the Inbox left-rail Views primitive. */
+export interface InboxUserViewModel {
+  ID: string;
+  Name: string;
+  Description: string | null;
+  IsStandard: boolean;
+  StandardViewKey: InboxViewKey | null;
+  IsCustom: boolean;
+  IsShared: boolean;
+  IsDefault: boolean;
+  HasSentOnly: boolean;
+  SmartFilterEnabled: boolean;
+  SmartFilterPrompt: string | null;
+  FilterStateJSON: string | null;
+  WhereClause: string | null;
+  SortStateJSON: string | null;
+  CanEdit: boolean;
+  /** True when view carries a legacy unstructured SQL WhereClause without structured FilterState rules (R2-M5). */
+  HasUnstructuredWhereClause?: boolean;
+}
+
+/** Request payload for creating/updating a custom `MJ: User Views` record on `MJ: Inbox Threads`. */
+export interface InboxSaveUserViewRequest {
+  ID?: string;
+  Name: string;
+  Description?: string;
+  FilterSpec?: InboxUserViewFilterSpecModel;
+  SmartFilterEnabled?: boolean;
+  SmartFilterPrompt?: string;
+  SortItems?: InboxUserViewSortItemModel[];
+  /** Explicit opt-in required to overwrite a legacy unstructured SQL WhereClause (R2-M5). */
+  ReplaceUnstructuredFilter?: boolean;
+}
+
+/** Result returned after saving a custom `MJ: User Views` record. */
+export interface InboxSaveUserViewResult {
+  Success: boolean;
+  View?: InboxUserViewModel;
+  ErrorMessage?: string;
 }
 
 /** Server-supported deterministic Inbox rule condition keys (`InboxRuleConditions`). */
@@ -1434,6 +1579,8 @@ export interface InboxWorkspaceData {
   TriageSteering?: string | null;
   /** Most recent Coach/Triage plan revision ID available for 1-click rollback (`Inbox/TriagePlanSnapshots`). */
   LastPlanRevisionID?: string | null;
+  /** Standard & custom `MJ: User Views` backing the calm Inbox left-rail views primitive. */
+  UserViews?: InboxUserViewModel[];
   SlotContributions: InboxSlotContributionModel[];
   /** Thread ID that `SlotContributions` were loaded for (`null` = global/no thread; `undefined` = unscoped/static). */
   SlotContributionsThreadID?: string | null;

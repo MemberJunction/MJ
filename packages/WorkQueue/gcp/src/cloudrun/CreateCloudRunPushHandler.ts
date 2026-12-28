@@ -77,7 +77,7 @@ class PushContextGateway implements PubSubGateway {
         if (this.deadLetterSender) {
             return this.deadLetterSender.Publish(topicName, message);
         }
-        return message.MessageId;
+        throw new Error(`Cannot publish dead-letter message to '${topicName}': GCP ProjectId or Gateway is required`);
     }
 
     public async PublishBatch(topicName: string, messages: PubSubOutgoingMessage[]): Promise<PubSubPublishEntryResult[]> {
@@ -121,13 +121,26 @@ class PushContextGateway implements PubSubGateway {
     }
 }
 
+function extractProjectIdFromPath(path: string | null | undefined): string | undefined {
+    if (!path) {
+        return undefined;
+    }
+    const match = /^projects\/([^/]+)\//.exec(path);
+    return match?.[1];
+}
+
 function createDeadLetterPublisher(
     binding: SubscriptionBinding,
     options: CloudRunPushHandlerOptions,
     env: Record<string, string | undefined>,
 ): { Publish(topic: string, msg: PubSubOutgoingMessage): Promise<string>; Close(): Promise<void> } | undefined {
     const subConfig = ReadGcpSubscriptionConfig(binding.Config);
-    const projectId = subConfig.ProjectId ?? env['GOOGLE_CLOUD_PROJECT'] ?? env['GCP_PROJECT_ID'];
+    const projectId = subConfig.ProjectId
+        ?? env['GOOGLE_CLOUD_PROJECT']
+        ?? env['GCP_PROJECT_ID']
+        ?? extractProjectIdFromPath(subConfig.DeadLetterTopicName)
+        ?? extractProjectIdFromPath(subConfig.TopicName)
+        ?? extractProjectIdFromPath(subConfig.SubscriptionName);
     if (!subConfig.DeadLetterTopicName || !projectId) {
         return undefined;
     }
@@ -262,16 +275,43 @@ export function CreateCloudRunPushHandler<TPayload extends WorkJson = WorkJson>(
         );
 
         const metrics: InvocationMetrics = { Processed: 0, Completed: 0, Retried: 0, DeadLettered: 0, Failed: 0, DurationMs: 0 };
-        const timer = setTimeout(() => {
-            void runtime.Stop();
-        }, Math.max(0, defaultTimeoutMs - safetyMs));
+        let aborted = Boolean(request.Signal?.aborted);
+        let timedOut = false;
         const onAbort = (): void => {
+            aborted = true;
             void runtime.Stop();
         };
-        request.Signal?.addEventListener('abort', onAbort, { once: true });
+        const onTimeout = (): void => {
+            timedOut = true;
+            aborted = true;
+            void runtime.Stop();
+        };
+        const remainingBudgetMs = defaultTimeoutMs - safetyMs - (now() - started);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        if (remainingBudgetMs <= 0) {
+            timedOut = true;
+            aborted = true;
+        } else {
+            timer = setTimeout(onTimeout, remainingBudgetMs);
+        }
+        if (request.Signal && !request.Signal.aborted) {
+            request.Signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        const makeAbortedResponse = (messageId: string): CloudRunPushHttpResponse =>
+            response(503, {
+                Status: 'Retry',
+                MessageID: messageId,
+                Subscription: binding.Policy.SubscriptionName,
+                Reason: timedOut ? 'Invocation timeout budget exceeded' : 'Request aborted',
+                DurationMs: now() - started,
+            });
 
         const record = ToPubSubReceivedRecord(pushEnvelope);
         try {
+            if (aborted || request.Signal?.aborted) {
+                return makeAbortedResponse(record.ServerMessageId);
+            }
             const delivery = await consumer.Adopt(record);
             if (delivery === null) {
                 metrics.DeadLettered += 1;
@@ -282,6 +322,10 @@ export function CreateCloudRunPushHandler<TPayload extends WorkJson = WorkJson>(
                     Reason: 'Envelope rejected and dead-lettered by receive guard',
                     DurationMs: now() - started,
                 });
+            }
+            if (aborted || request.Signal?.aborted) {
+                await consumer.Release(delivery).catch(() => undefined);
+                return makeAbortedResponse(delivery.DeliveryID);
             }
 
             const [settleResult] = await runtime.ProcessBatch([delivery]);
@@ -330,7 +374,9 @@ export function CreateCloudRunPushHandler<TPayload extends WorkJson = WorkJson>(
                 DurationMs: now() - started,
             });
         } finally {
-            clearTimeout(timer);
+            if (timer !== undefined) {
+                clearTimeout(timer);
+            }
             request.Signal?.removeEventListener('abort', onAbort);
             if (ownedPublisher) {
                 await ownedPublisher.Close().catch(() => undefined);
@@ -352,12 +398,25 @@ export async function HandleNodeHttpPushRequest(
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
     }
     const controller = new AbortController();
-    req.once('close', () => controller.abort());
-    const result = await handler({
-        Body: Buffer.concat(chunks),
-        Headers: req.headers,
-        Signal: controller.signal,
-    });
+    const onClose = (): void => {
+        if (!res.writableFinished) {
+            controller.abort();
+        }
+    };
+    res.once('close', onClose);
+    if (res.destroyed && !res.writableFinished) {
+        controller.abort();
+    }
+    let result: CloudRunPushHttpResponse;
+    try {
+        result = await handler({
+            Body: Buffer.concat(chunks),
+            Headers: req.headers,
+            Signal: controller.signal,
+        });
+    } finally {
+        res.removeListener('close', onClose);
+    }
     res.statusCode = result.StatusCode;
     for (const [k, v] of Object.entries(result.Headers)) {
         res.setHeader(k, v);

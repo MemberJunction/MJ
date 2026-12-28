@@ -501,4 +501,222 @@ describe('HarnessAgentBase Mid-Run Quota Failover & Session Continuity', () => {
         await agent.EndHarnessSession('success');
         expect(poolService.ListActiveLeases(poolOpts)).toHaveLength(0);
     });
+
+    it('finalizes sandbox, restores checkpoint metadata, and avoids self-deadlock on retry when startHarnessSession fails after Provision()', async () => {
+        let activeLeases = 0;
+        let provisionCalls = 0;
+        let finalizeCalls = 0;
+        let failEnvOnce = true;
+
+        class ExclusiveSandboxProvider implements ISandboxProvider {
+            public async Provision(key: WorkspaceKey): Promise<SandboxHandle> {
+                provisionCalls++;
+                if (activeLeases > 0) {
+                    throw new Error('SELF_DEADLOCK: workspace lease already held by previous failed startup');
+                }
+                activeLeases++;
+                return {
+                    WorkspacePath: '/tmp/exclusive-workspace',
+                    Key: key,
+                    Ephemeral: true,
+                    Executor: { Run: () => { throw new Error('unused'); } },
+                };
+            }
+            public async Finalize(): Promise<void> {
+                finalizeCalls++;
+                activeLeases = Math.max(0, activeLeases - 1);
+            }
+        }
+
+        class StartupRetryAgent extends FailoverTestableHarnessAgent {
+            private readonly exclusiveProvider = new ExclusiveSandboxProvider();
+            protected override createSandboxProvider(): ISandboxProvider {
+                return this.exclusiveProvider;
+            }
+            protected override async resolveGrantedEnvironment(
+                contextUser: Parameters<HarnessAgentBase['resolveGrantedEnvironment']>[0],
+                config: Parameters<HarnessAgentBase['resolveGrantedEnvironment']>[1],
+            ): Promise<Record<string, string>> {
+                if (failEnvOnce) {
+                    failEnvOnce = false;
+                    throw new Error('transient credential lookup failure');
+                }
+                return super.resolveGrantedEnvironment(contextUser, config);
+            }
+        }
+
+        const adapter = new FailoverFakeAdapter([
+            async function* () {
+                yield { Type: 'turn-complete', RawText: '{"taskComplete": true, "message": "recovered"}' };
+            },
+        ]);
+        const agent = new StartupRetryAgent();
+        const harnessRow = {
+            Name: 'Claude Code',
+            DriverClass: 'ClaudeCodeCliAdapter',
+            CapabilitySettings: JSON.stringify({ authMode: 'api-key' }),
+        } as MJAIAgentHarnessEntity;
+        agent.ConfigureForTest(adapter, harnessRow, {
+            harnessName: 'Claude Code',
+            authMode: 'api-key',
+        });
+
+        const promptParams = new AIPromptParams();
+        promptParams.conversationMessages = [{ role: 'user', content: 'start task' }];
+
+        // First attempt fails inside resolveGrantedEnvironment AFTER Provision()
+        const firstResult = await agent.ExecutePromptForTest(promptParams);
+        expect(firstResult.success).toBe(false);
+        expect(finalizeCalls).toBe(1);
+        expect(activeLeases).toBe(0);
+
+        // Second attempt (BaseAgent retry) must NOT self-deadlock on exclusive lease
+        const secondResult = await agent.ExecutePromptForTest(promptParams);
+        expect(secondResult.success).toBe(true);
+        expect(provisionCalls).toBe(2);
+        expect(activeLeases).toBe(1);
+
+        await agent.EndHarnessSession('success');
+        expect(activeLeases).toBe(0);
+    });
+
+    it('clears adapter and releases next lease when failover StartSession fails so retry re-initializes cleanly without calling RunTurn on an unstarted adapter', async () => {
+        const poolService = HarnessAccountPoolService.Instance;
+        const poolOpts: HarnessAccountPoolOptions = {
+            poolDir,
+            realHomeDir: fakeRealHome,
+            env: { HOME: fakeRealHome, [HARNESS_ACCOUNT_POOL_DIR_ENV_VAR]: poolDir },
+        };
+        poolService.SetIncludeOsDefaultLogin(false, poolOpts);
+
+        const slot1 = poolService.AddSlot({ vendor: 'claude', slotId: 'claude-fo-1', priority: 10 }, poolOpts);
+        const slot2 = poolService.AddSlot({ vendor: 'claude', slotId: 'claude-fo-2', priority: 20 }, poolOpts);
+        fs.writeFileSync(path.join(slot1.slotDir, '.credentials.json'), '{}', 'utf8');
+        fs.writeFileSync(path.join(slot2.slotDir, '.credentials.json'), '{}', 'utf8');
+
+        let startCalls = 0;
+        let activeSandboxLeases = 0;
+        let provisionCount = 0;
+
+        class StrictStartAdapter extends BaseHarnessAdapter {
+            private started = false;
+            public constructor(
+                private readonly failStartOnCall: number,
+                private readonly turnBehavior: () => AsyncIterable<HarnessTurnEvent>,
+            ) {
+                super();
+            }
+            public get Capabilities(): HarnessCapabilities {
+                return {
+                    SessionResume: true,
+                    MidTurnCancellation: true,
+                    StructuredOutput: false,
+                    UsageReporting: true,
+                    PermissionPolicy: true,
+                    PermissionHooks: false,
+                    McpClient: false,
+                    WorkspaceScoping: true,
+                    ModelSelection: true,
+                };
+            }
+            public async StartSession(): Promise<void> {
+                startCalls++;
+                if (startCalls === this.failStartOnCall) {
+                    throw new Error('transient failover StartSession failure');
+                }
+                this.started = true;
+            }
+            public async *RunTurn(): AsyncIterable<HarnessTurnEvent> {
+                if (!this.started) {
+                    throw new Error('RunTurn called before StartSession');
+                }
+                for await (const ev of this.turnBehavior()) {
+                    yield ev;
+                }
+            }
+            public async RespondToPermission(): Promise<void> {}
+            public async EndSession(): Promise<void> {
+                this.started = false;
+            }
+        }
+
+        let turnNum = 0;
+        const nextTurnScript = async function* (): AsyncIterable<HarnessTurnEvent> {
+            turnNum++;
+            if (turnNum === 1) {
+                yield { Type: 'turn-complete', RawText: '{"taskComplete": false, "message": "turn 1 ok"}' };
+            } else if (turnNum === 2) {
+                yield { Type: 'session-error', Error: 'HTTP 429 Too Many Requests' };
+            } else {
+                yield { Type: 'turn-complete', RawText: '{"taskComplete": true, "message": "turn 3 recovered"}' };
+            }
+        };
+
+        class TrackingSandboxProvider implements ISandboxProvider {
+            public async Provision(key: WorkspaceKey): Promise<SandboxHandle> {
+                provisionCount++;
+                if (activeSandboxLeases > 0) {
+                    throw new Error('SELF_DEADLOCK: double provision on failover retry');
+                }
+                activeSandboxLeases++;
+                return {
+                    WorkspacePath: '/tmp/failover-workspace',
+                    Key: key,
+                    Ephemeral: false,
+                    Executor: { Run: () => { throw new Error('unused'); } },
+                };
+            }
+            public async Finalize(): Promise<void> {
+                activeSandboxLeases = Math.max(0, activeSandboxLeases - 1);
+            }
+        }
+
+        class FailoverStartFailAgent extends FailoverTestableHarnessAgent {
+            private readonly provider = new TrackingSandboxProvider();
+            protected override createSandboxProvider(): ISandboxProvider {
+                return this.provider;
+            }
+            protected override resolveAdapter(): BaseHarnessAdapter {
+                // Fail StartSession on call #2 (during quota failover restart)
+                return new StrictStartAdapter(2, nextTurnScript);
+            }
+        }
+
+        const agent = new FailoverStartFailAgent();
+        const harnessRow = {
+            Name: 'Claude Code',
+            DriverClass: 'ClaudeCodeCliAdapter',
+            CapabilitySettings: JSON.stringify({ authMode: 'cli-login' }),
+        } as MJAIAgentHarnessEntity;
+        agent.ConfigureForTest(new FailoverFakeAdapter([]), harnessRow, {
+            harnessName: 'Claude Code',
+            authMode: 'cli-login',
+            accountPool: { enabled: true, poolDir, strategy: 'priority-failover' },
+        });
+
+        const promptParams = new AIPromptParams();
+        promptParams.conversationMessages = [{ role: 'user', content: 'do work' }];
+
+        // Turn 1 succeeds on slot 1
+        const r1 = await agent.ExecutePromptForTest(promptParams);
+        expect(r1.success).toBe(true);
+
+        // Turn 2 hits 429 -> failover acquires slot 2 -> StartSession throws -> returns failure
+        const r2 = await agent.ExecutePromptForTest(promptParams);
+        expect(r2.success).toBe(false);
+        expect(r2.errorMessage).toContain('transient failover StartSession failure');
+        expect(agent.ActiveAccountLease).toBeNull();
+        expect(poolService.ListActiveLeases(poolOpts)).toHaveLength(0);
+
+        // Turn 3 (BaseAgent retry): must re-initialize adapter cleanly without calling RunTurn on unstarted adapter
+        // and without double-provisioning the existing sandbox
+        const r3 = await agent.ExecutePromptForTest(promptParams);
+        expect(r3.success).toBe(true);
+        expect(r3.errorMessage ?? '').not.toContain('RunTurn called before StartSession');
+        expect(provisionCount).toBe(1);
+
+        await agent.EndHarnessSession('success');
+        expect(activeSandboxLeases).toBe(0);
+        expect(poolService.ListActiveLeases(poolOpts)).toHaveLength(0);
+    });
 });

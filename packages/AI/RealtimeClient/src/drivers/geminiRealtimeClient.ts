@@ -642,7 +642,9 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
         if (this.avatarOutput) {
             this.emitRemoteVideo(this.avatarOutput.Source);
         }
-        await this.startLocalCapture(micStream);
+        if (!(await this.startLocalCapture(micStream, target))) {
+            return;
+        }
         this.setState('listening');
     }
 
@@ -787,21 +789,28 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
     }
 
     /** Starts the microphone capture, the camera passed to `Connect` when inbound video is live, and both audio meters. */
-    private async startLocalCapture(micStream: MediaStream): Promise<void> {
+    private async startLocalCapture(micStream: MediaStream, target: GeminiConnectTarget): Promise<boolean> {
         if (!this.externalAudioFeedActive) {
-            this.micCapture = await this.createMicCapture(micStream, (base64Pcm16) => this.sendMicChunk(base64Pcm16));
+            const capture = await this.createMicCapture(micStream, (base64Pcm16) => this.sendMicChunk(base64Pcm16));
+            if (this.connectTarget !== target) {
+                capture.Stop();
+                return false;
+            }
+            this.micCapture = capture;
+        }
+        if (this.connectTarget !== target) {
+            return false;
         }
         if (this.cameraStream && this.IsTrackEstablished('video', 'inbound')) {
             this.stopCamera = StartGeminiCamera(this, this.cameraStream);
         }
-        // Audio-activity capability (base obligation #9): agent side taps the playout
-        // engine's master gain (omitted in listen-only mode); user side meters the mic stream.
         if (!this.IsListenOnly) {
             this.attachOutputAudioMeter(this.playback?.CreateMeter?.() ?? null);
         }
         if (!this.externalAudioFeedActive) {
             this.attachInputAudioMeter(RealtimeAudioMeter.ForMicStream(micStream));
         }
+        return true;
     }
 
     /** Streams a 16 kHz PCM16 frame from an external audio tap (e.g. `INotetakerAudioTap`) directly onto the socket. */

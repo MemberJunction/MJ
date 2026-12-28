@@ -311,6 +311,107 @@ describe('attack 9 (processor half): overlapping runs of one Record Process', ()
     });
 });
 
+describe('Dedup Cache key-group fan-out with mixed stale and fresh records', () => {
+    const sharedKeySpec: DataFeatureSpec = {
+        ...spec,
+        Caching: { Cacheable: true, KeyFields: ['Title'], Scope: 'pipeline' },
+    };
+
+    it('never defers a fresh record when a stale record precedes it in the same cache key group and budget is exhausted', async () => {
+        world.values.clear();
+        world.values.set('r-stale', { Versions: [1], EffectiveAsOf: new Date(Date.UTC(2026, 0, 1)) });
+        // r-fresh has no stale value (already at current version 2)
+        world.values.set('r-fresh', { Versions: [2], EffectiveAsOf: new Date(Date.UTC(2026, 0, 2)) });
+
+        const records: RecordRef[] = [
+            { EntityID: 'ENT-P', RecordID: 'r-stale', Record: { ID: 'r-stale', Title: 'Same Title' } },
+            { EntityID: 'ENT-P', RecordID: 'r-fresh', Record: { ID: 'r-fresh', Title: 'Same Title' } },
+        ];
+
+        const p = new InferProcessor('PROMPT-1', undefined, sharedKeySpec, null);
+        // Budget is 0 USD: stale record cannot reserve a re-derivation call, but fresh record is unbudgeted
+        p.RederivationConfig = { maxUsdPerRun: 0, maxValuesPerRun: 10 };
+        const ctx = context('run-mixed-budget');
+        await p.Preflight(ctx);
+        const batch = await p.ProcessBatch(records, ctx);
+
+        expect(batch.get('r-fresh')?.Status).toBe('Succeeded');
+        expect(batch.get('r-fresh')?.RederivationDeferred).not.toBe(true);
+        expect(world.calls).toEqual(['r-fresh']);
+        p.BuildRunSummary({ RecordProcessID: 'rp-1', Counts: { Processed: 2, Success: 2, Error: 0, Skipped: 0 }, Status: 'Completed', DryRun: false, Results: [...batch.values()] });
+        await settleRelease();
+    });
+
+    it('defers a stale record during miss fan-out when lease is lost mid-batch while fresh sample computes', async () => {
+        world.values.clear();
+        world.values.set('r-fresh', { Versions: [2], EffectiveAsOf: new Date(Date.UTC(2026, 0, 1)) });
+        world.values.set('r-stale', { Versions: [1], EffectiveAsOf: new Date(Date.UTC(2026, 0, 2)) });
+
+        const records: RecordRef[] = [
+            { EntityID: 'ENT-P', RecordID: 'r-fresh', Record: { ID: 'r-fresh', Title: 'Same Title' } },
+            { EntityID: 'ENT-P', RecordID: 'r-stale', Record: { ID: 'r-stale', Title: 'Same Title' } },
+        ];
+
+        const p = new InferProcessor('PROMPT-1', undefined, sharedKeySpec, null);
+        p.RederivationConfig = { maxUsdPerRun: 5, maxValuesPerRun: 10 };
+        const ctx = context('run-mixed-lease-loss');
+        await p.Preflight(ctx);
+
+        // Simulate background lease renewal failing while ExecutePrompt runs for r-fresh
+        vi.spyOn(AIPromptRunner.prototype, 'ExecutePrompt').mockImplementationOnce(async (params: AIPromptParams): Promise<AIPromptRunResult> => {
+            const id = String((params.data as { record?: { ID?: string } } | undefined)?.record?.ID ?? '?');
+            world.calls.push(id);
+            world.leaseRenews = false;
+            // Trigger background renewal failure mid-batch
+            const rederivation = (p as unknown as { rederivation: { Renew(): Promise<void> } }).rederivation;
+            await rederivation.Renew();
+            const chat = new ChatResult(true, new Date(), new Date());
+            chat.data = { choices: [], usage: new ModelUsage(10, 10, MEAN) };
+            return { success: true, result: { Level: 'Director' }, chatResult: chat };
+        });
+
+        const batch = await p.ProcessBatch(records, ctx);
+
+        expect(batch.get('r-fresh')?.Status).toBe('Succeeded');
+        expect(batch.get('r-stale')).toEqual({ Status: 'Skipped', RederivationDeferred: true });
+        expect(world.values.get('r-stale')?.Versions).toEqual([1]);
+        const summary = p.BuildRunSummary({ RecordProcessID: 'rp-1', Counts: { Processed: 2, Success: 1, Error: 0, Skipped: 1 }, Status: 'Completed', DryRun: false, Results: [...batch.values()] }).ResultSummary as FeaturePipelineRunResult;
+        expect(summary.Rederivation).toMatchObject({ Rederived: 0, LeaseLost: true });
+        await settleRelease();
+    });
+
+    it('defers a stale record on Phase 3 cache hit when lease is lost mid-batch', async () => {
+        world.values.clear();
+        world.values.set('r-fresh', { Versions: [2], EffectiveAsOf: new Date(Date.UTC(2026, 0, 1)) });
+        world.values.set('r-stale', { Versions: [1], EffectiveAsOf: new Date(Date.UTC(2026, 0, 2)) });
+
+        const records: RecordRef[] = [
+            { EntityID: 'ENT-P', RecordID: 'r-fresh', Record: { ID: 'r-fresh', Title: 'Same Title' } },
+            { EntityID: 'ENT-P', RecordID: 'r-stale', Record: { ID: 'r-stale', Title: 'Same Title' } },
+        ];
+
+        const p = new InferProcessor('PROMPT-1', undefined, sharedKeySpec, null);
+        p.RederivationConfig = { maxUsdPerRun: 5, maxValuesPerRun: 10 };
+        const ctx = context('run-hit-lease-loss');
+        await p.Preflight(ctx);
+
+        vi.spyOn(FeatureValueCacheService.Instance, 'BatchLookup').mockImplementationOnce(async (params) => {
+            world.leaseRenews = false;
+            const rederivation = (p as unknown as { rederivation: { Renew(): Promise<void> } }).rederivation;
+            await rederivation.Renew();
+            return new Map(params.keyHashes.map((k) => [k, { ID: 'cache-hit-1', OutputsJSON: JSON.stringify({ Level: 'Director' }), AIPromptRunID: 'pr-hit' } as MJFeatureValueCacheEntity]));
+        });
+
+        const batch = await p.ProcessBatch(records, ctx);
+
+        expect(batch.get('r-fresh')?.Status).toBe('Succeeded');
+        expect(batch.get('r-stale')).toEqual({ Status: 'Skipped', RederivationDeferred: true });
+        expect(world.values.get('r-stale')?.Versions).toEqual([1]);
+        p.BuildRunSummary({ RecordProcessID: 'rp-1', Counts: { Processed: 2, Success: 1, Error: 0, Skipped: 1 }, Status: 'Completed', DryRun: false, Results: [...batch.values()] });
+        await settleRelease();
+    });
+});
+
 /** Orders record IDs `r-<n>` by n. */
 function byIndex(a: string, b: string): number {
     return Number(a.slice(2)) - Number(b.slice(2));

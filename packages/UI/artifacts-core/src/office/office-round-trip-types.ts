@@ -1,3 +1,4 @@
+import type { DocumentExportDataOptions } from '../export/document-export.util.js';
 import type { DocumentBlockSpec } from '../docs/document-blocks.js';
 import type { DocumentDesignConfig } from '../docs/document-design-presets.js';
 
@@ -162,7 +163,7 @@ export interface DocxImportResult {
 /**
  * Options shared by {@link DocxOpenXmlAdapter.PatchDocxBytes} and {@link DocxOpenXmlAdapter.ExportToDocxBytes}.
  */
-export interface DocxWriteOptions {
+export interface DocxWriteOptions extends DocumentExportDataOptions {
     /** Suggested output filename for fidelity reporting. */
     FileName?: string;
     /** `'clean'` (default) or `'markup'` (emits `<w:ins>`/`<w:del>` and `word/comments.xml`). */
@@ -229,7 +230,7 @@ export interface OdtImportResult {
 /**
  * Options for writing or patching an `.odt` archive.
  */
-export interface OdtWriteOptions {
+export interface OdtWriteOptions extends DocumentExportDataOptions {
     /** Output filename for fidelity report. */
     FileName?: string;
     /** `'clean'` or `'markup'` (emits `<text:tracked-changes>` and `<office:annotation>`). */

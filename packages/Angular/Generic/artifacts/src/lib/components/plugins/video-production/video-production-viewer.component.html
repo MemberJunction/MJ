@@ -15,6 +15,9 @@
               <mj-storage-media-player
                 [FileID]="video.FileID"
                 [PosterFileID]="Spec.Output?.PosterFileID ?? null"
+                [CaptionsFileID]="CaptionsFileID"
+                [CaptionsLang]="CaptionsLang"
+                [CaptionsDefault]="CaptionsDefault"
                 [Provider]="ProviderToUse"
                 [ShowTranscript]="false"
                 [ShowTranscriptToggle]="false"

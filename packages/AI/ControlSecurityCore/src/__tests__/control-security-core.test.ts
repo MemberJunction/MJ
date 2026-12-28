@@ -274,6 +274,140 @@ describe('@memberjunction/ai-control-security-core', () => {
             const approved = mgr.ApproveLease('req-lease-check', { ExpectedLeaseId: pending.LeaseId });
             expect(approved.Status).toBe('active');
         });
+
+        it('rejects a new RequestLease while another lease request is still pending', () => {
+            const mgr = new ControlLeaseManager({ Clock: () => 4_000_000 });
+            const first = mgr.RequestLease({
+                RequestId: 'req-open-1',
+                SessionId: 'sess-a',
+                RequesterName: 'Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'SeeOnly',
+            });
+
+            expect(() =>
+                mgr.RequestLease({
+                    RequestId: 'req-open-1',
+                    SessionId: 'sess-a',
+                    RequesterName: 'Assistant',
+                    RequesterKind: 'agent',
+                    RequestedLevel: 'ActSupervised',
+                })
+            ).toThrow(/already pending/i);
+
+            expect(() =>
+                mgr.RequestLease({
+                    RequestId: 'req-open-2',
+                    SessionId: 'sess-a',
+                    RequesterName: 'Assistant',
+                    RequesterKind: 'agent',
+                    RequestedLevel: 'ActWithApproval',
+                })
+            ).toThrow(/already pending/i);
+
+            expect(mgr.PendingLease?.LeaseId).toBe(first.LeaseId);
+            expect(mgr.PendingLease?.EffectiveLevel).toBe('SeeOnly');
+
+            const approved = mgr.ApproveLease('req-open-1');
+            expect(approved.LeaseId).toBe(first.LeaseId);
+            expect(approved.EffectiveLevel).toBe('SeeOnly');
+        });
+
+        it('enforces RequestId uniqueness across the manager lifecycle', () => {
+            const mgr = new ControlLeaseManager({ Clock: () => 5_000_000 });
+            mgr.RequestLease({
+                RequestId: 'req-unique-1',
+                SessionId: 'sess-a',
+                RequesterName: 'Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'SeeOnly',
+            });
+            mgr.DenyLease('req-unique-1');
+
+            expect(() =>
+                mgr.RequestLease({
+                    RequestId: 'req-unique-1',
+                    SessionId: 'sess-a',
+                    RequesterName: 'Assistant',
+                    RequesterKind: 'agent',
+                    RequestedLevel: 'ActSupervised',
+                })
+            ).toThrow(/already been used/i);
+        });
+
+        it('ends a request that nobody answers within 2 minutes, so a new request can start', () => {
+            let now = 7_000_000;
+            const mgr = new ControlLeaseManager({ Clock: () => now });
+            const request = {
+                SessionId: 'sess-a',
+                RequesterName: 'Assistant',
+                RequesterKind: 'agent' as const,
+                RequestedLevel: 'SeeOnly' as const,
+            };
+            const unanswered = mgr.RequestLease({ ...request, RequestId: 'req-wait-1' });
+
+            now += 2 * 60 * 1000 - 1;
+            expect(mgr.PendingLease?.RequestId).toBe('req-wait-1');
+            expect(() => mgr.RequestLease({ ...request, RequestId: 'req-wait-2' })).toThrow(/already pending/i);
+
+            now += 1;
+            expect(mgr.PendingLease).toBeNull();
+            expect(mgr.RequestLease({ ...request, RequestId: 'req-wait-3' }).Status).toBe('pending');
+            expect(mgr.LastEndedLease).toMatchObject({
+                LeaseId: unanswered.LeaseId,
+                Status: 'expired',
+                LastTransitionReason: 'request-expired',
+                EndedAtEpochMs: now,
+            });
+        });
+
+        it('refuses an approval that comes after the waiting time of the request', () => {
+            let now = 8_000_000;
+            const mgr = new ControlLeaseManager({ Clock: () => now });
+            mgr.RequestLease({
+                RequestId: 'req-late',
+                SessionId: 'sess-a',
+                RequesterName: 'Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'ActSupervised',
+            });
+
+            now += 2 * 60 * 1000;
+
+            expect(() => mgr.ApproveLease('req-late')).toThrow(/no pending desktop control request/i);
+            expect(mgr.GetActiveLease()).toBeNull();
+        });
+
+        it('records the prior active lease as revoked in LastEndedLease when approving a replacement lease', () => {
+            let now = 6_000_000;
+            const mgr = new ControlLeaseManager({ Clock: () => now });
+
+            const firstPending = mgr.RequestLease({
+                RequestId: 'req-active-1',
+                SessionId: 'sess-a',
+                RequesterName: 'Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'SeeOnly',
+            });
+            const firstActive = mgr.ApproveLease('req-active-1', { ExpectedLeaseId: firstPending.LeaseId });
+            const genAfterFirst = mgr.Generation;
+
+            now += 10_000;
+            const secondPending = mgr.RequestLease({
+                RequestId: 'req-active-2',
+                SessionId: 'sess-a',
+                RequesterName: 'Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'ActWithApproval',
+            });
+            const secondActive = mgr.ApproveLease('req-active-2', { ExpectedLeaseId: secondPending.LeaseId });
+
+            expect(mgr.GetActiveLease()?.LeaseId).toBe(secondActive.LeaseId);
+            expect(mgr.LastEndedLease?.LeaseId).toBe(firstActive.LeaseId);
+            expect(mgr.LastEndedLease?.Status).toBe('revoked');
+            expect(mgr.LastEndedLease?.EndedAtEpochMs).toBe(now);
+            expect(mgr.Generation).toBeGreaterThan(genAfterFirst + 1);
+        });
     });
 
     describe('SensitiveTargetGuard', () => {

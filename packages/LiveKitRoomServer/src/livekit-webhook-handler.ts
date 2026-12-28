@@ -17,7 +17,7 @@ import {
   type LiveKitRoomWebhookEvent,
   type WebhookEgressInfo,
 } from './livekit-webhook';
-import { LiveKitRoomRegistryService } from './livekit-room-registry';
+import { LiveKitRoomRegistryService, type RecordEgressOutcomeInput } from './livekit-room-registry';
 
 /** HTTP status returned when LiveKit signature verification fails or Authorization is missing. */
 export const HTTP_STATUS_UNAUTHORIZED = 401;
@@ -277,17 +277,10 @@ export class LiveKitWebhookDispatcher extends BaseSingleton<LiveKitWebhookDispat
         }
 
         if (egress.IsFailed && !egress.IsCompleted) {
-          if (egress.RoomName) {
-            await LiveKitRoomRegistryService.Instance.RecordEgressOutcome({
-              RoomName: egress.RoomName,
-              Outcome: {
-                EgressID: egress.EgressID,
-                Status: 'failed',
-                Error: egress.Error ?? `Egress ended with status ${egress.Status}`,
-                ProcessedAt: new Date().toISOString(),
-              },
-            });
-          }
+          await this.storeEgressOutcome(egress, {
+            Status: 'failed',
+            Error: egress.Error ?? `Egress ended with status ${egress.Status}`,
+          });
           if (this.egressEndedHandler) {
             await this.egressEndedHandler(event, egress);
           }
@@ -297,53 +290,22 @@ export class LiveKitWebhookDispatcher extends BaseSingleton<LiveKitWebhookDispat
 
         if (this.egressEndedHandler) {
           const outcome = await this.egressEndedHandler(event, egress);
-          if (egress.RoomName) {
-            await LiveKitRoomRegistryService.Instance.RecordEgressOutcome({
-              RoomName: egress.RoomName,
-              Outcome: {
-                EgressID: egress.EgressID,
-                Status: outcome && !outcome.Success ? 'failed' : 'completed',
-                OutputLocation: egress.OutputLocation,
-                RecordingFileID: outcome?.RecordingFileID,
-                ConversationID: outcome?.ConversationID,
-                Error: outcome?.ErrorMessage,
-                ProcessedAt: new Date().toISOString(),
-              },
-            });
-          }
-        } else if (egress.RoomName) {
-          await LiveKitRoomRegistryService.Instance.RecordEgressOutcome({
-            RoomName: egress.RoomName,
-            Outcome: {
-              EgressID: egress.EgressID,
-              Status: 'completed',
-              OutputLocation: egress.OutputLocation,
-              ProcessedAt: new Date().toISOString(),
-            },
+          await this.storeEgressOutcome(egress, {
+            Status: outcome && !outcome.Success ? 'failed' : 'completed',
+            OutputLocation: egress.OutputLocation,
+            RecordingFileID: outcome?.RecordingFileID,
+            ConversationID: outcome?.ConversationID,
+            Error: outcome?.ErrorMessage,
           });
+        } else {
+          await this.storeEgressOutcome(egress, { Status: 'completed', OutputLocation: egress.OutputLocation });
         }
 
         this.completedEgressIDs.add(egress.EgressID);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         LogError(`[LiveKitWebhookDispatcher] egress_ended dispatch failed for ${egress.EgressID}: ${message}`);
-        if (egress.RoomName) {
-          try {
-            await LiveKitRoomRegistryService.Instance.RecordEgressOutcome({
-              RoomName: egress.RoomName,
-              Outcome: {
-                EgressID: egress.EgressID,
-                Status: 'failed',
-                Error: message,
-                ProcessedAt: new Date().toISOString(),
-              },
-            });
-          } catch (recordErr) {
-            LogStatus(
-              `[LiveKitWebhookDispatcher] Unable to persist failed egress outcome for ${egress.EgressID}: ${recordErr instanceof Error ? recordErr.message : String(recordErr)}`,
-            );
-          }
-        }
+        await this.storeEgressOutcome(egress, { Status: 'failed', Error: message });
       } finally {
         this.inflightEgressDispatches.delete(egress.EgressID);
       }
@@ -351,6 +313,26 @@ export class LiveKitWebhookDispatcher extends BaseSingleton<LiveKitWebhookDispat
 
     this.inflightEgressDispatches.set(egress.EgressID, work);
     await work;
+  }
+
+  /** Stores an egress outcome in the room registry. A failed write is logged and does not stop the egress processing. */
+  private async storeEgressOutcome(
+    egress: WebhookEgressInfo,
+    outcome: Omit<RecordEgressOutcomeInput['Outcome'], 'EgressID' | 'ProcessedAt'>,
+  ): Promise<void> {
+    if (!egress.RoomName) {
+      return;
+    }
+    try {
+      await LiveKitRoomRegistryService.Instance.RecordEgressOutcome({
+        RoomName: egress.RoomName,
+        Outcome: { ...outcome, EgressID: egress.EgressID, ProcessedAt: new Date().toISOString() },
+      });
+    } catch (err) {
+      LogError(
+        `[LiveKitWebhookDispatcher] Unable to store the ${outcome.Status} outcome of egress ${egress.EgressID} in room '${egress.RoomName}': ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 }
 

@@ -35,6 +35,10 @@ import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import type { AgentRunContext } from '../AgentRunContext';
 import type { BaseAgentSubAgentHelper } from './BaseAgentSubAgentHelper';
+import {
+    IsPriorSubAgentContextMessage,
+    PrepareContextMessageForSubAgent,
+} from './SubAgentContextMessageHelper';
 import { ComputeSubAgentUpstreamDownstreamPaths } from './SubAgentPayloadPathHelper';
 
 /**
@@ -105,6 +109,7 @@ export class AgentSubAgentExecutionHelper {
 
         const history = params.conversationMessages
             .filter((m) => (m as AgentChatMessage).metadata?.volatileState !== true)
+            .filter((m) => !contextMessage || !IsPriorSubAgentContextMessage(m, contextMessage, subAgent.ID))
             .map((m) => this.CloneMessageForSubAgent(m));
 
         switch (messageMode) {
@@ -147,7 +152,9 @@ export class AgentSubAgentExecutionHelper {
         }
 
         if (contextMessage) {
-            messages.push(contextMessage);
+            messages.push(
+                PrepareContextMessageForSubAgent(contextMessage, subAgent.ID, (m) => this.CloneMessageForSubAgent(m))
+            );
         }
 
         if (consultQuestion) {

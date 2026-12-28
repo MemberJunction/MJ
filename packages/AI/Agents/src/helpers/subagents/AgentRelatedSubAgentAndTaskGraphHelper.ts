@@ -365,7 +365,8 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
                 ctx,
                 previousDecision.newPayload as Record<string, unknown>,
                 contextPaths,
-                params
+                params,
+                subAgentEntity.ID
             );
 
             if (contextMessage && (params.verbose === true || IsVerboseLoggingEnabled())) {
@@ -649,13 +650,15 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
         ctx: AgentRunContext,
         parentPayload: Record<string, unknown>,
         contextPaths: string[],
-        params?: ExecuteAgentParams
+        params?: ExecuteAgentParams,
+        subAgentId?: string
     ): ChatMessage | null {
         return ctx.StepDispatcher.PrepareRelatedSubAgentContextMessage(
             parentPayload,
             contextPaths,
             params,
-            (obj, path) => ctx.Hooks.GetValueFromPath(obj, path)
+            (obj, path) => ctx.Hooks.GetValueFromPath(obj, path),
+            subAgentId
         );
     }
 

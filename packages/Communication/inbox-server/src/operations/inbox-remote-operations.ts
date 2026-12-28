@@ -1,3 +1,4 @@
+import { StripSenderCandidatesFromMetadataJSON } from '../front-door/front-door-context.js';
 import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
 import {
   BaseRemotableOperation,
@@ -207,16 +208,23 @@ export class InboxGetThreadServerOperation extends InboxGetThreadOperation {
     input: InboxGetThreadInput,
     provider: IMetadataProvider,
     user: UserInfo,
-  ): Promise<InboxGetThreadOutput> {
-    const res = await getSharedInboxService().GetThread(provider, user, input.ThreadID);
+  ): Promise<InboxGetThreadOutput & { FrontDoorContextJSON?: string }> {
+    // Return deterministic FrontDoorContext alongside the primary thread payload in one roundtrip (R2-L1).
+    const res = await getSharedInboxService().GetThread(provider, user, input.ThreadID, undefined, { IncludeFrontDoorContext: true });
     if (!res.Thread) return { Found: false };
     const threadEntity = provider.EntityByName('MJ: Inbox Threads');
     const messageEntity = provider.EntityByName('MJ: Inbox Messages');
     const linkEntity = provider.EntityByName('MJ: Inbox Entity Links');
     // fls-guard: projected for the caller via ProjectEntityValuesForUser immediately below
     const rawThread = res.Thread.GetAll();
-    // fls-guard: projected for the caller via ProjectEntityValueRowsForUser immediately below
-    const rawMessages = res.Messages.map((m) => m.GetAll());
+    const rawMessages = res.Messages.map((m) => {
+      // fls-guard: projected for the caller via ProjectEntityValueRowsForUser immediately below and senderCandidates stripped
+      const row = { ...m.GetAll() };
+      if (typeof row['MetadataJSON'] === 'string') {
+        row['MetadataJSON'] = StripSenderCandidatesFromMetadataJSON(row['MetadataJSON']);
+      }
+      return row;
+    });
     // fls-guard: projected for the caller via ProjectEntityValueRowsForUser immediately below
     const rawLinks = res.Links.map((l) => l.GetAll());
     return {
@@ -227,6 +235,7 @@ export class InboxGetThreadServerOperation extends InboxGetThreadOperation {
       ReanchoredLinksJSON: JSON.stringify(res.ReanchoredLinks),
       TagsJSON: JSON.stringify(res.Tags),
       AudienceHash: res.AudienceHash ?? undefined,
+      ...(res.FrontDoorContext ? { FrontDoorContextJSON: JSON.stringify(res.FrontDoorContext) } : {}),
     };
   }
 }
@@ -1625,5 +1634,284 @@ function parseProviderActionParamsJson(
     };
   } catch {
     return { Ok: false, Error: 'ParamsJSON is not valid JSON.' };
+  }
+}
+
+
+// ============================================================================
+// Phase 1 & Phase 2 Front Door, MJ: User Views, and Revocation Remote Ops
+// ============================================================================
+
+export interface InboxGetFrontDoorContextInput {
+  ThreadID: string;
+}
+
+export interface InboxGetFrontDoorContextOutput {
+  Found: boolean;
+  FrontDoorContextJSON?: string;
+  ErrorCode?: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.GetFrontDoorContext')
+export class InboxGetFrontDoorContextServerOperation extends BaseRemotableOperation<
+  InboxGetFrontDoorContextInput,
+  InboxGetFrontDoorContextOutput
+> {
+  public readonly OperationKey = 'Inbox.GetFrontDoorContext';
+
+  protected override async InternalExecute(
+    input: InboxGetFrontDoorContextInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxGetFrontDoorContextOutput> {
+    const res = await getSharedInboxService().GetFrontDoorContext(provider, user, input.ThreadID);
+    return {
+      Found: res.Found,
+      FrontDoorContextJSON: res.FrontDoorContext ? JSON.stringify(res.FrontDoorContext) : undefined,
+      ErrorCode: res.ErrorCode,
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
+export interface InboxConfirmSenderCandidateInput {
+  ThreadID: string;
+  MessageID?: string;
+  EntityID: string;
+  RecordID: string;
+}
+
+export interface InboxConfirmSenderCandidateOutput {
+  Success: boolean;
+  LinkID?: string;
+  FrontDoorContextJSON?: string;
+  ErrorCode?: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ConfirmSenderCandidate')
+export class InboxConfirmSenderCandidateServerOperation extends BaseRemotableOperation<
+  InboxConfirmSenderCandidateInput,
+  InboxConfirmSenderCandidateOutput
+> {
+  public readonly OperationKey = 'Inbox.ConfirmSenderCandidate';
+
+  protected override async InternalExecute(
+    input: InboxConfirmSenderCandidateInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxConfirmSenderCandidateOutput> {
+    const res = await getSharedInboxService().ConfirmSenderDisambiguation(provider, user, input);
+    return {
+      Success: res.Success,
+      LinkID: res.LinkID,
+      FrontDoorContextJSON: res.FrontDoorContext ? JSON.stringify(res.FrontDoorContext) : undefined,
+      ErrorCode: res.ErrorCode,
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
+export interface InboxListUserViewsInput {
+  IncludeCustom?: boolean;
+}
+
+export interface InboxListUserViewsOutput {
+  ViewsJSON: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ListUserViews')
+export class InboxListUserViewsServerOperation extends BaseRemotableOperation<
+  InboxListUserViewsInput,
+  InboxListUserViewsOutput
+> {
+  public readonly OperationKey = 'Inbox.ListUserViews';
+
+  protected override async InternalExecute(
+    input: InboxListUserViewsInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxListUserViewsOutput> {
+    const views = await getSharedInboxService().ListInboxUserViews(provider, user);
+    const filtered = input?.IncludeCustom === false ? views.filter((v) => v.IsStandard) : views;
+    return { ViewsJSON: JSON.stringify(filtered) };
+  }
+}
+
+export interface InboxListThreadsByUserViewInput {
+  UserViewID: string;
+  AccountID?: string;
+  ChannelTypeID?: string;
+  TagName?: string;
+  Query?: string;
+  StartRow?: number;
+  Limit?: number;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ListThreadsByUserView')
+export class InboxListThreadsByUserViewServerOperation extends BaseRemotableOperation<
+  InboxListThreadsByUserViewInput,
+  InboxListThreadsOutput
+> {
+  public readonly OperationKey = 'Inbox.ListThreadsByUserView';
+
+  protected override async InternalExecute(
+    input: InboxListThreadsByUserViewInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxListThreadsOutput> {
+    const res = await getSharedInboxService().ListThreads(provider, user, {
+      UserViewID: input.UserViewID,
+      AccountID: input.AccountID,
+      ChannelTypeID: input.ChannelTypeID,
+      TagName: input.TagName,
+      Query: input.Query,
+      StartRow: input.StartRow,
+      Limit: input.Limit,
+    });
+    const threadEntity = provider.EntityByName('MJ: Inbox Threads');
+    // fls-guard: projected for the caller via ProjectEntityValueRowsForUser immediately below
+    const rawRows = res.Threads.map((t) => t.GetAll());
+    const safeRows = ProjectEntityValueRowsForUser(provider, threadEntity, rawRows, user) ?? rawRows;
+    return {
+      ThreadsJSON: JSON.stringify(safeRows),
+      ThreadSummariesJSON: JSON.stringify(res.ThreadSummaries),
+      TotalCount: res.TotalCount,
+    };
+  }
+}
+
+export interface InboxSaveUserViewInput {
+  ID?: string;
+  Name: string;
+  Description?: string;
+  FilterSpecJSON?: string;
+  SmartFilterEnabled?: boolean;
+  SmartFilterPrompt?: string;
+  SortStateJSON?: string;
+  ReplaceUnstructuredFilter?: boolean;
+}
+
+export interface InboxSaveUserViewOutput {
+  Success: boolean;
+  ViewJSON?: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.SaveUserView')
+export class InboxSaveUserViewServerOperation extends BaseRemotableOperation<
+  InboxSaveUserViewInput,
+  InboxSaveUserViewOutput
+> {
+  public readonly OperationKey = 'Inbox.SaveUserView';
+
+  protected override async InternalExecute(
+    input: InboxSaveUserViewInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxSaveUserViewOutput> {
+    let parsedFilterSpec;
+    if (input.FilterSpecJSON !== undefined) {
+      if (!input.FilterSpecJSON || !input.FilterSpecJSON.trim()) {
+        return { Success: false, ErrorMessage: 'FilterSpecJSON cannot be empty when supplied.' };
+      }
+      try {
+        const rawParsed: unknown = JSON.parse(input.FilterSpecJSON);
+        if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+          return { Success: false, ErrorMessage: 'FilterSpecJSON must parse to a structured { Logic, Filters } object.' };
+        }
+        parsedFilterSpec = rawParsed;
+      } catch {
+        return { Success: false, ErrorMessage: 'FilterSpecJSON must be valid JSON.' };
+      }
+    }
+    let parsedSortState;
+    if (input.SortStateJSON && input.SortStateJSON.trim()) {
+      try {
+        parsedSortState = JSON.parse(input.SortStateJSON);
+      } catch {
+        return { Success: false, ErrorMessage: 'SortStateJSON must be valid JSON.' };
+      }
+    }
+    const res = await getSharedInboxService().SaveInboxUserView(provider, user, {
+      ID: input.ID,
+      Name: input.Name,
+      Description: input.Description,
+      FilterSpec: parsedFilterSpec,
+      SmartFilterEnabled: input.SmartFilterEnabled,
+      SmartFilterPrompt: input.SmartFilterPrompt,
+      SortItems: parsedSortState,
+      ReplaceUnstructuredFilter: input.ReplaceUnstructuredFilter,
+    });
+    return {
+      Success: res.Success,
+      ViewJSON: res.View ? JSON.stringify(res.View) : undefined,
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
+export interface InboxDeleteUserViewInput {
+  UserViewID: string;
+}
+
+export interface InboxDeleteUserViewOutput {
+  Success: boolean;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.DeleteUserView')
+export class InboxDeleteUserViewServerOperation extends BaseRemotableOperation<
+  InboxDeleteUserViewInput,
+  InboxDeleteUserViewOutput
+> {
+  public readonly OperationKey = 'Inbox.DeleteUserView';
+
+  protected override async InternalExecute(
+    input: InboxDeleteUserViewInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxDeleteUserViewOutput> {
+    return getSharedInboxService().DeleteInboxUserView(provider, user, input.UserViewID);
+  }
+}
+
+export interface InboxNotifySpaceGrantRevokedInput {
+  AccountID?: string;
+  ThreadID?: string;
+  MessageID?: string;
+  SourceEntityID?: string;
+  SourceRecordID?: string;
+  Reason?: string;
+}
+
+export interface InboxNotifySpaceGrantRevokedOutput {
+  Success: boolean;
+  CachesInvalidated: boolean;
+  VectorsDeleted: boolean;
+  RetractedPersonalGraphEdges: number;
+  ExtensionsNotified: number;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.NotifySpaceGrantRevoked')
+export class InboxNotifySpaceGrantRevokedServerOperation extends BaseRemotableOperation<
+  InboxNotifySpaceGrantRevokedInput,
+  InboxNotifySpaceGrantRevokedOutput
+> {
+  public readonly OperationKey = 'Inbox.NotifySpaceGrantRevoked';
+
+  protected override async InternalExecute(
+    input: InboxNotifySpaceGrantRevokedInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxNotifySpaceGrantRevokedOutput> {
+    // Client-triggered revocation ONLY invalidates the authenticated caller's own caches and
+    // Personal Graph inferred evidence — never allowing an unverified client RPC to delete
+    // shared vectors needed by other authorized readers (R1-H18).
+    return getSharedInboxService().HandleSpaceGrantRevoked(provider, user, {
+      ...input,
+      AllowGlobalVectorDelete: false,
+    });
   }
 }

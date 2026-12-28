@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import * as awarenessProtocol from 'y-protocols/awareness';
 import {
+  ComposeDocumentSegments,
   ComputeDocumentWordDiff,
   ComputeDocumentWordStats,
   ExtractAnchoredCommentMentions,
@@ -38,6 +39,31 @@ describe('collab-helpers & yjs-crdt-codec (L0 pure)', () => {
     expect(
       ExtractAnchoredCommentMentions('Hey @research-agent check alice@example.com and (@analyst)'),
     ).toEqual(['research-agent', 'analyst']);
+  });
+
+  it('preserves masthead markers, original lines and artwork independently of surrounding prose', () => {
+    const lines = [
+      'Before', '  <!-- icf-masthead:start -->', '```svg', '<svg><title>Report masthead</title></svg>',
+      '```', '<!-- icf-masthead:end -->', 'After',
+    ];
+    const md = lines.join('\n');
+    const segments = ParseDocumentSegments(md);
+    expect(segments.map(s => [s.StartLine, s.EndLine])).toEqual([[1, 1], [2, 2], [3, 5], [6, 6], [7, 7]]);
+    expect(segments[1]).toMatchObject({ Kind: 'comment', RawMarkdown: lines[1] + '\n' });
+    expect(ComposeDocumentSegments(md, segments, segments.map(s => s.RawMarkdown))).toBe(md);
+    expect(ComputeDocumentWordStats(md).Words).toBe(2);
+  });
+
+  it('keeps multiline markers and fenced directives atomic even with CRLF and longer closers', () => {
+    const marker = '  <!-- note\r\n\r\n:::mj-block\r\n{"Kind":"EntityView","BlockID":"hidden"}\r\n:::\r\n  -->  \r\n';
+    const md = 'Before\r\n' + marker + '````SVG figure=1\r\n```\r\n<svg/>\r\n`````\r\nAfter';
+    const segments = ParseDocumentSegments(md);
+    expect(segments.map(s => s.BlockKind)).toEqual(['paragraph', 'comment', 'code', 'paragraph']);
+    expect(segments[1].RawMarkdown).toBe(marker);
+    expect(segments[2].Fence?.Code).toContain('```');
+    expect(ComposeDocumentSegments(md, segments, [...segments.slice(0, 3).map(s => s.RawMarkdown), 'Changed']))
+      .toBe(md.replace('After', 'Changed'));
+    expect(ComputeDocumentWordStats(md)).toMatchObject({ Words: 2, LiveBlocks: 0 });
   });
 
   it('parses document segments, outline, word stats, slash commands, and word-level redlines', () => {
