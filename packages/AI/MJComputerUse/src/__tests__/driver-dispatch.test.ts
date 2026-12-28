@@ -3,7 +3,7 @@ import { writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { MJTestEntity, MJTestEntity_ITestConfiguration } from '@memberjunction/core-entities';
-import { ComputerUseTrace, ComputerUseResult, ReplayInfo, HeadlessBrowserEngine, hashGoal } from '@memberjunction/computer-use';
+import { ComputerUseTrace, ComputerUseResult, ReplayInfo, HeadlessBrowserEngine, hashGoal, StepRecord, InteractiveElement } from '@memberjunction/computer-use';
 import { ComputerUseTestDriver } from '../test-driver/ComputerUseTestDriver.js';
 import { MJComputerUseEngine, SumPromptRunCosts } from '../engine/MJComputerUseEngine.js';
 import type { DriverExecutionContext } from '@memberjunction/testing-engine';
@@ -121,6 +121,32 @@ const params = (): MJRunComputerUseParams => {
 
 let driver: TestableDriver;
 beforeEach(() => { driver = new TestableDriver(); });
+
+describe('buildRunParams prompt overrides', () => {
+    it('overrides configured effort without losing temperature or mutating the test', () => {
+        const config = {
+            generation: { temperature: 0, effortLevel: 20 },
+            judgeGeneration: { temperature: 0.2, effortLevel: 'low' },
+        };
+        try {
+            vi.stubEnv('CU_CONTROLLER_MODEL', 'Flash');
+            vi.stubEnv('CU_JUDGE_MODEL', 'Pro');
+            vi.stubEnv('CU_HEAL_MODEL', 'Lite');
+            vi.stubEnv('CU_MODEL_VENDOR', 'Google');
+            vi.stubEnv('CU_CONTROLLER_EFFORT_LEVEL', 'minimal');
+            vi.stubEnv('CU_JUDGE_EFFORT_LEVEL', '');
+            const run = driver['buildRunParams'](config, { goal: GOAL }, ctx(fakeTest(null)));
+            expect(run.ControllerGeneration).toEqual({ temperature: 0, effortLevel: 'minimal' });
+            expect(config.generation.effortLevel).toBe(20);
+            expect(run.JudgeGeneration).toEqual(config.judgeGeneration);
+            expect(run.ControllerPromptModelOverride).toEqual({ Model: 'Flash', Vendor: 'Google' });
+            expect(run.JudgePromptModelOverride).toEqual({ Model: 'Pro', Vendor: 'Google' });
+            expect(run.HealPromptModelOverride).toEqual({ Model: 'Lite', Vendor: 'Google' });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+});
 
 describe('dispatchRun tier selection', () => {
     it('runs the agent and never replays when the test has no script', async () => {
@@ -283,6 +309,22 @@ describe('dispatchRun tier selection', () => {
         expect(engine.runCalls).toBe(0);
         expect(onLlmRestart).not.toHaveBeenCalled();
         expect(out.fellBackToLlm).toBe(false);
+    });
+});
+
+describe('buildActualOutput DOM assertions', () => {
+    it('exposes the final DOM and falls back only when no post-action observation exists', () => {
+        const run = result('Completed');
+        const step = new StepRecord();
+        step.InteractiveElements = [Object.assign(new InteractiveElement(), { Role: 'button', Name: 'Close', Selector: '#close' })];
+        run.Steps = [step];
+        const observed = () => driver['buildActualOutput'](run).interactiveElements;
+        expect(observed()).toEqual([{ role: 'button', name: 'Close', selector: '#close' }]);
+
+        step.PostActionInteractiveElements = [Object.assign(new InteractiveElement(), { Role: 'heading', Name: 'Home', Selector: '#home' })];
+        expect(observed()).toEqual([{ role: 'heading', name: 'Home', selector: '#home' }]);
+        step.PostActionInteractiveElements = [];
+        expect(observed()).toBeUndefined();
     });
 });
 

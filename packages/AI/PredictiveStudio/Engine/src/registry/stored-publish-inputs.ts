@@ -175,6 +175,7 @@ export class StoredPublishInputsLoader {
     return {
       ModelID: model.ID,
       Task: task,
+      HoldoutRows: gate.holdoutRows,
       GateIntervals: gate.intervals,
       GateGuards: gate.guards,
       // The run's stored gate record names the version row it was judged under; the row is loaded by the run's own

@@ -1,3 +1,4 @@
+// @world-module core-mj/comms-v2
 /**
  * Deterministic multi-entity domain seed fixtures for cross-stack Communications V2
  * and generic BaseCommunicationConsentBridge integration verification.

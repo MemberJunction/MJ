@@ -48,6 +48,8 @@ export interface DesktopStandaloneConsentControllerOptions {
     readonly PreloadScriptPath: string;
     readonly DenyPending: (requestId: string, leaseId: string) => Promise<void> | void;
     readonly ConsentUrl?: string;
+    /** Active brand display name used to title the standalone consent dialog. */
+    readonly AppName?: string;
 }
 
 /** Routes desktop-control consent requests for bundled shells versus external `--url` shells. */
@@ -106,6 +108,7 @@ export class DesktopStandaloneConsentController implements StandaloneControlCons
     private readonly preloadScriptPath: string;
     private readonly denyPending: (requestId: string, leaseId: string) => Promise<void> | void;
     private readonly consentUrl: string;
+    private readonly appName: string | null;
 
     private window: ElectronBrowserWindow | null = null;
     private pendingLease: { readonly RequestId: string; readonly LeaseId: string } | null = null;
@@ -118,6 +121,7 @@ export class DesktopStandaloneConsentController implements StandaloneControlCons
         this.screenHost = options.ScreenHost;
         this.preloadScriptPath = options.PreloadScriptPath;
         this.denyPending = options.DenyPending;
+        this.appName = options.AppName?.trim() || null;
     }
 
     public get Window(): ElectronBrowserWindow | null {
@@ -207,7 +211,7 @@ export class DesktopStandaloneConsentController implements StandaloneControlCons
         const width = Math.min(DEFAULT_CONSENT_WIDTH, work.Width);
         const height = Math.min(DEFAULT_CONSENT_HEIGHT, work.Height);
         return {
-            Title: 'Desktop Control Request',
+            Title: this.appName ? `${this.appName} Desktop Control Request` : 'Desktop Control Request',
             X: Math.round(work.X + (work.Width - width) / 2),
             Y: Math.round(work.Y + (work.Height - height) / 2),
             Width: width,

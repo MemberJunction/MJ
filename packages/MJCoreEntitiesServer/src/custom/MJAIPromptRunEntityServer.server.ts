@@ -378,10 +378,14 @@ export class MJAIPromptRunEntityServer extends MJAIPromptRunEntityExtended {
             recorded.unitsKind ?? 'Tokens'
         );
         if (!costRow) {
-            LogError(
-                `No active cost configuration priced in ${recorded.unitsKind ?? 'Tokens'} found for ` +
-                `Model: ${this.ModelID}, Vendor: ${this.VendorID}`
-            );
+            // Virtual composite models (e.g. LLMDecision, DecisionReranker) roll up cost from child prompt runs
+            // and intentionally have no cost row of their own; suppress the noisy false-alarm log for those only.
+            if (!AIEngineBase.Instance.IsVirtualCompositeModelVendor(this.ModelID, this.VendorID)) {
+                LogError(
+                    `No active cost configuration priced in ${recorded.unitsKind ?? 'Tokens'} found for ` +
+                    `Model: ${this.ModelID}, Vendor: ${this.VendorID}`
+                );
+            }
             return null;
         }
         // Resolve the calculator the cost row's unit type names (logs and returns null when

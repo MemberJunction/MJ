@@ -329,6 +329,85 @@ describe('GeminiRealtimeClient', () => {
             ]);
         });
 
+        it('should finalize a pending user transcript BEFORE emitting a toolCall when the reply starts with a tool call (#7800)', () => {
+            const events: string[] = [];
+            client.OnTranscript((t) => events.push(`transcript:${t.Role}:${t.IsFinal ? 'final' : 'delta'}:${t.Text}`));
+            client.OnToolCall((c) => events.push(`toolCall:${c.CallID}:${c.ToolName}`));
+
+            client.Emit({ serverContent: { inputTranscription: { text: 'what is the ' } } } as LiveServerMessage);
+            client.Emit({ serverContent: { inputTranscription: { text: 'weather?' } } } as LiveServerMessage);
+            expect(client['responseActive']).toBe(false);
+
+            client.Emit({
+                toolCall: { functionCalls: [{ id: 'call-1', name: 'get_weather', args: { city: 'NYC' } }] },
+            } as LiveServerMessage);
+
+            expect(events).toEqual([
+                'transcript:User:delta:what is the ',
+                'transcript:User:delta:weather?',
+                'transcript:User:final:what is the weather?',
+                'toolCall:call-1:get_weather',
+            ]);
+            // Must NOT call markGenerationStarted() — responseActive stays false so blocking-mode floor release holds.
+            expect(client['responseActive']).toBe(false);
+            expect(client.IsBusy).toBe(false);
+
+            // Later model speech must not emit a duplicate final user transcript.
+            client.Emit({ serverContent: { outputTranscription: { text: 'It is sunny.' } } } as LiveServerMessage);
+            expect(events.filter((e) => e.startsWith('transcript:User:final:'))).toEqual([
+                'transcript:User:final:what is the weather?',
+            ]);
+        });
+
+        it('should preserve responseActive in non-blocking mode when finalizing user transcript on toolCall (#7800)', async () => {
+            const nonBlockingClient = new TestGeminiClient();
+            await connect(nonBlockingClient, {
+                model: 'gemini-3.8-live',
+                config: {},
+                idleSignal: 'turnComplete',
+                supportsScheduling: true,
+                supportsBlocking: false,
+            });
+            const events: string[] = [];
+            nonBlockingClient.OnTranscript((t) => events.push(`transcript:${t.Role}:${t.IsFinal ? 'final' : 'delta'}:${t.Text}`));
+            nonBlockingClient.OnToolCall((c) => events.push(`toolCall:${c.CallID}:${c.ToolName}`));
+
+            nonBlockingClient.Emit({ serverContent: { inputTranscription: { text: 'look it up' } } } as LiveServerMessage);
+            expect(nonBlockingClient['responseActive']).toBe(false);
+
+            nonBlockingClient.Emit({
+                toolCall: { functionCalls: [{ id: 'nb-1', name: 'lookup', args: {} }] },
+            } as LiveServerMessage);
+
+            expect(events).toEqual([
+                'transcript:User:delta:look it up',
+                'transcript:User:final:look it up',
+                'toolCall:nb-1:lookup',
+            ]);
+            expect(nonBlockingClient['responseActive']).toBe(false);
+        });
+
+        it('should not emit a spurious user transcript on toolCall when no user text is pending (#7800)', () => {
+            const { transcripts, toolCalls } = collect(client);
+
+            client.Emit({
+                toolCall: { functionCalls: [{ id: 'call-2', name: 'get_weather', args: {} }] },
+            } as LiveServerMessage);
+
+            expect(transcripts).toEqual([]);
+            expect(toolCalls).toEqual([{ CallID: 'call-2', ToolName: 'get_weather', ArgumentsJson: '{}' }]);
+        });
+
+        it('should not finalize a pending user transcript on an empty toolCall batch (#7800)', () => {
+            const { transcripts, toolCalls } = collect(client);
+            client.Emit({ serverContent: { inputTranscription: { text: 'still speaking' } } } as LiveServerMessage);
+
+            client.Emit({ toolCall: { functionCalls: [] } } as LiveServerMessage);
+
+            expect(transcripts).toEqual([{ Role: 'User', Text: 'still speaking', IsFinal: false, Kind: 'normal' }]);
+            expect(toolCalls).toEqual([]);
+        });
+
         it('should accumulate assistant deltas and finalize on the finished flag, tagged normal', () => {
             const { transcripts, states } = collect(client);
             client.Emit({ serverContent: { outputTranscription: { text: 'Hel' } } } as LiveServerMessage);

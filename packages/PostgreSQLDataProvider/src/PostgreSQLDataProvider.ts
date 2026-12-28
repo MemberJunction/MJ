@@ -774,11 +774,14 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
-     * Probes each child entity's BaseView (not BaseTable) so the runtime SQL
-     * identity — which has SELECT only on views — can execute the union. All
-     * identifier and string-literal formatting goes through the dialect.
+     * Always probes child entity `BaseView`s (never `BaseTable`) so the runtime SQL
+     * identity — which has SELECT only on views — can execute the union and soft-deleted
+     * rows stay hidden automatically.
      */
-    protected override BuildChildDiscoverySQL(childEntities: EntityInfo[], recordPKValue: string): string {
+    protected override BuildChildDiscoverySQL(
+        childEntities: EntityInfo[],
+        recordPKValue: string
+    ): string {
         const pkValueLit = pgDialect.QuoteStringLiteral(recordPKValue);
         const aliasName = pgDialect.QuoteColumnAlias('EntityName');
         const unionParts = childEntities

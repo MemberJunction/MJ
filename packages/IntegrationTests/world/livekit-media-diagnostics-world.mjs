@@ -1,3 +1,4 @@
+// @world-module core-mj/livekit-media-diagnostics
 /**
  * Multi-entity world fixture for LiveKit adaptive media, Krisp-to-RNNoise fallback,
  * BT/USB device hot-swap recovery, muted-speech RMS detection, and WebRTC diagnostics integration checks.

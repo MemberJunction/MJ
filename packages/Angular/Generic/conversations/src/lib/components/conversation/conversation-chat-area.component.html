@@ -73,7 +73,16 @@
               <span>Primary</span>
             </span>
           } @else if (CurrentOwnerAgent) {
-            <span class="with-chip" [style.--agent-accent]="CurrentOwnerAccentVar">
+            <span
+              class="with-chip"
+              tabindex="0"
+              aria-haspopup="dialog"
+              [attr.data-agent-id]="CurrentOwnerAgent.ID"
+              [style.--agent-accent]="CurrentOwnerAccentVar"
+              (mouseenter)="OnHeaderAgentPreviewEnter($event, false)"
+              (mouseleave)="OnHeaderAgentPreviewLeave()"
+              (focus)="OnHeaderAgentPreviewEnter($event, true)"
+              (blur)="OnHeaderAgentPreviewLeave()">
               <span class="dot" aria-hidden="true"></span>
               <span>with <b>{{ CurrentOwnerAgentName }}</b></span>
             </span>
@@ -662,6 +671,7 @@
               (artifactClicked)="onArtifactClicked($event)"
               (messageEdited)="onMessageEdited($event)"
               (openEntityRecord)="onOpenEntityRecord($event)"
+              (ConfigureAgentBindings)="OnConfigureAgentBindings($event)"
               (suggestedResponseSelected)="onSuggestedResponseSelected($event)"
               (attachmentClicked)="onAttachmentClicked($event)"
               (diagnosticRequested)="onDiagnosticRequested($event)"

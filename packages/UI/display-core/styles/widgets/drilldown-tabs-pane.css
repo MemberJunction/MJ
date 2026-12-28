@@ -1,0 +1,220 @@
+/* L1 Drilldown Multi-Tab Split Pane Stylesheet — 100% --mj-* semantic design tokens */
+
+.mj-drilldown-split-host {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.mj-drilldown-primary-pane {
+  flex: 1 1 auto;
+  min-height: 180px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mj-drilldown-split-handle {
+  flex: 0 0 6px;
+  height: 6px;
+  cursor: row-resize;
+  background: var(--mj-border-subtle, var(--mj-border-default));
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 120ms ease;
+  user-select: none;
+}
+
+.mj-drilldown-split-handle::after {
+  content: '';
+  width: 36px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--mj-text-muted);
+  opacity: 0.45;
+}
+
+.mj-drilldown-split-handle:hover,
+.mj-drilldown-split-handle.dragging {
+  background: color-mix(in srgb, var(--mj-brand-primary) 28%, var(--mj-bg-surface));
+}
+
+.mj-drilldown-split-handle:hover::after,
+.mj-drilldown-split-handle.dragging::after {
+  background: var(--mj-brand-primary);
+  opacity: 1;
+}
+
+.mj-drilldown-bottom-pane {
+  flex: 0 0 auto;
+  min-height: 160px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mj-drilldown-tabs-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--mj-bg-surface);
+  border-top: 2px solid var(--mj-brand-primary);
+}
+
+.mj-drilldown-tabs-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px 0 8px;
+  background: var(--mj-bg-surface-card);
+  border-bottom: 1px solid var(--mj-border-default);
+  flex-shrink: 0;
+  min-height: 38px;
+}
+
+.mj-drilldown-tab-strip {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  overflow-x: auto;
+  min-width: 0;
+  flex: 1 1 auto;
+  scrollbar-width: thin;
+}
+
+.mj-drilldown-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 10px;
+  border-radius: 6px 6px 0 0;
+  border: 1px solid transparent;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--mj-text-secondary);
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.mj-drilldown-tab:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
+}
+
+.mj-drilldown-tab:focus-visible {
+  outline: none;
+  box-shadow: var(--mj-focus-ring);
+}
+
+.mj-drilldown-tab--active {
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  font-weight: 600;
+  border-color: var(--mj-border-default);
+  border-bottom-color: var(--drilldown-tab-accent, var(--mj-brand-primary));
+}
+
+.mj-drilldown-tab-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--mj-text-primary) 16%, transparent);
+}
+
+.mj-drilldown-tab-label {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mj-drilldown-tab-count {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--mj-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mj-drilldown-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--mj-text-muted);
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.mj-drilldown-tab-close:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
+}
+
+.mj-drilldown-tabs-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding-bottom: 4px;
+}
+
+.mj-drilldown-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: var(--mj-radius-sm, 6px);
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mj-drilldown-action-btn:hover {
+  background: var(--mj-bg-surface-hover);
+  border-color: var(--mj-border-strong, var(--mj-brand-primary));
+}
+
+.mj-drilldown-action-btn--icon {
+  padding: 4px 7px;
+  color: var(--mj-text-muted);
+}
+
+.mj-drilldown-grid-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mj-drilldown-grid-host {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}

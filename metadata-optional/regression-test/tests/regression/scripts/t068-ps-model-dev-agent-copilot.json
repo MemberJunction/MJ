@@ -3,31 +3,54 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "ddbc1014",
-  "RecordedAt": "2026-11-22T18:47:28.864Z",
+  "RecordedAt": "2026-12-26T23:09:45.388Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "I need to open the Predictive Studio application using the application switcher dropdown next to the logo.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is blocking the screen. I will click 'Not now' to dismiss it so I can use the application switcher to open Predictive Studio.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application \u2014 current: Home",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will click the application switcher dropdown next to the logo to find and open Predictive Studio.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,29 +58,26 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application launcher dialog is open with a 'Find an app...' search input field. I will type 'Predictive Studio' into the search input or click the Predictive Studio link.",
+      "Instruction": "The application switcher modal is open and 'Predictive Studio' is visible at index 17. I will click it to open Predictive Studio.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
-        "Method": "type",
-        "Text": "Predictive Studio",
-        "PressEnter": true,
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
         "Target": {
-          "Role": "textbox",
-          "Name": "Find an app",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[1]/div[1]/input[1]",
-          "Scope": "dialog:Application launcher",
+          "Role": "link",
+          "Name": "Predictive Studio",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[12]",
+          "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 256,
-            "YMin": 113,
-            "XMax": 1000,
-            "YMax": 135
+            "XMin": 788,
+            "YMin": 468,
+            "XMax": 1063,
+            "YMax": 547
           }
         }
       },
@@ -71,7 +91,7 @@
       }
     },
     {
-      "Instruction": "I have arrived at Predictive Studio on the 'Predictions' door. I will click '+ New prediction' (or 'Build your first prediction') to open the docked copilot chat panel, fulfilling checkpoint 1: 'new-p",
+      "Instruction": "The Predictions page has finished loading. I will click the '+ New prediction' button (index 12) in the top right to open the docked 'New prediction' co-pilot chat panel.",
       "UrlBefore": "http://localhost:4200/app/predictive-studio/Predictions",
       "Action": {
         "Method": "click",
@@ -82,7 +102,7 @@
           "Name": "New prediction",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-ps-predictions-resource[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1104,
+            "XMin": 1095,
             "YMin": 96,
             "XMax": 1247,
             "YMax": 129
@@ -96,7 +116,7 @@
       }
     },
     {
-      "Instruction": "The docked co-pilot chat panel titled 'New prediction' is now open on the right, fulfilling the first checkpoint 'new-prediction-copilot'. Now I need to navigate to the 'Studio' section and open its M",
+      "Instruction": "The docked co-pilot chat panel titled 'New prediction' is now open on the right with a 'New Conversation' area and a 'Message Model Development Agent...' composer. I will mark checkpoint 'new-predicti",
       "UrlBefore": "http://localhost:4200/app/predictive-studio/Predictions",
       "Action": {
         "Method": "click",
@@ -107,10 +127,10 @@
           "Name": "Studio",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
           "BoundingBox": {
-            "XMin": 456,
+            "XMin": 471,
             "YMin": 13,
-            "XMax": 559,
-            "YMax": 46
+            "XMax": 578,
+            "YMax": 47
           }
         }
       },
@@ -121,13 +141,10 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio"
-      },
-      "CheckpointsSeen": [
-        "new-prediction-copilot"
-      ]
+      }
     },
     {
-      "Instruction": "I have navigated to the Studio tab on the Overview section. Now I will click the 'Ask the Model Dev Agent' button (or 'Open agent') to open the docked copilot titled 'Model Dev Agent', fulfilling the ",
+      "Instruction": "We are on the Studio Overview page. I will click the 'Ask the Model Dev Agent' hero button (index 21) to open the docked co-pilot chat panel titled 'Model Dev Agent' on the right.",
       "UrlBefore": "http://localhost:4200/app/predictive-studio/Studio",
       "Action": {
         "Method": "click",
@@ -138,10 +155,10 @@
           "Name": "Ask the Model Dev Agent",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-ps-studio-resource[1]/mj-page-body-interior[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/as-split[1]/as-split-area[1]/section[1]/ps-home[1]/div[1]/div[1]/div[3]/button[2]",
           "BoundingBox": {
-            "XMin": 421,
-            "YMin": 342,
-            "XMax": 630,
-            "YMax": 376
+            "XMin": 436,
+            "YMin": 344,
+            "XMax": 645,
+            "YMax": 378
           }
         }
       },
@@ -149,7 +166,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio"
-      }
+      },
+      "CheckpointsSeen": [
+        "new-prediction-copilot"
+      ]
     }
   ],
   "GoalPostconditions": [

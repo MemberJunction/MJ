@@ -22,12 +22,12 @@
     {
       "BaseTable": "Conversation",
       "SchemaName": "__mj",
-      "SubtypeSelector": "{\"Path\": \"TypeID.ExtensionEntity\", \"UseForLoadedRecords\": true, \"AutoEnsureOnSave\": true, \"Driver\": {\"Path\": \"TypeID.DriverClass\", \"BaseClass\": \"ConversationTypeDriver\"}}"
+      "SubtypeSelector": "{\"Path\": \"TypeID.ExtensionEntity\", \"UseForLoadedRecords\": true, \"AutoEnsureOnSave\": true, \"RequireResolvedSubtype\": true, \"Driver\": {\"Path\": \"TypeID.DriverClass\", \"BaseClass\": \"ConversationTypeDriver\"}}"
     },
     {
       "BaseTable": "Comment",
       "SchemaName": "__mj",
-      "SubtypeSelector": "{\"Path\": \"CommentTypeID.ExtensionEntity\", \"UseForLoadedRecords\": true, \"AutoEnsureOnSave\": true, \"Driver\": {\"Path\": \"CommentTypeID.DriverClass\", \"BaseClass\": \"CommentTypeDriver\"}, \"UIDriver\": {\"Path\": \"CommentTypeID.UIDriverClass\"}}"
+      "SubtypeSelector": "{\"Path\": \"CommentTypeID.ExtensionEntity\", \"UseForLoadedRecords\": true, \"AutoEnsureOnSave\": true, \"RequireResolvedSubtype\": true, \"Driver\": {\"Path\": \"CommentTypeID.DriverClass\", \"BaseClass\": \"CommentTypeDriver\"}, \"UIDriver\": {\"Path\": \"CommentTypeID.UIDriverClass\"}}"
     },
     {
       "BaseTable": "PrincipalGroupMember",

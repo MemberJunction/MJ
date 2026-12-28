@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "0370c464",
-  "RecordedAt": "2026-12-02T08:21:35.518Z",
+  "RecordedAt": "2026-12-26T23:43:48.721Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "Click the application switcher dropdown next to the logo to open the list of applications.",
+      "Instruction": "The Welcome to MemberJunction tour modal is blocking the screen. I will click 'Not now' to dismiss it, then open the application switcher.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Next, I will click the application switcher dropdown next to the logo to find and open the Integrations application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,7 +62,7 @@
       }
     },
     {
-      "Instruction": "The application switcher modal is open and 'Integrations' is listed as interactive element [35]. I will click it to open the Integrations application.",
+      "Instruction": "The application switcher modal is open, and 'Integrations' is available as element [38]. I will click it to open the Integrations application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -48,13 +71,13 @@
         "Target": {
           "Role": "link",
           "Name": "Integrations",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[31]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[33]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 217,
-            "YMin": 1078,
-            "XMax": 492,
-            "YMax": 1157
+            "XMin": 788,
+            "YMin": 1091,
+            "XMax": 1063,
+            "YMax": 1170
           }
         }
       },
@@ -68,7 +91,7 @@
       }
     },
     {
-      "Instruction": "We are in the Integrations app on the Overview tab. The 'Activity' tab is likely under the 'More' navigation items button ([5]). I will click it to reveal 'Activity'.",
+      "Instruction": "I am on the Integrations Overview page. To navigate to the Activity section, I will click the 'More 2' button ([6]) in the top navigation bar to reveal the remaining navigation items.",
       "UrlBefore": "http://localhost:4200/app/integrations/Overview",
       "Action": {
         "Method": "click",
@@ -93,7 +116,7 @@
       }
     },
     {
-      "Instruction": "The 'More' dropdown is open and 'Activity' is visible as element [6]. I will click it to open the Activity section.",
+      "Instruction": "The More 2 dropdown is now open showing 'Activity' ([7]) and 'Schedules' ([8]). I will click 'Activity' to open the Activity section.",
       "UrlBefore": "http://localhost:4200/app/integrations/Overview",
       "Action": {
         "Method": "click",
@@ -121,7 +144,7 @@
       }
     },
     {
-      "Instruction": "We are on the Integration Activity page, which shows 'No runs found for the selected filters.' This is an acceptable empty state for the run-detail-tabs checkpoint. I will signal 'run-detail-tabs' and",
+      "Instruction": "I am on the Activity & Telemetry page, which currently shows 'No runs found for the selected filters.' with the time range set to '7 Days'. I will dismiss the 'Working with a Record' tour prompt and c",
       "UrlBefore": "http://localhost:4200/app/integrations/Activity",
       "Action": {
         "Method": "click",
@@ -129,13 +152,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Filters",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-activity[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
           "BoundingBox": {
-            "XMin": 1154,
-            "YMin": 154,
-            "XMax": 1256,
-            "YMax": 187
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
           }
         }
       },
@@ -149,8 +173,34 @@
       ]
     },
     {
-      "Instruction": "The filter popover is open showing Date Range, Status, and Integration fields. I will click the 'Success' status filter ([19]) to select and apply it.",
+      "Instruction": "I am on the Activity & Telemetry page, which currently shows 'No runs found for the selected filters.' with the time range set to '7 Days'. I will dismiss the 'Working with a Record' tour prompt and c",
       "UrlBefore": "http://localhost:4200/app/integrations/Activity",
+      "Action": {
+        "Method": "select",
+        "Text": "All",
+        "Target": {
+          "Role": "combobox",
+          "Name": "Filter by time range",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-activity[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/select[2]",
+          "BoundingBox": {
+            "XMin": 910,
+            "YMin": 177,
+            "XMax": 998,
+            "YMax": 209
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/integrations/Activity?dateRange=all"
+      }
+    },
+    {
+      "Instruction": "There are 0 runs even with the 'All' time range filter, which satisfies the empty-state condition for run-detail-tabs. Following the feedback, I will click the 'Success' status filter button ([16]) to",
+      "UrlBefore": "http://localhost:4200/app/integrations/Activity?dateRange=all",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -158,27 +208,30 @@
         "Target": {
           "Role": "button",
           "Name": "Success",
-          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[2]/label[1]/div[1]/mj-filter-chip[2]/button[1]",
-          "Scope": "dialog:Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-activity[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/button[2]",
+          "Scope": "group:Filter by status",
           "BoundingBox": {
-            "XMin": 840,
-            "YMin": 317,
-            "XMax": 914,
-            "YMax": 346
+            "XMin": 304,
+            "YMin": 182,
+            "XMax": 368,
+            "YMax": 204
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/integrations/Activity"
+        "UrlPattern": "http://localhost:4200/app/integrations/Activity?dateRange=all"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/integrations/Activity?dateRange=all&status=Success"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/integrations/Activity",
+      "UrlPattern": "http://localhost:4200/app/integrations/Activity?dateRange=all&status=Success",
       "Description": "final URL of the passing run"
     }
   ],

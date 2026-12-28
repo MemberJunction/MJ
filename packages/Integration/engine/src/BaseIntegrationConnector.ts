@@ -145,7 +145,22 @@ export interface FetchContext {
      * calls (and on restart-recovery). undefined/null on the first page.
      */
     AfterKeyValue?: string | null;
-    /** Optional list of source field names to request from the external API. When provided, the connector should limit the returned fields to this set. */
+    /**
+     * Source fields this sync reads, as a hint for an API that returns only the properties it is asked for.
+     * They are the source fields of the active pull field maps, plus fields that may have no map of their
+     * own: those a `combine` or `custom` transform reads, the record filter tests, or the source delete
+     * flag names. The engine sets it on every sync fetch. It is unset when no field is named, and on
+     * discovery reads, which want every field; never an empty array.
+     *
+     * ADD these to the fields the connector requests by default, never replace them. It is not a complete
+     * projection: the primary key and the watermark field are not guaranteed to be in it, and unmapped
+     * columns (`CustomOverflow`) are not. An API that already returns whole records can ignore it.
+     *
+     * A name is the key the engine looks up in `ExternalRecord.Fields`, exactly as configured, and not a
+     * vendor selector. Nested objects are flattened before mapping, so `parent_child` can stand for
+     * `parent.child`: translate it for the request, then return the nested object or the flattened name.
+     * Names are user-editable, so check them first if the API rejects one it does not know.
+     */
     RequestedSourceFields?: string[];
     /**
      * Adaptive rate-limit hooks (plan.md §7), supplied by the engine so a connector's INNER request
@@ -1148,6 +1163,37 @@ export abstract class BaseIntegrationConnector {
         companyIntegration: MJCompanyIntegrationEntity,
         contextUser: UserInfo
     ): Promise<ConnectionTestResult>;
+
+    /**
+     * Optional hook naming the catalog object(s) whose fields {@link TestConnection} reads
+     * (for example via `GetCachedFields`).
+     *
+     * On a cold start after a process restart, per-connection catalog fields
+     * (`CompanyIntegrationObjectField`) are not resident in memory. Before calling
+     * `TestConnection`, `IntegrationConnectorCreationPipeline` enters the connection's catalog
+     * scope, loads its objects, and invokes this hook:
+     * - Return `undefined` (the default) to let the pipeline warm active per-connection objects
+     *   in default priority order (lowest-Sequence active object, then `Declared` objects, then
+     *   remaining active objects) up to `FIELD_ROW_BUDGET`.
+     * - Return one or more source object names (matching `IntegrationObject.Name`) so those
+     *   objects are warmed specifically — guaranteeing their fields are resident even on wide
+     *   catalogs exceeding `FIELD_ROW_BUDGET`.
+     * - Return an empty array `[]` to signal that `TestConnection` reads no catalog fields at
+     *   all, skipping field pre-warming.
+     *
+     * Subclasses may return synchronously or asynchronously (`Promise`).
+     *
+     * @param _companyIntegration - The company integration entity being tested
+     * @param _contextUser - User context for authorization
+     * @returns Object names whose fields `TestConnection` needs, `[]` if none, or `undefined` to
+     *   use default priority warming
+     */
+    public GetConnectionTestObjectNames(
+        _companyIntegration: MJCompanyIntegrationEntity,
+        _contextUser: UserInfo
+    ): Promise<readonly string[] | undefined> | readonly string[] | undefined {
+        return undefined;
+    }
 
     /**
      * Discovers available objects/tables in the external system.

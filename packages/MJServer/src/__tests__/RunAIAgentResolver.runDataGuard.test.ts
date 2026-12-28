@@ -39,19 +39,31 @@ vi.mock('@memberjunction/api-keys', async (importOriginal) => ({
     GetAPIKeyEngine: () => ({ Authorize: hoisted.authorize }),
 }));
 
-vi.mock('@memberjunction/ai-agents', () => ({
-    AgentRunner: class {
-        async CreateAgentReplyDetail() {
-            return { ID: 'reply-1', __mj_CreatedAt: new Date() };
-        }
-        RunAgentInConversation(...args: unknown[]) {
-            return hoisted.runAgentInConversation(...args);
-        }
-    },
-    ArtifactToolManager: class {},
-    CanAgentOwnSubAgentConsults: vi.fn(() => false),
-    LoadOpenSubAgentConsults: vi.fn(async () => []),
-}));
+vi.mock('@memberjunction/ai-agents', async () => {
+    const actual = await vi.importActual<typeof import('../../../AI/Agents/src/ClientToolRequestManager.js')>(
+        '../../../AI/Agents/src/ClientToolRequestManager.js'
+    );
+    return {
+        AgentRunner: class {
+            async CreateAgentReplyDetail() {
+                return { ID: 'reply-1', __mj_CreatedAt: new Date() };
+            }
+            RunAgentInConversation(...args: unknown[]) {
+                return hoisted.runAgentInConversation(...args);
+            }
+        },
+        ArtifactToolManager: class {},
+        CanAgentOwnSubAgentConsults: vi.fn(() => false),
+        LoadOpenSubAgentConsults: vi.fn(async () => []),
+        ResolveClientToolOwnerKey: actual.ResolveClientToolOwnerKey,
+        ClientToolOwnersMatch: actual.ClientToolOwnersMatch,
+        ClientToolRequestManager: {
+            Instance: {
+                GetSessionOwner: vi.fn(() => undefined),
+            },
+        },
+    };
+});
 
 // Only the widget lookup is stubbed; ElevateUserPayload is the real one, so the widget-guest test runs
 // against the elevated system-user payload the resolver really builds.

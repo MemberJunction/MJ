@@ -64,6 +64,7 @@ function build(overrides: Partial<ConstructorParameters<typeof DesktopControlHos
     const screenHost = new FakeScreenHost();
     const manager = new DesktopControlHostManager({
         Platform: 'darwin',
+        DesktopControlEnabled: true,
         InputBackend: createBaseBackend(),
         WindowFactory: new FakeBrowserWindowFactory(),
         ScreenHost: screenHost,
@@ -115,6 +116,7 @@ describe('DesktopControlHostManager concurrency and lifecycle state consistency'
 
         const manager = new DesktopControlHostManager({
             Platform: 'darwin',
+            DesktopControlEnabled: true,
             InputBackend: createBaseBackend(),
             WindowFactory: new FakeBrowserWindowFactory(),
             ScreenHost: new FakeScreenHost(),
@@ -191,6 +193,7 @@ describe('DesktopControlHostManager concurrency and lifecycle state consistency'
 
         const manager = new DesktopControlHostManager({
             Platform: 'darwin',
+            DesktopControlEnabled: true,
             InputBackend: backend,
             WindowFactory: new FakeBrowserWindowFactory(),
             ScreenHost: new FakeScreenHost(),
@@ -259,6 +262,7 @@ describe('DesktopControlHostManager concurrency and lifecycle state consistency'
 
         const manager = new DesktopControlHostManager({
             Platform: 'darwin',
+            DesktopControlEnabled: true,
             InputBackend: backend,
             WindowFactory: new FakeBrowserWindowFactory(),
             ScreenHost: screenHost,
@@ -324,6 +328,7 @@ describe('DesktopControlHostManager concurrency and lifecycle state consistency'
         const screenHost = new FakeScreenHost();
         const manager = new DesktopControlHostManager({
             Platform: 'darwin',
+            DesktopControlEnabled: true,
             InputBackend: backend,
             WindowFactory: new FakeBrowserWindowFactory(),
             ScreenHost: screenHost,
@@ -395,6 +400,7 @@ describe('DesktopControlHostManager concurrency and lifecycle state consistency'
         const winFactory = new DeferredWindowFactory();
         const manager = new DesktopControlHostManager({
             Platform: 'darwin',
+            DesktopControlEnabled: true,
             InputBackend: createBaseBackend(),
             WindowFactory: winFactory,
             ScreenHost: new FakeScreenHost(),

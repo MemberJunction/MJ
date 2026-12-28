@@ -15,8 +15,8 @@ import { IsFieldReadDenied } from './user-view-validation';
 
 /**
  * Lightweight read-only CoreAction that describes the exact strongly-typed `ViewTypeConfigJson`
- * schemas for all 10 built-in MemberJunction ViewTypes (`Grid`, `Cards`, `Kanban`, `Chart`,
- * `Pivot`, `Timeline`, `Map`, `Calendar`, `Cluster`, `TagCloud`).
+ * schemas for all 13 built-in MemberJunction ViewTypes (`Grid`, `Cards`, `Kanban`, `Chart`,
+ * `Pivot`, `Timeline`, `Gantt`, `Calendar`, `Map`, `Cluster`, `TagCloud`, `Graph`, `Hierarchy`).
  *
  * Optionally accepts `ViewTypeName` to narrow to one schema and `EntityName`/`EntityID` to emit
  * FLS-safe recommended smart defaults for that entity.

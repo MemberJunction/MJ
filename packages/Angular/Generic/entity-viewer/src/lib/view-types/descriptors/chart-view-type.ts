@@ -1,7 +1,7 @@
 import { EntityInfo, IMetadataProvider } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseViewTypeDescriptor } from '../view-type.contracts';
-import { ChartViewRendererComponent } from '../renderers/chart-view-renderer.component';
+import { ChartDataRendererComponent } from '@memberjunction/ng-data-viewer';
 import { ChartViewPropSheetComponent } from '../renderers/chart-view-prop-sheet.component';
 
 /**
@@ -16,7 +16,7 @@ export class ChartViewType extends BaseViewTypeDescriptor {
   readonly Name = 'ChartViewType';
   readonly DisplayName = 'Chart';
   readonly Icon = 'fa-solid fa-chart-column';
-  readonly RendererComponent: BaseViewTypeDescriptor['RendererComponent'] = ChartViewRendererComponent;
+  readonly RendererComponent: BaseViewTypeDescriptor['RendererComponent'] = ChartDataRendererComponent;
   override readonly PropSheetComponent: NonNullable<BaseViewTypeDescriptor['PropSheetComponent']> = ChartViewPropSheetComponent;
   /** Charts aggregate across the full dataset; load all records on the very first RunView. */
   override readonly RequiresAllRecords = true;

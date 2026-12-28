@@ -98,7 +98,7 @@ export async function RunUnderEnrollmentLock<T>(
 ): Promise<T> {
     if (provider instanceof DatabaseProviderBase && provider.SupportsEntityTransactions) {
         return RunInEntityTransaction(provider, async () => {
-            await acquireTransactionLock(provider, resource, contextUser);
+            await AcquireWorkflowTransactionLock(provider, resource, contextUser);
             return work({ Transactional: true });
         });
     }
@@ -111,7 +111,7 @@ export async function RunUnderEnrollmentLock<T>(
 }
 
 /** Takes a transaction-scoped application lock on the provider's ambient transaction. */
-async function acquireTransactionLock(db: DatabaseProviderBase, resource: string, contextUser: UserInfo): Promise<void> {
+export async function AcquireWorkflowTransactionLock(db: DatabaseProviderBase, resource: string, contextUser: UserInfo): Promise<void> {
     const p0 = db.BuildParameterPlaceholder(0);
     if (db.PlatformKey === 'postgresql') {
         // The `true` scopes the timeout to this transaction, so the shared pool connection is not

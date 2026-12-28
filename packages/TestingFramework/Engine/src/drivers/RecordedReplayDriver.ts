@@ -217,7 +217,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
             ? 'Passed'
             : 'Failed';
         const score = this.calculateScore(oracleResults, config.scoringWeights);
-        const targetEntityInfo = this.Provider.EntityByName(tape.SourceEntity);
+        const targetEntityInfo = (context.provider ?? this.Provider).EntityByName(tape.SourceEntity);
         const outputs = replayResult.RedactionVerifiedClean ? this.buildOutputs(tape, replayResult) : [];
 
         return {
@@ -385,7 +385,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
         const loaded = await LoadAndBuildRunTape({
             SourceEntity: replayCfg.sourceEntity,
             SourceRunId: replayCfg.sourceRunId,
-            Provider: this.Provider,
+            Provider: context.provider ?? this.Provider,
             ContextUser: context.contextUser,
             RedactionProfileId: replayCfg.redactionProfileId,
             IncludeSteps: true,
@@ -447,6 +447,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
                     score: 0,
                     advisory: false,
                     message: `Oracle '${oracleCfg.type}' is forbidden during zero-side-effect RecordedReplay (only pure deterministic oracles are allowed: ${Array.from(RECORDED_REPLAY_ALLOWED_ORACLES).join(', ')})`,
+                    evaluationFailed: true,
                 });
                 continue;
             }
@@ -458,6 +459,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
                     score: 0,
                     advisory: oracleCfg.advisory,
                     message: `Oracle '${oracleCfg.type}' is not registered`,
+                    evaluationFailed: true,
                 });
                 continue;
             }
@@ -468,7 +470,8 @@ export class RecordedReplayDriver extends BaseTestDriver {
                 actualOutput: adaptReplayOutputForOracle(oracleCfg.type, replayResult.FinalOutput, tape),
                 targetEntity: tape,
                 contextUser: context.contextUser,
-                provider: this.Provider,
+                provider: context.provider ?? this.Provider,
+                judgeConfigurationId: context.options.judgeConfigurationId,
             };
             try {
                 const outcome = await oracle.evaluate(oracleInput, oracleCfg.config ?? {});
@@ -483,6 +486,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
                     score: 0,
                     advisory: oracleCfg.advisory,
                     message: `Oracle execution failed: ${error instanceof Error ? error.message : String(error)}`,
+                    evaluationFailed: true,
                 });
             }
         }

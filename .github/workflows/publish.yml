@@ -33,6 +33,13 @@ name: Build and publish new package versions
 #   5. dispatch, seed_package=@memberjunction/x,
 #      confirm_seed_package=@memberjunction/x              -> seed that one package (no release)
 #
+# Opt-in estate certification gate (inert until armed by the Build Engineer):
+#   ESTATE_CERT_ENABLED  (repo variable, default unset / 'false').
+#   When armed, run `mj test estate-certify --ref=${{ github.sha }} --tier=<edge|lts>
+#   --dialects=mssql,postgres --manifest-out=world-manifest.json
+#   --receipt-out=release-cert-receipt.json` before promoting a certified build.
+#   See guides/RELEASE_ENGINEERING_RUNBOOK.md#estate-certification-mj-test-estate-certify.
+#
 # Invocation 5 publishes nothing but a two-file placeholder prerelease for a NEW
 # package, over OIDC with provenance. It lives in THIS workflow on purpose: npm's
 # trusted publishing matches the exact workflow filename, and the PR gate

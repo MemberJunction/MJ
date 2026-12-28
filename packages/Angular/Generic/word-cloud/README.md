@@ -134,3 +134,18 @@ Tokens used:
 ## Change Detection
 
 The component uses `ChangeDetectionStrategy.OnPush` for performance. The layout is recomputed whenever any `@Input` changes (via `ngOnChanges`).
+
+<!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **ARIA Roles:** Root `region` · Collection `list` · Item `listitem`
+- **Tabular Alternative:** Ships with a generated `aria-describedby` summary (overridable via `Summary`) and a visible **View as table** toggle (suppressible via `HideTableToggle` when hosted alongside Grid).
+
+| Key / Control | Action |
+| --- | --- |
+| `ArrowLeft / ArrowRight / ArrowUp / ArrowDown` | Move roving focus across tags in deterministic order (weight descending or alphabetical) |
+| `Home / End` | Jump to first or last tag |
+| `Enter / Space` | Select or toggle the focused tag filter |
+| `Escape` | Dismiss tag tooltip without moving focus |
+| `View as table button` | Toggle plain semantic HTML table of tags, weights, and record counts |
+<!-- WIDGET_KEYBOARD_MAP:END -->

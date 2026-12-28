@@ -2006,7 +2006,7 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
      * User transcription: each frame's `text` is an incremental DELTA (emitted with
      * `IsFinal: false`); the accumulated turn text is finalized on the `finished` flag — or,
      * because the user's turn is over once the model starts answering, by
-     * {@link markGenerationStarted}.
+     * {@link markGenerationStarted} or {@link handleToolCallFrame}.
      */
     private handleUserTranscription(transcription: Transcription): void {
         if (transcription.text) {
@@ -2055,6 +2055,10 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
         if (!functionCalls || functionCalls.length === 0) {
             return;
         }
+        // Finalize any pending user transcript before emitting tool calls, since the model's
+        // reply has started with a tool call (without calling markGenerationStarted(), which
+        // would flip responseActive and break blocking-mode floor release).
+        this.finalizeUserTranscript();
         // The answer stops at the call: the avatar's video until the model speaks again is idle.
         this.avatarOutput?.ToolCalled();
         if (!this.isNonBlocking) {

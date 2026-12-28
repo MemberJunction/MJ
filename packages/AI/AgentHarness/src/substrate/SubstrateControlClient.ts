@@ -73,8 +73,8 @@ export interface SubstrateActorTemplate {
     }>;
     resources?: {
         limits?: {
-            cpuMillicores?: number;
-            memoryBytes?: number;
+            cpuMillicores?: number | string;
+            memoryBytes?: number | string;
         };
     };
 }

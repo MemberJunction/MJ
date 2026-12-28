@@ -1,0 +1,179 @@
+{
+  "TestId": "8D89A64A-A418-4103-8501-E9A266A58BC4",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "b31ac311",
+  "RecordedAt": "2026-12-26T23:48:28.553Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "The Welcome to MemberJunction guided tour dialog is open. I will click 'Not now' to dismiss it so I can open Testing.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The guided tour dialog is dismissed. Testing is not visible among the listed home page app cards, so I will open the application switcher dropdown to find Testing.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is open and lists link 'Testing' at index [40]. I will click it to open the Testing app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Testing",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[35]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 502,
+            "YMin": 1180,
+            "XMax": 778,
+            "YMax": 1259
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/testing/Overview"
+      }
+    },
+    {
+      "Instruction": "The Testing Overview page has loaded with the Testing Workbench header (Refresh and Run Test), Active Tests and Pass Rate cards, and the evaluation pipeline bar showing Pipeline Details. First, I will",
+      "UrlBefore": "http://localhost:4200/app/testing/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Overview"
+      }
+    },
+    {
+      "Instruction": "The guided tour is dismissed. Testing Workbench header shows Refresh and Run Test, Active Tests (338) and Pass Rate (96.0%) cards are visible, and the evaluation pipeline bar shows 'Pipeline Details'.",
+      "UrlBefore": "http://localhost:4200/app/testing/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Pipeline Details",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/app-testing-dashboard-tab[1]/div[1]/mj-eval-flywheel-widget[1]/section[1]/div[1]/button[2]",
+          "Scope": "region:Evaluation pipeline",
+          "BoundingBox": {
+            "XMin": 1090,
+            "YMin": 172,
+            "XMax": 1247,
+            "YMax": 205
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Overview"
+      }
+    },
+    {
+      "Instruction": "Pipeline Details opened successfully, showing 'Pipeline Summary: No live canary configured; Eval Architect proposals unavailable and 1 judge conflict.' and the '4 · CALIBRATE / Judges & Calibration' s",
+      "UrlBefore": "http://localhost:4200/app/testing/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Hide Details",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/app-testing-dashboard-tab[1]/div[1]/mj-eval-flywheel-widget[1]/section[1]/div[1]/button[2]",
+          "Scope": "region:Evaluation pipeline",
+          "BoundingBox": {
+            "XMin": 1115,
+            "YMin": 172,
+            "XMax": 1247,
+            "YMax": 205
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Overview"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/testing/Overview",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

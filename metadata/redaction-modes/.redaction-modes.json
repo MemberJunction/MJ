@@ -1,0 +1,77 @@
+[
+  {
+    "fields": {
+      "Name": "Redact",
+      "Description": "Irreversibly removes detected PII and replaces each span with a typed bracketed marker such as [REDACTED_US_SSN]. Best default for compliance logging, Knowledge Hub ingestion, and irreversible DLP.",
+      "DriverClass": "RedactPIIRedactionMode",
+      "IsReversible": false,
+      "DefaultConfig": "{\"Template\":\"[REDACTED_{TYPE}]\"}",
+      "IconClass": "fa-solid fa-eraser",
+      "DisplayOrder": 10,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "FA7F2EAE-0713-40DD-9EA8-AEC33A80A6B5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Mask",
+      "Description": "Irreversibly masks sensitive characters while optionally preserving trailing verification digits or email domains (for example ***-**-6789 or j***@example.org). Useful for support views and masked exports.",
+      "DriverClass": "MaskPIIRedactionMode",
+      "IsReversible": false,
+      "DefaultConfig": "{\"MaskChar\":\"*\",\"MaskVisibleTailChars\":4}",
+      "IconClass": "fa-solid fa-mask",
+      "DisplayOrder": 20,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "E26B780D-D5E6-4525-BB5D-1FFFE421B781"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Hash",
+      "Description": "Irreversibly replaces each PII value with a deterministic salted SHA-256 digest ([HASH:TYPE:hex]) so repeated occurrences correlate across records and Feature Pipeline dedup caches without exposing plaintext.",
+      "DriverClass": "HashPIIRedactionMode",
+      "IsReversible": false,
+      "DefaultConfig": "{\"HashLength\":12}",
+      "IconClass": "fa-solid fa-hashtag",
+      "DisplayOrder": 30,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "BC7F4719-9804-43A6-8B4C-9EB68140A349"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Replace",
+      "Description": "Irreversibly substitutes detected PII with a compact typed label (<PERSON>, <EMAIL_ADDRESS>) or custom template while preserving grammatical readability for downstream summarization and classification.",
+      "DriverClass": "ReplacePIIRedactionMode",
+      "IsReversible": false,
+      "DefaultConfig": "{\"Template\":\"<{TYPE}>\"}",
+      "IconClass": "fa-solid fa-arrow-right-arrow-left",
+      "DisplayOrder": 40,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "CE2F65B5-A90F-46E3-8ED6-F31786361735"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Pseudonymize",
+      "Description": "Reversibly replaces PII with coreference-preserving [[PII:TYPE_N]] placeholders backed by a permission-gated PIIVault (AES-256-GCM when persisted), enabling fluent LLM reasoning and flicker-free streaming re-hydration for authorized callers.",
+      "DriverClass": "PseudonymizePIIRedactionMode",
+      "IsReversible": true,
+      "DefaultConfig": "{\"UnknownTokenBehavior\":\"KeepLiteral\"}",
+      "IconClass": "fa-solid fa-user-secret",
+      "DisplayOrder": 50,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "F82594DD-C7BE-42DC-B62A-F6434DC5DC23"
+    }
+  }
+]

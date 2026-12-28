@@ -1214,4 +1214,35 @@ describe('Decision pipeline escalation', () => {
             expect(FindEscalationTargetSpecProblem(llmSpec({ PipelineType: 'llm', Outputs: renamed }), outputs())).toBeNull();
         });
     });
+
+    describe('escalated key-group fan-out preserves escalation notes when redaction is off (F-1)', () => {
+        it('writes the escalation reasoning note for every record sharing a KeyField', async () => {
+            decisionAnswers.set('r1', BELOW_FLOOR);
+            llmResults.set('r1', {
+                Success: true,
+                RawResult: { seniority: 'Executive', isVip: true, reasoning: 'VP title implies executive sponsor' },
+                AIPromptRunID: 'LLM-RUN-r1',
+            });
+
+            const spec = decisionSpec({
+                Caching: { Cacheable: true, KeyFields: ['Title'] },
+            });
+            const processor = new InferProcessor(DECISION_PROMPT.ID, undefined, spec, null);
+            const rec1 = makeRecord('r1', 'VP Engineering');
+            const rec2 = makeRecord('r2', 'VP Engineering');
+            const results = await processor.ProcessBatch([rec1, rec2], context);
+
+            expect(results.get('r1')?.Status).toBe('Succeeded');
+            expect(results.get('r2')?.Status).toBe('Succeeded');
+            expect(llmCalls).toEqual(['r1']);
+
+            const ans1 = answersFor('r1');
+            const ans2 = answersFor('r2');
+            expect(ans1).toHaveLength(1);
+            expect(ans2).toHaveLength(1);
+            expect(ans1[0].outputs[0].reasoning).toContain("Escalated to LLM pipeline 'Seniority (LLM)'");
+            expect(ans1[0].outputs[0].reasoning).toContain('VP title implies executive sponsor');
+            expect(ans2[0].outputs[0].reasoning).toBe(ans1[0].outputs[0].reasoning);
+        });
+    });
 });

@@ -93,6 +93,7 @@ export interface DesktopNavigationState {
     RecordKey?: string;
     ApprovalId?: string;
     AppSlug?: string;
+    InboxThreadKey?: string;
     WebPath?: string;
     VoiceSessionActive?: boolean;
     PromptText?: string;
@@ -109,6 +110,9 @@ export interface QuickSummonSubmitPayload {
     readonly ConversationId?: string;
     readonly EntityName?: string;
     readonly RecordKey?: string;
+    readonly AppSlug?: string;
+    readonly InboxThreadKey?: string;
+    readonly WebPath?: string;
     readonly Route?: DesktopPrimaryRoute;
 }
 
@@ -191,6 +195,8 @@ export interface DesktopAppShellOptions {
     readonly WorkspaceRegistry?: WorkspaceRegistry;
     readonly InitialWorkspace?: SavedWorkspaceEntry | null;
     readonly AppName?: string;
+    /** Brand documentation / support URL opened by Help -> "<AppName> Documentation". */
+    readonly DocsUrl?: string;
     readonly PreloadScriptPath?: string;
     readonly MainShellUrl?: string;
     readonly ConnectScreenUrl?: string;
@@ -202,6 +208,7 @@ export interface DesktopAppShellOptions {
     readonly OnWorkspaceChanged?: (workspace: SavedWorkspaceEntry | null) => void;
     readonly OnClearPartitionStorage?: (partitionId: string) => Promise<void> | void;
     readonly OnClearKeychainForPartition?: (partitionId: string) => Promise<void> | void;
+    readonly OnClearNotetakerForPartition?: (partitionId: string) => Promise<void> | void;
     readonly OnHandshakeTimeoutFallback?: (
         window: ElectronBrowserWindow,
         workspace: SavedWorkspaceEntry | null
@@ -232,6 +239,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     private readonly protocolHost: ElectronProtocolHost;
     private readonly assetProtocol: LocalAssetProtocolHandler;
     private readonly appName: string;
+    private readonly docsUrl: string;
     private readonly preloadScriptPath?: string;
     private readonly mainShellUrl: string;
     private readonly connectScreenUrl: string;
@@ -243,6 +251,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     private readonly onWorkspaceChanged?: (workspace: SavedWorkspaceEntry | null) => void;
     private readonly onClearPartitionStorage?: (partitionId: string) => Promise<void> | void;
     private readonly onClearKeychainForPartition?: (partitionId: string) => Promise<void> | void;
+    private readonly onClearNotetakerForPartition?: (partitionId: string) => Promise<void> | void;
     private readonly onHandshakeTimeoutFallback?: (
         window: ElectronBrowserWindow,
         workspace: SavedWorkspaceEntry | null
@@ -305,6 +314,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         this.workspaceRegistry = options.WorkspaceRegistry;
         this.activeWorkspace = options.InitialWorkspace ?? options.WorkspaceRegistry?.GetActive() ?? null;
         this.appName = options.AppName ?? 'MemberJunction';
+        this.docsUrl = options.DocsUrl?.trim() || 'https://docs.memberjunction.org';
         this.preloadScriptPath = options.PreloadScriptPath;
         this.mainShellUrl = options.MainShellUrl ?? LOCAL_CONNECT_SCREEN_URL;
         this.connectScreenUrl = options.ConnectScreenUrl ?? LOCAL_CONNECT_SCREEN_URL;
@@ -317,6 +327,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         this.onWorkspaceChanged = options.OnWorkspaceChanged;
         this.onClearPartitionStorage = options.OnClearPartitionStorage;
         this.onClearKeychainForPartition = options.OnClearKeychainForPartition;
+        this.onClearNotetakerForPartition = options.OnClearNotetakerForPartition;
         this.onHandshakeTimeoutFallback = options.OnHandshakeTimeoutFallback;
         this.authAdapter?.SetActiveScope(this.ActiveWorkspacePartitionId);
     }
@@ -349,6 +360,11 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     /** Returns the active connected Explorer origin, or `null` when running on the local shell. */
     public get ActiveWorkspaceOrigin(): string | null {
         return this.resolveMainWindowTarget().Origin;
+    }
+
+    /** Returns the bound remote origin of the currently open main window, or `null` when it hosts the local shell. */
+    public get MainWindowOrigin(): string | null {
+        return this.mainWindowOrigin;
     }
 
     /** Returns the active connected workspace's isolated partition ID, or `null` when running on the local shell. */
@@ -676,6 +692,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         } else {
             await this.authAdapter?.ClearSession(target.PartitionId);
         }
+        await this.onClearNotetakerForPartition?.(target.PartitionId);
         if (wasActive) {
             const nextActive = this.workspaceRegistry.GetActive();
             if (nextActive) {
@@ -1163,7 +1180,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     private async createQuickSummonWindow(): Promise<ElectronBrowserWindow> {
         const work = this.screenHost.GetPrimaryDisplay().WorkArea;
         const win = this.windowFactory.CreateWindow({
-            Title: 'MemberJunction Quick Chat & Voice',
+            Title: `${this.appName} Quick Chat & Voice`,
             Width: DEFAULT_QUICK_SUMMON_WIDTH,
             Height: DEFAULT_QUICK_SUMMON_HEIGHT,
             X: Math.round(work.X + (work.Width - DEFAULT_QUICK_SUMMON_WIDTH) / 2),
@@ -1233,6 +1250,20 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             });
             return;
         }
+        if (payload.InboxThreadKey || payload.AppSlug === 'inbox' || payload.WebPath?.startsWith('/app/inbox')) {
+            await this.OpenInbox(payload.InboxThreadKey);
+            return;
+        }
+        if (payload.WebPath) {
+            await this.NavigateMain({
+                Route: payload.Route ?? 'explorer',
+                AppSlug: payload.AppSlug,
+                WebPath: ValidateTearOffRelativePath(payload.WebPath),
+                ...(payload.EntityName ? { EntityName: payload.EntityName } : {}),
+                ...(payload.RecordKey ? { RecordKey: payload.RecordKey } : {}),
+            });
+            return;
+        }
         if (payload.EntityName) {
             await this.NavigateMain({
                 Route: 'explorer',
@@ -1244,9 +1275,23 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         await this.NavigateMain({
             Route: payload.Route ?? 'chat',
             ChatConversationId: payload.ConversationId,
+            AppSlug: payload.AppSlug,
             PromptText: payload.PromptText,
             AgentId: payload.AgentId,
             AgentName: payload.AgentName,
+        });
+    }
+
+    /** Routes the focused main window to the Unified Inbox (optionally focused on a specific thread key). */
+    public async OpenInbox(threadKey?: string): Promise<void> {
+        this.HideQuickSummon();
+        this.trayController?.HidePopover();
+        const trimmedKey = typeof threadKey === 'string' && threadKey.trim().length > 0 ? threadKey.trim() : undefined;
+        await this.NavigateMain({
+            Route: 'explorer',
+            AppSlug: 'inbox',
+            WebPath: trimmedKey ? `/app/inbox/${encodeURIComponent(trimmedKey)}` : '/app/inbox',
+            ...(trimmedKey ? { InboxThreadKey: trimmedKey } : {}),
         });
     }
 
@@ -1262,7 +1307,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         const summary = this.miniBarController?.CompanionSummary;
         const isConnected = summary?.ConnectionStatus === 'connected';
         const resolvedAgentId = options.AgentId ?? summary?.SelectedAgentId;
-        const resolvedAgentName = options.AgentName ?? summary?.SelectedAgentName ?? 'MemberJunction Agent';
+        const resolvedAgentName = options.AgentName ?? summary?.SelectedAgentName ?? `${this.appName} Agent`;
 
         await this.NavigateMain({
             Route: 'chat',
@@ -1542,6 +1587,9 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                     RecordKey: link.SessionId,
                 });
                 return;
+            case 'inbox':
+                await this.OpenInbox(link.ThreadKey);
+                return;
             case 'auth':
                 // OAuth PKCE callbacks are exchanged exclusively in main-process KeychainAuthAdapter.
                 return;
@@ -1716,7 +1764,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                 void this.updateAdapter?.CheckForUpdates();
             },
             OnOpenDocs: () => {
-                void this.onOpenExternalUrl?.('https://docs.memberjunction.org');
+                void this.onOpenExternalUrl?.(this.docsUrl);
             },
         });
     }
@@ -1764,6 +1812,9 @@ function serializeNavigationState(state: DesktopNavigationState): JsonObject {
     }
     if (state.AppSlug !== undefined) {
         obj.AppSlug = state.AppSlug;
+    }
+    if (state.InboxThreadKey !== undefined) {
+        obj.InboxThreadKey = state.InboxThreadKey;
     }
     if (state.WebPath !== undefined) {
         obj.WebPath = state.WebPath;

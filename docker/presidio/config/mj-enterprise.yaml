@@ -1,0 +1,16 @@
+supported_languages: [en]
+recognizers:
+  - {name: SpacyRecognizer, type: predefined}
+  - {name: DateRecognizer, type: predefined}
+  - {name: EmailRecognizer, type: predefined}
+  - {name: PhoneRecognizer, type: predefined}
+  - {name: IpRecognizer, type: predefined}
+  - {name: CreditCardRecognizer, type: predefined}
+  - {name: IbanRecognizer, type: predefined}
+  - {name: UsBankRecognizer, type: predefined}
+  - {name: AbaRoutingRecognizer, type: predefined}
+  - {name: UsItinRecognizer, type: predefined}
+  - {name: UsSsnRecognizer, type: predefined}
+  - {name: UsPassportRecognizer, type: predefined}
+  - {name: UsLicenseRecognizer, type: predefined}
+  - {name: MedicalLicenseRecognizer, type: predefined}

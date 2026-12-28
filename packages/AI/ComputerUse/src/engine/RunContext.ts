@@ -17,6 +17,7 @@
 import { RunComputerUseParams } from '../types/params.js';
 import { StepRecord, JudgeVerdict } from '../types/judge.js';
 import type { InteractiveElement } from '../types/browser.js';
+import type { BaseBrowserAdapter } from '../browser/BaseBrowserAdapter.js';
 import type { CheckpointLatch } from './verdict.js';
 import { SummarizeOlderSteps, DEFAULT_MAX_VERBATIM_STEPS } from './perception.js';
 import { DistillActionError } from './step-control.js';
@@ -72,6 +73,12 @@ export class RunContext {
 
     /** Per-run cancellation controller scoped exclusively to this invocation. */
     private readonly runAbortController: AbortController = new AbortController();
+
+    /** Originating engine invocation token for cooperative cancellation isolation on reused engines. */
+    public RunToken?: number;
+
+    /** Browser adapter bound at the start of this run invocation. */
+    public Adapter?: BaseBrowserAdapter;
 
     /** Whether this run has been permanently cancelled. */
     public get IsCancelled(): boolean {

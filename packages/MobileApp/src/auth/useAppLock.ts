@@ -22,6 +22,7 @@ import { AppState, Platform, type AppStateStatus } from 'react-native';
 import { useMMKVBoolean } from 'react-native-mmkv';
 import { PrefsStorage, PrefKeys } from '@/data/preferences';
 import { authenticate, IsBiometricAvailable } from '@/auth/biometric';
+import { FormatAppLockPrompt } from '@/auth/app-lock-copy';
 
 /**
  * Lock lifecycle:
@@ -31,10 +32,7 @@ import { authenticate, IsBiometricAvailable } from '@/auth/biometric';
  */
 export type AppLockState = 'unlocked' | 'locked' | 'authenticating';
 
-/** Copy shown on the system biometric sheet when unlocking the app. */
-const UNLOCK_REASON = 'Unlock MJ Mobile';
-
-/** The value returned by {@link useAppLock}. */
+/** The value returned by {@link UseAppLock}. */
 export type AppLock = {
     /** Current lock lifecycle state. */
     State: AppLockState;
@@ -46,9 +44,10 @@ export type AppLock = {
  * Hook that manages the biometric app-lock lifecycle. Consumed by
  * {@link AppLockGate}, which renders the lock screen while `state !== 'unlocked'`.
  *
- * @returns The current lock {@link AppLockState} and an imperative `unlock()`.
+ * @param brandDisplayName Active brand display name used in the biometric prompt.
+ * @returns The current lock {@link AppLockState} and an imperative `Unlock()`.
  */
-export function UseAppLock(): AppLock {
+export function UseAppLock(brandDisplayName?: string | null): AppLock {
     const [lockEnabled] = useMMKVBoolean(PrefKeys.faceIdLock, PrefsStorage);
     const [state, setState] = useState<AppLockState>(() => (lockEnabled ? 'locked' : 'unlocked'));
 
@@ -64,6 +63,7 @@ export function UseAppLock(): AppLock {
     const pausedByPromptRef = useRef(false);
     const lockEnabledRef = useRef(Boolean(lockEnabled));
     lockEnabledRef.current = Boolean(lockEnabled);
+    const unlockReason = FormatAppLockPrompt(brandDisplayName);
 
     // Track mount lifetime and invalidate any in-flight unlock on unmount.
     useEffect(() => {
@@ -98,7 +98,7 @@ export function UseAppLock(): AppLock {
                 return;
             }
             promptMayPauseAppRef.current = Platform.OS === 'android';
-            const ok = await authenticate(UNLOCK_REASON);
+            const ok = await authenticate(unlockReason);
             if (isStale()) return;
             setState(ok ? 'unlocked' : 'locked');
         } finally {
@@ -114,7 +114,7 @@ export function UseAppLock(): AppLock {
                 void unlock();
             }
         }
-    }, []);
+    }, [unlockReason]);
 
     // Cold-start: attempt an unlock exactly once if the lock is enabled.
     useEffect(() => {
@@ -149,6 +149,6 @@ export function UseAppLock(): AppLock {
 }
 
 /** @deprecated Use {@link UseAppLock}. */
-export function useAppLock(): AppLock {
-    return UseAppLock();
+export function useAppLock(brandDisplayName?: string | null): AppLock {
+    return UseAppLock(brandDisplayName);
 }

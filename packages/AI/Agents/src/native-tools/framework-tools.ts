@@ -266,6 +266,7 @@ function memoryTool(host: FrameworkToolHost): AgentToolDefinition {
 
 const WORKSPACE_ARTIFACT_TOOLS: ReadonlySet<string> = new Set([
     'create_artifact',
+    'create_workflow_draft',
     'open_artifact',
     'list_workspace_artifacts',
     'create_synthesized_artifact',

@@ -1,0 +1,72 @@
+{
+  "TestId": "2C4905F0-59DD-482D-9715-76FA61B27E94",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "531ad3a8",
+  "RecordedAt": "2026-12-26T23:49:04.196Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "We are on Appearance Studio (http://localhost:4200/app/appearance-studio), and the Theme Studio default view is loaded behind a 'Welcome to MemberJunction' tour modal. I will click 'Not now' to dismis",
+      "UrlBefore": "http://localhost:4200/app/appearance-studio/Theme%20Studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/appearance-studio/Theme%20Studio"
+      }
+    },
+    {
+      "Instruction": "The Welcome modal is dismissed and Theme Studio is loaded. In the top bar, 'Theme Studio' is visible and there is a 'More 2' button indicating two more navigation tabs are collapsed into the overflow ",
+      "UrlBefore": "http://localhost:4200/app/appearance-studio/Theme%20Studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 503,
+            "YMin": 13,
+            "XMax": 620,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/appearance-studio/Theme%20Studio"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/appearance-studio/Theme%20Studio",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

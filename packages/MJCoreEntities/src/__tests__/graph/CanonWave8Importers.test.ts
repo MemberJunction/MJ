@@ -280,6 +280,7 @@ describe('Wave 8 Slice 8.1 & 8.4: Taxonomy Importers (SKOS, Portable Bundle, Apa
         const caller = { ID: '88888888-8888-4888-8888-888888888888', Type: 'User', UserRoles: [] } as unknown as UserInfo;
         const mockProvider = {
             ProviderType: 'Database',
+            RunView: vi.fn(),
             EntityByName: (n: string) =>
                 n === 'MJ: Graph Concepts' ? { ID: conceptsEntId, Name: 'MJ: Graph Concepts' } : undefined,
             EntityByID: (id: string) =>
@@ -427,6 +428,7 @@ describe('Slice 5: Taxonomy import permissions, Q3 tier exclusion, open ClaimHas
         const mockProvider = {
             ProviderType: 'Database',
             SupportsEntityTransactions: false,
+            RunView: vi.fn(),
             EntityByName: (name: string) =>
                 name === 'MJ: Graph Concepts'
                     ? { ID: conceptsEntityId, Name: 'MJ: Graph Concepts' }
@@ -472,6 +474,9 @@ describe('Slice 5: Taxonomy import permissions, Q3 tier exclusion, open ClaimHas
         const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
         const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
             RunView: async (params: RunViewParams, user: UserInfo) => {
+                if (params.EntityName === 'MJ: Graphs') {
+                    return { Success: true, Results: [{ ID: graphId, Name: 'Slice 5 Graph', ScopeEntityID: null, ScopeRecordID: null }] };
+                }
                 if (params.EntityName === 'MJ: Graph Concepts') {
                     if (user.ID === systemUser.ID) {
                         return {
@@ -687,6 +692,7 @@ describe('Slice 5: Taxonomy import permissions, Q3 tier exclusion, open ClaimHas
         const mockProvider = {
             ProviderType: 'Database',
             SupportsEntityTransactions: false,
+            RunView: vi.fn(),
             EntityByName: (name: string) =>
                 name === 'MJ: Graph Concepts'
                     ? { ID: conceptsEntityId, Name: 'MJ: Graph Concepts' }
@@ -745,6 +751,9 @@ describe('Slice 5: Taxonomy import permissions, Q3 tier exclusion, open ClaimHas
         const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
         const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
             RunView: async (params: RunViewParams, user: UserInfo) => {
+                if (params.EntityName === 'MJ: Graphs') {
+                    return { Success: true, Results: [{ ID: graphId, Name: graphDisplayName, ScopeEntityID: null, ScopeRecordID: null }] };
+                }
                 const filter = String(params.ExtraFilter ?? '').toLowerCase();
                 if (params.EntityName === 'MJ: Graph Concepts') {
                     const baseRows = [

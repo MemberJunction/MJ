@@ -23,7 +23,8 @@ describe('rubric load failures', () => {
         expect(analytics).toContain('VersionMetricsError');
         expect(analytics).toContain('evaluations.Success');
         expect(analytics).toContain('RubricScoreTrend');
-        expect(analytics).toContain('CriterionKey <code>{{ rate.key }}</code>');
+        expect(analytics).toContain('Criterion Failure Rates');
+        expect(analytics).toContain('<code class="criterion-key">{{ rate.key }}</code>');
         expect(analytics).toContain("OpenEntityRecord('MJ: Test Runs'");
         expect(analytics).not.toContain('MJ: Test Suite Runs');
         expect(analytics).not.toContain('runs.Success');

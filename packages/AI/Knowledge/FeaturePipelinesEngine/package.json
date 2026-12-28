@@ -28,6 +28,8 @@
     "@memberjunction/entity-documents": "6.3.0-edge.7",
     "@memberjunction/feature-pipelines": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
+    "@memberjunction/pii-protection": "6.3.0-edge.7",
+    "@memberjunction/pii-protection-mj": "6.3.0-edge.7",
     "@memberjunction/record-set-processor": "6.3.0-edge.7",
     "@memberjunction/record-set-processor-base": "6.3.0-edge.7",
     "@memberjunction/templates": "6.3.0-edge.7",

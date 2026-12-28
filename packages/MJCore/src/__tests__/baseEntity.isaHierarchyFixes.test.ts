@@ -873,8 +873,8 @@ describe('BaseEntity IS-A hierarchy fixes (PR B)', () => {
     });
 
     // ISA-009
-    it('ISA-009: shouldDeleteParentAfterChildDelete preserves overlapping parent when FindISAChildEntities is absent and locks parent row when available', async () => {
-        // Part A: FindISAChildEntities absent -> must conservatively preserve overlapping parent (return false)
+    it('ISA-009: shouldDeleteParentAfterChildDelete preserves overlapping parent when deleting a role child (#6805 role-model delete)', async () => {
+        // Part A: FindISAChildEntities absent -> must preserve overlapping parent
         const providerNoDiscovery = await setupProvider();
         providerNoDiscovery.FindISAChildEntities = undefined;
         const id1 = '66666666-6666-4666-8666-666666666661';
@@ -885,33 +885,20 @@ describe('BaseEntity IS-A hierarchy fixes (PR B)', () => {
         const member1 = await providerNoDiscovery.GetEntityObject<BaseEntity>('FixMembers', user);
         expect(await member1.InnerLoad(CompositeKey.FromID(id1))).toBe(true);
         expect(await member1.Delete()).toBe(true);
-        // Parent must NOT be deleted when FindISAChildEntities is absent
         expect(providerNoDiscovery.HasRow('FixPersons', id1)).toBe(true);
         expect(providerNoDiscovery.DeleteCalls.map(c => c.entity)).toEqual(['FixMembers']);
 
-        // Part B: FindISAChildEntities present -> LockISAParentRow must be called before checking remaining children
-        const providerWithLock = await setupProvider();
+        // Part B: FindISAChildEntities present -> deleting the last overlapping child still preserves the parent
+        const providerWithDiscovery = await setupProvider();
         const id2 = '66666666-6666-4666-8666-666666666662';
-        providerWithLock.SeedRow('FixPersons', id2, { ID: id2, FullName: 'Sam' });
-        providerWithLock.SeedRow('FixMembers', id2, { ID: id2, Tier: 'Silver' });
+        providerWithDiscovery.SeedRow('FixPersons', id2, { ID: id2, FullName: 'Sam' });
+        providerWithDiscovery.SeedRow('FixMembers', id2, { ID: id2, Tier: 'Silver' });
 
-        const callOrder: string[] = [];
-        const origLock = providerWithLock.LockISAParentRow.bind(providerWithLock);
-        providerWithLock.LockISAParentRow = async (info, pk) => {
-            callOrder.push(`lock:${info.Name}`);
-            return origLock(info, pk);
-        };
-        const origFind = providerWithLock.FindISAChildEntities!.bind(providerWithLock);
-        providerWithLock.FindISAChildEntities = async (info, pk) => {
-            callOrder.push(`find:${info.Name}`);
-            return origFind(info, pk);
-        };
-
-        const member2 = await providerWithLock.GetEntityObject<BaseEntity>('FixMembers', user);
+        const member2 = await providerWithDiscovery.GetEntityObject<BaseEntity>('FixMembers', user);
         expect(await member2.InnerLoad(CompositeKey.FromID(id2))).toBe(true);
         expect(await member2.Delete()).toBe(true);
-        expect(callOrder).toEqual(['lock:FixPersons', 'find:FixPersons']);
-        expect(providerWithLock.HasRow('FixPersons', id2)).toBe(false);
+        expect(providerWithDiscovery.HasRow('FixPersons', id2)).toBe(true);
+        expect(providerWithDiscovery.DeleteCalls.map(c => c.entity)).toEqual(['FixMembers']);
     });
 
     // ISA-010

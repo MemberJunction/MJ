@@ -23,6 +23,7 @@ import {
   RegistrySchemas,
   UtcDay,
   type Actor,
+  type JsonObject,
   type MetricWithInterval,
   type MonitorDriftRequest,
   type MonitorDriftResponse,
@@ -156,7 +157,7 @@ export class RunViewMonitoringStore implements IMonitoringStore {
       if (row.EffectiveAsOf === null || row.ValueNumeric === null) continue;
       latest.Set(row.RecordID, {
         RecordID: row.RecordID, EffectiveAsOf: new Date(row.EffectiveAsOf), InTraining: row.InTraining === true, Score: row.ValueNumeric,
-        Probabilities: RunViewMonitoringStore.probabilitiesOf(row.ValueJSON),
+        ...RunViewMonitoringStore.predictionVectors(row.ValueJSON),
       });
     }
     return [...latest.Values()];
@@ -285,12 +286,17 @@ export class RunViewMonitoringStore implements IMonitoringStore {
     return r.Results[0] || null;
   }
 
-  /** The class probabilities a `Model` row's `ValueJSON` stores (`{ Probabilities: { class: p } }`); null for a regression. */
-  private static probabilitiesOf(valueJson: string | null): Readonly<Record<string, number>> | null {
-    if (valueJson === null) return null;
+  /** Preserve the probability or quantile vector needed to recompute the protocol's proper score. */
+  private static predictionVectors(valueJson: string | null): Pick<ModelPrediction, 'Probabilities' | 'Quantiles'> {
     const json = JsonParse.ParseJsonText(valueJson, 'ValueJSON');
-    if (!json.Ok || !JsonParse.IsJsonObject(json.Value)) return null;
-    const p = JsonParse.JsonObjectField(json.Value, 'Probabilities');
+    if (!json.Ok || !JsonParse.IsJsonObject(json.Value)) return { Probabilities: null };
+    return {
+      Probabilities: RunViewMonitoringStore.numericMap(JsonParse.JsonObjectField(json.Value, 'Probabilities')),
+      Quantiles: RunViewMonitoringStore.numericMap(JsonParse.JsonObjectField(json.Value, 'Quantiles')) ?? undefined,
+    };
+  }
+
+  private static numericMap(p: JsonObject | null): Readonly<Record<string, number>> | null {
     if (p === null) return null;
     const out: Record<string, number> = {};
     for (const key of Object.keys(p)) {
@@ -422,7 +428,12 @@ export class ScoringServiceMonitoringScorer implements IMonitoringScorer {
   /** A scored row as a monitoring prediction: the adverse probability (or point) and the class probabilities. */
   private static prediction(r: ScoredRow): ModelPrediction {
     const output = r.output;
-    if (output.kind === 'value') return { RecordID: r.recordId, EffectiveAsOf: new Date(r.asOfDate), InTraining: r.inTraining, Score: output.point, Probabilities: null };
+    if (output.kind === 'value') {
+      return {
+        RecordID: r.recordId, EffectiveAsOf: new Date(r.asOfDate), InTraining: r.inTraining,
+        Score: output.point, Probabilities: null, Quantiles: output.quantiles,
+      };
+    }
     return {
       RecordID: r.recordId, EffectiveAsOf: new Date(r.asOfDate), InTraining: r.inTraining, Score: output.adverseProbability,
       Probabilities: Object.fromEntries(output.classOrder.map((c, i) => [c, output.probabilities[i]])),

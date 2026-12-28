@@ -64,6 +64,7 @@ graph TD
 - **Granular Guardrails** -- Multi-level resource controls (run, phase, iteration limits)
 - **Resume Capability** -- Pause and resume analysis from checkpoint state files
 - **Index Advisor** -- Built-in plugin that reads existing indexes, proposes missing ones (uncovered foreign keys, discovered primary keys) with an optional LLM review, flags redundant indexes, and exports the proposals as a SQL migration. See [Index Advisor](#index-advisor-built-in-plugin)
+- **[PII Security Advisor](#pii-security-advisor)** scans text columns locally when enabled and exports an aggregate inventory and proposed MemberJunction field protections.
 - **Data Quality** -- Findings such as orphaned foreign keys, always-NULL columns, placeholder dates, blank strings and case variants, from the statistics a run already collects plus one consolidated probe per table. Every check can be switched off. See [Data Quality](#data-quality)
 - **Programmatic API** -- Use as a library in your own applications
 - **Extensible** -- Custom database drivers, plus a [plugin system](#plugins) for adding steps before, during and after a run and new export formats
@@ -620,7 +621,7 @@ A plugin adds work to an analysis run and, optionally, new export formats. Plugi
 
 Plugins run in `Priority` order (lower first, default 100). A hook that throws is logged and recorded in the state file, and the run continues. Each plugin keeps its hook history and any data it saves in its own section, `state.plugins.<Name>`. Hooks also run on `--resume`, so they should be safe to run more than once.
 
-**Configuration.** Built-in plugins run by default. External plugins are listed with a `Module`: an npm package name or a file path (relative paths resolve from the current directory), loaded at startup.
+**Configuration.** Index Advisor runs by default. PII Security Advisor requires an explicit entry. External plugins use `Module` to specify an npm package or file path to load at startup. Relative paths resolve from the current directory.
 
 ```json
 {
@@ -693,6 +694,40 @@ Turn the plugin off with `{ "Name": "IndexAdvisor", "Enabled": false }`.
 | MySQL | `CREATE INDEX …` (MySQL has no `IF NOT EXISTS` for indexes, so the script cannot be re-run; INCLUDE columns are omitted) |
 
 > **PostgreSQL and `CONCURRENTLY`:** building concurrently does not lock writes on a live database, but it cannot run inside a transaction. The exporter therefore also writes `<migration>.sql.conf` containing `executeInTransaction=false`, which Flyway honors. **Skyway 0.6.x always runs each migration inside a transaction**, so a `CONCURRENTLY` migration fails there ("cannot run inside a transaction block"). Until Skyway supports a per-migration opt-out, apply the file with `psql` or Flyway, or set `"Concurrently": false` (which locks writes on each table while its index builds).
+
+### PII Security Advisor
+
+Add this entry to the analysis configuration to enable the read-only scan.
+
+```json
+{
+  "plugins": [
+    {
+      "Name": "PIISecurityAdvisor",
+      "Enabled": true,
+      "Options": {
+        "SampleRowsPerColumn": 100,
+        "Profile": "StructuredPII",
+        "MinConfidence": 0.8,
+        "MinHitRate": 0.01,
+        "ExcludeSchemas": ["archive"],
+        "ExcludeTables": ["dbo.AuditLog"]
+      }
+    }
+  ]
+}
+```
+
+At the end of analysis, the advisor reads up to 100 non-null rows per text column by default. It ignores blanks and counts each value with one or more detections as one hit. To limit work on wide tables, set `MaxColumnsPerTable` to the number of text columns to scan in catalog order. Schema and table exclusions ignore case. A bare table name excludes that table in every schema.
+
+The default `StructuredPII` profile runs locally. The advisor has no external model configured. Profiles that need a second-stage detector may report failed or degraded columns. Check those counts before using the inventory. The advisor keeps only aggregates in its state section, logs and exports. It runs independently of DBAutoDoc's other sampling and LLM phases, which can retain their own samples.
+
+```bash
+db-auto-doc export --state-file ./output/run-1/state.json --format pii-compliance-report --format mj-security-metadata
+```
+
+- `pii-compliance-report.md` and `pii-compliance-report.json` include columns meeting `MinHitRate`. HIPAA, PCI_DSS and GDPR tags are review prompts. Confidence is hit rate multiplied by 1 when a detected type's recognizer matches the column name, otherwise by 0.75.
+- `.mj-security-metadata.json` proposes changes for columns meeting `MinConfidence`. Review keys, system fields and identifiers that cannot be expressed as MJ lookups separately. The patch uses the Base Encryption Key and disables API decryption. It preserves System access and assigns No Access to UI, Developer and Integration. Check custom grants, required fields, available ciphertext storage and existing keys. After review, copy the patch into `metadata/entities/` and preview with `pnpm mj sync push --dir=metadata --include=entities --dry-run`. After applying the metadata, run **Enable Field Encryption** with each `EntityFieldID` to encrypt existing values.
 
 ### Sample Query Generation
 

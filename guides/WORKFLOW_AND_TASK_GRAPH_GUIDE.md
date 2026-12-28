@@ -13,12 +13,12 @@ Almost every misunderstanding in this area comes from using one word for three t
 
 | Term | What it is | Where it lives |
 |---|---|---|
-| **Workflow** | A *definition*. Steps and the paths between them, drawn by a person. | A **Flow agent** — `AIAgentStep` + `AIAgentStepPath` rows |
+| **Workflow** | A definition of steps and paths. | Studio saves drafts as versioned **Workflow artifacts**. The published definition is a **Flow agent** with `AIAgentStep` and `AIAgentStepPath` rows. |
 | **Task graph** | A *contract*. The executable form of a graph: nodes, typed configuration, dependency edges. | `TaskGraphSpec`, in memory. **Nothing persists it.** |
 | **Run** | What actually happened. | `Task` + `TaskDependency` rows — **always**, for every producer |
 
-The relationship is a one-way pipeline. A workflow *compiles into* a task graph; a task graph is
-*submitted* and becomes a run.
+For live execution the published workflow compiles into a task graph. Submitting the graph creates
+a durable run. Studio can also interpret a draft in memory without submitting it.
 
 ```mermaid
 graph LR
@@ -35,13 +35,43 @@ graph LR
     style G fill:#b8762f,stroke:#8a5722,color:#fff
 ```
 
-Two consequences worth internalising immediately:
+- **A graph can be built in memory by any producer.** A Loop agent, an entity action or a caller of
+  `TaskGraph.Submit` can submit a graph without first publishing a workflow.
+- **A run can exist without an agent run.** Report on durable workflow execution from `Task` rows.
+  The Studio preview trace belongs to the test session and stays out of those totals.
 
-- **A graph can be built in memory by anything.** Only a Flow agent gives you a graph you can reopen
-  and edit; but a Loop agent's model output, an entity action, or an outside caller of the
-  `TaskGraph.Submit` remote operation can all hand the engine a graph that was never drawn.
-- **Three of those producers have no agent run at all.** Their runs are just as real. Anything that
-  reports on workflow execution has to work from `Task` rows, not from an agent run.
+## Workflow Artifact Studio architecture
+
+Workflows and the Workflow artifact panel in Chat share the same editor. **Basic Mode** (Simple)
+and **Pro Mode** edit one document. See the [illustrated walkthrough](WORKFLOWS_FOR_BUSINESS_USERS.md)
+for the user-facing controls.
+
+**Draft and collaboration.** [`@memberjunction/workflow-studio-core`](../packages/UI/workflow-studio-core/src/types.ts)
+defines `WorkflowDraftDocument` v1 (`SchemaVersion: 1`, `Kind: 'Flow'`), immutable edits, structural
+validation, diff and merge. Stable keys in `StepsByID`, `PathsByID` and `TriggersByID` preserve
+identity when authors reorder steps. The [collaboration adapter](../packages/AI/CorePlus/src/workflow-draft/workflow-collaboration.ts)
+maps the document to the Yjs `workflowDraft` root `Y.Map`. Each step and path has its own nested
+map so concurrent edits to different fields can merge. The artifact version stores a JSON snapshot.
+
+**Draft and published identity.** The `Workflow` artifact type stores revisions in
+`MJ: Artifact Versions`. A protected `MJ: Record Artifacts` row with `Role = 'Workflow Draft'`
+links the artifact to the Flow agent. Filtered unique indexes on `(EntityID, RecordID)` and
+`ArtifactID` enforce one draft per linked workflow and one live target per draft.
+`PinnedArtifactVersionID` identifies the authoritative snapshot of the live baseline. Later draft
+saves leave this pin alone. A new, unpublished workflow has no live link yet.
+
+| [Server operation](../packages/TaskGraph/src/operations/WorkflowDraftOperations.ts) | What the server does |
+|---|---|
+| `Workflow.OpenDraft` | Reopens the shared draft for an editable Flow agent or imports and pins its live definition. For a new workflow, it creates a disabled draft. Non-admin authors need permission to instantiate a base agent. By default `BaseAgentID` points to **Flow Workflow Base Template**. |
+| [`Workflow.Preview`](../packages/TaskGraph/src/preview/WorkflowPreviewServerOperation.ts) | Reads the authorized draft version and runs the [`WorkflowPreviewInterpreter`](../packages/TaskGraph/src/preview/WorkflowPreviewInterpreter.ts) in memory. Fixtures take precedence. Actions and external dispatch are simulated, waits use virtual time and human steps use simulated answers. Unpinned AI steps require upfront consent and a budget. No graph is submitted. |
+| `Workflow.PreparePublish` | Compares the latest draft, pinned baseline and live definition. Returns the version ID, content hash, live fingerprint, diff, drift, diagnostics and `CanPublish`. Checks include artifact and agent permissions, bindings and `CheckActionRunAuthorization` as the caller, including loop bodies. |
+| `Workflow.Publish` | Repeats review under a transaction lock. A stale approval, disallowed binding or event trigger blocks publication. Successful publication persists the Flow agent, reconciles its triggers and pins the new snapshot atomically. |
+| `Workflow.RebaseDraft` | Previews a three-way merge of the baseline, draft and current live definition. On confirmation, resolves conflicts with `keep-draft` or `take-live`, pins a fresh live baseline and saves the merged draft for another review. |
+
+The pinned Agent Manager uses [`WorkflowToolLibrary`](../packages/AI/Agents/src/artifact-tools/WorkflowToolLibrary.ts)
+to create or open a draft, apply edits such as `add_step`, `connect_steps` and `set_trigger` at
+`ExpectedRevision`, then validate, compare or preview. The library grants no AI spending authority,
+publication or live execution. **Run live** targets the published Flow agent.
 
 ---
 
@@ -702,9 +732,17 @@ detached for a moment.
 
 ### The three trigger kinds
 
+> **Workflow Studio publishes Schedule and On-Demand triggers only.** Record-change
+> (`EntityEvent`) triggers remain **preview-only** pending owner-scoped event dispatch.
+> Events cannot yet run as the workflow owner. Even a valid event filter produces
+> `EntityEventPreviewOnly` and `CanPublish: false` during review, and `Workflow.Publish`
+> rechecks the restriction. Remove the event for on-demand use or replace it with a schedule.
+
+The following table describes the lower-level `WorkflowSpec` contract and reconciliation.
+
 | `type` | Fires | What saving creates or updates |
 |---|---|---|
-| `OnDemand` | Only when something asks: **Run** on the workflow's agent form (opened from the Workflows app), an agent, the `TaskGraph.Submit` operation | Nothing |
+| `OnDemand` | When someone invokes the active, published workflow, for example with **Run live** | No automatic trigger rows |
 | `Schedule` | On `cron`, in `timezone` (an IANA zone; absent means the job's own default) | One `MJ: Scheduled Jobs` row of the existing `Agent` job type, pointing at the workflow's agent |
 | `EntityEvent` | After a record of `entityName` is created, updated or deleted, when `filter` allows | An `MJ: Entity Actions` binding on that entity dispatching to the existing `Execute Agent` action: an `MJ: Entity Action Invocations` row for the event, `MJ: Entity Action Params` carrying the agent and the changed record, and, when `filter` is set, an `MJ: Action Filters` row bound through `MJ: Entity Action Filters` |
 
@@ -713,7 +751,7 @@ detached for a moment.
 ```jsonc
 "triggers": [{
   "type": "EntityEvent",
-  "entityName": "Invoices",
+  "entityName": "ICF Grant Proposals",
   "invocationType": "Update",
   "filter": "DidFieldChangeToValue('Status', 'Approved')"
 }]
@@ -723,24 +761,44 @@ detached for a moment.
   `Update`, `Delete`, which resolves to the *After* form. `Validate` and the `Before*` types are
   refused: they run inside the save, holding its transaction open with the power to abort it, and a
   workflow bound there would put an agent run in the middle of a user's save.
-- **`filter`** is a JavaScript boolean expression about the change. In scope:
-  `DidFieldChange('Field')`, `DidFieldChangeToValue('Field', value)`, `OldValues`, `NewValues`, and
-  `ActionFilterContext`. **Write the transition, not the state**: `NewValues.Status === 'Approved'` is
-  true on every later save too, while `DidFieldChangeToValue('Status', 'Approved')` is true once, on
-  the save that made it so. **A create reports no changed fields**, so a `Create` trigger tests
-  `NewValues` instead. The expression is syntax-checked when the workflow is validated, and at run time
-  it **fails closed**: one that throws prevents the run. It is the same language a plain entity action
-  filter and a Record Process `OnChangeFilter` use; the full vocabulary is in
-  [`packages/Actions/Engine/README.md`](../packages/Actions/Engine/README.md#transition-filters--deciding-on-the-change-not-the-end-state).
-- **`scopeEntityName` / `scopeRecordID`** narrow the trigger from the whole entity to one record.
+- **`scopeEntityName` / `scopeRecordID`** narrow the trigger to a single record. Supply them together.
+- **`filter`** is optional. Omitted or blank means no predicate. Every nonblank filter must parse
+  in full under the [restricted trigger grammar](../packages/AI/CorePlus/src/task-graph/workflow-trigger-filter.ts).
+
+```text
+expression  = predicate (("&&" | "||") predicate)*
+predicate   = "!" predicate | "(" expression ")" | "true" | "false"
+            | DidFieldChange("Field") | DidFieldChangeToValue("Field", literal)
+            | operand comparison operand
+operand     = OldValues.<Field> | NewValues.<Field> | literal
+comparison  = == | === | != | !== | < | <= | > | >=
+literal     = quoted string | finite number | true | false | null
+```
+
+A field reference has exactly one level. Change helpers take a quoted field name. Strings accept
+single or double quotes and escapes for quotes and backslashes. Use parentheses to group mixed
+conditions. For example, `DidFieldChange('Score') && OldValues.Score < 80 && NewValues.Score >= 80`
+detects a proposal crossing the threshold. `DidFieldChangeToValue('Status', 'Approved')` matches
+the approval transition once. `NewValues.Status === 'Approved'` also matches subsequent edits.
+A create reports no changed fields, so test `NewValues` on creation.
+
+**Validation fails closed.** `Workflow.Save` and `WorkflowSpecSync` enforce `ValidateSafeTriggerFilter`
+through `ValidateWorkflowSpec`. The reconciler checks the exact filter again before writing.
+It regenerates `ActionFilter.Code` from the parsed syntax tree (AST) via
+`BuildChangeFilterCode(filter.Expression)` and keeps the original text in `UserDescription`.
+Arbitrary JavaScript, `ActionFilterContext`, globals, other calls, nested or computed property
+access, reserved fields such as `constructor` and unparsed suffixes are rejected. A legacy
+predicate outside this grammar fails safely on re-save. Rewrite or remove it before saving.
+A runtime filter error also prevents dispatch.
 
 ### Saving: `Workflow.Draft`, `Workflow.Validate`, `Workflow.Save`
 
-Three remote operations, implemented in `packages/TaskGraph/src/operations/WorkflowOperations.ts`:
+These operations accept or produce specifications. Studio uses the separate
+[artifact lifecycle](#workflow-artifact-studio-architecture) for collaborative editing and publication.
 
-| Operation | Does |
+| Operation | Purpose |
 |---|---|
-| `Workflow.Draft` | Turns a plain-English description into a `TaskGraphSpec`, constrained to agents that exist. **Persists nothing**; the Workflows app's *Describe it* path uses it, and the author reviews the draft on the canvas |
+| `Workflow.Draft` | Turns a plain-English description into a `TaskGraphSpec` constrained to existing agents. It persists nothing. |
 | `Workflow.Validate` | Runs exactly the validation `Workflow.Save` runs and returns every problem, each with a code, so an agent can iterate before committing |
 | `Workflow.Save` | Validates, persists the Flow agent, then reconciles the triggers (`packages/TaskGraph/src/WorkflowSpecSync.ts`). Returns the `agentID`, the Scheduled Jobs it touched, and `unreconciled`: any trigger it could not wire is reported, never silently dropped |
 
@@ -773,22 +831,21 @@ or split them into two workflows.
 
 | Surface | What it does with triggers |
 |---|---|
-| **Workflows** app → **Create** (*Blank canvas*, *Describe it*, *From a past run*) | Saves the workflow through `Workflow.Save` as a `Draft` with no triggers (its Flow agent is `Disabled`) and opens it on the AI Agents form. It asks for no trigger, on purpose: creating a workflow captures *what* worked, and *when* is a separate decision |
-| **Workflows** app → list | Does not read triggers back yet, so every workflow shows as *On demand* |
-| A conversation's plan card → **Save as workflow** | Saves an agent's plan as a `Draft` on-demand workflow (`status: 'Draft'`, no triggers) |
-| **Scheduling** app | Shows the job a `Schedule` trigger owns, and its runs |
-| `Workflow.Save`, from code, an agent or an MCP client | The way to add or change a `Schedule` or `EntityEvent` trigger today |
+| **Workflows** → **Studio** → **Triggers** | Add or remove a schedule, leave the workflow on demand, and choose whether to activate it on publication. Event triggers can be drafted and previewed only. |
+| **Chat** → **Workflow artifact** | Edits the same draft. The same trigger restrictions and publication review apply. |
+| **Workflows** catalog | Shows trigger information for published definitions when available. Open Studio to inspect pending edits. |
+| **Scheduling** app | Shows the job a `Schedule` trigger owns and its runs. |
+| `Workflow.Save` | Reconciles a `WorkflowSpec` directly, including supported record-change predicates, subject to caller permissions. |
 
 ### Which record-change mechanism to use
 
-All three below share the same filter language and end up as the same Entity Action rows, so a person
-who learns one has learned the others.
+Choose by the work that needs to run. Each mechanism has its own validation rules.
 
 | You need | Use |
 |---|---|
-| One action when a record changes ("send the customer a confirmation") | A plain Entity Action with an Action Filter: [`packages/Actions/Engine/README.md`](../packages/Actions/Engine/README.md) |
-| One operation over a set of records, on demand, on a schedule or on change | A Record Process: [Record Set Processing Guide](RECORD_SET_PROCESSING_GUIDE.md), §7 |
-| Several steps, a branch, a person in the loop, or work that takes minutes | A workflow with an `EntityEvent` trigger |
+| One action when a record changes | A plain [Entity Action](../packages/Actions/Engine/README.md) with an Action Filter |
+| One operation over a set of records, on demand, on a schedule or on change | A [Record Process](RECORD_SET_PROCESSING_GUIDE.md) |
+| Several steps, branching, waits or human review | A workflow. Studio supports scheduled and on-demand publication. The underlying `EntityEvent` reconciliation described above applies to programmatic specs. |
 
 **Durability.** A record-change dispatch is an `After*` entity action, which runs fire-and-forget in
 the saving process unless its binding's `RunMode` is `Durable`. For a workflow that matters less
@@ -946,6 +1003,9 @@ that shifted each poll would be unusable.
 
 ## Debugging a run
 
+Use **Preview / Test Run** to check a draft in memory. **Step through / Live Trace** on a published
+run controls real work. The draft toolbar’s **Step through** advances the preview only.
+
 **Agent form → Run → Debug** starts the graph paused (`$.debug.paused` on the parent row at Submit) so the first step cannot be claimed before you arrive. **Workflows → Runs** is the same chrome on a graph that is already going or already finished — you cannot re-run a Flow agent from there.
 
 Both surfaces embed `<mj-task-graph-debugger>` (a drop-in in `@memberjunction/ng-task-graph-editor`). The wrap owns frames and every `TaskGraph.*` Remote Operation; hosts pass a parent task id.
@@ -962,7 +1022,7 @@ See the **[Workflow Debugger Guide](WORKFLOW_DEBUGGER_GUIDE.md)** for the walkth
 
 | Check | Why |
 |---|---|
-| Does the workflow have a trigger at all? | Workflows created in the Workflows app are on demand until a trigger is saved through `Workflow.Save` |
+| Does the workflow have a trigger at all? | Check **Triggers** on the published definition. A draft schedule has no effect until publication. Studio blocks event triggers. |
 | Was `unreconciled` empty when it was saved? | A trigger that could not be wired is reported there, not dropped |
 | Is a schedule's workflow `Active`? | A `Draft` or `Paused` workflow's Scheduled Job is `Disabled` |
 | Is the filter about a change? | `DidFieldChange` is false on every field of a create; a `Create` trigger must test `NewValues` |
@@ -971,8 +1031,8 @@ See the **[Workflow Debugger Guide](WORKFLOW_DEBUGGER_GUIDE.md)** for the walkth
 
 ### The workflow fires too often
 
-The filter describes a state, not a transition. `NewValues.Status === 'Approved'` is true on every
-save after approval; use `DidFieldChangeToValue('Status', 'Approved')`.
+`NewValues.Status === 'Approved'` stays true on later edits. To run once when the record becomes
+approved, use `DidFieldChangeToValue('Status', 'Approved')`.
 
 ### The workflow finished but did nothing
 

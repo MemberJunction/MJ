@@ -1,3 +1,4 @@
+// @world-module core-mj/data-explorer-user-views
 /**
  * Deterministic multi-entity domain seed fixtures for Data Explorer & User Views integration tests.
  *

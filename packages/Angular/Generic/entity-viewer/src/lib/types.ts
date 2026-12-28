@@ -281,6 +281,13 @@ export interface EntityViewerConfig {
   showRecordCount?: boolean;
 
   /**
+   * Whether to render the read-only view property chip strip above the viewer body.
+   * Defaults to `true` in `workspace` chrome and `false` in `embedded` chrome (e.g. dashboard cards).
+   * @default true
+   */
+  showPropertyChips?: boolean;
+
+  /**
    * Placeholder text for the filter input
    * @default 'Filter records...'
    */
@@ -527,6 +534,7 @@ export const DEFAULT_VIEWER_CONFIG: Required<EntityViewerConfig> = {
   enableMultiSelect: false,
   pageSize: 100,
   showRecordCount: true,
+  showPropertyChips: true,
   filterPlaceholder: 'Filter records...',
   filterDebounceMs: 250,
   gridColumns: [],
@@ -563,7 +571,10 @@ export const EMBEDDED_VIEWER_CHROME: Partial<EntityViewerConfig> = {
   showFilter: false,
   showViewModeToggle: false,
   showRecordCount: false,
+  showPropertyChips: false,
   showPagination: false,
+  gridShowDensitySelector: false,
+  gridShowBulkActionBar: false,
   pageSize: 8,
 };
 

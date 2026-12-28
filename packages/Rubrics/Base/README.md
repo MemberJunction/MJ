@@ -2,7 +2,8 @@
 
 UI-safe scoring and version classification for rubrics. Pure functions: no database and no Angular. The server and the author preview both call this package. Neither one keeps a second copy of the math.
 
-> **Start with the [Rubrics Guide](../../../guides/RUBRICS_GUIDE.md)** — the model, the five common tasks, tests, agents, and adopting rubrics in an application. This README is the package reference.
+> **Start with the [Rubrics Guide](../../../guides/RUBRICS_GUIDE.md)** — the model, the five common tasks, tests, agents, and adopting rubrics in an application. This README is the package reference.  
+> **Testing Integration:** See the [Testing Framework Guide](../../../guides/testing-framework/README.md), [TestingFramework Root](../../TestingFramework/README.md), [`@memberjunction/rubrics`](../Engine/README.md), and [`@memberjunction/ng-rubrics`](../../Angular/Generic/rubrics/README.md).
 
 
 ## Scoring

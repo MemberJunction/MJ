@@ -11,6 +11,7 @@ import type {
   ExtensionBrandProfile,
   ExtensionRunPrivacyMode,
   ExtensionSessionHandoffPayload,
+  InboxCaptureDraft,
   PreActSupervisorHook,
 } from '@memberjunction/browser-extension-core';
 import type { PersistedAuthSession } from './chrome-extension-types';
@@ -154,11 +155,43 @@ export interface PersistedHandoffSession extends Partial<ExtensionSessionHandoff
 }
 
 /**
- * Typed key-value map persisted in `chrome.storage.local` by the extension host.
+ * Pending Unified Inbox capture persisted durably before starting the 10-second undo timer
+ * so closing the Side Panel mid-window never loses the capture.
+ */
+export interface PersistedPendingInboxCapture {
+  UserID: string;
+  /** Normalized workspace scope key (`<normalizedUserId>@<normalizedServerUrl>`) isolating captures per server. */
+  WorkspaceScopeKey: string;
+  Draft: InboxCaptureDraft;
+  /** Panel instance ID currently committing this entry, preventing cross-window duplicate saves. */
+  ClaimedByInstanceId?: string;
+  /** ISO-8601 timestamp when the commit claim was acquired. */
+  ClaimedAtIso?: string;
+}
+
+/**
+ * Explicit tombstone persisted when a pending Unified Inbox capture is undone or committed so
+ * cross-panel recovery distinguishes intentional resolution from a missing storage entry.
+ */
+export interface PersistedInboxCaptureResolution {
+  CaptureID: string;
+  UserID: string;
+  /** Normalized workspace scope key (`<normalizedUserId>@<normalizedServerUrl>`) isolating tombstones per server. */
+  WorkspaceScopeKey: string;
+  Resolution: 'undone' | 'committed' | 'failed';
+  ResolvedAtIso: string;
+}
+
+/**
+ * Typed key-value map persisted in `chrome.storage.local` / `chrome.storage.session` by the extension host.
  */
 export interface ChromeStorageItems {
   mj_ext_auth_session?: PersistedAuthSession;
   mj_ext_handoff_session?: PersistedHandoffSession;
+  mj_ext_theme_preference?: 'dark' | 'light';
+  mj_ext_connected_apps_prefs?: Record<string, boolean>;
+  mj_ext_pending_inbox_captures?: PersistedPendingInboxCapture[];
+  mj_ext_resolved_inbox_captures?: PersistedInboxCaptureResolution[];
 }
 
 /**
@@ -197,6 +230,14 @@ export interface ChromeIdentityApi {
     details: { url: string; interactive?: boolean },
     callback?: (responseUrl?: string) => void
   ): Promise<string | undefined>;
+}
+
+/**
+ * Strongly typed `chrome.permissions` Manifest V3 optional permissions and host origins API surface.
+ */
+export interface ChromePermissionsApi {
+  contains?(permissions: { permissions?: string[]; origins?: string[] }): Promise<boolean>;
+  request?(permissions: { permissions?: string[]; origins?: string[] }): Promise<boolean>;
 }
 
 /**
@@ -246,10 +287,24 @@ export type ChromeRuntimeMessageListener = (
 ) => boolean | void;
 
 /**
+ * Subset of `chrome.runtime.getManifest()` MV3 manifest metadata inspected by the Side Panel host.
+ */
+export interface ChromeExtensionManifest {
+  manifest_version?: number;
+  name?: string;
+  version?: string;
+  permissions?: string[];
+  optional_permissions?: string[];
+  host_permissions?: string[];
+  optional_host_permissions?: string[];
+}
+
+/**
  * Strongly typed `chrome.runtime` Manifest V3 WebExtension API surface.
  */
 export interface ChromeRuntimeApi {
   lastError?: { message?: string };
+  getManifest?: () => ChromeExtensionManifest;
   getURL?: (path: string) => string;
   sendMessage?: <TResponse = unknown>(
     message: ChromeRuntimeInboundMessage | Record<string, unknown>
@@ -268,6 +323,7 @@ export interface ChromeExtensionNamespace {
   windows?: ChromeWindowsApi;
   scripting?: ChromeScriptingApi;
   identity?: ChromeIdentityApi;
+  permissions?: ChromePermissionsApi;
   storage?: {
     local?: ChromeStorageAreaApi;
     session?: ChromeStorageAreaApi;

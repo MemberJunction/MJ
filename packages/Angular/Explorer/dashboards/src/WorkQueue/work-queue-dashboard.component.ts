@@ -1,5 +1,5 @@
 import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy } from '@angular/core';
-import { BaseDashboard, FlushPendingUserJsonSetting, ReadUserJsonSetting, SharedService, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
+import { BaseDashboard, BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, SharedService, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey } from '@memberjunction/core';
 import { ResourceData, WorkQueueSubscriptionStatsRow } from '@memberjunction/core-entities';
@@ -56,6 +56,7 @@ const AUTO_REFRESH_MS = 15_000;
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
 @RegisterClass(BaseDashboard, 'WorkQueueDashboard')
+@RegisterClass(BaseResourceComponent, 'WorkQueueDashboard')
 export class WorkQueueDashboardComponent extends BaseDashboard implements AfterViewInit, OnDestroy {
     private static readonly PREFS_SETTING = 'mj.workQueue.prefs.v1';
 

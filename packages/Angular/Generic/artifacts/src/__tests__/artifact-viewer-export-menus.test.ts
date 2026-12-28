@@ -3,7 +3,7 @@
  */
 import '@angular/compiler';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import type { MJArtifactVersionEntity } from '@memberjunction/core-entities';
+import { SlideDeckEngine, type MJArtifactVersionEntity } from '@memberjunction/core-entities';
 import type { ArtifactExportOption } from '../lib/components/base-artifact-viewer.component';
 import { MarkdownArtifactViewerComponent } from '../lib/components/plugins/markdown-artifact-viewer.component';
 import { SpreadsheetArtifactViewerComponent } from '../lib/components/plugins/spreadsheet-artifact-viewer.component';
@@ -114,20 +114,30 @@ describe('Sheets export menu', () => {
 
 describe('Slides export menu', () => {
     it('offers PowerPoint, offline HTML, and printable PDF through the existing exports', async () => {
-        const viewer = bareViewer(SlideDeckArtifactViewerComponent);
+        const viewer = bareViewer(SlideDeckArtifactViewerComponent, { loadedBlockSpecs: new Map(), providerIds: new WeakMap(), pendingEditors: new Map() });
         const pptx = vi.spyOn(viewer, 'OnExportPptx').mockReturnValue(Object.create(null) as SlideDeckPptxPackage);
         const offlineHtml = vi
             .spyOn(viewer, 'OnExportOfflineHtml')
             .mockResolvedValue(Object.create(null) as StandaloneHtmlExportPackage);
         const pdf = vi.spyOn(viewer, 'OnExportPdf').mockReturnValue('');
 
-        expect(keysOf(viewer)).toEqual(['pptx', 'html-offline', 'pdf-print']);
+        expect(keysOf(viewer)).toEqual(['pptx', 'html-offline', 'pdf-print', 'pdf-handout']);
         await viewer.RunExport('pptx');
         await viewer.RunExport('html-offline');
         await viewer.RunExport('pdf-print');
+        await viewer.RunExport('pdf-handout');
+        expect(pdf).toHaveBeenLastCalledWith(true);
+        expect(pptx).toHaveBeenCalledTimes(1);
+        viewer.PresentationFrozenDeck = SlideDeckEngine.Instance.CreateDefaultDeck();
+        viewer.PresentationFrozenDeck.Master.LogoUrl = 'https://example.org/logo.png';
+        const remote = vi.spyOn(viewer, 'OnExportPptxAsync').mockResolvedValue({
+            FrozenDeck: viewer.PresentationFrozenDeck, Bytes: new Uint8Array(), SlideCount: 3, FrozenBlockCount: 0, Warnings: [],
+        });
+        await viewer.RunExport('pptx');
+        expect(remote).toHaveBeenCalledTimes(1);
         expect(pptx).toHaveBeenCalledTimes(1);
         expect(offlineHtml).toHaveBeenCalledTimes(1);
-        expect(pdf).toHaveBeenCalledTimes(1);
+        expect(pdf).toHaveBeenCalledTimes(2);
     });
 });
 

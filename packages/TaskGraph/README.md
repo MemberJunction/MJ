@@ -8,6 +8,29 @@ that turn a node into work.
 > use one, and every rule that decides what happens next. To **step a live run**, see the
 > [Workflow Debugger Guide](../../guides/WORKFLOW_DEBUGGER_GUIDE.md). This README is the package tour.
 
+### AI spending in workflow previews
+
+A preview needs explicit consent and a positive USD budget before calling a model.
+Set `MAX_PREVIEW_AI_BUDGET_USD` in the server environment to choose the maximum
+per request. It defaults to $1 across the entire preview, including nested workflows
+and loops. Zero disables paid previews. Invalid limits fail closed. API keys need
+`workflow:write` on the preview endpoint, and paid previews also require draft edit access.
+
+The estimate uses the selected model and vendor's active realtime token tariff, its
+billing unit and its maximum output length. The server counts UTF-8 byte tokens on
+the rendered messages, including framing. This conservative bound precedes tokenizer
+merges, so it can exceed the provider's billed token count. The prompt runner has
+no local vendor tokenizer, and estimating never sends the prompt to the vendor.
+When a chat vendor supports output limits but provides no maximum, previews request
+at most 2,048 output tokens. Unpriced models require sample fixtures.
+
+The interpreter prices each actual input again before its call. It reduces the output
+limit to fit the remaining budget, or stops if the driver needs more than remains.
+It disables prompt retries, parallel execution, AI repair and failover. Input-only
+decision models need only their input allowance. Multi-call and composite decisions
+require fixtures. The next step waits for the run's saved `Cost`. A missing cost stops
+execution, even if a rollup shows zero.
+
 ### Approved work in progress-aware workflows
 
 For [registered host agents](../AI/Agents/README.md#long-running-work-with-verified-progress), a durable ForEach processes the finite collection. A lower explicit step or policy ceiling rejects the whole operation before dispatch. The concurrency limit still governs simultaneous work.

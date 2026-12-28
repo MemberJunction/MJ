@@ -52,6 +52,7 @@ import {
   UpdateAppRecord,
   SetAppStep,
 } from './history-recorder.js';
+import { BuildManifestAppFields } from './manifest-app-fields.js';
 import type { InstallStep, UpgradeStep, RemoveStep, InstalledAppInfo } from '../types/open-app-types.js';
 
 /**
@@ -1592,13 +1593,20 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
     // Step 9: Persist updated manifest and schema metadata while keeping Status='Upgrading' until hooks and dependency updates finish.
     const upgradeFinalStatus = npmInstallWarning ? 'Disabled' : 'Active';
     if (!IsStepDone(UPGRADE_STEP_ORDER, resumeCheckpoint, 'RecordUpdated')) {
+      // Refresh all manifest-derived columns (`MJVersionRange`, `DisplayName`, `Description`,
+      // `Publisher*`, `License`, `Icon`, `Color`, `ConfigurationSchemaJSON`, `Version`,
+      // `ManifestJSON`) via `BuildManifestAppFields` so upgraded rows match fresh installs of the
+      // same version instead of retaining first-install metadata (#7693). Install-provenance columns
+      // (`Name`, `RepositoryURL`, `Subpath`, `InstalledByUserID`) are preserved, and `Status` stays
+      // `'Upgrading'` until hooks and dependency updates finish. `SchemaName` is written only when
+      // the manifest declares a schema.
       await UpdateAppRecord(context.ContextUser, existingApp.ID, {
-        Version: manifest.version,
-        ManifestJSON: JSON.stringify(manifest),
+        ...BuildManifestAppFields(manifest),
         Status: 'Upgrading',
         ...(manifest.schema ? { SchemaName: manifest.schema.name } : {}),
       });
       if (upgradeFinalStatus !== 'Active') {
+        // Array-agnostic by AppName — sweeps the server, client and publicPages arrays.
         ToggleServerDynamicPackages(context.RepoRoot, manifest.name, false, context.ServerPackagePath);
       }
 

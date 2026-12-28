@@ -224,4 +224,60 @@ describe('connected-accounts-api', () => {
     expect(networkWarning.includes('<html')).toBe(false);
     expect(networkWarning.includes('boom')).toBe(false);
   });
+
+  it('converts TypeError Failed to fetch into an actionable origin + config error message and redacts bearer tokens', async () => {
+    vi.stubGlobal('window', { location: { origin: 'http://localhost:4285' } });
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+
+    const expectedPattern = /could not reach MJAPI \(https:\/\/api\.example\.com\) from http:\/\/localhost:4285.*MJ_EXPLORER_URL.*cors\.allowedOrigins/;
+
+    await expect(
+      StartConnectedAccountOAuth(CONNECTION, 'microsoft365', 'Microsoft 365', {
+        Origin: 'http://localhost:4285',
+        AccountId: null,
+        Label: null,
+      })
+    ).rejects.toThrow(expectedPattern);
+
+    await expect(
+      SubmitConnectedAccountSecret(CONNECTION, 'github', 'GitHub', {
+        Fields: { access_token: 'ghp_123' },
+        Label: null,
+        AccountId: null,
+      })
+    ).rejects.toThrow(expectedPattern);
+
+    await expect(DisconnectConnectedAccount(CONNECTION, 'github', 'GitHub', 'acct-1')).rejects.toThrow(
+      expectedPattern
+    );
+
+    await expect(SetConnectedAccountOrgEnabled(CONNECTION, 'microsoft365', 'Microsoft 365', true)).rejects.toThrow(
+      expectedPattern
+    );
+
+    // Token redaction even if BaseUrl or error text contains the bearer token
+    const leakyConn: ConnectedAccountApiConnection = {
+      BaseUrl: `http://localhost:4001/${CONNECTION.Token}`,
+      Token: CONNECTION.Token,
+    };
+    let caughtMessage = '';
+    try {
+      await SetConnectedAccountOrgEnabled(leakyConn, 'microsoft365', 'Microsoft 365', true);
+    } catch (error) {
+      caughtMessage = error instanceof Error ? error.message : String(error);
+    }
+    expect(caughtMessage).toContain('[redacted]');
+    expect(caughtMessage).not.toContain(CONNECTION.Token);
+    expect(caughtMessage).toContain('http://localhost:4285');
+    expect(caughtMessage).toContain('MJ_EXPLORER_URL');
+    expect(caughtMessage).toContain('cors.allowedOrigins');
+
+    // FetchConnectedAccountProviders reports the actionable message via OnError while still failing soft
+    const onError = vi.fn<(message: string) => void>();
+    const providers = await FetchConnectedAccountProviders(CONNECTION, { OnError: onError });
+    expect([...providers.Values()]).toEqual([]);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][0]).toMatch(expectedPattern);
+    expect(onError.mock.calls[0][0]).not.toContain(CONNECTION.Token);
+  });
 });

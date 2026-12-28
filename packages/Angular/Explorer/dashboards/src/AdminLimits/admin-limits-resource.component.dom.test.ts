@@ -150,6 +150,7 @@ describe('AdminLimitsResourceComponent DOM (CR-12)', () => {
         const getDiagnosticsSpy = vi.fn(async () => diagnostics);
         const navStub = {
             QueryParamChanged$: EMPTY,
+            ResourceReattached$: EMPTY,
             SetAgentContext: vi.fn(),
             SetAgentClientTools: vi.fn(),
             UpdateTabQueryParams: vi.fn(),
@@ -333,6 +334,7 @@ describe('AdminLimitsResourceComponent DOM (CR-12)', () => {
 
         const navStub = {
             QueryParamChanged$: EMPTY,
+            ResourceReattached$: EMPTY,
             SetAgentContext: vi.fn(),
             SetAgentClientTools: vi.fn(),
             UpdateTabQueryParams: vi.fn(),

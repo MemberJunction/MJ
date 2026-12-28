@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "aee263c7",
-  "RecordedAt": "2026-12-05T16:32:33.642Z",
+  "RecordedAt": "2026-12-26T23:39:26.438Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "The previous evaluation noted that we need to click '... More 1' in the top navigation bar to reveal the 'Agent Channels' navigation item. Element [5] is the 'More navigation items' button.",
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is open over the My Agents Overview page. I will click 'Not now' to dismiss it so I can inspect the page clearly.",
+      "UrlBefore": "http://localhost:4200/app/my-agents/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/my-agents/Overview"
+      }
+    },
+    {
+      "Instruction": "The My Agents Overview page has loaded cleanly with no error messages, showing Overview, Agents, Reports, and a 'More 1' menu in the top navigation bar. I will click 'More 1' to verify that Agent Chan",
       "UrlBefore": "http://localhost:4200/app/my-agents/Overview",
       "Action": {
         "Method": "click",
@@ -23,11 +46,11 @@
         "Target": {
           "Role": "button",
           "Name": "More navigation items",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
           "BoundingBox": {
-            "XMin": 518,
+            "XMin": 635,
             "YMin": 13,
-            "XMax": 635,
+            "XMax": 752,
             "YMax": 47
           }
         }

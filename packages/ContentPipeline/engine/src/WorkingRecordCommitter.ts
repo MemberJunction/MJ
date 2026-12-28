@@ -147,15 +147,23 @@ export class WorkingRecordCommitter {
     ): Promise<CommitResult> {
         const entityObject = await this.load(record);
         const created = !record.Identity.IsPersisted;
+        if (record.GetExtension<boolean>('Pipeline', 'commitStatusAndRetryOnly') === true) {
+            return this.commitStatusAndRetryOnly(record, entityObject, statusField, status, retry, created);
+        }
         const storedChecksum = this.readString(entityObject, 'Checksum');
         const { written, unresolved, changedNonTextFields } = await this.applyChangedFields(record, entityObject);
         const customWritten = this.applyCustomColumns(record, entityObject);
         written.push(...customWritten);
         written.push(...this.applyColumns(record, entityObject));
+        written.push(...this.clearColumns(record, entityObject, 'clearColumns'));
         if (succeeded) {
             written.push(...this.applyColumns(record, entityObject, 'completionColumns'));
             written.push(...this.clearColumns(record, entityObject, 'completionClears'));
         }
+        const textChangedByScrub =
+            written.includes('Text') && record.GetExtension<boolean>('ScrubPII', 'textModified') === true;
+        const releasedFromQuarantine =
+            record.GetExtension<boolean>('ScrubPII', 'releasedFromQuarantine') === true;
         const resetConfidence = await this.reconcileExtractedContent(
             record,
             entityObject,
@@ -164,6 +172,8 @@ export class WorkingRecordCommitter {
             storedChecksum,
             changedNonTextFields.length > 0 || customWritten.length > 0,
             written,
+            textChangedByScrub,
+            releasedFromQuarantine,
         );
         if (statusField && status !== null && this.hasField(entityObject, statusField)) {
             this.writeColumn(entityObject, statusField, status);
@@ -173,6 +183,40 @@ export class WorkingRecordCommitter {
         written.push(...(retry ? this.scheduleRetry(entityObject, retry) : this.clearRetrySchedule(entityObject)));
         this.applyConfidence(record, entityObject, written, resetConfidence, unresolved);
         this.applyCompletionSignal(record, entityObject, statusField, written);
+        return this.save(record, entityObject, written, created);
+    }
+
+    /**
+     * Commits an early-stopped record whose working state has been sanitized by `PipelineProcessor`:
+     * writes only surviving safe framework fields/columns (`FileType`, `Modality`, `ExtractorKey`,
+     * `FileID`), any root metadata scrubbed by `ScrubRootMetadata`, any quarantine `clearColumns`,
+     * the stage status column, and the retry schedule (plus downstream skip completion when
+     * `status === 'Skipped'`). Discards custom columns, completion columns, and checksum reconciliation.
+     */
+    private async commitStatusAndRetryOnly(
+        record: WorkingRecord,
+        entityObject: BaseEntity,
+        statusField: string | null,
+        status: string | null,
+        retry: RetryBackoff | undefined,
+        created: boolean,
+    ): Promise<CommitResult> {
+        const { written, unresolved } = await this.applyChangedFields(record, entityObject);
+        const changedFieldsWritten = written.length > 0;
+        written.push(...this.applyColumns(record, entityObject));
+        written.push(...this.clearColumns(record, entityObject, 'clearColumns'));
+        if (statusField && status !== null && this.hasField(entityObject, statusField)) {
+            this.writeColumn(entityObject, statusField, status);
+            written.push(statusField);
+            written.push(...this.settleEmbeddingAfterSegment(entityObject, statusField, status));
+        }
+        written.push(...(retry ? this.scheduleRetry(entityObject, retry) : this.clearRetrySchedule(entityObject)));
+        if (changedFieldsWritten) {
+            this.applyConfidence(record, entityObject, written, false, unresolved);
+        }
+        if (status === 'Skipped') {
+            this.applyCompletionSignal(record, entityObject, statusField, written);
+        }
         return this.save(record, entityObject, written, created);
     }
 
@@ -194,6 +238,7 @@ export class WorkingRecordCommitter {
             const wasPendingDelete = !created && this.readColumn(entityObject, 'DeleteStatus') === 'Pending';
             const storedDateBefore = this.readColumn(entityObject, 'Date');
             const storedConfidence = created || wasPendingDelete ? {} : this.parseConfidence(this.readString(entityObject, 'FieldConfidence'));
+            const isChildSkipped = child.GetExtension<boolean>('Pipeline', 'childSkipped') === true;
             if (created) {
                 await this.seedCreatedChild(child, entityObject, parentDefaults);
             } else {
@@ -201,9 +246,25 @@ export class WorkingRecordCommitter {
             }
             const { written, unresolved } = await this.applyChangedFields(child, entityObject, storedConfidence);
             written.push(...this.applyCustomColumns(child, entityObject));
+            if (isChildSkipped) {
+                written.push(...this.applyColumns(child, entityObject));
+            }
+            written.push(...this.clearColumns(child, entityObject, 'clearColumns', created));
             if (wasPendingDelete) {
                 this.writeColumn(entityObject, 'DeleteStatus', null);
                 written.push('DeleteStatus');
+            }
+            if (isChildSkipped && !created) {
+                if (this.hasField(entityObject, statusField) && this.readColumn(entityObject, statusField) !== status) {
+                    this.writeColumn(entityObject, statusField, status);
+                    written.push(statusField);
+                }
+                this.applyCompletionSignal(child, entityObject, statusField, written);
+                if (written.length === 0 && !this.hasStructuralWrite(entityObject)) {
+                    return { RecordID: this.readColumn(entityObject, 'ID') as string, ColumnsWritten: [], Created: false };
+                }
+                this.applyConfidence(child, entityObject, written, false, unresolved, storedConfidence);
+                return this.save(child, entityObject, written, false);
             }
             return this.finalizeChildCommit(
                 child,
@@ -415,15 +476,24 @@ export class WorkingRecordCommitter {
         storedChecksum: string | null,
         metadataChanged: boolean,
         written: string[],
+        textChangedByScrub = false,
+        releasedFromQuarantine = false,
     ): Promise<boolean> {
         const request = record.GetExtension<PipelineStageRequest>('Pipeline', 'request');
+        const extractedChecksum = record.GetExtension<string>('Pipeline', 'checksum');
+        if (record.Entity === 'Content Item' && status === 'Complete' && (textChangedByScrub || releasedFromQuarantine)) {
+            if (extractedChecksum) {
+                written.push(...this.applyValues(entityObject, { Checksum: extractedChecksum }));
+            }
+            written.push(...this.resetDownstream(record, entityObject, 'ExtractionStatus'));
+            return false;
+        }
         if (record.Entity !== 'Content Item' || statusField !== 'ExtractionStatus' || status !== 'Complete') {
             if (request === 'MetadataChanged') {
                 await this.settleMetadataChange(entityObject, written);
             }
             return false;
         }
-        const extractedChecksum = record.GetExtension<string>('Pipeline', 'checksum');
         if (!extractedChecksum) {
             // No hash to compare, so the content is taken as unchanged. A new decorator still has to
             // reach the chunks (see settleMetadataChange); other metadata waits for a hashed extraction.
@@ -865,10 +935,20 @@ export class WorkingRecordCommitter {
         return written;
     }
 
-    /** Set to null each listed column this entity has and that holds a value (`Pipeline.completionClears`). */
-    private clearColumns(record: WorkingRecord, entityObject: BaseEntity, extension: 'completionClears'): string[] {
+    /** Set to null each listed column this entity has (`Pipeline.completionClears` on success, or `Pipeline.clearColumns` unconditionally such as PII quarantine). */
+    private clearColumns(
+        record: WorkingRecord,
+        entityObject: BaseEntity,
+        extension: 'completionClears' | 'clearColumns',
+        writeNullWhenUndefined = true,
+    ): string[] {
         const columns = record.GetExtension<string[]>('Pipeline', extension) ?? [];
-        const cleared = columns.filter((column) => this.hasField(entityObject, column) && this.readColumn(entityObject, column) != null);
+        const cleared = columns.filter((column) =>
+            this.hasField(entityObject, column) &&
+            (extension === 'clearColumns' && writeNullWhenUndefined
+                ? this.readColumn(entityObject, column) !== null
+                : this.readColumn(entityObject, column) != null),
+        );
         cleared.forEach((column) => this.writeColumn(entityObject, column, null));
         return cleared;
     }

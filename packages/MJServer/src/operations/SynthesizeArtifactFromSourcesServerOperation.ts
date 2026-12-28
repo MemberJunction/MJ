@@ -241,7 +241,7 @@ export class SynthesizeArtifactFromSourcesServerOperation extends SynthesizeArti
                   RawOutput: rawModelOutput,
                   FallbackTitle: cleanTitle || undefined,
                   AllowedSourceArtifactIds: allowedSourceIds,
-                  AvailableChartRefs: availableCharts,
+                  AvailableChartRefs: linkCharts ? availableCharts : [],
               })
             : null;
 

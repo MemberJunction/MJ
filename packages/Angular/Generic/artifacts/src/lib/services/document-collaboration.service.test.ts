@@ -2567,3 +2567,66 @@ describe('DocumentCollaborationService — Wave 2C-Core Comment Agent Thread API
     }
   });
 });
+
+describe('Workflow collaboration', () => {
+  it('merges simultaneous human edits on separate steps and fields without splicing serialized JSON', () => {
+    const service = new DocumentCollaborationService();
+    const baseline = {
+      SchemaVersion: 1, Kind: 'Flow', Revision: 5, Agent: { Name: 'Review' }, Base: {},
+      StepsByID: {
+        first: { Name: 'Start', StepType: 'Action', StartingStep: true, PositionX: 0 },
+        second: { Name: 'Publish', StepType: 'Action', StartingStep: false },
+      },
+      PathsByID: { follow: { OriginStepID: 'first', DestinationStepID: 'second', Priority: 0, Sequence: 0 } },
+      TriggersByID: {}, ActionsByID: {}, PromptsByID: {}, SubAgentsByID: {}, Notifications: null, FixtureRefsByStepID: {},
+    };
+    const first = service.CreateSession('workflow-room', JSON.stringify(baseline), { id: 'one', name: 'Editor A' });
+    const second = service.CreateSession('workflow-room', '', { id: 'two', name: 'Editor B' });
+    try {
+      second.ApplyRoomReset(btoa(String.fromCharCode(...Y.encodeStateAsUpdate(first.YDoc))));
+      const shared = Y.encodeStateVector(first.YDoc);
+      const left = structuredClone(baseline);
+      left.StepsByID.first.Name = 'Review request';
+      left.Revision++;
+      const right = structuredClone(baseline);
+      right.StepsByID.first.PositionX = 200;
+      right.StepsByID.second.Name = 'Approve';
+      right.Revision += 2;
+      first.SetContent(JSON.stringify(left));
+      second.SetContent(JSON.stringify(right));
+      // Both edits are complete before either participant receives the other's update.
+      const leftUpdate = Y.encodeStateAsUpdate(first.YDoc, shared);
+      const rightUpdate = Y.encodeStateAsUpdate(second.YDoc, shared);
+      Y.applyUpdate(first.YDoc, rightUpdate, 'remote');
+      Y.applyUpdate(second.YDoc, leftUpdate, 'remote');
+      const expected = structuredClone(right);
+      expected.StepsByID.first.Name = left.StepsByID.first.Name;
+      for (const session of [first, second]) {
+        expect(session.ContentText.length).toBe(0);
+        expect(JSON.parse(session.GetContent())).toEqual(expected);
+      }
+      expect(() => first.SetContent('{"Revision":6,"Agent":6,"Agent":')).toThrow('Invalid Workflow');
+      expect(JSON.parse(first.GetContent())).toEqual(expected);
+      expect(first.Undo()).toBe(true);
+      expect(JSON.parse(first.GetContent())).toEqual(right);
+      expect(first.Redo()).toBe(true);
+      expect(JSON.parse(first.GetContent())).toEqual(expected);
+      const beforeReset = second.YDoc;
+      second.ApplyRoomReset('{"Kind":"Flow","Revision":');
+      expect(second.YDoc).toBe(beforeReset);
+      expect(second.LiveSyncErrorReason).toContain('Invalid Workflow');
+      expect(second.ContentText.length).toBe(0);
+      expect(JSON.parse(second.GetContent())).toEqual(expected);
+      second.ApplyRoomReset(JSON.stringify(expected));
+      expect(second.YDoc).not.toBe(beforeReset);
+      expect(second.CanMutateDocument).toBe(true);
+      expect(second.ContentText.length).toBe(0);
+      expect(JSON.parse(second.GetContent())).toEqual(expected);
+      expect(() => second.SetContent('{"Kind":"Flow"}')).toThrow('Invalid Workflow');
+      expect(second.ContentText.length).toBe(0);
+    } finally {
+      first.Destroy();
+      second.Destroy();
+    }
+  });
+});

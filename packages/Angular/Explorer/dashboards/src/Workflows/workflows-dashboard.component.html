@@ -1,90 +1,64 @@
 <mj-page-layout>
   @if (ActiveStudioWorkflow; as studioWf) {
-    <mj-page-header
-      [Title]="studioWf.Name"
-      [Icon]="studioWf.IconClass || 'fa-solid fa-diagram-project'"
-      [Subtitle]="studioWf.Description || 'Edit steps, paths, and triggers for this workflow.'">
-
-      <div meta>
-        <span class="wf-status-pill" [attr.data-status]="studioWf.Status">{{ studioWf.Status }}</span>
-        <span class="wf-trigger-pill">
-          <i class="fa-solid" [class.fa-clock]="studioWf.TriggerKind === 'schedule'"
-             [class.fa-bolt]="studioWf.TriggerKind === 'event'"
-             [class.fa-hand-pointer]="studioWf.TriggerKind !== 'schedule' && studioWf.TriggerKind !== 'event'"
-             aria-hidden="true"></i>
-          {{ studioWf.TriggerSummary }}
-        </span>
-      </div>
-
+    <mj-page-header Title="Workflows" Icon="fa-solid fa-diagram-project">
       <div actions>
-        <button mjButton variant="flat" size="sm" (click)="OnBackToCatalog()">
-          <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> All Workflows
+        <button mjButton variant="flat" size="sm" (click)="RequestClose()">
+          <i class="fa-solid fa-arrow-left"></i> All Workflows
         </button>
-        <button mjButton variant="secondary" size="sm" (click)="OnDebugWorkflow(studioWf)"
-                title="Open workflow debugger paused before the first step">
-          <i class="fa-solid fa-bug" aria-hidden="true"></i> Debug
-        </button>
-        <button mjButton variant="primary" size="sm" (click)="OnRunWorkflow(studioWf)"
-                title="Run this workflow now">
-          <i class="fa-solid fa-play" aria-hidden="true"></i> Run Workflow
-        </button>
-      </div>
-
-      <div toolbar>
-        <div class="wf-studio-tabs" role="tablist">
-          <button type="button"
-                  role="tab"
-                  class="wf-studio-tab"
-                  [class.wf-studio-tab--active]="StudioTab === 'canvas'"
-                  [attr.aria-selected]="StudioTab === 'canvas'"
-                  (click)="OnSelectStudioTab('canvas')">
-            <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
-            Canvas &amp; Playbook
-          </button>
-          <button type="button"
-                  role="tab"
-                  class="wf-studio-tab"
-                  [class.wf-studio-tab--active]="StudioTab === 'triggers'"
-                  [attr.aria-selected]="StudioTab === 'triggers'"
-                  (click)="OnSelectStudioTab('triggers')">
-            <i class="fa-solid fa-bolt" aria-hidden="true"></i>
-            Triggers &amp; Entry Points
-          </button>
-          <button type="button"
-                  role="tab"
-                  class="wf-studio-tab"
-                  [class.wf-studio-tab--active]="StudioTab === 'runs'"
-                  [attr.aria-selected]="StudioTab === 'runs'"
-                  (click)="OnSelectStudioTab('runs')">
-            <i class="fa-solid fa-timeline" aria-hidden="true"></i>
-            Runs
-          </button>
-        </div>
+        @if (studioWf.ID) {
+          <button mjButton variant="flat" size="sm" (click)="OnSelectStudioTab('canvas')">Studio</button>
+          <button mjButton variant="flat" size="sm" (click)="OnSelectStudioTab('runs')">Runs</button>
+        }
       </div>
     </mj-page-header>
-
     <mj-page-body>
+      @if (SaveWarning) { <mj-alert Variant="warning" [Message]="SaveWarning"></mj-alert> }
       <div class="wf-studio-body">
-        @if (StudioTab === 'canvas') {
-          <mj-flow-agent-editor
-            [AgentID]="studioWf.ID"
-            [EditMode]="true"
-            [ShowSaveControls]="true"
-            [DefaultViewMode]="'split'"
-            [CanvasTitle]="null"
-            (Saved)="loadData()">
-          </mj-flow-agent-editor>
-        } @else if (StudioTab === 'triggers') {
-          <div class="wf-triggers-pane">
-            <mj-agent-invocations
-              [Provider]="ProviderToUse"
-              [AgentID]="studioWf.ID"
-              [Active]="StudioTab === 'triggers'"
-              [ExposeAsAction]="studioWf.ExposeAsAction ?? false"
-              (RecordOpenRequested)="OnOpenInvocationRecord($event)">
-            </mj-agent-invocations>
-          </div>
-        } @else {
+        <div class="wf-studio-workspace" [hidden]="StudioTab === 'runs'">
+          <as-split direction="horizontal" unit="percent">
+            <as-split-area [size]="AgentManagerOpen ? 68 : 100" [minSize]="30">
+              @for (key of [studioWf.ID || DraftArtifactID || 'new']; track key) {
+                <mj-workflow-studio [Provider]="ProviderToUse" [AgentID]="studioWf.ID || null"
+                  [ArtifactID]="DraftArtifactID" [InitialName]="NewDraft?.Name || ''"
+                  [InitialBrief]="NewDraft?.Description || ''" [InitialGraph]="NewDraft?.Draft || null"
+                  [AgentManagerOpen]="AgentManagerOpen" [StartPreview]="StartPreview"
+                  (ContextChanged)="OnContext($event)" (AskAgentManagerRequested)="ToggleManager()"
+                  (RecordOpenRequested)="OnOpenInvocationRecord($event)" (RunLiveRequested)="RunPublished($event)"
+                  (ConnectAccountRequested)="ConnectAccount($event)" (DraftPublished)="OnPublished($event)"
+                  (CloseRequested)="OnBackToCatalog()" />
+              }
+            </as-split-area>
+            <as-split-area [size]="AgentManagerOpen ? 32 : 0" [visible]="AgentManagerOpen" [minSize]="22">
+              @if (AgentManagerOpen) {
+                <aside class="wf-manager" aria-label="Agent Manager">
+                  <header>
+                    <strong><i class="fa-solid fa-wand-magic-sparkles"></i> Agent Manager</strong>
+                    <button mjButton variant="icon" aria-label="Close Agent Manager" (click)="ToggleManager()"><i class="fa-solid fa-xmark"></i></button>
+                  </header>
+                  @if (ManagerError) {
+                    <mj-alert Variant="warning" [Message]="ManagerError"></mj-alert>
+                  } @else if (AgentManagerID && Context?.VersionID && ProviderToUse.CurrentUser) {
+                    <mj-conversation-chat-area
+                      [Provider]="ProviderToUse" [EnvironmentId]="EnvironmentID" [CurrentUser]="ProviderToUse.CurrentUser"
+                      [AllowedAgentIDs]="AgentManagerID ? [AgentManagerID] : null" [defaultAgentId]="AgentManagerID"
+                      [Conversation]="ChatConversation" [ConversationId]="ChatConversation?.ID || null" [IsNewConversation]="!ChatConversation"
+                      [ComposerDraft]="ComposerBrief" (ComposerDraftConsumed)="ComposerBrief = null"
+                      [PendingAttachments]="ChatAttachments" [PendingMessage]="ChatPendingMessage"
+                      [SuppressNewConversationEmptyState]="false" [OverlayMode]="true" [ShowSuggestedPrompts]="false"
+                      [AllowMentions]="false" [AllowRealtime]="false"
+                      [ShowExportButton]="false" [ShowShareButton]="false" [ShowArtifactIndicator]="false"
+                      [ShowAgentPicker]="false" [ShowAgentModePicker]="false" [appContext]="ChatContext"
+                      [LinkedEntityId]="ArtifactEntityID" [LinkedRecordId]="Context!.ArtifactID"
+                      [EmptyStateGreeting]="NewDraft?.Description ? 'Review your brief, then send it to Agent Manager.' : 'What should we change in this workflow?'"
+                      (ConversationCreated)="ChatCreated($event)" (PendingMessageConsumed)="ClearPending()"
+                      (AfterAgentTurn)="RefreshDraft()" />
+                  } @else { <mj-loading text="Opening Agent Manager…" /> }
+                </aside>
+              }
+            </as-split-area>
+          </as-split>
+        </div>
+        @if (StudioTab === 'runs') {
           <div class="wf-studio-runs-pane">
             @if (StudioRunsLoading) {
               <mj-loading text="Loading runs..."></mj-loading>
@@ -93,14 +67,14 @@
                 <mj-empty-state
                   Icon="fa-solid fa-timeline"
                   Title="No runs yet for this workflow"
-                  Message="Click Run Workflow or Debug above to launch a run and watch every step live.">
+                  Message="Run the published workflow to inspect a live run, or preview draft steps safely.">
                 </mj-empty-state>
                 <div class="wf-studio-runs-empty-cta">
                   <button mjButton variant="primary" size="sm" (click)="OnRunWorkflow(studioWf)">
-                    <i class="fa-solid fa-play" aria-hidden="true"></i> Run Workflow
+                    <i class="fa-solid fa-play" aria-hidden="true"></i> Run live
                   </button>
                   <button mjButton variant="secondary" size="sm" (click)="OnDebugWorkflow(studioWf)">
-                    <i class="fa-solid fa-bug" aria-hidden="true"></i> Debug
+                    <i class="fa-solid fa-flask" aria-hidden="true"></i> Preview
                   </button>
                 </div>
               </div>
@@ -155,7 +129,7 @@
     <mj-page-header
       Title="Workflows"
       Icon="fa-solid fa-diagram-project"
-      Subtitle="Repeatable pathways that always follow the same route.">
+      Subtitle="Build workflows, review decisions and monitor runs.">
 
       <div meta>
         @if (!IsLoading && !IsCreating) {
@@ -195,6 +169,21 @@
 
       @if (!IsCreating) {
         <div toolbar>
+          @if (SidebarCollapsed) {
+            <button mjButton variant="flat" size="sm" aria-label="Show folders sidebar" title="Show folders" (click)="OnToggleSidebar()">
+              <i class="fa-solid fa-angles-right" aria-hidden="true"></i>
+              {{ SelectedFolder === 'all' ? 'Folders' : 'Folders · ' + ActiveFolderLabel }}
+            </button>
+          }
+
+          @if (SelectedFolder !== 'all') {
+            <span class="wf-active-folder-chip">
+              <i class="fa-solid fa-folder-open" aria-hidden="true"></i>
+              {{ ActiveFolderLabel }}
+              <button type="button" class="wf-active-folder-clear" aria-label="Clear folder filter" (click)="OnSelectFolder('all')">×</button>
+            </span>
+          }
+
           <mj-page-search
             [Value]="SearchText"
             Placeholder="Search workflows..."
@@ -212,6 +201,21 @@
               (Reset)="OnResetFilters()">
             </mj-filter-panel>
           </mj-filter-popover>
+
+          <div class="wf-sort-control">
+            <label class="wf-sr-only" for="wf-catalog-sort">Sort workflows</label>
+            <select id="wf-catalog-sort" class="wf-select" [ngModel]="SortBy" (ngModelChange)="OnSortByChange($event)">
+              @for (opt of SortOptions; track opt.Value) {
+                <option [value]="opt.Value">{{ opt.Label }}</option>
+              }
+            </select>
+            <button type="button" class="wf-sort-dir-btn"
+              [attr.aria-label]="SortDesc ? 'Sort descending' : 'Sort ascending'"
+              [title]="SortDesc ? 'Descending' : 'Ascending'"
+              (click)="OnToggleSortDirection()">
+              <i class="fa-solid" [class.fa-arrow-down-wide-short]="SortDesc" [class.fa-arrow-up-short-wide]="!SortDesc" aria-hidden="true"></i>
+            </button>
+          </div>
 
           <div class="wf-toolbar-spacer"></div>
 
@@ -243,245 +247,346 @@
       } @else if (LoadError) {
         <mj-alert Variant="error" [Message]="LoadError"></mj-alert>
       } @else {
-        @if (PendingDecisions.length > 0) {
-          <section class="wf-inbox" aria-label="Needs your decision">
-            <div class="wf-inbox-head">
-              <div class="wf-inbox-title">
-                <i class="fa-solid fa-user-check" aria-hidden="true"></i>
-                <span>Needs Your Decision</span>
-                <span class="wf-inbox-count">{{ PendingDecisions.length }}</span>
-              </div>
-              <span class="wf-inbox-sub">Paused at a person step waiting for approval or input.</span>
-            </div>
-            <div class="wf-inbox-items">
-              @for (dec of PendingDecisions; track dec.TaskID) {
-                <button type="button" class="wf-inbox-card" (click)="OnReviewPendingDecision(dec)">
-                  <div class="wf-inbox-card-main">
-                    <span class="wf-inbox-step">{{ dec.StepName }}</span>
-                    <span class="wf-inbox-wf">{{ dec.WorkflowName }}</span>
-                  </div>
-                  <span class="wf-inbox-cta">
-                    Review <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
-                  </span>
-                </button>
-              }
-            </div>
-          </section>
-        }
-
-        @if (Workflows.length === 0) {
-          <mj-empty-state
-            Icon="fa-solid fa-diagram-project"
-            Title="No workflows yet"
-            Message="A workflow runs the same steps the same way every time. Describe what you want done and we will draft it.">
-          </mj-empty-state>
-        } @else if (FilteredWorkflows.length === 0) {
-          <mj-empty-state
-            Icon="fa-solid fa-filter"
-            Title="No matching workflows"
-            Message="Try clearing your search or filter criteria.">
-          </mj-empty-state>
-        } @else if (ViewMode === 'blueprints') {
-          <div class="wf-blueprints-grid">
-            @for (item of FilteredWorkflows; track item.ID) {
-              <article class="wf-bp-card"
-                       tabindex="0"
-                       role="button"
-                       (click)="OnOpenWorkflow(item)"
-                       (keydown.enter)="OnOpenWorkflow(item)">
-                <div class="wf-bp-preview">
-                  @if (item.BlueprintSvg && item.BlueprintSvg.Steps.length > 0) {
-                    <svg class="wf-bp-svg" [attr.viewBox]="item.BlueprintSvg.ViewBox" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-                      @for (pathLine of item.BlueprintSvg.Paths; track pathLine.ID) {
-                        <path class="wf-bp-edge" [attr.d]="pathLine.PathD"></path>
-                      }
-                      @for (stepRect of item.BlueprintSvg.Steps; track stepRect.ID) {
-                        <rect
-                          class="wf-bp-step"
-                          [attr.data-kind]="stepRect.Kind"
-                          [class.wf-bp-step--loop]="stepRect.IsLoop"
-                          [attr.x]="stepRect.X"
-                          [attr.y]="stepRect.Y"
-                          [attr.width]="stepRect.Width"
-                          [attr.height]="stepRect.Height"
-                          rx="4"
-                          ry="4">
-                        </rect>
-                      }
-                    </svg>
-                  } @else {
-                    <div class="wf-bp-empty-preview">
-                      <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
-                      <span>No steps yet</span>
-                    </div>
-                  }
-                  <span class="wf-status-pill wf-bp-status" [attr.data-status]="item.Status">{{ item.Status }}</span>
+        <as-split class="wf-catalog-split" direction="horizontal" unit="percent" [gutterSize]="6" [gutterDblClickDuration]="300"
+                  [disabled]="SidebarCollapsed" (dragEnd)="OnSidebarSplitDragEnd($event.sizes)" (gutterDblClick)="OnResetSidebarSplit()">
+          <as-split-area [size]="SidebarCollapsed ? 0 : SidebarWidthPct" [minSize]="14" [maxSize]="38" [visible]="!SidebarCollapsed">
+            @if (!SidebarCollapsed) {
+              <aside class="wf-sidebar" aria-label="Workflow folders and categories">
+                <div class="wf-sidebar-head">
+                  <span class="wf-sidebar-title">Folders</span>
+                  <button type="button" class="wf-sidebar-collapse-btn" aria-label="Collapse sidebar" title="Collapse sidebar" (click)="OnToggleSidebar()">
+                    <i class="fa-solid fa-angles-left" aria-hidden="true"></i>
+                  </button>
                 </div>
 
-                <div class="wf-bp-body">
-                  <div class="wf-bp-title-row">
-                    <span class="wf-bp-icon">
-                      <i [ngClass]="item.IconClass || 'fa-solid fa-diagram-project'" aria-hidden="true"></i>
-                    </span>
-                    <span class="wf-bp-name">{{ item.Name }}</span>
-                  </div>
-                  @if (item.Description) {
-                    <p class="wf-bp-desc">{{ item.Description }}</p>
-                  }
-
-                  <div class="wf-bp-tags">
-                    <span class="wf-trigger-pill">
-                      <i class="fa-solid" [class.fa-clock]="item.TriggerKind === 'schedule'"
-                         [class.fa-bolt]="item.TriggerKind === 'event'"
-                         [class.fa-hand-pointer]="item.TriggerKind !== 'schedule' && item.TriggerKind !== 'event'"
-                         aria-hidden="true"></i>
-                      {{ item.TriggerSummary }}
-                    </span>
-                    <span class="wf-cap-pill">{{ item.StepCount ?? 0 }} {{ (item.StepCount ?? 0) === 1 ? 'step' : 'steps' }}</span>
-                    @if (item.HasHumanStep) {
-                      <span class="wf-cap-pill wf-cap-pill--human">
-                        <i class="fa-solid fa-user-check" aria-hidden="true"></i> Person
-                      </span>
-                    }
-                    @if (item.HasLoop) {
-                      <span class="wf-cap-pill wf-cap-pill--loop">
-                        <i class="fa-solid fa-repeat" aria-hidden="true"></i> Loop
-                      </span>
-                    }
-                  </div>
-                </div>
-
-                <div class="wf-bp-foot">
-                  <div class="wf-bp-foot-left">
-                    <div class="wf-spark" [attr.aria-label]="'Recent runs for ' + item.Name">
-                      @if (item.RecentBars && item.RecentBars.length > 0) {
-                        @for (bar of item.RecentBars; track bar.ID) {
-                          <span class="wf-spark-bar"
-                                [attr.data-status]="bar.Status"
-                                [style.height.%]="bar.HeightPct"
-                                [title]="bar.Tooltip"></span>
-                        }
-                      } @else {
-                        <span class="wf-spark-none">No runs yet</span>
-                      }
-                    </div>
-                    <div class="wf-bp-metrics">
-                      @if (item.HealthPercent != null) {
-                        <span class="wf-metric-ok">{{ item.HealthPercent }}%</span>
-                      }
-                      @if (item.P50Duration && item.P50Duration !== '—') {
-                        <span class="wf-metric-dur">p50 {{ item.P50Duration }}</span>
-                      }
-                    </div>
-                  </div>
-                  <div class="wf-bp-actions">
-                    <button type="button"
-                            class="wf-card-action wf-card-action--run"
-                            title="Run workflow"
-                            [attr.aria-label]="'Run ' + item.Name"
-                            (click)="OnRunWorkflow(item, $event)">
-                      <i class="fa-solid fa-play" aria-hidden="true"></i> Run
+                @let summary = FolderSummary;
+                <nav class="wf-sidebar-nav">
+                  <div class="wf-sidebar-group">
+                    <button type="button" class="wf-folder-item"
+                            [class.wf-folder-item--active]="SelectedFolder === 'all'"
+                            (click)="OnSelectFolder('all')">
+                      <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+                      <span class="wf-folder-label">All Workflows</span>
+                      <span class="wf-folder-count">{{ summary.All }}</span>
                     </button>
-                    <button type="button"
-                            class="wf-card-action wf-card-action--debug"
-                            title="Debug workflow (start paused)"
-                            [attr.aria-label]="'Debug ' + item.Name"
-                            (click)="OnDebugWorkflow(item, $event)">
-                      <i class="fa-solid fa-bug" aria-hidden="true"></i> Debug
+                    <button type="button" class="wf-folder-item"
+                            [class.wf-folder-item--active]="SelectedFolder === 'status:Active'"
+                            (click)="OnSelectFolder('status:Active')">
+                      <i class="fa-solid fa-circle-check wf-folder-icon--active" aria-hidden="true"></i>
+                      <span class="wf-folder-label">Active</span>
+                      <span class="wf-folder-count">{{ summary.Active }}</span>
+                    </button>
+                    <button type="button" class="wf-folder-item"
+                            [class.wf-folder-item--active]="SelectedFolder === 'status:Drafts'"
+                            (click)="OnSelectFolder('status:Drafts')">
+                      <i class="fa-solid fa-file-pen wf-folder-icon--draft" aria-hidden="true"></i>
+                      <span class="wf-folder-label">Drafts</span>
+                      <span class="wf-folder-count">{{ summary.Drafts }}</span>
+                    </button>
+                    <button type="button" class="wf-folder-item"
+                            [class.wf-folder-item--active]="SelectedFolder === 'status:Disabled'"
+                            (click)="OnSelectFolder('status:Disabled')">
+                      <i class="fa-solid fa-circle-pause wf-folder-icon--muted" aria-hidden="true"></i>
+                      <span class="wf-folder-label">Disabled</span>
+                      <span class="wf-folder-count">{{ summary.Disabled }}</span>
                     </button>
                   </div>
-                </div>
-              </article>
+
+                  @if (summary.Categories.length > 0 || summary.Uncategorized > 0) {
+                    <div class="wf-sidebar-section-label">Categories</div>
+                    <div class="wf-sidebar-group">
+                      @for (cat of summary.Categories; track cat.ID) {
+                        <button type="button" class="wf-folder-item"
+                                [style.padding-inline-start.px]="12 + cat.Depth * 14"
+                                [class.wf-folder-item--active]="SelectedFolder === 'category:' + cat.ID"
+                                (click)="OnSelectFolder('category:' + cat.ID)">
+                          <i class="fa-solid fa-folder" aria-hidden="true"></i>
+                          <span class="wf-folder-label">{{ cat.Name }}</span>
+                          <span class="wf-folder-count">{{ cat.Count }}</span>
+                        </button>
+                      }
+                      @if (summary.Uncategorized > 0) {
+                        <button type="button" class="wf-folder-item"
+                                [class.wf-folder-item--active]="SelectedFolder === 'category:uncategorized'"
+                                (click)="OnSelectFolder('category:uncategorized')">
+                          <i class="fa-regular fa-folder" aria-hidden="true"></i>
+                          <span class="wf-folder-label">Uncategorized</span>
+                          <span class="wf-folder-count">{{ summary.Uncategorized }}</span>
+                        </button>
+                      }
+                    </div>
+                  }
+                </nav>
+              </aside>
             }
-          </div>
-        } @else {
-          <div class="wf-table-wrap">
-            <table class="wf-ops-table">
-              <thead>
-                <tr>
-                  <th>Workflow</th>
-                  <th>Steps</th>
-                  <th>Starts By</th>
-                  <th>Last 10 Runs</th>
-                  <th>Health</th>
-                  <th>p50</th>
-                  <th>Status</th>
-                  <th class="wf-ops-actions-col">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                @for (item of FilteredWorkflows; track item.ID) {
-                  <tr class="wf-ops-row" (click)="OnOpenWorkflow(item)" tabindex="0" (keydown.enter)="OnOpenWorkflow(item)">
-                    <td>
-                      <div class="wf-ops-name-cell">
-                        <span class="wf-bp-icon wf-bp-icon--sm">
-                          <i [ngClass]="item.IconClass || 'fa-solid fa-diagram-project'" aria-hidden="true"></i>
+          </as-split-area>
+
+          <as-split-area [size]="SidebarCollapsed ? 100 : (100 - SidebarWidthPct)" [minSize]="50">
+            <div class="wf-catalog-main">
+              @if (PendingDecisions.length > 0) {
+                <section class="wf-inbox" aria-label="Needs your decision">
+                  <div class="wf-inbox-head">
+                    <div class="wf-inbox-title">
+                      <i class="fa-solid fa-user-check" aria-hidden="true"></i>
+                      <span>Needs Your Decision</span>
+                      <span class="wf-inbox-count">{{ PendingDecisions.length }}</span>
+                    </div>
+                    <span class="wf-inbox-sub">Paused at a person step waiting for approval or input.</span>
+                  </div>
+                  <div class="wf-inbox-items">
+                    @for (dec of PendingDecisions; track dec.TaskID) {
+                      <button type="button" class="wf-inbox-card" (click)="OnReviewPendingDecision(dec)">
+                        <div class="wf-inbox-card-main">
+                          <span class="wf-inbox-step">{{ dec.StepName }}</span>
+                          <span class="wf-inbox-wf">{{ dec.WorkflowName }}</span>
+                        </div>
+                        <span class="wf-inbox-cta">
+                          Review <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
                         </span>
-                        <div class="wf-ops-name-copy">
-                          <span class="wf-ops-name">{{ item.Name }}</span>
-                          @if (item.Description) {
-                            <span class="wf-ops-desc">{{ item.Description }}</span>
+                      </button>
+                    }
+                  </div>
+                </section>
+              }
+
+              @if (Workflows.length === 0) {
+                <mj-empty-state
+                  Icon="fa-solid fa-diagram-project"
+                  Title="No workflows yet"
+                  Message="A workflow runs the same steps the same way every time. Click Create Workflow to describe what you want done.">
+                </mj-empty-state>
+              } @else if (FilteredWorkflows.length === 0) {
+                <div class="wf-empty-with-action">
+                  <mj-empty-state
+                    Icon="fa-solid fa-filter"
+                    Title="No matching workflows"
+                    Message="No workflows match the selected folder or filters.">
+                  </mj-empty-state>
+                  <button mjButton variant="outline" size="sm" (click)="OnResetFilters()">
+                    <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Clear filters
+                  </button>
+                </div>
+              } @else if (ViewMode === 'blueprints') {
+                <div class="wf-blueprints-grid">
+                  @for (item of FilteredWorkflows; track item.ID) {
+                    <article class="wf-bp-card"
+                             tabindex="0"
+                             role="button"
+                             (click)="OnOpenWorkflow(item)"
+                             (keydown.enter)="OnOpenWorkflow(item)">
+                      <div class="wf-bp-preview">
+                        @if (item.BlueprintSvg && item.BlueprintSvg.Steps.length > 0) {
+                          <svg class="wf-bp-svg" [attr.viewBox]="item.BlueprintSvg.ViewBox" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+                            @for (pathLine of item.BlueprintSvg.Paths; track pathLine.ID) {
+                              <path class="wf-bp-edge" [attr.d]="pathLine.PathD"></path>
+                            }
+                            @for (stepRect of item.BlueprintSvg.Steps; track stepRect.ID) {
+                              <rect
+                                class="wf-bp-step"
+                                [attr.data-kind]="stepRect.Kind"
+                                [class.wf-bp-step--loop]="stepRect.IsLoop"
+                                [attr.x]="stepRect.X"
+                                [attr.y]="stepRect.Y"
+                                [attr.width]="stepRect.Width"
+                                [attr.height]="stepRect.Height"
+                                rx="4"
+                                ry="4">
+                              </rect>
+                            }
+                          </svg>
+                        } @else {
+                          <div class="wf-bp-empty-preview">
+                            <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
+                            <span>No steps yet</span>
+                          </div>
+                        }
+                        <span class="wf-status-pill wf-bp-status" [attr.data-status]="item.Status">{{ item.Status }}</span>
+                      </div>
+
+                      <div class="wf-bp-body">
+                        <div class="wf-bp-title-row">
+                          <span class="wf-bp-icon">
+                            <i [ngClass]="item.IconClass || 'fa-solid fa-diagram-project'" aria-hidden="true"></i>
+                          </span>
+                          <span class="wf-bp-name">{{ item.Name }}</span>
+                        </div>
+                        @if (item.Description) {
+                          <p class="wf-bp-desc">{{ item.Description }}</p>
+                        }
+
+                        <div class="wf-bp-tags">
+                          @if (item.CategoryName) {
+                            <span class="wf-cat-pill">
+                              <i class="fa-solid fa-folder" aria-hidden="true"></i> {{ item.CategoryName }}
+                            </span>
+                          }
+                          <span class="wf-trigger-pill">
+                            <i class="fa-solid" [class.fa-clock]="item.TriggerKind === 'schedule'"
+                               [class.fa-bolt]="item.TriggerKind === 'event'"
+                               [class.fa-hand-pointer]="item.TriggerKind !== 'schedule' && item.TriggerKind !== 'event'"
+                               aria-hidden="true"></i>
+                            {{ item.TriggerSummary }}
+                          </span>
+                          <span class="wf-cap-pill">{{ item.StepCount ?? 0 }} {{ (item.StepCount ?? 0) === 1 ? 'step' : 'steps' }}</span>
+                          @if (item.HasHumanStep) {
+                            <span class="wf-cap-pill wf-cap-pill--human">
+                              <i class="fa-solid fa-user-check" aria-hidden="true"></i> Person
+                            </span>
+                          }
+                          @if (item.HasLoop) {
+                            <span class="wf-cap-pill wf-cap-pill--loop">
+                              <i class="fa-solid fa-repeat" aria-hidden="true"></i> Loop
+                            </span>
                           }
                         </div>
                       </div>
-                    </td>
-                    <td class="wf-ops-num">
-                      <span>{{ item.StepCount ?? 0 }}</span>
-                      @if (item.HasHumanStep) {
-                        <i class="fa-solid fa-user-check wf-ops-flag" title="Includes Person step" aria-hidden="true"></i>
-                      }
-                      @if (item.HasLoop) {
-                        <i class="fa-solid fa-repeat wf-ops-flag" title="Includes Loop" aria-hidden="true"></i>
-                      }
-                    </td>
-                    <td>
-                      <span class="wf-trigger-pill">{{ item.TriggerSummary }}</span>
-                    </td>
-                    <td>
-                      <div class="wf-spark wf-spark--table">
-                        @if (item.RecentBars && item.RecentBars.length > 0) {
-                          @for (bar of item.RecentBars; track bar.ID) {
-                            <span class="wf-spark-bar"
-                                  [attr.data-status]="bar.Status"
-                                  [style.height.%]="bar.HeightPct"
-                                  [title]="bar.Tooltip"></span>
+
+                      <div class="wf-bp-foot">
+                        <div class="wf-bp-foot-left">
+                          <div class="wf-spark" [attr.aria-label]="'Recent runs for ' + item.Name">
+                            @if (item.RecentBars && item.RecentBars.length > 0) {
+                              @for (bar of item.RecentBars; track bar.ID) {
+                                <span class="wf-spark-bar"
+                                      [attr.data-status]="bar.Status"
+                                      [style.height.%]="bar.HeightPct"
+                                      [title]="bar.Tooltip"></span>
+                              }
+                            } @else {
+                              <span class="wf-spark-none">No runs yet</span>
+                            }
+                          </div>
+                          <div class="wf-bp-metrics">
+                            @if (item.HealthPercent != null) {
+                              <span class="wf-metric-ok">{{ item.HealthPercent }}%</span>
+                            }
+                            @if (item.P50Duration && item.P50Duration !== '—') {
+                              <span class="wf-metric-dur">p50 {{ item.P50Duration }}</span>
+                            }
+                          </div>
+                        </div>
+                        <div class="wf-bp-actions">
+                          @if (!item.IsUnpublishedDraft) {
+                            <button type="button"
+                                    class="wf-card-action wf-card-action--run"
+                                    title="Run published workflow"
+                                    [attr.aria-label]="'Run live ' + item.Name"
+                                    (click)="OnRunWorkflow(item, $event)">
+                              <i class="fa-solid fa-play" aria-hidden="true"></i> Run live
+                            </button>
                           }
-                        } @else {
-                          <span class="wf-spark-none">—</span>
-                        }
+                          <button type="button"
+                                  class="wf-card-action wf-card-action--debug"
+                                  title="Preview this draft"
+                                  [attr.aria-label]="'Preview ' + item.Name"
+                                  (click)="OnDebugWorkflow(item, $event)">
+                            <i class="fa-solid fa-flask" aria-hidden="true"></i> Preview
+                          </button>
+                        </div>
                       </div>
-                    </td>
-                    <td class="wf-ops-num">
-                      {{ item.HealthPercent != null ? item.HealthPercent + '%' : '—' }}
-                    </td>
-                    <td class="wf-ops-num">{{ item.P50Duration || '—' }}</td>
-                    <td>
-                      <span class="wf-status-pill" [attr.data-status]="item.Status">{{ item.Status }}</span>
-                    </td>
-                    <td class="wf-ops-actions-cell">
-                      <div class="wf-bp-actions">
-                        <button type="button"
-                                class="wf-card-action wf-card-action--run"
-                                title="Run workflow"
-                                [attr.aria-label]="'Run ' + item.Name"
-                                (click)="OnRunWorkflow(item, $event)">
-                          <i class="fa-solid fa-play" aria-hidden="true"></i> Run
-                        </button>
-                        <button type="button"
-                                class="wf-card-action wf-card-action--debug"
-                                title="Debug workflow (start paused)"
-                                [attr.aria-label]="'Debug ' + item.Name"
-                                (click)="OnDebugWorkflow(item, $event)">
-                          <i class="fa-solid fa-bug" aria-hidden="true"></i> Debug
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-          </div>
-        }
+                    </article>
+                  }
+                </div>
+              } @else {
+                <div class="wf-table-wrap">
+                  <table class="wf-ops-table">
+                    <thead>
+                      <tr>
+                        <th>Workflow</th>
+                        <th>Category</th>
+                        <th>Steps</th>
+                        <th>Starts By</th>
+                        <th>Last 10 Runs</th>
+                        <th>Health</th>
+                        <th>p50</th>
+                        <th>Status</th>
+                        <th class="wf-ops-actions-col">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (item of FilteredWorkflows; track item.ID) {
+                        <tr class="wf-ops-row" (click)="OnOpenWorkflow(item)" tabindex="0" (keydown.enter)="OnOpenWorkflow(item)">
+                          <td>
+                            <div class="wf-ops-name-cell">
+                              <span class="wf-bp-icon wf-bp-icon--sm">
+                                <i [ngClass]="item.IconClass || 'fa-solid fa-diagram-project'" aria-hidden="true"></i>
+                              </span>
+                              <div class="wf-ops-name-copy">
+                                <span class="wf-ops-name">{{ item.Name }}</span>
+                                @if (item.Description) {
+                                  <span class="wf-ops-desc">{{ item.Description }}</span>
+                                }
+                              </div>
+                            </div>
+                          </td>
+                          <td>
+                            @if (item.CategoryName) {
+                              <span class="wf-cat-pill"><i class="fa-solid fa-folder" aria-hidden="true"></i> {{ item.CategoryName }}</span>
+                            } @else {
+                              <span class="wf-spark-none">—</span>
+                            }
+                          </td>
+                          <td class="wf-ops-num">
+                            <span>{{ item.StepCount ?? 0 }}</span>
+                            @if (item.HasHumanStep) {
+                              <i class="fa-solid fa-user-check wf-ops-flag" title="Includes Person step" aria-hidden="true"></i>
+                            }
+                            @if (item.HasLoop) {
+                              <i class="fa-solid fa-repeat wf-ops-flag" title="Includes Loop" aria-hidden="true"></i>
+                            }
+                          </td>
+                          <td>
+                            <span class="wf-trigger-pill">{{ item.TriggerSummary }}</span>
+                          </td>
+                          <td>
+                            <div class="wf-spark wf-spark--table">
+                              @if (item.RecentBars && item.RecentBars.length > 0) {
+                                @for (bar of item.RecentBars; track bar.ID) {
+                                  <span class="wf-spark-bar"
+                                        [attr.data-status]="bar.Status"
+                                        [style.height.%]="bar.HeightPct"
+                                        [title]="bar.Tooltip"></span>
+                                }
+                              } @else {
+                                <span class="wf-spark-none">—</span>
+                              }
+                            </div>
+                          </td>
+                          <td class="wf-ops-num">
+                            {{ item.HealthPercent != null ? item.HealthPercent + '%' : '—' }}
+                          </td>
+                          <td class="wf-ops-num">{{ item.P50Duration || '—' }}</td>
+                          <td>
+                            <span class="wf-status-pill" [attr.data-status]="item.Status">{{ item.Status }}</span>
+                          </td>
+                          <td class="wf-ops-actions-cell">
+                            <div class="wf-bp-actions">
+                              @if (!item.IsUnpublishedDraft) {
+                                <button type="button"
+                                        class="wf-card-action wf-card-action--run"
+                                        title="Run published workflow"
+                                        [attr.aria-label]="'Run live ' + item.Name"
+                                        (click)="OnRunWorkflow(item, $event)">
+                                  <i class="fa-solid fa-play" aria-hidden="true"></i> Run live
+                                </button>
+                              }
+                              <button type="button"
+                                      class="wf-card-action wf-card-action--debug"
+                                      title="Preview this draft"
+                                      [attr.aria-label]="'Preview ' + item.Name"
+                                      (click)="OnDebugWorkflow(item, $event)">
+                                <i class="fa-solid fa-flask" aria-hidden="true"></i> Preview
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              }
+            </div>
+          </as-split-area>
+        </as-split>
       }
     </mj-page-body>
   }

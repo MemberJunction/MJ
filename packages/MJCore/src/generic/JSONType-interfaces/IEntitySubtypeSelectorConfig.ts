@@ -92,6 +92,23 @@ export interface IEntitySubtypeSelectorConfig {
     AutoEnsureOnSave?: boolean;
 
     /**
+     * When `true`, marks this disjoint IS-A parent as a required-subtype ("kind-of-thing" / "Product-style")
+     * family:
+     * - Whenever the selector resolves to a subtype entity, `BaseEntity.Save()` requires that subtype row
+     *   to be attached before saving (records whose selector resolves to `null`, such as a plain Chat
+     *   conversation with no `ExtensionEntity`, remain valid bare parent rows unless a subclass overrides
+     *   `ValidateRequiredSubtype` to forbid `null`).
+     * - Deleting a child directly also deletes its parent in the same transaction (unlike the default
+     *   role model, where deleting a child leaves the parent intact).
+     * - When combined with {@link FoldIntoForm}, the folded subtype section flags a missing subtype
+     *   whenever the selector resolves to an entity that is not attached.
+     *
+     * Valid only on a disjoint parent (`IsParentType === true`, `AllowMultipleSubtypes === false`)
+     * with a non-empty {@link Path}. Defaults to `false`.
+     */
+    RequireResolvedSubtype?: boolean;
+
+    /**
      * Controls what happens when a saved record's selector resolves to a different child entity than
      * its existing child row (or resolves to `null` when a child row already exists).
      *

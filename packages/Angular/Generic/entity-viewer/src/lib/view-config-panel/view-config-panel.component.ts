@@ -32,6 +32,11 @@ import {
   type ViewTypeConfiguration
 } from '@memberjunction/viewing-core';
 import {
+  GridViewPropSheetComponent,
+  HasSeenMasterDetailDiscovery,
+  OnMasterDetailDiscoverySeen,
+} from '../view-types/renderers/grid-view-prop-sheet.component';
+import {
   BaseViewConfigTabPlugin,
   BaseViewCustomPropSheet,
   BaseViewTypeDescriptor,
@@ -40,7 +45,6 @@ import {
 } from '../view-types';
 import {
   FilterFieldInfo,
-  FilterFieldType,
   FilterListOption,
   FilterRelatedOption,
   CreateEmptyFilter,
@@ -55,6 +59,7 @@ import {
 } from '@memberjunction/core';
 import { ViewConfigSummary } from '../types';
 import { StagedViewPermissionGrant, ViewSharingPanelComponent } from './view-sharing-panel/view-sharing-panel.component';
+import { BuildFilterFields, CollectFilterFieldNames } from '../utils/filter-fields.util';
 
 /**
  * Column configuration for the view (internal use)
@@ -234,6 +239,8 @@ interface MountedDynamicHost {
 })
 export class ViewConfigPanelComponent extends BaseAngularComponent implements OnInit, OnChanges, OnDestroy {
   private _isDestroyed = false;
+  private masterDetailDiscoverySeen = false;
+  private unsubscribeDiscoverySeen: (() => void) | null = null;
 
   /**
    * The entity being viewed
@@ -587,6 +594,8 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
 
   ngOnDestroy(): void {
     this._isDestroyed = true;
+    this.unsubscribeDiscoverySeen?.();
+    this.unsubscribeDiscoverySeen = null;
     this.destroyAllDynamicMounts();
   }
 
@@ -646,6 +655,11 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   }
 
   ngOnInit(): void {
+    this.masterDetailDiscoverySeen = HasSeenMasterDetailDiscovery();
+    this.unsubscribeDiscoverySeen = OnMasterDetailDiscoverySeen(() => {
+      this.masterDetailDiscoverySeen = true;
+      this.cdr.markForCheck();
+    });
     this.loadSavedStudioPreferences();
     this.initializeFromEntity();
     if (this.IsOpen && !this.userManuallySelectedTab) {
@@ -1067,18 +1081,35 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       activeRow.Descriptor.Name === 'GridViewType' ||
       (!activeRow.Descriptor.PropSheetComponent && !activeRow.ViewType.PropertySheetDriverClass);
 
+    const hasTypeSettings = this.resolveTypeSettingsComponent() !== null;
     const defaultTabs: ViewConfigTabEntry[] = isGridLike
-      ? ['view-type', 'columns', 'filters', 'sorting', 'aggregates', 'sharing', 'properties']
+      ? (hasTypeSettings
+          ? ['view-type', 'columns', 'type-settings', 'filters', 'sorting', 'aggregates', 'sharing', 'properties']
+          : ['view-type', 'columns', 'filters', 'sorting', 'aggregates', 'sharing', 'properties'])
       : ['view-type', 'type-settings', 'filters', 'sharing', 'properties'];
+
+    const resolvedTabs: ViewConfigTabEntry[] =
+      parsed?.PropSheetTabs && parsed.PropSheetTabs.length > 0 ? [...parsed.PropSheetTabs] : [...defaultTabs];
+    const isBuiltInGridSheet = activeRow?.Descriptor.PropSheetComponent === GridViewPropSheetComponent;
+    if (isGridLike && isBuiltInGridSheet && !resolvedTabs.includes('type-settings')) {
+      const colsIdx = resolvedTabs.indexOf('columns');
+      if (colsIdx >= 0) {
+        resolvedTabs.splice(colsIdx + 1, 0, 'type-settings');
+      } else {
+        resolvedTabs.push('type-settings');
+      }
+    }
 
     const defaultTab = isGridLike ? 'columns' : 'type-settings';
     const displayName = activeRow?.ViewType.DisplayName || activeRow?.Descriptor.DisplayName || 'View';
-    const defaultLabel = isGridLike ? 'Display Settings' : `${displayName} Settings`;
-    const defaultIcon = activeRow?.ViewType.Icon || activeRow?.Descriptor.Icon || 'fa-solid fa-sliders';
+    const defaultLabel = isGridLike ? 'Row Expansion' : `${displayName} Settings`;
+    const defaultIcon = isGridLike
+      ? 'fa-solid fa-layer-group'
+      : (activeRow?.ViewType.Icon || activeRow?.Descriptor.Icon || 'fa-solid fa-sliders');
 
     return {
       PropertySheetMode: parsed?.PropertySheetMode === 'custom' ? 'custom' : 'unified',
-      PropSheetTabs: parsed?.PropSheetTabs && parsed.PropSheetTabs.length > 0 ? parsed.PropSheetTabs : defaultTabs,
+      PropSheetTabs: resolvedTabs,
       DefaultPropSheetTab: parsed?.DefaultPropSheetTab || defaultTab,
       TypeSettingsTabLabel: parsed?.TypeSettingsTabLabel || defaultLabel,
       TypeSettingsTabIcon: parsed?.TypeSettingsTabIcon || defaultIcon,
@@ -1140,6 +1171,13 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   /** True when the active ViewType has a resolvable Mode B `'type-settings'` component. */
   get HasTypeSettingsComponent(): boolean {
     return this.resolveTypeSettingsComponent() !== null;
+  }
+
+  /** True when the Grid Row Expansion tab should display its first-time NEW badge. */
+  get ShowMasterDetailDiscoveryBadge(): boolean {
+    const activeRow = this.ActiveViewTypeRow;
+    const isGrid = !activeRow || activeRow.ViewType.DriverClass === 'GridViewType' || activeRow.Descriptor.Name === 'GridViewType';
+    return isGrid && this.HasTypeSettingsComponent && !this.masterDetailDiscoverySeen;
   }
 
   /** True when the active Mode C custom tab's `DriverClass` could not be resolved to an Angular component. */
@@ -1671,46 +1709,16 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   }
 
   /**
-   * Collect field names referenced anywhere in a CompositeFilterDescriptor
-   */
-  private collectFilterFieldNames(filter: CompositeFilterDescriptor | null | undefined, acc: Set<string> = new Set()): Set<string> {
-    if (!filter?.filters) return acc;
-    for (const item of filter.filters) {
-      if (IsCompositeFilter(item)) {
-        this.collectFilterFieldNames(item, acc);
-      } else if (IsSimpleFilter(item) && item.field) {
-        acc.add(item.field.toLowerCase());
-      }
-    }
-    return acc;
-  }
-
-  /**
    * Build filter fields from entity fields (hiding system __mj_ fields and raw sqlType badges
    * in Standard Mode unless already referenced by an active rule or Advanced Mode is enabled)
    */
   private buildFilterFields(): FilterFieldInfo[] {
     if (!this.Entity) return [];
-
-    const activeFilterFields = this.collectFilterFieldNames(this.FilterState);
-    return this.buildFieldsForEntity(this.Entity, activeFilterFields);
+    return this.buildFieldsForEntity(this.Entity, CollectFilterFieldNames(this.FilterState));
   }
 
   private buildFieldsForEntity(entity: EntityInfo, activeFilterFields?: ReadonlySet<string>): FilterFieldInfo[] {
-    return (entity.Fields ?? [])
-      .filter(f => !f.IsBinaryFieldType)
-      .filter(f => this.IsAdvancedMode || !f.Name.startsWith('__mj_') || Boolean(activeFilterFields?.has(f.Name.toLowerCase())))
-      .map(field => ({
-        name: field.Name,
-        displayName: field.DisplayNameOrName,
-        type: this.mapFieldType(field),
-        description: field.Description || undefined,
-        sqlType: this.IsAdvancedMode ? (field.Type || undefined) : undefined,
-        lookupEntityName: field.RelatedEntity || undefined,
-        valueList: field.ValueListType === 'List' && field.EntityFieldValues?.length > 0
-          ? field.EntityFieldValues.map(v => ({ value: v.Value, label: v.Value }))
-          : undefined
-      }));
+    return BuildFilterFields(entity, activeFilterFields ?? new Set<string>(), this.IsAdvancedMode);
   }
 
   /** Maximum hop depth supported in the View Config Panel relationship picker (resolved lazily per hop). */
@@ -1935,31 +1943,6 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       .catch((err) => {
         LogError(`[ViewConfigPanel] Error loading list filter options for entity '${entity.Name}':`, undefined, err);
       });
-  }
-
-  /**
-   * Map entity field type to filter field type
-   */
-  private mapFieldType(field: EntityFieldInfo): FilterFieldType {
-    // Check for lookup first - RelatedEntity is a string (entity name) if it's a lookup field
-    if (field.RelatedEntity) {
-      return 'lookup';
-    }
-
-    // Map based on SQL type
-    const sqlType = field.Type.toLowerCase();
-    if (sqlType.includes('bit') || sqlType === 'boolean') {
-      return 'boolean';
-    }
-    if (sqlType.includes('date') || sqlType.includes('time')) {
-      return 'date';
-    }
-    if (sqlType.includes('int') || sqlType.includes('decimal') ||
-        sqlType.includes('numeric') || sqlType.includes('float') ||
-        sqlType.includes('real') || sqlType.includes('money')) {
-      return 'number';
-    }
-    return 'string';
   }
 
   /**

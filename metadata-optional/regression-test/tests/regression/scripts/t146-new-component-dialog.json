@@ -3,19 +3,42 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "b8a0fd22",
-  "RecordedAt": "2026-11-13T09:14:48.182Z",
+  "RecordedAt": "2026-12-26T23:46:43.512Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "I need to go to Component Studio app. I will click on the application switcher dropdown next to the Home logo.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "A welcome tour modal is blocking the page. I will click 'Not now' to dismiss it so I can switch to the Component Studio app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will open the application switcher dropdown to find and navigate to Component Studio.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -27,7 +50,7 @@
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,14 +58,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher dialog is open. I need to switch to Component Studio. I can type 'Component Studio' into the search box or click on it directly if visible, or scroll down. 'Component Studio' ",
+      "Instruction": "The application launcher modal is open and 'Component Studio' is listed as interactive element [45]. I will click it to open the Component Studio app.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +71,13 @@
         "Target": {
           "Role": "link",
           "Name": "Component Studio",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[4]/div[31]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[40]",
           "Scope": "group:All applications",
           "BoundingBox": {
             "XMin": 217,
-            "YMin": 1178,
+            "YMin": 1358,
             "XMax": 492,
-            "YMax": 1256
+            "YMax": 1437
           }
         }
       },
@@ -71,7 +91,7 @@
       }
     },
     {
-      "Instruction": "I am on the Component Studio app in the Components section. I need to click 'New Component', verify the 'Create New Component' dialog opens showing Name field (required), Type selection card grid, Tit",
+      "Instruction": "The Component Studio Components view is loaded. I will click the 'New Component' button [15] in the left sidebar to open the 'Create New Component' dialog.",
       "UrlBefore": "http://localhost:4200/app/component-studio/Components",
       "Action": {
         "Method": "click",
@@ -84,7 +104,7 @@
           "BoundingBox": {
             "XMin": 14,
             "YMin": 114,
-            "XMax": 195,
+            "XMax": 204,
             "YMax": 158
           }
         }
@@ -96,11 +116,11 @@
       }
     },
     {
-      "Instruction": "The 'Create New Component' dialog is visible. It shows: Name field (marked with red *), Type card grid (Dashboard, Report, Chart, Form, Component), Title field, and Description field below. Currently,",
+      "Instruction": "The 'Create New Component' dialog is open, showing NAME * (required, empty), TYPE card grid (Dashboard, Report, Chart, Form, Component), TITLE, and Description (in the DOM below). The '+ Create' butto",
       "UrlBefore": "http://localhost:4200/app/component-studio/Components",
       "Action": {
         "Method": "type",
-        "Text": "Test Component",
+        "Text": "TestComponent",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
@@ -111,7 +131,7 @@
             "XMin": 408,
             "YMin": 158,
             "XMax": 872,
-            "YMax": 197
+            "YMax": 198
           }
         }
       },

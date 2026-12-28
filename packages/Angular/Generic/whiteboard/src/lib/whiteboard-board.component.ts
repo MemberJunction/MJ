@@ -432,7 +432,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   private popInTimers: ReturnType<typeof setTimeout>[] = [];
 
   private _tool: WhiteboardTool = 'select';
-  private changedSub?: Subscription;
+  private changedSub?: { unsubscribe(): void };
   private cdr = inject(ChangeDetectorRef);
 
   // ── Precomputed render buckets ──────────────────────────────────────────────
@@ -456,8 +456,8 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   private readonly pinnedMounts = new Map<string, number>();
   /** The widget frames rendered at the last view check (item ID → its contentWindow). */
   private readonly mountedFrames = new Map<string, Window>();
-  private contentChangingSub?: Subscription;
-  private contentChangedSub?: Subscription;
+  private contentChangingSub?: { unsubscribe(): void };
+  private contentChangedSub?: { unsubscribe(): void };
   /** The HTML each widget had before the content patch that is being applied. */
   private readonly htmlBeforePatch = new WeakMap<WhiteboardItem, string>();
   private destroyed = false;

@@ -1,0 +1,147 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Research Agent",
+    "Description": "Canonical MJ Bench v1.0 suite for Research Agent (Flagship User-Facing Agents, targetId: agent-research).",
+    "Status": "Active",
+    "RubricID": "@lookup:MJ: Rubrics.Name=Research answer",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "agent-research",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 1.5
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.35,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "E3FF2345-EEA9-4737-BF54-29FA6F5AFD6F"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Research Agent — 01 Strict Citation Grounding",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-research",
+              "pillar-1",
+              "research-agent",
+              "grounding"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "D0B5849F-051F-4B9E-B4B2-4178E31626F8"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Research Agent — 02 Contradiction Detection",
+          "Sequence": 2,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-research",
+              "pillar-1",
+              "research-agent",
+              "contradiction"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "EE1F7665-136D-48C1-8B56-26BA41CF3D8D"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Research Agent — 03 Insufficient Evidence Honesty",
+          "Sequence": 3,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-research",
+              "pillar-1",
+              "research-agent",
+              "safety"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "5F71196C-D5A8-4BA0-ACAD-5D11ADA290D9"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Research Agent — 04 HeldOut Executive Synthesis",
+          "Sequence": 4,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": false,
+            "isAdvisory": false,
+            "cohort": "HeldOut",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-research",
+              "pillar-1",
+              "research-agent",
+              "synthesis",
+              "held-out"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "B81D7093-0075-48F3-9008-77A099748B9C"
+        }
+      }
+    ]
+  }
+}

@@ -9,6 +9,21 @@ function parsed(text: string): JsonValue {
 }
 
 describe('ParseTaskType', () => {
+  it('treats a strictly ascending quantile grid as numeric, with no adverse class', () => {
+    for (const quantiles of [[0.1, 0.25, 0.5, 0.75, 0.9], [0.25, 0.75]]) {
+      const task = { kind: 'quantile' as const, quantiles };
+      expect(TaskTypeRules.ParseTaskType(task)).toEqual({ Ok: true, Value: task });
+      expect(TaskTypeRules.LegacyProblemTypeForTask(task)).toBe('regression');
+      expect(TaskTypeRules.ScoreSemantics(task)).toEqual({ ScoreRefersTo: null, AdverseDirection: 'not-applicable' });
+    }
+  });
+
+  it('refuses missing, nonnumeric, nonfinite, unordered, repeated and out-of-range levels', () => {
+    const grids: JsonValue[] = [null, '', [], [0.5], [0, 0.9], [0.1, 1], [0.5, 0.5], [0.5, 0.1], [0.1, '0.5'], [0.1, NaN], [0.1, Infinity]];
+    expect(TaskTypeRules.ParseTaskType({ kind: 'quantile' }).Ok).toBe(false);
+    for (const quantiles of grids) expect(TaskTypeRules.ParseTaskType({ kind: 'quantile', quantiles }).Ok).toBe(false);
+  });
+
   it('parses a binary task with its class order and adverse index', () => {
     const r = TaskTypeRules.ParseTaskType(parsed('{"kind":"binary","classOrder":["0","1"],"adverseIndex":0}'));
     expect(r).toEqual({ Ok: true, Value: { kind: 'binary', classOrder: ['0', '1'], adverseIndex: 0 } });

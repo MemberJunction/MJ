@@ -95,6 +95,9 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
    */
   @Input() ShowExportButton: boolean = true;
 
+  /** Shows a subtle pulsing discovery dot on the Configure View button for first-time Master-Detail onboarding. */
+  @Input() ShowConfigDiscoveryDot: boolean = false;
+
   /**
    * Emitted when a view is selected
    */
