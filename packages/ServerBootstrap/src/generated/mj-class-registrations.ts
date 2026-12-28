@@ -2192,7 +2192,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (266 classes)
+// @memberjunction/core-actions (271 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -2252,6 +2252,11 @@ import {
     CreateUserAction as CreateUserAction_core_actions,
     CreateUserViewAction,
     Create_Conversation_Record_Action,
+    DataGovernanceAutoMergeHighConfidenceAction,
+    DataGovernanceEvaluateDuplicateMatchesAction,
+    DataGovernanceFinalizeDuplicateReviewAction,
+    DataGovernanceRouteStewardReviewAction,
+    DataGovernanceRunDuplicateReviewWorkflowAction,
     DataMapperAction,
     DelayAction,
     DeleteDirectoryAction,
@@ -4395,6 +4400,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CreateUserAction_core_actions,
     CreateUserViewAction,
     Create_Conversation_Record_Action,
+    DataGovernanceAutoMergeHighConfidenceAction,
+    DataGovernanceEvaluateDuplicateMatchesAction,
+    DataGovernanceFinalizeDuplicateReviewAction,
+    DataGovernanceRouteStewardReviewAction,
+    DataGovernanceRunDuplicateReviewWorkflowAction,
     DataMapperAction,
     DelayAction,
     DeleteDirectoryAction,
@@ -4499,15 +4509,15 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ManageAgentSuggestionsAction,
     ManageMyAgentInstanceAction,
     ManageMyCalendarEventAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     ManageMyEmailInboxAction,
     MaterializeListFromViewAction,
     ModifyDocumentSectionAction,
     ModifyFormContributionAction,
     ModifyInteractiveFormAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     MoveListMembersAction,
     MoveObjectAction,
     MutateGovernedArtifactAction,
@@ -4703,15 +4713,15 @@ const CLASS_REGISTRATIONS_9: any[] = [
     MJWorkQueueDeliveryEntityServer,
     MJWorkQueueMessageEntityServer,
     MJWorkQueueSubscriptionEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     MJWorkQueueTopicEntityServer,
     MJWorkQueueTransportEntityServer,
     WorkQueueDiscardDeliveryServerOperation,
     WorkQueueGetBacklogServerOperation,
     WorkQueueGetSubscriptionStatsServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     WorkQueueListDeadLettersServerOperation,
     WorkQueueListPartitionsServerOperation,
     WorkQueueReplayDeadLetterServerOperation,
@@ -4805,7 +4815,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2072;
+export const CLASS_REGISTRATIONS_COUNT = 2077;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

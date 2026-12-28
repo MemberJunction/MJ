@@ -1723,7 +1723,7 @@ import {
     WorkSurfaceDisconnectPreferenceServerOperation,
 } from '@memberjunction/core-entities-server';
 
-// @memberjunction/core-actions (266 classes)
+// @memberjunction/core-actions (271 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -1783,6 +1783,11 @@ import {
     CreateUserAction as CreateUserAction_core_actions,
     CreateUserViewAction,
     Create_Conversation_Record_Action,
+    DataGovernanceAutoMergeHighConfidenceAction,
+    DataGovernanceEvaluateDuplicateMatchesAction,
+    DataGovernanceFinalizeDuplicateReviewAction,
+    DataGovernanceRouteStewardReviewAction,
+    DataGovernanceRunDuplicateReviewWorkflowAction,
     DataMapperAction,
     DelayAction,
     DeleteDirectoryAction,
@@ -3589,6 +3594,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     CreateUserAction_core_actions,
     CreateUserViewAction,
     Create_Conversation_Record_Action,
+    DataGovernanceAutoMergeHighConfidenceAction,
+    DataGovernanceEvaluateDuplicateMatchesAction,
+    DataGovernanceFinalizeDuplicateReviewAction,
+    DataGovernanceRouteStewardReviewAction,
+    DataGovernanceRunDuplicateReviewWorkflowAction,
     DataMapperAction,
     DelayAction,
     DeleteDirectoryAction,
@@ -3750,15 +3760,15 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ScheduledGeocodingAction,
     ScopedSearchAction,
     ScrubStructuredDataAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     SearchAction,
     SearchDashboardSourcesAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     SearchUserViewsAction,
     SendDocumentForSignatureAction,
     SendInterAgentRequestAction,
@@ -3913,7 +3923,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1735;
+export const CLASS_REGISTRATIONS_COUNT = 1740;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

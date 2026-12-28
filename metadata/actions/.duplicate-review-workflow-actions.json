@@ -1,0 +1,134 @@
+[
+  {
+    "fields": {
+      "Name": "Data Governance: Run Duplicate Review Workflow",
+      "Description": "Resolves the org-configured duplicate review Flow workflow (via MJ: Application Settings 'DataGovernance.DuplicateReviewWorkflow', falling back to 'Data Governance: Duplicate Review and Governed Merge Workflow') and executes it for the specified DuplicateRunID.",
+      "DriverClass": "Data Governance: Run Duplicate Review Workflow",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-code-merge",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "DuplicateRunID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "ID of the completed MJ: Duplicate Runs record to review." }, "primaryKey": { "ID": "2c720021-baa6-4d03-8754-633a5be2af77" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AutoMergeThreshold", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0.98", "Description": "Minimum effective similarity score (0..1) qualifying for opt-in auto-merge." }, "primaryKey": { "ID": "33f5bc26-b61d-44d1-8f73-e18916264043" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ReviewThreshold", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0.80", "Description": "Minimum effective similarity score (0..1) qualifying for steward review." }, "primaryKey": { "ID": "d0c1ac20-489e-40e9-9a9c-743dc07bcc4a" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AllowAutoMerge", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Explicit opt-in enabling automatic MergeRecords execution for high-confidence pairs." }, "primaryKey": { "ID": "56c02107-9a3b-42b5-85a5-f3cf7cfc20c7" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "When true, suppresses MergeRecords execution and steward review task creation." }, "primaryKey": { "ID": "dd978acb-ab46-4cf1-9ec9-83efa480db10" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AutoMergedCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Number of verified high-confidence pairs automatically merged." }, "primaryKey": { "ID": "6da782d6-8bf8-43be-9acd-d75b41f5e0a3" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "StewardQueuedCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Number of candidate matches routed to steward review." }, "primaryKey": { "ID": "dd595e02-2049-42f7-bf9f-f1268f07e8f0" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "FailedMergeCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Number of high-confidence pairs whose MergeRecords call failed." }, "primaryKey": { "ID": "da41354d-ae2a-4855-a582-38662f33f057" } }
+      ],
+      "MJ: Action Result Codes": [
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "SUCCESS", "IsSuccess": true, "Description": "Duplicate review workflow completed cleanly." }, "primaryKey": { "ID": "93515eed-90c3-4ccf-9c3f-e5b56f5a5d53" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "DISABLED_BY_SETTING", "IsSuccess": true, "Description": "Workflow explicitly disabled via DataGovernance.DuplicateReviewWorkflow." }, "primaryKey": { "ID": "4d20721a-05a5-42ab-b00c-033b2dfa046f" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "MISCONFIGURED_WORKFLOW", "IsSuccess": false, "Description": "Configured workflow is missing, inactive, or not a Flow agent." }, "primaryKey": { "ID": "2a83ca82-fd83-468d-9a02-89199ebd1796" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "WORKFLOW_BLOCKED", "IsSuccess": false, "Description": "Duplicate review workflow halted on a blocked stage." }, "primaryKey": { "ID": "43ef3295-c551-4b1b-9f3c-bd3e27b01dab" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "WORKFLOW_INCOMPLETE", "IsSuccess": false, "Description": "Canonical duplicate review workflow ended without finalizing." }, "primaryKey": { "ID": "5202f42a-09eb-4e98-ae77-cc7b6da1b749" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "PARTIAL_FAILURE", "IsSuccess": false, "Description": "One or more high-confidence merges or steward dispatches failed." }, "primaryKey": { "ID": "f131d168-c14e-4166-bb3a-f12e89824a01" } }
+      ]
+    },
+    "primaryKey": { "ID": "2effa6f2-1c5a-4311-b8d0-62b377a38140" }
+  },
+  {
+    "fields": {
+      "Name": "Data Governance: Evaluate Duplicate Run Matches",
+      "Description": "Step 1 of Data Governance: Duplicate Review and Governed Merge Workflow. Partitions pending duplicate run matches by similarity threshold without leaking record field payloads into workflow logs.",
+      "DriverClass": "Data Governance: Evaluate Duplicate Run Matches",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-filter",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "DuplicateRunID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "ID of the MJ: Duplicate Runs record." }, "primaryKey": { "ID": "f631474c-a695-407d-8bad-fbfc7ba47614" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AutoMergeThreshold", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0.98", "Description": "Auto-merge similarity cutoff." }, "primaryKey": { "ID": "b2d078fd-84ec-4b31-adfd-0ef8b59778f9" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ReviewThreshold", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0.80", "Description": "Steward review similarity cutoff." }, "primaryKey": { "ID": "3a81cc73-d0e5-42b5-9cd1-3d91135dedcb" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AllowAutoMerge", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "When false, strong matches are classified into StewardReviewCount so stewards receive every qualifying duplicate." }, "primaryKey": { "ID": "a29b2bba-65ad-4f73-a035-83219f1839d5" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "EvaluationCompleted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether match partitioning completed." }, "primaryKey": { "ID": "7adaf2d2-19de-4249-b33d-fb2f7e0c4469" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "EvaluationBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether evaluation halted on a hard block." }, "primaryKey": { "ID": "025d441b-bb3c-42af-a405-9b0732bf11df" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "TotalCandidateCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Total pending matches inspected." }, "primaryKey": { "ID": "bde31702-fdc2-4012-955c-b9ed95633edf" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "HighConfidenceCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Matches qualifying for opt-in auto-merge." }, "primaryKey": { "ID": "49919ad3-22a7-442d-b97f-da978e16b9c5" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "StewardReviewCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Matches requiring steward review." }, "primaryKey": { "ID": "b89e48a3-ed9a-48e2-a1fd-013244141c8d" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "IgnoredCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Matches below review threshold or marked NotDuplicate." }, "primaryKey": { "ID": "df022882-1735-4c6d-8127-ba2c961e70d0" } }
+      ]
+    },
+    "primaryKey": { "ID": "f8317984-c5e8-4483-84e1-639ef2a43c3b" }
+  },
+  {
+    "fields": {
+      "Name": "Data Governance: Auto-Merge High Confidence Matches",
+      "Description": "Step 2 of Data Governance: Duplicate Review and Governed Merge Workflow. Runs compiled transactional MergeRecords for verified high-confidence pairs when AllowAutoMerge is true.",
+      "DriverClass": "Data Governance: Auto-Merge High Confidence Matches",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-object-group",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "DuplicateRunID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "ID of the MJ: Duplicate Runs record." }, "primaryKey": { "ID": "cc3651a7-a9ff-419c-8a53-36fd87e9942c" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AutoMergeThreshold", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0.98", "Description": "Auto-merge similarity cutoff." }, "primaryKey": { "ID": "c4d1b768-274f-4d63-ac82-e6c66f3b4c8d" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ReviewThreshold", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0.80", "Description": "Steward review similarity cutoff." }, "primaryKey": { "ID": "63453b6f-20a3-443e-92f5-5149f4cff20a" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AllowAutoMerge", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Explicit opt-in enabling automatic merges." }, "primaryKey": { "ID": "66f198fa-5078-4832-9355-720b84a96234" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Suppresses MergeRecords execution when true." }, "primaryKey": { "ID": "f739ea79-f26a-4f8a-9168-16f999d16d38" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AutoMergeCompleted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether the auto-merge stage completed." }, "primaryKey": { "ID": "2addb835-becf-4e32-b55f-d793a401e4ae" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AutoMergeBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether auto-merge halted on a hard block." }, "primaryKey": { "ID": "449c74e5-4cb0-4812-8d4c-d8538a627476" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AutoMergePartialFailure", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether one or more merges failed." }, "primaryKey": { "ID": "9cc2019a-d48f-4681-a6f0-4a3d99257d02" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AutoMergedCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Successful merge count." }, "primaryKey": { "ID": "ff8815f0-bbf3-46a4-bdfc-746a610d199f" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "FailedMergeCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Failed merge count." }, "primaryKey": { "ID": "f9dbf4ad-f448-4076-b83d-ba499288c30e" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "StewardReviewCount", "Type": "Both", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0", "Description": "Steward review count incremented by any high-confidence pairs deferred due to overlap or unresolvable field choices." }, "primaryKey": { "ID": "0ac88817-43af-425b-88b5-489c8a3d0ffe" } }
+      ]
+    },
+    "primaryKey": { "ID": "af28e2ab-f99a-4ec8-8579-a11027866f7c" }
+  },
+  {
+    "fields": {
+      "Name": "Data Governance: Route Steward Duplicate Review",
+      "Description": "Step 3 of Data Governance: Duplicate Review and Governed Merge Workflow. Extensible steward review routing hook for ambiguous duplicate candidates.",
+      "DriverClass": "Data Governance: Route Steward Duplicate Review",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-user-shield",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "DuplicateRunID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "ID of the MJ: Duplicate Runs record." }, "primaryKey": { "ID": "3d77d399-e444-473c-8987-d0557fcaf0e6" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "StewardReviewCount", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0", "Description": "Number of pending candidates awaiting steward review." }, "primaryKey": { "ID": "c073544d-ad19-4688-9584-d3e34cf31a66" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Suppresses task or notification dispatch when true." }, "primaryKey": { "ID": "b704ab72-ea5d-4238-b432-39ef9bbf4381" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "StewardReviewCompleted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether steward review routing completed." }, "primaryKey": { "ID": "ed5f789d-4d2b-4042-ba71-f6ab820dc697" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "StewardReviewBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether steward review routing halted on a hard block." }, "primaryKey": { "ID": "c22a1cca-1a17-400a-bef1-e0334df88799" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "StewardReviewPartialFailure", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether steward routing reported partial failure." }, "primaryKey": { "ID": "a43ba3e3-4741-4326-9463-aae895c551e9" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "StewardQueuedCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Number of matches queued for steward review." }, "primaryKey": { "ID": "822a603d-109b-49e8-a663-8e122c578144" } }
+      ]
+    },
+    "primaryKey": { "ID": "d5c1eff5-0676-4882-9e57-b424101ec4db" }
+  },
+  {
+    "fields": {
+      "Name": "Data Governance: Finalize Duplicate Review",
+      "Description": "Step 4 of Data Governance: Duplicate Review and Governed Merge Workflow. Aggregates automatic merges, failed merges, and steward review counts into the final status.",
+      "DriverClass": "Data Governance: Finalize Duplicate Review",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-flag-checkered",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "DuplicateRunID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "ID of the MJ: Duplicate Runs record." }, "primaryKey": { "ID": "68c566fb-b0e1-4cd2-be5c-74a941bf5ea1" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AutoMergedCount", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0", "Description": "Successful merge count." }, "primaryKey": { "ID": "3d4ab7db-c050-45e5-801e-b3bc31074cd7" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "FailedMergeCount", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0", "Description": "Failed merge count." }, "primaryKey": { "ID": "5bd2b0e3-2316-4f3f-a555-4499bcf452ac" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "StewardQueuedCount", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0", "Description": "Queued steward review count." }, "primaryKey": { "ID": "fc7ac264-f632-4bcd-bbcd-c069e0b528a8" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AutoMergePartialFailure", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Whether auto-merge reported partial failure." }, "primaryKey": { "ID": "1f5733e3-66bb-492e-ba20-2a61119604eb" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "StewardReviewPartialFailure", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Whether steward routing reported partial failure." }, "primaryKey": { "ID": "dfb0f126-259f-4d37-af38-c8ccb3ee7b52" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ReviewFinalized", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True once finalization completes." }, "primaryKey": { "ID": "494629fd-e3e2-4625-93ba-b43634961226" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "OverallSuccess", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when zero merges failed and no partial failures occurred." }, "primaryKey": { "ID": "5a68e78e-880e-497e-ba6f-267e92b0881e" } }
+      ]
+    },
+    "primaryKey": { "ID": "fe4f4a05-fe8f-4011-834c-6962b4650ad6" }
+  }
+]
