@@ -1723,7 +1723,7 @@ import {
     WorkSurfaceDisconnectPreferenceServerOperation,
 } from '@memberjunction/core-entities-server';
 
-// @memberjunction/core-actions (248 classes)
+// @memberjunction/core-actions (254 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -1753,11 +1753,13 @@ import {
     ConditionalAction,
     ConfigureAgentUserPolicyAction,
     CopyObjectAction,
+    CreateDashboardAction,
     CreateDirectoryAction,
     CreateDocumentAction,
     CreateEmployeeAction,
     CreateFormContributionAction,
     CreateGovernedArtifactAction,
+    CreateInteractiveChartAction,
     CreateInteractiveFormAction,
     CreateListAction,
     CreateListFromQueryAction,
@@ -1811,6 +1813,7 @@ import {
     GetActiveFormForEntityAction,
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
+    GetDashboardAction,
     GetDefaultFormScaffoldForEntityAction,
     GetDocumentOutlineAction,
     GetDownloadUrlAction,
@@ -1864,6 +1867,7 @@ import {
     JSONTransformAction,
     ListAvailableRhythmsAction,
     ListConnectedChatChannelsAction,
+    ListDashboardsAction,
     ListMCPToolsAction,
     ListMyAgentRoutinesAction,
     ListMyPendingApprovalsAction,
@@ -1934,6 +1938,7 @@ import {
     ScopedSearchAction,
     ScrubStructuredDataAction,
     SearchAction,
+    SearchDashboardSourcesAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
@@ -1960,6 +1965,7 @@ import {
     UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
+    UpdateDashboardAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
     UpdateSavedQueryAction,
@@ -3541,11 +3547,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ConditionalAction,
     ConfigureAgentUserPolicyAction,
     CopyObjectAction,
+    CreateDashboardAction,
     CreateDirectoryAction,
     CreateDocumentAction,
     CreateEmployeeAction,
     CreateFormContributionAction,
     CreateGovernedArtifactAction,
+    CreateInteractiveChartAction,
     CreateInteractiveFormAction,
     CreateListAction,
     CreateListFromQueryAction,
@@ -3599,6 +3607,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetActiveFormForEntityAction,
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
+    GetDashboardAction,
     GetDefaultFormScaffoldForEntityAction,
     GetDocumentOutlineAction,
     GetDownloadUrlAction,
@@ -3652,6 +3661,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     JSONTransformAction,
     ListAvailableRhythmsAction,
     ListConnectedChatChannelsAction,
+    ListDashboardsAction,
     ListMCPToolsAction,
     ListMyAgentRoutinesAction,
     ListMyPendingApprovalsAction,
@@ -3722,6 +3732,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ScopedSearchAction,
     ScrubStructuredDataAction,
     SearchAction,
+    SearchDashboardSourcesAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
@@ -3732,15 +3743,15 @@ const CLASS_REGISTRATIONS_7: any[] = [
     SendToAudienceAction,
     ShareListAction,
     SlackWebhookAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     SuggestFieldChangeAction,
     SummarizeContentAction,
     SyncMCPToolsAction,
     SyncMeetingRecordingsAction,
     TavilySearchAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     TeamsWebhookAction,
     TestMCPConnectionAction,
     TestRuntimeActionAction,
@@ -3752,6 +3763,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
+    UpdateDashboardAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
     UpdateSavedQueryAction,
@@ -3877,7 +3889,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1717;
+export const CLASS_REGISTRATIONS_COUNT = 1723;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
