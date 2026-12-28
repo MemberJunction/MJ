@@ -1,5 +1,6 @@
+import { IsChartErrorValue, ParseChartNumericValue } from '../common/chart-number.js';
 import { GetArtifactsGlobalStore } from '../common/global-store.js';
-import { UuidsEqual } from '../common/uuid.js';
+import { NormalizeUuid, UuidsEqual } from '../common/uuid.js';
 import { GetDefaultXlsxCommentSyncAdapter } from '../office/xlsx-comment-sync-adapter.js';
 import type { OfficeAnchoredCommentItem, OfficeExportMode, OfficeTrackedChangeItem } from '../office/office-round-trip-types.js';
 import {
@@ -1446,6 +1447,10 @@ export interface SpreadsheetCellStyleSpec {
  */
 export type SpreadsheetCellValue = string | number | boolean | null;
 
+function isFormulaError(v: SpreadsheetCellValue): v is `#${string}` {
+    return typeof v === 'string' && v.startsWith('#') && (v.endsWith('!') || v.endsWith('?') || v === '#N/A');
+}
+
 /**
  * Parse a single user-edit or clipboard field, using the same accounting notation
  * as FormatCellValue. A malformed number stays text (never silently drop digits).
@@ -1519,6 +1524,10 @@ export interface SpreadsheetCellSpec {
     ArrayMaster?: string | null;
     /** Bound `SpreadsheetLiveTableSpec.TableID` when this cell was populated by a live table (`B4`). */
     LiveTableID?: string | null;
+    /** Generated cell provenance. Row is relative to data start (-1 for headers). */
+    LiveOrigin?: { TableID: string; Column: string; Row: number; Defaults?: SpreadsheetCellStyleSpec };
+    /** A previous input was viewer-scoped. Synchronous recalc cannot certify an AI cache. */
+    LiveDependent?: boolean;
     /** Optional plain-text cell note. */
     Note?: string | null;
     /** Input content hash stored when an opt-in `=MJ.AI(...)` formula was last evaluated (`§5.2b`). */
@@ -1692,6 +1701,8 @@ export interface SpreadsheetConditionalFormatRuleSpec {
  * filled down for every data row.
  */
 export interface SpreadsheetCalculatedColumnSpec {
+    /** Stable authored identity. Older descriptors derive one from the header and template. */
+    ColumnID?: string;
     /** Column heading written in the table's header row. */
     Header: string;
     /** Formula template where `{ROW}` is replaced with each data row's 1-based row number (e.g. `'=B{ROW}*C{ROW}'`). */
@@ -1700,6 +1711,18 @@ export interface SpreadsheetCalculatedColumnSpec {
     FormatType?: SpreadsheetCellFormatType;
     /** Optional Excel number format pattern (e.g. `'$#,##0.00'`). */
     NumberFormatPattern?: string;
+}
+
+/** Preserve logical column identity through modal edits and reordering, including duplicate headings. */
+export function IdentifyCalculatedColumns(columns: readonly SpreadsheetCalculatedColumnSpec[]) {
+    const occurrences = new Map<string, number>();
+    return columns.map(column => {
+        if (column.ColumnID) return { ...column, ColumnID: column.ColumnID };
+        const identity = JSON.stringify([column.Header, column.FormulaTemplate]);
+        const occurrence = occurrences.get(identity) ?? 0;
+        occurrences.set(identity, occurrence + 1);
+        return { ...column, ColumnID: `${identity}:${occurrence}` };
+    });
 }
 
 /**
@@ -1746,16 +1769,50 @@ export interface SpreadsheetLiveTableSpec {
     LastRowCount?: number;
     /** Number of columns (source fields + calculated columns) written on the last refresh. */
     LastColumnCount?: number;
+    LastRenderedRange?: string;
     /** True when the current viewer was denied access to the underlying entity/view/query. */
     AccessDenied?: boolean;
     /** Error or access-denied message from the last execution. */
     LastError?: string | null;
 }
 
+/** Only binding configuration and deliberately frozen data belong to the shared document. */
+export function StripViewerExecutionStateFromLiveTable(table: SpreadsheetLiveTableSpec): SpreadsheetLiveTableSpec {
+    const { LastError, AccessDenied, LastRefreshedAt, LastRowCount, LastColumnCount, LastRenderedRange,
+        FrozenSnapshot, ...binding } = table;
+    if (binding.Mode !== 'Frozen' || !FrozenSnapshot) return binding;
+    return { ...binding, FrozenSnapshot: {
+        ...FrozenSnapshot,
+        Columns: FrozenSnapshot.Columns.map(column => ({ ...column })),
+        Rows: FrozenSnapshot.Rows.map(row => ({ ...row }))
+    } };
+}
+
+/** A descriptor's anchor and dimensions are proposals, never proof of cell ownership. */
+function generatedBy(cell: SpreadsheetCellSpec): string | null {
+    return cell.LiveTableID ?? cell.LiveOrigin?.TableID ?? null;
+}
+
+function authoredLiveStyle(cell: SpreadsheetCellSpec): SpreadsheetCellStyleSpec | undefined {
+    if (!cell.Style) return;
+    const style = { ...cell.Style };
+    const defaults = cell.LiveOrigin?.Defaults;
+    if (defaults) {
+        for (const key of Object.keys(defaults) as Array<keyof SpreadsheetCellStyleSpec>) {
+            if (style[key] === defaults[key]) delete style[key];
+        }
+    }
+    return Object.keys(style).length ? style : undefined;
+}
+
 /**
  * Supported chart visualization types for MJ Sheets range charts (`§ 6.3`).
  */
 export type SpreadsheetChartType = 'bar' | 'line' | 'pie' | 'area';
+
+export function IsSpreadsheetChartType(value: string): value is SpreadsheetChartType {
+    return value === 'bar' || value === 'line' || value === 'pie' || value === 'area';
+}
 
 /**
  * Chart specification bound to a cell range on a worksheet (`§ 6.3`, `Accept #5`).
@@ -1791,10 +1848,43 @@ export interface SpreadsheetChartSpec {
     SeriesOrientation?: 'columns' | 'rows';
     /** Zero-based index within the extracted grid for the category/X-axis column (or row when `SeriesOrientation === 'rows'`). */
     CategoryColumnIndex?: number;
-    /** Zero-based grid column (or transposed row) indices to include as plotted numeric series. Omit or empty for all numeric series. */
+    /** Zero-based grid column (or transposed row) indices to include as plotted numeric series. Omit for inferred numeric series. An explicit list must be nonempty. */
     IncludedSeriesIndices?: number[];
     /** Whether to render value data labels directly on chart bars/points/slices. */
     ShowDataLabels?: boolean;
+}
+
+type ChartSelectorInput = string | number | boolean | object | null | undefined;
+
+/** Retain omitted selectors for inference. Never turn a malformed explicit selector into a default. */
+export function ParseSpreadsheetChartSelectors(
+    category: ChartSelectorInput, series: ChartSelectorInput
+): Pick<SpreadsheetChartSpec, 'CategoryColumnIndex' | 'IncludedSeriesIndices'> | string {
+    const valid = (n: ChartSelectorInput): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
+    if (category !== undefined && !valid(category)) return 'CategoryColumnIndex must be a nonnegative integer.';
+    if (series !== undefined && (!Array.isArray(series) || !series.length || !series.every(valid))) {
+        return 'IncludedSeriesIndices must be a nonempty array of nonnegative integers.';
+    }
+    return { CategoryColumnIndex: category, IncludedSeriesIndices: series };
+}
+
+interface ChartSourceSegment {
+    SheetName: string;
+    Bounds: NonNullable<ReturnType<typeof ParseRangeAddress>>;
+    Grid: Array<Array<SpreadsheetCellSpec | null>>;
+}
+
+export interface SpreadsheetChartSeries {
+    /** Native absolute worksheet reference when the series is contiguous. */
+    SourceReference?: string;
+    Name: string;
+    Values: Array<number | null>;
+    /** Zero-based position in the oriented source grid, before series filtering. */
+    ColumnIndex?: number;
+    ErrorIndices?: number[];
+    /** Missing or non-numeric observations excluding spreadsheet errors. */
+    MissingCount?: number;
+    IsCurrency?: boolean;
 }
 
 /**
@@ -1807,9 +1897,12 @@ export interface SpreadsheetChartDataset {
     SheetID: string;
     SourceRange: string;
     Categories: string[];
-    Series: Array<{ Name: string; Values: number[]; ColumnIndex?: number; IsCurrency?: boolean }>;
+    Series: SpreadsheetChartSeries[];
+    CategoryReference?: string;
+    /** Single source column (row when transposed). Composite labels are exported literally. */
+    CategoryColumnIndex?: number;
     Columns: DocumentBlockColumn[];
-    Rows: Array<Record<string, string | number>>;
+    Rows: Array<Record<string, string | number | null>>;
     RevisionHash: string;
     /** Detected columns (or transposed rows when `SeriesOrientation === 'rows'`) available in the source range. */
     DetectedColumns?: Array<{ Index: number; Name: string; IsNumeric: boolean }>;
@@ -1861,6 +1954,8 @@ export interface SpreadsheetEmbeddedArtifactSpec {
  * Workbook-level named range (`§ 6.3`).
  */
 export interface SpreadsheetNamedRangeSpec {
+    /** Optional worksheet where the name is visible. SheetID always identifies the target. */
+    ScopeSheetID?: string;
     /** Identifier usable inside formulas (e.g. `'TaxRate'` or `'Q1Revenue'`). */
     Name: string;
     /** Worksheet ID containing the range. */
@@ -2000,6 +2095,8 @@ export interface SpreadsheetMjEvaluationOptions {
  * Options for explicit opt-in batch evaluation of `=MJ.AI(...)` spreadsheet cells (`§ 5.2b`).
  */
 export interface SpreadsheetAiEvaluationOptions {
+    /** Caller can revoke a batch when the active artifact, viewer or provider changes. */
+    IsCurrent?: () => boolean;
     /** Optional hosting `MJ: Artifacts` ID. */
     ArtifactID?: string | null;
     /** Optional actor/permission context checked before mutating protected cells with AI results. */
@@ -2022,9 +2119,12 @@ export interface SpreadsheetAiEvaluationOptions {
  * Summary returned by {@link SpreadsheetEngine.EvaluateAiFormulas}.
  */
 export interface SpreadsheetAiEvaluationResult {
+    /** Suppress post-await collaboration sync when the requested input revision no longer exists. */
+    Discarded?: boolean;
     EvaluatedCount: number;
     CacheHitCount: number;
     SkippedOverCapCount: number;
+    TruncatedContextCount: number;
     AccessDeniedCount: number;
     ErrorCount: number;
 }
@@ -2124,6 +2224,12 @@ export function BuildLiveTableFrozenSnapshotCacheKey(
  * Options controlling {@link SpreadsheetEngine.RefreshLiveTables}.
  */
 export interface RefreshLiveTablesOptions {
+    EditContext?: SpreadsheetCellEditContext;
+    /** A queued edit can supersede one table without canceling unrelated provider requests. */
+    ShouldRefreshTable?: (table: SpreadsheetLiveTableSpec) => boolean;
+    /** A pending edit stays outside the shared workbook until its complete result has been validated. */
+    Replacement?: { Sheet: WorksheetSpec; Previous?: SpreadsheetLiveTableSpec; Proposed: SpreadsheetLiveTableSpec };
+    IsCurrent?: () => boolean;
     TableID?: string;
     ForceRefreshFrozen?: boolean;
     /** Host artifact ID bound to the workbook (used to match `VerifiedFrozenSnapshotKeys` and `Binding.ArtifactID`). */
@@ -2140,6 +2246,8 @@ export interface RefreshLiveTablesOptions {
  * Options controlling {@link SpreadsheetEngine.ExportToXlsxBytes} and {@link SpreadsheetEngine.PatchXlsxBytes}.
  */
 export interface SpreadsheetXlsxExportOptions {
+    /** Called when a cell-only patch would leave stale workbook parts and the archive is regenerated. */
+    OnRegenerated?: (reason: string) => void;
     SkipEvaluate?: boolean;
     /** Viewer user context for FLS projection of entity-backed frozen live tables before export. */
     ContextUser?: SpreadsheetHostUser | null;
@@ -2744,6 +2852,24 @@ function deleteClearedSpillAddr(ws: WorksheetSpec, addr: string): void {
 export class SpreadsheetEngine {
     private hostAdapter: SpreadsheetHostAdapter | null = null;
     private viewerCache = new Map<string, ViewerFunctionCacheEntry>();
+    private readonly aiGeneration = new WeakMap<WorkbookSpec, number>();
+    private readonly workbookMutationRevisions = new WeakMap<WorkbookSpec, number>();
+
+    /** Local change token for UI caches. It is never serialized or used as an optimistic concurrency hash. */
+    public GetWorkbookMutationRevision(workbook: WorkbookSpec): number {
+        return this.workbookMutationRevisions.get(workbook) ?? 0;
+    }
+
+    private markWorkbookMutation(workbook: WorkbookSpec): void {
+        this.workbookMutationRevisions.set(workbook, this.GetWorkbookMutationRevision(workbook) + 1);
+    }
+
+    private invalidateAiRequests(workbook: WorkbookSpec): number {
+        const next = (this.aiGeneration.get(workbook) ?? 0) + 1;
+        this.aiGeneration.set(workbook, next);
+        return next;
+    }
+
     private sheetToWorkbook = new WeakMap<WorksheetSpec, WorkbookSpec>();
     private workbookDagCache = new WeakMap<WorkbookSpec, WorkbookDependencyGraph>();
     private workbookCellCountCache = new WeakMap<WorkbookSpec, number>();
@@ -3118,13 +3244,69 @@ export class SpreadsheetEngine {
         }
     }
 
+    /** Check native workbook input before permissive normalization can discard invalid records. */
+    public AssertWorkbookStructure(parsed: Partial<WorkbookSpec>): void {
+        const isRecord = (value: object): boolean => !!value && typeof value === 'object'
+            && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+        if (!isRecord(parsed) || !Array.isArray(parsed.Worksheets) || !parsed.Worksheets.length) {
+            throw new Error('Invalid workbook JSON. Expected a nonempty Worksheets array.');
+        }
+        for (const [index, sheet] of parsed.Worksheets.entries()) {
+            if (!isRecord(sheet)) {
+                throw new Error(`Invalid workbook JSON. Expected an object for worksheet ${index + 1}.`);
+            }
+            const cells = sheet.Cells;
+            if (cells === undefined) continue;
+            const location = `Invalid workbook JSON. Worksheet "${sheet.Name || sheet.SheetID || index + 1}" Cells`;
+            if (!isRecord(cells)) throw new Error(`${location} must be an object keyed by A1 coordinates.`);
+            const seen = new Set<string>();
+            for (const key of Object.keys(cells)) {
+                const position = ParseCellAddress(key);
+                if (!position) throw new Error(`${location} has invalid coordinate "${key}".`);
+                const address = FormatCellAddress(position.row, position.col);
+                if (seen.has(address)) throw new Error(`${location} has duplicate coordinate "${address}".`);
+                seen.add(address);
+                const cell = cells[key];
+                if (!isRecord(cell)) throw new Error(`${location}["${key}"] must be a cell object.`);
+                this.assertNativeCell(cell, address, `${location}["${key}"]`);
+            }
+        }
+    }
+
+    private assertNativeCell(cell: SpreadsheetCellSpec, address: string, location: string): void {
+        if (cell.Address !== undefined) {
+            const inner = typeof cell.Address === 'string' && ParseCellAddress(cell.Address);
+            if (!inner || FormatCellAddress(inner.row, inner.col) !== address) {
+                throw new Error(`${location} has conflicting or invalid Address "${cell.Address}".`);
+            }
+        }
+        for (const field of ['RawValue', 'ComputedValue'] as const) {
+            const value = cell[field];
+            if (value != null && typeof value !== 'string' && typeof value !== 'boolean' && !Number.isFinite(value)) {
+                throw new Error(`${location}.${field} must be a scalar string, finite number, boolean or null.`);
+            }
+        }
+        for (const field of ['Formula', 'FormulaStable', 'Note'] as const) {
+            if (cell[field] != null && typeof cell[field] !== 'string') {
+                throw new Error(`${location}.${field} must be a string or null.`);
+            }
+        }
+        if (cell.Style !== undefined && (!cell.Style || typeof cell.Style !== 'object' || Array.isArray(cell.Style))) {
+            throw new Error(`${location}.Style must be an object.`);
+        }
+        if (!['RawValue', 'ComputedValue', 'Formula', 'FormulaStable', 'Note', 'Style'].some(key => Object.hasOwn(cell, key))) {
+            throw new Error(`${location} has no recognized cell content. Use RawValue, Formula, ComputedValue, Note or Style.`);
+        }
+    }
+
     /**
      * Parses a workbook from JSON string, `Configuration` metadata string, CSV text, or returns a default workbook.
+     * RequireNativeWorkbook accepts only structured workbook JSON or XLSX, without CSV or empty fallback.
      */
     public ParseWorkbook(
         content?: string | null,
         configuration?: string | null,
-        options?: { SkipEvaluate?: boolean }
+        options?: { SkipEvaluate?: boolean; RequireNativeWorkbook?: boolean }
     ): WorkbookSpec {
         if (!options?.SkipEvaluate) {
             this.assertSynchronousEvaluationAllowed('ParseWorkbook(SkipEvaluate=false)');
@@ -3140,7 +3322,7 @@ export class SpreadsheetEngine {
                 parsed = null;
             }
             if (parsed && Array.isArray(parsed.Worksheets) && parsed.Worksheets.length > 0) {
-                const wb = this.NormalizeWorkbook(parsed);
+                const wb = this.NormalizeWorkbook(parsed, options);
                 if (!options?.SkipEvaluate) {
                     this.EvaluateWorkbook(wb);
                 }
@@ -3159,11 +3341,12 @@ export class SpreadsheetEngine {
                 }
             }
             // Plain CSV fallback
-            if (trimmed.length > 0 && !trimmed.startsWith('{') && !trimmed.startsWith('data:')) {
+            if (!options?.RequireNativeWorkbook && trimmed.length > 0 && !trimmed.startsWith('{') && !trimmed.startsWith('data:')) {
                 return this.ImportFromCsv(trimmed, 'Sheet 1', 'Imported CSV', options);
             }
         }
 
+        if (options?.RequireNativeWorkbook) throw new Error('Expected a native workbook with at least one worksheet.');
         return this.CreateEmptyWorkbook();
     }
 
@@ -3175,7 +3358,7 @@ export class SpreadsheetEngine {
     public async ParseWorkbookIsolated(
         content?: string | null,
         configuration?: string | null,
-        options?: { SkipEvaluate?: boolean }
+        options?: { SkipEvaluate?: boolean; RequireNativeWorkbook?: boolean }
     ): Promise<WorkbookSpec> {
         for (const candidate of [configuration, content]) {
             if (!candidate || typeof candidate !== 'string') continue;
@@ -3188,7 +3371,7 @@ export class SpreadsheetEngine {
                 parsed = null;
             }
             if (parsed && Array.isArray(parsed.Worksheets) && parsed.Worksheets.length > 0) {
-                const wb = this.NormalizeWorkbook(parsed);
+                const wb = this.NormalizeWorkbook(parsed, options);
                 if (!options?.SkipEvaluate) {
                     await this.EvaluateWorkbookIsolated(wb);
                 }
@@ -3204,7 +3387,7 @@ export class SpreadsheetEngine {
                     return await this.ImportFromXlsxBytesIsolated(bytes, configuration, options);
                 }
             }
-            if (trimmed.length > 0 && !trimmed.startsWith('{') && !trimmed.startsWith('data:')) {
+            if (!options?.RequireNativeWorkbook && trimmed.length > 0 && !trimmed.startsWith('{') && !trimmed.startsWith('data:')) {
                 const wb = this.ImportFromCsv(trimmed, 'Sheet 1', 'Imported CSV', { SkipEvaluate: true });
                 if (!options?.SkipEvaluate) {
                     await this.EvaluateWorkbookIsolated(wb);
@@ -3213,6 +3396,7 @@ export class SpreadsheetEngine {
             }
         }
 
+        if (options?.RequireNativeWorkbook) throw new Error('Expected a native workbook with at least one worksheet.');
         return this.CreateEmptyWorkbook();
     }
 
@@ -3237,69 +3421,100 @@ export class SpreadsheetEngine {
         return this.cloneWorkbookWithoutViewerScopedData(workbook);
     }
 
-    private isCellInLiveTableFootprint(ws: WorksheetSpec, rowIndex: number, colIndex: number): string | null {
-        for (const table of ws.LiveTables) {
-            if (table.Mode === 'Frozen' && !table.FrozenSnapshot && !(table.LastRowCount && table.LastRowCount > 0)) {
-                continue;
-            }
-            const anchor = ParseCellAddress(table.AnchorCell || 'A1');
-            if (!anchor) continue;
-            const snapshotRows = table.FrozenSnapshot?.Rows?.length ?? 0;
-            const snapshotCols = table.FrozenSnapshot?.Columns?.length ?? 0;
-            const rowSpan =
-                (table.IncludeHeaders !== false ? 1 : 0) + Math.max(0, table.LastRowCount ?? 0, snapshotRows);
-            if (rowSpan <= 0) continue;
-            const colSpan = Math.max(
-                1,
-                table.LastColumnCount ?? ((table.Fields?.length ?? 0) + (table.CalculatedColumns?.length ?? 0)),
-                snapshotCols
-            );
-            if (
-                rowIndex >= anchor.row &&
-                rowIndex < anchor.row + rowSpan &&
-                colIndex >= anchor.col &&
-                colIndex < anchor.col + colSpan
-            ) {
-                return table.TableID;
+    /**
+     * Project a whole edit against the same dependency graph as a save. A caller may
+     * supply replacements that have not yet been installed in the source workbook.
+     * An omitted address is a deletion, never permission to send the original cell.
+     */
+    public SanitizeCellsForCollaborativeSync(
+        workbook: WorkbookSpec,
+        sheetId: string,
+        updates: readonly SpreadsheetCellSpec[],
+        hasViewerWorkbook = true
+    ): WorksheetSpec['Cells'] {
+        const index = workbook.Worksheets.findIndex(sheet => UuidsEqual(sheet.SheetID, sheetId));
+        if (index < 0) return {};
+        const sheet = workbook.Worksheets[index];
+        const cells = { ...sheet.Cells };
+        for (const cell of updates) {
+            // The CRDT alone cannot prove a cache is static. The source spill may
+            // have been stripped from the room before an isolated formula edit.
+            if (!hasViewerWorkbook && cell.Formula) {
+                const clean = { ...cell, RawValue: null, ComputedValue: null, DisplayValue: '' };
+                delete clean.AiInputHash;
+                delete clean.ErrorMessage;
+                cells[cell.Address] = clean;
+            } else {
+                cells[cell.Address] = cell;
             }
         }
-        return null;
+        const worksheets = workbook.Worksheets.slice();
+        worksheets[index] = { ...sheet, Cells: cells };
+        // A fresh workbook identity also avoids reusing a DAG built before this edit.
+        return this.CloneWorkbookWithoutViewerScopedData({ ...workbook, Worksheets: worksheets }).Worksheets[index].Cells;
     }
 
-    private cloneWorkbookWithoutViewerScopedData(workbook: WorkbookSpec): WorkbookSpec {
+    /** Traverse explicit references, large-range watchers and spill edges without evaluating cells. */
+    private viewerDependencies(
+        workbook: WorkbookSpec, seeds: Set<string>, children: Map<string, string[]>
+    ) {
+        const formulas = new Set<string>();
+        const spills = new Set<string>();
+        if (seeds.size) {
+            const dag = this.workbookDagCache.get(workbook) ?? this.buildWorkbookDependencyGraph(workbook);
+            this.workbookDagCache.set(workbook, dag);
+            // Set iteration also visits newly enqueued dependents, once each even in cycles.
+            const pending = new Set(seeds);
+            const enqueueFormula = (key: string) => {
+                if (!seeds.has(key)) formulas.add(key);
+                pending.add(key);
+            };
+            for (const current of pending) {
+                for (const child of children.get(current) ?? []) {
+                    spills.add(child);
+                    pending.add(child);
+                }
+                dag.reverseCellDeps.get(current)?.forEach(enqueueFormula);
+                const [sheetId, address] = current.split('::');
+                const watchers = dag.rangeWatchersBySheet.get(sheetId);
+                const pos = watchers && ParseCellAddress(address);
+                if (!watchers || !pos) continue;
+                for (const w of watchers) {
+                    if (pos.row >= w.startRow && pos.row <= w.endRow && pos.col >= w.startCol && pos.col <= w.endCol) {
+                        enqueueFormula(w.watcherKey);
+                    }
+                }
+            }
+        }
+        return { transitivelyDependentFormulaKeys: formulas, viewerScopedSpillChildKeys: spills };
+    }
+
+    private indexSpill(children: Map<string, string[]>, sheetId: string, anchor: string, key: string): void {
+        const pos = ParseCellAddress(anchor);
+        const parent = sheetId + '::' + (pos ? FormatCellAddress(pos.row, pos.col) : anchor.toUpperCase());
+        const siblings = children.get(parent) ?? [];
+        siblings.push(key);
+        children.set(parent, siblings);
+    }
+
+    private viewerScope(workbook: WorkbookSpec, reevaluated?: Set<SpreadsheetCellSpec>) {
         // 1. Identify all viewer-scoped cells across the workbook in O(cells), and index spill children by anchor
         //    so static dynamic-array spills (e.g. =SEQUENCE(5)) are preserved while viewer-scoped spills are stripped.
         const viewerScopedSeedKeys = new Set<string>();
-        const liveTableIdsBySheet = new Map<string, Set<string>>();
         const spilledChildrenByAnchorKey = new Map<string, string[]>();
 
         for (const ws of workbook.Worksheets) {
-            const liveModeTableIds = new Set(ws.LiveTables.map((t) => t.TableID));
-            liveTableIdsBySheet.set(ws.SheetID, liveModeTableIds);
-
             for (const [addr, cell] of Object.entries(ws.Cells)) {
                 if (!cell) continue;
                 const pos = ParseCellAddress(addr);
                 const canonicalAddr = pos ? FormatCellAddress(pos.row, pos.col) : addr;
                 const cellKey = `${ws.SheetID}::${canonicalAddr}`;
-                if (cell.SpilledFrom) {
-                    const anchorPos = ParseCellAddress(cell.SpilledFrom);
-                    const canonicalAnchor = anchorPos
-                        ? FormatCellAddress(anchorPos.row, anchorPos.col)
-                        : cell.SpilledFrom.toUpperCase();
-                    const anchorKey = `${ws.SheetID}::${canonicalAnchor}`;
-                    let children = spilledChildrenByAnchorKey.get(anchorKey);
-                    if (!children) {
-                        children = [];
-                        spilledChildrenByAnchorKey.set(anchorKey, children);
-                    }
-                    children.push(cellKey);
-                }
-                const footprintTableId = pos ? this.isCellInLiveTableFootprint(ws, pos.row, pos.col) : null;
+                const anchor = cell.SpilledFrom ?? cell.ArrayMaster;
+                if (anchor) this.indexSpill(spilledChildrenByAnchorKey, ws.SheetID, anchor, cellKey);
                 const parsedMj = cell.Formula ? this.ParseMjCustomFunctionFormula(cell.Formula) : null;
                 if (
-                    (cell.LiveTableID && liveModeTableIds.has(cell.LiveTableID)) ||
-                    footprintTableId !== null ||
+                    generatedBy(cell) || (anchor && !ws.Cells[anchor]) ||
+                    (cell.LiveDependent && !reevaluated?.has(cell)) ||
                     (parsedMj && parsedMj.Kind !== 'AI')
                 ) {
                     viewerScopedSeedKeys.add(cellKey);
@@ -3307,77 +3522,18 @@ export class SpreadsheetEngine {
             }
         }
 
-        // 2. If any viewer-scoped cells exist, find all formula cells and dynamic spills that transitively depend on them
-        //    via a fast O(V + E) BFS over the dependency graph WITHOUT calling EvaluateWorkbook!
-        //    Includes >256-cell range watchers (e.g. =SUM(A:A), =VLOOKUP(..., A1:D500, ...), =MJ.AI(..., B2:D300)).
-        const transitivelyDependentFormulaKeys = new Set<string>();
-        const viewerScopedSpillChildKeys = new Set<string>();
-        if (viewerScopedSeedKeys.size > 0) {
-            const dag = this.workbookDagCache.get(workbook) ?? this.buildWorkbookDependencyGraph(workbook);
-            this.workbookDagCache.set(workbook, dag);
-            const queuedKeys = new Set<string>(viewerScopedSeedKeys);
-            const queue = Array.from(viewerScopedSeedKeys);
-            let head = 0;
-            while (head < queue.length) {
-                const current = queue[head++];
-                const spillChildren = spilledChildrenByAnchorKey.get(current);
-                if (spillChildren) {
-                    for (const childKey of spillChildren) {
-                        viewerScopedSpillChildKeys.add(childKey);
-                        if (!queuedKeys.has(childKey)) {
-                            queuedKeys.add(childKey);
-                            queue.push(childKey);
-                        }
-                    }
-                }
-                const revDeps = dag.reverseCellDeps.get(current);
-                if (revDeps) {
-                    for (const depKey of revDeps) {
-                        if (!viewerScopedSeedKeys.has(depKey) && !transitivelyDependentFormulaKeys.has(depKey)) {
-                            transitivelyDependentFormulaKeys.add(depKey);
-                        }
-                        if (!queuedKeys.has(depKey)) {
-                            queuedKeys.add(depKey);
-                            queue.push(depKey);
-                        }
-                    }
-                }
-                const sepIdx = current.indexOf('::');
-                if (sepIdx > 0) {
-                    const sheetId = current.slice(0, sepIdx);
-                    const addr = current.slice(sepIdx + 2);
-                    const watchers = dag.rangeWatchersBySheet.get(sheetId);
-                    if (watchers && watchers.length > 0) {
-                        const pos = ParseCellAddress(addr);
-                        if (pos) {
-                            for (const w of watchers) {
-                                if (
-                                    pos.row >= w.startRow &&
-                                    pos.row <= w.endRow &&
-                                    pos.col >= w.startCol &&
-                                    pos.col <= w.endCol
-                                ) {
-                                    if (!viewerScopedSeedKeys.has(w.watcherKey) && !transitivelyDependentFormulaKeys.has(w.watcherKey)) {
-                                        transitivelyDependentFormulaKeys.add(w.watcherKey);
-                                    }
-                                    if (!queuedKeys.has(w.watcherKey)) {
-                                        queuedKeys.add(w.watcherKey);
-                                        queue.push(w.watcherKey);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        return this.viewerDependencies(workbook, viewerScopedSeedKeys, spilledChildrenByAnchorKey);
+    }
+
+    private cloneWorkbookWithoutViewerScopedData(workbook: WorkbookSpec): WorkbookSpec {
+        const { transitivelyDependentFormulaKeys, viewerScopedSpillChildKeys } = this.viewerScope(workbook);
 
         // 3. Clone worksheets, stripping live/spilled values and clearing transitively dependent formula values
         const cloned: WorkbookSpec = {
             ...workbook,
             NamedRanges: workbook.NamedRanges.map((nr) => ({ ...nr })),
             Worksheets: workbook.Worksheets.map((ws) => {
-                const liveModeTableIds = liveTableIdsBySheet.get(ws.SheetID) ?? new Set<string>();
+                const tablesById = new Map(ws.LiveTables.map(table => [NormalizeUuid(table.TableID), table]));
                 const cleanedCells: Record<string, SpreadsheetCellSpec> = {};
                 for (const [addr, cell] of Object.entries(ws.Cells)) {
                     if (!cell) continue;
@@ -3402,18 +3558,14 @@ export class SpreadsheetEngine {
                         continue;
                     }
 
-                    const footprintTableId = pos ? this.isCellInLiveTableFootprint(ws, pos.row, pos.col) : null;
-                    const isLiveOrSpilled =
-                        viewerScopedSpillChildKeys.has(cellKey) ||
-                        Boolean(cell.LiveTableID && liveModeTableIds.has(cell.LiveTableID)) ||
-                        footprintTableId !== null;
+                    const owner = generatedBy(cell);
+                    const anchor = cell.SpilledFrom ?? cell.ArrayMaster;
+                    const isLiveOrSpilled = owner || viewerScopedSpillChildKeys.has(cellKey) || (anchor && !ws.Cells[anchor]);
 
                     if (isLiveOrSpilled) {
                         // Omit uncustomized live/spilled cells; if the user added a Note or custom Style to a live cell,
                         // preserve only the Note/Style metadata with RawValue: null, ComputedValue: null, DisplayValue: ''
-                        const tableObj = ws.LiveTables.find(
-                            (t) => t.TableID === (cell.LiveTableID ?? footprintTableId)
-                        );
+                        const tableObj = tablesById.get(NormalizeUuid(owner));
                         const anchorPos = tableObj ? ParseCellAddress(tableObj.AnchorCell || 'A1') : null;
                         const isHeaderCell = Boolean(
                             tableObj &&
@@ -3422,15 +3574,8 @@ export class SpreadsheetEngine {
                                 pos &&
                                 pos.row === anchorPos.row
                         );
-                        const isCalculatedColCell = Boolean(cell.Formula && cell.LiveTableID);
-                        const styleKeys = cell.Style ? Object.keys(cell.Style) : [];
-                        const hasCustomStyle =
-                            styleKeys.length > 0 &&
-                            !(isHeaderCell && styleKeys.length === 1 && cell.Style?.Bold === true) &&
-                            !(
-                                isCalculatedColCell &&
-                                styleKeys.every((k) => k === 'FormatType' || k === 'NumberFormatPattern')
-                            );
+                        const style = authoredLiveStyle(cell);
+                        const hasCustomStyle = style && !(isHeaderCell && Object.keys(style).length === 1 && style.Bold);
                         if (cell.Note || hasCustomStyle) {
                             cleanedCells[addr] = {
                                 RowID: cell.RowID,
@@ -3441,10 +3586,11 @@ export class SpreadsheetEngine {
                                 FormulaStable: null,
                                 ComputedValue: null,
                                 DisplayValue: '',
-                                Style: cell.Style ? { ...cell.Style } : undefined,
+                                Style: style,
+                                LiveOrigin: cell.LiveOrigin ? { ...cell.LiveOrigin, Defaults: undefined } : undefined,
                                 Note: cell.Note,
                                 SpilledFrom: cell.SpilledFrom ?? null,
-                                LiveTableID: cell.LiveTableID ?? footprintTableId ?? null
+                                LiveTableID: owner
                             };
                         }
                         continue;
@@ -3454,7 +3600,7 @@ export class SpreadsheetEngine {
                         ? this.ResolveFormulaFromStableIds(ws, cell.FormulaStable, workbook)
                         : cell.Formula;
 
-                    if (transitivelyDependentFormulaKeys.has(cellKey)) {
+                    if (cell.LiveDependent || transitivelyDependentFormulaKeys.has(cellKey)) {
                         const cellCopy: SpreadsheetCellSpec = {
                             ...cell,
                             Formula: resolvedFormula,
@@ -3464,6 +3610,8 @@ export class SpreadsheetEngine {
                             Style: cell.Style ? { ...cell.Style } : undefined
                         };
                         delete cellCopy.AiInputHash;
+                        delete cellCopy.LiveDependent;
+                        delete cellCopy.ValidationError;
                         copyCellXmlMeta(cell, cellCopy);
                         if (!(parsedMj && parsedMj.Kind !== 'AI')) {
                             delete cellCopy.AccessDenied;
@@ -3496,18 +3644,7 @@ export class SpreadsheetEngine {
                         FilterSpecs: ws.FilterSpecs.map((f) => ({ ...f })),
                         ValidationRules: ws.ValidationRules.map((v) => ({ ...v })),
                         ConditionalFormats: ws.ConditionalFormats.map((cf) => ({ ...cf })),
-                        LiveTables: ws.LiveTables.map((t) => ({
-                            ...t,
-                            ...(t.FrozenSnapshot
-                                ? {
-                                      FrozenSnapshot: {
-                                          ...t.FrozenSnapshot,
-                                          Columns: t.FrozenSnapshot.Columns.map((c) => ({ ...c })),
-                                          Rows: t.FrozenSnapshot.Rows.map((r) => ({ ...r }))
-                                      }
-                                  }
-                                : {})
-                        })),
+                        LiveTables: ws.LiveTables.map(StripViewerExecutionStateFromLiveTable),
                         Charts: ws.Charts.map((c) => ({ ...c })),
                         EmbeddedArtifacts: ws.EmbeddedArtifacts.map((e) => ({ ...e })),
                         ProtectedRanges: (ws.ProtectedRanges ?? []).map((p) => ({ ...p }))
@@ -3775,6 +3912,7 @@ export class SpreadsheetEngine {
         const canonical = JSON.stringify({
             WorkbookID: workbook.WorkbookID,
             Title: workbook.Title,
+            NamedRanges: workbook.NamedRanges,
             Worksheets: workbook.Worksheets.map((ws) => ({
                 SheetID: ws.SheetID,
                 Name: ws.Name,
@@ -3787,7 +3925,9 @@ export class SpreadsheetEngine {
                         r: ws.Cells[k].RawValue,
                         f: ws.Cells[k].Formula ?? null,
                         fs: ws.Cells[k].FormulaStable ?? null,
-                        v: ws.Cells[k].ComputedValue ?? null
+                        v: ws.Cells[k].ComputedValue ?? null,
+                        denied: Boolean(ws.Cells[k].AccessDenied),
+                        ai: ws.Cells[k].AiInputHash ?? null
                     })),
                 LiveTables: ws.LiveTables.map((t) => ({ id: t.TableID, mode: t.Mode, anchor: t.AnchorCell })),
                 Charts: ws.Charts.map((c) => ({ id: c.ChartID, range: c.SourceRange, type: c.ChartType }))
@@ -3965,7 +4105,8 @@ export class SpreadsheetEngine {
     /**
      * Ensures a partial or deserialized workbook has valid `Rows`, `Columns`, `Cells`, and stable IDs.
      */
-    public NormalizeWorkbook(raw: Partial<WorkbookSpec>): WorkbookSpec {
+    public NormalizeWorkbook(raw: Partial<WorkbookSpec>, options?: { RequireNativeWorkbook?: boolean }): WorkbookSpec {
+        if (options?.RequireNativeWorkbook) this.AssertWorkbookStructure(raw);
         this.AssertWorkbookWithinLimits(raw);
         const now = new Date().toISOString();
         const rawSheets = Array.isArray(raw.Worksheets) && raw.Worksheets.length > 0
@@ -3973,7 +4114,7 @@ export class SpreadsheetEngine {
             : [this.CreateEmptyWorksheet('sheet-1', 'Sheet 1')];
 
         const worksheets: WorksheetSpec[] = rawSheets.map((ws, idx) =>
-            this.NormalizeWorksheet(ws, `sheet-${idx + 1}`, `Sheet ${idx + 1}`)
+            this.NormalizeWorksheet(ws, `sheet-${idx + 1}`, `Sheet ${idx + 1}`, options)
         );
         const activeId = worksheets.some((w) => w.SheetID === raw.ActiveSheetID)
             ? (raw.ActiveSheetID as string)
@@ -4017,7 +4158,8 @@ export class SpreadsheetEngine {
     public NormalizeWorksheet(
         raw: Partial<WorksheetSpec>,
         fallbackId = 'sheet-1',
-        fallbackName = 'Sheet 1'
+        fallbackName = 'Sheet 1',
+        options?: { RequireNativeWorkbook?: boolean }
     ): WorksheetSpec {
         const sheetId = raw.SheetID || fallbackId;
         let maxRow = Math.max(
@@ -4089,6 +4231,9 @@ export class SpreadsheetEngine {
             ConditionalFormats: Array.isArray(raw.ConditionalFormats) ? raw.ConditionalFormats : [],
             LiveTables: Array.isArray(raw.LiveTables) ? raw.LiveTables : [],
             Charts: Array.isArray(raw.Charts) ? raw.Charts : [],
+            MergeRanges: Array.isArray(raw.MergeRanges)
+                ? raw.MergeRanges.filter(range => typeof range === 'string' && ParseRangeAddress(range))
+                : undefined,
             EmbeddedArtifacts: Array.isArray(raw.EmbeddedArtifacts) ? raw.EmbeddedArtifacts : [],
             ProtectedRanges: Array.isArray(raw.ProtectedRanges)
                 ? raw.ProtectedRanges.map((p) => ({ ...p }))
@@ -4124,6 +4269,10 @@ export class SpreadsheetEngine {
             const rowId = this.getStableRowIdForIndex(sheet, rowIdx);
             const colId = this.getStableColIdForIndex(sheet, colIdx);
             const canonicalAddr = FormatCellAddress(rowIdx, colIdx);
+            // Stable row and column IDs can redirect even distinct, valid A1 keys.
+            if (options?.RequireNativeWorkbook && Object.hasOwn(sheet.Cells, canonicalAddr)) {
+                throw new Error(`Invalid workbook JSON. Worksheet "${sheet.Name}" Cells["${key}"] resolves to duplicate coordinate "${canonicalAddr}".`);
+            }
 
             let formula = cell.Formula ?? null;
             let formulaStable = cell.FormulaStable ?? null;
@@ -4228,6 +4377,10 @@ export class SpreadsheetEngine {
             return `__STABLE_TOK_${stableTokens.length - 1}__`;
         };
 
+        // Protect existing stable macros, including IDs that happen to look like A1
+        // references. A bare @ before an Excel reference is implicit intersection.
+        masked = masked.replace(/@(?:SHEET_)?(?:CELL|RANGE|COLS|ROWS)\([^()]*\)/g, (tok) => emitStableToken(tok));
+
         // 2a. Translate or mask cross-sheet A1 cell and rectangular range references ('FY24 Q1'!B2, Two!A1:C5)
         const sheetQuotes: string[] = [];
         masked = masked.replace(
@@ -4327,9 +4480,9 @@ export class SpreadsheetEngine {
             return `__XSHEET_LIT_${sheetQuotes.length - 1}__`;
         });
 
-        // 3a. Replace local A1 rectangular ranges (not preceded by '!' or '@')
+        // 3a. Replace local A1 rectangular ranges (not preceded by '!')
         let withLocalRanges = masked.replace(
-            /(?<![!@A-Za-z0-9_])(\$?)([A-Za-z]{1,3})(\$?)([1-9][0-9]*):(\$?)([A-Za-z]{1,3})(\$?)([1-9][0-9]*)/g,
+            /(?<![!A-Za-z0-9_])(\$?)([A-Za-z]{1,3})(\$?)([1-9][0-9]*):(\$?)([A-Za-z]{1,3})(\$?)([1-9][0-9]*)/g,
             (
                 _full,
                 absC1: string,
@@ -4355,7 +4508,7 @@ export class SpreadsheetEngine {
 
         // 3b. Replace local whole-column ranges (A:A, $B:$C)
         withLocalRanges = withLocalRanges.replace(
-            /(?<![!@A-Za-z0-9_.$])(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![0-9A-Za-z_])/g,
+            /(?<![!A-Za-z0-9_.$])(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![0-9A-Za-z_])/g,
             (full, absC1: string, col1: string, absC2: string, col2: string) => {
                 const c1 = ColumnLetterToIndex(col1);
                 const c2 = ColumnLetterToIndex(col2);
@@ -4368,7 +4521,7 @@ export class SpreadsheetEngine {
 
         // 3c. Replace local whole-row ranges (3:3, $1:$5)
         withLocalRanges = withLocalRanges.replace(
-            /(?<![!@A-Za-z0-9_.$])(\$?)([1-9][0-9]*):(\$?)([1-9][0-9]*)(?![0-9A-Za-z_.])/g,
+            /(?<![!A-Za-z0-9_.$])(\$?)([1-9][0-9]*):(\$?)([1-9][0-9]*)(?![0-9A-Za-z_.])/g,
             (_full, absR1: string, row1: string, absR2: string, row2: string) => {
                 const r1 = parseInt(row1, 10);
                 const r2 = parseInt(row2, 10);
@@ -4378,9 +4531,9 @@ export class SpreadsheetEngine {
             }
         );
 
-        // 4. Replace standalone local A1 cell references (not followed by '(' function call or preceded by '!' or '@' or '.')
+        // 4. Replace standalone local A1 cell references (not followed by '(' function call or preceded by '!' or '.')
         const withCells = withLocalRanges.replace(
-            /(?<![!@.A-Za-z0-9_])(\$?)([A-Za-z]{1,3})(\$?)([1-9][0-9]*)(?![A-Za-z0-9_.(\[])/g,
+            /(?<![!.A-Za-z0-9_])(\$?)([A-Za-z]{1,3})(\$?)([1-9][0-9]*)(?![A-Za-z0-9_.(\[])/g,
             (_full, absC: string, col: string, absR: string, row: string) => {
                 const r = parseInt(row, 10);
                 const c = ColumnLetterToIndex(col);
@@ -4991,6 +5144,7 @@ export class SpreadsheetEngine {
 
     private reindexSheetStructureAndFormulas(sheet: WorksheetSpec, workbook?: WorkbookSpec): void {
         const activeWorkbook = workbook ?? this.sheetToWorkbook.get(sheet);
+        if (activeWorkbook) this.markWorkbookMutation(activeWorkbook);
         const rowIndexById = new Map<string, number>();
         for (let i = 0; i < sheet.Rows.length; i++) {
             sheet.Rows[i].Index = i + 1;
@@ -5463,7 +5617,7 @@ export class SpreadsheetEngine {
     public GetWorksheet(workbook: WorkbookSpec, sheetIdOrName: string): WorksheetSpec | undefined {
         const trimmed = (sheetIdOrName ?? '').trim();
         return (
-            workbook.Worksheets.find((w) => w.SheetID === trimmed) ??
+            workbook.Worksheets.find((w) => UuidsEqual(w.SheetID, trimmed)) ??
             workbook.Worksheets.find((w) => w.Name.toLowerCase() === trimmed.toLowerCase())
         );
     }
@@ -5623,7 +5777,7 @@ export class SpreadsheetEngine {
             input.LiveTableID !== undefined
                 ? input.LiveTableID
                 : isMetadataOnlyEdit
-                  ? existing?.LiveTableID ?? this.isCellInLiveTableFootprint(sheet, parsed.row, parsed.col)
+                  ? existing ? generatedBy(existing) : null
                   : null;
         const isMjFormula = Boolean(
             formula && /^=\s*_?(?:xll\.)?MJ\.(?:VIEW|QUERY|FIELD|IMPORTRANGE|AI)\s*\(/i.test(formula)
@@ -5653,7 +5807,7 @@ export class SpreadsheetEngine {
             RawValue: rawValue,
             Formula: formula,
             FormulaStable: formulaStable,
-            ComputedValue: formula ? existing?.ComputedValue ?? null : rawValue,
+            ComputedValue: formula ? (existing?.Formula === formula ? existing.ComputedValue ?? null : null) : rawValue,
             DisplayValue: '',
             Style: mergedStyle,
             Note: input.Note !== undefined ? input.Note : existing?.Note ?? null,
@@ -5663,6 +5817,8 @@ export class SpreadsheetEngine {
             SpillRange: isMetadataOnlyEdit ? existing?.SpillRange : undefined,
             ArrayMaster: isMetadataOnlyEdit ? existing?.ArrayMaster : undefined,
             LiveTableID: preservedLiveTableId,
+            LiveOrigin: isMetadataOnlyEdit ? existing?.LiveOrigin : undefined,
+            LiveDependent: keepExistingMjDiagnostics ? existing?.LiveDependent : undefined,
             AiInputHash:
                 input.AiInputHash !== undefined
                     ? input.AiInputHash
@@ -5710,6 +5866,7 @@ export class SpreadsheetEngine {
         }
 
         sheet.Cells[canonicalAddr] = cell;
+        this.markWorkbookMutation(workbook);
         if (!existing && knownTotalCells !== undefined) {
             this.workbookCellCountCache.set(workbook, knownTotalCells + 1);
         }
@@ -5821,6 +5978,7 @@ export class SpreadsheetEngine {
 
         const affected = Array.from(affectedSet);
         if (affected.length > 0) {
+            this.markWorkbookMutation(workbook);
             this.workbookCellCountCache.delete(workbook);
             if (recalculate) {
                 this.recalculateAfterCellEdit(workbook, sheet, affected[0], affected.slice(1), editContext);
@@ -5965,6 +6123,7 @@ export class SpreadsheetEngine {
         const uniqueName = this.makeUniqueWorksheetName(workbook, name || `Sheet ${nextNum}`);
         const ws = this.CreateEmptyWorksheet(sheetId, uniqueName, rowCount, colCount);
         workbook.Worksheets.push(ws);
+        this.markWorkbookMutation(workbook);
         this.sheetToWorkbook.set(ws, workbook);
         this.workbookDagCache.delete(workbook);
         workbook.UpdatedAt = new Date().toISOString();
@@ -6003,6 +6162,7 @@ export class SpreadsheetEngine {
         this.bindSheetsToWorkbook(workbook);
         this.ensureAllWorkbookFormulasHaveStableIds(workbook, true);
         ws.Name = cleaned;
+        this.markWorkbookMutation(workbook);
         for (const sheet of workbook.Worksheets) {
             for (const cell of Object.values(sheet.Cells)) {
                 if (cell.FormulaStable) {
@@ -6202,6 +6362,7 @@ export class SpreadsheetEngine {
      */
     public EvaluateWorkbook(workbook: WorkbookSpec, editContext?: SpreadsheetCellEditContext): void {
         this.assertSynchronousEvaluationAllowed('EvaluateWorkbook');
+        this.markWorkbookMutation(workbook);
         this._lastEvaluatedFormulaCount = 0;
         this.bindSheetsToWorkbook(workbook);
 
@@ -6217,6 +6378,7 @@ export class SpreadsheetEngine {
         this.workbookDagCache.set(workbook, dag);
 
         const formulaKeys: string[] = [];
+        const recalculated = new Set<SpreadsheetCellSpec>();
         const validationCheckBudget = { remaining: MAX_VALIDATION_CHECKS_PER_WORKBOOK };
         for (const sheet of workbook.Worksheets) {
             this.validationIndexCache.delete(sheet);
@@ -6241,6 +6403,7 @@ export class SpreadsheetEngine {
                 }
                 const canonical = FormatCellAddress(parsed.row, parsed.col);
                 formulaKeys.push(`${sheet.SheetID}::${canonical}`);
+                if (cell.LiveDependent && !this.ParseMjCustomFunctionFormula(f)) recalculated.add(cell);
             }
         }
 
@@ -6248,6 +6411,9 @@ export class SpreadsheetEngine {
             this.runWithEvalBudget(() => {
                 this.evaluateCellKeysIteratively(workbook, dag, formulaKeys, null, editContext);
             });
+            // These formula values have just been regenerated. The current graph now determines
+            // their scope. AI answers retain provenance until explicit successful reevaluation.
+            for (const cell of recalculated) delete cell.LiveDependent;
         }
     }
 
@@ -6265,7 +6431,11 @@ export class SpreadsheetEngine {
             this.EvaluateWorkbook(workbook, editContext);
             return;
         }
+        // A returning worker must never restore a deleted table, superseded formula or old viewer cache.
+        const revision = JSON.stringify(workbook);
+        const generation = this.aiGeneration.get(workbook);
         const res = await runner.EvaluateWorkbook(workbook, editContext);
+        if (generation !== this.aiGeneration.get(workbook) || revision !== JSON.stringify(workbook)) return;
         this.workbookVirtualAxisIndex.delete(workbook);
         this.workbooksWithVirtualAxisIds.delete(workbook);
         const returnedById = new Map(res.Workbook.Worksheets.map((s) => [s.SheetID, s]));
@@ -6302,6 +6472,7 @@ export class SpreadsheetEngine {
         workbook.NamedRanges = res.Workbook.NamedRanges;
         workbook.ActiveSheetID = res.Workbook.ActiveSheetID;
         workbook.UpdatedAt = res.Workbook.UpdatedAt;
+        this.markWorkbookMutation(workbook);
         this._lastEvaluatedFormulaCount = res.EvaluatedFormulaCount;
         this.bindSheetsToWorkbook(workbook);
         this.workbookDagCache.delete(workbook);
@@ -6867,15 +7038,15 @@ export class SpreadsheetEngine {
                     break;
                 }
                 case 'Identifier': {
-                    const named = workbook.NamedRanges.find(
-                        (nr) => nr.Name.toLowerCase() === node.name.toLowerCase()
-                    );
+                    const named = this.resolveNamedRange(workbook, currentSheet, node.name, node.sheetName);
                     if (named && named.Range !== '#REF!') {
-                        const ws = this.GetWorksheet(workbook, named.SheetID) ?? currentSheet;
-                        addRangeDeps(ws, named.Range);
+                        const ws = this.GetWorksheet(workbook, named.SheetID);
+                        if (ws) addRangeDeps(ws, named.Range);
                     }
                     break;
                 }
+                case 'SpillRef':
+                case 'ImplicitIntersection':
                 case 'UnaryOp':
                 case 'PostfixPercent':
                     stack.push(node.operand);
@@ -7137,7 +7308,7 @@ export class SpreadsheetEngine {
                 const isLegacyCse = Boolean(
                     xmlMeta?.fType === 'array' &&
                     !xmlMeta?.cmAttr &&
-                    !this.isTopLevelSpillCandidate(ast, workbook)
+                    !this.isTopLevelSpillCandidate(ast)
                 );
                 const clearedPriorSpill = isLegacyCse ? [] : this.clearOwnedArrayChildren(ws, addr);
                 let computed: SpreadsheetCellValue;
@@ -7157,7 +7328,7 @@ export class SpreadsheetEngine {
                         if (memo.has(k)) return memo.get(k) ?? null;
                         return readCleanOrEmptyCell(k);
                     };
-                    if (this.isTopLevelSpillCandidate(ast, workbook)) {
+                    if (this.isTopLevelSpillCandidate(ast)) {
                         const matrix = this.evalAstMatrix(ast, workbook, ws, lookupFn, lookupFn, addr, 0);
                         const rows = matrix.length;
                         const cols = matrix[0]?.length ?? 0;
@@ -7318,9 +7489,27 @@ export class SpreadsheetEngine {
         return '#VALUE!';
     }
 
-    private isTopLevelSpillCandidate(node: FormulaAstNode, workbook: WorkbookSpec): boolean {
+    private isArrayProducer(node: FormulaAstNode): boolean {
+        if (node.kind === 'ArrayLiteral' || node.kind === 'SpillRef') return true;
+        if (node.kind !== 'FunctionCall') return false;
+        const name = node.name.toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.)+/, '');
+        return name !== 'LET' && name !== 'LAMBDA' && DYNAMIC_ARRAY_FN_SET.has(name);
+    }
+
+    private isSpillDynamicArrayFormulaBody(body: string, cell: SpreadsheetCellSpec): boolean {
+        const clean = stripOoxmlFormulaPrefixes(body);
+        // Retain Excel's dynamic marker for unsupported functions. Use the
+        // evaluated footprint for matrices returned by wrappers and lambdas.
+        if (/\b(SEQUENCE|FILTER|UNIQUE|SORT|SORTBY|RANDARRAY)\s*\(/i.test(clean.replace(/"(?:""|[^"])*"/g, '""'))) return true;
+        if (!cell.SpillRange && !clean.includes('#')) return false;
+        const ast = compileFormulaAstCached(clean);
+        return ast.kind === 'SpillRef' || (!!cell.SpillRange && this.isTopLevelSpillCandidate(ast));
+    }
+
+    private isTopLevelSpillCandidate(node: FormulaAstNode): boolean {
         switch (node.kind) {
             case 'ArrayLiteral':
+            case 'SpillRef':
             case 'InvokeLambda':
                 return true;
             case 'FunctionCall': {
@@ -7329,10 +7518,10 @@ export class SpreadsheetEngine {
                     return true;
                 }
                 if (fn === 'IF') {
-                    return node.args.slice(1).some((a) => this.isTopLevelSpillCandidate(a, workbook));
+                    return node.args.slice(1).some((a) => this.isTopLevelSpillCandidate(a));
                 }
                 if (fn === 'IFERROR' || fn === 'IFNA') {
-                    return node.args.some((a) => this.isTopLevelSpillCandidate(a, workbook));
+                    return node.args.some((a) => this.isTopLevelSpillCandidate(a));
                 }
                 return false;
             }
@@ -7428,33 +7617,79 @@ export class SpreadsheetEngine {
         return { anchorValue: matrix[0]?.[0] ?? null, writtenAddrs };
     }
 
+    private resolveNamedRange(
+        workbook: WorkbookSpec, sheet: WorksheetSpec, name: string, sheetName?: string
+    ): SpreadsheetNamedRangeSpec | undefined {
+        const scope = sheetName ? this.GetWorksheet(workbook, sheetName) : sheet;
+        if (!scope) return;
+        const key = name.trim().toLowerCase();
+        let match: SpreadsheetNamedRangeSpec | undefined;
+        for (const item of workbook.NamedRanges) {
+            if (item.Name.trim().toLowerCase() !== key) continue;
+            if (!item.ScopeSheetID) match = item;
+            else if (UuidsEqual(item.ScopeSheetID, scope.SheetID)) {
+                match = item;
+                break;
+            }
+        }
+        // A stale target ID must not accidentally resolve by tab name. Native export binds by ID only.
+        if (!match) return;
+        const target = this.GetWorksheet(workbook, match.SheetID);
+        return target && UuidsEqual(target.SheetID, match.SheetID) ? match : undefined;
+    }
+
+    /** Check actual reference nodes even when an aggregate swallows #NAME? or a branch is not evaluated. */
+    public ValidateNamedReferences(workbook: WorkbookSpec): string[] {
+        const errors: string[] = [];
+        for (const sheet of workbook.Worksheets) {
+            for (const cell of Object.values(sheet.Cells)) {
+                const formula = cell.Formula?.trim();
+                if (!formula?.startsWith('=') || this.ParseMjCustomFunctionFormula(formula)) continue;
+                const ast = compileFormulaAstCached(formula.slice(1).trim());
+                if (ast.kind === 'ParseFailure') {
+                    errors.push(`Formula at ${sheet.Name}!${cell.Address} could not be parsed to validate named references.`);
+                    continue;
+                }
+                const missing = new Set<string>();
+                for (const ref of unboundIdentifiers(ast)) {
+                    const named = this.resolveNamedRange(workbook, sheet, ref.name, ref.sheetName);
+                    if (!named || !this.validExcelName(named.Name) || !ParseRangeAddress(named.Range)) {
+                        missing.add(ref.sheetName ? ref.sheetName + '!' + ref.name : ref.name);
+                    }
+                }
+                for (const name of missing) errors.push(`Formula at ${sheet.Name}!${cell.Address} references unresolved name "${name}".`);
+            }
+        }
+        return errors;
+    }
+
     private nodeContainsArray(
         node: FormulaAstNode,
         workbook: WorkbookSpec,
+        sheet: WorksheetSpec,
         lexicalScope?: ReadonlyMap<string, SpreadsheetLexicalBinding>
     ): boolean {
         switch (node.kind) {
             case 'ArrayLiteral':
+            case 'SpillRef':
             case 'RangeRef':
             case 'InvokeLambda':
                 return true;
             case 'Identifier': {
-                const lex = lexicalScope?.get(node.name.replace(/^_xlpm\./i, '').toLowerCase());
+                const lex = !node.sheetName && lexicalScope?.get(node.name.replace(/^_xlpm\./i, '').toLowerCase());
                 if (lex) {
                     return lex.kind === 'matrix';
                 }
-                const named = workbook.NamedRanges.find(
-                    (nr) => nr.Name.toLowerCase() === node.name.toLowerCase()
-                );
+                const named = this.resolveNamedRange(workbook, sheet, node.name, node.sheetName);
                 return Boolean(named && named.Range.includes(':'));
             }
             case 'UnaryOp':
             case 'PostfixPercent':
-                return this.nodeContainsArray(node.operand, workbook, lexicalScope);
+                return this.nodeContainsArray(node.operand, workbook, sheet, lexicalScope);
             case 'BinaryOp':
                 return (
-                    this.nodeContainsArray(node.left, workbook, lexicalScope) ||
-                    this.nodeContainsArray(node.right, workbook, lexicalScope)
+                    this.nodeContainsArray(node.left, workbook, sheet, lexicalScope) ||
+                    this.nodeContainsArray(node.right, workbook, sheet, lexicalScope)
                 );
             case 'FunctionCall': {
                 const upper = node.name.toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.)+/, '');
@@ -7466,7 +7701,7 @@ export class SpreadsheetEngine {
                     return true;
                 }
                 if (upper === 'IF' || upper === 'IFERROR') {
-                    return node.args.slice(1).some((a) => this.nodeContainsArray(a, workbook, lexicalScope));
+                    return node.args.slice(1).some((a) => this.nodeContainsArray(a, workbook, sheet, lexicalScope));
                 }
                 return false;
             }
@@ -7519,8 +7754,22 @@ export class SpreadsheetEngine {
                 return node.value;
             case 'BooleanLiteral':
                 return node.value;
+            case 'ParseFailure':
             case 'ErrorLiteral':
                 return node.error;
+            case 'ImplicitIntersection': {
+                const arg = node.operand;
+                const local = arg.kind === 'Identifier' && !arg.sheetName && lexicalScope?.has(arg.name.toLowerCase());
+                const range = local ? null : this.resolveAstRangeDescriptor(arg, workbook, sheet);
+                if (range === '#REF!') return range;
+                if (!range) return this.evalAstNode(arg, workbook, sheet, cellLookup, currentCellAddress, depth + 1, lexicalScope);
+                const pos = currentCellAddress && ParseCellAddress(currentCellAddress);
+                const row = range.startRow === range.endRow ? range.startRow : pos && pos.row;
+                const col = range.startCol === range.endCol ? range.startCol : pos && pos.col;
+                if (!row || !col || row < range.startRow || row > range.endRow ||
+                    col < range.startCol || col > range.endCol) return '#VALUE!';
+                return getCellVal(range.targetSheet, FormatCellAddress(row, col));
+            }
             case 'ArrayLiteral':
                 return '#VALUE!';
             case 'CellRef': {
@@ -7528,13 +7777,14 @@ export class SpreadsheetEngine {
                 if (!targetSheet) return '#REF!';
                 return getCellVal(targetSheet, node.address);
             }
+            case 'SpillRef':
             case 'RangeRef': {
                 const matrix = this.resolveAstRangeMatrix(node, workbook, sheet, getCellVal, cellLookup, currentCellAddress, depth + 1, lexicalScope);
                 return matrix[0]?.[0] ?? null;
             }
             case 'Identifier': {
                 const normKey = node.name.replace(/^_xlpm\./i, '').toLowerCase();
-                const lex = lexicalScope?.get(normKey);
+                const lex = !node.sheetName && lexicalScope?.get(normKey);
                 if (lex) {
                     if (lex.kind === 'scalar') return lex.value;
                     if (lex.kind === 'matrix') return lex.value[0]?.[0] ?? null;
@@ -7543,10 +7793,11 @@ export class SpreadsheetEngine {
                 const upper = node.name.toUpperCase();
                 if (upper === 'TRUE') return true;
                 if (upper === 'FALSE') return false;
-                const named = workbook.NamedRanges.find((nr) => nr.Name.toLowerCase() === node.name.toLowerCase());
+                const named = this.resolveNamedRange(workbook, sheet, node.name, node.sheetName);
                 if (named) {
                     if (named.Range === '#REF!') return '#REF!';
-                    const targetSheet = this.GetWorksheet(workbook, named.SheetID) ?? sheet;
+                    const targetSheet = this.GetWorksheet(workbook, named.SheetID);
+                    if (!targetSheet) return '#NAME?';
                     if (ParseCellAddress(named.Range)) {
                         return getCellVal(targetSheet, named.Range);
                     }
@@ -7608,6 +7859,18 @@ export class SpreadsheetEngine {
         endCol: number;
     } | '#REF!' | null {
         if (!argNode) return null;
+        if (argNode.kind === 'SpillRef') {
+            const anchor = this.resolveAstRangeDescriptor(argNode.operand, workbook, sheet, useExcelGridMax);
+            if (!anchor || anchor === '#REF!' || anchor.startRow !== anchor.endRow || anchor.startCol !== anchor.endCol) return '#REF!';
+            const cell = anchor.targetSheet.Cells[FormatCellAddress(anchor.startRow, anchor.startCol)];
+            const bounds = cell?.SpillRange && ParseRangeAddress(cell.SpillRange, EXCEL_MAX_ROWS, EXCEL_MAX_COLS);
+            if (bounds) return { targetSheet: anchor.targetSheet, ...bounds };
+            // A one-cell array owns no children, so it has no stored SpillRange.
+            // Only a successful array producer can still be referenced with #.
+            if (cell?.Formula && cell.ComputedValue != null && !this.isErrorValue(cell.ComputedValue)
+                && this.isArrayProducer(compileFormulaAstCached(cell.Formula.trim().slice(1)))) return anchor;
+            return '#REF!';
+        }
         if (argNode.kind === 'RangeRef') {
             const targetSheet = argNode.sheetName ? this.GetWorksheet(workbook, argNode.sheetName) : sheet;
             if (!targetSheet) return '#REF!';
@@ -7636,10 +7899,11 @@ export class SpreadsheetEngine {
             };
         }
         if (argNode.kind === 'Identifier') {
-            const named = workbook.NamedRanges.find((nr) => nr.Name.toLowerCase() === argNode.name.toLowerCase());
+            const named = this.resolveNamedRange(workbook, sheet, argNode.name, argNode.sheetName);
             if (!named) return null;
             if (named.Range === '#REF!') return '#REF!';
-            const targetSheet = this.GetWorksheet(workbook, named.SheetID) ?? sheet;
+            const targetSheet = this.GetWorksheet(workbook, named.SheetID);
+            if (!targetSheet) return null;
             const dims = useExcelGridMax
                 ? { maxRow: EXCEL_MAX_ROWS, maxCol: EXCEL_MAX_COLS }
                 : getEffectiveSheetDimensions(targetSheet);
@@ -7724,7 +7988,7 @@ export class SpreadsheetEngine {
             this.consumeEvalBudget(Math.max(1, populatedHits + Math.ceil(clampedArea / 1024)));
             return matrix;
         }
-        if (argNode.kind === 'ArrayLiteral' || this.nodeContainsArray(argNode, workbook, lexicalScope)) {
+        if (argNode.kind === 'ArrayLiteral' || this.nodeContainsArray(argNode, workbook, sheet, lexicalScope)) {
             const matrix = this.evalAstMatrix(argNode, workbook, sheet, getCellVal, cellLookup, currentCellAddress, depth + 1, lexicalScope);
             if (matrix) {
                 return matrix;
@@ -7759,12 +8023,13 @@ export class SpreadsheetEngine {
                 }
                 return matrix.length > 0 ? matrix : [[null]];
             }
+            case 'SpillRef':
             case 'RangeRef':
             case 'CellRef': {
                 return this.resolveAstRangeMatrix(node, workbook, sheet, getCellVal, cellLookup, currentCellAddress, depth + 1, lexicalScope);
             }
             case 'Identifier': {
-                const lex = lexicalScope?.get(node.name.replace(/^_xlpm\./i, '').toLowerCase());
+                const lex = !node.sheetName && lexicalScope?.get(node.name.replace(/^_xlpm\./i, '').toLowerCase());
                 if (lex) {
                     if (lex.kind === 'matrix') return lex.value;
                     if (lex.kind === 'scalar') return [[lex.value]];
@@ -7908,7 +8173,7 @@ export class SpreadsheetEngine {
                             : (node.args.length >= 3 ? 0 : false);
                         return [[fallback]];
                     }
-                    if (this.nodeContainsArray(branch, workbook, lexicalScope)) {
+                    if (this.nodeContainsArray(branch, workbook, sheet, lexicalScope)) {
                         return this.evalAstMatrix(branch, workbook, sheet, getCellVal, cellLookup, currentCellAddress, depth + 1, lexicalScope);
                     }
                     return [[this.evalAstNode(branch, workbook, sheet, cellLookup, currentCellAddress, depth + 1, lexicalScope)]];
@@ -7916,7 +8181,7 @@ export class SpreadsheetEngine {
                 if (fnName === 'IFERROR' || fnName === 'IFNA') {
                     const primaryArg = node.args[0];
                     if (!primaryArg || primaryArg.kind === 'EmptyArg') return [[null]];
-                    const primaryMatrix = this.nodeContainsArray(primaryArg, workbook, lexicalScope)
+                    const primaryMatrix = this.nodeContainsArray(primaryArg, workbook, sheet, lexicalScope)
                         ? this.evalAstMatrix(primaryArg, workbook, sheet, getCellVal, cellLookup, currentCellAddress, depth + 1, lexicalScope)
                         : [[this.evalAstNode(primaryArg, workbook, sheet, cellLookup, currentCellAddress, depth + 1, lexicalScope)]];
                     const is1x1 = primaryMatrix.length === 1 && (primaryMatrix[0]?.length ?? 0) === 1;
@@ -7928,7 +8193,7 @@ export class SpreadsheetEngine {
                     if (is1x1 && matchesError(singleVal)) {
                         const fallbackArg = node.args[1];
                         if (!fallbackArg || fallbackArg.kind === 'EmptyArg') return [['']];
-                        if (this.nodeContainsArray(fallbackArg, workbook, lexicalScope)) {
+                        if (this.nodeContainsArray(fallbackArg, workbook, sheet, lexicalScope)) {
                             return this.evalAstMatrix(fallbackArg, workbook, sheet, getCellVal, cellLookup, currentCellAddress, depth + 1, lexicalScope);
                         }
                         return [[this.evalAstNode(fallbackArg, workbook, sheet, cellLookup, currentCellAddress, depth + 1, lexicalScope)]];
@@ -7979,7 +8244,7 @@ export class SpreadsheetEngine {
             }
         }
         if (node.kind === 'Identifier') {
-            const lex = lexicalScope?.get(node.name.replace(/^_xlpm\./i, '').toLowerCase());
+            const lex = !node.sheetName && lexicalScope?.get(node.name.replace(/^_xlpm\./i, '').toLowerCase());
             if (lex) {
                 return lex;
             }
@@ -7994,7 +8259,7 @@ export class SpreadsheetEngine {
         if (
             node.kind === 'RangeRef' ||
             node.kind === 'ArrayLiteral' ||
-            this.nodeContainsArray(node, workbook, lexicalScope)
+            this.nodeContainsArray(node, workbook, sheet, lexicalScope)
         ) {
             const matrix = this.resolveAstRangeMatrix(node, workbook, sheet, getCellVal, cellLookup, currentCellAddress, depth + 1, lexicalScope);
             if (matrix.length === 1 && (matrix[0]?.length ?? 0) === 1 && node.kind !== 'RangeRef' && node.kind !== 'ArrayLiteral') {
@@ -8182,7 +8447,7 @@ export class SpreadsheetEngine {
                 if (!bodyNode || bodyNode.kind === 'EmptyArg') {
                     return [['#VALUE!']];
                 }
-                if (this.nodeContainsArray(bodyNode, workbook, nextScope)) {
+                if (this.nodeContainsArray(bodyNode, workbook, sheet, nextScope)) {
                     return this.evalAstMatrix(bodyNode, workbook, sheet, getCellVal, cellLookup, currentCellAddress, depth + 1, nextScope);
                 }
                 return [[this.evalAstNode(bodyNode, workbook, sheet, cellLookup ?? null, currentCellAddress, depth + 1, nextScope)]];
@@ -8260,7 +8525,7 @@ export class SpreadsheetEngine {
 
                 const returnEmptyFallback = (): SpreadsheetCellValue[][] => {
                     if (isProvided(2)) {
-                        if (this.nodeContainsArray(args[2], workbook, lexicalScope)) {
+                        if (this.nodeContainsArray(args[2], workbook, sheet, lexicalScope)) {
                             return this.evalAstMatrix(args[2], workbook, sheet, getCellVal, cellLookup, currentCellAddress, depth + 1, lexicalScope);
                         }
                         return [[evalScalarLocal(args[2])]];
@@ -8519,12 +8784,13 @@ export class SpreadsheetEngine {
         const isArgProvided = (idx: number): boolean => idx < args.length && args[idx].kind !== 'EmptyArg';
         const isDirectRangeOrRef = (arg: FormulaAstNode): boolean =>
             arg.kind === 'RangeRef' ||
+            arg.kind === 'SpillRef' ||
             arg.kind === 'CellRef' ||
             (arg.kind === 'Identifier' &&
-                !lexicalScope?.has(arg.name.replace(/^_xlpm\./i, '').toLowerCase()) &&
-                workbook.NamedRanges.some((nr) => nr.Name.toLowerCase() === arg.name.toLowerCase()));
+                (!!arg.sheetName || !lexicalScope?.has(arg.name.replace(/^_xlpm\./i, '').toLowerCase())) &&
+                Boolean(this.resolveNamedRange(workbook, sheet, arg.name, arg.sheetName)));
 
-        const nodeContainsArray = (node: FormulaAstNode): boolean => this.nodeContainsArray(node, workbook, lexicalScope);
+        const nodeContainsArray = (node: FormulaAstNode): boolean => this.nodeContainsArray(node, workbook, sheet, lexicalScope);
 
         const resolveFlattenedRange = (arg?: FormulaAstNode): SpreadsheetCellValue[] => {
             if (!arg) return [];
@@ -10704,7 +10970,7 @@ export class SpreadsheetEngine {
                     return fnName === 'ROW' ? bounds.startRow : bounds.startCol;
                 }
                 if (arg0.kind === 'Identifier') {
-                    const named = workbook.NamedRanges.find((nr) => nr.Name.toLowerCase() === arg0.name.toLowerCase());
+                    const named = this.resolveNamedRange(workbook, sheet, arg0.name, arg0.sheetName);
                     if (named && named.Range !== '#REF!') {
                         const firstAddr = named.Range.split(':')[0] ?? named.Range;
                         const pos = ParseCellAddress(firstAddr);
@@ -11142,7 +11408,7 @@ export class SpreadsheetEngine {
     }
 
     private isErrorValue(v: SpreadsheetCellValue): v is `#${string}` {
-        return typeof v === 'string' && v.startsWith('#') && (v.endsWith('!') || v.endsWith('?') || v === '#N/A');
+        return isFormulaError(v);
     }
 
     private toNumberOrError(v: SpreadsheetCellValue): number | string {
@@ -12033,7 +12299,7 @@ export class SpreadsheetEngine {
     }
 
     /**
-     * Creates or updates a workbook-level named range and recalculates dependent formulas.
+     * Creates or updates a global or worksheet-local name and recalculates dependent formulas.
      */
     public SetNamedRange(
         workbook: WorkbookSpec,
@@ -12041,7 +12307,7 @@ export class SpreadsheetEngine {
         recalculate = true
     ): SpreadsheetNamedRangeSpec {
         const cleanName = spec.Name.trim();
-        if (!/^[A-Za-z_][A-Za-z0-9_.]*$/.test(cleanName)) {
+        if (!this.validExcelName(cleanName)) {
             throw new Error(`Invalid named range identifier '${spec.Name}'.`);
         }
         const targetSheet = this.GetWorksheet(workbook, spec.SheetID);
@@ -12056,18 +12322,24 @@ export class SpreadsheetEngine {
             bounds.startRow === bounds.endRow && bounds.startCol === bounds.endCol
                 ? FormatCellAddress(bounds.startRow, bounds.startCol)
                 : `${FormatCellAddress(bounds.startRow, bounds.startCol)}:${FormatCellAddress(bounds.endRow, bounds.endCol)}`;
+        const scope = spec.ScopeSheetID ? this.GetWorksheet(workbook, spec.ScopeSheetID) : undefined;
+        if (spec.ScopeSheetID && !scope) throw new Error(`Unknown named range scope '${spec.ScopeSheetID}'.`);
         const entry: SpreadsheetNamedRangeSpec = {
+            ...(scope ? { ScopeSheetID: scope.SheetID } : {}),
             Name: cleanName,
             SheetID: targetSheet.SheetID,
             Range: canonicalRange,
             Description: spec.Description
         };
-        const idx = workbook.NamedRanges.findIndex((nr) => nr.Name.toLowerCase() === cleanName.toLowerCase());
+        const idx = workbook.NamedRanges.findIndex((nr) =>
+            nr.Name.trim().toLowerCase() === cleanName.toLowerCase() && UuidsEqual(nr.ScopeSheetID, entry.ScopeSheetID)
+        );
         if (idx >= 0) {
             workbook.NamedRanges[idx] = entry;
         } else {
             workbook.NamedRanges.push(entry);
         }
+        this.markWorkbookMutation(workbook);
         this.ensureAllWorkbookFormulasHaveStableIds(workbook, true);
         if (recalculate) {
             this.EvaluateWorkbook(workbook);
@@ -12079,13 +12351,18 @@ export class SpreadsheetEngine {
     }
 
     /**
-     * Removes a workbook-level named range by `name`.
+     * Removes a named range in the specified scope (default workbook).
      */
-    public RemoveNamedRange(workbook: WorkbookSpec, name: string, recalculate = true): boolean {
+    public RemoveNamedRange(workbook: WorkbookSpec, name: string, recalculate = true, scopeSheetID?: string): boolean {
         const targetLower = name.trim().toLowerCase();
+        const scope = scopeSheetID ? this.GetWorksheet(workbook, scopeSheetID) : undefined;
+        if (scopeSheetID && !scope) return false;
         const before = workbook.NamedRanges.length;
-        workbook.NamedRanges = workbook.NamedRanges.filter((nr) => nr.Name.toLowerCase() !== targetLower);
+        workbook.NamedRanges = workbook.NamedRanges.filter((nr) =>
+            nr.Name.trim().toLowerCase() !== targetLower || !UuidsEqual(nr.ScopeSheetID, scope?.SheetID)
+        );
         if (workbook.NamedRanges.length === before) return false;
+        this.markWorkbookMutation(workbook);
         if (recalculate) {
             this.EvaluateWorkbook(workbook);
         } else {
@@ -12895,113 +13172,52 @@ export class SpreadsheetEngine {
         workbook: WorkbookSpec,
         sheet: WorksheetSpec,
         parsed: ParsedMjAiFormulaCall
-    ): { ContextValuesJSON: string; InputHash: string; AccessDenied: boolean } {
-        const resolvedArgs: Array<{ Ref: string; Value: SpreadsheetCellValue | SpreadsheetCellValue[][] }> = [];
-        let accessDenied = false;
-        const isCellDenied = (cell: SpreadsheetCellSpec | undefined): boolean =>
-            Boolean(cell && (cell.AccessDenied === true || (cell.ComputedValue ?? cell.RawValue) === '#MJ_ACCESS_DENIED!'));
+    ) {
+        return this.computeAiContext(workbook, sheet, parsed, new Map());
+    }
 
+    private computeAiContext(
+        workbook: WorkbookSpec, sheet: WorksheetSpec, parsed: ParsedMjAiFormulaCall,
+        addresses: Map<WorksheetSpec, string[]>
+    ) {
+        const context = new AiFormulaContext(parsed.Prompt, addresses);
         for (const ref of parsed.References) {
-            if (ref.startsWith('"') && ref.endsWith('"') && ref.length >= 2) {
-                resolvedArgs.push({ Ref: ref, Value: ref.slice(1, -1).replace(/""/g, '"') });
-                continue;
-            }
-            let targetSheet = sheet;
-            let coordPart = ref;
-            const bangIdx = ref.lastIndexOf('!');
-            if (bangIdx > 0) {
-                let rawSheet = ref.slice(0, bangIdx).trim();
-                if (rawSheet.startsWith("'") && rawSheet.endsWith("'") && rawSheet.length >= 2) {
-                    rawSheet = rawSheet.slice(1, -1).replace(/''/g, "'");
-                }
-                const foundSheet = this.GetWorksheet(workbook, rawSheet);
-                if (foundSheet) {
-                    targetSheet = foundSheet;
-                    coordPart = ref.slice(bangIdx + 1).trim();
-                }
-            }
-            const rangeBounds = ParseRangeAddress(coordPart, EXCEL_MAX_ROWS, EXCEL_MAX_COLS);
-            if (rangeBounds) {
-                if (rangeBounds.startRow === rangeBounds.endRow && rangeBounds.startCol === rangeBounds.endCol) {
-                    const addr = FormatCellAddress(rangeBounds.startRow, rangeBounds.startCol);
-                    const c = targetSheet.Cells[addr];
-                    if (isCellDenied(c)) accessDenied = true;
-                    resolvedArgs.push({ Ref: ref, Value: c ? (c.ComputedValue ?? c.RawValue ?? null) : null });
-                } else {
-                    const matrix: SpreadsheetCellValue[][] = [];
-                    const maxCells = 500;
-                    let count = 0;
-                    for (let r = rangeBounds.startRow; r <= rangeBounds.endRow && count < maxCells; r++) {
-                        const rowArr: SpreadsheetCellValue[] = [];
-                        for (let col = rangeBounds.startCol; col <= rangeBounds.endCol && count < maxCells; col++) {
-                            const addr = FormatCellAddress(r, col);
-                            const c = targetSheet.Cells[addr];
-                            if (isCellDenied(c)) accessDenied = true;
-                            rowArr.push(c ? (c.ComputedValue ?? c.RawValue ?? null) : null);
-                            count++;
-                        }
-                        matrix.push(rowArr);
-                    }
-                    resolvedArgs.push({ Ref: ref, Value: matrix });
-                }
+            const ast = compileFormulaAstCached(ref);
+            const range = this.resolveAstRangeDescriptor(ast, workbook, sheet);
+            if (range && range !== '#REF!') {
+                context.AddRange(ref, range.targetSheet, range);
+            } else if (ast.kind === 'StringLiteral') {
+                context.Add(ref, [[ast.value]]);
             } else {
-                try {
-                    const exprAst = compileFormulaAstCached(ref);
-                    const deps = this.extractAstCellDependencies(exprAst, workbook, sheet);
-                    for (const depKey of deps.cellDeps) {
-                        const sep = depKey.indexOf('::');
-                        const depSheetId = depKey.slice(0, sep);
-                        const depAddr = depKey.slice(sep + 2);
-                        const depWs = workbook.Worksheets.find((w) => w.SheetID === depSheetId);
-                        if (depWs && isCellDenied(depWs.Cells[depAddr])) {
-                            accessDenied = true;
-                        }
-                    }
-                    const getVal = (targetWs: WorksheetSpec, addr: string): SpreadsheetCellValue => {
-                        const c = targetWs.Cells[addr];
-                        if (isCellDenied(c)) {
-                            accessDenied = true;
-                            return '#MJ_ACCESS_DENIED!';
-                        }
-                        return c ? (c.ComputedValue ?? c.RawValue ?? null) : null;
-                    };
-                    if (this.nodeContainsArray(exprAst, workbook)) {
-                        const evaluatedMatrix = this.runWithEvalBudget(() =>
-                            this.evalAstMatrix(exprAst, workbook, sheet, getVal, getVal)
-                        );
-                        for (const rowArr of evaluatedMatrix) {
-                            for (const v of rowArr) {
-                                if (v === '#MJ_ACCESS_DENIED!') accessDenied = true;
-                            }
-                        }
-                        resolvedArgs.push({
-                            Ref: ref,
-                            Value:
-                                evaluatedMatrix.length === 1 && (evaluatedMatrix[0]?.length ?? 0) === 1
-                                    ? (evaluatedMatrix[0][0] ?? null)
-                                    : evaluatedMatrix
-                        });
-                    } else {
-                        const evaluatedVal = this.runWithEvalBudget(() =>
-                            this.evalAstNode(exprAst, workbook, sheet, getVal)
-                        );
-                        if (evaluatedVal === '#MJ_ACCESS_DENIED!') accessDenied = true;
-                        resolvedArgs.push({ Ref: ref, Value: evaluatedVal === '#NAME?' ? ref : evaluatedVal });
-                    }
-                } catch (err) {
-                    if (err instanceof EvalBudgetExceededError) {
-                        resolvedArgs.push({ Ref: ref, Value: '#CALC!' });
-                    } else {
-                        resolvedArgs.push({ Ref: ref, Value: ref });
-                    }
-                }
+                const values = this.resolveAiExpression(ast, workbook, sheet, context);
+                if (values.some(row => row.some(value => this.isErrorValue(value)))) context.MaterializationFailed = true;
+                context.Add(ref, values);
             }
+            if (context.OverBudget) break;
         }
+        return context.Result();
+    }
 
-        const contextValuesJson = JSON.stringify(resolvedArgs);
-        const inputString = `${parsed.Prompt}\n---\n${contextValuesJson}`;
-        const inputHash = computeStableAiInputHash(inputString);
-        return { ContextValuesJSON: contextValuesJson, InputHash: inputHash, AccessDenied: accessDenied };
+    private resolveAiExpression(
+        ast: FormulaAstNode, workbook: WorkbookSpec, sheet: WorksheetSpec, context: AiFormulaContext
+    ): SpreadsheetCellValue[][] {
+        try {
+            const deps = this.extractAstCellDependencies(ast, workbook, sheet);
+            const sheets = new Map(workbook.Worksheets.map(ws => [ws.SheetID, ws]));
+            for (const key of deps.cellDeps) {
+                const [id, address] = key.split('::');
+                context.Read(sheets.get(id)?.Cells[address]);
+            }
+            const getVal = (ws: WorksheetSpec, addr: string) => context.Read(ws.Cells[addr]);
+            if (this.nodeContainsArray(ast, workbook, sheet)) {
+                return this.runWithEvalBudget(() => this.evalAstMatrix(ast, workbook, sheet, getVal, getVal));
+            }
+            return [[this.runWithEvalBudget(() => this.evalAstNode(ast, workbook, sheet, getVal))]];
+        } catch (err) {
+            if (err instanceof EvalBudgetExceededError) context.OverBudget = true;
+            context.MaterializationFailed = true;
+            return [];
+        }
     }
 
     /**
@@ -13012,22 +13228,26 @@ export class SpreadsheetEngine {
         PendingOrStaleCount: number;
         CellKeys: string[];
     } {
+        const addresses = new Map<WorksheetSpec, string[]>();
         let total = 0;
         let pending = 0;
         const cellKeys: string[] = [];
         for (const ws of workbook.Worksheets) {
-            for (const cell of Object.values(ws.Cells)) {
+            const keys = addresses.get(ws) ?? Object.keys(ws.Cells);
+            addresses.set(ws, keys);
+            for (const key of keys) {
+                const cell = ws.Cells[key];
                 const parsed = this.ParseMjAiFormula(cell.Formula);
                 if (!parsed) continue;
                 total++;
                 cellKeys.push(`${ws.SheetID}::${cell.Address}`);
-                const { InputHash } = this.ComputeAiFormulaContextAndHash(workbook, ws, parsed);
+                const { InputHash, AccessDenied, ContextError } = this.computeAiContext(workbook, ws, parsed, addresses);
                 const hasCached =
                     cell.ComputedValue !== undefined &&
                     cell.ComputedValue !== null &&
                     cell.ComputedValue !== '' &&
                     cell.ComputedValue !== '#AI_PENDING';
-                if (!hasCached || cell.AiInputHash !== InputHash) {
+                if (AccessDenied || ContextError || !hasCached || cell.AiInputHash !== InputHash) {
                     pending++;
                 }
             }
@@ -13046,6 +13266,7 @@ export class SpreadsheetEngine {
         provider?: SpreadsheetHostProvider | null,
         options?: SpreadsheetAiEvaluationOptions
     ): Promise<SpreadsheetAiEvaluationResult> {
+        const generation = this.invalidateAiRequests(workbook);
         const targetFilter = options?.TargetAddresses
             ? new Set(options.TargetAddresses.map((k) => k.toUpperCase()))
             : null;
@@ -13061,11 +13282,16 @@ export class SpreadsheetEngine {
             contextValuesJson: string;
             inputHash: string;
             accessDenied: boolean;
+            contextError?: string;
         }
 
+        let truncated = 0;
+        let contextErrors = 0;
+        const addresses = new Map<WorksheetSpec, string[]>();
         const matchedCells: PendingAiCell[] = [];
         for (const sheet of workbook.Worksheets) {
-            const sortedAddrs = Object.keys(sheet.Cells).sort();
+            const sortedAddrs = (addresses.get(sheet) ?? Object.keys(sheet.Cells)).sort();
+            addresses.set(sheet, sortedAddrs);
             for (const addr of sortedAddrs) {
                 const cell = sheet.Cells[addr];
                 if (!cell?.Formula) continue;
@@ -13083,12 +13309,12 @@ export class SpreadsheetEngine {
                         throw new Error(perm.Reason);
                     }
                 }
-                const { ContextValuesJSON, InputHash, AccessDenied } = this.ComputeAiFormulaContextAndHash(
-                    workbook,
-                    sheet,
-                    parsed
+                const { ContextValuesJSON, InputHash, AccessDenied, ContextTruncated, ContextError } = this.computeAiContext(
+                    workbook, sheet, parsed, addresses
                 );
+                if (ContextTruncated && !ContextError && !AccessDenied) truncated++;
                 matchedCells.push({
+                    contextError: ContextError,
                     sheet,
                     cell,
                     parsed,
@@ -13112,6 +13338,14 @@ export class SpreadsheetEngine {
                 delete item.cell.AiInputHash;
                 continue;
             }
+            if (item.contextError) {
+                contextErrors++;
+                item.cell.ErrorMessage = item.contextError;
+                item.cell.AccessDenied = false;
+                item.cell.ComputedValue = item.cell.DisplayValue = '#CALC!';
+                delete item.cell.AiInputHash;
+                continue;
+            }
             const hasCached =
                 item.cell.ComputedValue !== undefined &&
                 item.cell.ComputedValue !== null &&
@@ -13125,6 +13359,7 @@ export class SpreadsheetEngine {
             }
         }
 
+        if (preAccessDeniedCount || contextErrors) this.markWorkbookMutation(workbook);
         const batch = toEvaluate.slice(0, maxCells);
         const skippedOverCapCount = Math.max(0, toEvaluate.length - batch.length);
 
@@ -13135,9 +13370,10 @@ export class SpreadsheetEngine {
             return {
                 EvaluatedCount: 0,
                 CacheHitCount: cacheHitCount,
+                TruncatedContextCount: truncated,
                 SkippedOverCapCount: 0,
                 AccessDeniedCount: preAccessDeniedCount,
-                ErrorCount: 0
+                ErrorCount: contextErrors
             };
         }
 
@@ -13158,6 +13394,25 @@ export class SpreadsheetEngine {
             AccessDenied?: boolean;
         }>;
 
+        // Keep an exact local revision, including named bindings, spill topology and the complete live
+        // descriptors. An equal value hash alone cannot distinguish a deleted or rebound data source.
+        const revision = JSON.stringify(workbook);
+        const tables = workbook.Worksheets.flatMap(sheet => sheet.LiveTables);
+        const stillCurrent = () => {
+            if (options?.IsCurrent?.() === false || this.aiGeneration.get(workbook) !== generation ||
+                revision !== JSON.stringify(workbook)) return false;
+            const currentTables = workbook.Worksheets.flatMap(sheet => sheet.LiveTables);
+            const currentAddresses = new Map<WorksheetSpec, string[]>();
+            return tables.every((table, index) => table === currentTables[index]) && batch.every(item => {
+                if (!workbook.Worksheets.includes(item.sheet) || item.sheet.Cells[item.cell.Address] !== item.cell) return false;
+                const current = this.computeAiContext(workbook, item.sheet, item.parsed, currentAddresses);
+                return !current.AccessDenied && !current.ContextError && current.InputHash === item.inputHash;
+            });
+        };
+        const discarded = { Discarded: true, EvaluatedCount: 0, CacheHitCount: cacheHitCount,
+            TruncatedContextCount: truncated, SkippedOverCapCount: skippedOverCapCount,
+            AccessDeniedCount: preAccessDeniedCount, ErrorCount: contextErrors };
+
         if (options?.AiEvaluator) {
             results = await options.AiEvaluator(requests);
         } else {
@@ -13173,9 +13428,10 @@ export class SpreadsheetEngine {
                 return {
                     EvaluatedCount: 0,
                     CacheHitCount: cacheHitCount,
+                    TruncatedContextCount: truncated,
                     SkippedOverCapCount: skippedOverCapCount,
-                    AccessDeniedCount: 0,
-                    ErrorCount: batch.length
+                    AccessDeniedCount: preAccessDeniedCount,
+                    ErrorCount: contextErrors + batch.length
                 };
             }
             const effectiveProvider = provider ?? this.hostAdapter?.GetDefaultProvider?.() ?? null;
@@ -13191,9 +13447,10 @@ export class SpreadsheetEngine {
                 return {
                     EvaluatedCount: 0,
                     CacheHitCount: cacheHitCount,
+                    TruncatedContextCount: truncated,
                     SkippedOverCapCount: skippedOverCapCount,
-                    AccessDeniedCount: 0,
-                    ErrorCount: batch.length
+                    AccessDeniedCount: preAccessDeniedCount,
+                    ErrorCount: contextErrors + batch.length
                 };
             }
             const res = await this.hostAdapter.EvaluateAiFormulaBatch({
@@ -13204,6 +13461,7 @@ export class SpreadsheetEngine {
                 Provider: effectiveProvider
             });
             if (!res.Success || !res.Results) {
+                if (!stillCurrent()) return discarded;
                 const errMsg = res.ErrorMessage || 'Failed to evaluate =MJ.AI formulas.';
                 for (const item of batch) {
                     item.cell.ErrorMessage = errMsg;
@@ -13215,14 +13473,16 @@ export class SpreadsheetEngine {
                 return {
                     EvaluatedCount: 0,
                     CacheHitCount: cacheHitCount,
+                    TruncatedContextCount: truncated,
                     SkippedOverCapCount: skippedOverCapCount,
-                    AccessDeniedCount: res.ResultCode === 'ACCESS_DENIED' || res.ResultCode === 'FORBIDDEN' ? batch.length : 0,
-                    ErrorCount: batch.length
+                    AccessDeniedCount: preAccessDeniedCount + (res.ResultCode === 'ACCESS_DENIED' || res.ResultCode === 'FORBIDDEN' ? batch.length : 0),
+                    ErrorCount: contextErrors + batch.length
                 };
             }
             results = res.Results;
         }
 
+        if (!stillCurrent()) return discarded;
         const resultByKey = new Map<string, (typeof results)[number]>();
         for (const r of results) {
             resultByKey.set(`${r.SheetID}::${r.Address.toUpperCase()}`, r);
@@ -13230,7 +13490,10 @@ export class SpreadsheetEngine {
 
         let evaluatedCount = 0;
         let accessDeniedCount = preAccessDeniedCount;
-        let errorCount = 0;
+        let errorCount = contextErrors;
+        this.markWorkbookMutation(workbook);
+        this.workbookDagCache.delete(workbook);
+        const scope = this.viewerScope(workbook, new Set(batch.map(item => item.cell)));
 
         for (const item of batch) {
             const match = resultByKey.get(`${item.sheet.SheetID}::${item.cell.Address.toUpperCase()}`);
@@ -13239,6 +13502,10 @@ export class SpreadsheetEngine {
                 item.cell.ErrorMessage = 'Missing AI evaluation result for cell.';
                 item.cell.ComputedValue = '#VALUE!';
                 item.cell.DisplayValue = '#VALUE!';
+                continue;
+            }
+            if (match.InputHash !== item.inputHash) {
+                errorCount++;
                 continue;
             }
             if (match.AccessDenied) {
@@ -13261,16 +13528,20 @@ export class SpreadsheetEngine {
             evaluatedCount++;
             item.cell.AccessDenied = false;
             item.cell.ErrorMessage = null;
-            item.cell.AiInputHash = match.InputHash || item.inputHash;
+            item.cell.AiInputHash = item.inputHash;
+            item.cell.LiveDependent = scope.transitivelyDependentFormulaKeys.has(
+                `${item.sheet.SheetID}::${item.cell.Address}`) || undefined;
             const coerced = this.coerceCsvScalar(match.Value);
             item.cell.ComputedValue = coerced;
             item.cell.DisplayValue = this.FormatCellValue(coerced, item.cell.Style);
         }
 
         await this.EvaluateWorkbookIsolated(workbook);
+        if (options?.IsCurrent?.() === false || this.aiGeneration.get(workbook) !== generation) return discarded;
         return {
             EvaluatedCount: evaluatedCount,
             CacheHitCount: cacheHitCount,
+            TruncatedContextCount: truncated,
             SkippedOverCapCount: skippedOverCapCount,
             AccessDeniedCount: accessDeniedCount,
             ErrorCount: errorCount
@@ -13513,6 +13784,16 @@ export class SpreadsheetEngine {
         };
     }
 
+    /** Compare execution inputs without including viewer state or presentation-only edits. */
+    public LiveTableExecutionKey(table: SpreadsheetLiveTableSpec): string {
+        return JSON.stringify([
+            table.TableID, table.SourceType, table.EntityName, table.ViewID, table.ViewName, table.ExtraFilter,
+            table.Fields, table.QueryID, table.QueryName, table.QueryParameters, table.AnchorCell,
+            table.IncludeHeaders !== false, table.MaxRows ?? 100, table.Mode, table.FrozenSnapshot,
+            IdentifyCalculatedColumns(table.CalculatedColumns ?? []),
+        ]);
+    }
+
     /**
      * Refreshes all `LiveTables` across `workbook` under `contextUser`'s permissions (`§ 6.3`, `Accept #2`),
      * expanding rows, filling down `CalculatedColumns` formulas, and recalculating the workbook.
@@ -13525,10 +13806,35 @@ export class SpreadsheetEngine {
     ): Promise<Record<string, DocumentBlockExecutionResult>> {
         const effectiveProvider = provider ?? this.hostAdapter?.GetDefaultProvider?.() ?? null;
         const resultsByTableId: Record<string, DocumentBlockExecutionResult> = {};
-
+        this.bindSheetsToWorkbook(workbook);
+        const edit = options?.Replacement;
+        if (edit) this.invalidateAiRequests(workbook);
         for (const sheet of workbook.Worksheets) {
-            for (const table of sheet.LiveTables) {
-                if (options?.TableID && table.TableID !== options.TableID) continue;
+            if (edit && sheet !== edit.Sheet) continue;
+            // Deletion splices LiveTables during an await. Keep this refresh's original scope.
+            for (const table of edit ? [edit.Proposed] : [...(sheet.LiveTables ?? [])]) {
+                if (options?.IsCurrent?.() === false) return resultsByTableId;
+                if (options?.TableID && !UuidsEqual(table.TableID, options.TableID)) continue;
+                if (options?.ShouldRefreshTable?.(table) === false) continue;
+                const previous = edit ? edit.Previous : table;
+                const current = () => sheet.LiveTables.find(t => UuidsEqual(t.TableID, table.TableID));
+                if (current() !== previous) {
+                    if (edit) throw new Error('The live table changed. Reopen its configuration.');
+                    continue;
+                }
+                const binding = this.LiveTableExecutionKey(table);
+                const previousBinding = edit && previous ? this.LiveTableExecutionKey(previous) : undefined;
+                const previousTitle = previous?.Title;
+                const commit = (result: DocumentBlockExecutionResult) => {
+                    this.populateSheetCellsFromLiveTable(sheet, table, result, options?.EditContext);
+                    if (edit) {
+                        if (previous && previous.Title !== previousTitle) table.Title = previous.Title;
+                        if (previous) sheet.LiveTables[sheet.LiveTables.indexOf(previous)] = table;
+                        else sheet.LiveTables.push(table);
+                    }
+                    table.AccessDenied = false;
+                    table.LastError = null;
+                };
                 if (table.Mode === 'Frozen' && !options?.ForceRefreshFrozen) {
                     const validation = this.verifyFrozenLiveTableSnapshot(table, options);
                     if (!validation.Valid || !table.FrozenSnapshot) {
@@ -13545,6 +13851,7 @@ export class SpreadsheetEngine {
                             Rows: [],
                             TotalRowCount: 0
                         };
+                        if (edit) throw new Error(errMsg);
                         resultsByTableId[table.TableID] = failedFrozenRes;
                         table.LastError = errMsg;
                         table.LastRowCount = 0;
@@ -13578,6 +13885,7 @@ export class SpreadsheetEngine {
                             Rows: [],
                             TotalRowCount: 0
                         };
+                        if (edit) throw new Error(errMsg);
                         resultsByTableId[table.TableID] = deniedFrozenRes;
                         table.AccessDenied = true;
                         table.LastError = errMsg;
@@ -13610,11 +13918,8 @@ export class SpreadsheetEngine {
                             ...(validation.CacheKey ? { SnapshotCacheKey: validation.CacheKey } : {})
                         }
                     };
+                    commit(frozenRes);
                     resultsByTableId[table.TableID] = frozenRes;
-                    table.AccessDenied = false;
-                    table.LastError = null;
-                    table.LastRowCount = projection.Rows.length;
-                    this.populateSheetCellsFromLiveTable(sheet, table, frozenRes);
                     continue;
                 }
 
@@ -13647,9 +13952,15 @@ export class SpreadsheetEngine {
                           Rows: [],
                           TotalRowCount: 0
                       };
+                // The viewer may have deleted or reconfigured this binding while the provider ran.
+                if (options?.IsCurrent?.() === false || !workbook.Worksheets.includes(sheet) ||
+                    options?.ShouldRefreshTable?.(table) === false || current() !== previous ||
+                    this.LiveTableExecutionKey(table) !== binding ||
+                    (previous && previousBinding && this.LiveTableExecutionKey(previous) !== previousBinding)) continue;
                 resultsByTableId[table.TableID] = execRes;
 
                 if (!execRes.Success || execRes.AccessDenied) {
+                    if (edit) throw new Error(execRes.ErrorMessage || 'Cannot load the proposed live table.');
                     table.AccessDenied = Boolean(execRes.AccessDenied);
                     table.LastError =
                         execRes.ErrorMessage || 'You do not have permission to view this bound data source.';
@@ -13658,31 +13969,84 @@ export class SpreadsheetEngine {
                     continue;
                 }
 
-                table.AccessDenied = false;
-                table.LastError = null;
+                commit(execRes);
                 table.LastRefreshedAt = new Date().toISOString();
-                table.LastRowCount = execRes.Rows.length;
-                this.populateSheetCellsFromLiveTable(sheet, table, execRes);
             }
         }
 
-        await this.EvaluateWorkbookIsolated(workbook);
+        if (options?.IsCurrent?.() !== false) await this.EvaluateWorkbookIsolated(workbook);
         return resultsByTableId;
     }
 
-    private clearPreviousLiveTableCells(sheet: WorksheetSpec, tableId: string): void {
-        let deletedAny = false;
-        for (const [addr, cell] of Object.entries(sheet.Cells)) {
-            if (cell?.LiveTableID === tableId) {
-                delete sheet.Cells[addr];
-                deletedAny = true;
+    /**
+     * Detach a table without converting viewer results into ordinary cells. Check
+     * permissions before mutating and invalidate derived values while their source
+     * is still known, including AI answers on other sheets.
+     */
+    public RemoveLiveTable(
+        workbook: WorkbookSpec,
+        sheetId: string,
+        tableId: string,
+        editContext?: SpreadsheetCellEditContext
+    ): void {
+        const sheet = this.GetWorksheet(workbook, sheetId);
+        const table = sheet?.LiveTables.find(item => UuidsEqual(item.TableID, tableId));
+        if (!sheet || !table) throw new Error(`Live table '${tableId}' not found on worksheet '${sheetId}'.`);
+        this.clearPreviousLiveTableCells(workbook, sheet, table.TableID, editContext);
+        sheet.LiveTables.splice(sheet.LiveTables.indexOf(table), 1);
+        workbook.UpdatedAt = new Date().toISOString();
+    }
+
+    /** Traverse the previous materialization before *any* refresh, detach or access change. */
+    private clearPreviousLiveTableCells(
+        workbook: WorkbookSpec, sheet: WorksheetSpec, tableId: string, editContext?: SpreadsheetCellEditContext
+    ): void {
+        const owned = new Set<string>();
+        const children = new Map<string, string[]>();
+        for (const ws of workbook.Worksheets) {
+            for (const [address, cell] of Object.entries(ws.Cells)) {
+                const key = `${ws.SheetID}::${address}`;
+                const anchor = cell.SpilledFrom ?? cell.ArrayMaster;
+                if (anchor) this.indexSpill(children, ws.SheetID, anchor, key);
+                if (ws === sheet && UuidsEqual(generatedBy(cell), tableId)) owned.add(key);
             }
         }
-        if (deletedAny) {
-            const ownerWb = this.sheetToWorkbook.get(sheet);
-            if (ownerWb) {
-                this.workbookCellCountCache.delete(ownerWb);
-            }
+        this.workbookDagCache.delete(workbook);
+        const deps = this.viewerDependencies(workbook, owned, children);
+        const removals = new Set([...owned, ...deps.viewerScopedSpillChildKeys]);
+        this.clearTableDependencies(workbook, removals, deps.transitivelyDependentFormulaKeys, editContext);
+        this.markWorkbookMutation(workbook);
+        this.invalidateAiRequests(workbook);
+        this.workbookDagCache.delete(workbook);
+        this.workbookCellCountCache.delete(workbook);
+    }
+
+    private clearTableDependencies(
+        workbook: WorkbookSpec, removals: Set<string>, formulas: Set<string>, editContext?: SpreadsheetCellEditContext
+    ): void {
+        const sheets = new Map(workbook.Worksheets.map(sheet => [sheet.SheetID, sheet]));
+        const pending = Array.from(removals, key => {
+            const [sheetId, address] = key.split('::');
+            const sheet = sheets.get(sheetId)!;
+            const permission = this.CheckCellWritePermission(sheet, address, editContext);
+            if (!permission.Allowed) throw new Error(permission.Reason);
+            return { sheet, address };
+        });
+        for (const { sheet, address } of pending) {
+            this.removeCellFromVirtualAxisIndex(sheet, sheet.Cells[address]);
+            delete sheet.Cells[address];
+        }
+        for (const key of formulas) {
+            const [sheetId, address] = key.split('::');
+            const cell = sheets.get(sheetId)?.Cells[address];
+            if (!cell) continue;
+            cell.LiveDependent = true;
+            cell.ComputedValue = cell.RawValue = null;
+            cell.DisplayValue = '';
+            delete cell.ValidationError;
+            delete cell.AiInputHash;
+            delete cell.ErrorMessage;
+            delete cell.AccessDenied;
         }
     }
 
@@ -13690,7 +14054,7 @@ export class SpreadsheetEngine {
         const affectedAddrs = new Set<string>();
         const preservedMeta = new Map<string, { Style?: SpreadsheetCellStyleSpec; Note?: string | null }>();
         for (const [addr, cell] of Object.entries(sheet.Cells)) {
-            if (cell?.LiveTableID === table.TableID) {
+            if (UuidsEqual(generatedBy(cell), table.TableID)) {
                 affectedAddrs.add(addr);
                 if (cell.Style || cell.Note) {
                     preservedMeta.set(addr, {
@@ -13704,52 +14068,30 @@ export class SpreadsheetEngine {
         if (anchor) {
             const anchorAddr = FormatCellAddress(anchor.row, anchor.col);
             affectedAddrs.add(anchorAddr);
-            const existingAnchor = sheet.Cells[anchorAddr];
-            if (existingAnchor && (existingAnchor.Style || existingAnchor.Note) && !preservedMeta.has(anchorAddr)) {
-                preservedMeta.set(anchorAddr, {
-                    Style: existingAnchor.Style ? { ...existingAnchor.Style } : undefined,
-                    Note: existingAnchor.Note ?? null
-                });
-            }
-            // Also mark the table's known header + data footprint as #MJ_ACCESS_DENIED! so dependent formulas
-            // referencing any cell in the denied table propagate #MJ_ACCESS_DENIED! rather than evaluating against blanks
-            let existingColSpan = 0;
-            let existingRowSpan = 0;
-            for (const existingAddr of affectedAddrs) {
-                const pos = ParseCellAddress(existingAddr);
-                if (pos) {
-                    existingColSpan = Math.max(existingColSpan, pos.col - anchor.col + 1);
-                    existingRowSpan = Math.max(existingRowSpan, pos.row - anchor.row + 1);
-                }
-            }
-            const declaredColCount = (table.Fields?.length ?? 0) + (table.CalculatedColumns?.length ?? 0);
-            const colCount = Math.max(
-                1,
-                table.LastColumnCount ?? 0,
-                declaredColCount,
-                existingColSpan
-            );
-            const rowCount = Math.max(
-                1,
-                (table.IncludeHeaders !== false ? 1 : 0) + Math.max(1, table.LastRowCount ?? 1),
-                existingRowSpan
-            );
-            for (let r = anchor.row; r < anchor.row + rowCount; r++) {
-                for (let c = anchor.col; c < anchor.col + colCount; c++) {
-                    affectedAddrs.add(FormatCellAddress(r, c));
-                }
+            // Never extrapolate a rectangle between an old footprint and a new anchor. Mark only
+            // previously generated cells plus declared headers and the first result row.
+            const declared = Math.max(1, (table.Fields?.length ?? 0) + (table.CalculatedColumns?.length ?? 0));
+            const endCol = Math.min(EXCEL_MAX_COLS, anchor.col + declared - 1);
+            const endRow = Math.min(EXCEL_MAX_ROWS, anchor.row + (table.IncludeHeaders === false ? 0 : 1));
+            for (let row = anchor.row; row <= endRow; row++) {
+                for (let col = anchor.col; col <= endCol; col++) affectedAddrs.add(FormatCellAddress(row, col));
             }
         }
-        this.clearPreviousLiveTableCells(sheet, table.TableID);
+        // Access revocation must purge old values even if the sheet was subsequently locked.
+        const workbook = this.sheetToWorkbook.get(sheet)!;
+        const origins = new Map(Array.from(affectedAddrs, addr => [addr, sheet.Cells[addr]?.LiveOrigin]));
+        this.clearPreviousLiveTableCells(workbook, sheet, table.TableID, { BypassProtection: true });
         for (const addr of affectedAddrs) {
+            if (sheet.Cells[addr] || (!origins.get(addr) && !this.CheckCellWritePermission(sheet, addr).Allowed)) continue;
             const pos = ParseCellAddress(addr);
             if (!pos) continue;
             this.ensureSheetCapacity(sheet, pos.row, pos.col);
             const meta = preservedMeta.get(addr);
             sheet.Cells[addr] = {
-                RowID: sheet.Rows[pos.row - 1].RowID,
-                ColumnID: sheet.Columns[pos.col - 1].ColumnID,
+                RowID: this.getStableRowIdForIndex(sheet, pos.row),
+                ColumnID: this.getStableColIdForIndex(sheet, pos.col),
                 Address: addr,
+                LiveOrigin: origins.get(addr),
                 RawValue: '#MJ_ACCESS_DENIED!',
                 ComputedValue: '#MJ_ACCESS_DENIED!',
                 DisplayValue: '#MJ_ACCESS_DENIED!',
@@ -13767,135 +14109,99 @@ export class SpreadsheetEngine {
         return Object.keys(result.Rows[0] ?? {}).map(name => ({ Name: name, DisplayName: name }));
     }
 
+    private validateLiveDestination(
+        sheet: WorksheetSpec, table: SpreadsheetLiveTableSpec, height: number, width: number,
+        editContext?: SpreadsheetCellEditContext
+    ) {
+        const anchor = ParseCellAddress(table.AnchorCell || 'A1');
+        if (!anchor || anchor.row + height - 1 > EXCEL_MAX_ROWS || anchor.col + width - 1 > EXCEL_MAX_COLS) {
+            throw new Error('The live table extends beyond worksheet bounds.');
+        }
+        if (width * height > MAX_IMPORT_WORKBOOK_CELLS) {
+            throw new Error(`Live table exceeds the workbook cell limit (${MAX_IMPORT_WORKBOOK_CELLS}).`);
+        }
+        for (let row = anchor.row; row < anchor.row + height; row++) {
+            for (let col = anchor.col; col < anchor.col + width; col++) {
+                const address = FormatCellAddress(row, col);
+                const permission = this.CheckCellWritePermission(sheet, address, editContext);
+                if (!permission.Allowed) throw new Error(permission.Reason);
+                const cell = sheet.Cells[address];
+                if (cell && !UuidsEqual(generatedBy(cell), table.TableID) &&
+                    (generatedBy(cell) || cell.Formula || cell.SpilledFrom || cell.ArrayMaster || cell.RawValue != null ||
+                        cell.Note != null || cell.Style != null)) {
+                    throw new Error(`Live table would overwrite cell ${address}.`);
+                }
+            }
+        }
+        return anchor;
+    }
+
     private populateSheetCellsFromLiveTable(
-        sheet: WorksheetSpec,
-        table: SpreadsheetLiveTableSpec,
-        result: DocumentBlockExecutionResult
+        sheet: WorksheetSpec, table: SpreadsheetLiveTableSpec, result: DocumentBlockExecutionResult,
+        editContext?: SpreadsheetCellEditContext
     ): void {
-        // Snapshot any user-authored Style and Note on existing cells in the table footprint before clearing
-        const preservedMeta = new Map<string, { Style?: SpreadsheetCellStyleSpec; Note?: string | null }>();
-        for (const [addr, cell] of Object.entries(sheet.Cells)) {
-            if (cell && (cell.Style || cell.Note)) {
-                preservedMeta.set(addr, {
-                    Style: cell.Style ? { ...cell.Style } : undefined,
-                    Note: cell.Note ?? null
-                });
+        const workbook = this.sheetToWorkbook.get(sheet)!;
+        const columns: DocumentBlockColumn[] = result.Columns?.length ? result.Columns :
+            Object.keys(result.Rows[0] ?? {}).map(Name => ({ Name, DisplayName: Name }));
+        const calculated = IdentifyCalculatedColumns(table.CalculatedColumns ?? []);
+        const width = columns.length + calculated.length;
+        const headers = table.IncludeHeaders === false ? 0 : 1;
+        const height = headers + result.Rows.length;
+        const anchor = this.validateLiveDestination(sheet, table, Math.max(1, height), Math.max(1, width), editContext);
+        const endRow = anchor.row + Math.max(1, height) - 1;
+        const endCol = anchor.col + Math.max(1, width) - 1;
+        this.ensureSheetCapacity(sheet, endRow, endCol);
+
+        // Metadata follows a logical calculated column and data row, even after a move or deletion.
+        const prior = new Map<string, SpreadsheetCellSpec>();
+        for (const cell of Object.values(sheet.Cells)) {
+            if (cell.LiveOrigin && UuidsEqual(generatedBy(cell), table.TableID)) {
+                prior.set(`${cell.LiveOrigin.Row}:${cell.LiveOrigin.Column}`, cell);
             }
         }
-
-        // Delete any previously populated cells for this live table so shrinking results never leave stale rows (B4)
-        this.clearPreviousLiveTableCells(sheet, table.TableID);
-
-        // Always stamp LiveTableID even when Mode === 'Frozen' so UnfreezeLiveTable can purge all table cells reliably
-        const liveTableStamp = table.TableID;
-        const anchor = ParseCellAddress(table.AnchorCell || 'A1') ?? { row: 1, col: 1 };
-        const includeHeaders = table.IncludeHeaders !== false;
-        const columns = this.liveResultColumns(result);
-        const calcCols = table.CalculatedColumns ?? [];
+        const staged: SpreadsheetCellSpec[] = [];
+        for (let r = -headers; r < result.Rows.length; r++) {
+            const row = anchor.row + headers + r;
+            for (let c = 0; c < width; c++) {
+                const col = anchor.col + c;
+                const address = FormatCellAddress(row, col);
+                const calc = calculated[c - columns.length];
+                const column = calc ? `calc-${calc.ColumnID}` : `source-${c}`;
+                const existing = sheet.Cells[address];
+                const previous = prior.get(`${r}:${column}`) ?? (existing?.LiveOrigin ? undefined : existing);
+                const defaults: SpreadsheetCellStyleSpec | undefined = r < 0 ? { Bold: true } : calc ? {
+                    FormatType: calc.FormatType,
+                    NumberFormatPattern: calc.NumberFormatPattern ?? this.DefaultPatternForFormatType(calc.FormatType)
+                } : undefined;
+                const overrides = previous && authoredLiveStyle(previous);
+                const style = defaults || overrides ? { ...defaults, ...overrides } : undefined;
+                const cell: SpreadsheetCellSpec = {
+                    Address: address, RowID: this.getStableRowIdForIndex(sheet, row),
+                    ColumnID: this.getStableColIdForIndex(sheet, col), RawValue: null,
+                    Style: style, Note: previous?.Note ?? null, LiveTableID: table.TableID,
+                    LiveOrigin: { TableID: table.TableID, Column: column, Row: r, Defaults: defaults }
+                };
+                if (r >= 0 && calc) {
+                    const expanded = calc.FormulaTemplate.replace(/\{ROW\}/gi, () => String(row)).trim();
+                    cell.Formula = expanded.startsWith('=') ? expanded : '=' + expanded;
+                    cell.FormulaStable = this.CompileFormulaToStableIds(sheet, cell.Formula, workbook);
+                } else {
+                    const value = r < 0 ? (calc ? calc.Header : columns[c].DisplayName || columns[c].Name)
+                        : this.toCellScalar(result.Rows[r][columns[c].Name]);
+                    cell.RawValue = cell.ComputedValue = value;
+                    cell.DisplayValue = this.FormatCellValue(value, style);
+                }
+                staged.push(cell);
+            }
+        }
+        this.clearPreviousLiveTableCells(workbook, sheet, table.TableID, editContext);
+        for (const cell of staged) {
+            sheet.Cells[cell.Address] = cell;
+            this.syncCellVirtualAxisIndex(sheet, cell);
+        }
+        table.LastColumnCount = width;
         table.LastRowCount = result.Rows.length;
-        table.LastColumnCount = columns.length + calcCols.length;
-        const totalRowsNeeded = anchor.row + (includeHeaders ? 1 : 0) + result.Rows.length + 2;
-        const totalColsNeeded = anchor.col + columns.length + calcCols.length + 1;
-        this.ensureSheetCapacity(sheet, totalRowsNeeded, totalColsNeeded);
-
-        let currentRow = anchor.row;
-        if (includeHeaders) {
-            for (let c = 0; c < columns.length; c++) {
-                const colIdx = anchor.col + c;
-                const addr = FormatCellAddress(currentRow, colIdx);
-                const headerText = columns[c].DisplayName || columns[c].Name;
-                const prev = preservedMeta.get(addr);
-                const style: SpreadsheetCellStyleSpec = { Bold: true, ...(prev?.Style ?? {}) };
-                sheet.Cells[addr] = {
-                    RowID: sheet.Rows[currentRow - 1].RowID,
-                    ColumnID: sheet.Columns[colIdx - 1].ColumnID,
-                    Address: addr,
-                    RawValue: headerText,
-                    ComputedValue: headerText,
-                    DisplayValue: this.FormatCellValue(headerText, style),
-                    Style: style,
-                    Note: prev?.Note ?? null,
-                    LiveTableID: liveTableStamp
-                };
-            }
-            for (let cc = 0; cc < calcCols.length; cc++) {
-                const colIdx = anchor.col + columns.length + cc;
-                const addr = FormatCellAddress(currentRow, colIdx);
-                const headerText = calcCols[cc].Header;
-                const prev = preservedMeta.get(addr);
-                const style: SpreadsheetCellStyleSpec = { Bold: true, ...(prev?.Style ?? {}) };
-                sheet.Cells[addr] = {
-                    RowID: sheet.Rows[currentRow - 1].RowID,
-                    ColumnID: sheet.Columns[colIdx - 1].ColumnID,
-                    Address: addr,
-                    RawValue: headerText,
-                    ComputedValue: headerText,
-                    DisplayValue: this.FormatCellValue(headerText, style),
-                    Style: style,
-                    Note: prev?.Note ?? null,
-                    LiveTableID: liveTableStamp
-                };
-            }
-            currentRow++;
-        }
-
-        for (let r = 0; r < result.Rows.length; r++) {
-            const rowData = result.Rows[r];
-            const sheetRowNum = currentRow + r;
-            for (let c = 0; c < columns.length; c++) {
-                const colIdx = anchor.col + c;
-                const addr = FormatCellAddress(sheetRowNum, colIdx);
-                const fieldVal = this.toCellScalar(rowData[columns[c].Name]);
-                const prev = preservedMeta.get(addr);
-                sheet.Cells[addr] = {
-                    RowID: sheet.Rows[sheetRowNum - 1].RowID,
-                    ColumnID: sheet.Columns[colIdx - 1].ColumnID,
-                    Address: addr,
-                    RawValue: fieldVal,
-                    ComputedValue: fieldVal,
-                    DisplayValue: this.FormatCellValue(fieldVal, prev?.Style),
-                    Style: prev?.Style,
-                    Note: prev?.Note ?? null,
-                    LiveTableID: liveTableStamp
-                };
-            }
-            const ownerWb = this.sheetToWorkbook.get(sheet);
-            if (ownerWb) {
-                this.workbookCellCountCache.delete(ownerWb);
-            }
-
-            // Fill down calculated formula columns (§ 6.3)
-            for (let cc = 0; cc < calcCols.length; cc++) {
-                const calcCol = calcCols[cc];
-                const colIdx = anchor.col + columns.length + cc;
-                const addr = FormatCellAddress(sheetRowNum, colIdx);
-                const expandedFormula = calcCol.FormulaTemplate.replace(/\{ROW\}/gi, () => String(sheetRowNum));
-                const normalizedFormula = expandedFormula.trim().startsWith('=')
-                    ? expandedFormula.trim()
-                    : `=${expandedFormula.trim()}`;
-                const formulaStable = this.CompileFormulaToStableIds(sheet, normalizedFormula, workbookFromSheet(this.sheetToWorkbook, sheet));
-                const prev = preservedMeta.get(addr);
-                const defaultCalcStyle: SpreadsheetCellStyleSpec = {
-                    FormatType: calcCol.FormatType,
-                    NumberFormatPattern:
-                        calcCol.NumberFormatPattern ?? this.DefaultPatternForFormatType(calcCol.FormatType)
-                };
-                const mergedCalcStyle: SpreadsheetCellStyleSpec = prev?.Style
-                    ? { ...defaultCalcStyle, ...prev.Style }
-                    : defaultCalcStyle;
-                sheet.Cells[addr] = {
-                    RowID: sheet.Rows[sheetRowNum - 1].RowID,
-                    ColumnID: sheet.Columns[colIdx - 1].ColumnID,
-                    Address: addr,
-                    RawValue: null,
-                    Formula: normalizedFormula,
-                    FormulaStable: formulaStable,
-                    Style: mergedCalcStyle,
-                    Note: prev?.Note ?? null,
-                    LiveTableID: liveTableStamp
-                };
-            }
-        }
+        table.LastRenderedRange = `${table.AnchorCell}:${FormatCellAddress(endRow, endCol)}`;
     }
 
     /**
@@ -13959,9 +14265,6 @@ export class SpreadsheetEngine {
             throw new Error('Frozen live table snapshot requires a valid non-empty SnapshotContentHash.');
         }
 
-        // Mutate table.Mode and table.FrozenSnapshot ONLY AFTER hash computation/validation succeeds!
-        table.Mode = 'Frozen';
-        table.FrozenSnapshot = resolvedSnapshot;
         const effectiveResult: DocumentBlockExecutionResult = preSignedSnapshot
             ? {
                   ...executionResult,
@@ -13970,7 +14273,10 @@ export class SpreadsheetEngine {
                   TotalRowCount: resolvedSnapshot.TotalRowCount
               }
             : executionResult;
+        this.bindSheetsToWorkbook(workbook);
         this.populateSheetCellsFromLiveTable(sheet, table, effectiveResult);
+        table.Mode = 'Frozen';
+        table.FrozenSnapshot = resolvedSnapshot;
         if (recalculate) {
             this.EvaluateWorkbook(workbook);
         } else {
@@ -14011,13 +14317,14 @@ export class SpreadsheetEngine {
         const draft = this.stageUnfreezeWorkbook(workbook, sheet, isolateCells);
         const stagedSheet = draft.Worksheets[workbook.Worksheets.indexOf(sheet)];
         const stagedTable = { ...table, LastRowCount: 0, LastColumnCount: 0 };
+        delete stagedTable.LastRenderedRange;
         stagedSheet.LiveTables = sheet.LiveTables.map(item => item === table ? stagedTable : item);
         for (const address of removals) delete stagedSheet.Cells[address];
         if (liveResult) {
             stagedTable.LastRefreshedAt = new Date().toISOString();
             stagedTable.AccessDenied = false;
             stagedTable.LastError = null;
-            this.populateSheetCellsFromLiveTable(stagedSheet, stagedTable, liveResult);
+            this.populateSheetCellsFromLiveTable(stagedSheet, stagedTable, liveResult, editContext);
         }
         stagedTable.Mode = 'Live';
         delete stagedTable.FrozenSnapshot;
@@ -14025,6 +14332,7 @@ export class SpreadsheetEngine {
 
         this.commitUnfreezeCells(workbook, draft);
         Object.assign(table, stagedTable);
+        if (!liveResult) delete table.LastRenderedRange;
         delete table.FrozenSnapshot;
         workbook.UpdatedAt = new Date().toISOString();
         return table;
@@ -14151,75 +14459,101 @@ export class SpreadsheetEngine {
     // Range Charts & Cross-Artifact Sheet-to-Slide / Sheet-to-Doc Extraction (§ 6.3, Accept #5)
     // -----------------------------------------------------------------------
 
-    /**
-     * Reads one or more comma-separated A1 ranges (supporting optional `'SheetName'!` prefixes)
-     * into a single aligned 2D cell grid for chart dataset extraction.
-     */
-    private readChartSourceGrid(
-        workbook: WorkbookSpec,
-        defaultSheet: WorksheetSpec,
-        sourceRange: string
-    ): Array<Array<SpreadsheetCellSpec | null>> | null {
-        const parts = sourceRange
-            .split(',')
-            .map((p) => p.trim())
-            .filter((p) => p.length > 0);
-        if (parts.length === 0) return null;
-
-        const segmentGrids: Array<{
-            bounds: { startRow: number; endRow: number; startCol: number; endCol: number };
-            grid: Array<Array<SpreadsheetCellSpec | null>>;
-        }> = [];
-
-        for (const part of parts) {
-            let segSheet = defaultSheet;
-            let addrPart = part;
-            const bangIdx = part.lastIndexOf('!');
-            if (bangIdx > 0) {
-                const rawSheetToken = part.slice(0, bangIdx).trim().replace(/^'+|'+$/g, '').replace(/''/g, "'");
-                const matched = this.GetWorksheet(workbook, rawSheetToken);
-                if (!matched) {
-                    return null;
-                }
-                segSheet = matched;
-                addrPart = part.slice(bangIdx + 1).trim();
-            }
-            const bounds = ParseRangeAddress(addrPart);
-            if (!bounds) {
-                return null;
-            }
-            const grid = this.ReadRange(workbook, segSheet.SheetID, addrPart);
-            if (grid.length > 0 && grid[0].length > 0) {
-                segmentGrids.push({ bounds, grid });
-            }
+    /** Plan all source segments before any dense reads, including null padding in side-by-side unions. */
+    private planChartSource(
+        workbook: WorkbookSpec, defaultSheet: WorksheetSpec, sourceRange: string, spec?: Partial<SpreadsheetChartSpec>
+    ) {
+        const segments: Array<{ sheet: WorksheetSpec; bounds: ChartSourceSegment['Bounds'] }> = [];
+        let totalRows = 0, maxRows = 0, totalWidth = 0, cells = 0;
+        const oversized = `Chart sourceRange exceeds the ${MAX_DYNAMIC_ARRAY_CELLS} cell dataset budget.`;
+        for (const part of sourceRange.split(',')) {
+            const bang = part.lastIndexOf('!');
+            const sheetName = part.slice(0, bang).trim().replace(/^'+|'+$/g, '').replace(/''/g, "'");
+            const sheet = bang < 0 ? defaultSheet : this.GetWorksheet(workbook, sheetName);
+            const address = part.slice(bang + 1).trim();
+            const bounds = sheet && ParseRangeAddress(address, sheet.Rows.length, sheet.Columns.length);
+            if (!sheet || !bounds) return `Invalid chart sourceRange "${part}".`;
+            const rows = bounds.endRow - bounds.startRow + 1;
+            const width = bounds.endCol - bounds.startCol + 1;
+            totalRows += rows;
+            maxRows = Math.max(rows, maxRows);
+            totalWidth += width;
+            cells += rows * width;
+            if (cells > MAX_DYNAMIC_ARRAY_CELLS) return oversized;
+            segments.push({ sheet, bounds });
         }
+        const first = segments[0].bounds;
+        const stacked = segments.every(({ bounds }) => bounds.startCol === first.startCol && bounds.endCol === first.endCol);
+        if (!stacked && maxRows * totalWidth > MAX_DYNAMIC_ARRAY_CELLS) return oversized;
+        const cols = stacked ? first.endCol - first.startCol + 1 : totalWidth;
+        const count = spec?.SeriesOrientation === 'rows' ? (stacked ? totalRows : maxRows) : cols;
+        const selectors = ParseSpreadsheetChartSelectors(spec?.CategoryColumnIndex, spec?.IncludedSeriesIndices);
+        if (typeof selectors === 'string') return selectors;
+        if ((selectors.CategoryColumnIndex ?? -1) >= count) return `CategoryColumnIndex is outside the ${count} oriented columns.`;
+        if (selectors.IncludedSeriesIndices?.some(index => index >= count)) return `IncludedSeriesIndices exceed the ${count} oriented columns.`;
+        return { segments, stacked };
+    }
 
-        if (segmentGrids.length === 0) return null;
-        if (segmentGrids.length === 1) {
-            return segmentGrids[0].grid;
+    /** Validate dimensions and explicit selectors before evaluation or allocation. */
+    public ValidateChartSource(workbook: WorkbookSpec, sheet: WorksheetSpec, spec: SpreadsheetChartSpec): string | null {
+        const plan = this.planChartSource(workbook, sheet, spec.SourceRange, spec);
+        return typeof plan === 'string' ? plan : null;
+    }
+
+    /** Use the absolute bounds checked by planChartSource. Missing cells need no new rows, columns or stable IDs. */
+    private readChartSegment(sheet: WorksheetSpec, bounds: ChartSourceSegment['Bounds']): ChartSourceSegment {
+        const grid: ChartSourceSegment['Grid'] = [];
+        for (let row = bounds.startRow; row <= bounds.endRow; row++) {
+            const values: ChartSourceSegment['Grid'][number] = [];
+            for (let col = bounds.startCol; col <= bounds.endCol; col++) {
+                values.push(sheet.Cells[FormatCellAddress(row, col)] ?? null);
+            }
+            grid.push(values);
         }
+        return { SheetName: sheet.Name, Bounds: bounds, Grid: grid };
+    }
 
-        const firstBounds = segmentGrids[0].bounds;
-        const allSameColumns = segmentGrids.every(
-            (s) => s.bounds.startCol === firstBounds.startCol && s.bounds.endCol === firstBounds.endCol
-        );
-        if (allSameColumns) {
+    /** A disjoint vector has no single Excel reference. Export its literal points instead. */
+    private chartSourceReference(
+        segments: ChartSourceSegment[], stacked: boolean, rows: boolean, hasHeader: boolean, index: number, length: number
+    ): string | undefined {
+        if (segments.length > 1 && stacked !== rows) return undefined;
+        const offset = hasHeader ? 1 : 0;
+        for (const { Bounds, Grid, SheetName } of segments) {
+            const width = rows ? Grid.length : Grid[0].length;
+            if (index >= width) {
+                index -= width;
+                continue;
+            }
+            if (length + offset !== (rows ? Grid[0].length : Grid.length)) return undefined;
+            const row = Bounds.startRow + (rows ? index : offset);
+            const col = Bounds.startCol + (rows ? offset : index);
+            const first = FormatCellAddress(row, col, true, true);
+            const last = FormatCellAddress(rows ? row : row + length - 1, rows ? col + length - 1 : col, true, true);
+            return this.qualifiedExcelReference(SheetName, first + ':' + last);
+        }
+        return undefined;
+    }
+
+    private combineChartSegments(segmentGrids: ChartSourceSegment[], stackedRows: boolean) {
+        if (segmentGrids.length === 1) return segmentGrids[0].Grid;
+        if (stackedRows) {
             const stacked: Array<Array<SpreadsheetCellSpec | null>> = [];
             for (const seg of segmentGrids) {
-                for (const row of seg.grid) {
+                for (const row of seg.Grid) {
                     stacked.push(row);
                 }
             }
             return stacked;
         }
 
-        const maxRows = Math.max(...segmentGrids.map((s) => s.grid.length));
+        const maxRows = segmentGrids.reduce((max, segment) => Math.max(max, segment.Grid.length), 0);
         const combined: Array<Array<SpreadsheetCellSpec | null>> = [];
         for (let r = 0; r < maxRows; r++) {
             const rowCells: Array<SpreadsheetCellSpec | null> = [];
             for (const seg of segmentGrids) {
-                const segWidth = seg.grid[0]?.length ?? 0;
-                const segRow = seg.grid[r];
+                const segWidth = seg.Grid[0]?.length ?? 0;
+                const segRow = seg.Grid[r];
                 if (segRow) {
                     rowCells.push(...segRow);
                 } else {
@@ -14240,7 +14574,7 @@ export class SpreadsheetEngine {
         grid: Array<Array<SpreadsheetCellSpec | null>>
     ): Array<Array<SpreadsheetCellSpec | null>> {
         const rowCount = grid.length;
-        const colCount = Math.max(0, ...grid.map((r) => r.length));
+        const colCount = grid.reduce((max, row) => Math.max(max, row.length), 0);
         const transposed: Array<Array<SpreadsheetCellSpec | null>> = [];
         for (let c = 0; c < colCount; c++) {
             const outRow: Array<SpreadsheetCellSpec | null> = [];
@@ -14252,43 +14586,56 @@ export class SpreadsheetEngine {
         return transposed;
     }
 
-    /** Renderers reading an evaluated model can skip evaluation and, for transient previews, omit the revision hash. */
+    /**
+     * Returns null for an invalid source, with a diagnostic through OnError for authoring and export callers.
+     * Renderers reading an evaluated model can skip evaluation and, for transient previews, omit the revision hash.
+     */
     public ExtractChartDataset(
         workbook: WorkbookSpec,
         sheetIdOrName: string,
-        chartIdOrRange: string,
+        chartIdOrRange: string | SpreadsheetChartSpec,
         overrideSpec?: Partial<SpreadsheetChartSpec>,
-        options?: { SkipEvaluate?: boolean; SkipRevisionHash?: boolean }
+        options?: { SkipEvaluate?: boolean; SkipRevisionHash?: boolean; OnError?: (message: string) => void }
     ): SpreadsheetChartDataset | null {
-        if (!options?.SkipEvaluate) {
-            this.EvaluateWorkbook(workbook);
-        }
+        const reject = (message: string): null => {
+            options?.OnError?.(message);
+            return null;
+        };
         const sheet = this.GetWorksheet(workbook, sheetIdOrName) ?? workbook.Worksheets[0];
-        if (!sheet) return null;
+        if (!sheet) return reject('Missing chart source worksheet.');
 
-        const existingChart = sheet.Charts.find((c) => c.ChartID === chartIdOrRange);
+        // A complete spec identifies the chart unambiguously even if legacy IDs collide.
+        const existingChart = typeof chartIdOrRange === 'string'
+            ? sheet.Charts.find((c) => c.ChartID === chartIdOrRange) : chartIdOrRange;
         const effectiveChart: Partial<SpreadsheetChartSpec> | undefined =
             existingChart || overrideSpec ? { ...existingChart, ...overrideSpec } : undefined;
-        const sourceRange = effectiveChart?.SourceRange ?? chartIdOrRange;
-        const rawGrid = this.readChartSourceGrid(workbook, sheet, sourceRange);
-        if (!rawGrid || rawGrid.length === 0 || rawGrid[0].length === 0) return null;
+        const sourceRange = effectiveChart?.SourceRange ?? (typeof chartIdOrRange === 'string' ? chartIdOrRange : '');
+        if (!options?.SkipEvaluate) this.EvaluateWorkbook(workbook);
+        const plan = this.planChartSource(workbook, sheet, sourceRange, effectiveChart);
+        if (typeof plan === 'string') return reject(plan);
+        const { stacked } = plan;
+        const segments = plan.segments.map(({ sheet: target, bounds }) => this.readChartSegment(target, bounds));
+        const rawGrid = this.combineChartSegments(segments, stacked);
 
         const orientation = effectiveChart?.SeriesOrientation === 'rows' ? 'rows' : 'columns';
         const grid = orientation === 'rows' ? this.transposeChartGrid(rawGrid) : rawGrid;
-        if (grid.length === 0 || grid[0].length === 0) return null;
+        if (grid.length === 0 || grid[0].length === 0) return reject('Empty chart sourceRange.');
 
         const firstRow = grid[0];
         const autoHasHeader =
             grid.length > 1 &&
             firstRow.some((cell) => {
                 const raw = cell?.ComputedValue ?? cell?.RawValue;
-                return typeof raw === 'string' && raw.trim() !== '' && parseChartNumericValue(raw) === null;
+                return typeof raw === 'string' && raw.trim() !== '' && ParseChartNumericValue(raw) === null;
             });
         const hasHeaderPref = effectiveChart?.HasHeaderRow ?? 'auto';
         const hasHeaderRow =
             hasHeaderPref === true ? grid.length > 1 : hasHeaderPref === false ? false : autoHasHeader;
 
         const dataRows = hasHeaderRow ? grid.slice(1) : grid;
+        const reference = (index: number) => this.chartSourceReference(
+            segments, stacked, orientation === 'rows', hasHeaderRow, index, dataRows.length
+        );
         const colCount = firstRow.length;
 
         const columnNumericCounts: number[] = [];
@@ -14300,7 +14647,7 @@ export class SpreadsheetEngine {
                 const raw = row[c]?.ComputedValue ?? row[c]?.RawValue;
                 if (raw !== null && raw !== undefined && String(raw).trim() !== '') {
                     nonEmptyCount++;
-                    if (parseChartNumericValue(raw) !== null) {
+                    if (ParseChartNumericValue(raw) !== null) {
                         numCount++;
                     }
                 }
@@ -14309,14 +14656,7 @@ export class SpreadsheetEngine {
             columnNonEmptyCounts.push(nonEmptyCount);
         }
 
-        const explicitCatIdx =
-            typeof effectiveChart?.CategoryColumnIndex === 'number' &&
-            Number.isInteger(effectiveChart.CategoryColumnIndex) &&
-            effectiveChart.CategoryColumnIndex >= 0 &&
-            effectiveChart.CategoryColumnIndex < colCount
-                ? effectiveChart.CategoryColumnIndex
-                : undefined;
-
+        const explicitCatIdx = effectiveChart?.CategoryColumnIndex;
         const detectedColumns: Array<{ Index: number; Name: string; IsNumeric: boolean }> = [];
         const numericColIndices: number[] = [];
         const textColIndices: number[] = [];
@@ -14347,25 +14687,11 @@ export class SpreadsheetEngine {
             }
         }
 
-        let activeSeriesIndices =
-            numericColIndices.length > 0
-                ? numericColIndices
-                : colCount === 1
-                  ? [0]
-                  : [];
-
-        if (Array.isArray(effectiveChart?.IncludedSeriesIndices) && effectiveChart.IncludedSeriesIndices.length > 0) {
-            const explicitIndices: number[] = [];
-            const seen = new Set<number>();
-            for (const idx of effectiveChart.IncludedSeriesIndices) {
-                if (Number.isInteger(idx) && idx >= 0 && idx < colCount && !seen.has(idx)) {
-                    seen.add(idx);
-                    explicitIndices.push(idx);
-                }
-            }
-            if (explicitIndices.length > 0) {
-                activeSeriesIndices = explicitIndices;
-            }
+        const activeSeriesIndices = effectiveChart?.IncludedSeriesIndices
+            ? [...new Set(effectiveChart.IncludedSeriesIndices)]
+            : numericColIndices;
+        if (!activeSeriesIndices.length || activeSeriesIndices.some(index => !columnNumericCounts[index])) {
+            return reject('Chart sourceRange must contain numeric data for every selected series.');
         }
 
         const categoryColIndices =
@@ -14405,7 +14731,7 @@ export class SpreadsheetEngine {
         }
         const usedColumnKeys = new Set<string>([categoryColName]);
 
-        const series: SpreadsheetChartDataset['Series'] = activeSeriesIndices.map((c) => {
+        const series: SpreadsheetChartSeries[] = activeSeriesIndices.map((c) => {
             const colMeta = detectedColumns[c];
             const baseName = colMeta ? colMeta.Name : `Series ${c}`;
             const hasCollision = (rawSeriesNameCounts.get(baseName) ?? 0) > 1 || usedColumnKeys.has(baseName);
@@ -14418,40 +14744,39 @@ export class SpreadsheetEngine {
                 sName = `${sName}_${suffix}`;
             }
             usedColumnKeys.add(sName);
-            const vals = dataRows.map((r) => {
+            const errorIndices: number[] = [];
+            let missingCount = 0;
+            const vals = dataRows.map((r, i) => {
                 const raw = r[c]?.ComputedValue ?? r[c]?.RawValue;
-                return parseChartNumericValue(raw) ?? 0;
+                const value = ParseChartNumericValue(raw);
+                if (IsChartErrorValue(raw)) errorIndices.push(i);
+                else if (value === null) missingCount++;
+                return value;
             });
             const isCurrency = dataRows.some(row => {
                 const style = row[c]?.Style;
                 return (style?.FormatType ?? this.InferFormatTypeFromPattern(style?.NumberFormatPattern)) === 'currency';
             });
-            return { Name: sName, Values: vals, ColumnIndex: c, ...(isCurrency ? { IsCurrency: true } : {}) };
+            return {
+                Name: sName, Values: vals, ColumnIndex: c, SourceReference: reference(c),
+                ErrorIndices: errorIndices, MissingCount: missingCount,
+                ...(isCurrency ? { IsCurrency: true } : {}),
+            };
         });
 
         const columns: DocumentBlockColumn[] = [
             { Name: categoryColName, DisplayName: categoryColName, Type: 'string' },
             ...series.map((s) => ({ Name: s.Name, DisplayName: s.Name, Type: 'number' }))
         ];
-        const rows: Array<Record<string, string | number>> = categories.map((cat, rIdx) => {
-            const rowObj: Record<string, string | number> = {};
-            const safeSet = (key: string, value: string | number): void => {
-                if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
-                    Object.defineProperty(rowObj, key, {
-                        value,
-                        writable: true,
-                        enumerable: true,
-                        configurable: true
-                    });
-                } else {
-                    rowObj[key] = value;
-                }
-            };
-            safeSet(categoryColName, cat);
-            for (const s of series) {
-                safeSet(s.Name, s.Values[rIdx] ?? 0);
+        const rows = categories.map((cat, rIdx) => {
+            const row: Record<string, string | number | null> = { [categoryColName]: cat };
+            for (const item of series) {
+                // Computed properties also treat "__proto__" as data.
+                Object.defineProperty(row, item.Name, {
+                    value: item.Values[rIdx], writable: true, enumerable: true, configurable: true
+                });
             }
-            return rowObj;
+            return row;
         });
 
         return {
@@ -14466,6 +14791,8 @@ export class SpreadsheetEngine {
             Rows: rows,
             RevisionHash: options?.SkipRevisionHash ? '' : this.ComputeRevisionHash(workbook),
             DetectedColumns: detectedColumns,
+            CategoryReference: categoryColIndices.length === 1 ? reference(categoryColIndices[0]) : undefined,
+            CategoryColumnIndex: categoryColIndices.length === 1 ? categoryColIndices[0] : undefined,
             EffectiveHasHeaderRow: hasHeaderRow
         };
     }
@@ -14740,7 +15067,6 @@ export class SpreadsheetEngine {
         for (const cell of Object.values(sheet.Cells)) {
             const pos = ParseCellAddress(cell.Address);
             if (!pos) continue;
-            if (pos.row > MAX_DENSE_ROWS || pos.col > MAX_DENSE_COLS) continue;
             const val = cell.ComputedValue ?? cell.RawValue;
             if (val !== null && val !== undefined && String(val) !== '') {
                 if (pos.row > maxRow) maxRow = pos.row;
@@ -14944,6 +15270,8 @@ export class SpreadsheetEngine {
             this.EvaluateWorkbook(sanitized);
         }
 
+        const missing = this.ValidateNamedReferences(sanitized);
+        if (missing.length) throw new Error(missing.join('\n'));
         return sanitized;
     }
 
@@ -14955,7 +15283,15 @@ export class SpreadsheetEngine {
         if (!options?.SkipEvaluate) {
             this.EvaluateWorkbook(workbook);
         }
+        const prepared = this.prepareWorkbookForXlsxExport(workbook, options);
+        return this.writePreparedXlsx(prepared, includeMjMetadataSheet, options);
+    }
 
+    private writePreparedXlsx(
+        sanitizedWorkbook: WorkbookSpec,
+        includeMjMetadataSheet: boolean,
+        options?: SpreadsheetXlsxExportOptions
+    ): Uint8Array {
         // Build custom numFmt + font + fill + xf style table
         const numFmts: Array<{ Id: number; FormatCode: string }> = [];
         const numFmtIdByPattern = new Map<string, number>();
@@ -15047,7 +15383,6 @@ export class SpreadsheetEngine {
         let hasDynamicArrayCm = false;
         let globalChartNum = 1;
         const usedExcelSheetNamesLower = new Set<string>([HIDDEN_META_SHEET_NAME.toLowerCase()]);
-        const sanitizedWorkbook = this.prepareWorkbookForXlsxExport(workbook, options);
         sanitizedWorkbook.Worksheets.forEach((ws, idx) => {
             const sheetNum = idx + 1;
             const relId = `rId${sheetNum}`;
@@ -15154,14 +15489,8 @@ export class SpreadsheetEngine {
                         `<Override PartName="/${chartPath}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`
                     );
 
-                    const dataset = this.ExtractChartDataset(
-                        sanitizedWorkbook,
-                        chart.SheetID || ws.SheetID,
-                        chart.ChartID,
-                        undefined,
-                        { SkipEvaluate: true }
-                    );
-                    const chartXml = this.buildSpreadsheetDrawingMlChartXml(chart, safeSheetName, dataset);
+                    const dataset = this.xlsxChartDataset(sanitizedWorkbook, ws, chart);
+                    const chartXml = this.buildSpreadsheetDrawingMlChartXml(chart, dataset);
                     zipEntries.push({ Name: chartPath, Data: this.encodeUtf8(chartXml) });
 
                     const pos = ParseCellAddress(chart.PositionCell || 'E2') ?? { row: 2, col: 5 };
@@ -15256,7 +15585,7 @@ export class SpreadsheetEngine {
                 )
             },
             { Name: '_rels/.rels', Data: this.encodeUtf8(this.buildRootRelsXml()) },
-            { Name: 'xl/workbook.xml', Data: this.encodeUtf8(this.buildWorkbookXml(sheetDefs)) },
+            { Name: 'xl/workbook.xml', Data: this.encodeUtf8(this.buildWorkbookXml(sheetDefs, sanitizedWorkbook)) },
             {
                 Name: 'xl/_rels/workbook.xml.rels',
                 Data: this.encodeUtf8(this.buildWorkbookRelsXml(sheetDefs, stylesRelId, metadataRelId))
@@ -15272,6 +15601,32 @@ export class SpreadsheetEngine {
         return baseBytes;
     }
 
+    /** Native charts use the already evaluated workbook and need no per-chart workbook hash. */
+    private xlsxChartDataset(workbook: WorkbookSpec, sheet: WorksheetSpec, chart: SpreadsheetChartSpec) {
+        return this.ExtractChartDataset(workbook, chart.SheetID || sheet.SheetID, chart, undefined,
+            { SkipEvaluate: true, SkipRevisionHash: true });
+    }
+
+    private xlsxChartType(chart: SpreadsheetChartSpec, dataset: SpreadsheetChartDataset | null): SpreadsheetChartType {
+        const signedPie = chart.ChartType === 'pie' && dataset?.Series.some(s => s.Values.some(v => v != null && v < 0));
+        return signedPie ? 'bar' : chart.ChartType;
+    }
+
+    /** Compare the workbook-level bindings and native chart data omitted by the cell patcher. */
+    private xlsxBindingSignature(workbook: WorkbookSpec): string {
+        const charts = workbook.Worksheets.flatMap(sheet => sheet.Charts.map(chart => {
+            const spec = Object.entries(chart).filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b));
+            const dataset = this.xlsxChartDataset(workbook, sheet, chart);
+            return [sheet.Name, spec, this.xlsxChartType(chart, dataset), dataset?.CategoryReference, dataset?.Categories,
+                dataset?.Series.map(series => [series.Name, series.SourceReference, series.Values])];
+        }));
+        const names = workbook.NamedRanges.map(spec =>
+            [spec.Name, NormalizeUuid(spec.ScopeSheetID), NormalizeUuid(spec.SheetID), spec.Range, spec.Description]
+        );
+        const tabs = charts.length || names.length ? workbook.Worksheets.map(sheet => [sheet.SheetID, sheet.Name]) : [];
+        return JSON.stringify([charts, names, tabs]);
+    }
+
     /**
      * Patches an existing `.xlsx` archive (`originalBytes`) in-place with updated cell values and formulas
      * from `workbook`, preserving all non-cell ZIP entries (drawings, charts, styles, comments, relationships)
@@ -15284,9 +15639,18 @@ export class SpreadsheetEngine {
         options?: SpreadsheetXlsxExportOptions
     ): Uint8Array {
         const u8 = originalBytes instanceof Uint8Array ? originalBytes : new Uint8Array(originalBytes);
-        const baselineWb = this.ImportFromXlsxBytes(u8);
-        const files = this.extractZipArchive(u8);
+        // The cached values describe the chart at save time. Recalculating volatile
+        // formulas here would make a stale archive indistinguishable from today's edit.
+        const baselineWb = this.ImportFromXlsxBytes(u8, undefined, { SkipEvaluate: true });
+        const hasBindings = (book: WorkbookSpec) => book.NamedRanges.length > 0 || book.Worksheets.some(sheet => sheet.Charts.length);
+        if (!options?.SkipEvaluate && (hasBindings(workbook) || hasBindings(baselineWb))) this.EvaluateWorkbook(workbook);
         const sanitized = this.prepareWorkbookForXlsxExport(workbook, options);
+        if (this.xlsxBindingSignature(baselineWb) !== this.xlsxBindingSignature(sanitized)) {
+            const regenerated = this.writePreparedXlsx(sanitized, true, options);
+            options?.OnRegenerated?.('Chart data, chart settings or named ranges changed. Regenerated XLSX, so unsupported archive parts may be lost.');
+            return regenerated;
+        }
+        const files = this.extractZipArchive(u8);
 
         const stripSelfClosingTagsWithAttr = (xml: string, openTagPrefix: string, attrPredicate: (tagBody: string) => boolean): string => {
             let out = '';
@@ -15686,7 +16050,7 @@ export class SpreadsheetEngine {
                 const baseFormula = normalizeFormulaForXmlDiff(base.Formula);
                 const curVal = cur.ComputedValue ?? cur.RawValue ?? null;
                 const baseVal = base.ComputedValue ?? base.RawValue ?? null;
-                if (curFormula !== baseFormula || curVal !== baseVal) {
+                if (curFormula !== baseFormula || curVal !== baseVal || cur.SpillRange !== base.SpillRange) {
                     dirtyAddrs.add(addr);
                 }
             }
@@ -15852,9 +16216,9 @@ export class SpreadsheetEngine {
 
             // D2 & E7 Case A: Formula text did NOT change (only cached <v> changed) -> preserve <c> attrs and <f ...>...</f> verbatim!
             const cellMeta = getCellXmlMetaMap().get(cell);
-            const arrayRefMismatch = orig?.fType === 'array' && (
+            const arrayRefMismatch = cell.SpillRange !== baseCell?.SpillRange || (orig?.fType === 'array' && (
                 cellMeta?.fType !== 'array' || (cellMeta?.fRef ?? null) !== (orig.fRef ?? null)
-            );
+            ));
             if (hasStandardFormula && orig?.fFullXml && curNorm === baseNorm && !isInvalidatedSharedCell && !arrayRefMismatch) {
                 const formulaBodyA = cell.Formula!.trim().slice(1);
                 if (isUnimplementedDynamicArrayError(formulaBodyA, val)) {
@@ -15903,7 +16267,7 @@ export class SpreadsheetEngine {
             let formulaXml = '';
             if (rawFormulaBody.length > 0) {
                 const prefixedFormula = prefixOoxmlFutureFunctions(rawFormulaBody);
-                const isSpillDynArray = isSpillDynamicArrayFormulaBody(rawFormulaBody);
+                const isSpillDynArray = this.isSpillDynamicArrayFormulaBody(rawFormulaBody, cell);
                 const origMeta: { fType?: string; fRef?: string | null; cmAttr?: string | null } = {
                     fType: cellMeta?.fType ?? (orig?.fType !== 'array' ? orig?.fType : undefined),
                     fRef: cellMeta?.fRef ?? (orig?.fType !== 'array' ? orig?.fRef : null),
@@ -15916,7 +16280,7 @@ export class SpreadsheetEngine {
                 );
                 if (isSpillDynArray || keepCseArray) {
                     const arrayRef = isSpillDynArray || Boolean(origMeta.cmAttr)
-                        ? cell.Address
+                        ? cell.SpillRange || cell.Address
                         : origMeta.fRef || cell.Address;
                     const cmVal = isSpillDynArray
                         ? String(dynamicArrayCmIndex)
@@ -16087,6 +16451,34 @@ export class SpreadsheetEngine {
         return resultXml;
     }
 
+    /** Match by name before considering positional metadata for a native rename. */
+    private xlsxSheetIdentities(names: string[], metadata: WorksheetSpec[]) {
+        const byName = new Map(metadata.map(ws => [ws.Name?.toLowerCase(), ws]));
+        const matches = names.map(name => {
+            const key = name.toLowerCase();
+            const match = byName.get(key);
+            byName.delete(key);
+            return match;
+        });
+        const claimed = new Set(matches);
+        const reservedIds = new Set(metadata.map(ws => NormalizeUuid(ws.SheetID)));
+        const assignedIds = new Set<string>();
+        let nextId = 1;
+        return matches.map((exact, index) => {
+            // An inserted tab must never inherit another tab's chart or live bindings.
+            const fallback = names.length === metadata.length ? metadata[index] : undefined;
+            const stored = exact ?? (claimed.has(fallback) ? undefined : fallback);
+            let id = stored?.SheetID;
+            if (!id?.trim() || assignedIds.has(NormalizeUuid(id))) {
+                do {
+                    id = `sheet-${nextId++}`;
+                } while (reservedIds.has(id));
+            }
+            assignedIds.add(NormalizeUuid(id));
+            return { id, stored };
+        });
+    }
+
     /**
      * Imports an OpenXML `.xlsx` binary (`Uint8Array` or `ArrayBuffer`) into a {@link WorkbookSpec},
      * preserving worksheets, cell values, formulas (`<f>`), number/currency/percent/date formats (`numFmt`),
@@ -16220,6 +16612,13 @@ export class SpreadsheetEngine {
             drawingAnchors: 0
         };
         const worksheets: WorksheetSpec[] = [];
+        // Excel scopes count every physical tab, even metadata and missing worksheet parts.
+        // Keep the worksheet objects until metadata has restored their final IDs.
+        const physicalSheets = new Array<WorksheetSpec | null>(sheetEntries.length).fill(null);
+        const identities = this.xlsxSheetIdentities(
+            sheetEntries.filter(entry => entry.name !== HIDDEN_META_SHEET_NAME && files.has(entry.path)).map(entry => entry.name),
+            Array.isArray(metaWorkbook?.Worksheets) ? metaWorkbook.Worksheets : []
+        );
         let totalCommentsSeen = 0;
         for (let idx = 0; idx < sheetEntries.length; idx++) {
             const entry = sheetEntries[idx];
@@ -16228,16 +16627,10 @@ export class SpreadsheetEngine {
             if (!wsBytes) continue;
             const wsXml = this.decodeUtf8(wsBytes);
 
-            const sheetOrdinal = worksheets.length;
-            const matchedMetaWs = Array.isArray(metaWorkbook?.Worksheets)
-                ? (metaWorkbook!.Worksheets!.find((m) => m.Name === entry.name) ??
-                  metaWorkbook!.Worksheets![sheetOrdinal])
-                : undefined;
-            const targetSheetId = matchedMetaWs?.SheetID || `sheet-${sheetOrdinal + 1}`;
-
+            const { id, stored: matchedMetaWs } = identities[worksheets.length];
             const ws = this.parseWorksheetXml(
                 wsXml,
-                targetSheetId,
+                id,
                 entry.name,
                 sharedStrings,
                 styleLookup,
@@ -16388,6 +16781,7 @@ export class SpreadsheetEngine {
                     }
                 }
             }
+            physicalSheets[idx] = ws;
             worksheets.push(ws);
         }
 
@@ -16398,11 +16792,8 @@ export class SpreadsheetEngine {
         if (metaWorkbook && Array.isArray(metaWorkbook.Worksheets)) {
             for (let i = 0; i < finalWorksheets.length; i++) {
                 const ws = finalWorksheets[i];
-                const metaWs =
-                    metaWorkbook.Worksheets.find((m) => m.Name === ws.Name || m.SheetID === ws.SheetID) ??
-                    metaWorkbook.Worksheets[i];
+                const metaWs = identities[i]?.stored;
                 if (metaWs) {
-                    ws.SheetID = metaWs.SheetID || ws.SheetID;
                     ws.SortSpec = metaWs.SortSpec ?? null;
                     ws.FilterSpecs = Array.isArray(metaWs.FilterSpecs) ? metaWs.FilterSpecs : ws.FilterSpecs;
                     ws.LiveTables = Array.isArray(metaWs.LiveTables) ? metaWs.LiveTables : ws.LiveTables;
@@ -16553,7 +16944,8 @@ export class SpreadsheetEngine {
             Title: metaWorkbook?.Title || 'Imported Workbook',
             ActiveSheetID: finalWorksheets[0].SheetID,
             Worksheets: finalWorksheets,
-            NamedRanges: Array.isArray(metaWorkbook?.NamedRanges) ? metaWorkbook!.NamedRanges! : [],
+            NamedRanges: this.importDefinedNames(wbXml, physicalSheets.map(sheet => sheet?.SheetID ?? null),
+                finalWorksheets, metaWorkbook?.NamedRanges),
             ...(typeof metaWorkbook?.PreferredObjectsPaneHeightPx === 'number' &&
             Number.isFinite(metaWorkbook.PreferredObjectsPaneHeightPx) &&
             metaWorkbook.PreferredObjectsPaneHeightPx > 0
@@ -16668,7 +17060,7 @@ export class SpreadsheetEngine {
                     !this.ParseMjCustomFunctionFormula(cell.Formula)
                 );
                 const rawFormulaBody = hasStandardFormula ? cell.Formula!.trim().slice(1) : '';
-                const isSpillDynArray = rawFormulaBody.length > 0 && isSpillDynamicArrayFormulaBody(rawFormulaBody);
+                const isSpillDynArray = rawFormulaBody.length > 0 && this.isSpillDynamicArrayFormulaBody(rawFormulaBody, cell);
                 const origMeta = getCellXmlMetaMap().get(cell);
                 const formulaDirty = origMeta?.formulaDirty ?? true;
                 const isCseExpr = this.isCseOrArrayFormula('=' + rawFormulaBody, this.sheetToWorkbook.get(ws));
@@ -16681,7 +17073,7 @@ export class SpreadsheetEngine {
                 if (hasStandardFormula) {
                     if (isSpillDynArray || keepCseArray) {
                         const arrayRef = isSpillDynArray || Boolean(origMeta?.cmAttr)
-                            ? cell.Address
+                            ? cell.SpillRange || cell.Address
                             : origMeta?.fRef || cell.Address;
                         const cmVal = (isSpillDynArray || Boolean(origMeta?.cmAttr)) && dynamicArrayCmIndex
                             ? String(dynamicArrayCmIndex)
@@ -17642,9 +18034,24 @@ export class SpreadsheetEngine {
         ].join('');
     }
 
+    private qualifiedExcelReference(sheet: string, range: string): string {
+        return `'${sheet.replace(/'/g, "''")}'!${range}`;
+    }
+
+    private chartDataXml(type: 'str' | 'num', values: Array<string | number | null>, formula?: string): string {
+        const points = values.map((value, index) =>
+            value == null || (typeof value === 'number' && !Number.isFinite(value))
+                ? '' : `<c:pt idx="${index}"><c:v>${this.escapeXml(String(value))}</c:v></c:pt>`
+        ).join('');
+        const format = type === 'num' ? '<c:formatCode>General</c:formatCode>' : '';
+        const cache = `${format}<c:ptCount val="${values.length}"/>${points}`;
+        if (!formula) return `<c:${type}Lit>${cache}</c:${type}Lit>`;
+        const ref = this.escapeXml(formula).replace(/&apos;/g, "'");
+        return `<c:${type}Ref><c:f>${ref}</c:f><c:${type}Cache>${cache}</c:${type}Cache></c:${type}Ref>`;
+    }
+
     private buildSpreadsheetDrawingMlChartXml(
         chart: SpreadsheetChartSpec,
-        sheetName: string,
         dataset: SpreadsheetChartDataset | null
     ): string {
         const tagByType: Record<SpreadsheetChartType, string> = {
@@ -17653,45 +18060,23 @@ export class SpreadsheetEngine {
             pie: 'c:pieChart',
             area: 'c:areaChart'
         };
-        const chartTag = tagByType[chart.ChartType] ?? 'c:barChart';
-        const categories = dataset?.Categories ?? [];
         const seriesList = dataset?.Series ?? [];
-        const quotedSheet = `'${sheetName.replace(/'/g, "''")}'`;
-        const bounds = ParseRangeAddress(chart.SourceRange.split(',')[0] ?? 'A1:B2', EXCEL_MAX_ROWS, EXCEL_MAX_COLS);
+        const type = this.xlsxChartType(chart, dataset);
+        const chartTag = tagByType[type] ?? 'c:barChart';
+        const categories = this.chartDataXml('str', dataset?.Categories ?? [], dataset?.CategoryReference);
+        const seriesXml = seriesList.map((ser, sIdx) =>
+            `<c:ser><c:idx val="${sIdx}"/><c:order val="${sIdx}"/>` +
+            `<c:tx><c:v>${this.escapeXml(ser.Name || `Series ${sIdx + 1}`)}</c:v></c:tx>` +
+            `<c:cat>${categories}</c:cat>` +
+            `<c:val>${this.chartDataXml('num', ser.Values, ser.SourceReference)}</c:val></c:ser>`
+        ).join('');
 
-        const seriesXml = seriesList
-            .map((ser, sIdx) => {
-                const catPts = categories
-                    .map((lbl, idx) => `<c:pt idx="${idx}"><c:v>${this.escapeXml(lbl)}</c:v></c:pt>`)
-                    .join('');
-                const valPts = ser.Values.map(
-                    (val, idx) => `<c:pt idx="${idx}"><c:v>${Number.isFinite(val) ? val : 0}</c:v></c:pt>`
-                ).join('');
-                const catRefFormula = bounds
-                    ? `${quotedSheet}!$${ColumnIndexToLetter(bounds.startCol)}$${bounds.startRow + 1}:$${ColumnIndexToLetter(bounds.startCol)}$${Math.max(bounds.startRow + 1, bounds.endRow)}`
-                    : `${quotedSheet}!$A$2:$A$${Math.max(2, categories.length + 1)}`;
-                const valColLetter = bounds
-                    ? ColumnIndexToLetter(Math.min(bounds.endCol, bounds.startCol + sIdx + 1))
-                    : ColumnIndexToLetter(sIdx + 2);
-                const valRefFormula = bounds
-                    ? `${quotedSheet}!$${valColLetter}$${bounds.startRow + 1}:$${valColLetter}$${Math.max(bounds.startRow + 1, bounds.endRow)}`
-                    : `${quotedSheet}!$${valColLetter}$2:$${valColLetter}$${Math.max(2, ser.Values.length + 1)}`;
-                return (
-                    `<c:ser><c:idx val="${sIdx}"/><c:order val="${sIdx}"/>` +
-                    `<c:tx><c:v>${this.escapeXml(ser.Name || `Series ${sIdx + 1}`)}</c:v></c:tx>` +
-                    `<c:cat><c:strRef><c:f>${this.escapeXml(catRefFormula)}</c:f><c:strCache><c:ptCount val="${categories.length}"/>${catPts}</c:strCache></c:strRef></c:cat>` +
-                    `<c:val><c:numRef><c:f>${this.escapeXml(valRefFormula)}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${ser.Values.length}"/>${valPts}</c:numCache></c:numRef></c:val>` +
-                    `</c:ser>`
-                );
-            })
-            .join('');
-
-        const isPie = chart.ChartType === 'pie';
+        const isPie = type === 'pie';
         const chartBody =
-            chart.ChartType === 'bar'
+            type === 'bar'
                 ? `<c:barDir val="col"/><c:grouping val="clustered"/>${seriesXml}<c:axId val="1"/><c:axId val="2"/>`
                 : isPie
-                  ? `${seriesXml}`
+                  ? seriesXml
                   : `<c:grouping val="standard"/>${seriesXml}<c:axId val="1"/><c:axId val="2"/>`;
         const axesXml = isPie
             ? ''
@@ -17710,7 +18095,7 @@ export class SpreadsheetEngine {
             titleXml,
             `<c:plotArea><c:layout/><${chartTag}>${chartBody}</${chartTag}>${axesXml}</c:plotArea>`,
             legendXml,
-            '<c:plotVisOnly val="1"/>',
+            '<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/>',
             '</c:chart>',
             '</c:chartSpace>'
         ].join('');
@@ -17736,8 +18121,63 @@ export class SpreadsheetEngine {
         ].join('');
     }
 
+    private importDefinedNames(
+        xml: string, physicalSheetIds: (string | null)[], sheets: WorksheetSpec[], metadata?: SpreadsheetNamedRangeSpec[]
+    ): SpreadsheetNamedRangeSpec[] {
+        // Native names are authoritative, including deletions and unsupported Excel expressions.
+        const names: SpreadsheetNamedRangeSpec[] = [];
+        const key = (name: SpreadsheetNamedRangeSpec) => `${NormalizeUuid(name.ScopeSheetID)}:${name.Name.trim().toLowerCase()}`;
+        const supplements = new Map((Array.isArray(metadata) ? metadata : [])
+            .filter(item => typeof item?.Name === 'string').map(item => [key(item), item.Description]));
+        const seen = new Set<string>();
+        const targets = new Map(sheets.map(sheet => [sheet.Name.toLowerCase(), sheet]));
+        for (const match of xml.matchAll(/<definedName\b([^>]*)>([^<]+)<\/definedName>/g)) {
+            const name = this.unescapeXml(this.extractXmlAttr(match[1], 'name') ?? '');
+            const local = this.extractXmlAttr(match[1], 'localSheetId');
+            const scope = local != null && /^\d+$/.test(local) ? physicalSheetIds[Number(local)] : undefined;
+            if (!this.validExcelName(name) || (local != null && !scope)) continue;
+            const ref = this.unescapeXml(match[2]).trim();
+            const bang = ref.lastIndexOf('!');
+            if (bang < 1) continue;
+            const target = ref.slice(0, bang).replace(/^'|'$/g, '').replace(/''/g, "'").toLowerCase();
+            const sheet = targets.get(target);
+            const range = ref.slice(bang + 1).replace(/\$/g, '').toUpperCase();
+            if (!sheet || !ParseRangeAddress(range, EXCEL_MAX_ROWS, EXCEL_MAX_COLS)) continue;
+            const spec = { Name: name, Range: range, SheetID: sheet.SheetID, ...(scope ? { ScopeSheetID: scope } : {}) };
+            if (seen.has(key(spec))) continue;
+            seen.add(key(spec));
+            const description = supplements.get(key(spec));
+            names.push(description ? { ...spec, Description: description } : spec);
+        }
+        return names;
+    }
+
+    private validExcelName(name: string): boolean {
+        // Excel reserves A1 and R1C1 references, R/C shortcuts, and internal _xlnm.* names.
+        return /^[A-Za-z_][A-Za-z0-9_.]{0,254}$/.test(name) && !ParseCellAddress(name)
+            && !/^(?:[rc]$|r\d+c\d+$|_xlnm\.)/i.test(name);
+    }
+
+    private buildDefinedNamesXml(sheets: Array<{ Name: string }>, workbook: WorkbookSpec): string {
+        const positions = new Map(workbook.Worksheets.map((sheet, i) => [NormalizeUuid(sheet.SheetID), i]));
+        const entries = workbook.NamedRanges.map(spec => {
+            const index = positions.get(NormalizeUuid(spec.SheetID));
+            const local = spec.ScopeSheetID ? positions.get(NormalizeUuid(spec.ScopeSheetID)) : undefined;
+            if (index == null || (spec.ScopeSheetID && local == null) || !this.validExcelName(spec.Name)) return '';
+            const bounds = ParseRangeAddress(spec.Range, EXCEL_MAX_ROWS, EXCEL_MAX_COLS);
+            if (!bounds) return '';
+            const first = FormatCellAddress(bounds.startRow, bounds.startCol, true, true);
+            const last = FormatCellAddress(bounds.endRow, bounds.endCol, true, true);
+            const reference = this.qualifiedExcelReference(sheets[index].Name, first === last ? first : first + ':' + last);
+            const scope = local == null ? '' : ` localSheetId="${local}"`;
+            return `<definedName name="${this.escapeXml(spec.Name)}"${scope}>${this.escapeXml(reference).replace(/&apos;/g, "'")}</definedName>`;
+        }).join('');
+        return entries ? `<definedNames>${entries}</definedNames>` : '';
+    }
+
     private buildWorkbookXml(
-        sheets: Array<{ Name: string; SheetId: number; RelId: string; Hidden: boolean }>
+        sheets: Array<{ Name: string; SheetId: number; RelId: string; Hidden: boolean }>,
+        workbook: WorkbookSpec
     ): string {
         const sheetTags = sheets
             .map(
@@ -17751,6 +18191,7 @@ export class SpreadsheetEngine {
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
             '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">',
             `<sheets>${sheetTags}</sheets>`,
+            this.buildDefinedNamesXml(sheets, workbook),
             '</workbook>'
         ].join('');
     }
@@ -18606,10 +19047,13 @@ type FormulaAstNode =
     | { kind: 'StringLiteral'; value: string }
     | { kind: 'BooleanLiteral'; value: boolean }
     | { kind: 'ErrorLiteral'; error: string }
+    | { kind: 'ParseFailure'; error: string }
+    | { kind: 'SpillRef'; operand: FormulaAstNode }
+    | { kind: 'ImplicitIntersection'; operand: FormulaAstNode }
     | { kind: 'ArrayLiteral'; rows: FormulaAstNode[][] }
     | { kind: 'CellRef'; sheetName?: string; address: string }
     | { kind: 'RangeRef'; sheetName?: string; startAddress: string; endAddress: string }
-    | { kind: 'Identifier'; name: string }
+    | { kind: 'Identifier'; name: string; sheetName?: string }
     | { kind: 'UnaryOp'; op: '+' | '-'; operand: FormulaAstNode }
     | { kind: 'PostfixPercent'; operand: FormulaAstNode }
     | { kind: 'BinaryOp'; op: BinaryOperator; left: FormulaAstNode; right: FormulaAstNode }
@@ -18644,6 +19088,8 @@ type FormulaToken =
     | { type: 'Ident'; value: string }
     | { type: 'Op'; value: BinaryOperator }
     | { type: 'Percent' }
+    | { type: 'Spill' }
+    | { type: 'Intersection' }
     | { type: 'Colon' }
     | { type: 'Comma' }
     | { type: 'LParen' }
@@ -18661,6 +19107,54 @@ function getFormulaAstCache(): Map<string, FormulaAstNode> {
         store[FORMULA_AST_CACHE_STORE_KEY] = cache;
     }
     return cache;
+}
+
+type NamedReference = Extract<FormulaAstNode, { kind: 'Identifier' }>;
+
+/** Iterative walk to avoid recursion on long operator chains. LET values see only earlier bindings. */
+function* unboundIdentifiers(root: FormulaAstNode): Generator<NamedReference> {
+    type Step = { node: FormulaAstNode; scope: Set<string> } | { bind: string; scope: Set<string> };
+    const stack: Step[] = [{ node: root, scope: new Set() }];
+    const key = (ref: NamedReference) => ref.name.replace(/^_xlpm\./i, '').toLowerCase();
+    while (stack.length) {
+        const step = stack.pop()!;
+        if ('bind' in step) {
+            step.scope.add(step.bind);
+            continue;
+        }
+        const { node, scope } = step;
+        const push = (child: FormulaAstNode) => stack.push({ node: child, scope });
+        switch (node.kind) {
+            case 'Identifier':
+                if (node.sheetName || !scope.has(key(node))) yield node;
+                break;
+            case 'SpillRef':
+            case 'ImplicitIntersection':
+            case 'PostfixPercent':
+            case 'UnaryOp': push(node.operand); break;
+            case 'BinaryOp': push(node.right); push(node.left); break;
+            case 'ArrayLiteral': node.rows.forEach(row => row.forEach(push)); break;
+            case 'InvokeLambda': push(node.callee); node.args.forEach(push); break;
+            case 'FunctionCall': {
+                const fn = node.name.toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.)+/, '');
+                const args = node.args;
+                if ((fn !== 'LET' && fn !== 'LAMBDA') || !args.length || (fn === 'LET' && args.length % 2 === 0)) {
+                    args.forEach(push);
+                    break;
+                }
+                // Push in reverse order so each initializer is visited before installing its binding.
+                const inner = new Set(scope);
+                stack.push({ node: args[args.length - 1], scope: inner });
+                const stride = fn === 'LET' ? 2 : 1;
+                for (let i = args.length - 1 - stride; i >= 0; i -= stride) {
+                    const binding = args[i];
+                    if (binding.kind === 'Identifier') stack.push({ bind: key(binding), scope: inner });
+                    if (fn === 'LET') stack.push({ node: args[i + 1], scope: inner });
+                }
+                break;
+            }
+        }
+    }
 }
 
 function compileFormulaAstCached(exprBody: string): FormulaAstNode {
@@ -18770,7 +19264,12 @@ function scanFormulaTokens(expr: string): ScannedFormulaToken[] | { error: strin
                 tokens.push({ token: { type: 'Error', value: `#${errMatch[1].toUpperCase()}` }, start: tokenStart, end: i });
                 continue;
             }
-            return { error: '#VALUE!' };
+            tokens.push({ token: { type: 'Spill' }, start: tokenStart, end: ++i });
+            continue;
+        }
+        if (ch === '@') {
+            tokens.push({ token: { type: 'Intersection' }, start: tokenStart, end: ++i });
+            continue;
         }
 
         // Numeric literal (including leading dot .5 and scientific notation 1e-11, 1.5E+3)
@@ -18863,11 +19362,14 @@ function scanFormulaTokens(expr: string): ScannedFormulaToken[] | { error: strin
 function parseFormulaAst(expr: string): FormulaAstNode {
     const tokRes = tokenizeFormula(expr);
     if (!Array.isArray(tokRes)) {
-        return { kind: 'ErrorLiteral', error: tokRes.error };
+        return { kind: 'ParseFailure', error: tokRes.error };
     }
+    // Preserve failure even if a parent call would otherwise absorb an invalid child.
+    let failure: FormulaAstNode | undefined;
+    const fail = (error: string): FormulaAstNode => failure = { kind: 'ParseFailure', error };
     const tokens = tokRes;
     if (tokens.length === 0) {
-        return { kind: 'EmptyArg' };
+        return fail('#VALUE!');
     }
 
     let pos = 0;
@@ -18880,7 +19382,7 @@ function parseFormulaAst(expr: string): FormulaAstNode {
     const parseComparison = (): FormulaAstNode => {
         if (astDepth >= MAX_AST_DEPTH) {
             astDepthExceeded = true;
-            return { kind: 'ErrorLiteral', error: '#VALUE!' };
+            return fail('#VALUE!');
         }
         astDepth++;
         try {
@@ -18951,7 +19453,7 @@ function parseFormulaAst(expr: string): FormulaAstNode {
     const parseUnary = (): FormulaAstNode => {
         if (astDepth >= MAX_AST_DEPTH) {
             astDepthExceeded = true;
-            return { kind: 'ErrorLiteral', error: '#VALUE!' };
+            return fail('#VALUE!');
         }
         astDepth++;
         try {
@@ -18979,7 +19481,16 @@ function parseFormulaAst(expr: string): FormulaAstNode {
 
     // Precedence 6: Postfix % (supports 12%, (A1)%, (B2+C2)%)
     const parsePostfix = (): FormulaAstNode => {
+        // Reference operators bind before percentage and power. Resolve the
+        // spill first so @ selects from the whole footprint, including in @D1#%.
+        const intersect = peek()?.type === 'Intersection';
+        if (intersect) consume();
         let node = parsePrimary();
+        if (peek()?.type === 'Spill' && (node.kind === 'CellRef' || node.kind === 'Identifier')) {
+            consume();
+            node = { kind: 'SpillRef', operand: node };
+        }
+        if (intersect) node = { kind: 'ImplicitIntersection', operand: node };
         while (peek()?.type === 'Percent') {
             consume();
             node = { kind: 'PostfixPercent', operand: node };
@@ -18991,7 +19502,7 @@ function parseFormulaAst(expr: string): FormulaAstNode {
     const parsePrimary = (): FormulaAstNode => {
         const t = peek();
         if (!t) {
-            return { kind: 'ErrorLiteral', error: '#VALUE!' };
+            return fail('#VALUE!');
         }
 
         const isColOnlyRef = (s: string): boolean => {
@@ -19014,7 +19525,7 @@ function parseFormulaAst(expr: string): FormulaAstNode {
                     consume();
                     return { kind: 'RangeRef', startAddress: String(t.value), endAddress: endTok.value };
                 }
-                return { kind: 'ErrorLiteral', error: '#REF!' };
+                return fail('#REF!');
             }
             return { kind: 'NumberLiteral', value: t.value };
         }
@@ -19030,7 +19541,7 @@ function parseFormulaAst(expr: string): FormulaAstNode {
             consume();
             const inner = parseComparison();
             if (peek()?.type !== 'RParen') {
-                return { kind: 'ErrorLiteral', error: '#VALUE!' };
+                return fail('#VALUE!');
             }
             consume();
             return inner;
@@ -19062,7 +19573,7 @@ function parseFormulaAst(expr: string): FormulaAstNode {
                     rows.push(currentRow);
                     break;
                 }
-                return { kind: 'ErrorLiteral', error: '#VALUE!' };
+                return fail('#VALUE!');
             }
             return { kind: 'ArrayLiteral', rows };
         }
@@ -19100,7 +19611,11 @@ function parseFormulaAst(expr: string): FormulaAstNode {
                         };
                     }
                 }
-                return { kind: 'ErrorLiteral', error: '#REF!' };
+                return fail('#REF!');
+            }
+            if (next?.type === 'Ident' && !ParseCellAddress(next.value) && tokens[pos + 1]?.type !== 'Colon') {
+                consume();
+                return { kind: 'Identifier', name: next.value, sheetName: t.sheetName };
             }
             if (next?.type === 'Ident' && (ParseCellAddress(next.value) || isColOnlyRef(next.value) || isRowOnlyRef(next.value))) {
                 const startAddr = next.value;
@@ -19138,14 +19653,14 @@ function parseFormulaAst(expr: string): FormulaAstNode {
                             endAddress: String(endTok.value)
                         };
                     }
-                    return { kind: 'ErrorLiteral', error: '#REF!' };
+                    return fail('#REF!');
                 }
                 if (ParseCellAddress(startAddr)) {
                     return { kind: 'CellRef', sheetName: t.sheetName, address: startAddr };
                 }
-                return { kind: 'ErrorLiteral', error: '#REF!' };
+                return fail('#REF!');
             }
-            return { kind: 'ErrorLiteral', error: '#REF!' };
+            return fail('#REF!');
         }
         if (t.type === 'Ident') {
             consume();
@@ -19181,7 +19696,7 @@ function parseFormulaAst(expr: string): FormulaAstNode {
                                 consume();
                                 break;
                             }
-                            return { kind: 'ErrorLiteral', error: '#VALUE!' };
+                            return fail('#VALUE!');
                         }
                     }
                     node = { kind: 'InvokeLambda', callee: node, args: callArgs };
@@ -19207,7 +19722,7 @@ function parseFormulaAst(expr: string): FormulaAstNode {
                         consume();
                         break;
                     }
-                    return { kind: 'ErrorLiteral', error: '#VALUE!' };
+                    return fail('#VALUE!');
                 }
                 let node: FormulaAstNode = { kind: 'FunctionCall', name: t.value, args: fnArgs };
                 while (t.value.toUpperCase() === 'LAMBDA' && peek()?.type === 'LParen') {
@@ -19235,7 +19750,7 @@ function parseFormulaAst(expr: string): FormulaAstNode {
                                 consume();
                                 break;
                             }
-                            return { kind: 'ErrorLiteral', error: '#VALUE!' };
+                            return fail('#VALUE!');
                         }
                     }
                     node = { kind: 'InvokeLambda', callee: node, args: callArgs };
@@ -19266,7 +19781,7 @@ function parseFormulaAst(expr: string): FormulaAstNode {
                         return { kind: 'RangeRef', startAddress: t.value, endAddress: String(endTok.value) };
                     }
                 }
-                return { kind: 'ErrorLiteral', error: '#REF!' };
+                return fail('#REF!');
             }
 
             // Local cell or range reference
@@ -19282,7 +19797,7 @@ function parseFormulaAst(expr: string): FormulaAstNode {
                         consume();
                         return { kind: 'ErrorLiteral', error: endTok.value };
                     }
-                    return { kind: 'ErrorLiteral', error: '#REF!' };
+                    return fail('#REF!');
                 }
                 return { kind: 'CellRef', address: t.value };
             }
@@ -19291,14 +19806,14 @@ function parseFormulaAst(expr: string): FormulaAstNode {
         }
 
         consume();
-        return { kind: 'ErrorLiteral', error: '#VALUE!' };
+        return fail('#VALUE!');
     };
 
     const root = parseComparison();
     if (astDepthExceeded || pos < tokens.length) {
-        return { kind: 'ErrorLiteral', error: '#VALUE!' };
+        return fail('#VALUE!');
     }
-    return root;
+    return failure ?? root;
 }
 
 function cleanExcelFloat(n: number): number {
@@ -19690,11 +20205,6 @@ function stripOoxmlFormulaPrefixes(formulaBody: string): string {
         /__UNXLFN_STR_(\d+)__/g,
         (_m, idx: string) => strLiterals[parseInt(idx, 10)] ?? ''
     );
-}
-
-function isSpillDynamicArrayFormulaBody(formulaBody: string): boolean {
-    const clean = stripOoxmlFormulaPrefixes(formulaBody).replace(/"(?:""|[^"])*"/g, () => '""');
-    return /\b(SEQUENCE|FILTER|UNIQUE|SORT|SORTBY|RANDARRAY)\s*\(/i.test(clean);
 }
 
 function containsUnimplementedDynamicArrayCall(formulaBody: string): boolean {
@@ -20388,13 +20898,6 @@ function shiftColumnLetter(
     return ColumnIndexToLetter(nextCol);
 }
 
-function workbookFromSheet(
-    map: WeakMap<WorksheetSpec, WorkbookSpec>,
-    sheet: WorksheetSpec
-): WorkbookSpec | undefined {
-    return map.get(sheet);
-}
-
 function cssColorToOoxmlArgb(color: string | undefined): string | undefined {
     if (!color) return undefined;
     const trimmed = color.trim();
@@ -20437,37 +20940,139 @@ function ooxmlRgbToCssHex(rgb: string | null | undefined): string | undefined {
     return undefined;
 }
 
-function parseChartNumericValue(raw: SpreadsheetCellValue | undefined): number | null {
-    if (typeof raw === 'number') {
-        return Number.isFinite(raw) ? raw : null;
-    }
-    if (typeof raw !== 'string') {
-        return null;
-    }
-    const trimmed = raw.trim();
-    if (!trimmed) {
-        return null;
-    }
-    // Strip currency symbols, thousands separators, and optional trailing percent sign
-    const normalized = trimmed.replace(/^[$€£¥+\s]+/, '').replace(/,/g, '').replace(/%$/, '');
-    if (!normalized || normalized === '-' || normalized === '.') {
-        return null;
-    }
-    const num = Number(normalized);
-    return Number.isFinite(num) ? num : null;
-}
+// Bound the LLM payload across all arguments without truncating dependency or permission checks.
+export const MAX_AI_FORMULA_CONTEXT_CELLS = 500;
 
-function computeStableAiInputHash(input: string): string {
-    let h1 = 0x811c9dc5;
-    let h2 = 0x811c9dc5;
-    for (let i = 0; i < input.length; i++) {
-        const ch = input.charCodeAt(i);
-        h1 ^= ch & 0xff;
-        h1 = Math.imul(h1, 0x01000193);
-        h2 ^= (ch >>> 8) & 0xff;
-        h2 = Math.imul(h2, 0x01000193);
+/** Stream values into the input digest, retaining only the prompt prefix in memory. */
+class AiFormulaContext {
+    public OverBudget = false;
+    public MaterializationFailed = false;
+    private denied = false;
+    private total = 0;
+    private included = 0;
+    private low = 0x811c9dc5;
+    private high = 0x811c9dc5;
+    private args: Array<{ Ref: string; Value: SpreadsheetCellValue | SpreadsheetCellValue[][] }> = [];
+
+    constructor(prompt: string, private readonly addresses: Map<WorksheetSpec, string[]>) {
+        this.hash(JSON.stringify(prompt));
     }
-    return `ai-${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+
+    private hash(input: string): void {
+        for (let i = 0; i < input.length; i++) {
+            const ch = input.charCodeAt(i);
+            this.low = Math.imul(this.low ^ (ch & 0xff), 0x01000193);
+            this.high = Math.imul(this.high ^ (ch >>> 8), 0x01000193);
+        }
+    }
+
+    public Read(cell?: SpreadsheetCellSpec): SpreadsheetCellValue {
+        const value = cell?.ComputedValue ?? cell?.RawValue ?? null;
+        if (cell?.AccessDenied || value === '#MJ_ACCESS_DENIED!') {
+            this.denied = true;
+            return '#MJ_ACCESS_DENIED!';
+        }
+        return value;
+    }
+
+    /** Each synchronous pass builds its own address list. Small inputs never enumerate the sheet. */
+    private *rangeCells(sheet: WorksheetSpec, bounds: NonNullable<ReturnType<typeof ParseRangeAddress>>, area: number) {
+        let keys = this.addresses.get(sheet);
+        if (area > MAX_AI_FORMULA_CONTEXT_CELLS && !keys) {
+            keys = Object.keys(sheet.Cells);
+            this.addresses.set(sheet, keys);
+        }
+        if (!keys || area <= MAX_AI_FORMULA_CONTEXT_CELLS || area <= keys.length) {
+            for (let row = bounds.startRow; row <= bounds.endRow; row++) {
+                for (let col = bounds.startCol; col <= bounds.endCol; col++) {
+                    const cell = sheet.Cells[FormatCellAddress(row, col)];
+                    if (cell) yield { row, col, cell };
+                }
+            }
+            return;
+        }
+        // Match the dense row-major digest, independent of cell insertion order.
+        const hits = [];
+        for (const key of keys) {
+            const pos = ParseCellAddress(key);
+            if (pos && pos.row >= bounds.startRow && pos.row <= bounds.endRow &&
+                pos.col >= bounds.startCol && pos.col <= bounds.endCol) hits.push({ ...pos, cell: sheet.Cells[key] });
+        }
+        yield* hits.sort((a, b) => a.row - b.row || a.col - b.col);
+    }
+
+    public AddRange(ref: string, sheet: WorksheetSpec, bounds: NonNullable<ReturnType<typeof ParseRangeAddress>>): void {
+        const height = bounds.endRow - bounds.startRow + 1;
+        const width = bounds.endCol - bounds.startCol + 1;
+        const area = height * width;
+        this.total += area;
+        this.hash(JSON.stringify([ref, sheet.SheetID, bounds.startRow, bounds.startCol, height, width]));
+        // Only the prompt prefix needs a dense representation. Hash and authorize every populated position.
+        const count = Math.min(area, MAX_AI_FORMULA_CONTEXT_CELLS - this.included);
+        const prefix = new Array<SpreadsheetCellValue>(count).fill(null);
+        for (const { row, col, cell } of this.rangeCells(sheet, bounds, area)) {
+            const value = this.Read(cell);
+            if (isFormulaError(value) || (cell.Formula && cell.ErrorMessage)) this.MaterializationFailed = true;
+            this.hash(JSON.stringify([row, col, cell.Formula ?? null, value]));
+            const index = (row - bounds.startRow) * width + col - bounds.startCol;
+            if (index < count) prefix[index] = value;
+        }
+        this.included += count;
+        if (!count) return;
+        const matrix: SpreadsheetCellValue[][] = [];
+        for (let start = 0; start < count; start += width) matrix.push(prefix.slice(start, start + width));
+        this.args.push({ Ref: ref, Value: area === 1 ? prefix[0] : matrix });
+    }
+
+    public Add(ref: string, values: SpreadsheetCellValue[][]): void {
+        this.collect(ref, values.length, r => values[r].length, (r, c) => values[r][c]);
+    }
+
+    private collect(ref: string, height: number, width: (row: number) => number,
+                    read: (row: number, col: number) => SpreadsheetCellValue): void {
+        this.hash(JSON.stringify(ref));
+        const matrix: SpreadsheetCellValue[][] = [];
+        for (let r = 0; r < height; r++) {
+            const count = width(r);
+            if (count > MAX_EVAL_MATRIX_CELLS_PER_FORMULA) {
+                this.OverBudget = true;
+                return;
+            }
+            this.total += count;
+            this.hash('[');
+            const row: SpreadsheetCellValue[] = [];
+            for (let c = 0; c < count; c++) {
+                const value = read(r, c);
+                if (value === '#MJ_ACCESS_DENIED!') this.denied = true;
+                this.hash(JSON.stringify(value) + ',');
+                if (this.included < MAX_AI_FORMULA_CONTEXT_CELLS) {
+                    row.push(value);
+                    this.included++;
+                }
+            }
+            if (row.length) matrix.push(row);
+        }
+        if (matrix.length) this.args.push({ Ref: ref, Value: height === 1 && width(0) === 1 ? matrix[0][0] : matrix });
+    }
+
+    public Result() {
+        const metadata = {
+            ContextTruncated: this.OverBudget || this.total > this.included,
+            TotalReferencedCells: this.total,
+            IncludedCells: this.included
+        };
+        const contextError = this.OverBudget ? 'AI context exceeds the formula evaluation cell budget.'
+            : this.MaterializationFailed ? 'AI context contains a formula that could not be evaluated.' : undefined;
+        const digest = [this.low, this.high].map(n => (n >>> 0).toString(16).padStart(8, '0')).join('');
+        return {
+            ...metadata,
+            InputHash: 'ai-' + digest,
+            ContextValuesJSON: JSON.stringify({ ...metadata, Arguments: this.denied || contextError ? [] : this.args }),
+            AccessDenied: this.denied,
+            ContextError: contextError,
+            OverBudget: this.OverBudget
+        };
+    }
 }
 
 export const SPARKLINE_VALUE_PREFIX = '__MJ_SPARKLINE__:';

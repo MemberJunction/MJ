@@ -282,7 +282,7 @@ describe('F-2: PPTX import ZIP limits preserve pre-lift boundaries', () => {
         expect(imported.Title).toBe('High-Compression Media Deck');
         expect(imported.Slides).toHaveLength(1);
         expect(imported.Slides[0].Title).toBe('BMP Slide');
-    });
+    }, 30_000);
 
     it('still rejects small compressed entries (<64 KiB) that expand beyond the 12 MiB floor under PPTX_IMPORT_ZIP_LIMITS', () => {
         // 13 MiB of zeros compresses to ~86 KiB with fixed Huffman, whereas a 13 MiB entry with

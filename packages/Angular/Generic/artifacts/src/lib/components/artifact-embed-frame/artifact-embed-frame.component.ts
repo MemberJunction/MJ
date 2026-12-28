@@ -72,6 +72,8 @@ export type EmbedViewerCompletion = ViewerLoadState & { Generation: number };
 /** Event emitted when a user requests opening the embedded source in its own tab. */
 export interface EmbedOpenInTabEvent {
   SourceKind: EmbedSourceKind;
+  DashboardID?: string;
+  DashboardPartID?: string;
   TargetId: string;
   EntityName?: string;
   ArtifactTypeName?: string;
@@ -572,6 +574,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     if (kind === 'component_spec') {
       return 'fa-solid fa-bolt';
     }
+    if (kind === 'dashboard_part') return 'fa-solid fa-gauge';
     const artType = (this.ResolvedArtifactTypeName || this._artifactTypeName || '').toLowerCase();
     if (artType.includes('sheet') || artType.includes('excel')) return 'fa-solid fa-file-excel';
     if (artType.includes('slide') || artType.includes('present')) return 'fa-solid fa-display';
@@ -592,6 +595,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     if (kind === 'component_spec') {
       return 'Component';
     }
+    if (kind === 'dashboard_part') return 'Dashboard Part';
     return this.ResolvedArtifactTypeName || this._artifactTypeName || 'Artifact';
   }
 
@@ -966,6 +970,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     }
     this.OpenInTabRequested.emit({
       SourceKind: this._spec.SourceKind,
+      ...(this._spec.SourceKind === 'dashboard_part' ? { DashboardID: this._spec.DashboardID, DashboardPartID: this._spec.DashboardPartID } : {}),
       TargetId: this._spec.TargetId,
       EntityName: this.ResolvedEntityInfo?.Name ?? this._entityName ?? this.EffectiveFrozenSnapshot?.EntityName ?? undefined,
       ArtifactTypeName: this.ResolvedArtifactTypeName || this._artifactTypeName || undefined,
@@ -1093,6 +1098,8 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     const s = this._spec;
     return [
       s?.SourceKind ?? '',
+      s?.DashboardID ?? '',
+      s?.DashboardPartID ?? '',
       (s?.TargetId ?? '').trim().toLowerCase(),
       (s?.VersionId ?? '').trim().toLowerCase(),
       this.EffectiveDisplayMode,
@@ -1112,15 +1119,22 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       this.IsLoading = true;
       this.cdr.markForCheck();
 
-      if (this.IsEntityViewSource) {
-        await this.loadEntityViewSource(gen);
-        if (gen === this.loadGeneration && !this.destroyed) this.updateEmbeddedViewConfigs();
-      } else if (this.IsComponentSpecSource) {
-        await this.loadComponentSpecSource(gen);
-      } else if (this.IsArtifactSource) {
-        await this.loadArtifactSource(gen);
-      } else if (this.IsSavedQuerySource) {
-        await this.loadSavedQuerySource(gen);
+      switch (this._spec.SourceKind) {
+        case 'entity_records':
+        case 'user_view':
+          await this.loadEntityViewSource(gen);
+          if (gen === this.loadGeneration && !this.destroyed) this.updateEmbeddedViewConfigs();
+          return;
+        case 'component_spec': return await this.loadComponentSpecSource(gen);
+        case 'artifact': return await this.loadArtifactSource(gen);
+        case 'saved_query': return await this.loadSavedQuerySource(gen);
+        case 'dashboard_part':
+          this.ErrorMessage = 'Live dashboard parts are unsupported in this frame. Use a verified snapshot.';
+          return;
+        default: {
+          const exhaustive: never = this._spec.SourceKind;
+          throw new Error(`Unsupported embed source ${exhaustive}`);
+        }
       }
     } catch (err) {
       if (gen !== this.loadGeneration || this.destroyed) {

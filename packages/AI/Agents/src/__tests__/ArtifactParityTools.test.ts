@@ -660,6 +660,7 @@ describe('Artifact Tool Libraries — SLICE B Parity & Security Suite', () => {
                 {
                     sheet: 'Data',
                     tableId: 'tbl-main',
+                    anchorCell: 'G1',
                     sourceType: 'EntityView',
                     entityName: 'MJ: Users'
                 },
@@ -864,6 +865,15 @@ describe('Artifact Tool Libraries — SLICE B Parity & Security Suite', () => {
             );
             expect(ownerUpsert.success).toBe(true);
             const withLiveTable = (ownerUpsert.data as { updatedContent: string }).updatedContent;
+
+            // The same staged edit path also refuses a move onto a static formula below an empty anchor.
+            const moved = engine.ParseWorkbook(withLiveTable, undefined, { SkipEvaluate: true });
+            engine.SetCell(moved, 'Sheet1', 'G2', { Formula: '=1+2' }, false);
+            const conflict = await lib.InvokeTool('upsert_live_table', {
+                sheet: 'Sheet1', tableId: 'tbl-spill', sourceType: 'EntityView', entityName: 'MJ: Users', anchorCell: 'G1',
+            }, engine.SerializeWorkbook(moved), ownerCtx);
+            expect(conflict.success).toBe(false);
+            expect(conflict.errorMessage).toContain('G2');
 
             // 4. Non-owner refresh_live_tables is blocked when materialized footprint intersects C2:D4
             const nonOwnerRefresh = await lib.InvokeTool(

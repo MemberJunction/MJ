@@ -445,6 +445,26 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(completed).toHaveBeenLastCalledWith({ Generation: 2, ErrorMessage: 'No access' });
   });
 
+  it('rejects live dashboard parts explicitly without falling back to an artifact', () => {
+    const { provider, runViewSpy } = createMockProvider();
+    const f = renderComponentFixture(ArtifactEmbedFrameComponent, {
+      imports: [CommonModule, FormsModule, MJButtonDirective, StubEntityViewerComponent,
+        StubArtifactPluginViewerComponent, StubQueryViewerComponent, StubReactComponent],
+      declarations: [ArtifactEmbedFrameComponent],
+      inputs: { Provider: provider, Spec: {
+        SourceKind: 'dashboard_part', TargetId: 'dash', DashboardID: 'dash', DashboardPartID: 'tile', DisplayMode: 'live',
+      } },
+    });
+    f.detectChanges();
+    expect(query(f, '[data-testid="embed-error-state"]')?.textContent).toContain('dashboard parts are unsupported');
+    expect(query(f, '[data-testid="embed-frame-type-badge"]')?.textContent).toContain('Dashboard Part');
+    expect(runViewSpy).not.toHaveBeenCalled();
+    const opened = vi.fn();
+    f.componentInstance.OpenInTabRequested.subscribe(opened);
+    f.componentInstance.OnOpenInTabClick();
+    expect(opened).toHaveBeenCalledWith(expect.objectContaining({ DashboardID: 'dash', DashboardPartID: 'tile' }));
+  });
+
   it('blocks circular embeds via MJ_EMBEDDED_ARTIFACT_ANCESTORS and enforces MJ_MAX_EMBED_DEPTH = 3', () => {
     const { provider, runViewSpy } = createMockProvider();
 
@@ -1345,6 +1365,9 @@ describe('UniversalEmbedPickerComponent (<mj-universal-embed-picker>)', () => {
     });
     expect(emitted[0].EntityName).toBe('Orders');
     expect(emitted[0].ViewTypeName).toBe('Chart');
+    f.componentInstance.SelectItem({ ...sampleCatalog[0], SourceKind: 'dashboard_part', DashboardID: 'dash', DashboardPartID: 'tile' });
+    f.componentInstance.OnConfirm();
+    expect(emitted[1].Spec).toMatchObject({ SourceKind: 'dashboard_part', TargetId: 'dash', DashboardID: 'dash', DashboardPartID: 'tile' });
   });
 
   it('registers /embed and /view slash commands in DocumentCollaborationService', () => {
@@ -1446,6 +1469,11 @@ describe('Docs, Sheets & Slides Universal Embed Wiring', () => {
     expect(mockSheet.NewLiveTableViewID).toBe('view-q3-orders');
     expect(mockSheet.NewLiveTableViewName).toBe('Q3 Wholesale Orders');
     expect(mockSheet.NewLiveTableEntityName).toBe('Orders');
+    mockSheet.OnSheetUniversalEmbedSelected({
+      Spec: { SourceKind: 'dashboard_part', TargetId: 'dash', DashboardPartID: 'tile', DisplayMode: 'live' }, Label: 'Dashboard',
+    });
+    expect(mockSheet.ActiveSheet.EmbeddedArtifacts).toHaveLength(1);
+    expect(mockSheet.StatusBannerMessage).toMatch(/cannot embed dashboard parts/i);
   });
 
   it('Slides: OnSlideUniversalEmbedSelected embeds User View on slide region and PresentationMode auto-switches to snapshot', () => {
@@ -1502,6 +1530,16 @@ describe('Docs, Sheets & Slides Universal Embed Wiring', () => {
     // In Presentation mode -> auto-switched to snapshot!
     mockSlides.WorkspaceMode = 'present';
     expect(mockSlides.GetEmbedSpecForSlideBlock(updatedRegion.BlockSpec!).DisplayMode).toBe('snapshot');
+    mockSlides.WorkspaceMode = 'edit';
+    mockSlides.OpenUniversalEmbedPicker(updatedRegion);
+    const spec: EmbedContractSpec = {
+      SourceKind: 'dashboard_part', TargetId: 'dash', DashboardID: 'dash', DashboardPartID: 'tile', DisplayMode: 'live',
+    };
+    mockSlides.OnSlideUniversalEmbedSelected({ Spec: spec, Label: 'Dashboard' });
+    const inserted = mockSlides.Deck.Slides[0].Regions.find(r => r.RegionID === updatedRegion.RegionID)!.BlockSpec!;
+    expect(inserted).toMatchObject({ Kind: 'DashboardPart', DashboardID: 'dash', DashboardPartID: 'tile' });
+    expect(inserted.ArtifactID).toBeUndefined();
+    expect(mockSlides.GetEmbedSpecForSlideBlock(inserted)).toMatchObject(spec);
   });
 
   it('P1 #5 & P1 #6: Docs, Slides, and Sheets route Frozen Snapshot picker selection through acknowledged server freeze workflow before committing, and memoize ancestor Sets', async () => {

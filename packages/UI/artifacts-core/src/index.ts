@@ -6,10 +6,14 @@
  */
 
 export * from './common/uuid.js';
+export * from './common/chart-number.js';
 export * from './common/global-store.js';
 export * from './diff/line-diff.js';
 export * from './docs/document-design-presets.js';
 export * from './docs/document-blocks.js';
+export * from './docs/document-binding.js';
+export * from './docs/document-inline-artifact.js';
+export * from './docs/document-whiteboard.js';
 export * from './docs/document-tokenizer.js';
 export * from './docs/snapshot-comparison.js';
 export * from './docs/docx-ooxml.util.js';
@@ -25,6 +29,7 @@ export * from './office/odf-open-document-adapter.js';
 export * from './sheets/spreadsheet-host-adapter.js';
 export * from './sheets/spreadsheet-financial-stats.js';
 export * from './sheets/spreadsheet-engine.js';
+export * from './sheets/spreadsheet-synthesis.js';
 export * from './sheets/spreadsheet-formula-pointing.helper.js';
 export * from './slides/slide-deck-host-adapter.js';
 export * from './slides/slide-deck-pptx-engine.js';

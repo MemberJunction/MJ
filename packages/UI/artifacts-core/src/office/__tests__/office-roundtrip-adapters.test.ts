@@ -1,3 +1,4 @@
+import { SaxesParser } from 'saxes';
 import { describe, expect, it } from 'vitest';
 import {
     BuildSafeZipArchive,
@@ -95,6 +96,114 @@ describe('OfficeZipUtil security & format detection', () => {
 });
 
 describe('DocxOpenXmlAdapter lossless round-trip', () => {
+    it.each(['clean', 'markup'] as const)('accepts row-property deletions without removing sibling rows in %s patches', ExportMode => {
+        const adapter = new DocxOpenXmlAdapter();
+        const source = ExtractSafeZipArchive(adapter.ExportToDocxBytes('Safe').Bytes);
+        const rels = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const addXml = (path: string, marker: string, xml: string) =>
+            source.set(path, EncodeUtf8(DecodeUtf8(source.get(path)!).replace(marker, marker + xml)));
+        addXml('word/document.xml', '<w:sectPr>', '<w:headerReference w:type="default" r:id="rId2"/>');
+        addXml('word/_rels/document.xml.rels', '/>', `<Relationship Id="rId2" Type="${rels}/header" Target="header1.xml"/>`);
+        addXml('[Content_Types].xml', '/>', '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>');
+        const cell = (text: string) => `<w:tc><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+        const first = `<w:tr>${cell('First')}</w:tr>`;
+        const last = `<w:tr><w:tc><w:p><w:del><w:r><w:delText>Old</w:delText></w:r></w:del><w:r><w:t>Last</w:t></w:r></w:p></w:tc></w:tr>`;
+        const deleted = `<w:tr><w:trPr><w:del w:id="1"/></w:trPr>${cell('Deleted')}</w:tr>` +
+            `<w:tr><w:trPr><w:del w:id="2"></w:del></w:trPr>${cell('Also deleted')}</w:tr>`;
+        const header = `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:tbl>${first}${deleted}${last}</w:tbl></w:hdr>`;
+        source.set('word/header1.xml', EncodeUtf8(header));
+        const bytes = BuildSafeZipArchive([...source].map(([Name, Data]) => ({ Name, Data })));
+        const patched = adapter.PatchDocxBytes(bytes, 'Safe', { ExportMode });
+        expect(patched.Report.UsedLosslessPatch).toBe(true);
+        const xml = DecodeUtf8(ExtractSafeZipArchive(patched.Bytes).get('word/header1.xml')!);
+        expect(xml).toContain(`<w:tbl>${first}<w:tr>${cell('Last')}</w:tr></w:tbl>`);
+    });
+
+    it.each(['clean', 'markup'] as const)('preserves external comments hyperlinks while clearing review relationships in %s patches', ExportMode => {
+        const adapter = new DocxOpenXmlAdapter();
+        const source = ExtractSafeZipArchive(adapter.ExportToDocxBytes('Safe').Bytes);
+        const link = '<Relationship Id="rId42" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.org/comments" TargetMode="External"/>';
+        const review = '<Relationship Id="rId43" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/>';
+        const relPath = 'word/_rels/document.xml.rels';
+        source.set(relPath, EncodeUtf8(DecodeUtf8(source.get(relPath)!).replace('</Relationships>', link + review + '</Relationships>')));
+        const document = DecodeUtf8(source.get('word/document.xml')!).replace('<w:r>', '<w:hyperlink r:id="rId42"><w:r>').replace('</w:r>', '</w:r></w:hyperlink>');
+        source.set('word/document.xml', EncodeUtf8(document));
+        const bytes = BuildSafeZipArchive([...source].map(([Name, Data]) => ({ Name, Data })));
+        const patched = ExtractSafeZipArchive(adapter.PatchDocxBytes(bytes, 'Safe', { ExportMode }).Bytes);
+        expect(DecodeUtf8(patched.get('word/document.xml')!)).toContain('<w:hyperlink r:id="rId42">');
+        const relationships = DecodeUtf8(patched.get(relPath)!);
+        expect(relationships).toContain(link);
+        expect(relationships).not.toContain('rId43');
+    });
+
+    it('does not reintroduce a deleted body row via imported Markdown or discard unrelated tracked runs', () => {
+        const adapter = new DocxOpenXmlAdapter();
+        const source = ExtractSafeZipArchive(adapter.ExportToDocxBytes('Safe').Bytes);
+        const table = '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Header</w:t></w:r></w:p></w:tc></w:tr>' +
+            '<w:tr><w:trPr><w:del w:id="2"/></w:trPr><w:tc><w:p><w:r><w:t>Removed</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+        const document = DecodeUtf8(source.get('word/document.xml')!)
+            .replace('</w:p>', '<w:del w:id="1"><w:r><w:delText>Old</w:delText></w:r></w:del></w:p>' + table);
+        source.set('word/document.xml', EncodeUtf8(document));
+        const bytes = BuildSafeZipArchive([...source].map(([Name, Data]) => ({ Name, Data })));
+        const imported = adapter.ImportFromDocxBytes(bytes);
+        expect(imported.TrackedChanges[0].DeletedText).toBe('Old');
+        expect(imported.Markdown).toContain('Header');
+        expect(imported.Markdown).not.toContain('Removed');
+        const patched = ExtractSafeZipArchive(adapter.PatchDocxBytes(bytes, imported.Markdown).Bytes);
+        expect(DecodeUtf8(patched.get('word/document.xml')!)).not.toContain('Removed');
+    });
+
+    it('keeps unrelated header text between paragraph-mark and nested tracked deletions', () => {
+        const adapter = new DocxOpenXmlAdapter();
+        const source = ExtractSafeZipArchive(adapter.ExportToDocxBytes('Safe').Bytes);
+        const header = '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            '<w:p><w:pPr><w:rPr><w:del w:id="1"/></w:rPr></w:pPr><w:r><w:t>Keep me</w:t></w:r></w:p>' +
+            '<w:p><w:del w:id="2"><w:r><w:delText>removed</w:delText></w:r>' +
+            '<w:del w:id="3"/><w:del><w:r/></w:del></w:del><w:ins><w:r><w:t>Accepted</w:t></w:r></w:ins></w:p></w:hdr>';
+        source.set('word/header1.xml', EncodeUtf8(header));
+        const bytes = BuildSafeZipArchive([...source].map(([Name, Data]) => ({ Name, Data })));
+        const patched = adapter.PatchDocxBytes(bytes, 'Safe');
+        expect(patched.Report.UsedLosslessPatch).toBe(true);
+        const xml = DecodeUtf8(ExtractSafeZipArchive(patched.Bytes).get('word/header1.xml')!);
+        expect(xml).toContain('Keep me');
+        expect(xml).toContain('Accepted');
+        expect(xml).not.toMatch(/removed|w:del|w:ins/);
+        expect(() => new SaxesParser({ xmlns: true }).write(xml).close()).not.toThrow();
+    });
+
+    it('refuses a malformed modified part instead of reporting a lossless patch', () => {
+        const adapter = new DocxOpenXmlAdapter();
+        const source = ExtractSafeZipArchive(adapter.ExportToDocxBytes('Safe').Bytes);
+        source.set('word/header1.xml', EncodeUtf8('<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:del/></w:hdr>'));
+        const bytes = BuildSafeZipArchive([...source].map(([Name, Data]) => ({ Name, Data })));
+        expect(() => adapter.PatchDocxBytes(bytes, 'Safe')).toThrow(/header1.xml/);
+    });
+
+    it.each(['clean', 'markup'] as const)('rebuilds review history from scratch for %s exports', ExportMode => {
+        const adapter = new DocxOpenXmlAdapter();
+        const author = { Author: 'Reviewer', Date: '2026-01-01', AnchorKey: 'para:0' };
+        const original = adapter.ExportToDocxBytes('Safe', {
+            ExportMode: 'markup',
+            Comments: [{ ...author, CommentID: 'old', BodyText: 'OLD_COMMENT' }],
+            Suggestions: [{ ...author, DeletedText: 'OLD_DELETION', InsertedText: 'OLD_INSERTION' }],
+        });
+        const source = ExtractSafeZipArchive(original.Bytes);
+        source.set('word/commentsIds.xml', EncodeUtf8('OLD_ID'));
+        source.set('word/commentsExtended.xml', EncodeUtf8('OLD_EXTENSION'));
+        source.set('word/_rels/comments.xml.rels', EncodeUtf8('OLD_RELS'));
+        const bytes = BuildSafeZipArchive([...source].map(([Name, Data]) => ({ Name, Data })));
+        const patched = adapter.PatchDocxBytes(bytes, 'Safe', {
+            ExportMode, Comments: [{ ...author, CommentID: 'new', BodyText: 'NEW_COMMENT' }],
+        });
+        expect(patched.Report.UsedLosslessPatch).toBe(true);
+        const parts = ExtractSafeZipArchive(patched.Bytes);
+        const xml = [...parts.values()].map(part => DecodeUtf8(part)).join('');
+        expect(xml).not.toContain('OLD_');
+        expect(parts.has('word/comments.xml')).toBe(ExportMode === 'markup');
+        if (ExportMode === 'markup') expect(xml).toContain('NEW_COMMENT');
+        else expect(xml).not.toMatch(/comments\.xml|relationships\/comments|w:comment|NEW_COMMENT/);
+    });
+
     it('preserves headers, footers, footnotes, SmartArt, media, and untouched <w:pPr> byte-for-byte on PatchDocxBytes', () => {
         const headerBytes = EncodeUtf8('<?xml version="1.0"?><w:hdr><w:p><w:r><w:t>CONFIDENTIAL HEADER</w:t></w:r></w:p></w:hdr>');
         const footerBytes = EncodeUtf8('<?xml version="1.0"?><w:ftr><w:p><w:r><w:t>Page 1 of 10</w:t></w:r></w:p></w:ftr>');
@@ -104,7 +213,7 @@ describe('DocxOpenXmlAdapter lossless round-trip', () => {
 
         const documentXml =
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+            '<w:document xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
             '<w:body>' +
             '<w:p w14:paraId="AAAA0001"><w:pPr><w:pStyle w:val="Heading1"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>Executive Brief</w:t></w:r></w:p>' +
             '<w:p w14:paraId="AAAA0002"><w:pPr><w:spacing w:after="200"/></w:pPr><w:r><w:t>Revenue grew </w:t></w:r><w:del w:id="1" w:author="Alice" w:date="2026-12-01T10:00:00Z"><w:r><w:delText>12%</w:delText></w:r></w:del><w:ins w:id="2" w:author="Alice" w:date="2026-12-01T10:00:00Z"><w:r><w:t>18%</w:t></w:r></w:ins></w:p>' +

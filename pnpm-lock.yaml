@@ -20293,6 +20293,9 @@ importers:
       lib0:
         specifier: ^0.2.99
         version: 0.2.119
+      saxes:
+        specifier: ^6.0.0
+        version: 6.0.0
       y-protocols:
         specifier: ^1.0.6
         version: 1.0.7(yjs@13.6.33)

@@ -1,3 +1,4 @@
+import { SaxesParser, type SaxesTagNS } from 'saxes';
 import type { DocumentBlockSpec } from '../docs/document-blocks.js';
 import type { DocumentDesignConfig } from '../docs/document-design-presets.js';
 import type {
@@ -9,6 +10,7 @@ import type {
     OfficeParagraphNodeMapEntry,
     OfficeTrackedChangeItem,
 } from './office-round-trip-types.js';
+import { HasArchivedSnapshot, ProjectOfficeDocument } from './document-projection.js';
 import {
     DecodeOfficeXml,
     DecodeUtf8,
@@ -34,6 +36,82 @@ const CT_STYLES = 'application/vnd.openxmlformats-officedocument.wordprocessingm
 
 export const MJ_DOCX_CUSTOM_PROP_BLOCKS = 'MJBlocks';
 export const MJ_DOCX_CUSTOM_PROP_DESIGN = 'MJDesignPreset';
+
+const WORD_NAMESPACES = new Set([
+    'http://schemas.openxmlformats.org/wordprocessingml/2006/main',
+    'http://purl.oclc.org/ooxml/wordprocessingml/main',
+]);
+const REMOVED_REVIEW_ELEMENTS = new Set([
+    'del', 'moveFrom', 'rPrChange', 'pPrChange', 'tblPrChange', 'trPrChange', 'tcPrChange', 'sectPrChange',
+    'commentRangeStart', 'commentRangeEnd', 'commentReference', 'moveFromRangeStart', 'moveFromRangeEnd',
+    'moveToRangeStart', 'moveToRangeEnd', 'trackRevisions',
+]);
+const REVIEW_RELATIONSHIP_TYPES = new Set([
+    REL_TYPE_COMMENTS,
+    'http://purl.oclc.org/ooxml/officeDocument/relationships/comments',
+    'http://schemas.microsoft.com/office/2011/relationships/commentsExtended',
+    'http://schemas.microsoft.com/office/2016/09/relationships/commentsIds',
+    'http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible',
+    'http://schemas.microsoft.com/office/2011/relationships/people',
+]);
+
+function isReviewPartLink(tag: SaxesTagNS): boolean {
+    if (tag.local === 'Override') {
+        return /^\/word\/(?:comments[^/]*|people|persons)\.xml$/i.test(tag.attributes.PartName?.value ?? '');
+    }
+    return tag.local === 'Relationship' && tag.attributes.TargetMode?.value !== 'External' &&
+        REVIEW_RELATIONSHIP_TYPES.has(tag.attributes.Type?.value ?? '');
+}
+
+/** Saxes emits a close event for empty elements too. Slice only at tag boundaries to preserve the original XML. */
+function acceptArchivedRevisions(xml: string, path: string, scope: 'rows' | 'all' = 'all'): string {
+    if (scope === 'rows' && (!/<(?:[\w.-]+:)?trPr\b/.test(xml) || !/<(?:[\w.-]+:)?del\b/.test(xml))) return xml;
+    const parser = new SaxesParser({ xmlns: true, fileName: path });
+    const parts: string[] = [];
+    const ancestors: { wordName: string; start: number; cursor: number; partCount: number }[] = [];
+    let cursor = 0;
+    let removedDepth = 0;
+    const unwrap = (tag: SaxesTagNS) => scope === 'all' && WORD_NAMESPACES.has(tag.uri) && (tag.local === 'ins' || tag.local === 'moveTo');
+    const tagStart = () => xml.lastIndexOf('<', parser.position - 1);
+    const retainBeforeTag = () => parts.push(xml.slice(cursor, tagStart()));
+    parser.on('opentag', tag => {
+        if (removedDepth) {
+            removedDepth++;
+            return;
+        }
+        const wordName = WORD_NAMESPACES.has(tag.uri) ? tag.local : '';
+        const row = ancestors.at(-2);
+        if (wordName === 'del' && ancestors.at(-1)?.wordName === 'trPr' && row?.wordName === 'tr') {
+            // A row deletion applies retroactively, including earlier edits to its properties.
+            parts.length = row.partCount;
+            parts.push(xml.slice(row.cursor, row.start));
+            ancestors.length -= 2;
+            removedDepth = 3; // Skip through the closing del, trPr and tr tags.
+        } else if (scope === 'all' && (REMOVED_REVIEW_ELEMENTS.has(wordName) || isReviewPartLink(tag))) {
+            retainBeforeTag();
+            removedDepth = 1;
+        } else {
+            ancestors.push({ wordName, start: wordName === 'tr' ? tagStart() : 0, cursor, partCount: parts.length });
+            if (unwrap(tag)) {
+                retainBeforeTag();
+                cursor = parser.position;
+            }
+        }
+    });
+    parser.on('closetag', tag => {
+        if (removedDepth) {
+            if (--removedDepth === 0) cursor = parser.position;
+            return;
+        }
+        ancestors.pop();
+        if (!tag.isSelfClosing && unwrap(tag)) {
+            retainBeforeTag();
+            cursor = parser.position;
+        }
+    });
+    parser.write(xml).close();
+    return parts.length ? parts.join('') + xml.slice(cursor) : xml;
+}
 
 interface ParsedWordParagraph {
     StartOffset: number;
@@ -89,8 +167,10 @@ export class DocxOpenXmlAdapter {
         const commentsXml = this.readTextEntry(entries, 'word/comments.xml');
         const customXml = this.readTextEntry(entries, 'docProps/custom.xml');
 
-        const parsed = this.parseDocumentBody(documentXml);
-        const comments = this.parseComments(commentsXml, documentXml);
+        // Markdown cannot carry deleted rows. Keep paragraph revisions for the tracked-change importer.
+        const visibleRowsXml = acceptArchivedRevisions(documentXml, 'word/document.xml', 'rows');
+        const parsed = this.parseDocumentBody(visibleRowsXml);
+        const comments = this.parseComments(commentsXml, visibleRowsXml);
         const { mjBlocks, designConfig } = this.parseCustomProps(customXml);
         const passThroughParts = this.listPassThroughParts(entries);
         const markdown = this.composeImportedMarkdown(parsed.MarkdownLines, designConfig);
@@ -130,6 +210,9 @@ export class DocxOpenXmlAdapter {
         const fileName = options?.FileName ?? 'document.docx';
         const exportMode = options?.ExportMode ?? 'clean';
         const entries = ExtractSafeZipArchive(originalDocxBytes);
+        if (HasArchivedSnapshot(entries)) return this.ExportToDocxBytes(updatedMarkdown, options);
+        ({ Markdown: updatedMarkdown, Options: options } = ProjectOfficeDocument(updatedMarkdown, options));
+        const mutatedParts = this.removeReviewHistory(entries);
         const origDocumentXml = this.readTextEntry(entries, 'word/document.xml');
         if (!origDocumentXml) {
             throw new Error(`Invalid .docx archive '${fileName}': missing word/document.xml.`);
@@ -140,7 +223,7 @@ export class DocxOpenXmlAdapter {
         const patchedBodyResult = this.patchDocumentXmlBody(origDocumentXml, nextBlocks, exportMode, options);
         let nextDocumentXml = patchedBodyResult.Xml;
 
-        const mutatedParts = new Set<string>(['word/document.xml']);
+        mutatedParts.add('word/document.xml');
         const comments = exportMode === 'markup' ? (options?.Comments ?? []) : [];
         let commentsCount = 0;
 
@@ -166,7 +249,9 @@ export class DocxOpenXmlAdapter {
         const preservedParts: string[] = [];
         for (const [name, data] of entries.entries()) {
             outEntries.push({ Name: name, Data: data });
-            if (!mutatedParts.has(name)) {
+            if (mutatedParts.has(name)) {
+                new SaxesParser({ xmlns: true, fileName: name }).write(DecodeUtf8(data)).close();
+            } else {
                 preservedParts.push(name);
             }
         }
@@ -200,6 +285,7 @@ export class DocxOpenXmlAdapter {
     ): { Bytes: Uint8Array; Report: OfficeFidelityReport } {
         const fileName = options?.FileName ?? 'document.docx';
         const exportMode = options?.ExportMode ?? 'clean';
+        ({ Markdown: markdown, Options: options } = ProjectOfficeDocument(markdown, options));
         const title = options?.Title ?? fileName.replace(/\.docx$/i, '');
         const strippedBody = this.stripFrontmatter(markdown);
         const blocks = this.parseMarkdownIntoBlocks(strippedBody);
@@ -726,6 +812,26 @@ export class DocxOpenXmlAdapter {
             )
             .join('');
         return `<w:tbl>${trXml}</w:tbl>`;
+    }
+
+    /** Accept old revisions, drop their original runs and discard all comment anchors before writing new markup. */
+    private removeReviewHistory(entries: Map<string, Uint8Array>): Set<string> {
+        const mutated = new Set<string>();
+        for (const [path, bytes] of entries) {
+            if (/^word\/(?:_rels\/)?(?:comments[^/]*|people|persons)\.xml(?:\.rels)?$/i.test(path)) {
+                entries.delete(path);
+                continue;
+            }
+            if (!/\.(xml|rels)$/i.test(path)) continue;
+            const original = DecodeUtf8(bytes);
+            if (!/(?:<|:)(?:del|ins|moveFrom|moveTo|comment|trackRevisions|\w+PrChange|Relationship|Override)/.test(original)) continue;
+            const clean = acceptArchivedRevisions(original, path);
+            if (clean !== original) {
+                entries.set(path, EncodeUtf8(clean));
+                mutated.add(path);
+            }
+        }
+        return mutated;
     }
 
     private applyCommentsToPackage(
