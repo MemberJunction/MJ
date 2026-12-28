@@ -380,12 +380,31 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         targetBase: WorkflowDraftDocument,
         cloneName: string
     ): WorkflowDraftDocument {
+        const stepKeys = new Map(Object.keys(source.StepsByID).map(id => [id, 'new_' + crypto.randomUUID()]));
+        const remapStep = (id: string) => stepKeys.get(id) ?? id;
         const stepsByID: WorkflowDraftDocument['StepsByID'] = {};
         for (const [id, step] of Object.entries(source.StepsByID)) {
             const copy = structuredClone(step);
             delete copy.OwnedPromptID;
-            stepsByID[id] = copy;
+            stepsByID[remapStep(id)] = copy;
         }
+        const pathsByID: WorkflowDraftDocument['PathsByID'] = Object.fromEntries(
+            Object.values(source.PathsByID).map(path => [
+                'new_' + crypto.randomUUID(),
+                {
+                    ...structuredClone(path),
+                    OriginStepID: remapStep(path.OriginStepID),
+                    DestinationStepID: remapStep(path.DestinationStepID),
+                    ExclusiveGroup: path.ExclusiveGroup ? remapStep(path.ExclusiveGroup) : path.ExclusiveGroup,
+                },
+            ])
+        );
+        const triggersByID: WorkflowDraftDocument['TriggersByID'] = Object.fromEntries(
+            Object.values(source.TriggersByID).map(trigger => ['trigger_' + crypto.randomUUID(), structuredClone(trigger)])
+        );
+        const actionsByID: WorkflowDraftDocument['ActionsByID'] = Object.fromEntries(
+            Object.values(source.ActionsByID ?? {}).map(action => ['new_' + crypto.randomUUID(), structuredClone(action)])
+        );
         return {
             ...targetBase,
             Revision: targetBase.Revision + 1,
@@ -400,8 +419,9 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
                 DriverClass: undefined,
             },
             StepsByID: stepsByID,
-            PathsByID: structuredClone(source.PathsByID),
-            TriggersByID: structuredClone(source.TriggersByID),
+            PathsByID: pathsByID,
+            ActionsByID: actionsByID,
+            TriggersByID: triggersByID,
             Notifications: source.Notifications ? structuredClone(source.Notifications) : null,
             FixtureRefsByStepID: {},
         };

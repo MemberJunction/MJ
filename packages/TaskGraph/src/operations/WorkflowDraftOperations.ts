@@ -1,3 +1,4 @@
+import { ArtifactPermissionEngine } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseRemotableOperation, RemoteOperationError, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { AgentSpecSync, ComputeAgentSpecDiff, DiagnoseAgentSpec, FLOW_AGENT_TYPE_ID } from '@memberjunction/ai-agent-manager';
@@ -86,6 +87,16 @@ export class WorkflowOpenDraftServerOperation extends BaseRemotableOperation<Wor
             }
             const agent = access.Agent;
             const link = await store.Link('RecordID', agent.ID);
+            if (link) {
+                const artifactAccess = await ArtifactPermissionEngine.Instance.ResolvePermissions(
+                    store.Provider,
+                    link.ArtifactID,
+                    store.User
+                );
+                if (!artifactAccess.CanEdit) {
+                    return openReadOnlyLiveSnapshot(store, current, access);
+                }
+            }
             const existing = link && await store.Read(link.ArtifactID, 'Edit');
             const live = await store.Live(agent.ID);
             const warnings = await current.LiveBindingDiagnostics(live, existing?.Draft);

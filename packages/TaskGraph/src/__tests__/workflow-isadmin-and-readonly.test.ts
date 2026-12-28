@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseProviderBase, RemoteOperationError, UserInfo, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
-import type { MJAIAgentEntity, MJAIAgentPermissionEntity, MJActionEntity } from '@memberjunction/core-entities';
+import { ArtifactPermissionEngine, type MJAIAgentEntity, type MJAIAgentPermissionEntity, type MJActionEntity } from '@memberjunction/core-entities';
 import { FLOW_AGENT_TYPE_ID, FLOW_WORKFLOW_BASE_TEMPLATE_ID } from '@memberjunction/ai-agent-manager';
 import type { WorkflowOpenDraftInput, WorkflowPreviewInput } from '@memberjunction/ai-core-plus';
 import { CreateWorkflowDraft } from '@memberjunction/workflow-studio-core';
@@ -170,6 +170,34 @@ describe('Workflow.OpenDraft & Workflow.Preview with padded Owner and read-only 
         expect(result.ReadOnly).toBe(false);
         expect(result.CanEdit).toBe(true);
         expect(create).toHaveBeenCalledOnce();
+    });
+
+    it('falls back to read-only live view when an Owner opens a workflow whose linked draft artifact is owned by another user without edit share', async () => {
+        const paddedOwner = makeUser({ id: VIEWER_USER_ID, type: 'Owner          ' });
+        const { provider, link, create, pin } = setupCatalogHarness(paddedOwner);
+        link.mockResolvedValue({
+            RecordID: AGENT_ID,
+            ArtifactID: ARTIFACT_ID,
+            PinnedArtifactVersionID: VERSION_ID,
+        } as Awaited<ReturnType<WorkflowDraftStore['Link']>>);
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            CanRead: false,
+            CanEdit: false,
+            CanDelete: false,
+            CanShare: false,
+            IsOwner: false,
+        });
+        const readSpy = vi.spyOn(WorkflowDraftStore.prototype, 'Read');
+        const result = await new OpenOp().Invoke({ AgentID: AGENT_ID }, provider, paddedOwner);
+        expect(result.ReadOnly).toBe(true);
+        expect(result.CanEdit).toBe(false);
+        expect(result.CanPreview).toBe(true);
+        expect(result.CanClone).toBe(true);
+        expect(result.ArtifactID).toBe('');
+        expect(result.Draft.Agent.Name).toBe('Quarterly Brief');
+        expect(readSpy).not.toHaveBeenCalled();
+        expect(create).not.toHaveBeenCalled();
+        expect(pin).not.toHaveBeenCalled();
     });
 
     it('opens a read-only live snapshot without writing or locking for a canView+canRun viewer without canEdit', async () => {
