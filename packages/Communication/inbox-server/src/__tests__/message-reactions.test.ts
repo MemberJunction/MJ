@@ -23,6 +23,7 @@ import {
   ParseOutlookGraphReactions,
   ParseSlackReactions,
   ProjectReactionsForViewer,
+  ReconcileSharedMailboxReactionsOnSync,
   SharedMailboxInboxProvider,
   SlackInboxProvider,
   TeamsDelegatedChatInboxProvider,
@@ -908,6 +909,39 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
           Attachments: [{ ID: 'a1', FileName: 'notes.txt', ContentType: 'text/plain', SizeBytes: 4, ContentBase64: 'dGVzdA==' }],
         }),
       ).rejects.toThrow(/attachments/i);
+
+      // Round 2: Org Shared sync preserves Claire's reactor attribution when the same mailbox reaction is refetched
+      const existingMeta = JSON.stringify({
+        reactions: [
+          {
+            Emoji: '👍',
+            ReactionType: 'like',
+            Count: 1,
+            Users: [{ ID: USER_CLAIRE_ID, Email: 'claire@cheese-federation.org', Name: 'Claire Dubois' }],
+            ReactedByMe: true,
+          },
+        ],
+      });
+      const syncedExtra = {
+        reactions: [
+          {
+            Emoji: '👍',
+            ReactionType: 'like',
+            Count: 1,
+            Users: [{ Email: 'support@cheese-federation.org', Name: 'support@cheese-federation.org' }],
+            ReactedByMe: false,
+          },
+        ],
+      };
+      const reconciled = ReconcileSharedMailboxReactionsOnSync(
+        existingMeta,
+        syncedExtra,
+        true,
+        'support@cheese-federation.org',
+      ) as { reactions: Array<{ Users: Array<{ ID?: string; Name: string }> }> };
+      expect(reconciled.reactions[0]!.Users).toEqual([
+        { ID: USER_CLAIRE_ID, Email: 'claire@cheese-federation.org', Name: 'Claire Dubois' },
+      ]);
     });
   });
 });

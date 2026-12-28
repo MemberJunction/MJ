@@ -1026,7 +1026,11 @@ export function ApplyMessageReactionToggle(
       item.ReactionType.trim().toLowerCase() === typeLower || ReactionEmojisEqual(item.Emoji, emoji);
     if (!isTarget) {
       if (action === 'add' && singlePerUser) {
-        const remainingUsers = item.Users.filter((u) => !matchesActor(u)).map((u) => ({ ...u }));
+        // On Org Shared mailboxes with single-reaction-per-mailbox semantics (e.g. Outlook OwnerReactionType),
+        // replacing the mailbox reaction clears any prior MJ-recorded mailbox reaction cleanly.
+        const remainingUsers = options?.IsOrgShared
+          ? []
+          : item.Users.filter((u) => !matchesActor(u)).map((u) => ({ ...u }));
         if (remainingUsers.length > 0) {
           next.push({
             ...item,
