@@ -1434,6 +1434,8 @@ describe('cold-start discovery warms per-connection catalog fields before Connec
         expect(result.Success).toBe(false);
         expect(result.FailureMessage).toContain('ConnectionTest timeout');
         expect(result.FailureMessage).toContain('0.2s');
+        expect(result.FailureMessage).toContain('Configuration.connectionTestTimeoutMs');
+        expect(result.FailureMessage).toContain('MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS');
         expect(CatalogFieldCacheStats()).toEqual({ Objects: 0, Rows: 0, Pinned: 0 });
 
         fieldsByObject[OBJ_INDIVIDUAL] = [
@@ -1454,32 +1456,119 @@ describe('cold-start discovery warms per-connection catalog fields before Connec
         expect(freshNames).toEqual(['OldCol', 'NewCol']);
     });
 
-    it('resolves ConnectionTestTimeoutMs with explicit > config > env > 60s default and ignores non-positive values', () => {
+    it('allows slow-but-healthy ConnectionTests exceeding 60s (e.g., 15min warehouse resume) under the default timeout and still bounds hangs below IN_FLIGHT_MAX_AGE_MS (F-1)', async () => {
+        objectsByConnection[CI_ID] = [
+            makeObjectRow(OBJ_INDIVIDUAL, CI_ID, 'Individual', 1, 'Declared'),
+        ];
+        fieldsByObject[OBJ_INDIVIDUAL] = [
+            makeFieldRow('i-1', OBJ_INDIVIDUAL, 'Col1', 1),
+        ];
+
+        const ENV = 'MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS';
+        const prevEnv = process.env[ENV];
+        delete process.env[ENV];
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        try {
+            // 1. A slow-but-healthy 15-minute TestConnection (e.g., resuming a suspended cloud
+            // warehouse) must NOT be killed by the default ConnectionTest timeout.
+            class SlowHealthyConnector extends FieldProbingRESTConnector {
+                public override async TestConnection(
+                    ci: MJCompanyIntegrationEntity,
+                    user: UserInfo,
+                ): Promise<ConnectionTestResult> {
+                    await new Promise<void>(resolve => { setTimeout(resolve, 15 * 60_000); });
+                    return super.TestConnection(ci, user);
+                }
+            }
+
+            const slowConnector = new SlowHealthyConnector('Individual');
+            const slowRun = new IntegrationConnectorCreationPipeline().Run({
+                Connector: slowConnector,
+                CompanyIntegration: {
+                    ID: CI_ID,
+                    IntegrationID: INTEGRATION_ID,
+                    Integration: 'SyntheticConnector',
+                } as unknown as MJCompanyIntegrationEntity,
+                ContextUser: USER,
+                ArtifactRootDir: rootDir,
+                ConsoleMirror: false,
+            });
+            await vi.advanceTimersByTimeAsync(15 * 60_000 + 10);
+            const slowResult = await slowRun;
+
+            expect(slowResult.FailureMessage).toContain('STOP_AFTER_CONNECTION_TEST');
+            expect(slowConnector.ExternalProbeReached).toBe(true);
+            expect(slowConnector.ObservedColumns).toEqual(['Col1']);
+            expect(CatalogFieldCacheStats()).toEqual({ Objects: 0, Rows: 0, Pinned: 0 });
+
+            // Clear coalescing cache before verifying the default ceiling on a truly hung probe.
+            clearPipelineCaches();
+
+            // 2. A truly hung TestConnection still fires at the 16min default (< 20min
+            // IN_FLIGHT_MAX_AGE_MS), releases catalog pins, and names both override settings.
+            class HangingConnector extends FieldProbingRESTConnector {
+                public override TestConnection(): Promise<ConnectionTestResult> {
+                    return new Promise<ConnectionTestResult>(() => { /* never settles */ });
+                }
+            }
+
+            const hungRun = new IntegrationConnectorCreationPipeline().Run({
+                Connector: new HangingConnector('Individual'),
+                CompanyIntegration: {
+                    ID: CI_ID,
+                    IntegrationID: INTEGRATION_ID,
+                    Integration: 'SyntheticConnector',
+                } as unknown as MJCompanyIntegrationEntity,
+                ContextUser: USER,
+                ArtifactRootDir: rootDir,
+                ConsoleMirror: false,
+                RunDeadlineMs: 0,
+            });
+            await vi.advanceTimersByTimeAsync(16 * 60_000 + 10);
+            const hungResult = await hungRun;
+
+            expect(hungResult.Success).toBe(false);
+            expect(hungResult.FailureMessage).toContain('16min');
+            expect(hungResult.FailureMessage).toContain('Configuration.connectionTestTimeoutMs');
+            expect(hungResult.FailureMessage).toContain('MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS');
+            expect(CatalogFieldCacheStats()).toEqual({ Objects: 0, Rows: 0, Pinned: 0 });
+        } finally {
+            vi.useRealTimers();
+            if (prevEnv === undefined) delete process.env[ENV];
+            else process.env[ENV] = prevEnv;
+        }
+    });
+
+    it('resolves ConnectionTestTimeoutMs with explicit > config > env > 16min default and ignores non-positive values', () => {
         const resolveTimeout = (opts: unknown): number =>
             (IntegrationConnectorCreationPipeline as unknown as {
                 resolveConnectionTestTimeoutMs: (o: unknown) => number;
             }).resolveConnectionTestTimeoutMs(opts);
 
+        const DEFAULT_MS = 16 * 60_000;
+        const IN_FLIGHT_MAX_AGE_MS = 20 * 60_000;
         const ENV = 'MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS';
         const prevEnv = process.env[ENV];
         try {
             delete process.env[ENV];
-            expect(resolveTimeout({})).toBe(60_000);
-            expect(resolveTimeout({ ConnectionTestTimeoutMs: 0 })).toBe(60_000);
-            expect(resolveTimeout({ ConnectionTestTimeoutMs: -500 })).toBe(60_000);
-            expect(resolveTimeout({ ConnectionTestTimeoutMs: 0.5 })).toBe(60_000);
+            expect(resolveTimeout({})).toBe(DEFAULT_MS);
+            expect(resolveTimeout({})).toBeGreaterThan(15 * 60_000);
+            expect(resolveTimeout({})).toBeLessThan(IN_FLIGHT_MAX_AGE_MS);
+            expect(resolveTimeout({ ConnectionTestTimeoutMs: 0 })).toBe(DEFAULT_MS);
+            expect(resolveTimeout({ ConnectionTestTimeoutMs: -500 })).toBe(DEFAULT_MS);
+            expect(resolveTimeout({ ConnectionTestTimeoutMs: 0.5 })).toBe(DEFAULT_MS);
             expect(resolveTimeout({
                 CompanyIntegration: { Configuration: JSON.stringify({ connectionTestTimeoutMs: 0 }) },
-            })).toBe(60_000);
+            })).toBe(DEFAULT_MS);
             expect(resolveTimeout({
                 CompanyIntegration: { Configuration: '{malformed' },
-            })).toBe(60_000);
+            })).toBe(DEFAULT_MS);
 
             process.env[ENV] = '15000';
             expect(resolveTimeout({})).toBe(15_000);
 
             process.env[ENV] = '0';
-            expect(resolveTimeout({})).toBe(60_000);
+            expect(resolveTimeout({})).toBe(DEFAULT_MS);
 
             process.env[ENV] = '15000';
             expect(resolveTimeout({

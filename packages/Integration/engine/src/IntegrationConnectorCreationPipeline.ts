@@ -285,9 +285,10 @@ export interface ConnectorCreationPipelineOptions {
      *
      * Resolution order: explicit argument → `CompanyIntegration.Configuration.connectionTestTimeoutMs`
      * → `MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS` → {@link DEFAULT_CONNECTION_TEST_TIMEOUT_MS}
-     * (60s). Unlike `RunDeadlineMs`, `0` and non-positive values are ignored rather than disabling
-     * the bound, because `ConnectionTest` holds transient catalog pins while awaiting the connector
-     * and must release them well before `IN_FLIGHT_MAX_AGE_MS` (20min) permits a replacement run.
+     * (16min). Unlike `RunDeadlineMs`, `0` and non-positive values are ignored rather than disabling
+     * the bound, because `ConnectionTest` may hold transient catalog pins while awaiting the
+     * connector and must terminate well before `IN_FLIGHT_MAX_AGE_MS` (20min) permits a replacement
+     * run.
      */
     ConnectionTestTimeoutMs?: number;
 }
@@ -369,15 +370,17 @@ export class IntegrationConnectorCreationPipeline {
      */
     private static readonly DEFAULT_RUN_DEADLINE_MS = 12 * 60 * 60_000;
     /**
-     * Default per-stage ceiling for `ConnectionTest` (60s), independent of `RunDeadlineMs`
-     * (default 12h, or disabled when `RunDeadlineMs = 0`). Long enough for cold-start field
-     * warming plus an OAuth/SOAP handshake, short enough that a hung `TestConnection` fails
-     * and releases its catalog pins long before `IN_FLIGHT_MAX_AGE_MS` (20min) allows a
-     * replacement run. Overridable via `ConnectionTestTimeoutMs`,
+     * Default per-stage ceiling for `ConnectionTest` (16min), independent of `RunDeadlineMs`
+     * (default 12h, or disabled when `RunDeadlineMs = 0`). Generous enough to accommodate
+     * cold-start field warming plus slow-but-healthy handshakes such as resuming a suspended
+     * cloud data warehouse (e.g., Databricks SQL warehouse auto-resume uses a 15-minute SDK
+     * retry budget), while still firing below `IN_FLIGHT_MAX_AGE_MS` (20min) so a truly hung
+     * `TestConnection` fails and releases any transient catalog pins before a replacement run
+     * can evict the in-flight slot. Overridable via `ConnectionTestTimeoutMs`,
      * `CompanyIntegration.Configuration.connectionTestTimeoutMs`, or
      * `MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS`.
      */
-    private static readonly DEFAULT_CONNECTION_TEST_TIMEOUT_MS = 60_000; // 60s default bound for ConnectionTest stage
+    private static readonly DEFAULT_CONNECTION_TEST_TIMEOUT_MS = 16 * 60_000; // 16min default bound: covers 15min warehouse auto-resume + warming, below IN_FLIGHT_MAX_AGE_MS (20min)
 
     /** Formats a millisecond duration as whole minutes (>=60s) or seconds (<60s) for error messages. */
     private static formatDurationLabel(ms: number): string {
@@ -860,7 +863,8 @@ export class IntegrationConnectorCreationPipeline {
                         `${IntegrationConnectorCreationPipeline.formatDurationLabel(stageTimeoutMs)}. ` +
                         `The work may still be running on this process — it cannot be cancelled — ` +
                         `but the run is being failed so it stops reporting itself in-flight and ` +
-                        `releases its catalog pins.`
+                        `releases any catalog pins. Increase Configuration.connectionTestTimeoutMs or ` +
+                        `MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS if this connection legitimately needs longer.`
                     )),
                     stageTimeoutMs,
                 );
