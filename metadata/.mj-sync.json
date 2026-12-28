@@ -13,6 +13,7 @@
     "encryption-key-sources",
     "encryption-algorithms",
     "encryption-keys",
+    "redaction-modes",
     "api-scopes",
     "api-applications",
     "api-application-scopes",
@@ -24,6 +25,7 @@
     "authentication-providers",
     "identity-claim-types",
     "resource-types",
+    "view-types",
     "search-providers",
     "search-scopes",
     "content-source-types",
@@ -129,7 +131,8 @@
     "communication-compliance-rule-types",
     "communication-compliance-regimes",
     "communication-suppression-policies",
-    "work-queue-subscriptions"
+    "work-queue-subscriptions",
+    "resource-permissions"
   ],
   "sqlLogging": {
     "enabled": true,

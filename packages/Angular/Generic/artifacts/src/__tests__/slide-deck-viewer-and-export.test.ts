@@ -5,6 +5,8 @@ import '@angular/compiler';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Injector, runInInjectionContext, ChangeDetectorRef, ElementRef } from '@angular/core';
 import * as Y from 'yjs';
+import { EncodeRgbaToPng } from '@memberjunction/export-engine';
+import { SerializeDocumentBlock, SlideBlockOccurrenceKey } from '@memberjunction/artifacts-core';
 import {
   type BaseEntity,
   type EntityInfo,
@@ -82,6 +84,13 @@ function makeArtifactVersionEntity(props: {
     Configuration: { value: props.Configuration ?? null, writable: true, enumerable: true },
   });
   return entity;
+}
+
+function grantSlideRead(viewer: SlideDeckArtifactViewerComponent, artifactId: string): void {
+  viewer.ResolvedPermissions = {
+    ArtifactID: artifactId, Source: 'ArtifactPermission', CanRead: true,
+    CanEdit: false, CanShare: false, CanDelete: false, Reason: 'Shared reader',
+  };
 }
 
 function makeMockSavedRecord(base: MockSavedRecordFields): BaseEntity {
@@ -211,10 +220,13 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
     ]);
 
     const html = exportService.BuildPrintableDeckHtml(deck, resultsMap, true);
-    expect(html).toContain('@page { size: 16in 9in; margin: 0; }');
+    expect(html).toContain('@page { size: 960pt 540pt; margin: 0; }');
     expect(html).toContain('Printable Strategy Deck');
     expect(html).toContain('Zero-Trust FLS Pipeline');
-    expect(html).toContain('Speaker Notes:');
+    expect(html).toContain('Speaker Notes</strong>');
+    expect(exportService.ExportPrintablePdf(deck, resultsMap)).not.toContain('Welcome everyone.');
+    expect(exportService.ExportPrintablePdf(deck, resultsMap, false, null, { IncludeSpeakerNotes: true }))
+      .toContain('Welcome everyone.');
   });
 
   it('merges concurrent per-slide edits and deck reordering across two DocumentCollaborationSessions via Yjs CRDT (Accept #1)', () => {
@@ -391,7 +403,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
     expect(component.Deck.Master.OrganizationName).toBe('Nova Cybernetics');
 
     // 3. Enter Presenter View (O6) -> live MJ blocks are frozen automatically
-    component.EnterPresentationMode('presenter');
+    await component.EnterPresentationMode('presenter');
     expect(component.WorkspaceMode).toBe('presenter');
     expect(component.PresentationFrozenDeck).not.toBeNull();
     const frozenSlide = component.PresentationFrozenDeck!.Slides.find((s) => s.SlideID === 'slide-3')!;
@@ -578,6 +590,9 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       Title: 'Confidential Financials',
       EntityName: 'MJ: Confidential Financials',
     };
+    restrictedRegion.BlockSpec = restrictedBlock;
+    restrictedRegion.MarkdownContent = SerializeDocumentBlock(restrictedBlock);
+    component.SelectSlide(component.Deck.Slides[2].SlideID);
     await component.ExecuteSlideRegionBlock(restrictedRegion, restrictedBlock);
     const blockError = component.GetBlockExecutionError(restrictedBlock);
     expect(blockError).not.toBeNull();
@@ -773,19 +788,20 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
 
     // Printable HTML honors 4:3, visible total count, image sanitization, and markdown pipe table
     const html = exportService.BuildPrintableDeckHtml(deck, resultsMap, false);
-    expect(html).toContain('@page { size: 10in 7.5in; margin: 0; }');
-    expect(html).toContain('<span>1 / 2</span>');
-    expect(html).toContain('<span>2 / 2</span>');
+    expect(html).toContain('@page { size: 720pt 540pt; margin: 0; }');
+    expect(html).toContain('01 / 02</span>');
+    expect(html).toContain('02 / 02</span>');
     expect(html).not.toContain('Hidden Appendix Slide');
     expect(html).toContain('https://cdn.example.com/chart.png');
     expect(html).not.toContain('javascript:alert(1)');
-    expect(html).toContain('<th>ARR</th>');
+    expect(html).toContain('<td>ARR</td>');
+    expect(html).toContain('<td data-numeric="true">120</td>');
 
     // ExportPrintablePdf uses sandboxed iframe print helper (no window.open)
     const openSpy = vi.spyOn(window, 'open');
     const createElSpy = vi.spyOn(document, 'createElement');
     const printedHtml = exportService.ExportPrintablePdf(deck, resultsMap, false);
-    expect(printedHtml).toContain('<span>1 / 2</span>');
+    expect(printedHtml).toContain('01 / 02</span>');
     expect(openSpy).not.toHaveBeenCalled();
     expect(createElSpy).toHaveBeenCalledWith('iframe');
   });
@@ -1133,6 +1149,10 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       TotalRowCount: 2,
     });
 
+    // Drift comparison requires an authenticated baseline, independent of the live query.
+    vi.spyOn(collabService, 'IsFrozenSnapshotVerified').mockImplementation(
+      (block, _result, host) => host === deckId && block?.BlockID === 'blk-frozen-drift',
+    );
     const deck = SlideDeckEngine.Instance.CreateDefaultDeck('Next-Wave Deck', deckId);
     deck.Slides[0].Regions[0] = {
       RegionID: 'r-sheet-chart',
@@ -1163,6 +1183,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
         Mode: 'Frozen',
         Title: 'Frozen Pipeline',
         FrozenSnapshot: {
+          EntityName: 'MJ: Artifacts',
           Columns: [{ Name: 'Name', DisplayName: 'Name', Type: 'nvarchar' }],
           Rows: [{ Name: 'Alpha Old' }],
           TotalRowCount: 1,
@@ -1235,19 +1256,21 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
     // NW-1 Drift Governance: compare with live & refreeze
     await component.CompareActiveSlideDriftWithLive();
     expect(component.ActiveSlideHasAnyDrift).toBe(true);
+    expect(component.ActiveSlideDriftSummaries[0].SignatureVerified).toBe(true);
+    expect(component.ActiveSlideDriftSummaries[0].FrozenRowCount).toBe(1);
     expect(component.ActiveSlideDriftSummaries[0].ChangedRowCount).toBe(1);
     expect(component.ActiveSlideDriftSummaries[0].AddedRowCount).toBe(1);
 
     // present <-> presenter preserves PresentationFrozenDeck, PresentationRefreshCount, PresenterElapsedSeconds
-    component.EnterPresentationMode('present');
+    await component.EnterPresentationMode('present');
     const frozenDeckRef = component.PresentationFrozenDeck;
     const refreshCountBefore = component.PresentationRefreshCount;
     component.PresenterElapsedSeconds = 42;
-    component.EnterPresentationMode('presenter');
+    await component.EnterPresentationMode('presenter');
     expect(component.PresentationFrozenDeck).toBe(frozenDeckRef);
     expect(component.PresentationRefreshCount).toBe(refreshCountBefore);
     expect(component.PresenterElapsedSeconds).toBe(42);
-    component.EnterPresentationMode('present');
+    await component.EnterPresentationMode('present');
     expect(component.PresentationFrozenDeck).toBe(frozenDeckRef);
     expect(component.PresentationRefreshCount).toBe(refreshCountBefore);
     expect(component.PresenterElapsedSeconds).toBe(42);
@@ -1408,6 +1431,8 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       await new Promise((r) => setTimeout(r, 20));
 
       expect(component.HasUnsavedChanges).toBe(false);
+      // Standalone injection has no Angular view query. Supply the active stage explicitly.
+      Object.defineProperty(component, 'activeStageRef', { value: new ElementRef(hostEl) });
       titleEl.focus();
       titleEl.innerText = 'Unblurred Typed Heading';
       component.OnSlideContentEditableInput();
@@ -1569,16 +1594,19 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
     });
     expect(exportSpy.mock.calls[0]?.[1]?.VerifiedBlockIds?.has(frozenRegionBlockId)).toBe(false);
 
-    // Exact host-bound + current-payload cache key DOES promote into VerifiedBlockIds
+    // An exact approval permits projection, but must never create an unscoped grant.
+    const viewer = new UserInfo(undefined, { ID: 'user-1', Name: 'Alice', Email: 'alice@example.com' });
+    const provider = makeExportProvider(viewer, 'Sales', []);
     exportSpy.mockClear();
     exportService.ExportToPptxPackage(
       signedDeck,
       verifiedResults,
       { ID: 'user-1', Name: 'Alice' },
-      { HostArtifactID: hostArtifactId, CollaborationService: collabService },
+      { HostArtifactID: hostArtifactId, CollaborationService: collabService, ContextUser: viewer, Provider: provider },
     );
     const secondCallOpts = exportSpy.mock.calls[0]?.[1];
-    expect(secondCallOpts?.VerifiedBlockIds?.has(frozenRegionBlockId)).toBe(true);
+    expect(secondCallOpts?.VerifiedBlockIds?.has(frozenRegionBlockId)).toBe(false);
+    expect(secondCallOpts?.VerifiedSnapshotKeys?.has(exactHostCacheKey)).toBe(true);
     exportSpy.mockRestore();
   });
 
@@ -1607,7 +1635,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
     expect(printableHtml).not.toContain('<script>alert(1)</script>');
   });
 
-  it('supports #1 Full-Screen Present Mode (fullscreenchange, B/W blackout/whiteout, L laser, RevealStep, numeric jump, BroadcastChannel sync) and #2 OnPolishActiveSlide', () => {
+  it('supports #1 Full-Screen Present Mode (fullscreenchange, B/W blackout/whiteout, L laser, RevealStep, numeric jump, BroadcastChannel sync) and #2 OnPolishActiveSlide', async () => {
     const injector = Injector.create({
       providers: [
         { provide: ChangeDetectorRef, useValue: { detectChanges: () => {}, markForCheck: () => {} } },
@@ -1656,7 +1684,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       expect(comp.ActiveSlide.Transition).toBe('zoom');
 
       // Enter Full-Screen Present Mode on Slide 2 (progressive reveals)
-      comp.EnterPresentationMode('present', deck.Slides[1].SlideID);
+      await comp.EnterPresentationMode('present', deck.Slides[1].SlideID);
       expect(comp.WorkspaceMode).toBe('present');
       expect(comp.CurrentRevealStep).toBe(0);
       expect(comp.MaxRevealStepOnDisplayedSlide).toBe(2);
@@ -1793,7 +1821,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       const pkg = exportService.ExportToPptxPackage(deck, new Map(), restrictedUser, {
         ContextUser: restrictedUser,
         Provider: provider,
-        VerifiedBlockIds: new Set(['blk-emp-fls-slides']),
+        VerifiedBlockIds: new Set([`${deck.Slides[0].SlideID}:reg-emp-fls:blk-emp-fls-slides`]),
       });
       const entries = exportService.InspectPptxArchiveEntries(pkg.Bytes);
       const allXml = Array.from(entries.values()).join('\n');
@@ -1810,7 +1838,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
     }
   });
 
-  it('P1-B (Slides Presentation Mode): ViewID-only live block retains resolved EntityName and non-empty rows after EnterPresentationMode', () => {
+  it('P1-B (Slides Presentation Mode): ViewID-only live block retains resolved EntityName and non-empty rows after EnterPresentationMode', async () => {
     const viewId = '30000000-0000-4000-8000-000000000077';
     const viewerUser = new UserInfo(undefined, {
       ID: '10000000-0000-4000-8000-000000000021',
@@ -1844,6 +1872,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
     try {
       comp.Provider = provider;
       let deck = SlideDeckEngine.Instance.CreateDefaultDeck('ViewID Presentation', 'deck-viewid-only');
+      deck.Slides = [SlideDeckEngine.Instance.CreateSlide('TitleAndBody')];
       deck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, deck.Slides[0].SlideID, {
         RegionID: 'reg-viewid-live',
         Kind: 'mj-block',
@@ -1859,9 +1888,10 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       }).Deck;
       comp.Deck = deck;
 
-      const resultsMap = (comp as unknown as { blockResultsByBlockId: Map<string, DocumentBlockExecutionResult> })
-        .blockResultsByBlockId;
-      resultsMap.set('blk-viewid-live', {
+      const resultsMap = comp['blockResultsByBlockId'];
+      const sourceSlide = deck.Slides[0];
+      const viewRegion = sourceSlide.Regions.find(region => region.RegionID === 'reg-viewid-live')!;
+      resultsMap.set(SlideBlockOccurrenceKey(sourceSlide, viewRegion, viewRegion.BlockSpec!), {
         BlockID: 'blk-viewid-live',
         Kind: 'EntityView',
         Mode: 'Live',
@@ -1873,7 +1903,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
         TotalRowCount: 1,
       });
 
-      comp.EnterPresentationMode('present');
+      await comp.EnterPresentationMode('present');
       expect(comp.PresentationFrozenDeck).not.toBeNull();
       const presRegion = comp.PresentationFrozenDeck!.Slides[0].Regions.find((r) => r.RegionID === 'reg-viewid-live')!;
       const presBlock = SlideDeckEngine.Instance.ExtractRegionBlockSpec(presRegion)!;
@@ -1987,8 +2017,10 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       } as unknown as MJArtifactVersionEntity;
       comp.Deck = deck;
 
+      grantSlideRead(comp, hostA);
       const slide = comp.Deck.Slides[0];
       const region = slide.Regions.find((r) => r.RegionID === 'reg-race-probe')!;
+      const occurrence = SlideBlockOccurrenceKey(slide, region, mutableBlock);
 
       // Probe 1: Defer GraphQL verification, mutate row to 'Modified' mid-request, resolve verification true -> verdict MUST be false!
       const execPromise = comp.ExecuteSlideRegionBlock(region, mutableBlock, slide.SlideID);
@@ -1998,8 +2030,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
 
       expect(comp.IsSnapshotVerified(mutableBlock, region.RegionID, slide.SlideID)).toBe(false);
 
-      const resultsMap = (comp as unknown as { blockResultsByBlockId: Map<string, DocumentBlockExecutionResult> })
-        .blockResultsByBlockId;
+      const resultsMap = comp['blockResultsByBlockId'];
 
       const assertPptxOmitsModified = (bytes: Uint8Array, probeLabel: string): void => {
         const entries = localExport.InspectPptxArchiveEntries(bytes);
@@ -2023,7 +2054,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
           SnapshotVerified: true,
         },
       };
-      resultsMap.set(mutableBlock.BlockID, metadataOnlyResult);
+      resultsMap.set(occurrence, metadataOnlyResult);
       assertPptxOmitsModified(comp.OnExportPptx().Bytes, 'Probe 2 (viewer OnExportPptx metadata-only)');
       assertPptxOmitsModified(
         localExport.ExportToPptxPackage(
@@ -2048,7 +2079,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
           SnapshotCacheKey: unboundKey,
         },
       };
-      resultsMap.set(mutableBlock.BlockID, unboundResult);
+      resultsMap.set(occurrence, unboundResult);
       assertPptxOmitsModified(comp.OnExportPptx().Bytes, 'Probe 3 (viewer OnExportPptx unbound)');
       assertPptxOmitsModified(
         localExport.ExportToPptxPackage(
@@ -2073,7 +2104,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
           SnapshotCacheKey: wrongHostKey,
         },
       };
-      resultsMap.set(mutableBlock.BlockID, wrongHostResult);
+      resultsMap.set(occurrence, wrongHostResult);
       assertPptxOmitsModified(comp.OnExportPptx().Bytes, 'Probe 4 (viewer OnExportPptx wrong-host)');
       assertPptxOmitsModified(
         localExport.ExportToPptxPackage(
@@ -2158,6 +2189,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
     };
 
     let deck = SlideDeckEngine.Instance.CreateDefaultDeck('P1-14 Verified Presentation', 'deck-p1-14');
+    deck.Slides = [SlideDeckEngine.Instance.CreateSlide('TitleAndBody')];
     deck = SlideDeckEngine.Instance.UpsertSlideRegion(deck, deck.Slides[0].SlideID, {
       RegionID: 'reg-emp-pres',
       Kind: 'mj-block',
@@ -2196,6 +2228,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       } as unknown as MJArtifactVersionEntity;
       comp.Deck = deck;
 
+      grantSlideRead(comp, hostArtifactId);
       const slide = comp.Deck.Slides[0];
       const origRegion = slide.Regions.find((r) => r.RegionID === 'reg-emp-pres')!;
       const origBlock = SlideDeckEngine.Instance.ExtractRegionBlockSpec(origRegion)!;
@@ -2210,7 +2243,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       expect(comp.IsSnapshotVerified(origBlock, origRegion.RegionID, slide.SlideID)).toBe(true);
 
       // Enter presentation mode
-      comp.EnterPresentationMode('present');
+      await comp.EnterPresentationMode('present');
       expect(comp.PresentationFrozenDeck).not.toBeNull();
       const presSlide = comp.PresentationFrozenDeck!.Slides[0];
       const presRegion = presSlide.Regions.find((r) => r.RegionID === 'reg-emp-pres')!;
@@ -2317,7 +2350,9 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
 
       // Build 2-slide deck where both slides use the SAME RegionID
       let deck = SlideDeckEngine.Instance.CreateDefaultDeck('Cross Slide Security Deck', 'deck-cross-slide');
-      deck = SlideDeckEngine.Instance.AddSlide(deck, { Title: 'Slide 2' }).Deck;
+      deck.Slides = ['Slide 1', 'Slide 2'].map((Title, i) => ({
+        ...SlideDeckEngine.Instance.CreateSlide('TitleAndBody'), Title, SlideNumber: i + 1, Regions: [],
+      }));
       const slide1Id = deck.Slides[0].SlideID;
       const slide2Id = deck.Slides[1].SlideID;
 
@@ -2434,14 +2469,17 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
           Content: '',
         } as unknown as MJArtifactVersionEntity;
         viewerComp.Deck = collidingDeck;
-        const viewerResultsMap = (
-          viewerComp as unknown as { blockResultsByBlockId: Map<string, DocumentBlockExecutionResult> }
-        ).blockResultsByBlockId;
-        viewerResultsMap.set(slide1Block.BlockID, blockResults.get(slide1Block.BlockID)!);
+        grantSlideRead(viewerComp, hostArtifactId);
         viewerComp.PreVerifiedFrozenSnapshots = {
           [`${slide1Id}:${sharedRegionId}`]: { Verified: true, FrozenByUserName: viewerUser.Name },
           [sharedRegionId]: { Verified: true, FrozenByUserName: 'SharedRegionSpoof' },
         };
+
+        const first = collidingDeck.Slides[0];
+        const target = first.Regions.find(r => r.RegionID === sharedRegionId)!;
+        viewerComp['blockResultsByBlockId'].set(
+          SlideBlockOccurrenceKey(first, target, slide1Block), blockResults.get(slide1Block.BlockID)!,
+        );
 
         expect(viewerComp.IsSnapshotVerified(slide1Block, sharedRegionId, slide1Id)).toBe(true);
         expect(viewerComp.IsSnapshotVerified(slide2Block, sharedRegionId, slide2Id)).toBe(false);
@@ -2458,6 +2496,222 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       DocumentLiveBlockEngine.Instance.SetSigningSecret(prevEngineSecret);
       if (prevEnvMain !== undefined) process.env.MJ_FROZEN_BLOCK_HMAC_SECRET = prevEnvMain;
       if (prevEnvAlt !== undefined) process.env.MJ_FROZEN_SNAPSHOT_SECRET = prevEnvAlt;
+    }
+  });
+});
+
+function makeExportProvider(user: UserInfo, name: string, denied: string[]): IMetadataProvider {
+  const entity: Partial<EntityInfo> = {
+    Name: name,
+    FieldLevelSecurityApplies: denied.length > 0,
+    GetDeniedReadFields: () => new Set(denied),
+  };
+  const provider: Partial<IMetadataProvider> = {
+    CurrentUser: user,
+    EntityByName: value => value === name ? entity as EntityInfo : undefined,
+  };
+  return provider as IMetadataProvider;
+}
+
+describe('Round 1B slide export boundaries', () => {
+  const service = new SlideDeckExportService();
+  const engine = SlideDeckEngine.Instance;
+  const host = { HostArtifactID: 'host', VerifiedSnapshotKeys: new Set<string>() };
+  const png = (red: number) => EncodeRgbaToPng(1, 1, new Uint8Array([red, 22, 46, 255]));
+
+  function makeDeck() {
+    const deck = engine.CreateDefaultDeck();
+    deck.Slides = [engine.CreateSlide('TitleAndBody')];
+    return deck;
+  }
+
+  function frozen(value: string, id = 'shared'): DocumentBlockSpec {
+    return {
+      Kind: 'SavedQuery', QueryName: 'Cities', BlockID: id, Mode: 'Frozen',
+      FrozenSnapshot: {
+        FrozenAt: '2026-01-01T00:00:00Z', FrozenByUserID: 'viewer', FrozenByUserName: 'Viewer',
+        Columns: [{ Name: 'City', DisplayName: 'City', Type: 'string' }],
+        Rows: [{ City: value }], TotalRowCount: 1, SecurityWarningAcknowledged: true,
+      },
+    };
+  }
+
+  function xml(bytes: Uint8Array) {
+    return [...service.InspectPptxArchiveEntries(bytes)].filter(([key]) =>
+      /^ppt\/slides\/slide\d+\.xml$/.test(key)).map(([, content]) => content);
+  }
+
+  it('C02 honors occurrence grants and explicit denials across HTML, PDF and PPTX', () => {
+    const deck = makeDeck();
+    const slide = deck.Slides[0];
+    const region = slide.Regions[0];
+    region.MarkdownContent = [frozen('VISIBLE_ROW'), frozen('PRIVATE_INLINE', 'inline')].map(SerializeDocumentBlock).join('\n');
+    deck.Slides.push({ ...slide, SlideID: 'second', Regions: [{
+      ...region, MarkdownContent: SerializeDocumentBlock(frozen('PRIVATE_COPY')),
+    }] });
+    const key = `${slide.SlideID}:${region.RegionID}:shared`;
+    const options = { VerifiedBlockIds: new Set([key]), DeniedBlockIds: new Set<string>() };
+    const outputs = () => [
+      service.ExportToStandaloneHtmlPackage(deck, new Map(), null, options).Html,
+      service.ExportPrintablePdf(deck, new Map(), false, null, options),
+      xml(service.ExportToPptxPackage(deck, new Map(), null, options).Bytes).join(''),
+    ];
+    for (const content of outputs()) {
+      expect(content).toContain('VISIBLE_ROW');
+      expect(content).not.toContain('PRIVATE_');
+    }
+    options.DeniedBlockIds.add(key);
+    for (const content of outputs()) expect(content).not.toContain('VISIBLE_ROW');
+    expect(service.ExportToStandaloneHtmlPackage(deck, new Map(), null, {
+      HostArtifactID: 'host', VerifiedBlockIds: options.VerifiedBlockIds,
+    }).Html).not.toContain('VISIBLE_ROW');
+  });
+
+  it('C03 cancels async downloads if access is revoked during asset resolution', async () => {
+    const deck = makeDeck();
+    const check = vi.fn(() => false);
+    const options = { BeforeDownload: check };
+    const pptx = service.DownloadPptxFileAsync(deck, new Map(), 'revoked', null, options);
+    const html = service.DownloadStandaloneHtmlAsync(deck, new Map(), 'revoked', null, options);
+    const results = await Promise.allSettled([pptx, html]);
+    expect(results.map(result => result.status)).toEqual(['rejected', 'rejected']);
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+
+  it('C09 counts continuation pages and preserves every locked table row in all exports', () => {
+    const deck = makeDeck();
+    deck.Slides[0].Locked = true;
+    deck.Slides[0].Regions[0].MarkdownContent = [
+      '| Entry | USD |', '| --- | --- |', ...Array.from({ length: 100 }, (_, i) => `| Entry-${i + 1} | ${i} |`),
+    ].join('\n');
+    const original = JSON.stringify(deck);
+    const pptx = service.ExportToPptxPackage(deck, new Map());
+    const offline = service.ExportToStandaloneHtmlPackage(deck, new Map());
+    const pdf = service.ExportPrintablePdf(deck, new Map());
+    expect(pptx.SlideCount).toBeGreaterThan(1);
+    expect(xml(pptx.Bytes)).toHaveLength(pptx.SlideCount);
+    expect(offline.SlideCount).toBe(pptx.SlideCount);
+    expect(pdf.match(/class="print-slide-page"/g)).toHaveLength(pptx.SlideCount);
+    for (const output of [pdf, offline.Html, xml(pptx.Bytes).join('')]) {
+      expect(output).toContain('Entry-100');
+      expect(output.match(/Entry-\d+/g)).toHaveLength(100);
+    }
+    expect(JSON.stringify(deck)).toBe(original);
+  });
+
+  it('C13 preserves City13, negative observations and null gaps in signed-domain SVG', () => {
+    const deck = makeDeck();
+    const region = deck.Slides[0].Regions[0];
+    const chart: DocumentBlockSpec = {
+      BlockID: 'trend', Mode: 'Live', Kind: 'SavedQuery', QueryName: 'Cities',
+      DisplayMode: 'chart', ChartType: 'line',
+    };
+    region.BlockSpec = chart;
+    const result: DocumentBlockExecutionResult = {
+      BlockID: chart.BlockID, Mode: chart.Mode, Kind: chart.Kind, Success: true,
+      Columns: [
+        { Name: 'City', DisplayName: 'City', Type: 'string' },
+        { Name: 'Net', DisplayName: 'Net', Type: 'number' },
+      ],
+      Rows: Array.from({ length: 13 }, (_, i) => ({ City: 'City' + (i + 1), Net: i === 6 ? null : i - 2 })),
+      TotalRowCount: 13,
+    };
+    const pkg = service.ExportToStandaloneHtmlPackage(deck, new Map([[chart.BlockID, result]]));
+    expect(pkg.Html).toContain('City13');
+    expect(pkg.Html).not.toContain('class="deck-block-raster" src=');
+    const svg = new DOMParser().parseFromString(pkg.Html, 'text/html').querySelector('.mj-slide-chart-svg')!;
+    expect(svg.textContent).toContain('City1 · -2');
+    expect(svg.querySelectorAll('circle')).toHaveLength(12);
+    expect(svg.querySelectorAll('line[stroke-width="3"]')).toHaveLength(10);
+  });
+
+  it('H10 binds a fresh table and a single whiteboard raster to the same host', () => {
+    const deck = makeDeck();
+    const slide = deck.Slides[0];
+    const jobs: DocumentBlockExecutionResult[] = [
+      { Kind: 'SavedQuery', Mode: 'Live', BlockID: 'table', Success: true, TotalRowCount: 1,
+        Columns: [{ Name: 'City', DisplayName: 'City', Type: 'string' }], Rows: [{ City: 'HOST_SENTINEL' }] },
+      { Kind: 'Artifact', Mode: 'Live', BlockID: 'drawing', Success: true, Columns: [], Rows: [], TotalRowCount: 0 },
+    ];
+    slide.Regions = jobs.map(({ Kind, Mode, BlockID }) => ({
+      Kind: 'mj-block', Label: '', RegionID: BlockID, MarkdownContent: '',
+      BlockSpec: { Kind, Mode, BlockID, ArtifactType: Kind === 'Artifact' ? 'Whiteboard' : undefined },
+    }));
+    const results = new Map(jobs.map(job => [`${slide.SlideID}:${job.BlockID}:${job.BlockID}`, job]));
+    const pkg = service.ExportToPptxPackage(deck, results, null, {
+      ...host, RasterizedImagesByBlockId: new Map([['drawing', png(125)]]),
+    });
+    const content = xml(pkg.Bytes).join('');
+    expect(content).toContain('HOST_SENTINEL');
+    expect(content.match(/<p:pic>/g)).toHaveLength(1);
+    expect(service.BuildPrintableDeckHtml(deck, results, false, null, host)).toContain('HOST_SENTINEL');
+    expect(host.VerifiedSnapshotKeys.size).toBe(0);
+  });
+
+  it('H11 resolves both logo variants and an approved photo and reports missing images', async () => {
+    const deck = makeDeck();
+    const photo = engine.CreateSlide('FullBleedImage');
+    deck.Slides.push(photo);
+    deck.Theme.LogoVariants = { ForLightSurface: 'https://cdn.example/1', ForDarkSurface: 'https://cdn.example/2' };
+    photo.Regions[0].ImageUrl = 'https://cdn.example/3';
+    const fetchAsset = vi.fn(async (input: RequestInfo | URL) =>
+      new Response(new Uint8Array(png(Number(String(input).at(-1))))));
+    const pkg = await service.ExportToPptxPackageAsync(deck, new Map(), null, { AssetFetchImpl: fetchAsset });
+    const entries = service.InspectPptxArchiveEntries(pkg.Bytes);
+    expect([...entries.keys()].filter(name => name.startsWith('ppt/media/'))).toHaveLength(3);
+    const rels = [1, 2].map(id => entries.get(`ppt/slides/_rels/slide${id}.xml.rels`)!);
+    const archive = service.InspectPptxArchiveBinaryEntries(pkg.Bytes);
+    const images = rels.map(xml => Array.from(xml.matchAll(/Target="\.\.\/(media\/[^"]+)"/g),
+      match => archive.get('ppt/' + match[1])));
+    expect(images[0]).toEqual([png(1)]);
+    expect(images[1]).toHaveLength(2);
+    expect(images[1]).toEqual(expect.arrayContaining([png(2), png(3)]));
+    expect(photo.Regions[0].ImageUrl).toBe('https://cdn.example/3');
+    const partial = await service.ExportToPptxPackageAsync(deck, new Map(), null, {
+      AssetFetchImpl: fetchAsset, ApproveAssetUrl: url => url !== photo.Regions[0].ImageUrl,
+    });
+    expect(fetchAsset).toHaveBeenCalledTimes(5);
+    expect(partial.Warnings?.[0]).toContain('image on slide');
+  });
+
+  it('H16 strips unverified structured and serialized snapshots with no viewer', () => {
+    const deck = makeDeck();
+    const region = deck.Slides[0].Regions[0];
+    region.BlockSpec = frozen('Saved Member Row');
+    region.MarkdownContent = ['Before', SerializeDocumentBlock(region.BlockSpec),
+      SerializeDocumentBlock(frozen('Saved Member Row', 'extra')), 'After'].join('\n');
+    for (const pkg of [service.ExportToPptxPackage(deck, new Map()), service.ExportToStandaloneHtmlPackage(deck, new Map())]) {
+      expect(JSON.stringify(pkg.FrozenDeck)).not.toContain('Saved Member Row');
+      expect(pkg.FrozenDeck.Slides[0].Regions[0].MarkdownContent).toContain('After');
+    }
+  });
+
+  it('H16 projects verified entity fields in the object and its Markdown mirror', () => {
+    const deck = makeDeck();
+    const slide = deck.Slides[0];
+    const region = slide.Regions[0];
+    const block = frozen('Visible');
+    block.Kind = 'EntityView';
+    block.EntityName = 'Employees';
+    block.FrozenSnapshot!.EntityName = block.EntityName;
+    block.FrozenSnapshot!.Columns.push({ Name: 'Salary', DisplayName: 'Salary', Type: 'number' });
+    block.FrozenSnapshot!.Rows[0].Salary = 821731;
+    region.BlockSpec = block;
+    region.MarkdownContent = 'Before\n' + SerializeDocumentBlock(block) + '\nAfter';
+    const user = new UserInfo(undefined, { ID: 'viewer', Name: 'Viewer', Email: 'test@example.com' });
+    const provider = makeExportProvider(user, 'Employees', ['salary']);
+    const options = {
+      VerifiedBlockIds: new Set([`${slide.SlideID}:${region.RegionID}:${block.BlockID}`]), ContextUser: user, Provider: provider,
+    };
+    for (const pkg of [service.ExportToPptxPackage(deck, new Map(), user, options),
+      service.ExportToStandaloneHtmlPackage(deck, new Map(), user, options)]) {
+      const serialized = JSON.stringify(pkg.FrozenDeck);
+      expect(serialized).not.toMatch(/821731|Salary/);
+      expect(serialized).toContain('Visible');
+    }
+    for (const incomplete of [{ ...options, Provider: null }, { ...options, ContextUser: null }]) {
+      const pkg = service.ExportToPptxPackage(deck, new Map(), null, incomplete);
+      expect(JSON.stringify(pkg.FrozenDeck)).not.toMatch(/821731|Salary|Visible/);
     }
   });
 });

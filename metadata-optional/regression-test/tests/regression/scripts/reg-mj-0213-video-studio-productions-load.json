@@ -1,0 +1,47 @@
+{
+  "TestId": "CE4F3E07-1187-476C-B296-891660C1EEA4",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "619c4adb",
+  "RecordedAt": "2026-12-27T00:07:34.925Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "We are already on Video Studio Productions, but a 'Welcome to MemberJunction' tour modal is covering the page. I will click 'Not now' to dismiss it and verify the Productions page is loaded cleanly.",
+      "UrlBefore": "http://localhost:4200/app/video-studio/Productions",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/video-studio/Productions"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/video-studio/Productions",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

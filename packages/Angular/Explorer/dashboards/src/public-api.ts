@@ -369,3 +369,7 @@ export * from './AdminOverrides';
 // Notetaker Studio Explorer Resource (L3 wrapper over <mj-notetaker-studio>)
 export * from './Notetaker';
 
+// Inbox Explorer Resource (thin L4A wrapper over <mj-inbox-connected-workspace>)
+export * from './Inbox';
+export { InboxDashboardsModule } from './inbox-dashboards.module';
+

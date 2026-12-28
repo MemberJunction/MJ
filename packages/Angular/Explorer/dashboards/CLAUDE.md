@@ -48,6 +48,8 @@ Every new dashboard in this package must use **`<mj-page-layout>`** + **`<mj-pag
 
 **For pages with a section rail** (multi-section dashboards like AI Analytics, Knowledge Hub Configuration / Analytics / Tags / Classify): use **`<mj-left-nav>`** + **`<mj-left-nav-content>`** inside the body, and render a per-section **`<mj-page-header-interior>`** for section identity + section-specific controls. The outer chrome stays still as the user switches sections; only the inner card rebuilds. `<mj-left-nav>` supports both flat sections and trees (Testing Explorer is the canonical tree consumer).
 
+**Multi-pane splitters & collapse (mandatory):** Multi-pane dashboards and workspaces (`L1`/`L2`/`L3`) must provide draggable resize splitters (double-click resets default width) and collapsible panels, persisting layout state through **`UserInfoEngine`** (`MJ: User Settings`, never `localStorage`) via an `L0`/`L1` persistence callback — see [`guides/UI_LAYERING_GUIDE.md#13`](../../../../guides/UI_LAYERING_GUIDE.md#13-multi-pane-splitters-collapsible-sections--userinfoengine-persistence) and [`guides/DASHBOARD_BEST_PRACTICES.md#layout-patterns`](../../../../guides/DASHBOARD_BEST_PRACTICES.md#layout-patterns).
+
 **Full reference:**
 - [/guides/DASHBOARD_BEST_PRACTICES.md#page-chrome](../../../../guides/DASHBOARD_BEST_PRACTICES.md#page-chrome) — overview + shared component list
 - [/plans/explorer-chrome-conventions.md](../../../../plans/explorer-chrome-conventions.md) — the canonical rulebook with slot rules, the **§3 concise filter model** (one Filter button; no inline chips / applied-chip row), exception list
@@ -93,6 +95,10 @@ export class MyResourceComponent extends BaseResourceComponent implements AfterV
 
 ### What Happens Without It
 The shell component waits for `onFirstResourceLoadComplete()` before hiding the loading screen. That event is driven by `NotifyLoadComplete()`. If no resource component calls it, the user sees the loading animation indefinitely with only a "Reset" button (which clears all local data) as recovery.
+
+### Re-rendering and reattach (attached views)
+- Resource components are root views (`ApplicationRef.attachView`), so state changed from async work (awaits, timers, RxJS) outside the load lifecycle reaches the DOM only after `this.RefreshView()`. `NotifyLoadStarted`/`NotifyLoadComplete` and `OnQueryParamsChanged` deliveries call it for you.
+- A cached tab reattaches without re-running init. Override `OnReattached()` to react on every return, or call `this.WatchEntities('MJ: …')` once and override `OnStaleOnReattach()` to reload only when those entities were saved or deleted meanwhile. Details: [Dashboard Best Practices](../../../../guides/DASHBOARD_BEST_PRACTICES.md#re-rendering-and-cache-reattach).
 
 ## 🚨 Agent Context & Client Tools — REQUIRED FOR EVERY DASHBOARD 🚨
 

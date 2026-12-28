@@ -3,19 +3,42 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "aab481bd",
-  "RecordedAt": "2026-11-22T20:43:27.328Z",
+  "RecordedAt": "2026-12-26T22:51:32.063Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "We are currently in the Communication app on the Monitor tab. 'Templates' is likely under the 'More navigation items' menu in the top bar.",
-      "UrlBefore": "http://localhost:4200/app/communication",
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is open. I will click 'Not now' to dismiss it so I can access the Communication app navigation.",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed and we are in the Communication app. I will click 'More navigation items' (index 6) to find and open the Templates section.",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -23,24 +46,24 @@
         "Target": {
           "Role": "button",
           "Name": "More navigation items",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 671,
+            "XMin": 596,
             "YMin": 13,
-            "XMax": 786,
-            "YMax": 46
+            "XMax": 713,
+            "YMax": 47
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/communication"
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
       }
     },
     {
-      "Instruction": "The 'More' menu is open, and 'Templates' is visible in the dropdown menu. I will click on 'Templates' (Index 8).",
-      "UrlBefore": "http://localhost:4200/app/communication",
+      "Instruction": "The More navigation menu is open and 'Templates' is visible at index 9. I will click it to open the Templates section.",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -48,26 +71,26 @@
         "Target": {
           "Role": "link",
           "Name": "Templates",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[3]",
           "BoundingBox": {
-            "XMin": 625,
-            "YMin": 96,
-            "XMax": 823,
-            "YMax": 133
+            "XMin": 557,
+            "YMin": 136,
+            "XMax": 771,
+            "YMax": 174
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/communication"
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/communication/Templates"
       }
     },
     {
-      "Instruction": "The templates list is rendered with multiple template cards. Now I need to open one template (e.g., 'Agent Completion - Email' at index 17) to confirm its detail view shows the 'Contents' section with",
+      "Instruction": "The Templates list is rendered with many template cards. I will click on the 'Actions Search' template card (index 48) to open its editor/detail view and verify the Contents section with the template ",
       "UrlBefore": "http://localhost:4200/app/communication/Templates",
       "Action": {
         "Method": "click",
@@ -75,13 +98,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "div",
-          "Name": "Agent Completion - Email\nUncategorized\nEmail template for AI agent completion notifications\nContent\nUpdated Feb 6, 2026",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communication-templates-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[4]",
+          "Name": "Actions Search\nMJ: Entity Documents\nTemplate for Entity Document: Actions Search\nMissing {{UnsubscribeUrl}} (Transaction",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communication-templates-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 24,
-            "YMin": 403,
+            "YMin": 227,
             "XMax": 424,
-            "YMax": 545
+            "YMax": 467
           }
         }
       },

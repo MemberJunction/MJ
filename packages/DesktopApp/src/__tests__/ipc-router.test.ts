@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1342,6 +1342,7 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
             KeyPress: async () => undefined,
         };
         const controlManager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: stubInputBackend,
             WindowFactory: h.WindowFactory,
@@ -1362,6 +1363,7 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
             MiniBarController: h.MiniBarController,
             MediaPermissionsManager: h.MediaPermissionsManager,
             ControlManager: controlManager,
+            DesktopControlEnabled: true,
         });
 
         try {
@@ -1637,8 +1639,24 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
             },
         };
 
+        const optInBrandConfigPath = join(tmpDir, 'brand-optin-control.json');
+        writeFileSync(
+            optInBrandConfigPath,
+            JSON.stringify({
+                slug: 'memberjunction',
+                displayName: 'MemberJunction Desktop',
+                capabilities: {
+                    tabs: ['home', 'chats', 'apps', 'you'],
+                    desktopControlEnabled: true,
+                    realtimeVoiceEnabled: true,
+                },
+            }),
+            'utf8'
+        );
+
         const boot = await StartDesktopElectronApp({
             Argv: ['--url=https://ws-alpha.example.com'],
+            BrandConfigPath: optInBrandConfigPath,
             ElectronModule: mockElectron,
             UserDataDir: tmpDir,
         });
@@ -2003,6 +2021,7 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
             KeyPress: async () => undefined,
         };
         const controlManager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: stubInputBackend,
             WindowFactory: h.WindowFactory,
@@ -2049,6 +2068,7 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
             MiniBarController: h.MiniBarController,
             MediaPermissionsManager: h.MediaPermissionsManager,
             ControlManager: controlManager,
+            DesktopControlEnabled: true,
             GetConsentWindow: () => standaloneConsentWin,
             GetStandaloneScreenPickerWindowId: () => standalonePickerWin.Id,
         });

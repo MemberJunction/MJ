@@ -9,7 +9,7 @@ import { RecordComparisonService } from '@memberjunction/ng-record-merge';
 import { CreateFakeProvider, RenderComponentFixture, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { BuildPkString, type ViewingRecord } from '@memberjunction/viewing-core';
 import { EntityDataGridComponent } from '../entity-data-grid/entity-data-grid.component';
-import { GridBulkEditDialogComponent } from '../entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
+import { GridBulkEditStudioComponent } from '../entity-data-grid/grid-bulk-edit-studio/grid-bulk-edit-studio.component';
 import { GridContextMenuComponent } from '../entity-data-grid/grid-context-menu/grid-context-menu.component';
 import { BaseViewTypeDescriptor, type IViewRenderer } from '../view-types/view-type.contracts';
 import { EntityViewerComponent } from './entity-viewer.component';
@@ -204,7 +204,7 @@ function mount(entity = orders(), source: ViewingRecord[] = rows, view?: typeof 
   TestBed.configureTestingModule({
     imports: [
       ListDialogStub, GridCanvasStub, ViewSwitcherStub, DataViewerNoopStub, RecycleChipStub, PaginationStub, ExportDialogStub, ConfirmDialogStub,
-      StubLoadingComponent, StubEmptyStateComponent, GridContextMenuComponent, GridBulkEditDialogComponent,
+      StubLoadingComponent, StubEmptyStateComponent, GridContextMenuComponent, GridBulkEditStudioComponent,
     ],
     declarations: [EntityViewerComponent, GridListHarnessRenderer, EntityDataGridComponent],
     providers: [{ provide: ExportService, useValue: {} }, { provide: RecordComparisonService, useValue: {} }],
@@ -235,6 +235,31 @@ function mount(entity = orders(), source: ViewingRecord[] = rows, view?: typeof 
 afterEach(() => {
   vi.restoreAllMocks();
   notify.mockReset();
+});
+
+describe('Data viewer bulk Add to List', () => {
+  it('passes the bare AI model UUID to the dialog even when selection uses a prefixed key', () => {
+    const entity = new EntityInfo({
+      ID: 'c3f10596-170c-440c-bbaa-d940884eead2', Name: 'MJ: AI Models', BaseTable: 'AIModel', BaseView: 'vwAIModels', Status: 'Active',
+      Fields: [{ ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowsNull: false }],
+    });
+    const modelID = '57a5c3ea-d11f-4848-99ec-29c5682a381f';
+    const { viewer } = mount(entity);
+    viewer.Records = [{ ID: modelID }];
+    viewer.DataViewerSelectedKeys = [`ID|${modelID}`];
+
+    viewer.OnBulkAddToListRequested();
+
+    expect(viewer.ShowAddToListDialog).toBe(true);
+    expect(viewer.AddToListDialogConfig?.recordIds).toEqual([modelID]);
+  });
+
+  it('preserves every composite key field, including a zero value', () => {
+    const { viewer } = mount(orders(true));
+    viewer.DataViewerSelectedKeys = ['OrderCode|abC||LineNo|0'];
+    viewer.OnBulkAddToListRequested();
+    expect(viewer.AddToListDialogConfig?.recordIds).toEqual(['OrderCode|abC||LineNo|0']);
+  });
 });
 
 describe('Add all matching rows to a list', () => {
@@ -331,6 +356,15 @@ describe('Add all matching rows to a list', () => {
     expect(dialog()).toBeUndefined();
   });
 
+  it('omits empty compact keys from the structured list output', async () => {
+    const { grid } = mount();
+    const structured = vi.fn();
+    grid.AddToListRequested.subscribe(structured);
+    vi.spyOn(grid, 'GetSelectedRows').mockReturnValue([rows[0], { Title: 'Missing key' }]);
+    await grid.OnAddToListClick();
+    expect(structured).toHaveBeenCalledWith(expect.objectContaining({ recordIds: ['abC'] }));
+  });
+
   it('sends full selected records to both existing outputs with no fetch', async () => {
     const { grid, calls, dialog } = mount();
     const legacy = vi.fn();
@@ -341,7 +375,7 @@ describe('Add all matching rows to a list', () => {
     await grid.OnAddToListClick();
     expect(calls).toHaveLength(0);
     expect(legacy).toHaveBeenCalledWith([rows[0]]);
-    expect(structured).toHaveBeenCalledWith(expect.objectContaining({ records: [rows[0]], recordIds: ['OrderCode|abC'] }));
+    expect(structured).toHaveBeenCalledWith(expect.objectContaining({ records: [rows[0]], recordIds: ['abC'] }));
     expect(dialog()?.config).toMatchObject({ recordIds: ['abC'], dialogTitle: 'Manage Lists for "First"' });
   });
 

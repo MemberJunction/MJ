@@ -212,4 +212,18 @@ describe('preferences (MMKV cache + UserInfoEngine sync)', () => {
             expect(PrefsStorage.getBoolean(PrefKeys.faceIdLock)).toBe(true);
         });
     });
+
+    describe('voiceResponses', () => {
+        it('defaults to false when unset and persists explicit boolean toggling through PrefKeys.voiceResponses', () => {
+            expect(GetVoiceResponses()).toBe(false);
+
+            SetVoiceResponses(true);
+            expect(GetVoiceResponses()).toBe(true);
+            expect(PrefsStorage.getBoolean(PrefKeys.voiceResponses)).toBe(true);
+
+            SetVoiceResponses(false);
+            expect(GetVoiceResponses()).toBe(false);
+            expect(PrefsStorage.getBoolean(PrefKeys.voiceResponses)).toBe(false);
+        });
+    });
 });

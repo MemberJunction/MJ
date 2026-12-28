@@ -38,7 +38,6 @@ import { AppContext, UserPayload } from '../types.js';
 import { AuthorizationEvaluator, UserInfo, IMetadataProvider, DatabaseProviderBase, LogError, LogErrorEx, LogStatus, RunView, BaseEntity } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual, IsValidUUID, NormalizeUUID, MJLruCache, GetGlobalObjectStore } from '@memberjunction/global';
 import {
-    ArtifactPermissionEngine,
     MJAIAgentEntity,
     MJAIAgentSessionEntity,
     MJAIAgentSessionChannelEntity,
@@ -105,6 +104,13 @@ import {
     type RealtimeOutputMode,
 } from '@memberjunction/ai';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import {
+    CapRealtimeConversationHistory,
+    LoadRealtimeConversationArtifacts,
+    LoadRealtimeConversationHistoryAndArtifacts,
+    MAX_REALTIME_CONVERSATION_HISTORY_CHARS,
+    MAX_REALTIME_CONVERSATION_HISTORY_TURNS,
+} from './realtimeConversationContext.js';
 import { PUSH_STATUS_UPDATES_TOPIC } from '../generic/PushStatusResolver.js';
 import { GetReadWriteProvider } from '../util.js';
 import { SessionManager } from '../agentSessions/index.js';
@@ -231,9 +237,9 @@ const MAX_PRIOR_TRANSCRIPT_CHARS = 8_000;
 const MAX_PRIOR_TRANSCRIPT_LEGS = 5;
 
 /** Maximum TEXT-conversation turns hydrated into a voice session's companion prompt (newest kept). */
-const MAX_CONVERSATION_HISTORY_TURNS = 30;
+const MAX_CONVERSATION_HISTORY_TURNS = MAX_REALTIME_CONVERSATION_HISTORY_TURNS;
 /** Maximum TEXT-conversation CHARS hydrated into a voice session's companion prompt (oldest dropped). */
-const MAX_CONVERSATION_HISTORY_CHARS = 8_000;
+const MAX_CONVERSATION_HISTORY_CHARS = MAX_REALTIME_CONVERSATION_HISTORY_CHARS;
 
 /**
  * Shape persisted in `AIAgentSession.Config_` for a client-direct voice session. The server writes
@@ -2884,63 +2890,19 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         provider: IMetadataProvider,
         branchId: string | null,
     ): Promise<{ Messages: ChatMessage[]; Artifacts: ConversationArtifactSummary[] }> {
-        if (!conversationId) {
-            return { Messages: [], Artifacts: [] };
-        }
-        const rv = RunView.FromMetadataProvider(provider);
-        let pathFilter: string;
-        try {
-            pathFilter = await ConversationEngine.BranchPathFilterFresh(conversationId, branchId, contextUser, provider);
-        } catch (error) {
-            LogError(
-                `StartRealtimeClientSession: could not build the path of the session's view for conversation ${conversationId}: ${(error as Error).message}`,
-            );
-            return { Messages: [], Artifacts: [] };
-        }
-        try {
-            const result = await rv.RunView<{
-                ID: string;
-                Role: string;
-                Message: string | null;
-                HiddenToUser: boolean;
-                AgentSessionID: string | null;
-            }>(
-                {
-                    EntityName: CONVERSATION_DETAIL_ENTITY,
-                    ExtraFilter: ConversationEngine.LiveRowsFilter(pathFilter),
-                    Fields: ['ID', 'Role', 'Message', 'HiddenToUser', 'AgentSessionID', '__mj_CreatedAt'],
-                    OrderBy: 'Sequence ASC',
-                    ResultType: 'simple',
-                },
-                contextUser,
-            );
-            if (!result.Success) {
-                LogError(`StartRealtimeClientSession: conversation-history query failed: ${result.ErrorMessage}`);
-                return { Messages: [], Artifacts: [] };
-            }
-            const visibleRows = (result.Results ?? []).filter((row) => !row.HiddenToUser);
-            const covered = new Set(coveredSessionIDs.map((id) => id.trim().toLowerCase()));
-            const turns = visibleRows.filter(
-                (row) =>
-                    (row.Role === 'User' || row.Role === 'AI') &&
-                    typeof row.Message === 'string' &&
-                    row.Message.trim().length > 0 &&
-                    !covered.has((row.AgentSessionID ?? '').trim().toLowerCase()),
-            );
-            const visibleDetailIDs = visibleRows.map((row) => row.ID).filter((id) => typeof id === 'string' && id.length > 0);
-            const artifacts = await this.loadConversationArtifacts(rv, visibleDetailIDs, contextUser, provider);
-            return { Messages: this.capConversationHistory(turns), Artifacts: artifacts };
-        } catch (error) {
-            LogError(
-                `StartRealtimeClientSession: conversation-history hydration failed for conversation ${conversationId}: ${(error as Error).message}`,
-            );
-            return { Messages: [], Artifacts: [] };
-        }
+        return LoadRealtimeConversationHistoryAndArtifacts(
+            conversationId,
+            coveredSessionIDs,
+            contextUser,
+            provider,
+            branchId,
+            'StartRealtimeClientSession',
+        );
     }
 
     /**
      * Loads deduplicated, permission-respecting artifact summaries attached to the conversation's
-     * visible detail rows, ordered most recently referenced first and capped at 15 entries.
+     * visible detail rows, ordered most recently referenced last and capped at 15 entries.
      */
     private async loadConversationArtifacts(
         rv: RunView,
@@ -2948,125 +2910,7 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<ConversationArtifactSummary[]> {
-        if (detailIDs.length === 0) {
-            return [];
-        }
-        try {
-            const recentDetailIDs = detailIDs.slice(-200);
-            const detailIdList = recentDetailIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            const junctionRes = await rv.RunView<{
-                ConversationDetailID: string;
-                ArtifactVersionID: string;
-            }>(
-                {
-                    EntityName: CONVERSATION_DETAIL_ARTIFACT_ENTITY,
-                    ExtraFilter: `ConversationDetailID IN (${detailIdList})`,
-                    Fields: ['ConversationDetailID', 'ArtifactVersionID', '__mj_CreatedAt'],
-                    OrderBy: '__mj_CreatedAt ASC',
-                    ResultType: 'simple',
-                },
-                contextUser,
-            );
-            const junctionRows = junctionRes.Success ? (junctionRes.Results ?? []) : [];
-            const versionIDs = Array.from(
-                new Set(junctionRows.map((r) => r.ArtifactVersionID).filter((id) => typeof id === 'string' && id.length > 0)),
-            );
-            if (versionIDs.length === 0) {
-                return [];
-            }
-
-            const versionIdList = versionIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            const verRes = await rv.RunView<{
-                ID: string;
-                ArtifactID: string;
-                VersionNumber: number;
-                Name: string | null;
-            }>(
-                {
-                    EntityName: 'MJ: Artifact Versions',
-                    ExtraFilter: `ID IN (${versionIdList})`,
-                    Fields: ['ID', 'ArtifactID', 'VersionNumber', 'Name'],
-                    ResultType: 'simple',
-                },
-                contextUser,
-            );
-            const versionMap = new Map<string, { ID: string; ArtifactID: string; VersionNumber: number; Name: string | null }>();
-            for (const ver of verRes.Success ? (verRes.Results ?? []) : []) {
-                versionMap.set(ver.ID.toLowerCase(), ver);
-            }
-
-            const artifactIDs = Array.from(
-                new Set(Array.from(versionMap.values()).map((v) => v.ArtifactID).filter((id) => typeof id === 'string' && id.length > 0)),
-            );
-            if (artifactIDs.length === 0) {
-                return [];
-            }
-
-            const permChecks = await Promise.all(
-                artifactIDs.map(async (id) => {
-                    try {
-                        const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(provider, id, contextUser);
-                        return { id, canRead: perms.CanRead };
-                    } catch {
-                        return { id, canRead: false };
-                    }
-                }),
-            );
-            const readableArtifactIDs = permChecks.filter((p) => p.canRead).map((p) => p.id);
-            if (readableArtifactIDs.length === 0) {
-                return [];
-            }
-
-            const artifactIdList = readableArtifactIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            const artRes = await rv.RunView<{
-                ID: string;
-                Name: string;
-                Type: string | null;
-            }>(
-                {
-                    EntityName: 'MJ: Artifacts',
-                    ExtraFilter: `ID IN (${artifactIdList})`,
-                    Fields: ['ID', 'Name', 'Type'],
-                    ResultType: 'simple',
-                },
-                contextUser,
-            );
-            const artifactMap = new Map<string, { ID: string; Name: string; Type: string | null }>();
-            for (const art of artRes.Success ? (artRes.Results ?? []) : []) {
-                artifactMap.set(art.ID.toLowerCase(), art);
-            }
-
-            const byArtifact = new Map<string, ConversationArtifactSummary>();
-            for (const row of junctionRows) {
-                const ver = versionMap.get(row.ArtifactVersionID.toLowerCase());
-                if (!ver) {
-                    continue;
-                }
-                const art = artifactMap.get(ver.ArtifactID.toLowerCase());
-                if (!art) {
-                    continue;
-                }
-                const key = art.ID.toLowerCase();
-                const existing = byArtifact.get(key);
-                if (!existing || (existing.LatestVersionNumber ?? 0) <= ver.VersionNumber) {
-                    // Delete and re-insert so iteration order reflects the most recently touched artifacts.
-                    byArtifact.delete(key);
-                    byArtifact.set(key, {
-                        ArtifactID: art.ID,
-                        Name: art.Name || ver.Name || 'Artifact',
-                        Type: art.Type || undefined,
-                        LatestVersionID: ver.ID,
-                        LatestVersionNumber: ver.VersionNumber,
-                    });
-                }
-            }
-            return Array.from(byArtifact.values()).slice(-15);
-        } catch (error) {
-            LogError(
-                `StartRealtimeClientSession: conversation-artifact hydration failed: ${(error as Error).message}`,
-            );
-            return [];
-        }
+        return LoadRealtimeConversationArtifacts(rv, detailIDs, contextUser, provider, 'StartRealtimeClientSession');
     }
 
     /**
@@ -3075,17 +2919,7 @@ export class RealtimeClientSessionResolver extends ResolverBase {
      * {@link MAX_CONVERSATION_HISTORY_CHARS} characters with the oldest dropped first.
      */
     private capConversationHistory(turns: Array<{ Role: string; Message: string | null }>): ChatMessage[] {
-        const newest = turns.slice(-MAX_CONVERSATION_HISTORY_TURNS);
-        const messages: ChatMessage[] = newest.map((t) => ({
-            role: t.Role === 'AI' ? 'assistant' : 'user',
-            content: (t.Message ?? '').trim(),
-        }));
-        let total = messages.reduce((sum, m) => sum + String(m.content).length + 1, 0);
-        while (messages.length > 0 && total > MAX_CONVERSATION_HISTORY_CHARS) {
-            const dropped = messages.shift() as ChatMessage;
-            total -= String(dropped.content).length + 1;
-        }
-        return messages;
+        return CapRealtimeConversationHistory(turns);
     }
 
     /**

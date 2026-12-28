@@ -19,16 +19,25 @@ const state = vi.hoisted(() => ({
     docResult: { canceled: false, assets: [{ uri: 'file:///docs/report.pdf', name: 'report.pdf', mimeType: 'application/pdf', size: 4096 }] } as PickerResult,
     base64: 'Zm9vYmFy',
     base64Throws: false,
+    fileSize: undefined as number | undefined,
+    bytesData: null as Uint8Array | null,
+    bytesThrows: false,
+    bytesReadCount: 0,
+    base64ReadCount: 0,
     lastAttachCall: null as unknown[] | null,
     attachResult: { ok: true, attachmentId: 'ca-1', storedInline: true } as Record<string, unknown>,
 }));
 
-vi.mock('@/data/services/attachment-storage', () => ({
-    AttachCapturedFileToMessage: (...args: unknown[]) => {
-        state.lastAttachCall = args;
-        return Promise.resolve(state.attachResult);
-    },
-}));
+vi.mock('@/data/services/attachment-storage', async () => {
+    const actual = await vi.importActual<typeof import('@/data/services/attachment-storage')>('@/data/services/attachment-storage');
+    return {
+        ...actual,
+        AttachCapturedFileToMessage: (...args: unknown[]) => {
+            state.lastAttachCall = args;
+            return Promise.resolve(state.attachResult);
+        },
+    };
+});
 
 vi.mock('expo-image-picker', () => ({
     getMediaLibraryPermissionsAsync: () => Promise.resolve(state.libraryPerm),
@@ -47,7 +56,21 @@ vi.mock('expo-document-picker', () => ({
 vi.mock('expo-file-system', () => ({
     File: class {
         constructor(private uri: string) {}
+        get size(): number | undefined {
+            return state.fileSize;
+        }
+        bytes(): Promise<Uint8Array> {
+            state.bytesReadCount += 1;
+            if (state.bytesThrows) {
+                return Promise.reject(new Error('bytes unreadable'));
+            }
+            if (state.bytesData) {
+                return Promise.resolve(state.bytesData);
+            }
+            return Promise.reject(new Error('no bytes configured'));
+        }
         base64(): Promise<string> {
+            state.base64ReadCount += 1;
             return state.base64Throws ? Promise.reject(new Error('unreadable')) : Promise.resolve(state.base64);
         }
     },
@@ -56,6 +79,7 @@ vi.mock('expo-file-system', () => ({
 
 
 import {
+    AttachmentUploadService,
     CapturePhoto,
     ComposeMessageWithAttachment,
     DescribeAttachment,
@@ -75,6 +99,11 @@ beforeEach(() => {
     state.docResult = { canceled: false, assets: [{ uri: 'file:///docs/report.pdf', name: 'report.pdf', mimeType: 'application/pdf', size: 4096 }] };
     state.base64 = 'Zm9vYmFy';
     state.base64Throws = false;
+    state.fileSize = undefined;
+    state.bytesData = null;
+    state.bytesThrows = false;
+    state.bytesReadCount = 0;
+    state.base64ReadCount = 0;
     state.lastAttachCall = null;
     state.attachResult = { ok: true, attachmentId: 'ca-1', storedInline: true };
 });
@@ -217,5 +246,72 @@ describe('AttachCapturedFile', () => {
         state.attachResult = { ok: false, reason: 'too-large', message: 'too big' };
         const result = await AttachCapturedFile(att, 'detail-1');
         expect(result).toMatchObject({ ok: false, reason: 'too-large' });
+    });
+
+    it('derives missing size from expo File.size when UploadService is supplied (F-8)', async () => {
+        state.fileSize = 512;
+        const inlineSave = vi.fn(
+            async (_detailId: string, _att: CapturedAttachment, _base64: string) => ({
+                ok: true as const,
+                attachmentId: 'att-size-1',
+                storedInline: true,
+            }),
+        );
+        const service = new AttachmentUploadService({ InlineSaveFn: inlineSave });
+        const noSizeAtt: CapturedAttachment = {
+            uri: 'file:///docs/note.rtf',
+            name: 'note.rtf',
+            mimeType: 'application/rtf',
+            size: undefined,
+            kind: 'document',
+        };
+
+        const result = await AttachCapturedFile(noSizeAtt, 'detail-1', undefined, { UploadService: service });
+        expect(result).toEqual({ ok: true, attachmentId: 'att-size-1', storedInline: true });
+        expect(inlineSave).toHaveBeenCalledTimes(1);
+        expect(inlineSave.mock.calls[0]?.[1].size).toBe(512);
+    });
+
+    it('derives missing size from base64 bytes when File.size and bytes() are unavailable without double-reading (F-8)', async () => {
+        state.fileSize = undefined;
+        state.bytesThrows = true;
+        state.base64 = 'Zm9vYmFy'; // 6 bytes ("foobar")
+        const inlineSave = vi.fn(
+            async (_detailId: string, _att: CapturedAttachment, _base64: string) => ({
+                ok: true as const,
+                attachmentId: 'att-b64-1',
+                storedInline: true,
+            }),
+        );
+        const service = new AttachmentUploadService({ InlineSaveFn: inlineSave });
+        const noSizeAtt: CapturedAttachment = {
+            uri: 'file:///docs/archive.zip',
+            name: 'archive.zip',
+            mimeType: 'application/zip',
+            size: undefined,
+            kind: 'document',
+        };
+
+        const result = await AttachCapturedFile(noSizeAtt, 'detail-1', undefined, { UploadService: service });
+        expect(result).toEqual({ ok: true, attachmentId: 'att-b64-1', storedInline: true });
+        expect(inlineSave.mock.calls[0]?.[1].size).toBe(6);
+        expect(state.base64ReadCount).toBe(1);
+    });
+
+    it('returns invalid when size is omitted and file cannot be read (F-8)', async () => {
+        state.fileSize = undefined;
+        state.bytesThrows = true;
+        state.base64Throws = true;
+        const service = new AttachmentUploadService();
+        const noSizeAtt: CapturedAttachment = {
+            uri: 'file:///missing.pdf',
+            name: 'missing.pdf',
+            mimeType: 'application/pdf',
+            size: undefined,
+            kind: 'document',
+        };
+
+        const result = await AttachCapturedFile(noSizeAtt, 'detail-1', undefined, { UploadService: service });
+        expect(result).toMatchObject({ ok: false, reason: 'invalid' });
     });
 });

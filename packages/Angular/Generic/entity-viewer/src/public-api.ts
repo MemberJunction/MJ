@@ -26,11 +26,13 @@ export * from './lib/pill/pill.component';
 export * from './lib/entity-data-grid/entity-data-grid.component';
 export * from './lib/entity-data-grid/models/grid-types';
 export * from './lib/entity-data-grid/events/grid-events';
+export * from './lib/entity-data-grid/template-cell-renderer.component';
 export * from './lib/entity-data-grid/grid-context-menu/grid-context-menu.component';
 export * from './lib/entity-data-grid/grid-fk-cell-editor/grid-fk-cell-editor.component';
 export * from './lib/entity-data-grid/grid-fk-picker/grid-fk-picker.component';
 export * from './lib/entity-data-grid/grid-bulk-action-bar/grid-bulk-action-bar.component';
 export * from './lib/entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
+export * from './lib/entity-data-grid/grid-bulk-edit-studio/grid-bulk-edit-studio.component';
 
 // View Config Panel (sliding panel for view configuration)
 export * from './lib/view-config-panel/view-config-panel.component';

@@ -1,4 +1,12 @@
 import { LogError } from '@memberjunction/core';
+import {
+    AnalyzeDeckComposition,
+    GetSlideDensityBudget,
+    IsSlideLayoutKind,
+    NormalizeSlideRegionVisual,
+    NormalizeSlideVisual,
+    SLIDE_LAYOUT_CATALOG,
+} from '@memberjunction/artifacts-core';
 import { BaseSingleton, UUIDsEqual } from '@memberjunction/global';
 import { MJArtifactVersionEntity } from '../generated/entity_subclasses.js';
 import {
@@ -10,7 +18,6 @@ import {
 import {
     SlideDeckEngine,
     SlideDeckSpec,
-    SlideLayoutKind,
     SlideRegionKind,
     SlideRegionSpec,
     SlideSpec,
@@ -58,6 +65,39 @@ export interface ArtifactSynthesisChartRef {
     ChartID: string;
     ChartTitle: string;
     RangeAddress: string;
+}
+
+/** Require a resolvable target even when the tool caller bypasses the JSON schema. */
+export function ValidateSlideBlockSource(block: DocumentBlockSpec): string | null {
+    const present = (value?: string) => typeof value === 'string' && !!value.trim();
+    switch (block.Kind) {
+        case 'EntityView':
+            return present(block.EntityName) || present(block.ViewID) ? null : 'EntityView requires EntityName or ViewID.';
+        case 'SavedQuery':
+            return present(block.QueryID) || present(block.QueryName) ? null : 'SavedQuery requires QueryID or QueryName.';
+        case 'DashboardPart':
+            return present(block.DashboardID) || present(block.DashboardPartID) ? null : 'DashboardPart requires DashboardID or PartID.';
+        case 'InteractiveComponent':
+            return present(block.ComponentID) || present(block.ComponentName) ? null : 'InteractiveComponent requires ComponentID or ComponentName.';
+        case 'Artifact':
+            return present(block.ArtifactID) ? null : 'Artifact requires ArtifactID.';
+        default:
+            return 'Unsupported live block source.';
+    }
+}
+
+/** Resolve the full tuple against one trusted catalog entry. Never combine fields from different charts. */
+export function FindVerifiedSlideChart(
+    block: DocumentBlockSpec, catalog: readonly ArtifactSynthesisChartRef[],
+): ArtifactSynthesisChartRef | undefined {
+    const { ArtifactID, SheetID, SheetChartID, SheetRange } = block;
+    if (typeof ArtifactID !== 'string' || typeof SheetID !== 'string' ||
+        typeof SheetChartID !== 'string' || typeof SheetRange !== 'string') return;
+    return catalog.find(ref => ref.WorksheetName && ref.ChartID && ref.RangeAddress
+        && UUIDsEqual(ref.ArtifactID, ArtifactID)
+        && UUIDsEqual(ref.WorksheetName, SheetID)
+        && UUIDsEqual(ref.ChartID, SheetChartID)
+        && ref.RangeAddress === SheetRange);
 }
 
 /**
@@ -120,19 +160,13 @@ export interface NormalizedSynthesizedArtifact {
 export type SynthesisJsonValue = string | number | boolean | object | null | undefined;
 type JsonRecord = Record<string, SynthesisJsonValue>;
 
-const VALID_SLIDE_LAYOUTS = new Set<SlideLayoutKind>([
-    'Title',
-    'SectionHeader',
-    'TitleAndBody',
-    'TwoColumn',
-    'Comparison',
-    'LiveDataSlide',
-    'ChartAndText',
-    'Quote',
-    'BigNumber',
-    'FullBleedImage',
-    'Blank',
-]);
+interface SynthesisBlockScope {
+    AllowedIds: readonly string[];
+    Warnings: string[];
+    UsedBlockIds: Set<string>;
+    /** Presentations require a complete catalog match. Documents retain their existing link policy. */
+    ChartRefs?: readonly ArtifactSynthesisChartRef[];
+}
 
 const VALID_REGION_KINDS = new Set<SlideRegionKind>([
     'rich-text',
@@ -289,7 +323,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
         const sourceBlocks = options.Digests.map((d, index) => {
             const verLabel = d.VersionNumber != null ? ` v${d.VersionNumber}` : '';
             const chartLines =
-                d.EmbeddedCharts.length > 0
+                linkCharts && d.EmbeddedCharts.length > 0
                     ? `\nAvailable Live Charts:\n${d.EmbeddedCharts.map(
                           (c) =>
                               `  - ChartID="${c.ChartID}" Sheet="${c.WorksheetName}" Range="${c.RangeAddress}" Title="${c.ChartTitle}" (ArtifactID=${c.ArtifactID})`,
@@ -306,6 +340,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
 
         const userPrompt = [
             `Target Format: ${SYNTHESIS_TARGET_TYPE_NAME_MAP[options.TargetKind]}`,
+            options.TargetKind === 'presentation' ? this.presentationCatalog(linkCharts && chartCatalog.length > 0) : '',
             options.Title ? `Requested Title: ${options.Title}` : '',
             `Synthesis Goal / Instructions:\n${options.Goal.trim() || 'Synthesize key insights, metrics, and recommendations across the source artifacts.'}`,
             linkCharts && chartCatalog.length > 0
@@ -317,6 +352,19 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
             .join('\n\n');
 
         return { SystemPrompt: systemPrompt, UserPrompt: userPrompt };
+    }
+
+    private presentationCatalog(live: boolean): string {
+        const layouts = SLIDE_LAYOUT_CATALOG.map(({ Kind, Description }) => {
+            const budget = GetSlideDensityBudget(Kind);
+            return `- ${Kind} — ${Description} ${JSON.stringify(budget)}`;
+        });
+        return [
+            'Use these 16:9 slide layouts and editorial budgets. Move excess detail to SpeakerNotes.',
+            live ? 'Copy ArtifactID, SheetID (Sheet), SheetChartID (ChartID) and SheetRange (Range) from the same live chart.'
+                : 'Do not include live chart or range links.',
+            ...layouts,
+        ].join('\n');
     }
 
     /**
@@ -351,8 +399,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
                 parsedObj,
                 stripped,
                 fallbackTitle,
-                allowedSet,
-                warnings,
+                { AllowedIds: allowedSet, Warnings: warnings, UsedBlockIds: new Set(), ChartRefs: options.AvailableChartRefs ?? [] },
             );
         }
 
@@ -408,8 +455,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
                 parsedObj,
                 stripped,
                 fallbackTitle,
-                allowedSet,
-                warnings,
+                { AllowedIds: allowedSet, Warnings: warnings, UsedBlockIds: new Set(), ChartRefs: options.AvailableChartRefs ?? [] },
             );
         }
 
@@ -460,16 +506,16 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
                     SlideNumber: 1,
                     Layout: 'Title',
                     Title: cleanTitle,
-                    Subtitle: goal.trim() || `Synthesized from ${digests.length} Library artifacts`,
+                    Subtitle: 'Executive overview',
                     Regions: [
                         {
                             RegionID: 'subtitle',
                             Label: 'Overview',
                             Kind: 'rich-text',
-                            MarkdownContent: `Combined insights from ${digests.map((d) => `**${d.Name}**`).join(', ')}.`,
+                            MarkdownContent: `${digests.length} source artifact${digests.length === 1 ? '' : 's'}`,
                         },
                     ],
-                    SpeakerNotes: `Executive overview covering ${digests.length} source artifacts.`,
+                    SpeakerNotes: [goal.trim(), ...digests.map((source) => source.Name)].filter(Boolean).join('\n'),
                     Transition: 'fade',
                 },
             ];
@@ -540,7 +586,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
             const finalDeck: SlideDeckSpec = {
                 ...deck,
                 Title: cleanTitle,
-                Subtitle: goal.trim() || deck.Subtitle,
+                Subtitle: slides[0].Subtitle,
                 Slides: slides,
                 UpdatedAt: new Date().toISOString(),
             };
@@ -551,7 +597,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
                 Description: `Synthesized from ${digests.length} artifacts`,
                 Content: SlideDeckEngine.Instance.SerializeDeckSpec(finalDeck),
                 LinkedChartCount: allCharts.length > 0 ? Math.min(allCharts.length, digests.filter((d) => d.EmbeddedCharts.length > 0).length) : 0,
-                Warnings: [],
+                Warnings: [...AnalyzeDeckComposition(finalDeck).Warnings],
             };
         }
 
@@ -701,6 +747,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
                 );
 
                 for (const chart of sheet.Charts ?? []) {
+                    if (!chart.ChartID || !sheet.Name || !chart.SourceRange) continue;
                     embeddedCharts.push({
                         ArtifactID: source.ArtifactID,
                         ArtifactName: source.Name,
@@ -708,7 +755,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
                         WorksheetName: sheet.Name,
                         ChartID: chart.ChartID,
                         ChartTitle: chart.Title || `${sheet.Name} Chart`,
-                        RangeAddress: chart.SourceRange || 'A1:B10',
+                        RangeAddress: chart.SourceRange,
                     });
                 }
             }
@@ -880,143 +927,115 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
         parsedObj: JsonRecord | null,
         strippedRaw: string,
         fallbackTitle: string,
-        allowedSourceArtifactIds: ReadonlyArray<string>,
-        warnings: string[],
+        scope: SynthesisBlockScope,
     ): NormalizedSynthesizedArtifact {
         const title = this.readStringField(parsedObj, 'title', 'Title') || fallbackTitle;
-        const description =
-            this.readStringField(parsedObj, 'description', 'Description') || 'AI-synthesized presentation';
-
+        const description = this.readStringField(parsedObj, 'description', 'Description') || 'AI-synthesized presentation';
         const rawSlides = this.readArrayField(parsedObj, 'slides', 'Slides');
-
-        if (rawSlides.length === 0) {
-            if (strippedRaw && !strippedRaw.startsWith('{')) {
-                const converted = SlideDeckEngine.Instance.ConvertMarkdownToSlideDeck(
-                    strippedRaw,
-                    title,
-                );
-                const sanitized = this.filterUnauthorizedDeckBlocks(converted, allowedSourceArtifactIds, warnings);
-                return {
-                    TargetKind: 'presentation',
-                    ArtifactTypeName: SYNTHESIS_TARGET_TYPE_NAME_MAP.presentation,
-                    Title: title,
-                    Description: description,
-                    Content: SlideDeckEngine.Instance.SerializeDeckSpec(sanitized.Deck),
-                    LinkedChartCount: sanitized.LinkedChartCount,
-                    Warnings: warnings,
-                };
-            }
-            const fallback = SlideDeckEngine.Instance.CreateDefaultDeck(title);
-            warnings.push('Model output contained no slides array; initialized default deck structure.');
-            return {
-                TargetKind: 'presentation',
-                ArtifactTypeName: SYNTHESIS_TARGET_TYPE_NAME_MAP.presentation,
-                Title: title,
-                Description: description,
-                Content: SlideDeckEngine.Instance.SerializeDeckSpec(fallback),
-                LinkedChartCount: 0,
-                Warnings: warnings,
-            };
-        }
-
-        const baseDeck = SlideDeckEngine.Instance.CreateDefaultDeck(title);
-        const normalizedSlides: SlideSpec[] = [];
-        const usedBlockIds = new Set<string>();
-        let linkedCharts = 0;
-
-        rawSlides.forEach((rawSlide, index) => {
-            if (!rawSlide || typeof rawSlide !== 'object') return;
-            const s = rawSlide as JsonRecord;
-            const rawLayout = typeof s['Layout'] === 'string' ? (s['Layout'] as SlideLayoutKind) : 'TitleAndBody';
-            const layout: SlideLayoutKind = VALID_SLIDE_LAYOUTS.has(rawLayout) ? rawLayout : 'TitleAndBody';
-            const slideTitle =
-                (typeof s['Title'] === 'string' && s['Title'].trim()) || `Slide ${index + 1}`;
-            const subtitle = typeof s['Subtitle'] === 'string' ? s['Subtitle'] : undefined;
-            const speakerNotes =
-                typeof s['SpeakerNotes'] === 'string' ? s['SpeakerNotes'] : '';
-            const rawRegions = Array.isArray(s['Regions']) ? (s['Regions'] as SynthesisJsonValue[]) : [];
-
-            const regions: SlideRegionSpec[] = [];
-            rawRegions.forEach((rawReg, regIdx) => {
-                if (!rawReg || typeof rawReg !== 'object') return;
-                const r = rawReg as JsonRecord;
-                const rawKind = typeof r['Kind'] === 'string' ? (r['Kind'] as SlideRegionKind) : 'rich-text';
-                const kind: SlideRegionKind = VALID_REGION_KINDS.has(rawKind) ? rawKind : 'rich-text';
-                let markdownContent =
-                    typeof r['MarkdownContent'] === 'string' ? r['MarkdownContent'] : '';
-                let blockSpec: DocumentBlockSpec | undefined;
-
-                if (kind === 'mj-block' && r['BlockSpec'] && typeof r['BlockSpec'] === 'object') {
-                    const candidateSpec = r['BlockSpec'] as DocumentBlockSpec;
-                    const verified = this.sanitizeArtifactBlockSpec(
-                        candidateSpec,
-                        allowedSourceArtifactIds,
-                        warnings,
-                        usedBlockIds,
-                    );
-                    if (!verified) {
-                        return;
-                    }
-                    blockSpec = verified;
-                    markdownContent = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(verified);
-                    if (verified.Kind === 'Artifact') {
-                        linkedCharts++;
-                    }
-                } else if (markdownContent) {
-                    const sanitizedMd = this.stripUnauthorizedMarkdownArtifactBlocks(
-                        markdownContent,
-                        allowedSourceArtifactIds,
-                        warnings,
-                        usedBlockIds,
-                    );
-                    markdownContent = sanitizedMd.Markdown;
+        let deck: SlideDeckSpec;
+        let linked = 0;
+        if (!parsedObj && strippedRaw && !strippedRaw.startsWith('{') && !strippedRaw.startsWith('[')) {
+            const clean = this.stripUnauthorizedMarkdownArtifactBlocks(strippedRaw, scope);
+            deck = SlideDeckEngine.Instance.ConvertMarkdownToSlideDeck(clean.Markdown.trim() || `# ${title}`, title);
+            linked = clean.VerifiedArtifactBlockCount;
+        } else {
+            const slides: SlideSpec[] = [];
+            for (const raw of rawSlides) {
+                if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+                    scope.Warnings.push('Skipped a malformed slide. Provide a slide object with a title and layout.');
+                    continue;
                 }
-
-                regions.push({
-                    RegionID:
-                        (typeof r['RegionID'] === 'string' && r['RegionID'].trim()) ||
-                        `region-${regIdx + 1}`,
-                    Label:
-                        (typeof r['Label'] === 'string' && r['Label'].trim()) ||
-                        `Section ${regIdx + 1}`,
-                    Kind: kind,
-                    MarkdownContent: markdownContent,
-                    BlockSpec: blockSpec,
-                    BigNumberValue: typeof r['BigNumberValue'] === 'string' ? r['BigNumberValue'] : undefined,
-                    BigNumberLabel: typeof r['BigNumberLabel'] === 'string' ? r['BigNumberLabel'] : undefined,
-                    BigNumberDelta: typeof r['BigNumberDelta'] === 'string' ? r['BigNumberDelta'] : undefined,
-                    QuoteAttribution:
-                        typeof r['QuoteAttribution'] === 'string' ? r['QuoteAttribution'] : undefined,
-                });
-            });
-
-            normalizedSlides.push({
-                SlideID: `slide-${index + 1}`,
-                SlideNumber: index + 1,
-                Layout: layout,
-                Title: slideTitle,
-                Subtitle: subtitle,
-                Regions: regions.length > 0 ? regions : SlideDeckEngine.Instance.BuildRegionsForLayout(layout),
-                SpeakerNotes: speakerNotes,
-                Transition: index === 0 ? 'fade' : 'slide',
-            });
-        });
-
-        const finalDeck: SlideDeckSpec = {
-            ...baseDeck,
-            Title: title,
-            Slides: normalizedSlides.length > 0 ? normalizedSlides : baseDeck.Slides,
-            UpdatedAt: new Date().toISOString(),
-        };
-
+                const result = this.normalizeSlide(raw as JsonRecord, slides.length + 1, scope);
+                slides.push(result.Slide);
+                linked += result.Linked;
+            }
+            if (!slides.length) {
+                scope.Warnings.push('No usable slides supplied. Initialized a neutral title slide.');
+                slides.push(this.normalizeSlide({ Layout: 'Title', Title: title }, 1, scope).Slide);
+            }
+            deck = { ...SlideDeckEngine.Instance.CreateDefaultDeck(title), Subtitle: slides[0].Subtitle, Slides: slides };
+        }
         return {
-            TargetKind: 'presentation',
-            ArtifactTypeName: SYNTHESIS_TARGET_TYPE_NAME_MAP.presentation,
-            Title: title,
-            Description: description,
-            Content: SlideDeckEngine.Instance.SerializeDeckSpec(finalDeck),
-            LinkedChartCount: linkedCharts,
-            Warnings: warnings,
+            TargetKind: 'presentation', ArtifactTypeName: SYNTHESIS_TARGET_TYPE_NAME_MAP.presentation,
+            Title: title, Description: description, Content: SlideDeckEngine.Instance.SerializeDeckSpec(deck),
+            LinkedChartCount: linked, Warnings: [...scope.Warnings, ...AnalyzeDeckComposition(deck).Warnings],
+        };
+    }
+
+    private normalizeSlide(raw: JsonRecord, number: number, scope: SynthesisBlockScope): { Slide: SlideSpec; Linked: number } {
+        const requested = this.readStringField(raw, 'Layout');
+        const layout = IsSlideLayoutKind(requested) ? requested : 'TitleAndBody';
+        if (raw.Layout != null && !IsSlideLayoutKind(requested)) {
+            scope.Warnings.push(`Slide ${number} has unknown layout "${String(raw.Layout)}". Using TitleAndBody.`);
+        }
+        const regions: SlideRegionSpec[] = [];
+        const ids = new Set<string>();
+        let linked = 0;
+        for (const item of this.readArrayField(raw, 'Regions')) {
+            if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+            const result = this.normalizeSlideRegion(item as JsonRecord, regions.length + 1, scope);
+            if (!result) continue;
+            const region = result.Region;
+            const base = region.RegionID;
+            let suffix = 1;
+            while (ids.has(region.RegionID.toLowerCase())) region.RegionID = `${base}-${++suffix}`;
+            ids.add(region.RegionID.toLowerCase());
+            regions.push(region);
+            linked += result.Linked;
+        }
+        return {
+            Linked: linked,
+            Slide: {
+                SlideID: `slide-${number}`, SlideNumber: number, Layout: layout,
+                Title: layout === 'Blank' && raw.Title === '' ? '' : this.readStringField(raw, 'Title') || `Slide ${number}`,
+                Subtitle: this.readStringField(raw, 'Subtitle') || undefined,
+                Visual: NormalizeSlideVisual(raw.Visual as SlideSpec['Visual']),
+                Regions: regions.length ? regions : SlideDeckEngine.Instance.BuildRegionsForLayout(layout, 'synthesis'),
+                SpeakerNotes: this.readRawStringField(raw, 'SpeakerNotes'), Transition: 'none',
+            },
+        };
+    }
+
+    private normalizeSlideRegion(
+        raw: JsonRecord, number: number, scope: SynthesisBlockScope,
+    ): { Region: SlideRegionSpec; Linked: number } | null {
+        const requested = this.readStringField(raw, 'Kind') as SlideRegionKind;
+        const kind = VALID_REGION_KINDS.has(requested) ? requested : 'rich-text';
+        let block: DocumentBlockSpec | undefined;
+        let linked = 0;
+        let markdown = this.readRawStringField(raw, 'MarkdownContent');
+        const structured = kind === 'mj-block' && raw.BlockSpec && typeof raw.BlockSpec === 'object'
+            ? raw.BlockSpec as DocumentBlockSpec : undefined;
+        if (structured) {
+            block = this.sanitizeArtifactBlockSpec(structured, scope) ?? undefined;
+            if (block) linked++;
+        }
+        if (markdown) {
+            const sanitized = this.stripUnauthorizedMarkdownArtifactBlocks(markdown, scope, structured?.BlockID, block);
+            markdown = sanitized.Markdown;
+            linked += sanitized.VerifiedArtifactBlockCount;
+        } else if (block) {
+            markdown = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(block);
+        }
+        if (kind === 'mj-block' && !block && !markdown.trim()) return null;
+        const tone = raw.CalloutTone;
+        return {
+            Linked: linked,
+            Region: {
+                RegionID: this.readStringField(raw, 'RegionID') || `region-${number}`,
+                Label: this.readStringField(raw, 'Label') || `Section ${number}`,
+                Kind: kind === 'mj-block' && !block && !linked ? 'rich-text' : kind,
+                MarkdownContent: markdown, BlockSpec: block,
+                BigNumberValue: this.readStringField(raw, 'BigNumberValue') || undefined,
+                BigNumberLabel: this.readStringField(raw, 'BigNumberLabel') || undefined,
+                BigNumberDelta: this.readStringField(raw, 'BigNumberDelta') || undefined,
+                QuoteAttribution: this.readStringField(raw, 'QuoteAttribution') || undefined,
+                ImageUrl: SlideDeckEngine.Instance.SanitizeImageUrl(this.readStringField(raw, 'ImageUrl')),
+                ImageAlt: this.readStringField(raw, 'ImageAlt') || undefined,
+                RevealStep: typeof raw.RevealStep === 'number' && Number.isSafeInteger(raw.RevealStep) && raw.RevealStep >= 0 ? raw.RevealStep : undefined,
+                CalloutTone: tone === 'NOTE' || tone === 'WARNING' || tone === 'CAUTION' || tone === 'TIP' || tone === 'IMPORTANT' ? tone : undefined,
+                Visual: NormalizeSlideRegionVisual(raw.Visual as SlideRegionSpec['Visual']),
+            },
         };
     }
 
@@ -1144,8 +1163,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
 
         const sanitized = this.stripUnauthorizedMarkdownArtifactBlocks(
             rawMarkdown,
-            allowedSourceArtifactIds,
-            warnings,
+            { AllowedIds: allowedSourceArtifactIds, Warnings: warnings, UsedBlockIds: new Set() },
         );
 
         let finalMarkdown = sanitized.Markdown.trim();
@@ -1189,91 +1207,44 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
         return /\b(?:_xll\s*\.\s*)?MJ\s*\.\s*(?:VIEW|QUERY|AI|IMPORTRANGE)\b/i.test(unquoted);
     }
 
-    private filterUnauthorizedDeckBlocks(
-        deck: SlideDeckSpec,
-        allowedSourceArtifactIds: ReadonlyArray<string>,
-        warnings: string[],
-    ): { Deck: SlideDeckSpec; LinkedChartCount: number } {
-        let linked = 0;
-        const usedBlockIds = new Set<string>();
-        const slides = deck.Slides.map((slide) => ({
-            ...slide,
-            Regions: slide.Regions.map((region) => {
-                if (region.BlockSpec) {
-                    const checked = this.sanitizeArtifactBlockSpec(
-                        region.BlockSpec,
-                        allowedSourceArtifactIds,
-                        warnings,
-                        usedBlockIds,
-                    );
-                    if (!checked) {
-                        return { ...region, Kind: 'rich-text' as SlideRegionKind, BlockSpec: undefined, MarkdownContent: '' };
-                    }
-                    if (checked.Kind === 'Artifact') linked++;
-                    const cleanedMarkdown =
-                        typeof region.MarkdownContent === 'string' &&
-                        (region.MarkdownContent.includes(':::mj-block') || region.MarkdownContent.includes('FrozenSnapshot'))
-                            ? DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(checked)
-                            : region.MarkdownContent;
-                    return {
-                        ...region,
-                        BlockSpec: checked,
-                        MarkdownContent: cleanedMarkdown,
-                    };
-                }
-                if (typeof region.MarkdownContent === 'string' && region.MarkdownContent.includes(':::mj-block')) {
-                    const stripped = this.stripUnauthorizedMarkdownArtifactBlocks(
-                        region.MarkdownContent,
-                        allowedSourceArtifactIds,
-                        warnings,
-                        usedBlockIds,
-                    );
-                    return {
-                        ...region,
-                        MarkdownContent: stripped.Markdown,
-                    };
-                }
-                return region;
-            }),
-        }));
-        return { Deck: { ...deck, Slides: slides }, LinkedChartCount: linked };
-    }
-
-    private sanitizeArtifactBlockSpec(
-        raw: DocumentBlockSpec,
-        allowedSourceArtifactIds: ReadonlyArray<string>,
-        warnings: string[],
-        usedBlockIds?: Set<string>,
-    ): DocumentBlockSpec | null {
-        const kind = raw.Kind;
-        if (kind !== 'Artifact') {
-            warnings.push(
-                `Removed disallowed synthesized block of kind "${String(kind ?? 'unspecified')}": only Kind="Artifact" embeds referencing verified source artifacts are allowed.`,
+    private sanitizeArtifactBlockSpec(raw: DocumentBlockSpec, scope: SynthesisBlockScope): DocumentBlockSpec | null {
+        if (raw.Kind !== 'Artifact') {
+            scope.Warnings.push(
+                `Removed disallowed synthesized block of kind "${String(raw.Kind ?? 'unspecified')}": only Kind="Artifact" embeds referencing verified source artifacts are allowed.`,
             );
             return null;
         }
-        const targetId = (raw.ArtifactID ?? '').trim();
-        const isAllowed = targetId.length > 0 && allowedSourceArtifactIds.some((id) => UUIDsEqual(id, targetId));
-        if (!isAllowed) {
-            warnings.push(`Removed unverified Artifact reference "${targetId || 'unspecified'}".`);
+        const targetId = typeof raw.ArtifactID === 'string' ? raw.ArtifactID.trim() : '';
+        if (ValidateSlideBlockSource(raw) || !scope.AllowedIds.some((id) => UUIDsEqual(id, targetId))) {
+            scope.Warnings.push(`Removed unverified Artifact reference "${targetId || 'unspecified'}".`);
             return null;
         }
-        const cleaned: DocumentBlockSpec = {
-            ...raw,
-            BlockID: this.mintUniqueBlockId('synth-blk', raw.BlockID, usedBlockIds),
-            Kind: 'Artifact',
-            Mode: 'Live',
-        };
+        const candidateId = typeof raw.BlockID === 'string' ? raw.BlockID : undefined;
+        const blockId = this.mintUniqueBlockId('synth-blk', candidateId, scope.UsedBlockIds);
+        if (scope.ChartRefs && (raw.SheetID != null || raw.SheetRange != null || raw.SheetChartID != null)) {
+            const chart = FindVerifiedSlideChart(raw, scope.ChartRefs);
+            if (!chart) {
+                scope.Warnings.push(`Removed an unverified chart or range for "${targetId}". Use one complete worksheet, chart and range from the chart catalog.`);
+                return null;
+            }
+            // Rebuild the live link from the authorized catalog. Never honor a model-supplied
+            // version override, frozen payload or an alternative source in the same block.
+            return {
+                BlockID: blockId, Kind: 'Artifact', Mode: 'Live', EmbedMode: 'Inline',
+                ArtifactID: chart.ArtifactID, ArtifactType: 'Excel Spreadsheet', Title: chart.ChartTitle,
+                SheetID: chart.WorksheetName, SheetChartID: chart.ChartID, SheetRange: chart.RangeAddress,
+            };
+        }
+        const cleaned: DocumentBlockSpec = { ...raw, ArtifactID: targetId, BlockID: blockId, Mode: 'Live' };
         delete cleaned.FrozenSnapshot;
         return cleaned;
     }
 
     private normalizeBacktickMjBlockFences(
         markdown: string,
-        allowedSourceArtifactIds: ReadonlyArray<string>,
-        warnings: string[],
-        usedBlockIds: Set<string>,
+        scope: SynthesisBlockScope,
     ): string {
+        const warnings = scope.Warnings;
         const lines = (markdown ?? '').replace(/\r\n/g, '\n').split('\n');
         const out: string[] = [];
         let i = 0;
@@ -1302,12 +1273,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
             const innerJson = lines.slice(i + 1, closeIdx).join('\n').trim();
             try {
                 const candidate = JSON.parse(innerJson) as DocumentBlockSpec;
-                const verified = this.sanitizeArtifactBlockSpec(
-                    candidate,
-                    allowedSourceArtifactIds,
-                    warnings,
-                    usedBlockIds,
-                );
+                const verified = this.sanitizeArtifactBlockSpec(candidate, scope);
                 if (verified) {
                     out.push(DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(verified));
                 }
@@ -1321,16 +1287,11 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
 
     private stripUnauthorizedMarkdownArtifactBlocks(
         markdown: string,
-        allowedSourceArtifactIds: ReadonlyArray<string>,
-        warnings: string[],
-        usedBlockIds = new Set<string>(),
+        scope: SynthesisBlockScope,
+        originalBlockId?: string,
+        replacement?: DocumentBlockSpec,
     ): { Markdown: string; VerifiedArtifactBlockCount: number } {
-        const normalizedMarkdown = this.normalizeBacktickMjBlockFences(
-            markdown,
-            allowedSourceArtifactIds,
-            warnings,
-            usedBlockIds,
-        );
+        const normalizedMarkdown = this.normalizeBacktickMjBlockFences(markdown, scope);
         const segments = DocumentLiveBlockEngine.Instance.ParseMarkdownDirectives(normalizedMarkdown);
         let verifiedCount = 0;
         const rebuilt: string[] = [];
@@ -1339,12 +1300,13 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
                 rebuilt.push(seg.RawText);
                 continue;
             }
-            const verified = this.sanitizeArtifactBlockSpec(
-                seg.BlockSpec,
-                allowedSourceArtifactIds,
-                warnings,
-                usedBlockIds,
-            );
+            if (typeof originalBlockId === 'string' && seg.BlockSpec.BlockID === originalBlockId) {
+                // The structured block has already been checked. Replace only its matching occurrence.
+                originalBlockId = undefined;
+                if (replacement) rebuilt.push(DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(replacement));
+                continue;
+            }
+            const verified = this.sanitizeArtifactBlockSpec(seg.BlockSpec, scope);
             if (!verified) {
                 continue;
             }

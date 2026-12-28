@@ -4,7 +4,7 @@ import {
     IsActionSideEffectLevel,
     IsReadOnlyAction,
     ResolveActionSideEffectLevel,
-} from '../actionSideEffectLevel';
+} from '../actionSideEffectLevel.js';
 
 describe('ActionSideEffectLevel classification', () => {
     it('exports all three valid side-effect levels', () => {
@@ -36,6 +36,15 @@ describe('ActionSideEffectLevel classification', () => {
                 ConfigObject: { Verb: 'Search', disallowWhenTainted: true },
             }),
         ).toBe(false);
+    });
+
+    it('denies explicit reads that disallow tainted input in both configuration formats', () => {
+        const sensitive = { sideEffectLevel: 'read', disallowWhenTainted: true };
+        expect(ResolveActionSideEffectLevel({ ConfigObject: sensitive })).toBe('irreversible');
+        expect(IsReadOnlyAction({ Config_: JSON.stringify(sensitive) })).toBe(false);
+        expect(ResolveActionSideEffectLevel({
+            ConfigObject: { ...sensitive, sideEffectLevel: 'write-recoverable' },
+        })).toBe('write-recoverable');
     });
 
     it('classifies integration read verbs as read when not tainted-disallowed', () => {

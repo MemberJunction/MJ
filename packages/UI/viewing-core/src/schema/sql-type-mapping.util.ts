@@ -184,6 +184,7 @@ export function ResolveFieldSemanticRole(params: {
   DataType: DataFieldType;
   ExtendedType?: EntityFieldInfo['ExtendedType'];
   IsNameField?: boolean;
+  EntityHasExplicitNameField?: boolean;
   HasValueList?: boolean;
   IsSelfReference?: boolean;
 }): DataFieldSemanticRole | undefined {
@@ -210,6 +211,9 @@ export function ResolveFieldSemanticRole(params: {
   }
   const inferred = InferFieldSemanticRole(params.FieldName, params.DataType);
   if (inferred) {
+    if (inferred === 'title' && params.EntityHasExplicitNameField && !params.IsNameField) {
+      return undefined;
+    }
     return inferred;
   }
   if (params.HasValueList && params.DataType === 'string') {

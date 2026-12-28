@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 import {
   CALIBRATION_SLOPE_RANGE,
+  CALIBRATION_COVERAGE_RANGE,
   EvaluationProtocol,
   TrainerContract,
   REQUIRED_LIBRARIES,
@@ -144,13 +145,31 @@ describe('trainer contract member lists', () => {
   });
 });
 
-describe('TrainerContract.CalibrationHidesFamily (a family is offered only with a calibration slope inside 0.8–1.2)', () => {
+describe('TrainerContract.CalibrationHidesFamily', () => {
   const report = (slope: number): CalibrationReport => ({ method: 'platt', intercept: 0, slope, reliability: [] });
   const binary: TaskType = { kind: 'binary', classOrder: ['0', '1'], adverseIndex: 1 };
   const multiclass: TaskType = { kind: 'multiclass', classOrder: ['a', 'b', 'c'], adverseIndices: [2] };
   const notCalibrated: readonly TaskType[] = [
     { kind: 'continuous' }, { kind: 'count' }, { kind: 'non-negative', tweediePower: 1.5 }, { kind: 'forecast', valueKind: 'continuous' },
   ];
+  it('holds P10–P90 bands only when the 95% Wilson interval misses the accepted range or evidence is missing', () => {
+    for (const quantiles of [[0.1, 0.5, 0.9], [0.05, 0.5, 0.95]]) {
+      const task: TaskType = { kind: 'quantile', quantiles };
+      const raw: CalibrationReport = { ...report(0), method: 'not-applicable' };
+      expect(TrainerContract.CalibrationHidesFamily(null, task)).toBe(true);
+      expect(TrainerContract.CalibrationHidesFamily(raw, task)).toBe(true);
+      for (const p10P90Coverage of [null, NaN, -0.1, 1.1, 0.60, 0.72, 1]) {
+        expect(TrainerContract.CalibrationHidesFamily({ ...raw, p10P90Coverage }, task, 100)).toBe(true);
+      }
+      for (const p10P90Coverage of [0.73, 0.79, 0.8, 0.85, 0.95, 0.96, 0.99]) {
+        expect(TrainerContract.CalibrationHidesFamily({ ...raw, method: 'cqr', p10P90Coverage }, task, 100)).toBe(false);
+      }
+      expect(TrainerContract.CalibrationHidesFamily({ ...raw, p10P90Coverage: 0.73 }, task, 1000)).toBe(true);
+      expect(TrainerContract.CalibrationHidesFamily({ ...raw, p10P90Coverage: 0.99 }, task, 1000)).toBe(true);
+      expect(TrainerContract.CalibrationHidesFamily({ ...raw, p10P90Coverage: 0.8 }, task, 0)).toBe(true);
+    }
+    expect(TrainerContract.CalibrationHidesFamily(null, { kind: 'quantile', quantiles: [0.25, 0.75] })).toBe(false);
+  });
   it('offers a family with slope inside 0.8–1.2 and hides one outside or undefined', () => {
     expect(TrainerContract.CalibrationHidesFamily(report(0.95), binary)).toBe(false);
     expect(TrainerContract.CalibrationHidesFamily(report(0.7998), binary)).toBe(true);
@@ -177,14 +196,17 @@ describe('TrainerContract.CalibrationHidesFamily (a family is offered only with 
     expect(TrainerContract.CalibrationHidesFamily(report(Number.POSITIVE_INFINITY), binary)).toBe(true);
   });
 
-  it("declares the same slope range as the sidecar's calibration module", () => {
+  it("declares the same slope and coverage ranges as the sidecar's calibration module", () => {
     const calibrationPy = path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),
       '../../../Sidecar/src/python/app/calibration.py',
     );
-    const match = /^SLOPE_RANGE = \(([0-9.]+), ([0-9.]+)\)$/m.exec(readFileSync(calibrationPy, 'utf8'));
+    const source = readFileSync(calibrationPy, 'utf8');
+    const match = /^SLOPE_RANGE = \(([0-9.]+), ([0-9.]+)\)$/m.exec(source);
     expect(match).not.toBeNull();
     expect([Number(match?.[1]), Number(match?.[2])]).toEqual([...CALIBRATION_SLOPE_RANGE]);
+    const coverage = /^COVERAGE_RANGE = \(([0-9.]+), ([0-9.]+)\)$/m.exec(source);
+    expect([Number(coverage?.[1]), Number(coverage?.[2])]).toEqual([...CALIBRATION_COVERAGE_RANGE]);
   });
 });
 

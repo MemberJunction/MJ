@@ -3,19 +3,42 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "e2f7633b",
-  "RecordedAt": "2026-12-09T17:07:53.386Z",
+  "RecordedAt": "2026-12-26T23:50:09.218Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "We are in Component Studio -> Components. First, let's type 'Account' into the 'Search components...' textbox (index 17) to test the search-narrows checkpoint.",
-      "UrlBefore": "http://localhost:4200/app/component-studio",
+      "Instruction": "There is a 'Welcome to MemberJunction' tour modal blocking the page. I will dismiss it by clicking 'Not now'.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will now type 'Account' into the 'Search components...' textbox ([18]) to narrow the component list and verify the count updates from '113 of 125'.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
       "Action": {
         "Method": "type",
         "Text": "Account",
@@ -26,21 +49,21 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[2]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 14,
-            "YMin": 208,
+            "YMin": 260,
             "XMax": 325,
-            "YMax": 247
+            "YMax": 299
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/component-studio"
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
       }
     },
     {
-      "Instruction": "Typing 'Account' narrowed the component list from '41 of 53' to '5 of 53', confirming the search-narrows checkpoint. Next, click the 'Show filters' button (index 16) to expand the collapsible filter p",
-      "UrlBefore": "http://localhost:4200/app/component-studio",
+      "Instruction": "Typing 'Account' into 'Search components...' narrowed the list from '113 of 125' to '6 of 125'. That completes the 'search-narrows' checkpoint. Next, I will click the filter toggle button ([17] 'Show ",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -51,54 +74,150 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[1]/div[2]/button[1]",
           "BoundingBox": {
             "XMin": 14,
-            "YMin": 166,
+            "YMin": 218,
             "XMax": 49,
-            "YMax": 191
+            "YMax": 243
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/component-studio"
-      },
-      "CheckpointsSeen": [
-        "search-narrows"
-      ]
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+      }
     },
     {
-      "Instruction": "The filter panel is expanded and renders 'Favorites only', 'Show deprecated (12)', and category pill buttons. Next, I will toggle the 'Favorites only' checkbox (index 18) to confirm the component list",
-      "UrlBefore": "http://localhost:4200/app/component-studio",
+      "Instruction": "The filter panel is now expanded, showing 'Favorites only', 'Show deprecated (12)', and category pills. Following the feedback, I will first type a non-matching query ('zzz') into the 'Search componen",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "checkbox",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/div[1]/div[1]/div[1]/label[1]/input[1]",
+          "Role": "textbox",
+          "Name": "Search components...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[2]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 24,
-            "YMin": 290,
-            "XMax": 38,
-            "YMax": 304
+            "XMin": 14,
+            "YMin": 260,
+            "XMax": 325,
+            "YMax": 299
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/component-studio"
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+      }
+    },
+    {
+      "Instruction": "The filter panel is now expanded, showing 'Favorites only', 'Show deprecated (12)', and category pills. Following the feedback, I will first type a non-matching query ('zzz') into the 'Search componen",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Action": {
+        "Method": "keypress",
+        "Key": "ControlOrMeta+a"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The filter panel is now expanded, showing 'Favorites only', 'Show deprecated (12)', and category pills. Following the feedback, I will first type a non-matching query ('zzz') into the 'Search componen",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Action": {
+        "Method": "type",
+        "Text": "zzz"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Typing 'zzz' updated the count to '0 of 125' and displayed the 'No matching components' empty state, confirming the 'search-narrows' checkpoint. Now I will clear the search box and click the 'CRM' cat",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search components...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 14,
+            "YMin": 260,
+            "XMax": 325,
+            "YMax": 299
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+      }
+    },
+    {
+      "Instruction": "Typing 'zzz' updated the count to '0 of 125' and displayed the 'No matching components' empty state, confirming the 'search-narrows' checkpoint. Now I will clear the search box and click the 'CRM' cat",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Action": {
+        "Method": "keypress",
+        "Key": "ControlOrMeta+a"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Typing 'zzz' updated the count to '0 of 125' and displayed the 'No matching components' empty state, confirming the 'search-narrows' checkpoint. Now I will clear the search box and click the 'CRM' cat",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Backspace"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Typing 'zzz' updated the count to '0 of 125' and displayed the 'No matching components' empty state, confirming the 'search-narrows' checkpoint. Now I will clear the search box and click the 'CRM' cat",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "CRM\n34",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 14,
+            "YMin": 425,
+            "XMax": 88,
+            "YMax": 449
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/component-studio",
+      "UrlPattern": "http://localhost:4200/app/component-studio/Components",
       "Description": "final URL of the passing run"
     }
   ],
   "EndCheckpoints": [
-    "filter-panel"
+    "filter-panel",
+    "search-narrows"
   ]
 }

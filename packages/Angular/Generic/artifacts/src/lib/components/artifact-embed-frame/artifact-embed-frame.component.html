@@ -1,5 +1,6 @@
 <div
   class="mj-embed-frame"
+  [class.mj-embed-frame--slot]="IsSlideSlot"
   [class.mj-embed-frame--compact]="Compact"
   [class.mj-embed-frame--snapshot]="EffectiveDisplayMode === 'snapshot'"
   [class.mj-embed-frame--presentation]="PresentationMode"
@@ -134,7 +135,8 @@
 
   <div
     class="mj-embed-frame__body"
-    [style.min-height.px]="EffectiveDisplayMode === 'card' ? 88 : EffectiveHeightPx"
+    [style.min-height.px]="IsSlideSlot ? 0 : EffectiveDisplayMode === 'card' ? 88 : EffectiveHeightPx"
+    [style.height.px]="IsSlideSlot ? EffectiveHeightPx : null"
   >
     @if (CycleBlocked || DepthBlocked) {
       <div class="mj-embed-frame__callout mj-embed-frame__callout--warning" data-testid="embed-cycle-guard" role="alert">
@@ -362,6 +364,7 @@
         <mj-react-component
           [Provider]="ProviderToUse"
           [component]="ResolvedComponentSpec"
+          [ComponentProps]="EffectiveComponentProps"
           (OpenEntityRecord)="OnReactOpenEntityRecord($event)"
         ></mj-react-component>
       </div>

@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
     BaseEntity,
-    CompositeKey,
     EntityFieldInfo,
     EntityInfo,
-    EntityPermissionType,
+    type AuthorizationInfo,
     type IMetadataProvider,
     type RemoteOpProgress,
     type RemoteOpServerContext,
     UserInfo,
 } from '@memberjunction/core';
+import { BULK_EDIT_AUTH_NAMES } from '@memberjunction/core';
 import {
     ENTITY_BULK_UPDATE_FIELD_KEY,
     MAX_REMOTE_BULK_UPDATE_RECORDS,
@@ -19,6 +19,26 @@ import {
     EntityBulkUpdateFieldServerOperation,
     LoadEntityBulkUpdateFieldOperation,
 } from '../operations/EntityBulkUpdateFieldOperation.js';
+
+function makeAuth(id: string, name: string, allowed: boolean, parentId: string | null = null): AuthorizationInfo {
+    return {
+        ID: id,
+        Name: name,
+        ParentID: parentId,
+        IsActive: true,
+        UserCanExecute: () => allowed,
+    } as unknown as AuthorizationInfo;
+}
+
+function makeBulkAuthorizations(allowQuick = true, allowHighVolume = false): AuthorizationInfo[] {
+    return [
+        makeAuth('auth-bulk-root', BULK_EDIT_AUTH_NAMES.Root, false),
+        makeAuth('auth-bulk-quick', BULK_EDIT_AUTH_NAMES.Quick, allowQuick, 'auth-bulk-root'),
+        makeAuth('auth-bulk-rules', BULK_EDIT_AUTH_NAMES.RulesAndFormulas, false, 'auth-bulk-root'),
+        makeAuth('auth-bulk-ai', BULK_EDIT_AUTH_NAMES.AiRules, false, 'auth-bulk-root'),
+        makeAuth('auth-bulk-hv', BULK_EDIT_AUTH_NAMES.HighVolume, allowHighVolume, 'auth-bulk-root'),
+    ];
+}
 
 function makeField(overrides: Partial<EntityFieldInfo> & { Name: string }): EntityFieldInfo {
     return {
@@ -69,8 +89,9 @@ function makeUser(overrides: Partial<UserInfo> = {}): UserInfo {
         Name: 'Amith',
         IsActive: true,
         IsMagicLinkAnonymous: false,
+        UserRoles: [{ RoleID: 'role-ui' }],
         ...overrides,
-    } as UserInfo;
+    } as unknown as UserInfo;
 }
 
 function makeMockRecordEntity(opts: {
@@ -136,10 +157,16 @@ describe('EntityBulkUpdateFieldServerOperation', () => {
         })).toEqual([]);
     });
 
-    it('fails closed in Authorize for guest, magic-link, empty keys, and oversized payloads', async () => {
+    it('fails closed in Authorize for missing Bulk Edit: Quick auth, guest, magic-link, empty keys, and oversized payloads', async () => {
         const op = new EntityBulkUpdateFieldServerOperation();
-        const authorize = (input: BulkUpdateEntityFieldInput, user: UserInfo) =>
-            (op as unknown as { Authorize: (i: BulkUpdateEntityFieldInput, u: UserInfo) => Promise<boolean> }).Authorize(input, user);
+        const authorize = (input: BulkUpdateEntityFieldInput, user: UserInfo, allowQuick = true) =>
+            (op as unknown as {
+                Authorize: (i: BulkUpdateEntityFieldInput, u: UserInfo, ctx?: RemoteOpServerContext) => Promise<boolean>;
+            }).Authorize(input, user, {
+                provider: { Authorizations: makeBulkAuthorizations(allowQuick) } as unknown as IMetadataProvider,
+                user,
+                emitProgress: () => undefined,
+            });
 
         const validInput: BulkUpdateEntityFieldInput = {
             EntityName: 'MJ_BizApps_Common: People',
@@ -148,14 +175,16 @@ describe('EntityBulkUpdateFieldServerOperation', () => {
             NewValue: 'Dubois-y',
         };
 
-        expect(await authorize(validInput, makeUser())).toBe(true);
-        expect(await authorize(validInput, makeUser({ IsMagicLinkAnonymous: true }))).toBe(false);
-        expect(await authorize(validInput, makeUser({ IsActive: false }))).toBe(false);
-        expect(await authorize({ ...validInput, RecordKeys: [] }, makeUser())).toBe(false);
+        expect(await authorize(validInput, makeUser(), true)).toBe(true);
+        expect(await authorize(validInput, makeUser(), false)).toBe(false);
+        expect(await authorize(validInput, makeUser({ IsMagicLinkAnonymous: true }), true)).toBe(false);
+        expect(await authorize(validInput, makeUser({ IsActive: false }), true)).toBe(false);
+        expect(await authorize({ ...validInput, RecordKeys: [] }, makeUser(), true)).toBe(false);
         expect(
             await authorize(
                 { ...validInput, RecordKeys: Array.from({ length: MAX_REMOTE_BULK_UPDATE_RECORDS + 1 }, (_, i) => `ID|${i}`) },
                 makeUser(),
+                true,
             ),
         ).toBe(false);
     });
@@ -168,6 +197,7 @@ describe('EntityBulkUpdateFieldServerOperation', () => {
         const createdEntities: Array<ReturnType<typeof makeMockRecordEntity>> = [];
 
         const provider = {
+            Authorizations: makeBulkAuthorizations(true),
             EntityByName: vi.fn().mockReturnValue(entityInfo),
             CreateTransactionGroup: vi.fn().mockResolvedValue({ Submit: submitSpy }),
             GetEntityObject: vi.fn().mockImplementation(async () => {
@@ -219,10 +249,10 @@ describe('EntityBulkUpdateFieldServerOperation', () => {
         const op = new EntityBulkUpdateFieldServerOperation();
         const user = makeUser();
 
-        // 1. FLS update denial
         const flsEntity = makeEntityInfo({ deniedUpdate: ['SecretSalary'] });
         const getObjSpy = vi.fn();
         const flsProvider = {
+            Authorizations: makeBulkAuthorizations(true),
             EntityByName: vi.fn().mockReturnValue(flsEntity),
             GetEntityObject: getObjSpy,
         } as unknown as IMetadataProvider;
@@ -240,11 +270,11 @@ describe('EntityBulkUpdateFieldServerOperation', () => {
         expect(flsOut.Output?.UpdatedCount).toBe(0);
         expect(getObjSpy).not.toHaveBeenCalled();
 
-        // 2. RLS denial on 2nd of 3 rows commits the 2 permitted rows and reports the denied key
         const entityInfo = makeEntityInfo();
         let loadIndex = 0;
         const submitSpy = vi.fn().mockResolvedValue(true);
         const rlsProvider = {
+            Authorizations: makeBulkAuthorizations(true),
             EntityByName: vi.fn().mockReturnValue(entityInfo),
             CreateTransactionGroup: vi.fn().mockResolvedValue({ Submit: submitSpy }),
             GetEntityObject: vi.fn().mockImplementation(async () => {

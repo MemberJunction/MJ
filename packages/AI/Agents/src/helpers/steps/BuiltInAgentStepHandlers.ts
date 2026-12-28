@@ -345,7 +345,18 @@ export class ChatStepHandler extends BaseAgentStepHandler {
         agentRun: MJAIAgentRunEntityExtended,
         currentStep: MJAIAgentRunStepEntityExtended
     ): Promise<BaseAgentNextStep<P>> {
-        return ctx.Hooks.ValidateChatNextStep<P>(params, nextStep, currentPayload, agentRun, currentStep);
+        // When open sub-agent consults are pending (e.g. via a relationship-level
+        // ChatHandlingOption='Consult'), pass 'Consult' so the parent's own
+        // Failed/Retry/Success ChatHandlingOption does not block escalation.
+        const overrideOption = ctx.OpenSubAgentConsults.size > 0 ? 'Consult' : undefined;
+        return ctx.Hooks.ValidateChatNextStep<P>(
+            params,
+            nextStep,
+            currentPayload,
+            agentRun,
+            currentStep,
+            overrideOption
+        );
     }
 
     public override async Execute<P>(

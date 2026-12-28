@@ -9,12 +9,13 @@ import { ExportServiceModule } from '@memberjunction/ng-export-service';
 import { ListManagementModule } from '@memberjunction/ng-list-management';
 import { RecordChangesModule } from '@memberjunction/ng-record-changes';
 import { RecordMergeModule } from '@memberjunction/ng-record-merge';
-import { MjSlidePanelComponent, MJSplitPaneComponent, MJButtonDirective, MJAccordionModule, MJEmptyStateComponent, MJAlertComponent, MJDialogComponent, MJDialogActionsComponent, MJViewToggleComponent, MJDropdownComponent, MJComboboxComponent, MJSwitchComponent, MJDatepickerComponent, MJNumericInputComponent } from '@memberjunction/ng-ui-components';
+import { MjSlidePanelComponent, MJSplitPaneComponent, MJButtonDirective, MJAccordionModule, MJEmptyStateComponent, MJAlertComponent, MJDialogComponent, MJDialogActionsComponent, MJViewToggleComponent, MJDropdownComponent, MJComboboxComponent, MJSwitchComponent, MJDatepickerComponent, MJNumericInputComponent, MJFilterPopoverComponent, MJAppliedFiltersComponent } from '@memberjunction/ng-ui-components';
 import { GridContextMenuComponent } from './lib/entity-data-grid/grid-context-menu/grid-context-menu.component';
 import { MjGridFkCellEditorComponent } from './lib/entity-data-grid/grid-fk-cell-editor/grid-fk-cell-editor.component';
 import { MjGridFkPickerComponent } from './lib/entity-data-grid/grid-fk-picker/grid-fk-picker.component';
 import { GridBulkActionBarComponent } from './lib/entity-data-grid/grid-bulk-action-bar/grid-bulk-action-bar.component';
 import { GridBulkEditDialogComponent } from './lib/entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
+import { GridBulkEditStudioComponent } from './lib/entity-data-grid/grid-bulk-edit-studio/grid-bulk-edit-studio.component';
 import { FilterBuilderModule } from '@memberjunction/ng-filter-builder';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
 import { MJDataViewerComponent, MasterDetailPropSheetComponent } from '@memberjunction/ng-data-viewer';
@@ -142,6 +143,7 @@ LoadEntityActionUX();
     MjGridFkPickerComponent,
     GridBulkActionBarComponent,
     GridBulkEditDialogComponent,
+    GridBulkEditStudioComponent,
     MJDialogComponent,
     MJDialogActionsComponent,
     MJButtonDirective,
@@ -154,6 +156,8 @@ LoadEntityActionUX();
     MJSwitchComponent,
     MJDatepickerComponent,
     MJNumericInputComponent,
+    MJFilterPopoverComponent,
+    MJAppliedFiltersComponent,
     FilterBuilderModule,
     CodeEditorModule,
     MJDataViewerComponent,
@@ -175,6 +179,7 @@ LoadEntityActionUX();
     MjGridFkPickerComponent,
     GridBulkActionBarComponent,
     GridBulkEditDialogComponent,
+    GridBulkEditStudioComponent,
     ViewConfigPanelComponent,
     ViewPropertiesEditorComponent,
     AggregatePanelComponent,

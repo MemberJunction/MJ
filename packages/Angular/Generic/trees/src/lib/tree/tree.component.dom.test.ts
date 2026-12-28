@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { AgentComponentDirectory } from '@memberjunction/ui-primitives-core/angular';
 import { CommonModule } from '@angular/common';
@@ -336,6 +336,65 @@ describe('TreeComponent (DOM)', () => {
         },
       });
       expect(hasClass(fixture, '.tree-container', 'tree-container--loading')).toBe(true);
+    });
+  });
+
+  describe('ExpandToNode / ExpandToNodes', () => {
+    /** Point the component's node lookup at the given nodes, as a load would. */
+    const withNodeMap = (i: TreeComponent, nodes: TreeNode[]): void => {
+      (i as unknown as { nodeMap: Map<string, TreeNode> }).nodeMap = new Map(nodes.map(n => [n.ID, n]));
+    };
+    const cdrOf = (i: TreeComponent) => (i as unknown as { cdr: { detectChanges(): void } }).cdr;
+
+    it('returns on a parent cycle instead of looping, expanding each ancestor once', () => {
+      const fixture = renderTree();
+      const i = fixture.componentInstance;
+      const a = branch({ ID: 'a', ParentID: 'b' });
+      const b = branch({ ID: 'b', ParentID: 'a' });
+      const c = leaf({ ID: 'c', ParentID: 'a' });
+      withNodeMap(i, [a, b, c]);
+
+      expect(i.ExpandToNode('c')).toBe(c);
+      expect(a.Expanded).toBe(true);
+      expect(b.Expanded).toBe(true);
+    });
+
+    it('expands many matches with one change-detection pass', () => {
+      const fixture = renderTree();
+      const i = fixture.componentInstance;
+      const root = branch({ ID: 'root' });
+      const mid = branch({ ID: 'mid', ParentID: 'root' });
+      const leaves = [1, 2, 3].map(n => leaf({ ID: `l${n}`, ParentID: 'mid' }));
+      withNodeMap(i, [root, mid, ...leaves]);
+      const detect = vi.spyOn(cdrOf(i), 'detectChanges');
+
+      const found = i.ExpandToNodes(['l1', 'l2', 'missing', 'l3']);
+
+      expect(found.map(n => n.ID)).toEqual(['l1', 'l2', 'l3']);
+      expect(root.Expanded && mid.Expanded).toBe(true);
+      expect(detect).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves change detection to the caller when asked, while still syncing tree view expanded IDs', () => {
+      const fixture = renderTree();
+      const i = fixture.componentInstance;
+      const root = branch({ ID: 'root' });
+      const x = leaf({ ID: 'x', ParentID: 'root' });
+      root.Children = [x];
+      i.Nodes = [root];
+      withNodeMap(i, [root, x]);
+      const detect = vi.spyOn(cdrOf(i), 'detectChanges');
+
+      i.ExpandToNodes(['x'], false);
+      expect(i.EffectiveExpandedViewIDs).toContain('root');
+
+      root.Expanded = false;
+      (i as unknown as { syncTreeViewInputs(): void }).syncTreeViewInputs();
+      expect(i.EffectiveExpandedViewIDs).not.toContain('root');
+
+      i.ExpandToNode('x', false);
+      expect(i.EffectiveExpandedViewIDs).toContain('root');
+      expect(detect).not.toHaveBeenCalled();
     });
   });
 });

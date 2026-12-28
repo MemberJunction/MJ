@@ -6,6 +6,7 @@ import { Component } from '@angular/core';
 import { EntityInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import type { MJUserViewEntityExtended, MJViewTypeEntity } from '@memberjunction/core-entities';
+import { GridViewType } from '../view-types/descriptors/grid-view-type';
 import { ViewTypeEngine } from '../view-types';
 import { MJGlobal } from '@memberjunction/global';
 import { createFakeProvider, renderComponentFixture, query, queryAll, capture } from '@memberjunction/ng-test-utils';
@@ -86,6 +87,36 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     expect(JSON.stringify(state)).not.toContain('private search');
     fixture.destroy();
     expect((await directory.Dispatch({ operation: 'describe' })).Data?.Components).toEqual([]);
+  });
+
+  it('opens the Excel export dialog from the view selector when the unified Grid resolves', async () => {
+    vi.spyOn(ViewSelectorComponent.prototype, 'LoadViews').mockResolvedValue(undefined);
+    const fixture = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: { Entity: makeEntity(), Provider: createFakeProvider() },
+    });
+    const workspace = fixture.componentInstance;
+    const viewer = workspace.InnerEntityViewerRef!;
+    const grid = new GridViewType();
+    viewer.ActiveDynamicOption = {
+      key: grid.Name, label: grid.DisplayName, icon: grid.Icon, mode: null,
+      descriptor: grid, isDynamic: true, viewTypeId: 'grid',
+    };
+    const rows = [{ ID: '1', Name: 'Ada' }];
+    const fetchRows = vi.spyOn(viewer, 'FetchAllRowsForExport').mockResolvedValue(rows);
+    viewer.ActiveViewTypeResolved.emit();
+    fixture.detectChanges();
+
+    const host: HTMLElement = fixture.nativeElement;
+    const button = host.querySelector<HTMLButtonElement>('.vs-export-btn');
+    expect(button).toBeTruthy();
+    button!.click();
+    await Promise.resolve();
+    expect(fetchRows).toHaveBeenCalledOnce();
+    expect(workspace.ShowExportDialog).toBe(true);
+    expect(workspace.ExportDialogConfig).toMatchObject({
+      data: rows, defaultFormat: 'excel', availableFormats: ['excel', 'csv', 'json'],
+    });
   });
 
   it('pages only permitted saved views and rejects switching while drafts or saves are pending', async () => {

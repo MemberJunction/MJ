@@ -159,7 +159,7 @@ describe('MJMLOutputBindingEntityServer â€” a binding must agree with its modelâ
     expect(await messages(new RecordingProvider([]))).toEqual([['ModelID', `ML Model ${MODEL_ID} does not exist, so the binding cannot be checked against its semantics`]]);
     expect(await messages(new RecordingProvider([c3Model], true))).toEqual([['ModelID', `Reading ML Model ${MODEL_ID} failed: connection lost`]]);
     expect(await messages(new RecordingProvider([{ ID: MODEL_ID, OutputSemantics: '{"task":{"kind":"sideways"}}' }]))).toEqual([
-      ['ModelID', `ML Model ${MODEL_ID}'s OutputSemantics does not parse: TaskType kind "sideways" is not one of binary, multiclass, continuous, count, non-negative, forecast`],
+      ['ModelID', `ML Model ${MODEL_ID}'s OutputSemantics does not parse: TaskType kind "sideways" is not one of binary, multiclass, continuous, count, non-negative, forecast, quantile`],
     ]);
   });
   it('refuses on a provider that is not a metadata provider, never reaching for the global one', async () => {

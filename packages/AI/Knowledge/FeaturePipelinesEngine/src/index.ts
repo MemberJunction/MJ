@@ -8,6 +8,7 @@
 import { RegisterInferRecordProcessor } from './startup/FeaturePipelineStartup';
 
 export * from './processors/InferProcessor';
+export * from './processors/FeaturePipelinePIIScrubber';
 export * from './processors/FeaturePipelineEscalation';
 export * from './processors/FeaturePipelineHumanValueGuard';
 export * from './processors/FeaturePipelineErrors';

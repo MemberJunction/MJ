@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { InMemoryLocalStorageProvider, UserInfo } from '@memberjunction/core';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
+import { PostgreSQLDataProvider } from '@memberjunction/postgresql-dataprovider';
 import { IntegrationCheckRegistry, IsCheckSkip, InstrumentedLocalStorageProvider } from '@memberjunction/testing-integration';
 import type { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
 // Side effect: evaluates EVERY checks module so the auto-derived guard at the bottom of this
@@ -186,6 +187,7 @@ import { CredentialUsageStampChecks } from '../checks/credential-usage-stamps.ch
 import { EvalTrialsParetoCalibrationChecks } from '../checks/eval-trials-pareto-calibration.checks';
 import { EvalArchitectChecks } from '../checks/eval-architect.checks';
 import { HarborSubstrateDriverChecks } from '../checks/harbor-substrate-driver.checks';
+import { WorkflowArtifactStudioChecks } from '../checks/workflow-artifact-studio.checks';
 import { GraphQLResolverPenItChecks } from '../checks/graphql-resolver-pen-it.checks';
 import { GraphQLWireAuthWsPenItChecks } from '../checks/graphql-wire-auth-ws-pen-it.checks';
 import { GraphQLFlsSqliXssPenItChecks } from '../checks/graphql-fls-sqli-xss-pen-it.checks';
@@ -193,11 +195,9 @@ import { GraphQLFlsSqliXssPenItChecks } from '../checks/graphql-fls-sqli-xss-pen
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
 /**
- * A real, unconnected check context: an unconfigured client provider (no global singleton), a user on it and an
- * in-memory instrumented cache. Enough for a lifecycle that reads nothing from it.
+ * An unconnected provider, a user on it and an in-memory instrumented cache.
  */
-function lifecycleContext(): IntegrationCheckContext {
-    const provider = new GraphQLDataProvider(true);
+function lifecycleContext(provider: IntegrationCheckContext['Provider'] = new GraphQLDataProvider(true)): IntegrationCheckContext {
     return {
         User: new UserInfo(provider, { ID: '00000000-0000-4000-8000-000000000161', Name: 'lifecycle test user' }),
         Provider: provider,
@@ -441,6 +441,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['eval-trials-pareto-calibration', EvalTrialsParetoCalibrationChecks, 6], // TPC1-TPC6 bounded TrialScheduler, budget/abort guard, ParallelParent cost projection, 2D/3D Pareto frontier, DecisionJudge calibration, and TestRun ConfigurationObject round-trip (IT247)
         ['eval-architect', EvalArchitectChecks, 6], // EA1-EA6 .mjdiag adapter & PII scrubbing, held-out split enforcement, atomic BoundApprovalRequest claim, EvalArchitectOrchestrator, synthesizer quarantine, and entity metadata round-trip (IT248)
         ['harbor-substrate-driver', HarborSubstrateDriverChecks, 6], // HSD1-HSD6 HarborTaskDriver strictly over SubstrateSandboxProvider, fail-closed isolation invariants, separate clean verifier sandbox, zero local fallback, secret stripping, guaranteed Finalize cleanup, and actor-collision rejection (IT249)
+        ['workflow-artifact-studio', WorkflowArtifactStudioChecks, 3], // WAS1-WAS3 draft tools, preview isolation and publication guards (IT250)
         ['graphql-resolver-pen-it', GraphQLResolverPenItChecks, 4], // GR1-GR4 GraphQL Resolver Auth & IDOR Matrix (IT-MJ-0351)
         ['graphql-wire-auth-ws-pen-it', GraphQLWireAuthWsPenItChecks, 4], // WA1-WA4 Live-Wire HTTP/WS JWT & Subscription Isolation Pen-IT (IT-MJ-0352)
         ['graphql-fls-sqli-xss-pen-it', GraphQLFlsSqliXssPenItChecks, 5], // FS1-FS5 FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT (IT-MJ-0353)
@@ -862,6 +863,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'widget-guest-isolation': 6,
         'work-bus-core': 10,
         'work-queue-runtime': 24,
+        'workflow-artifact-studio': 3,
         'workflow-demo-agents': 5,
     };
 
@@ -886,7 +888,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(364);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(365);
     });
 });
 
@@ -1680,11 +1682,6 @@ describe('skip allowlist', () => {
         'task-graph-security.TGS7',
         'task-graph-security.TGS8',
         'task-graph-security.TGS9',
-        'transaction-groups-batched.TGB1',
-        'transaction-groups-batched.TGB2',
-        'transaction-groups-batched.TGB3',
-        'transaction-groups-batched.TGB4',
-        'transaction-groups-batched.TGB5',
         'user-elevation.UE4',
     ];
 
@@ -1702,14 +1699,24 @@ describe('skip allowlist', () => {
         expect(invalidTransports).toEqual([]);
     });
 
-    it.each(['TX28', 'TX29', 'TX30'])('task-graph-execution.%s skips on PostgreSQL before it writes anything, and may', async (check) => {
+    it.each([
+        'task-graph-execution.TX28',
+        'task-graph-execution.TX29',
+        'task-graph-execution.TX30',
+        'content-vectorization.CV9',
+        'content-vectorization.CV10',
+        'transaction-groups-batched.TGB1',
+        'transaction-groups-batched.TGB2',
+        'transaction-groups-batched.TGB3',
+        'transaction-groups-batched.TGB4',
+        'transaction-groups-batched.TGB5',
+    ])('%s skips as not applicable on PostgreSQL before writing any data', async (id) => {
         const reg = IntegrationCheckRegistry.Instance;
-        const id = `task-graph-execution.${check}`;
-        // Only the platform is there to read, so a check that went on to do its work would fail differently.
-        const ctx = { Provider: { PlatformKey: 'postgresql' } } as unknown as IntegrationCheckContext;
+        // Run past the mutation gate with a PostgreSQL provider and no SQL Server fixture pool.
+        const ctx = lifecycleContext(new PostgreSQLDataProvider());
         const outcome = await reg.Get(id)!.Fn(ctx).then(() => 'passed', (e: Error) => e);
         expect(IsCheckSkip(outcome), String(outcome)).toBe(true);
-        expect(reg.GetAllowedSkip(id)?.Gate).toBe('not-applicable');
+        expect(reg.GetAllowedSkip(id, 'server')?.Gate).toBe('not-applicable');
     });
 
     it('pins every RequiresMutation check whose body calls SkipCheck without a SKIP_ALLOWLIST entry (PR-vs-nightly asymmetry guard)', () => {

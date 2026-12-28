@@ -18,19 +18,27 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@memberjunction/record-preview-core": "6.3.0-edge.7",
+    "@memberjunction/record-preview-react": "6.3.0-edge.7",
     "@fortawesome/fontawesome-free": "6.7.2",
+    "@memberjunction/connected-accounts-core": "6.3.0-edge.7",
+    "@memberjunction/connected-accounts-react": "6.3.0-edge.7",
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
     "@memberjunction/display-core": "6.3.0-edge.7",
     "@memberjunction/display-react": "6.3.0-edge.7",
+    "@memberjunction/forms-core": "6.3.0-edge.7",
+    "@memberjunction/forms-react": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.7",
+    "@memberjunction/html-editor-core": "6.3.0-edge.7",
+    "@memberjunction/html-editor-react": "6.3.0-edge.7",
+    "@memberjunction/inbox-core": "6.3.0-edge.7",
+    "@memberjunction/inbox-react": "6.3.0-edge.7",
     "@memberjunction/ui-primitives-core": "6.3.0-edge.7",
     "@memberjunction/viewing-core": "6.3.0-edge.7",
     "react": "19.1.0",
-    "react-dom": "19.1.0",
-    "@memberjunction/forms-core": "6.3.0-edge.7",
-    "@memberjunction/forms-react": "6.3.0-edge.7"
+    "react-dom": "19.1.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.1",

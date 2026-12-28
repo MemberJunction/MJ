@@ -108,6 +108,8 @@
     "@memberjunction/health": "6.3.0-edge.7",
     "@memberjunction/integration-engine": "6.3.0-edge.7",
     "@memberjunction/meeting-providers": "6.3.0-edge.7",
+    "@memberjunction/pii-protection": "6.3.0-edge.7",
+    "@memberjunction/pii-protection-mj": "6.3.0-edge.7",
     "@memberjunction/predictive-studio": "6.3.0-edge.7",
     "@memberjunction/queue": "6.3.0-edge.7",
     "@memberjunction/react-linter": "6.3.0-edge.7",

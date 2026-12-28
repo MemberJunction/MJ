@@ -4,13 +4,15 @@ import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, AfterViewIni
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { Subject, Subscription } from 'rxjs';
 import { debounceTime, distinctUntilChanged, takeUntil } from 'rxjs/operators';
-import { AggregateValue, EntityInfo, EntityFieldInfo, RunView, RunViewParams, type RunViewResult, LogError, ViewPropertyValues, ViewPropertyValuesKey, UserViewRequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type PlatformSQL, IsPlatformSQL } from '@memberjunction/core';
+import { AggregateValue, EntityInfo, EntityFieldInfo, type IMetadataProvider, RunView, RunViewParams, type RunViewResult, LogError, ViewPropertyValues, ViewPropertyValuesKey, UserViewRequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type PlatformSQL, IsPlatformSQL } from '@memberjunction/core';
+import { BULK_EDIT_AUTH_NAMES } from '@memberjunction/core';
 import { ExportColumn } from '@memberjunction/export-engine';
 import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { GeoDataEngine, MJUserViewEntityExtended, MJUserViewEntity_IGridAggregate as ViewGridAggregate, UserInfoEngine } from '@memberjunction/core-entities';
 import type { DisplayRecord, IDisplayConfiguration } from '@memberjunction/display-core';
 import type { MapGeoResolver } from '@memberjunction/display-core/dom';
 import { BuildCompositeKey, BuildPkString, NormalizeViewTypeConfigs, ViewerQueryPlanner, type ExtendedCompositeFilterDescriptor, type BulkFieldEditResult, type GridDensityMode, type GridMutationProvider, type IMJDatasetSchema, type ViewingRecord } from '@memberjunction/viewing-core';
+import { BulkEditAuthPolicy, type BulkExecuteFieldRulesOutput } from '@memberjunction/viewing-core';
 import type { EntityViewDataSource } from '@memberjunction/viewing-core/datasources';
 import {
   MJDataViewerComponent,
@@ -2307,29 +2309,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     return renderer.GetExportColumns();
   }
 
-  /**
-   * Whether the ACTIVE view type provides its own export UI. Today only the Grid does (it has an
-   * in-toolbar Export button); Cards, Map and Timeline do not. Hosts use this to decide whether to
-   * render a FALLBACK export affordance for the view types that lack one — so those keep export,
-   * without a duplicate button on the grid.
-   *
-   * This reads the view type's DESCRIPTOR ({@link IViewTypeDescriptor.ProvidesOwnExport}), which is
-   * resolved synchronously the moment the active view type changes — NOT the mounted renderer
-   * instance, which lags a change-detection tick behind (reading the instance made the flag stale on
-   * the grid, so the fallback button wrongly appeared there).
-   */
+  /** Wait for resolution, then let the active descriptor decide if the workspace should offer Export. */
   public get ActiveViewTypeHasOwnExport(): boolean {
     const opt = this.ActiveDynamicOption;
-    if (!opt) {
-      // Before ViewTypeEngine finishes initial resolution, no renderer is mounted yet and Grid is
-      // the default view type; return true so hosts don't flash a duplicate fallback Export button
-      // ahead of ActiveViewTypeResolved.
-      return true;
-    }
-    // Primary signal: the descriptor's declarative capability flag. Belt-and-suspenders: also match
-    // the grid's stable DriverClass key, in case a descriptor was resolved via the hardcoded fallback
-    // path (un-seeded MJ: View Types) as a shape that didn't carry the flag.
-    return opt.descriptor?.ProvidesOwnExport === true || opt.key === 'GridViewType';
+    return !opt || opt.descriptor?.ProvidesOwnExport === true;
   }
 
   // ========================================
@@ -3923,6 +3906,24 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     return Boolean(entity && user && entity.GetUserPermisions(user).CanUpdate);
   }
 
+  public get CanBulkEditEntity(): boolean {
+    const entity = this.EffectiveEntity;
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!entity || !user) return false;
+    const auths = this.ProviderToUse?.Authorizations;
+    if (
+      Array.isArray(auths) &&
+      auths.some(
+        (a) =>
+          a.Name.toLowerCase() === BULK_EDIT_AUTH_NAMES.Quick.toLowerCase() ||
+          a.Name.toLowerCase() === BULK_EDIT_AUTH_NAMES.Root.toLowerCase(),
+      )
+    ) {
+      return BulkEditAuthPolicy.ResolveCapabilities(entity, user, this.ProviderToUse).CanQuickEdit;
+    }
+    return this.CanUpdateEntity;
+  }
+
   public get CanDeleteEntity(): boolean {
     const entity = this.EffectiveEntity;
     const user = this.ProviderToUse?.CurrentUser;
@@ -3996,8 +3997,8 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     return raw ?? this.EffectiveConfig.gridDensity ?? 'comfortable';
   }
 
-  public get MutationProvider(): GridMutationProvider | null {
-    return this.ProviderToUse ?? null;
+  public get MutationProvider(): (GridMutationProvider & IMetadataProvider) | null {
+    return (this.ProviderToUse as (GridMutationProvider & IMetadataProvider) | null) ?? null;
   }
 
   public SetGridDensity(density: GridDensityMode): void {
@@ -4010,16 +4011,17 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   }
 
   public OnBulkEditRequested(): void {
-    if (!this.CanUpdateEntity || this.SelectedDisplayRecords.length === 0) return;
+    if (!this.CanBulkEditEntity || this.SelectedDisplayRecords.length === 0) return;
     this.ShowBulkEditDialog = true;
     this.cdr.markForCheck();
   }
 
-  public OnBulkEditCompleted(result: BulkFieldEditResult): void {
+  public OnBulkEditCompleted(result: BulkExecuteFieldRulesOutput | BulkFieldEditResult): void {
     this.ShowBulkEditDialog = false;
-    if (result.updatedCount > 0) {
+    const updatedCount = 'UpdatedCount' in result ? result.UpdatedCount : result.updatedCount;
+    if (updatedCount > 0) {
       MJNotificationService.Instance.CreateSimpleNotification(
-        `Updated ${result.updatedCount} record${result.updatedCount === 1 ? '' : 's'}.`,
+        `Updated ${updatedCount} record${updatedCount === 1 ? '' : 's'}.`,
         'success',
         3000,
       );
@@ -4038,7 +4040,8 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     const displayNames: string[] = [];
     const nameField = entity.NameField?.Name;
     for (const r of selected) {
-      const key = BuildPkString(r as ViewingRecord, entity);
+      // ListDetail.RecordID must cast to the single PK type. Only composite keys need the field names.
+      const key = BuildCompositeKey(r, entity).ToCompactURLSegment();
       if (!key) continue;
       keys.push(key);
       const rawName = nameField ? r[nameField] : undefined;

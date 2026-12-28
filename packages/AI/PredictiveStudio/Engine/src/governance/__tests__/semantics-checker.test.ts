@@ -38,7 +38,7 @@ describe('SemanticsChecker.Run', () => {
     const absent = SemanticsChecker.Run({ ID: MODEL_ID, OutputSemantics: null }, StoredRows(c3));
     expect(absent).toMatchObject({ Semantics: null, Result: { Status: 'failed', Mismatches: [expect.stringMatching(/^OutputSemantics: /)] } });
     const unparseable = SemanticsChecker.Run({ ID: MODEL_ID, OutputSemantics: '{"task":{"kind":"sideways"}}' }, []);
-    expect(unparseable.Result).toEqual({ Status: 'failed', Mismatches: ['OutputSemantics: TaskType kind "sideways" is not one of binary, multiclass, continuous, count, non-negative, forecast'] });
+    expect(unparseable.Result).toEqual({ Status: 'failed', Mismatches: ['OutputSemantics: TaskType kind "sideways" is not one of binary, multiclass, continuous, count, non-negative, forecast, quantile'] });
   });
 });
 

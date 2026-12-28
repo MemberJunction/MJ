@@ -1,0 +1,673 @@
+/**
+ * L1 Vanilla DOM Controller #5: `MJInboxChannelRegistryController`.
+ * Renders Connected Accounts & `@RegisterClass(BaseInboxChannelProvider)` Plugins modal,
+ * direct navigation CTA to `My Connected Accounts`, and live downstream plugin registration tab.
+ */
+
+import { OpenConnectedAccountsRequestedEventArgs } from '../events/inbox-events.js';
+import type {
+  InboxAccountFolderModel,
+  InboxAccountFoldersResult,
+  InboxAccountModel,
+  InboxChannelTypeModel,
+  InboxSyncAccountResult,
+  InboxUpdateAccountSyncPolicyRequest,
+  InboxUpdateAccountSyncPolicyResult,
+} from '../types/inbox-models.js';
+import {
+  ClearEl,
+  CreateBtn,
+  CreateEl,
+  InboxDomListenerBag,
+  InboxIdsEqual,
+} from './dom-helpers.js';
+
+/** Configuration passed into {@link MJInboxChannelRegistryController}. */
+export interface InboxChannelRegistryControllerOptions {
+  IsOpen: boolean;
+  ChannelTypes: InboxChannelTypeModel[];
+  Accounts: InboxAccountModel[];
+  OnClose?: () => void;
+  OnSyncAccount?: (accountID: string) => Promise<InboxSyncAccountResult | void> | void;
+  OnListAccountFolders?: (accountID: string) => Promise<InboxAccountFoldersResult>;
+  OnUpdateAccountSyncPolicy?: (
+    request: InboxUpdateAccountSyncPolicyRequest,
+  ) => Promise<InboxUpdateAccountSyncPolicyResult>;
+  OnOpenConnectedAccounts?: (args: OpenConnectedAccountsRequestedEventArgs) => void;
+  /**
+   * Optional host handler for registering a downstream channel plugin.
+   * When omitted, the "+ Register Downstream Plugin" tab is hidden so the UI never fakes
+   * an unpersisted registration that vanishes on refresh.
+   */
+  OnRegisterDownstreamPlugin?: (
+    plugin: InboxChannelTypeModel,
+  ) => Promise<{ Success: boolean; Plugin?: InboxChannelTypeModel; ErrorMessage?: string } | void> | void;
+}
+
+/** Standalone L1 Vanilla DOM Connected Accounts & Channel Plugin Registry modal controller. */
+export class MJInboxChannelRegistryController {
+  private container: HTMLElement | null = null;
+  private options: InboxChannelRegistryControllerOptions;
+  private readonly listeners = new InboxDomListenerBag();
+  private activeTab: 'active' | 'register' = 'active';
+  private draftDisplayName = '';
+  private draftDriverClass = '';
+  private draftAuthMode = 'NativeMJAuth';
+  private registerError: string | null = null;
+  private folderAnchor: HTMLElement | null = null;
+  private openFoldersAccountId: string | null = null;
+  private loadingFoldersAccountId: string | null = null;
+  private savingAccountIds = new Set<string>();
+  private syncingAccountIds = new Set<string>();
+  private foldersByAccountId = new Map<string, InboxAccountFolderModel[]>();
+  private draftFoldersByAccountId = new Map<string, Set<string>>();
+  private folderErrorByAccountId = new Map<string, string>();
+
+  constructor(options: InboxChannelRegistryControllerOptions) {
+    this.options = {
+      ...options,
+      ChannelTypes: [...options.ChannelTypes],
+      Accounts: [...options.Accounts],
+    };
+  }
+
+  public Mount(container: HTMLElement): void {
+    this.container = container;
+    this.Render();
+  }
+
+  public Update(next: Partial<InboxChannelRegistryControllerOptions>): void {
+    this.options = {
+      ...this.options,
+      ...next,
+      IsOpen: next.IsOpen !== undefined ? next.IsOpen : this.options.IsOpen,
+      ChannelTypes: next.ChannelTypes ? [...next.ChannelTypes] : this.options.ChannelTypes,
+      Accounts: next.Accounts ? [...next.Accounts] : this.options.Accounts,
+    };
+    if (!this.options.OnRegisterDownstreamPlugin && this.activeTab === 'register') {
+      this.activeTab = 'active';
+    }
+    this.Render();
+  }
+
+  public Open(tab: 'active' | 'register' = 'active'): void {
+    this.folderAnchor = null;
+    this.activeTab = tab === 'register' && this.options.OnRegisterDownstreamPlugin ? 'register' : 'active';
+    this.registerError = null;
+    this.Update({ IsOpen: true });
+  }
+
+  /** The navigation rail and registry share the same live Outlook folder picker and save path. */
+  public OpenFolders(account: InboxAccountModel, anchor: HTMLElement): void {
+    if (this.folderAnchor === anchor && InboxIdsEqual(this.openFoldersAccountId, account.ID)) {
+      this.Close();
+      return;
+    }
+    this.folderAnchor = anchor;
+    this.openFoldersAccountId = null;
+    void this.handleToggleFolders(account);
+  }
+
+  public Close(): void {
+    this.folderAnchor = null;
+    this.openFoldersAccountId = null;
+    this.options.IsOpen = false;
+    this.Render();
+    this.options.OnClose?.();
+  }
+
+  public GetIsOpen(): boolean {
+    return this.options.IsOpen;
+  }
+
+  public Render(): void {
+    if (!this.container) return;
+    this.listeners.Clear();
+    ClearEl(this.container);
+
+    const doc = this.container.ownerDocument;
+    if (this.folderAnchor && this.openFoldersAccountId) {
+      const account = this.options.Accounts.find(item => InboxIdsEqual(item.ID, this.openFoldersAccountId));
+      if (account) {
+        this.renderFolderFlyout(doc, account, this.folderAnchor);
+        return;
+      }
+      this.folderAnchor = null;
+    }
+    const backdrop = CreateEl(doc, 'div', 'mj-inbox-modal-backdrop');
+    backdrop.dataset['open'] = String(this.options.IsOpen);
+    backdrop.dataset['testid'] = 'inbox-channel-registry-modal';
+
+    if (!this.options.IsOpen) {
+      this.container.appendChild(backdrop);
+      return;
+    }
+
+    const modal = CreateEl(doc, 'div', 'mj-inbox-modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', 'Connected Accounts and Channel Plugins');
+
+    modal.append(this.buildHeader(doc), this.buildBody(doc), this.buildFooter(doc));
+    backdrop.appendChild(modal);
+    this.container.appendChild(backdrop);
+  }
+
+  public Destroy(): void {
+    this.listeners.Clear();
+    if (this.container) {
+      ClearEl(this.container);
+      this.container = null;
+    }
+  }
+
+  private buildHeader(doc: Document): HTMLElement {
+    const header = CreateEl(doc, 'div', 'mj-inbox-modal-header');
+    const titleWrap = CreateEl(doc, 'div');
+    titleWrap.append(
+      CreateEl(doc, 'h2', 'mj-inbox-modal-title', 'Connected Accounts & Channel Plugins'),
+      CreateEl(doc, 'p', 'mj-inbox-modal-sub', 'Manage your connected email, calendar, and messaging channels.'),
+    );
+    const closeBtn = CreateBtn(doc, 'mj-inbox-icon-btn', '×', 'inbox-channels-close');
+    closeBtn.setAttribute('aria-label', 'Close channel registry');
+    this.listeners.Add(closeBtn, 'click', () => this.Close());
+    header.append(titleWrap, closeBtn);
+    return header;
+  }
+
+  private buildBody(doc: Document): HTMLElement {
+    const body = CreateEl(doc, 'div', 'mj-inbox-modal-body');
+
+    const tabs = CreateEl(doc, 'div', 'mj-inbox-mode-tabs');
+    tabs.setAttribute('role', 'tablist');
+
+    const activeTabBtn = CreateBtn(doc, 'mj-inbox-mode-tab', 'Active Channels & Accounts', 'inbox-channels-tab-active');
+    activeTabBtn.setAttribute('role', 'tab');
+    activeTabBtn.setAttribute('aria-selected', String(this.activeTab === 'active'));
+    this.listeners.Add(activeTabBtn, 'click', () => {
+      this.activeTab = 'active';
+      this.Render();
+    });
+
+    tabs.appendChild(activeTabBtn);
+    if (this.options.OnRegisterDownstreamPlugin) {
+      const registerTabBtn = CreateBtn(
+        doc,
+        'mj-inbox-mode-tab',
+        '+ Register Downstream Plugin',
+        'inbox-channels-tab-register',
+      );
+      registerTabBtn.setAttribute('role', 'tab');
+      registerTabBtn.setAttribute('aria-selected', String(this.activeTab === 'register'));
+      this.listeners.Add(registerTabBtn, 'click', () => {
+        this.activeTab = 'register';
+        this.registerError = null;
+        this.Render();
+      });
+      tabs.appendChild(registerTabBtn);
+    }
+    body.appendChild(tabs);
+
+    if (this.activeTab === 'active' || !this.options.OnRegisterDownstreamPlugin) {
+      body.appendChild(this.buildActiveList(doc));
+    } else {
+      body.appendChild(this.buildRegisterPluginForm(doc));
+    }
+
+    return body;
+  }
+
+  private buildActiveList(doc: Document): HTMLElement {
+    const list = CreateEl(doc, 'div', 'mj-inbox-card-list');
+
+    if (this.options.Accounts.length > 0) {
+      list.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-label', 'Connected Accounts'));
+      for (const acct of this.options.Accounts) {
+        const acctKey = acct.ID.toLowerCase();
+        const isSaving = this.savingAccountIds.has(acctKey);
+        const card = CreateEl(doc, 'div', 'mj-inbox-account-card');
+        card.dataset['testid'] = `inbox-account-row-${acct.ID}`;
+        card.dataset['active'] = String(acct.IsActive);
+
+        const row = CreateEl(doc, 'div', 'mj-inbox-account-row');
+        const info = CreateEl(doc, 'div');
+        const folderNote =
+          acct.DriverClass === 'OutlookGraph'
+            ? ` · Folders: ${(acct.IncludedFolders && acct.IncludedFolders.length > 0 ? acct.IncludedFolders : ['Inbox']).join(', ')}`
+            : '';
+        info.append(
+          CreateEl(doc, 'strong', undefined, acct.DisplayLabel),
+          CreateEl(
+            doc,
+            'div',
+            'mj-inbox-rail-item-sub',
+            `${acct.AddressOrHandle} · ${acct.DriverClass} · ${acct.HealthStatus}${folderNote}`,
+          ),
+        );
+
+        const actions = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
+
+        if (this.options.OnUpdateAccountSyncPolicy) {
+          const toggleBtn = CreateBtn(
+            doc,
+            'mj-inbox-btn-subtle',
+            acct.IsActive ? 'Active' : 'Hidden',
+            `inbox-toggle-acct-${acct.ID}`,
+          );
+          toggleBtn.setAttribute('aria-pressed', String(acct.IsActive));
+          toggleBtn.title = acct.IsActive
+            ? 'Hide this account and its threads from Inbox without deleting data'
+            : 'Show this account and its threads in Inbox';
+          toggleBtn.disabled = isSaving;
+          this.listeners.Add(toggleBtn, 'click', () => {
+            void this.handleToggleAccountActive(acct);
+          });
+          actions.appendChild(toggleBtn);
+        }
+
+        if (acct.DriverClass === 'OutlookGraph' && this.options.OnListAccountFolders) {
+          const isFoldersOpen = this.openFoldersAccountId === acctKey;
+          const foldersBtn = CreateBtn(
+            doc,
+            'mj-inbox-btn-subtle',
+            isFoldersOpen ? 'Folders ▲' : 'Folders',
+            `inbox-folders-acct-${acct.ID}`,
+          );
+          foldersBtn.setAttribute('aria-expanded', String(isFoldersOpen));
+          this.listeners.Add(foldersBtn, 'click', () => {
+            void this.handleToggleFolders(acct);
+          });
+          actions.appendChild(foldersBtn);
+        }
+
+        const isSyncing = this.syncingAccountIds.has(acctKey);
+        const syncBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', '', `inbox-sync-acct-${acct.ID}`);
+        const syncIcon = CreateEl(
+          doc,
+          'i',
+          isSyncing ? 'fa-solid fa-arrows-rotate fa-spin' : 'fa-solid fa-arrows-rotate',
+        );
+        syncIcon.setAttribute('aria-hidden', 'true');
+        syncBtn.append(syncIcon, doc.createTextNode(isSyncing ? 'Syncing…' : 'Sync'));
+        syncBtn.disabled = !acct.IsActive || isSaving || isSyncing;
+        this.listeners.Add(syncBtn, 'click', () => {
+          void this.handleSyncAccount(acct.ID);
+        });
+        actions.appendChild(syncBtn);
+        row.append(info, actions);
+        card.appendChild(row);
+
+        if (this.openFoldersAccountId === acctKey) {
+          card.appendChild(this.buildFolderPickerPanel(doc, acct, isSaving));
+        }
+
+        list.appendChild(card);
+      }
+    }
+
+    list.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-label', 'Registered Channel Types'));
+    for (const ch of this.options.ChannelTypes) {
+      const row = CreateEl(doc, 'div', 'mj-inbox-card-row');
+      row.dataset['testid'] = `inbox-channel-type-row-${ch.ID}`;
+      const info = CreateEl(doc, 'div');
+      info.append(
+        CreateEl(doc, 'strong', undefined, ch.DisplayName),
+        CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', `${ch.Category} · ${ch.DriverClass} · ${ch.AuthMode}`),
+      );
+      const badge = CreateEl(
+        doc,
+        'span',
+        'mj-inbox-mono-tag',
+        `${ch.Capabilities.Shape} · ${ch.Capabilities.CachePolicy}`,
+      );
+      row.append(info, badge);
+      list.appendChild(row);
+    }
+
+    return list;
+  }
+
+  private renderFolderFlyout(doc: Document, account: InboxAccountModel, anchor: HTMLElement): void {
+    const panel = this.buildFolderPickerPanel(doc, account, this.savingAccountIds.has(account.ID.toLowerCase()));
+    panel.classList.add('mj-inbox-folder-flyout');
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', 'Outlook folders for ' + account.AddressOrHandle);
+    const parent = anchor.closest('.mj-inbox-nav-flyout, .mj-inbox-rail');
+    const bounds = anchor.getBoundingClientRect();
+    const edge = parent?.getBoundingClientRect().right ?? bounds.right;
+    this.container?.appendChild(panel);
+    const width = doc.documentElement.clientWidth;
+    const height = doc.documentElement.clientHeight;
+    panel.style.left = Math.max(8, Math.min(edge + 8, width - panel.offsetWidth - 8)) + 'px';
+    panel.style.top = Math.max(8, Math.min(bounds.top, height - panel.offsetHeight - 8)) + 'px';
+    this.listeners.Add(doc, 'pointerdown', event => {
+      if (event.target instanceof Node && !panel.contains(event.target) && !anchor.contains(event.target)) this.Close();
+    }, { capture: true });
+    this.listeners.Add(doc, 'keydown', event => {
+      if ((event as KeyboardEvent).key === 'Escape') {
+        this.Close();
+        anchor.focus();
+      }
+    });
+  }
+
+  private buildFolderPickerPanel(
+    doc: Document,
+    acct: InboxAccountModel,
+    isSaving: boolean,
+  ): HTMLElement {
+    const acctKey = acct.ID.toLowerCase();
+    const panel = CreateEl(doc, 'div', 'mj-inbox-folder-panel');
+    panel.dataset['testid'] = `inbox-folder-panel-${acct.ID}`;
+
+    if (this.loadingFoldersAccountId === acctKey) {
+      panel.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', 'Loading Microsoft Outlook mail folders...'));
+      return panel;
+    }
+
+    const err = this.folderErrorByAccountId.get(acctKey);
+    if (err) {
+      panel.appendChild(CreateEl(doc, 'div', 'mj-inbox-preflight', err));
+    }
+
+    const folders = this.foldersByAccountId.get(acctKey) ?? [];
+    const selectedSet =
+      this.draftFoldersByAccountId.get(acctKey) ??
+      new Set((acct.IncludedFolders && acct.IncludedFolders.length > 0 ? acct.IncludedFolders : ['Inbox']).map((f) => f.toLowerCase()));
+
+    panel.appendChild(
+      CreateEl(
+        doc,
+        'div',
+        'mj-inbox-rail-item-sub',
+        'Choose which Outlook folders sync into Inbox (default: Inbox only).',
+      ),
+    );
+
+    const grid = CreateEl(doc, 'div', 'mj-inbox-folder-list');
+    const itemsToRender: InboxAccountFolderModel[] =
+      folders.length > 0
+        ? folders
+        : [{ ID: 'inbox', Name: 'Inbox', DisplayName: 'Inbox', IsSystemFolder: true }];
+
+    for (const folder of itemsToRender) {
+      const label = CreateEl(doc, 'label', 'mj-inbox-folder-item');
+      const left = CreateEl(doc, 'span', 'mj-inbox-folder-item-left');
+      const cb = doc.createElement('input');
+      cb.type = 'checkbox';
+      cb.dataset['testid'] = `inbox-folder-checkbox-${acct.ID}-${folder.Name}`;
+      cb.checked = selectedSet.has(folder.Name.toLowerCase()) || selectedSet.has(folder.ID.toLowerCase());
+      this.listeners.Add(cb, 'change', () => {
+        const next = new Set(selectedSet);
+        if (cb.checked) {
+          next.add(folder.Name.toLowerCase());
+        } else {
+          next.delete(folder.Name.toLowerCase());
+          next.delete(folder.ID.toLowerCase());
+        }
+        this.draftFoldersByAccountId.set(acctKey, next);
+        this.Render();
+      });
+      left.append(cb, CreateEl(doc, 'span', 'mj-inbox-folder-item-name', folder.DisplayName || folder.Name));
+      label.appendChild(left);
+      if (typeof folder.UnreadCount === 'number' && folder.UnreadCount > 0) {
+        label.appendChild(CreateEl(doc, 'span', 'mj-inbox-pill', `${folder.UnreadCount} unread`));
+      } else if (typeof folder.MessageCount === 'number') {
+        label.appendChild(CreateEl(doc, 'span', 'mj-inbox-pill', String(folder.MessageCount)));
+      }
+      grid.appendChild(label);
+    }
+    panel.appendChild(grid);
+
+    // MJ Convention: Primary Save LEFT, Cancel RIGHT
+    const footerActions = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
+    const saveBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-primary',
+      isSaving ? 'Saving...' : 'Save Folders',
+      `inbox-save-folders-${acct.ID}`,
+    );
+    saveBtn.disabled = isSaving || selectedSet.size === 0;
+    this.listeners.Add(saveBtn, 'click', () => {
+      void this.handleSaveFolders(acct, itemsToRender);
+    });
+
+    const cancelBtn = CreateBtn(doc, 'mj-inbox-btn-secondary', 'Cancel', `inbox-cancel-folders-${acct.ID}`);
+    cancelBtn.disabled = isSaving;
+    this.listeners.Add(cancelBtn, 'click', () => {
+      this.openFoldersAccountId = null;
+      this.folderAnchor = null;
+      this.Render();
+    });
+
+    footerActions.append(saveBtn, cancelBtn);
+    panel.appendChild(footerActions);
+    return panel;
+  }
+
+  private async handleSyncAccount(accountID: string): Promise<void> {
+    if (!this.options.OnSyncAccount) return;
+    const acctKey = accountID.toLowerCase();
+    if (this.syncingAccountIds.has(acctKey)) return;
+    this.syncingAccountIds.add(acctKey);
+    this.Render();
+    try {
+      await this.options.OnSyncAccount(accountID);
+    } finally {
+      this.syncingAccountIds.delete(acctKey);
+      if (this.container) {
+        this.Render();
+      }
+    }
+  }
+
+  private async handleToggleAccountActive(acct: InboxAccountModel): Promise<void> {
+    if (!this.options.OnUpdateAccountSyncPolicy) return;
+    const acctKey = acct.ID.toLowerCase();
+    if (this.savingAccountIds.has(acctKey)) return;
+    this.savingAccountIds.add(acctKey);
+    this.Render();
+    try {
+      await this.options.OnUpdateAccountSyncPolicy({
+        AccountID: acct.ID,
+        IsActive: !acct.IsActive,
+      });
+    } finally {
+      this.savingAccountIds.delete(acctKey);
+      this.Render();
+    }
+  }
+
+  private async handleToggleFolders(acct: InboxAccountModel): Promise<void> {
+    const acctKey = acct.ID.toLowerCase();
+    if (this.openFoldersAccountId === acctKey) {
+      this.openFoldersAccountId = null;
+      this.Render();
+      return;
+    }
+    this.openFoldersAccountId = acctKey;
+    this.folderErrorByAccountId.delete(acctKey);
+    if (!this.options.OnListAccountFolders) {
+      this.Render();
+      return;
+    }
+    this.loadingFoldersAccountId = acctKey;
+    this.Render();
+    try {
+      const res = await this.options.OnListAccountFolders(acct.ID);
+      if (res.Success) {
+        this.foldersByAccountId.set(acctKey, res.Folders);
+        const included = res.IncludedFolders.length > 0 ? res.IncludedFolders : ['Inbox'];
+        this.draftFoldersByAccountId.set(acctKey, new Set(included.map((f) => f.toLowerCase())));
+      } else {
+        this.folderErrorByAccountId.set(acctKey, res.ErrorMessage ?? 'Could not load Outlook folders.');
+      }
+    } catch (err) {
+      this.folderErrorByAccountId.set(acctKey, err instanceof Error ? err.message : String(err));
+    } finally {
+      if (this.loadingFoldersAccountId === acctKey) {
+        this.loadingFoldersAccountId = null;
+      }
+      this.Render();
+    }
+  }
+
+  private async handleSaveFolders(
+    acct: InboxAccountModel,
+    availableFolders: ReadonlyArray<InboxAccountFolderModel>,
+  ): Promise<void> {
+    if (!this.options.OnUpdateAccountSyncPolicy) return;
+    const acctKey = acct.ID.toLowerCase();
+    if (this.savingAccountIds.has(acctKey)) return;
+    const selectedLower = this.draftFoldersByAccountId.get(acctKey) ?? new Set(['inbox']);
+    const chosenNames = availableFolders
+      .filter((f) => selectedLower.has(f.Name.toLowerCase()) || selectedLower.has(f.ID.toLowerCase()))
+      .map((f) => f.Name);
+    const includedFolders = chosenNames.length > 0 ? chosenNames : ['Inbox'];
+
+    this.savingAccountIds.add(acctKey);
+    this.folderErrorByAccountId.delete(acctKey);
+    this.Render();
+    try {
+      const res = await this.options.OnUpdateAccountSyncPolicy({
+        AccountID: acct.ID,
+        IncludedFolders: includedFolders,
+        ResetCursor: true,
+      });
+      if (res.Success) {
+        this.openFoldersAccountId = null;
+        this.folderAnchor = null;
+      } else {
+        this.folderErrorByAccountId.set(acctKey, res.ErrorMessage ?? 'Failed to save folders.');
+      }
+    } catch (err) {
+      this.folderErrorByAccountId.set(acctKey, err instanceof Error ? err.message : String(err));
+    } finally {
+      this.savingAccountIds.delete(acctKey);
+      this.Render();
+    }
+  }
+
+  private buildRegisterPluginForm(doc: Document): HTMLElement {
+    const form = CreateEl(doc, 'div', 'mj-inbox-card-list');
+    form.appendChild(
+      CreateEl(
+        doc,
+        'p',
+        'mj-inbox-modal-sub',
+        'Register a custom or OpenApp channel integration to connect additional message sources.',
+      ),
+    );
+
+    const grid = CreateEl(doc, 'div', 'mj-inbox-form-grid');
+
+    const nameField = CreateEl(doc, 'label', 'mj-inbox-field', 'Display Name');
+    const nameInput = doc.createElement('input');
+    nameInput.className = 'mj-inbox-input';
+    nameInput.dataset['testid'] = 'inbox-plugin-name-input';
+    nameInput.placeholder = 'e.g. Support Tickets';
+    nameInput.value = this.draftDisplayName;
+    this.listeners.Add(nameInput, 'input', () => {
+      this.draftDisplayName = nameInput.value;
+    });
+    nameField.appendChild(nameInput);
+
+    const driverField = CreateEl(doc, 'label', 'mj-inbox-field', 'Provider Driver Key');
+    const driverInput = doc.createElement('input');
+    driverInput.className = 'mj-inbox-input';
+    driverInput.dataset['testid'] = 'inbox-plugin-driver-input';
+    driverInput.placeholder = 'e.g. BizAppsSupportTicket';
+    driverInput.value = this.draftDriverClass;
+    this.listeners.Add(driverInput, 'input', () => {
+      this.draftDriverClass = driverInput.value;
+    });
+    driverField.appendChild(driverInput);
+
+    grid.append(nameField, driverField);
+    form.appendChild(grid);
+
+    if (this.registerError) {
+      form.appendChild(CreateEl(doc, 'div', 'mj-inbox-preflight', this.registerError));
+    }
+
+    const registerBtn = CreateBtn(doc, 'mj-inbox-btn-primary', 'Register Channel Plugin', 'inbox-plugin-register-btn');
+    this.listeners.Add(registerBtn, 'click', () => {
+      void this.handleRegisterPlugin();
+    });
+    form.appendChild(registerBtn);
+
+    return form;
+  }
+
+  private async handleRegisterPlugin(): Promise<void> {
+    if (!this.options.OnRegisterDownstreamPlugin) return;
+    const displayName = this.draftDisplayName.trim();
+    const driverClass = this.draftDriverClass.trim();
+    if (!displayName || !driverClass) return;
+
+    const nextPlugin: InboxChannelTypeModel = {
+      ID: `plugin-${driverClass.toLowerCase()}`,
+      Name: displayName,
+      DisplayName: displayName,
+      DriverClass: driverClass,
+      Category: 'OpenApp',
+      AuthMode: this.draftAuthMode,
+      Icon: 'fa-solid fa-plug',
+      IsActive: true,
+      Capabilities: {
+        Shape: 'Ticket',
+        SupportsRichHtml: true,
+        SupportsThreads: true,
+        SupportsAttachments: true,
+        ReadStateMode: 'Bidirectional',
+        CachePolicy: 'NoCache',
+        ExternalAudienceAware: true,
+      },
+    };
+    try {
+      const res = await this.options.OnRegisterDownstreamPlugin(nextPlugin);
+      if (res && res.Success === false) {
+        this.registerError = res.ErrorMessage ?? 'Unable to register channel plugin.';
+        this.Render();
+        return;
+      }
+      this.registerError = null;
+      this.draftDisplayName = '';
+      this.draftDriverClass = '';
+      this.activeTab = 'active';
+      this.Render();
+    } catch (err) {
+      this.registerError = err instanceof Error ? err.message : String(err);
+      this.Render();
+    }
+  }
+
+  private buildFooter(doc: Document): HTMLElement {
+    const footer = CreateEl(doc, 'div', 'mj-inbox-modal-footer');
+    // MJ Convention: Primary action LEFT, Cancel/Close RIGHT
+    const actions = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
+
+    const manageBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-primary',
+      'Open My Connected Accounts',
+      'inbox-open-connected-accounts-btn',
+    );
+    this.listeners.Add(manageBtn, 'click', () => {
+      this.options.OnOpenConnectedAccounts?.(
+        new OpenConnectedAccountsRequestedEventArgs('ChannelRegistry'),
+      );
+      this.Close();
+    });
+
+    const closeBtn = CreateBtn(doc, 'mj-inbox-btn-secondary', 'Done', 'inbox-channels-done-btn');
+    this.listeners.Add(closeBtn, 'click', () => this.Close());
+
+    actions.append(manageBtn, closeBtn);
+    footer.append(
+      actions,
+      CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', 'Tokens stay System-only in MJ: Credentials'),
+    );
+    return footer;
+  }
+}

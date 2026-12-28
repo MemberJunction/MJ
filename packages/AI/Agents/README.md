@@ -899,3 +899,11 @@ Full architecture & diagrams: [Agent Permissions & Inheritance Guide](../../../g
 - [Anchored Conversations & Record Comments Guide](../../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
 - [MJ Docs, Comments & Notes Guide](../../../guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md)
 - [Docs, Slides & Sheets Architecture](../../../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md)
+
+## Pluggable Actionable Commands & `request:binding` Protocol
+
+Agents opt into `request:binding` via `LoopAgentTypePromptParams.enableBindingRequests` (default `false`; enabled on Chief of Staff — inherited by derived personal agents such as Pepper — and Sage).
+
+Server-side command plugins extend `BaseServerActionableCommandHandler` and register via `@RegisterClass(BaseServerActionableCommandHandler, '<commandType>')` to provide `Sanitize()`, `GetPromptInstructions()`, and `HandleHeadless()`. The built-in `RequestBindingCommandHandler` enforces anti-spoofing principal verification, cross-principal warning stamping, fail-closed scope filtering, and deduplication, while `RecordDeterministicBindingRequestFromAction()` automatically upgrades remediable connected-account action errors into `request:binding` cards.
+
+See [`guides/ACTIONABLE_COMMANDS_PLUGIN_GUIDE.md`](../../../guides/ACTIONABLE_COMMANDS_PLUGIN_GUIDE.md) for details.

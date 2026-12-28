@@ -39,6 +39,7 @@ import { CompositeFilterSQLCompiler } from "./filters/compositeFilterSQL";
 import { RequiresRuntimeFilterCompilation, UserViewRequiresRuntimeFilterCompilation, type RuntimeFilterUserViewLike } from "./filters/filter.types";
 import { WellKnownUserSource } from "./wellKnownUserSource";
 import { ComputeRunQueryRLSScopeKey, RLSSessionContext } from "./rlsSessionIdentity";
+import { AgentExecutionContext } from "./agentExecutionContext";
 
 
 
@@ -3021,8 +3022,14 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * this (calling `super`) to fold in additional per-call scope such as async-local tenant state.
      */
     protected ComputeRunViewDedupContextScope(contextUser?: UserInfo): string | null {
-        if (!contextUser) return '';
         const segments: string[] = [];
+
+        const activeAgent = AgentExecutionContext.Instance.GetCurrent();
+        if (activeAgent?.AgentID) {
+            segments.push(`agent:${ProviderBase.normalizeDedupScalarString(activeAgent.AgentID)}`);
+        }
+
+        if (!contextUser) return segments.join('|');
 
         if (contextUser.TenantContext) {
             const scalarEntries: string[] = [];

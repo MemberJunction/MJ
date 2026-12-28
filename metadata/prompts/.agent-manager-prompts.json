@@ -10,7 +10,7 @@
       "AssistantPrefill": "```json",
       "StopSequences": "\n```",
       "PrefillFallbackMode": "Ignore",
-      "EffortLevel": 1,
+      "EffortLevel": null,
       "SelectionStrategy": "Specific",
       "PowerPreference": "Highest",
       "ParallelizationMode": "None",
@@ -29,63 +29,64 @@
         {
           "fields": {
             "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
-            "Priority": 12,
-            "EffortLevel": 20
+            "Priority": 20,
+            "Status": "Active",
+            "EffortLevel": 50
           },
           "primaryKey": {
             "ID": "7859CC40-5745-495D-BB51-ADBB567AA616"
-          },
-          "sync": {
-            "lastModified": "2026-11-24T20:27:01.130Z",
-            "checksum": "857b86ebe8f9fee6c8af3f9c41a9990e43d8222ad23ed230242389f7dc978c2d"
           }
         },
         {
           "fields": {
             "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=Qwen 3.6 27B",
-            "VendorID": "@lookup:MJ: AI Vendors.Name=Groq",
-            "Priority": 11
-          },
-          "primaryKey": {
-            "ID": "7AB18736-0371-41F8-8408-46903C1B3ECC"
-          },
-          "sync": {
-            "lastModified": "2026-11-24T20:27:01.149Z",
-            "checksum": "bd8673640a011a716b9533fdcdb55a6a0e2c2c95ace9879a7f44abe1481fe9d4"
-          }
-        },
-        {
-          "fields": {
-            "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=GPT-OSS-120B",
-            "VendorID": "@lookup:MJ: AI Vendors.Name=Cerebras",
-            "Priority": 10
-          },
-          "primaryKey": {
-            "ID": "3BF5F393-10C4-4470-8783-2131F18E4196"
-          },
-          "sync": {
-            "lastModified": "2026-02-13T20:48:47.220Z",
-            "checksum": "5daf3d0de11eb147870f0a71402075747f9373e11c7f20e637eee282c25ef955"
-          }
-        },
-        {
-          "fields": {
-            "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
-            "Priority": 11,
-            "EffortLevel": 20
+            "Priority": 19,
+            "Status": "Active",
+            "EffortLevel": 50
           },
           "primaryKey": {
             "ID": "6CAA347F-B9F0-4212-95B7-D765985700E5"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini Helium",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 18,
+            "Status": "Active"
           },
-          "sync": {
-            "lastModified": "2026-11-24T20:27:01.158Z",
-            "checksum": "00f076875b181ac3208836aa63b2a5157f1a325ff192e5622e4536339f02aef1"
+          "primaryKey": {
+            "ID": "7AB18736-0371-41F8-8408-46903C1B3ECC"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini Helium",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 17,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3BF5F393-10C4-4470-8783-2131F18E4196"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT-6.3 Astra",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 16,
+            "Status": "Active",
+            "EffortLevel": 50
+          },
+          "primaryKey": {
+            "ID": "72870D6B-14D3-4B21-8C17-D49ECD3F0FB4"
           }
         }
       ]
@@ -105,7 +106,7 @@
       "AssistantPrefill": "```json",
       "StopSequences": "\n```",
       "PrefillFallbackMode": "Ignore",
-      "EffortLevel": 1,
+      "EffortLevel": null,
       "SelectionStrategy": "Specific",
       "PowerPreference": "Highest",
       "ParallelizationMode": "None",
@@ -124,63 +125,64 @@
         {
           "fields": {
             "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
-            "Priority": 12,
-            "EffortLevel": 20
+            "Priority": 20,
+            "Status": "Active",
+            "EffortLevel": 50
           },
           "primaryKey": {
             "ID": "4AE61AD6-A4DC-469A-9F1E-5CA171BF34F7"
-          },
-          "sync": {
-            "lastModified": "2026-11-24T20:27:01.167Z",
-            "checksum": "857b86ebe8f9fee6c8af3f9c41a9990e43d8222ad23ed230242389f7dc978c2d"
           }
         },
         {
           "fields": {
             "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=Qwen 3.6 27B",
-            "VendorID": "@lookup:MJ: AI Vendors.Name=Groq",
-            "Priority": 11
-          },
-          "primaryKey": {
-            "ID": "9BDC20EE-B8BC-44E6-99B8-2D3C60DBB16B"
-          },
-          "sync": {
-            "lastModified": "2026-11-24T20:27:01.176Z",
-            "checksum": "bd8673640a011a716b9533fdcdb55a6a0e2c2c95ace9879a7f44abe1481fe9d4"
-          }
-        },
-        {
-          "fields": {
-            "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=GPT-OSS-120B",
-            "VendorID": "@lookup:MJ: AI Vendors.Name=Cerebras",
-            "Priority": 10
-          },
-          "primaryKey": {
-            "ID": "219CC484-E76A-4982-9DF7-82A543B560BB"
-          },
-          "sync": {
-            "lastModified": "2026-02-13T20:48:47.222Z",
-            "checksum": "5daf3d0de11eb147870f0a71402075747f9373e11c7f20e637eee282c25ef955"
-          }
-        },
-        {
-          "fields": {
-            "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
-            "Priority": 11,
-            "EffortLevel": 20
+            "Priority": 19,
+            "Status": "Active",
+            "EffortLevel": 50
           },
           "primaryKey": {
             "ID": "BD10C051-1F41-47DE-B1D1-8E84B1647F50"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini Helium",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 18,
+            "Status": "Active"
           },
-          "sync": {
-            "lastModified": "2026-11-24T20:27:01.184Z",
-            "checksum": "00f076875b181ac3208836aa63b2a5157f1a325ff192e5622e4536339f02aef1"
+          "primaryKey": {
+            "ID": "9BDC20EE-B8BC-44E6-99B8-2D3C60DBB16B"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini Helium",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 17,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "219CC484-E76A-4982-9DF7-82A543B560BB"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT-6.3 Astra",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 16,
+            "Status": "Active",
+            "EffortLevel": 50
+          },
+          "primaryKey": {
+            "ID": "C5EA8F1E-CD5D-4F1F-B44D-0B6D21DAEA3C"
           }
         }
       ]
@@ -200,7 +202,7 @@
       "AssistantPrefill": "```json",
       "StopSequences": "\n```",
       "PrefillFallbackMode": "Ignore",
-      "EffortLevel": 1,
+      "EffortLevel": null,
       "SelectionStrategy": "Specific",
       "PowerPreference": "Highest",
       "ParallelizationMode": "None",
@@ -219,63 +221,64 @@
         {
           "fields": {
             "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
-            "Priority": 12,
-            "EffortLevel": 20
+            "Priority": 20,
+            "Status": "Active",
+            "EffortLevel": 50
           },
           "primaryKey": {
             "ID": "596CE88F-AF19-4829-AB83-F44BD18D7B00"
-          },
-          "sync": {
-            "lastModified": "2026-11-24T20:27:01.194Z",
-            "checksum": "857b86ebe8f9fee6c8af3f9c41a9990e43d8222ad23ed230242389f7dc978c2d"
           }
         },
         {
           "fields": {
             "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=GPT-OSS-120B",
-            "VendorID": "@lookup:MJ: AI Vendors.Name=Cerebras",
-            "Priority": 11
-          },
-          "primaryKey": {
-            "ID": "831C9661-5268-4606-B9DF-3656EBA960CC"
-          },
-          "sync": {
-            "lastModified": "2026-02-13T20:48:47.224Z",
-            "checksum": "4819af745b22f03517dd842dd20c1ea6f311569e9134c84aff8ac376205c6588"
-          }
-        },
-        {
-          "fields": {
-            "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=Qwen 3.6 27B",
-            "VendorID": "@lookup:MJ: AI Vendors.Name=Groq",
-            "Priority": 10
-          },
-          "primaryKey": {
-            "ID": "C62C4C5F-3A99-45ED-B4AF-CB2F160EF68E"
-          },
-          "sync": {
-            "lastModified": "2026-11-24T20:27:01.201Z",
-            "checksum": "8ea51745f6dc47690fa84705cee24991ca9b53f093a158a4b4e858728b3a46cb"
-          }
-        },
-        {
-          "fields": {
-            "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
-            "Priority": 11,
-            "EffortLevel": 20
+            "Priority": 19,
+            "Status": "Active",
+            "EffortLevel": 50
           },
           "primaryKey": {
             "ID": "2FEAD16A-6E40-4800-9098-42D6DB8DE4E6"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini Helium",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 18,
+            "Status": "Active"
           },
-          "sync": {
-            "lastModified": "2026-11-24T20:27:01.210Z",
-            "checksum": "00f076875b181ac3208836aa63b2a5157f1a325ff192e5622e4536339f02aef1"
+          "primaryKey": {
+            "ID": "831C9661-5268-4606-B9DF-3656EBA960CC"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini Helium",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 17,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C62C4C5F-3A99-45ED-B4AF-CB2F160EF68E"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT-6.3 Astra",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 16,
+            "Status": "Active",
+            "EffortLevel": 50
+          },
+          "primaryKey": {
+            "ID": "98B25E92-F7A6-4C91-9833-6C84D6B6A790"
           }
         }
       ]
@@ -295,7 +298,7 @@
       "AssistantPrefill": "```json",
       "StopSequences": "\n```",
       "PrefillFallbackMode": "Ignore",
-      "EffortLevel": 1,
+      "EffortLevel": null,
       "SelectionStrategy": "Specific",
       "PowerPreference": "Highest",
       "ParallelizationMode": "None",
@@ -314,63 +317,64 @@
         {
           "fields": {
             "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
-            "Priority": 12,
-            "EffortLevel": 20
+            "Priority": 20,
+            "Status": "Active",
+            "EffortLevel": 50
           },
           "primaryKey": {
             "ID": "0914BFC0-D669-4672-B849-01CD5F599F26"
-          },
-          "sync": {
-            "lastModified": "2026-11-24T20:27:01.217Z",
-            "checksum": "857b86ebe8f9fee6c8af3f9c41a9990e43d8222ad23ed230242389f7dc978c2d"
           }
         },
         {
           "fields": {
             "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=GPT-OSS-120B",
-            "VendorID": "@lookup:MJ: AI Vendors.Name=Cerebras",
-            "Priority": 11
-          },
-          "primaryKey": {
-            "ID": "7CC49E6B-D4DC-4F1C-98C7-9FDEA000BC84"
-          },
-          "sync": {
-            "lastModified": "2026-02-13T20:48:47.227Z",
-            "checksum": "4819af745b22f03517dd842dd20c1ea6f311569e9134c84aff8ac376205c6588"
-          }
-        },
-        {
-          "fields": {
-            "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=Qwen 3.6 27B",
-            "VendorID": "@lookup:MJ: AI Vendors.Name=Groq",
-            "Priority": 10
-          },
-          "primaryKey": {
-            "ID": "309F9BE7-E490-4B00-8C82-C4762D40DADE"
-          },
-          "sync": {
-            "lastModified": "2026-11-24T20:27:01.226Z",
-            "checksum": "8ea51745f6dc47690fa84705cee24991ca9b53f093a158a4b4e858728b3a46cb"
-          }
-        },
-        {
-          "fields": {
-            "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
-            "Priority": 11,
-            "EffortLevel": 20
+            "Priority": 19,
+            "Status": "Active",
+            "EffortLevel": 50
           },
           "primaryKey": {
             "ID": "D598BE14-122F-4ED0-ACFF-53E5FF8C7956"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini Helium",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 18,
+            "Status": "Active"
           },
-          "sync": {
-            "lastModified": "2026-11-24T20:27:01.234Z",
-            "checksum": "00f076875b181ac3208836aa63b2a5157f1a325ff192e5622e4536339f02aef1"
+          "primaryKey": {
+            "ID": "7CC49E6B-D4DC-4F1C-98C7-9FDEA000BC84"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini Helium",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 17,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "309F9BE7-E490-4B00-8C82-C4762D40DADE"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT-6.3 Astra",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 16,
+            "Status": "Active",
+            "EffortLevel": 50
+          },
+          "primaryKey": {
+            "ID": "D27EFDBD-1697-446B-9FCC-B113B7A5075F"
           }
         }
       ]

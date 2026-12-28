@@ -861,7 +861,6 @@ export class AgentCompactionHelper extends BaseAgentCompactionHelper {
                         messageType: message.metadata?.messageType || 'unknown',
                         turnAdded: message.metadata?.turnAdded || 0,
                     };
-                    promptParams.agentId = params.agent.ID;
                     promptParams.UserID =
                         ResolvePromptRunUserID({
                             UserID: params.userId,

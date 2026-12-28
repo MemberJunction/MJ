@@ -163,6 +163,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   private _queryParameters: BlockRecord | null = null;
   private _serializedQueryParams = '';
   private _effectiveQueryParameters: QueryParameterValues | null = null;
+  private _effectiveComponentProps: Record<string, unknown> = {};
 
   private cachedProjectedSnapKey = '';
   private cachedProjectedSnap: FrozenBlockSnapshot | null = null;
@@ -384,6 +385,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     this._queryParameters = value;
     this._serializedQueryParams = serialized;
     this._effectiveQueryParameters = this.convertToQueryParameterValues(value);
+    this._effectiveComponentProps = value ? { Parameters: value, Input: value } : {};
     if (this.initialized) {
       this.loadTargetIfNeeded();
     }
@@ -413,6 +415,11 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   /** Normalized `MappedParameters` object forwarded to `<mj-query-viewer>`. */
   public get EffectiveQueryParameters(): QueryParameterValues | null {
     return this._effectiveQueryParameters;
+  }
+
+  /** Normalized `ComponentProps` object forwarded to `<mj-react-component>` for `component_spec` embeds. */
+  public get EffectiveComponentProps(): Record<string, unknown> {
+    return this._effectiveComponentProps;
   }
 
   /**
@@ -586,6 +593,9 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     }
     return this.cachedChildAncestors;
   }
+
+  /** Fit within a logical slide rectangle even when it is shorter than a regular embed. */
+  @Input() public IsSlideSlot = false;
 
   /** Effective container body height in pixels. */
   public get EffectiveHeightPx(): number {

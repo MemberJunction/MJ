@@ -6379,6 +6379,12 @@ if this limit is exceeded.`),
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: When 1, permits the agent to invoke in-flight memory search tools during a run; off by default.`),
+    RedactionModeID: z.string().nullable().describe(`
+        * * Field Name: RedactionModeID
+        * * Display Name: Redaction Mode ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+        * * Description: Optional foreign key to MJ: Redaction Modes enabling automatic PII scrubbing across prompts and tool outputs executed by this AI Agent when not overridden on AIPromptParams or AIPrompt. NULL inherits from AIConfiguration.`),
     Parent: z.string().nullable().describe(`
         * * Field Name: Parent
         * * Display Name: Parent
@@ -6431,6 +6437,10 @@ if this limit is exceeded.`),
         * * Field Name: BaseAgent
         * * Display Name: Base Agent
         * * SQL Data Type: nvarchar(255)`),
+    RedactionMode: z.string().nullable().describe(`
+        * * Field Name: RedactionMode
+        * * Display Name: Redaction Mode
+        * * SQL Data Type: nvarchar(100)`),
     RootParentID: z.string().nullable().describe(`
         * * Field Name: RootParentID
         * * Display Name: Root Parent ID
@@ -6981,6 +6991,12 @@ export const MJAIConfigurationSchema = /* @__PURE__ */ deferredEntitySchema(() =
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Configurations (vwAIConfigurations.ID)
         * * Description: Optional reference to a parent configuration. When set, this configuration inherits prompt-model mappings and parameters from its parent. Child configurations can override specific settings while inheriting defaults from the parent chain. Supports N-level deep inheritance.`),
+    DefaultRedactionModeID: z.string().nullable().describe(`
+        * * Field Name: DefaultRedactionModeID
+        * * Display Name: Default Redaction Mode ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+        * * Description: Optional organization- or configuration-wide default foreign key to MJ: Redaction Modes applied to AI prompts and agents running under this AIConfiguration when no more specific RedactionModeID is set. NULL disables automatic egress redaction by default.`),
     DefaultPromptForContextCompression: z.string().nullable().describe(`
         * * Field Name: DefaultPromptForContextCompression
         * * Display Name: Default Prompt For Context Compression
@@ -6996,6 +7012,10 @@ export const MJAIConfigurationSchema = /* @__PURE__ */ deferredEntitySchema(() =
     Parent: z.string().nullable().describe(`
         * * Field Name: Parent
         * * Display Name: Parent
+        * * SQL Data Type: nvarchar(100)`),
+    DefaultRedactionMode: z.string().nullable().describe(`
+        * * Field Name: DefaultRedactionMode
+        * * Display Name: Default Redaction Mode
         * * SQL Data Type: nvarchar(100)`),
     RootParentID: z.string().nullable().describe(`
         * * Field Name: RootParentID
@@ -9509,6 +9529,12 @@ export const MJAIPromptSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Timeout MS
         * * SQL Data Type: int
         * * Description: Wall-clock bound, in milliseconds, on each model call this prompt makes (each failover candidate, validation retry and parallel task gets its own budget). A call that runs longer is aborted and fails over like a network error. A timeoutMS passed by the caller takes precedence; the runner default applies when both are empty. NULL means this prompt sets no bound.`),
+    RedactionModeID: z.string().nullable().describe(`
+        * * Field Name: RedactionModeID
+        * * Display Name: Redaction Mode ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+        * * Description: Optional foreign key to MJ: Redaction Modes enabling automatic pre-LLM egress PII scrubbing (and streaming re-hydration when reversible) for executions of this AI Prompt. NULL inherits from AIAgent or AIConfiguration.`),
     Template: z.string().nullable().describe(`
         * * Field Name: Template
         * * Display Name: Template Text
@@ -9529,6 +9555,10 @@ export const MJAIPromptSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: ResultSelectorPrompt
         * * Display Name: Result Selector Prompt Name
         * * SQL Data Type: nvarchar(255)`),
+    RedactionMode: z.string().nullable().describe(`
+        * * Field Name: RedactionMode
+        * * Display Name: Redaction Mode
+        * * SQL Data Type: nvarchar(100)`),
   });
 });
 
@@ -20959,6 +20989,12 @@ export const MJContentSourceSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * SQL Data Type: nvarchar(MAX)
         * * JSON Type: MJContentSourceEntity_IContentSourceDiscoverState
         * * Description: Where an unfinished Discover or Sync walk of this source stopped, as JSON: the driver's ResumeToken, WalkStartedAt (when the walk's first part started), Mode and ItemsFound. The next walk carries on from it; cleared when a walk finishes. NULL when no walk is in progress.`),
+    RedactionModeID: z.string().nullable().describe(`
+        * * Field Name: RedactionModeID
+        * * Display Name: Redaction Mode ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+        * * Description: Optional foreign key to MJ: Redaction Modes overriding ContentType.RedactionModeID when ContentPipeline ScrubPIIStage cleanses items ingested from this ContentSource. NULL inherits ContentType.RedactionModeID.`),
     ContentType: z.string().nullable().describe(`
         * * Field Name: ContentType
         * * Display Name: Content Type Name
@@ -20995,6 +21031,10 @@ export const MJContentSourceSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * Field Name: Graph
         * * Display Name: Graph
         * * SQL Data Type: nvarchar(255)`),
+    RedactionMode: z.string().nullable().describe(`
+        * * Field Name: RedactionMode
+        * * Display Name: Redaction Mode
+        * * SQL Data Type: nvarchar(100)`),
   });
 });
 
@@ -21119,6 +21159,12 @@ export const MJContentTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Extractor Key
         * * SQL Data Type: nvarchar(100)
         * * Description: The default content extractor for items of this content type, beside SegmenterKey and CleanerKey. A per-type default has no home in a source's Configuration, and reading it from a run's Options would make it per-run.`),
+    RedactionModeID: z.string().nullable().describe(`
+        * * Field Name: RedactionModeID
+        * * Display Name: Redaction Mode ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+        * * Description: Optional default foreign key to MJ: Redaction Modes applied by ContentPipeline ScrubPIIStage for content sources of this ContentType unless overridden on ContentSource.RedactionModeID. NULL disables redaction by default.`),
     AIModel: z.string().nullable().describe(`
         * * Field Name: AIModel
         * * Display Name: AI Model Name
@@ -21131,6 +21177,10 @@ export const MJContentTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: VectorIndex
         * * Display Name: Vector Index Name
         * * SQL Data Type: nvarchar(255)`),
+    RedactionMode: z.string().nullable().describe(`
+        * * Field Name: RedactionMode
+        * * Display Name: Redaction Mode
+        * * SQL Data Type: nvarchar(100)`),
   });
 });
 
@@ -33282,6 +33332,1366 @@ export const MJIdentityClaimSchema = /* @__PURE__ */ deferredEntitySchema(() => 
 export type MJIdentityClaimEntityType = z.infer<typeof MJIdentityClaimSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Inbox Accounts
+ */
+export const MJInboxAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    ChannelTypeID: z.string().describe(`
+        * * Field Name: ChannelTypeID
+        * * Display Name: Channel Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Inbox Channel Types (vwInboxChannelTypes.ID)`),
+    OwnerUserID: z.string().nullable().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    UserConnectedAccountID: z.string().nullable().describe(`
+        * * Field Name: UserConnectedAccountID
+        * * Display Name: User Connected Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)`),
+    CredentialID: z.string().nullable().describe(`
+        * * Field Name: CredentialID
+        * * Display Name: Credential ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)`),
+    AccountScope: z.union([z.literal('Native Virtual'), z.literal('Org Shared'), z.literal('Personal')]).describe(`
+        * * Field Name: AccountScope
+        * * Display Name: Account Scope
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Personal
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Native Virtual
+    *   * Org Shared
+    *   * Personal
+        * * Description: Ownership scope of the account: Personal (owner-only), Org Shared (RBAC-governed shared mailbox/queue), or Native Virtual (native MJ Collaboration/OpenApp).`),
+    DisplayLabel: z.string().describe(`
+        * * Field Name: DisplayLabel
+        * * Display Name: Display Label
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Human-readable label shown in the Inbox left rail and compose account selector.`),
+    AddressOrHandle: z.string().nullable().describe(`
+        * * Field Name: AddressOrHandle
+        * * Display Name: Address Or Handle
+        * * SQL Data Type: nvarchar(320)
+        * * Description: Email address, workspace handle, or virtual channel identifier for this account.`),
+    SyncCursorJSON: z.string().nullable().describe(`
+        * * Field Name: SyncCursorJSON
+        * * Display Name: Sync Cursor JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Provider-specific incremental delta sync cursor or watermark JSON.`),
+    SyncPolicyJSON: z.string().nullable().describe(`
+        * * Field Name: SyncPolicyJSON
+        * * Display Name: Sync Policy JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Per-account sync options JSON (read-sync clamp, folder allowlist, local fixture path/source kind, cache TTL override).`),
+    HealthStatus: z.union([z.literal('Disconnected'), z.literal('Healthy'), z.literal('Reauth Required'), z.literal('Throttled')]).describe(`
+        * * Field Name: HealthStatus
+        * * Display Name: Health Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Healthy
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Disconnected
+    *   * Healthy
+    *   * Reauth Required
+    *   * Throttled
+        * * Description: Current sync health status: Healthy, Reauth Required, Throttled, or Disconnected.`),
+    LastSyncError: z.string().nullable().describe(`
+        * * Field Name: LastSyncError
+        * * Display Name: Last Sync Error
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Sanitized diagnostic error from the most recent failed sync attempt, if any.`),
+    LastSyncedAt: z.date().nullable().describe(`
+        * * Field Name: LastSyncedAt
+        * * Display Name: Last Synced At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp with offset of the last successful incremental sync.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this connected inbox account is active and participating in sync and stream queries.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    ChannelType: z.string().nullable().describe(`
+        * * Field Name: ChannelType
+        * * Display Name: Channel Type
+        * * SQL Data Type: nvarchar(100)`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+    Credential: z.string().nullable().describe(`
+        * * Field Name: Credential
+        * * Display Name: Credential
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJInboxAccountEntityType = z.infer<typeof MJInboxAccountSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Inbox Agent Extensions
+ */
+export const MJInboxAgentExtensionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Canonical unique name of the inbox agent extension.`),
+    DisplayName: z.string().describe(`
+        * * Field Name: DisplayName
+        * * Display Name: Display Name
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Human-facing extension title shown in the opt-in Agent Extensions menu.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Description of what this agent extension contributes when explicitly enabled.`),
+    DriverClass: z.string().describe(`
+        * * Field Name: DriverClass
+        * * Display Name: Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: ClassFactory registration key implementing BaseInboxAgentExtension via @RegisterClass.`),
+    AIAgentID: z.string().nullable().describe(`
+        * * Field Name: AIAgentID
+        * * Display Name: AI Agent ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)`),
+    UISlotsJSON: z.string().describe(`
+        * * Field Name: UISlotsJSON
+        * * Display Name: UI Slots JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of UI Contribution Slots targeted by this extension (TopBannerSlot, InlineThreadSlot, RightRailSlot).`),
+    SubscribedEventsJSON: z.string().describe(`
+        * * Field Name: SubscribedEventsJSON
+        * * Display Name: Subscribed Events JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of typed Inbox lifecycle events subscribed by this extension.`),
+    RequiredScopesJSON: z.string().describe(`
+        * * Field Name: RequiredScopesJSON
+        * * Display Name: Required Scopes JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of principal-scoped permission scopes requested by this extension (never permits bypassing server monotonic governance).`),
+    Priority: z.number().describe(`
+        * * Field Name: Priority
+        * * Display Name: Priority
+        * * SQL Data Type: int
+        * * Default Value: 100
+        * * Description: Slot rendering and event dispatch priority order (lower executes first).`),
+    IsEnabled: z.boolean().describe(`
+        * * Field Name: IsEnabled
+        * * Display Name: Is Enabled
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Opt-in enable switch (defaults to 0 so Pure Primitive renders 0px AI chrome when unused).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    AIAgent: z.string().nullable().describe(`
+        * * Field Name: AIAgent
+        * * Display Name: AI Agent
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJInboxAgentExtensionEntityType = z.infer<typeof MJInboxAgentExtensionSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Inbox Categories
+ */
+export const MJInboxCategorySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Display name of the inbox category (e.g., Action Required, Waiting On, Member Inquiry, Deal / Renewal).`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Classification criteria and description passed to triage rules and prompts so categorization stays crisp and consistent.`),
+    ParentID: z.string().nullable().describe(`
+        * * Field Name: ParentID
+        * * Display Name: Parent ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Inbox Categories (vwInboxCategories.ID)`),
+    Icon: z.string().nullable().describe(`
+        * * Field Name: Icon
+        * * Display Name: Icon
+        * * SQL Data Type: nvarchar(100)
+        * * Description: FontAwesome icon class rendered beside this category in filters and badges.`),
+    ColorToken: z.string().nullable().describe(`
+        * * Field Name: ColorToken
+        * * Display Name: Color Token
+        * * SQL Data Type: nvarchar(50)
+        * * Description: Semantic CSS design token name (e.g., --mj-status-warning, --mj-brand-primary) used for category accents.`),
+    SortOrder: z.number().describe(`
+        * * Field Name: SortOrder
+        * * Display Name: Sort Order
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Display sort order within the category list (lower appears first).`),
+    OwnerUserID: z.string().nullable().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Parent: z.string().nullable().describe(`
+        * * Field Name: Parent
+        * * Display Name: Parent
+        * * SQL Data Type: nvarchar(100)`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJInboxCategoryEntityType = z.infer<typeof MJInboxCategorySchema>;
+
+/**
+ * zod schema definition for the entity MJ: Inbox Channel Types
+ */
+export const MJInboxChannelTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Canonical unique name of the inbox channel type (e.g., Outlook, Teams Delegated Chat, MJ Collaboration, BizApps Community Forum).`),
+    DisplayName: z.string().describe(`
+        * * Field Name: DisplayName
+        * * Display Name: Display Name
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Human-facing label rendered in the Inbox navigation rail and Connected Accounts registry.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional administrative description of this channel plugin and its operating characteristics.`),
+    DriverClass: z.string().describe(`
+        * * Field Name: DriverClass
+        * * Display Name: Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: ClassFactory registration key implementing BaseInboxChannelProvider via @RegisterClass.`),
+    Category: z.union([z.literal('Custom'), z.literal('First Party'), z.literal('Open App')]).describe(`
+        * * Field Name: Category
+        * * Display Name: Category
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: First Party
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Custom
+    *   * First Party
+    *   * Open App
+        * * Description: Origin category of the channel plugin: First Party, Open App, or Custom.`),
+    AuthMode: z.union([z.literal('Custom'), z.literal('Local Fixture'), z.literal('Native MJ Auth'), z.literal('OAuth Delegated'), z.literal('OAuth Org Scoped'), z.literal('Socket App Token')]).describe(`
+        * * Field Name: AuthMode
+        * * Display Name: Auth Mode
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: OAuth Delegated
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Custom
+    *   * Local Fixture
+    *   * Native MJ Auth
+    *   * OAuth Delegated
+    *   * OAuth Org Scoped
+    *   * Socket App Token
+        * * Description: Authentication model required by this channel: OAuth Delegated, OAuth Org Scoped, Native MJ Auth, Socket App Token, Local Fixture, or Custom.`),
+    UserConnectedAccountTypeID: z.string().nullable().describe(`
+        * * Field Name: UserConnectedAccountTypeID
+        * * Display Name: User Connected Account Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: User Connected Account Types (vwUserConnectedAccountTypes.ID)`),
+    CapabilitiesJSON: z.string().describe(`
+        * * Field Name: CapabilitiesJSON
+        * * Display Name: Capabilities JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON capability contract declaring channel shape, read-state granularity, push transport, cache policy, deletion semantics, and external audience awareness.`),
+    Icon: z.string().nullable().describe(`
+        * * Field Name: Icon
+        * * Display Name: Icon
+        * * SQL Data Type: nvarchar(100)
+        * * Description: FontAwesome icon class or semantic channel icon identifier displayed in Inbox surfaces.`),
+    BrandToken: z.string().nullable().describe(`
+        * * Field Name: BrandToken
+        * * Display Name: Brand Token
+        * * SQL Data Type: nvarchar(100)
+        * * Description: CSS semantic design token name (e.g., --mj-inbox-channel-outlook) for tasteful channel micro-accenting.`),
+    DefaultRetentionDays: z.number().describe(`
+        * * Field Name: DefaultRetentionDays
+        * * Display Name: Default Retention Days
+        * * SQL Data Type: int
+        * * Default Value: 90
+        * * Description: Default encrypted body cache retention window in days (0 for native no-cache MJ channels).`),
+    MaxCacheDays: z.number().describe(`
+        * * Field Name: MaxCacheDays
+        * * Display Name: Max Cache Days
+        * * SQL Data Type: int
+        * * Default Value: 180
+        * * Description: Hard ceiling on body cache retention in days enforced by provider policy or terms of service.`),
+    ProviderDocsURL: z.string().nullable().describe(`
+        * * Field Name: ProviderDocsURL
+        * * Display Name: Provider Docs URL
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Documentation URL for configuring or extending this channel provider.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this channel type is active and available for account provisioning and sync.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    UserConnectedAccountType: z.string().nullable().describe(`
+        * * Field Name: UserConnectedAccountType
+        * * Display Name: User Connected Account Type
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJInboxChannelTypeEntityType = z.infer<typeof MJInboxChannelTypeSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Inbox Entity Links
+ */
+export const MJInboxEntityLinkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    ThreadID: z.string().describe(`
+        * * Field Name: ThreadID
+        * * Display Name: Thread ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Inbox Threads (vwInboxThreads.ID)`),
+    MessageID: z.string().nullable().describe(`
+        * * Field Name: MessageID
+        * * Display Name: Message ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Inbox Messages (vwInboxMessages.ID)`),
+    ResolvedForUserID: z.string().describe(`
+        * * Field Name: ResolvedForUserID
+        * * Display Name: Resolved For User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    TargetEntityID: z.string().describe(`
+        * * Field Name: TargetEntityID
+        * * Display Name: Target Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    TargetRecordID: z.string().describe(`
+        * * Field Name: TargetRecordID
+        * * Display Name: Target Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Polymorphic target business record primary key paired with TargetEntityID (EntityIDFieldName declared in metadata).`),
+    TargetDisplayName: z.string().nullable().describe(`
+        * * Field Name: TargetDisplayName
+        * * Display Name: Target Display Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Cached display label of the linked target record; always re-verified under live RLS/FLS prior to rendering.`),
+    LinkKind: z.union([z.literal('Inline T0'), z.literal('Private Link'), z.literal('Shared Snapshot')]).describe(`
+        * * Field Name: LinkKind
+        * * Display Name: Link Kind
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Inline T0
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Inline T0
+    *   * Private Link
+    *   * Shared Snapshot
+        * * Description: Visibility and binding tier: Inline T0 (owner overlay), Private Link (owner-only record pointer), or Shared Snapshot (immutable team record).`),
+    ResolverID: z.string().describe(`
+        * * Field Name: ResolverID
+        * * Display Name: Resolver ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Inbox Entity Resolvers (vwInboxEntityResolvers.ID)`),
+    TextQuoteAnchorJSON: z.string().nullable().describe(`
+        * * Field Name: TextQuoteAnchorJSON
+        * * Display Name: Text Quote Anchor JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: W3C TextQuoteAnchor JSON (Exact, Prefix, Suffix, and keyed HMAC-SHA-256 CanonicalDigest) surviving message edits via Reanchor().`),
+    Confidence: z.number().describe(`
+        * * Field Name: Confidence
+        * * Display Name: Confidence
+        * * SQL Data Type: decimal(5, 4)
+        * * Default Value: 1.0000
+        * * Description: Normalized match confidence between 0.0000 and 1.0000.`),
+    State: z.union([z.literal('Active'), z.literal('Confirmed'), z.literal('Corrected'), z.literal('Dismissed'), z.literal('Retracted')]).describe(`
+        * * Field Name: State
+        * * Display Name: State
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Confirmed
+    *   * Corrected
+    *   * Dismissed
+    *   * Retracted
+        * * Description: Link lifecycle and user feedback state: Active, Confirmed, Dismissed, Corrected, or Retracted.`),
+    PromotionSinkID: z.string().nullable().describe(`
+        * * Field Name: PromotionSinkID
+        * * Display Name: Promotion Sink ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Inbox Promotion Sinks (vwInboxPromotionSinks.ID)`),
+    SinkRecordID: z.string().nullable().describe(`
+        * * Field Name: SinkRecordID
+        * * Display Name: Sink Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Record identifier returned by the target BaseInboxPromotionSink upon Shared Snapshot persistence.`),
+    RedactedSnapshotText: z.string().nullable().describe(`
+        * * Field Name: RedactedSnapshotText
+        * * Display Name: Redacted Snapshot Text
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Immutable post-redaction snapshot body written for Shared Snapshot promotions (with owner inline links stripped).`),
+    RedactionsJSON: z.string().nullable().describe(`
+        * * Field Name: RedactionsJSON
+        * * Display Name: Redactions JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of applied click-to-redact TextQuoteAnchor spans and replacement labels.`),
+    PreflightWarningsJSON: z.string().nullable().describe(`
+        * * Field Name: PreflightWarningsJSON
+        * * Display Name: Preflight Warnings JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of Pre-Flight governance scan findings (Blocking/Warning) and human acknowledgments recorded at promotion time.`),
+    PromotedAt: z.date().nullable().describe(`
+        * * Field Name: PromotedAt
+        * * Display Name: Promoted At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp with offset when this link was promoted to a Shared Snapshot.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    ResolvedForUser: z.string().nullable().describe(`
+        * * Field Name: ResolvedForUser
+        * * Display Name: Resolved For User
+        * * SQL Data Type: nvarchar(100)`),
+    TargetEntity: z.string().nullable().describe(`
+        * * Field Name: TargetEntity
+        * * Display Name: Target Entity
+        * * SQL Data Type: nvarchar(255)`),
+    Resolver: z.string().nullable().describe(`
+        * * Field Name: Resolver
+        * * Display Name: Resolver
+        * * SQL Data Type: nvarchar(100)`),
+    PromotionSink: z.string().nullable().describe(`
+        * * Field Name: PromotionSink
+        * * Display Name: Promotion Sink
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJInboxEntityLinkEntityType = z.infer<typeof MJInboxEntityLinkSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Inbox Entity Resolvers
+ */
+export const MJInboxEntityResolverSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Canonical unique name of the entity resolver (e.g., Deterministic T0 Resolver).`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Summary of matching strategy, entity scope, and cost characteristics for this resolver.`),
+    DriverClass: z.string().describe(`
+        * * Field Name: DriverClass
+        * * Display Name: Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: ClassFactory registration key implementing BaseInboxEntityResolver via @RegisterClass.`),
+    Priority: z.number().describe(`
+        * * Field Name: Priority
+        * * Display Name: Priority
+        * * SQL Data Type: int
+        * * Default Value: 100
+        * * Description: Execution priority order across active resolvers (lower numbers run first).`),
+    IsEnabled: z.boolean().describe(`
+        * * Field Name: IsEnabled
+        * * Display Name: Is Enabled
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this entity resolver is enabled for message hydration and self-linking passes.`),
+    ConfigurationJSON: z.string().nullable().describe(`
+        * * Field Name: ConfigurationJSON
+        * * Display Name: Configuration JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON configuration controlling candidate entity sets, code regex patterns, or confidence thresholds.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJInboxEntityResolverEntityType = z.infer<typeof MJInboxEntityResolverSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Inbox Governance Policies
+ */
+export const MJInboxGovernancePolicySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Human-readable policy name (e.g., Organization Default Policy, Sales Department Policy, User Override).`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Administrative summary of the governance rules and intent captured by this policy tier.`),
+    ScopeLevel: z.union([z.literal('Department'), z.literal('Organization'), z.literal('Role'), z.literal('User')]).describe(`
+        * * Field Name: ScopeLevel
+        * * Display Name: Scope Level
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Organization
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Department
+    *   * Organization
+    *   * Role
+    *   * User
+        * * Description: Monotonic hierarchy tier: Organization (highest ceiling), Department, Role, or User (narrowest override).`),
+    RoleID: z.string().nullable().describe(`
+        * * Field Name: RoleID
+        * * Display Name: Role ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Roles (vwRoles.ID)`),
+    UserID: z.string().nullable().describe(`
+        * * Field Name: UserID
+        * * Display Name: User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    DepartmentKey: z.string().nullable().describe(`
+        * * Field Name: DepartmentKey
+        * * Display Name: Department Key
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Department identifier targeted when ScopeLevel is Department (NULL for other scope levels).`),
+    Priority: z.number().describe(`
+        * * Field Name: Priority
+        * * Display Name: Priority
+        * * SQL Data Type: int
+        * * Default Value: 100
+        * * Description: Tie-breaking priority among peer policies within the same tier (lower executes first; monotonic intersection takes the strictest bound across all matching tiers).`),
+    AllowExternalAutoSend: z.boolean().describe(`
+        * * Field Name: AllowExternalAutoSend
+        * * Display Name: Allow External Auto Send
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether autonomous agents may send messages to external recipients without prior approval (monotonic AND across tiers; defaults to 0).`),
+    AllowInternalAutoSend: z.boolean().describe(`
+        * * Field Name: AllowInternalAutoSend
+        * * Display Name: Allow Internal Auto Send
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether autonomous agents may send messages to internal recipients (monotonic AND across tiers; defaults to 0).`),
+    AllowAgentDrafting: z.boolean().describe(`
+        * * Field Name: AllowAgentDrafting
+        * * Display Name: Allow Agent Drafting
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether agents and the composer Draft Reply button may generate editable reply drafts (monotonic AND across tiers).`),
+    RequireApprovalForExternal: z.boolean().describe(`
+        * * Field Name: RequireApprovalForExternal
+        * * Display Name: Require Approval For External
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether external sends initiated by agents require an explicit human approval request before dispatch (monotonic OR across tiers; defaults to 1).`),
+    MaxAutoSendsPerHour: z.number().describe(`
+        * * Field Name: MaxAutoSendsPerHour
+        * * Display Name: Max Auto Sends Per Hour
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Hourly cap on agent-initiated sends per user (monotonic MIN across tiers; 0 disables autonomous sends).`),
+    UndoWindowSeconds: z.number().describe(`
+        * * Field Name: UndoWindowSeconds
+        * * Display Name: Undo Window Seconds
+        * * SQL Data Type: int
+        * * Default Value: 10
+        * * Description: Minimum Server Undo Outbox grace period in seconds before outbound delivery dispatches (monotonic MAX across tiers; defaults to 10s).`),
+    ReadDwellMs: z.number().describe(`
+        * * Field Name: ReadDwellMs
+        * * Display Name: Read Dwell Ms
+        * * SQL Data Type: int
+        * * Default Value: 1500
+        * * Description: Dwell duration in milliseconds before opening a thread triggers bidirectional mark-as-read (defaults to 1500ms).`),
+    BusyChatCollapseThreshold: z.number().describe(`
+        * * Field Name: BusyChatCollapseThreshold
+        * * Display Name: Busy Chat Collapse Threshold
+        * * SQL Data Type: int
+        * * Default Value: 5
+        * * Description: Minimum unmentioned chat messages per hour in a room before busy-chat collapse activates (defaults to 5).`),
+    BodyRetentionDays: z.number().describe(`
+        * * Field Name: BodyRetentionDays
+        * * Display Name: Body Retention Days
+        * * SQL Data Type: int
+        * * Default Value: 90
+        * * Description: Maximum encrypted body cache retention days (monotonic MIN across tiers; defaults to 90 days).`),
+    AllowedChannelTypeIDsJSON: z.string().nullable().describe(`
+        * * Field Name: AllowedChannelTypeIDsJSON
+        * * Display Name: Allowed Channel Type I Ds JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON array of InboxChannelType IDs permitted by this policy tier (monotonic set intersection across tiers; NULL = unrestricted at this tier).`),
+    EnableAITriage: z.boolean().describe(`
+        * * Field Name: EnableAITriage
+        * * Display Name: Enable AI Triage
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether the fast swappable MJ: AI Prompts triage pass runs after message hydration (0 = pure $0 deterministic mode; monotonic AND if Org disables AI triage).`),
+    DefaultTriagePromptID: z.string().nullable().describe(`
+        * * Field Name: DefaultTriagePromptID
+        * * Display Name: Default Triage Prompt ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)`),
+    DefaultDraftPromptID: z.string().nullable().describe(`
+        * * Field Name: DefaultDraftPromptID
+        * * Display Name: Default Draft Prompt ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)`),
+    DefaultEntityLinkPromptID: z.string().nullable().describe(`
+        * * Field Name: DefaultEntityLinkPromptID
+        * * Display Name: Default Entity Link Prompt ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)`),
+    ConfigJSON: z.string().nullable().describe(`
+        * * Field Name: ConfigJSON
+        * * Display Name: Config JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Additional extensible policy configuration JSON (e.g., internal domain list, custom DLP patterns, quiet hours).`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this governance policy record is active during effective policy resolution.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Role: z.string().nullable().describe(`
+        * * Field Name: Role
+        * * Display Name: Role
+        * * SQL Data Type: nvarchar(50)`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+    DefaultTriagePrompt: z.string().nullable().describe(`
+        * * Field Name: DefaultTriagePrompt
+        * * Display Name: Default Triage Prompt
+        * * SQL Data Type: nvarchar(255)`),
+    DefaultDraftPrompt: z.string().nullable().describe(`
+        * * Field Name: DefaultDraftPrompt
+        * * Display Name: Default Draft Prompt
+        * * SQL Data Type: nvarchar(255)`),
+    DefaultEntityLinkPrompt: z.string().nullable().describe(`
+        * * Field Name: DefaultEntityLinkPrompt
+        * * Display Name: Default Entity Link Prompt
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJInboxGovernancePolicyEntityType = z.infer<typeof MJInboxGovernancePolicySchema>;
+
+/**
+ * zod schema definition for the entity MJ: Inbox Messages
+ */
+export const MJInboxMessageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    ThreadID: z.string().describe(`
+        * * Field Name: ThreadID
+        * * Display Name: Thread ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Inbox Threads (vwInboxThreads.ID)`),
+    AccountID: z.string().describe(`
+        * * Field Name: AccountID
+        * * Display Name: Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Inbox Accounts (vwInboxAccounts.ID)`),
+    OwnerUserID: z.string().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    ProviderMessageID: z.string().describe(`
+        * * Field Name: ProviderMessageID
+        * * Display Name: Provider Message ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Immutable provider message identifier (e.g., Graph ImmutableId, Gmail message ID, Slack ts, or local fixture ID) scoped to AccountID.`),
+    Direction: z.union([z.literal('Inbound'), z.literal('Outbound')]).describe(`
+        * * Field Name: Direction
+        * * Display Name: Direction
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Inbound
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Inbound
+    *   * Outbound
+        * * Description: Message traffic direction: Inbound or Outbound.`),
+    MessageKind: z.union([z.literal('Draft'), z.literal('Forward'), z.literal('Original'), z.literal('Reply'), z.literal('Reply All')]).describe(`
+        * * Field Name: MessageKind
+        * * Display Name: Message Kind
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Original
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Draft
+    *   * Forward
+    *   * Original
+    *   * Reply
+    *   * Reply All
+        * * Description: Composition kind: Original (new compose), Reply, Reply All, Forward, or Draft.`),
+    AuthoredBy: z.union([z.literal('Agent Auto Send'), z.literal('Agent Draft Edited'), z.literal('Agent Draft Unedited'), z.literal('External Sender'), z.literal('Human')]).describe(`
+        * * Field Name: AuthoredBy
+        * * Display Name: Authored By
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: External Sender
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Agent Auto Send
+    *   * Agent Draft Edited
+    *   * Agent Draft Unedited
+    *   * External Sender
+    *   * Human
+        * * Description: Authorship provenance for governance & DLP enforcement: Human, Agent Draft Unedited, Agent Draft Edited, Agent Auto Send, or External Sender.`),
+    SourceChannelKind: z.union([z.literal('Calendar'), z.literal('Collaboration'), z.literal('Community'), z.literal('Email'), z.literal('Other'), z.literal('Portal'), z.literal('Shared Mailbox'), z.literal('Slack'), z.literal('Teams'), z.literal('Ticket')]).describe(`
+        * * Field Name: SourceChannelKind
+        * * Display Name: Source Channel Kind
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Email
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Calendar
+    *   * Collaboration
+    *   * Community
+    *   * Email
+    *   * Other
+    *   * Portal
+    *   * Shared Mailbox
+    *   * Slack
+    *   * Teams
+    *   * Ticket
+        * * Description: Normalized source modality: Email, Calendar, Slack, Teams, Collaboration, Shared Mailbox, Community, Portal, Ticket, or Other.`),
+    SenderName: z.string().nullable().describe(`
+        * * Field Name: SenderName
+        * * Display Name: Sender Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Display name of the message sender.`),
+    SenderAddress: z.string().nullable().describe(`
+        * * Field Name: SenderAddress
+        * * Display Name: Sender Address
+        * * SQL Data Type: nvarchar(320)
+        * * Description: Email address, handle, or channel address of the message sender.`),
+    RecipientsJSON: z.string().nullable().describe(`
+        * * Field Name: RecipientsJSON
+        * * Display Name: Recipients JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON object containing To, CC, and BCC recipient arrays with name, address, and external classification.`),
+    Subject: z.string().nullable().describe(`
+        * * Field Name: Subject
+        * * Display Name: Subject
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Message-level subject line.`),
+    BodyPlainText: z.string().nullable().describe(`
+        * * Field Name: BodyPlainText
+        * * Display Name: Body Plain Text
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Canonical plain-text body used for deterministic T0 entity anchoring, search, and pre-flight scanning.`),
+    BodyHTML: z.string().nullable().describe(`
+        * * Field Name: BodyHTML
+        * * Display Name: Body HTML
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Sanitized HTML body rendered inside a strict sandboxed container.`),
+    CanonicalDigest: z.string().nullable().describe(`
+        * * Field Name: CanonicalDigest
+        * * Display Name: Canonical Digest
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Keyed HMAC-SHA-256 digest of BodyPlainText used to verify TextQuoteAnchor integrity and trigger re-anchoring on edited messages.`),
+    AttachmentsJSON: z.string().nullable().describe(`
+        * * Field Name: AttachmentsJSON
+        * * Display Name: Attachments JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of attachment metadata (opaque AttachmentKey, filename, MIME type, byte size, AV scan status).`),
+    SentAt: z.date().nullable().describe(`
+        * * Field Name: SentAt
+        * * Display Name: Sent At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp with offset when the message was sent by its author.`),
+    ReceivedAt: z.date().nullable().describe(`
+        * * Field Name: ReceivedAt
+        * * Display Name: Received At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp with offset when the message was received or ingested.`),
+    IsRead: z.boolean().describe(`
+        * * Field Name: IsRead
+        * * Display Name: Is Read
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Per-message read flag synchronized according to the channel provider ReadState capability.`),
+    IsDraft: z.boolean().describe(`
+        * * Field Name: IsDraft
+        * * Display Name: Is Draft
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether this record represents an unsent draft (human-authored or AI-drafted).`),
+    OutboxState: z.union([z.literal('Cancelled'), z.literal('Failed'), z.literal('None'), z.literal('Pending Approval'), z.literal('Queued Undo'), z.literal('Sending'), z.literal('Sent')]).describe(`
+        * * Field Name: OutboxState
+        * * Display Name: Outbox State
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: None
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Failed
+    *   * None
+    *   * Pending Approval
+    *   * Queued Undo
+    *   * Sending
+    *   * Sent
+        * * Description: Server Undo Outbox & approval pipeline state: None, Queued Undo, Sent, Cancelled, or Pending Approval.`),
+    OutboxSendsAt: z.date().nullable().describe(`
+        * * Field Name: OutboxSendsAt
+        * * Display Name: Outbox Sends At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Scheduled dispatch timestamp after the configurable Server Undo Outbox grace window elapses.`),
+    AudienceHash: z.string().nullable().describe(`
+        * * Field Name: AudienceHash
+        * * Display Name: Audience Hash
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Server-computed HMAC over the normalized recipient set verified at send time to defeat TOCTOU external-recipient changes.`),
+    ExternalAcknowledged: z.boolean().describe(`
+        * * Field Name: ExternalAcknowledged
+        * * Display Name: External Acknowledged
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether the human sender explicitly acknowledged the External-Audience Guardrail prior to queueing outbound delivery.`),
+    InitiatedByAgentRunID: z.string().nullable().describe(`
+        * * Field Name: InitiatedByAgentRunID
+        * * Display Name: Initiated By Agent Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)`),
+    ActionExecutionLogID: z.string().nullable().describe(`
+        * * Field Name: ActionExecutionLogID
+        * * Display Name: Action Execution Log ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Action Execution Logs (vwActionExecutionLogs.ID)`),
+    ApprovalRequestID: z.string().nullable().describe(`
+        * * Field Name: ApprovalRequestID
+        * * Display Name: Approval Request ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)`),
+    GovernanceDecisionJSON: z.string().nullable().describe(`
+        * * Field Name: GovernanceDecisionJSON
+        * * Display Name: Governance Decision JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Immutable JSON snapshot of the resolved 3-tier monotonic governance policy decision recorded at draft/send time.`),
+    MetadataJSON: z.string().nullable().describe(`
+        * * Field Name: MetadataJSON
+        * * Display Name: Metadata JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Provider-specific structured metadata JSON (e.g., calendar start/end/RSVP, Slack channel/ts, Teams chat ID, quoted history snippet).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OutboxClaimedAt: z.date().nullable().describe(`
+        * * Field Name: OutboxClaimedAt
+        * * Display Name: Outbox Claimed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when an InboxOutboxDispatcher worker atomically claimed this message into Sending state.`),
+    OutboxError: z.string().nullable().describe(`
+        * * Field Name: OutboxError
+        * * Display Name: Outbox Error
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Last dispatch failure or ambiguous post-dispatch persistence error recorded by the outbox dispatcher.`),
+    SendAuthorizedByUserID: z.string().nullable().describe(`
+        * * Field Name: SendAuthorizedByUserID
+        * * Display Name: Send Authorized By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who explicitly authorized sending this message (distinct from InitiatedByAgentRunID when a human sends an agent-authored draft).`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+    InitiatedByAgentRun: z.string().nullable().describe(`
+        * * Field Name: InitiatedByAgentRun
+        * * Display Name: Initiated By Agent Run
+        * * SQL Data Type: nvarchar(255)`),
+    ActionExecutionLog: z.string().nullable().describe(`
+        * * Field Name: ActionExecutionLog
+        * * Display Name: Action Execution Log
+        * * SQL Data Type: nvarchar(425)`),
+    SendAuthorizedByUser: z.string().nullable().describe(`
+        * * Field Name: SendAuthorizedByUser
+        * * Display Name: Send Authorized By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJInboxMessageEntityType = z.infer<typeof MJInboxMessageSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Inbox Promotion Sinks
+ */
+export const MJInboxPromotionSinkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Canonical unique name of the promotion sink.`),
+    DisplayName: z.string().describe(`
+        * * Field Name: DisplayName
+        * * Display Name: Display Name
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Human-facing label rendered in the Attach-to-Record sink selector.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Description of where and how promoted immutable snapshots are persisted by this sink.`),
+    DriverClass: z.string().describe(`
+        * * Field Name: DriverClass
+        * * Display Name: Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: ClassFactory registration key implementing BaseInboxPromotionSink via @RegisterClass.`),
+    TargetEntitiesJSON: z.string().nullable().describe(`
+        * * Field Name: TargetEntitiesJSON
+        * * Display Name: Target Entities JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON allowlist of target entity names supported by this sink (NULL allows any readable entity).`),
+    SupportsRedaction: z.boolean().describe(`
+        * * Field Name: SupportsRedaction
+        * * Display Name: Supports Redaction
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this sink supports click-to-redact TextQuoteAnchor redactions on promoted snapshots.`),
+    SupportsWORM: z.boolean().describe(`
+        * * Field Name: SupportsWORM
+        * * Display Name: Supports WORM
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether this sink enforces write-once-read-many archival retention semantics.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this promotion sink is active and selectable during Attach-to-Record flows.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJInboxPromotionSinkEntityType = z.infer<typeof MJInboxPromotionSinkSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Inbox Rules
+ */
+export const MJInboxRuleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    OwnerUserID: z.string().nullable().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    Scope: z.union([z.literal('Org Default'), z.literal('Org Lock'), z.literal('User')]).describe(`
+        * * Field Name: Scope
+        * * Display Name: Scope
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: User
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Org Default
+    *   * Org Lock
+    *   * User
+        * * Description: Rule governance scope: User (personal), Org Default (overridable), or Org Lock (non-overridable).`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Human-readable rule title displayed in the Deterministic Inbox Rules panel.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional explanation of the rule purpose and trigger criteria.`),
+    Priority: z.number().describe(`
+        * * Field Name: Priority
+        * * Display Name: Priority
+        * * SQL Data Type: int
+        * * Default Value: 100
+        * * Description: Deterministic evaluation order (lower numbers execute first).`),
+    ConditionsJSON: z.string().describe(`
+        * * Field Name: ConditionsJSON
+        * * Display Name: Conditions JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Structured JSON predicate specification matching sender domain, channel type, subject, headers, or mention flags.`),
+    ActionsJSON: z.string().describe(`
+        * * Field Name: ActionsJSON
+        * * Display Name: Actions JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Structured JSON action list applied deterministically when ConditionsJSON matches.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this deterministic rule is currently active.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJInboxRuleEntityType = z.infer<typeof MJInboxRuleSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Inbox Threads
+ */
+export const MJInboxThreadSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    AccountID: z.string().describe(`
+        * * Field Name: AccountID
+        * * Display Name: Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Inbox Accounts (vwInboxAccounts.ID)`),
+    OwnerUserID: z.string().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    ProviderThreadID: z.string().describe(`
+        * * Field Name: ProviderThreadID
+        * * Display Name: Provider Thread ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Immutable provider-assigned thread or conversation identifier scoped to AccountID.`),
+    Subject: z.string().nullable().describe(`
+        * * Field Name: Subject
+        * * Display Name: Subject
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Display subject or channel conversation title.`),
+    Snippet: z.string().nullable().describe(`
+        * * Field Name: Snippet
+        * * Display Name: Snippet
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Short plain-text preview snippet of the latest message in the thread.`),
+    LastMessageAt: z.date().describe(`
+        * * Field Name: LastMessageAt
+        * * Display Name: Last Message At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp with offset of the most recent message in this thread, driving stream sort order.`),
+    UnreadCount: z.number().describe(`
+        * * Field Name: UnreadCount
+        * * Display Name: Unread Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of unread messages currently in this thread for the owner.`),
+    MessageCount: z.number().describe(`
+        * * Field Name: MessageCount
+        * * Display Name: Message Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total number of messages hydrated or indexed in this thread.`),
+    IsRead: z.boolean().describe(`
+        * * Field Name: IsRead
+        * * Display Name: Is Read
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether all rendered messages in the thread are marked read.`),
+    IsArchived: z.boolean().describe(`
+        * * Field Name: IsArchived
+        * * Display Name: Is Archived
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether the thread has been archived out of the primary Inbox view.`),
+    IsStarred: z.boolean().describe(`
+        * * Field Name: IsStarred
+        * * Display Name: Is Starred
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether the user starred/flagged this thread for quick recall.`),
+    NeedsReply: z.boolean().describe(`
+        * * Field Name: NeedsReply
+        * * Display Name: Needs Reply
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether deterministic rules or optional triage flagged this thread as awaiting a reply.`),
+    SnoozedUntil: z.date().nullable().describe(`
+        * * Field Name: SnoozedUntil
+        * * Display Name: Snoozed Until
+        * * SQL Data Type: datetimeoffset
+        * * Description: Optional timestamp until which a snoozed thread remains hidden from the active Inbox view.`),
+    IsExternalAudience: z.boolean().describe(`
+        * * Field Name: IsExternalAudience
+        * * Display Name: Is External Audience
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether one or more participants are external to the organization, activating the External-Audience Guardrail.`),
+    ExternalParticipantsJSON: z.string().nullable().describe(`
+        * * Field Name: ExternalParticipantsJSON
+        * * Display Name: External Participants JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of external participant descriptors (name, email, organization) rendered in the External-Audience banner.`),
+    AssignedUserID: z.string().nullable().describe(`
+        * * Field Name: AssignedUserID
+        * * Display Name: Assigned User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    CollapsedCount: z.number().describe(`
+        * * Field Name: CollapsedCount
+        * * Display Name: Collapsed Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Count of low-noise messages folded under deterministic busy-chat restraint.`),
+    TriageCategoryID: z.string().nullable().describe(`
+        * * Field Name: TriageCategoryID
+        * * Display Name: Triage Category ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Inbox Categories (vwInboxCategories.ID)`),
+    TriagePriority: z.union([z.literal('High'), z.literal('Low'), z.literal('Normal'), z.literal('Urgent')]).nullable().describe(`
+        * * Field Name: TriagePriority
+        * * Display Name: Triage Priority
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * High
+    *   * Low
+    *   * Normal
+    *   * Urgent
+        * * Description: Optional priority classification produced by triage: Urgent, High, Normal, or Low.`),
+    TriageSummary: z.string().nullable().describe(`
+        * * Field Name: TriageSummary
+        * * Display Name: Triage Summary
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Optional concise summary of busy threads produced by the swappable MJ: AI Prompts triage pass.`),
+    TriagePromptRunID: z.string().nullable().describe(`
+        * * Field Name: TriagePromptRunID
+        * * Display Name: Triage Prompt Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)`),
+    PromotionState: z.union([z.literal('None'), z.literal('Private Link'), z.literal('Shared Snapshot')]).describe(`
+        * * Field Name: PromotionState
+        * * Display Name: Promotion State
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: None
+    * * Value List Type: List
+    * * Possible Values 
+    *   * None
+    *   * Private Link
+    *   * Shared Snapshot
+        * * Description: Highest record-attachment governance state on this thread: None, Private Link, or Shared Snapshot.`),
+    DeletionState: z.union([z.literal('Active'), z.literal('Hidden Pending Confirm'), z.literal('Purged')]).describe(`
+        * * Field Name: DeletionState
+        * * Display Name: Deletion State
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Hidden Pending Confirm
+    *   * Purged
+        * * Description: Double-confirmed source deletion lifecycle state: Active, Hidden Pending Confirm, or Purged.`),
+    FirstConfirmAt: z.date().nullable().describe(`
+        * * Field Name: FirstConfirmAt
+        * * Display Name: First Confirm At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp of the first witnessed provider-not-found probe before the 24h second-confirmation purge window.`),
+    LegalHold: z.boolean().describe(`
+        * * Field Name: LegalHold
+        * * Display Name: Legal Hold
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When set to 1, supersedes all TTL eviction, deletion sweeps, and disconnect purge paths.`),
+    Status: z.union([z.literal('Archived'), z.literal('Open'), z.literal('Snoozed'), z.literal('Trash')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Open
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Archived
+    *   * Open
+    *   * Snoozed
+    *   * Trash
+        * * Description: Operational mailbox bucket for this thread: Open, Archived, Snoozed, or Trash.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+    AssignedUser: z.string().nullable().describe(`
+        * * Field Name: AssignedUser
+        * * Display Name: Assigned User
+        * * SQL Data Type: nvarchar(100)`),
+    TriageCategory: z.string().nullable().describe(`
+        * * Field Name: TriageCategory
+        * * Display Name: Triage Category
+        * * SQL Data Type: nvarchar(100)`),
+    TriagePromptRun: z.string().nullable().describe(`
+        * * Field Name: TriagePromptRun
+        * * Display Name: Triage Prompt Run
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJInboxThreadEntityType = z.infer<typeof MJInboxThreadSchema>;
+
+/**
  * zod schema definition for the entity MJ: Instance Configurations
  */
 export const MJInstanceConfigurationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
@@ -45403,6 +46813,12 @@ export const MJRecordProcessSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * SQL Data Type: nvarchar(MAX)
         * * JSON Type: MJRecordProcessEntity_IRecordProcessChallengerConfig
         * * Description: JSON IRecordProcessChallengerConfig: a shadow challenger (model or prompt) run on a sample of live invocations against the same feature snapshot. Its scores are written as Challenger feature values and never change the business record. NULL means no challenger.`),
+    RedactionModeID: z.string().nullable().describe(`
+        * * Field Name: RedactionModeID
+        * * Display Name: Redaction Mode ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+        * * Description: Optional foreign key to MJ: Redaction Modes configuring automatic PII scrubbing for this Record Process (including Knowledge Hub Feature Pipelines). NULL leaves PII redaction off unless inherited from downstream AI prompt/agent policy.`),
     Category: z.string().nullable().describe(`
         * * Field Name: Category
         * * Display Name: Category Name
@@ -45431,10 +46847,87 @@ export const MJRecordProcessSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * Field Name: ScopeList
         * * Display Name: Scope List Name
         * * SQL Data Type: nvarchar(100)`),
+    RedactionMode: z.string().nullable().describe(`
+        * * Field Name: RedactionMode
+        * * Display Name: Redaction Mode
+        * * SQL Data Type: nvarchar(100)`),
   });
 });
 
 export type MJRecordProcessEntityType = z.infer<typeof MJRecordProcessSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Redaction Modes
+ */
+export const MJRedactionModeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Unique identifier for this redaction mode.`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Unique human-readable name of the redaction mode (for example Redact, Mask, Hash, Replace, or Pseudonymize).`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Human-readable explanation of what this redaction mode produces and when administrators or pipeline authors should choose it.`),
+    DriverClass: z.string().describe(`
+        * * Field Name: DriverClass
+        * * Display Name: Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Registered ClassFactory key of the BasePIIRedactionMode subclass implementing this mode (resolved via @RegisterClass(BasePIIRedactionMode, DriverClass)).`),
+    IsReversible: z.boolean().describe(`
+        * * Field Name: IsReversible
+        * * Display Name: Is Reversible
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: True when this redaction mode stores reversible placeholders in a PIIVault (such as Pseudonymize); false for irreversible transformations (such as Redact, Mask, Hash, Replace).`),
+    DefaultConfig: z.string().nullable().describe(`
+        * * Field Name: DefaultConfig
+        * * Display Name: Default Config
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON object holding default operator parameters passed to the mode driver (for example mask trailing visible character count, hash length, or replacement template).`),
+    IconClass: z.string().nullable().describe(`
+        * * Field Name: IconClass
+        * * Display Name: Icon Class
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional Font Awesome icon class used when displaying this redaction mode in Explorer pickers and badges.`),
+    DisplayOrder: z.number().describe(`
+        * * Field Name: DisplayOrder
+        * * Display Name: Display Order
+        * * SQL Data Type: int
+        * * Default Value: 100
+        * * Description: Sort order used when listing active redaction modes in configuration pickers. Lower values appear first.`),
+    Status: z.union([z.literal('Active'), z.literal('Disabled')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+        * * Description: Lifecycle status of this redaction mode. Only Active modes are offered in configuration pickers.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJRedactionModeEntityType = z.infer<typeof MJRedactionModeSchema>;
 
 /**
  * zod schema definition for the entity MJ: Remote Operation Categories

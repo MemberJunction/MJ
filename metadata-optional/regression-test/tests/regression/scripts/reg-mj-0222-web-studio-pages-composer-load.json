@@ -1,0 +1,47 @@
+{
+  "TestId": "0719D306-2651-4C5E-8B2C-D19C7772C2E7",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "5693fb7c",
+  "RecordedAt": "2026-12-26T23:51:28.060Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "We are on Web Studio -> Pages, and a 'Welcome to MemberJunction' tour modal is overlaying the page. Dismiss it by clicking 'Not now' so we can inspect the Pages composer workspace.",
+      "UrlBefore": "http://localhost:4200/app/web-studio/Pages",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/web-studio/Pages"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/web-studio/Pages",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}
