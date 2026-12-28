@@ -13,7 +13,7 @@
  */
 
 import * as d3 from 'd3';
-import { ChartSeriesEngine, type ChartDataSeries, type ChartProjection } from '../engines/chart-series.engine.js';
+import { ChartSeriesEngine, type ChartDataSeries, type ChartProjection, type OrderedChartSeries } from '../engines/chart-series.engine.js';
 import type { DisplayRecord } from '../types/dataset-schema.js';
 import type { ChartViewConfigSpec } from '../types/display-config.js';
 
@@ -75,6 +75,10 @@ export interface MJChartControllerOptions extends BaseDisplayControllerOptions<C
   SecondaryValueFormatter?: (value: number) => string;
   /** CSS custom properties keyed by raw series name, or by category for pie and donut slices. */
   SeriesColors?: ReadonlyMap<string, string>;
+  /** One row per observation. Raw entity/query records omit these bindings and aggregate normally. */
+  OrderedSeries?: readonly OrderedChartSeries[];
+  /** Per-measure overrides for mixed-unit labels, tooltips and accessible values. */
+  SeriesFormatters?: ReadonlyMap<string, (value: number) => string>;
 }
 
 interface ChartMargins {
@@ -93,6 +97,7 @@ interface TooltipRow {
 
 const DEFAULT_WIDTH = 640; // Fallback SVG width when container has not yet laid out
 const DEFAULT_HEIGHT = 340; // Fallback SVG height when container has not yet laid out
+const LABEL_PITCH = 15; // 11px value text with 2px clearance on each side.
 const MIN_CHART_WIDTH = 260; // Minimum responsive SVG width to prevent collapsed axes
 const MIN_CHART_HEIGHT = 200; // Minimum responsive SVG height to keep plot area legible
 const RESIZE_EPSILON_PX = 1; // Threshold preventing resize loops from sub-pixel jitter
@@ -175,6 +180,8 @@ export class MJChartController extends BaseDisplayController<
   private hideSummaryVisually?: boolean;
   private valueFormatter?: MJChartControllerOptions['ValueFormatter'];
   private secondaryValueFormatter?: MJChartControllerOptions['SecondaryValueFormatter'];
+  private orderedSeries?: MJChartControllerOptions['OrderedSeries'];
+  private seriesFormatters?: MJChartControllerOptions['SeriesFormatters'];
   private seriesColors?: ReadonlyMap<string, string>;
   private primary = ChartSeriesEngine.BuildChartValueFormatter();
   private secondary = this.primary;
@@ -202,6 +209,8 @@ export class MJChartController extends BaseDisplayController<
     if ('HideSummaryVisually' in options) this.hideSummaryVisually = options.HideSummaryVisually;
     if ('ValueFormatter' in options) this.valueFormatter = options.ValueFormatter;
     if ('SecondaryValueFormatter' in options) this.secondaryValueFormatter = options.SecondaryValueFormatter;
+    if ('OrderedSeries' in options) this.orderedSeries = options.OrderedSeries;
+    if ('SeriesFormatters' in options) this.seriesFormatters = options.SeriesFormatters;
     if ('SeriesColors' in options) this.seriesColors = options.SeriesColors;
   }
 
@@ -239,12 +248,12 @@ export class MJChartController extends BaseDisplayController<
   }
 
   /** Selects a plotted data point/bar; cancelable via `BeforeChartPointSelect`. */
-  public SelectPoint(category: string, seriesName: string, value: number | null): boolean {
+  public SelectPoint(category: string, seriesName: string, value: number | null, categoryIndex?: number): boolean {
     if (this.destroyed) return false;
-    const before = new BeforeChartPointSelectEventArgs(this, category, seriesName, value);
+    const before = new BeforeChartPointSelectEventArgs(this, category, seriesName, value, categoryIndex);
     if (!this.EmitBefore('BeforeChartPointSelect', before)) return false;
-    this.EmitAfter('AfterChartPointSelect', new AfterChartPointSelectEventArgs(this, category, seriesName, value));
-    const format = this.isSecondary(seriesName) ? this.secondary : this.primary;
+    this.EmitAfter('AfterChartPointSelect', new AfterChartPointSelectEventArgs(this, category, seriesName, value, categoryIndex));
+    const format = this.seriesFormatter(seriesName);
     this.Announce(`Selected ${this.displayName(seriesName)} at ${category}: ${value === null ? 'no value' : format(value)}.`);
     return true;
   }
@@ -387,17 +396,19 @@ export class MJChartController extends BaseDisplayController<
     const projection = ChartSeriesEngine.Build(
       records,
       {
+        OrderedSeries: this.orderedSeries,
         ChartType: resolvedConfig.chartType ?? 'bar',
         CategoryField: resolvedConfig.categoryField ?? 'Category',
         ValueField: resolvedConfig.valueField,
         SecondaryValueField: resolvedConfig.secondaryValueField,
         SecondaryOp: resolvedConfig.secondaryOp,
-        SecondarySeriesLabel: resolvedConfig.secondarySeriesLabel,
+        SecondarySeriesLabel: resolvedConfig.secondarySeriesLabel ?? resolvedConfig.secondaryLabel,
         SeriesField: resolvedConfig.seriesField,
         Op: resolvedConfig.op,
         DateBucket: resolvedConfig.dateBucket,
         SortBy: resolvedConfig.sortBy,
-        MaxCategories: resolvedConfig.maxCategories ?? undefined,
+        MaxCategories: resolvedConfig.maxCategories ?? resolvedConfig.topN ?? undefined,
+        GroupOther: resolvedConfig.groupOther,
         GroupOverflowLabel: resolvedConfig.groupOverflowLabel,
         HiddenSeries: Array.from(this.hiddenSeries),
         ComputeTrendline: Boolean(resolvedConfig.showTrendline),
@@ -491,7 +502,8 @@ export class MJChartController extends BaseDisplayController<
         const v = s.Data[idx];
         if (v == null) return '—';
         // Keep the full value available in the table unless the host supplied its own formatter.
-        const customFormat = s.AxisIndex === 1 ? this.secondaryValueFormatter : this.valueFormatter;
+        const customFormat = this.seriesFormatters?.get(s.Name) ??
+          (s.AxisIndex === 1 ? this.secondaryValueFormatter : this.valueFormatter);
         return customFormat ? customFormat(v) : String(v);
       }),
     ]);
@@ -509,11 +521,28 @@ export class MJChartController extends BaseDisplayController<
 
     // Measure after inserting the actual summary and wrapping legend, including right-side legends.
     if (!content.contains(plotHost)) return;
-    const { width, height } = this.measureDimensions(content);
+    const measured = this.measureDimensions(content);
+    const height = Math.max(measured.height, this.horizontalPlotHeight(projection));
+    if (this.isHorizontal()) svg.style.height = `${height}px`;
+    // A non-overlay scrollbar can reduce the usable viewport.
+    const width = plotHost.clientWidth || measured.width;
     svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
     this.currentFocusMarks = [];
     this.drawChartVariant(svg, projection, width, height, this.currentFocusMarks);
     this.syncMarkFocusability();
+  }
+
+  private isHorizontal(): boolean {
+    return this.chartVariant === 'horizontal-bar' ||
+      (this.chartVariant === 'stacked-bar' && this.config.orientation === 'horizontal');
+  }
+
+  private horizontalPlotHeight(projection: ChartProjection): number {
+    if (!this.isHorizontal()) return 0;
+    // Invert the outer category band and inner series band padding to guarantee label pitch.
+    const rows = projection.Categories.length - BAND_PADDING_INNER + 2 * BAND_PADDING_OUTER;
+    const lanes = this.chartVariant === 'stacked-bar' || !this.config.showDataLabels ? 1 : projection.Series.length;
+    return PAD_TOP + PAD_BOTTOM_FLAT + Math.ceil(rows * (lanes + SUB_BAR_PADDING) * LABEL_PITCH / (1 - BAND_PADDING_INNER));
   }
 
   private drawChartVariant(
@@ -524,6 +553,10 @@ export class MJChartController extends BaseDisplayController<
     focusMarks: Array<HTMLElement | SVGElement>,
   ): void {
     const svg = d3.select(svgEl);
+    if (this.isHorizontal()) {
+      this.drawHorizontalBars(svg, projection, width, height, focusMarks);
+      return;
+    }
     switch (this.chartVariant) {
       case 'pie':
       case 'donut':
@@ -531,9 +564,6 @@ export class MJChartController extends BaseDisplayController<
         return;
       case 'scatter':
         this.drawScatter(svg, projection, width, height, focusMarks);
-        return;
-      case 'horizontal-bar':
-        this.drawHorizontalBars(svg, projection, width, height, focusMarks);
         return;
       case 'stacked-bar':
         this.drawVerticalBars(svg, projection, width, height, true, focusMarks);
@@ -544,7 +574,7 @@ export class MJChartController extends BaseDisplayController<
         return;
       case 'combo':
       case 'bar':
-        this.drawVerticalBars(svg, projection, width, height, false, focusMarks);
+        this.drawVerticalBars(svg, projection, width, height, this.chartVariant === 'combo' && !!this.config.stacked, focusMarks);
         return;
     }
   }
@@ -562,8 +592,53 @@ export class MJChartController extends BaseDisplayController<
 
   private valueScale(series: ChartDataSeries[], stacked: boolean, right = false): d3.ScaleLinear<number, number> {
     const benchmark = this.reference && (this.reference.axis === 'right') === right ? this.reference.value : 0;
-    const max = Math.max(benchmark, this.computeMaxValue(series, stacked));
-    return d3.scaleLinear().domain([Math.min(0, benchmark), max]).nice(Y_TICK_COUNT);
+    let min = Math.min(0, benchmark);
+    let max = Math.max(0, benchmark);
+    for (let i = 0; i < (series[0]?.Data.length ?? 0); i++) {
+      this.forEachSegment(series, i, stacked, (_series, _value, _base, end) => {
+        min = Math.min(min, end);
+        max = Math.max(max, end);
+      });
+    }
+    return d3.scaleLinear().domain([min, min === max ? 1 : max]).nice(Y_TICK_COUNT);
+  }
+
+  /** Compute the same signed endpoints for scale extents and for drawing either orientation. */
+  private forEachSegment(
+    series: readonly ChartDataSeries[], index: number, stacked: boolean,
+    visit: (series: ChartDataSeries, value: number, base: number, end: number) => void,
+  ): void {
+    let posAcc = 0;
+    let negAcc = 0;
+    for (const item of series) {
+      const value = item.Data[index];
+      if (value == null) continue;
+      const base = value < 0 ? negAcc : posAcc;
+      visit(item, value, base, base + value);
+      if (!stacked) continue;
+      if (value < 0) negAcc += value;
+      else posAcc += value;
+    }
+  }
+
+  private drawZeroLine(g: ChartGroup, scale: d3.ScaleLinear<number, number>, length: number, vertical = false): void {
+    const domain = scale.domain();
+    if (domain[0]! >= 0 || domain[1]! <= 0) return;
+    const zero = scale(0);
+    g.append('line').attr('class', 'mj-chart-zero-line').attr('aria-hidden', 'true')
+      .attr('x1', vertical ? zero : 0).attr('x2', vertical ? zero : length)
+      .attr('y1', vertical ? 0 : zero).attr('y2', vertical ? length : zero);
+  }
+
+  /** A dual-axis chart needs one unambiguous baseline, even if only one measure is signed. */
+  private alignComboZero(left: d3.ScaleLinear<number, number>, right: d3.ScaleLinear<number, number>): void {
+    const [leftMin, leftMax] = left.domain();
+    const [rightMin, rightMax] = right.domain();
+    if (Math.min(leftMin!, rightMin!) >= 0 || Math.max(leftMax!, rightMax!) <= 0) return;
+    for (const axis of [left, right]) {
+      const limit = Math.max(...axis.domain().map(Math.abs));
+      axis.domain([-limit, limit]);
+    }
   }
 
   private axisGutter(scale: d3.ScaleLinear<number, number>, format: (value: number) => string): number {
@@ -596,6 +671,7 @@ export class MJChartController extends BaseDisplayController<
     const left = this.valueScale(bars, stacked);
     const right = this.valueScale(lines, false, true);
     const hasRight = lines.length > 0 || this.reference?.axis === 'right';
+    if (hasRight) this.alignComboZero(left, right);
     const leftPad = this.axisGutter(left, this.primary);
     const rightPad = hasRight ? this.axisGutter(right, this.secondary) : PAD_RIGHT;
     const plotW = Math.max(40, width - leftPad - rightPad);
@@ -606,55 +682,67 @@ export class MJChartController extends BaseDisplayController<
     const top = peaks ? 2 * (PEAK_HEIGHT + PEAK_GAP) : PAD_TOP;
     const plotH = Math.max(40, height - top - this.categoryBottom(categories, rotate));
     const g = svg.append('g').attr('transform', `translate(${leftPad},${top})`);
-    const x = d3.scaleBand<string>().domain(categories).range([0, plotW])
+    const x = d3.scaleBand<number>().domain(d3.range(categories.length)).range([0, plotW])
       .paddingInner(BAND_PADDING_INNER).paddingOuter(BAND_PADDING_OUTER);
     left.range([plotH, 0]);
     right.range([plotH, 0]);
     this.renderHorizontalGrid(g, left, plotW);
+    this.drawZeroLine(g, left, plotW);
     this.renderYAxis(g, left);
-    this.renderCategoryXAxis(g, x, plotH, rotate, leftPad);
+    this.renderCategoryXAxis(g, x, categories, plotH, rotate, leftPad);
     const colors = this.buildSeriesColorMap(projection.AllSeriesNames);
-    const barPeak = this.drawBarGroups(g, x, left, bars, colors, stacked, focusMarks);
+    const barPeak = this.drawBarGroups(g, x, left, categories, bars, colors, stacked, focusMarks);
     if (this.chartVariant === 'combo') {
       this.drawCombo(g, x, left, right, lines, colors, focusMarks, hasRight, peaks, barPeak);
     }
   }
 
   private drawBarGroups(
-    g: ChartGroup, x: d3.ScaleBand<string>, y: d3.ScaleLinear<number, number>,
-    bars: ChartDataSeries[], colors: Map<string, string>, stacked: boolean,
+    g: ChartGroup, x: d3.ScaleBand<number>, y: d3.ScaleLinear<number, number>,
+    categories: string[], bars: ChartDataSeries[], colors: Map<string, string>, stacked: boolean,
     focusMarks: Array<HTMLElement | SVGElement>,
   ): PeakLabel | undefined {
     const sub = d3.scaleBand<string>().domain(bars.map((s) => s.Name)).range([0, x.bandwidth()]).padding(SUB_BAR_PADDING);
     const max = d3.max(bars, (s) => d3.max(s.Data, (v) => v ?? undefined));
     let peak: PeakLabel | undefined;
-    x.domain().forEach((category, cIdx) => {
-      let sum = 0;
-      for (const series of bars) {
-        const value = series.Data[cIdx] ?? 0;
+    categories.forEach((category, cIdx) => {
+      this.forEachSegment(bars, cIdx, stacked, (series, value, from, to) => {
         const color = colors.get(series.Name)!;
-        const start = (x(category) ?? 0) + (stacked ? 0 : sub(series.Name) ?? 0);
+        const start = x(cIdx)! + (stacked ? 0 : sub(series.Name) ?? 0);
         const width = stacked ? x.bandwidth() : sub.bandwidth();
-        const base = y(sum);
-        const top = y(sum + Math.max(0, value));
-        if (stacked) sum += Math.max(0, value);
+        const base = y(from);
+        const end = y(to);
+        const center = start + width / 2;
+        const text = this.seriesFormatter(series.Name)(value);
         const isPeak = value === max && !peak;
-        if (isPeak) peak = { X: start + width / 2, Y: top, Text: this.primary(value), Color: color, Series: series.Name };
-        this.drawBar(g, series.Name, category, value, color, isPeak,
-          { X: start, Y: top, Width: width, Height: base - top }, focusMarks);
-      }
+        if (isPeak) peak = { X: center, Y: Math.min(base, end), Text: text, Color: color, Series: series.Name };
+        this.drawBar(g, series.Name, category, cIdx, value, color, isPeak,
+          { X: start, Y: Math.min(base, end), Width: width, Height: Math.abs(base - end) }, focusMarks);
+        if (this.config.showDataLabels) {
+          const labelY = stacked ? (base + end) / 2 + 4 : end - 6;
+          this.drawValueLabel(g, center, labelY, text, x.range()[1]!);
+        }
+      });
     });
     return peak;
   }
 
+  private drawValueLabel(g: ChartGroup, x: number, y: number, text: string, plotWidth: number): void {
+    const half = this.labelWidth(text) / 2;
+    const center = Math.max(half, Math.min(plotWidth - half, x));
+    g.append('text').attr('class', 'mj-chart-data-label').attr('x', center)
+      .attr('y', y).attr('text-anchor', 'middle').text(text);
+  }
+
   private drawBar(
-    g: ChartGroup, name: string, category: string, value: number, color: string, isPeak: boolean,
+    g: ChartGroup, name: string, category: string, categoryIndex: number, value: number, color: string, isPeak: boolean,
     box: { X: number; Y: number; Width: number; Height: number }, focusMarks: Array<HTMLElement | SVGElement>,
   ): void {
-    const rect = () => g.append('rect').attr('x', box.X).attr('y', box.Y)
+    const direction = this.isHorizontal() ? (value < 0 ? 'left' : 'right') : (value < 0 ? 'down' : 'up');
+    const rect = () => g.append('rect').attr('data-bar-direction', direction).attr('x', box.X).attr('y', box.Y)
       .attr('width', box.Width).attr('height', box.Height).attr('rx', BAR_CORNER_RADIUS);
     const label = this.displayName(name);
-    const text = this.primary(value);
+    const text = this.seriesFormatter(name)(value);
     const mark = rect().attr('class', 'mj-chart-mark mj-chart-bar')
       .attr('fill', color).attr('fill-opacity', isPeak ? 1 : 0.88)
       .attr('stroke', this.markOutline(color)).attr('stroke-width', 0.9)
@@ -666,7 +754,7 @@ export class MJChartController extends BaseDisplayController<
         .attr('pointer-events', 'none').attr('aria-hidden', 'true');
     }
     if (mark) this.bindInteractiveMark(mark, focusMarks, category, name, value,
-      [{ Label: label, ValueText: text, Color: color, Active: true }]);
+      [{ Label: label, ValueText: text, Color: color, Active: true }], categoryIndex);
   }
 
   private drawHorizontalBars(
@@ -678,38 +766,50 @@ export class MJChartController extends BaseDisplayController<
   ): void {
     const { Categories: categories, Series: bars } = projection;
     if (!categories.length || !bars.length) return;
-    const left = Math.min(PAD_LEFT_HORIZONTAL, Math.floor(width * 0.32));
+    const stacked = this.chartVariant === 'stacked-bar';
+    const categoryGutter = Math.min(PAD_LEFT_HORIZONTAL, Math.floor(width * 0.32));
     const labelWidth = this.config.showDataLabels
-      ? d3.max(bars, (s) => d3.max(s.Data, (v) => this.labelWidth(this.primary(v ?? 0)))) ?? 0 : 0;
-    const x = this.valueScale(bars, false);
+      ? d3.max(bars, (s) => d3.max(s.Data, (v) => this.labelWidth(this.seriesFormatter(s.Name)(v ?? 0)))) ?? 0 : 0;
+    const x = this.valueScale(bars, stacked);
+    const labelPad = labelWidth && !stacked ? labelWidth + 14 : 0;
+    const left = categoryGutter + (x.domain()[0]! < 0 ? labelPad : 0);
     const tickWidth = this.axisGutter(x, this.primary);
-    const right = Math.max(PAD_RIGHT, tickWidth / 2, labelWidth + 14);
+    const right = Math.max(PAD_RIGHT, tickWidth / 2, x.domain()[1]! > 0 ? labelPad : 0);
     const plotW = Math.max(40, width - left - right);
     const plotH = Math.max(40, height - PAD_TOP - PAD_BOTTOM_FLAT);
     x.range([0, plotW]);
     const g = svg.append('g').attr('transform', `translate(${left},${PAD_TOP})`);
-    const y = d3.scaleBand<string>().domain(categories).range([0, plotH])
+    const y = d3.scaleBand<number>().domain(d3.range(categories.length)).range([0, plotH])
       .paddingInner(BAND_PADDING_INNER).paddingOuter(BAND_PADDING_OUTER);
     const ticks = Math.max(1, Math.min(Y_TICK_COUNT, Math.floor(plotW / tickWidth)));
     g.append('g').attr('class', 'mj-chart-grid').attr('aria-hidden', 'true')
       .call(d3.axisBottom(x).ticks(ticks).tickSize(plotH).tickFormat(() => ''));
     g.append('g').attr('class', 'mj-chart-axis').attr('transform', `translate(0,${plotH})`)
       .call(d3.axisBottom(x).ticks(ticks).tickFormat((d) => this.primary(Number(d))));
-    g.append('g').attr('class', 'mj-chart-axis').call(d3.axisLeft(y).tickSizeOuter(0)
-      .tickFormat((d) => this.fitLabel(d, left - 12)));
+    this.drawZeroLine(g, x, plotH, true);
+    g.append('g').attr('class', 'mj-chart-axis').attr('transform', `translate(${categoryGutter - left},0)`)
+      .call(d3.axisLeft(y).tickSizeOuter(0).tickFormat((d) => this.fitLabel(categories[d]!, categoryGutter - 12)));
     const sub = d3.scaleBand<string>().domain(bars.map((s) => s.Name)).range([0, y.bandwidth()]).padding(SUB_BAR_PADDING);
     const colors = this.buildSeriesColorMap(projection.AllSeriesNames);
     const max = d3.max(bars, (s) => d3.max(s.Data, (v) => v ?? undefined));
     categories.forEach((cat, i) => {
-      for (const s of bars) {
-        const value = s.Data[i] ?? 0;
-        const box = { X: 0, Y: y(cat)! + sub(s.Name)!, Width: x(Math.max(0, value)), Height: sub.bandwidth() };
-        this.drawBar(g, s.Name, cat, value, colors.get(s.Name)!, value === max, box, focusMarks);
+      this.forEachSegment(bars, i, stacked, (series, value, from, to) => {
+        const base = x(from);
+        const end = x(to);
+        const box = {
+          X: Math.min(base, end), Y: y(i)! + (stacked ? 0 : sub(series.Name)!),
+          Width: Math.abs(end - base), Height: stacked ? y.bandwidth() : sub.bandwidth(),
+        };
+        this.drawBar(g, series.Name, cat, i, value, colors.get(series.Name)!, value === max, box, focusMarks);
         if (this.config.showDataLabels) {
-          g.append('text').attr('class', 'mj-chart-data-label').attr('x', box.Width + 6)
-            .attr('y', box.Y + box.Height / 2).attr('dy', '0.35em').text(this.primary(value));
+          const text = this.seriesFormatter(series.Name)(value);
+          if (stacked && this.labelWidth(text) + 4 > box.Width) return;
+          const labelX = stacked ? (base + end) / 2 : end + (value < 0 ? -6 : 6);
+          g.append('text').attr('class', 'mj-chart-data-label').attr('x', labelX)
+            .attr('text-anchor', stacked ? 'middle' : value < 0 ? 'end' : 'start')
+            .attr('y', box.Y + box.Height / 2).attr('dy', '0.35em').text(text);
         }
-      }
+      });
     });
   }
 
@@ -738,12 +838,13 @@ export class MJChartController extends BaseDisplayController<
     const plotH = Math.max(40, height - margins.Top - margins.Bottom);
 
     const g = svg.append('g').attr('transform', `translate(${margins.Left},${margins.Top})`);
-    const xScale = d3.scalePoint<string>().domain(categories).range([0, plotW]).padding(0.25);
+    const xScale = d3.scalePoint<number>().domain(d3.range(categories.length)).range([0, plotW]).padding(0.25);
     yScale.range([plotH, 0]);
 
     this.renderHorizontalGrid(g, yScale, plotW);
+    this.drawZeroLine(g, yScale, plotW);
     this.renderYAxis(g, yScale);
-    this.renderCategoryXAxis(g, xScale, plotH, shouldRotate, margins.Left);
+    this.renderCategoryXAxis(g, xScale, categories, plotH, shouldRotate, margins.Left);
 
     const seriesColorMap = this.buildSeriesColorMap(projection.AllSeriesNames);
 
@@ -751,16 +852,17 @@ export class MJChartController extends BaseDisplayController<
       const color = seriesColorMap.get(series.Name) ?? DEFAULT_SERIES_TOKENS[0]!;
       const pts = categories.map((cat, idx) => ({
         Cat: cat,
-        Val: series.Data[idx] ?? 0,
-        X: xScale(cat) ?? 0,
-        Y: yScale(Math.max(0, series.Data[idx] ?? 0)),
+        Val: series.Data[idx],
+        X: xScale(idx)!,
+        Y: yScale(series.Data[idx] ?? 0),
       }));
 
       if (isArea && pts.length > 0) {
         const areaGen = d3
-          .area<{ X: number; Y: number }>()
+          .area<typeof pts[number]>()
+          .defined((p) => p.Val != null)
           .x((d) => d.X)
-          .y0(plotH)
+          .y0(yScale(0))
           .y1((d) => d.Y)
           .curve(d3.curveMonotoneX);
         const areaPath = areaGen(pts);
@@ -770,7 +872,8 @@ export class MJChartController extends BaseDisplayController<
       }
 
       const lineGen = d3
-        .line<{ X: number; Y: number }>()
+        .line<typeof pts[number]>()
+        .defined((p) => p.Val != null)
         .x((d) => d.X)
         .y((d) => d.Y)
         .curve(d3.curveMonotoneX);
@@ -783,7 +886,10 @@ export class MJChartController extends BaseDisplayController<
           .attr('data-series', series.Name);
       }
 
-      pts.forEach((p) => {
+      pts.forEach((p, index) => {
+        if (p.Val == null) return;
+        const text = this.seriesFormatter(series.Name)(p.Val);
+        if (this.config.showDataLabels) this.drawValueLabel(g, p.X, p.Y - POINT_RADIUS - 4, text, plotW);
         const dotSel = g
           .append('circle')
           .attr('class', 'mj-chart-mark mj-chart-point')
@@ -795,20 +901,20 @@ export class MJChartController extends BaseDisplayController<
           .attr('data-category', p.Cat)
           .attr('data-series', series.Name)
           .attr('role', 'button')
-          .attr('aria-label', `${this.displayName(series.Name)}, ${p.Cat}: ${this.primary(p.Val)}`);
+          .attr('aria-label', `${this.displayName(series.Name)}, ${p.Cat}: ${text}`);
 
         const node = dotSel.node();
         if (node) {
           this.bindInteractiveMark(node, focusMarks, p.Cat, series.Name, p.Val, [
-            { Label: this.displayName(series.Name), ValueText: this.primary(p.Val), Color: color, Active: true },
-          ]);
+            { Label: this.displayName(series.Name), ValueText: text, Color: color, Active: true },
+          ], index);
         }
       });
     });
   }
 
   private drawCombo(
-    g: ChartGroup, x: d3.ScaleBand<string>, left: d3.ScaleLinear<number, number>,
+    g: ChartGroup, x: d3.ScaleBand<number>, left: d3.ScaleLinear<number, number>,
     right: d3.ScaleLinear<number, number>, lines: ChartDataSeries[], colors: Map<string, string>,
     focusMarks: Array<HTMLElement | SVGElement>, hasRight: boolean, peaks: boolean, barPeak?: PeakLabel,
   ): void {
@@ -834,12 +940,12 @@ export class MJChartController extends BaseDisplayController<
   }
 
   private drawComboLine(
-    g: ChartGroup, series: ChartDataSeries, color: string, x: d3.ScaleBand<string>,
+    g: ChartGroup, series: ChartDataSeries, color: string, x: d3.ScaleBand<number>,
     y: d3.ScaleLinear<number, number>, focusMarks: Array<HTMLElement | SVGElement>,
   ): PeakLabel | undefined {
-    const points = x.domain().map((category, i) => ({
-      Category: category, Value: series.Data[i], X: x(category)! + x.bandwidth() / 2,
-      Y: y(Math.max(0, series.Data[i] ?? 0)),
+    const points = x.domain().map((i) => ({
+      Index: i, Category: this.lastProjection!.Categories[i]!, Value: series.Data[i], X: x(i)! + x.bandwidth() / 2,
+      Y: y(series.Data[i] ?? 0),
     }));
     const path = d3.line<typeof points[number]>().defined((p) => p.Value != null)
       .x((p) => p.X).y((p) => p.Y).curve(d3.curveMonotoneX)(points);
@@ -853,14 +959,15 @@ export class MJChartController extends BaseDisplayController<
     let peak: PeakLabel | undefined;
     for (const p of points) {
       if (p.Value == null) continue;
-      const text = this.secondary(p.Value);
+      const text = this.seriesFormatter(series.Name)(p.Value);
+      if (this.config.showDataLabels) this.drawValueLabel(g, p.X, p.Y - POINT_RADIUS - 4, text, x.range()[1]!);
       const mark = g.append('circle').attr('class', 'mj-chart-mark mj-chart-combo-dot')
         .attr('cx', p.X).attr('cy', p.Y).attr('r', POINT_RADIUS - 1)
         .attr('fill', color).attr('stroke', this.markOutline(color))
         .attr('data-point-mark', 'true').attr('data-category', p.Category).attr('data-series', series.Name)
         .attr('role', 'button').attr('aria-label', `${label}, ${p.Category}: ${text}`).node();
       if (mark) this.bindInteractiveMark(mark, focusMarks, p.Category, series.Name, p.Value,
-        [{ Label: label, ValueText: text, Color: color, Active: true }]);
+        [{ Label: label, ValueText: text, Color: color, Active: true }], p.Index);
       if (!peak || p.Y < peak.Y) peak = { X: p.X, Y: p.Y, Text: text, Color: color, Series: series.Name };
     }
     return peak;
@@ -958,10 +1065,10 @@ export class MJChartController extends BaseDisplayController<
             Color: color,
             Active: true,
           },
-        ]);
+        ], datum.data.Index);
       }
 
-      if (pct >= MIN_SLICE_LABEL_PCT) {
+      if (this.config.showDataLabels !== false && pct >= MIN_SLICE_LABEL_PCT) {
         const [lx, ly] = labelArcGen.centroid(datum);
         g.append('text')
           .attr('class', 'mj-chart-percent-label')
@@ -1122,39 +1229,37 @@ export class MJChartController extends BaseDisplayController<
   }
 
   private renderCategoryXAxis(
-    g: ChartGroup, x: d3.ScaleBand<string> | d3.ScalePoint<string>, plotH: number, rotate: boolean, left: number,
+    g: ChartGroup, x: d3.ScaleBand<number> | d3.ScalePoint<number>, categories: string[], plotH: number, rotate: boolean, left: number,
   ): void {
-    const categories = x.domain();
     const monthly = categories.every((category) => MONTH_BUCKET.test(category));
     // Leave room for the widest abbreviation or a rotated line of 11px text.
     const spacing = monthly ? 23 : rotate ? 26 : 1;
     const stride = Math.max(1, Math.ceil(spacing / x.step()));
-    const ticks = categories.filter((_, i) => i % stride === 0);
+    const ticks = x.domain().filter((i) => i % stride === 0);
     const axis = g.append('g').attr('class', 'mj-chart-axis mj-chart-axis-x')
       .attr('transform', `translate(0,${plotH})`)
       .call(d3.axisBottom(x).tickValues(ticks).tickSizeOuter(0));
     if (monthly) {
-      axis.selectAll<SVGTextElement, string>('.tick text').text((d) => MONTHS[Number(d.slice(-2)) - 1]!);
-      this.renderYearGroups(axis, x, plotH);
+      axis.selectAll<SVGTextElement, number>('.tick text').text((d) => MONTHS[Number(categories[d]!.slice(-2)) - 1]!);
+      this.renderYearGroups(axis, x, categories, plotH);
       return;
     }
-    const text = axis.selectAll<SVGTextElement, string>('.tick text');
+    const text = axis.selectAll<SVGTextElement, number>('.tick text');
     // Limit the projected width of the first rotated labels to the actual available gutter.
     text.text((d) => {
       const center = x(d)! + x.bandwidth() / 2;
       const room = rotate ? Math.min(108, (left + center - 10) / Math.cos(ROTATE_DEG * Math.PI / 180))
         : Math.min(x.step() - 4, 2 * (x.range()[1]! - center + PAD_RIGHT - 4));
-      return this.fitLabel(d, room);
+      return this.fitLabel(categories[d]!, room);
     });
     if (rotate) text.attr('transform', `rotate(${ROTATE_DEG})`).attr('text-anchor', 'end')
       .attr('dx', '-0.5em').attr('dy', '0.15em');
   }
 
   private renderYearGroups(
-    axis: ChartGroup, x: d3.ScaleBand<string> | d3.ScalePoint<string>, plotH: number,
+    axis: ChartGroup, x: d3.ScaleBand<number> | d3.ScalePoint<number>, categories: string[], plotH: number,
   ): void {
-    const categories = x.domain();
-    const center = (index: number) => x(categories[index]!)! + x.bandwidth() / 2;
+    const center = (index: number) => x(index)! + x.bandwidth() / 2;
     let lastLabel = -Infinity;
     for (let start = 0; start < categories.length;) {
       const year = categories[start]!.slice(0, 4);
@@ -1189,9 +1294,10 @@ export class MJChartController extends BaseDisplayController<
     seriesName: string,
     value: number | null,
     tooltipRows: readonly TooltipRow[],
+    categoryIndex?: number,
   ): void {
     mark.setAttribute('data-mj-roving-group', 'chart-marks');
-    this.Listen(mark, 'click', () => this.SelectPoint(category, seriesName, value));
+    this.Listen(mark, 'click', () => this.SelectPoint(category, seriesName, value, categoryIndex));
     this.Listen(mark, 'mouseenter', (ev) => this.showTooltip(category, tooltipRows, ev as MouseEvent));
     this.Listen(mark, 'mousemove', (ev) => this.positionTooltip(ev as MouseEvent));
     this.Listen(mark, 'mouseleave', () => this.scheduleTooltipHide());
@@ -1201,7 +1307,7 @@ export class MJChartController extends BaseDisplayController<
       const pos = focusMarks.indexOf(mark);
       if (ke.key === 'Enter' || ke.key === ' ') {
         ke.preventDefault();
-        this.SelectPoint(category, seriesName, value);
+        this.SelectPoint(category, seriesName, value, categoryIndex);
       } else if (ke.key === 'ArrowRight' || ke.key === 'ArrowDown') {
         ke.preventDefault();
         MoveRovingFocus(focusMarks, pos, 1);
@@ -1271,7 +1377,7 @@ export class MJChartController extends BaseDisplayController<
     if (hostRect.height > 0 && y + ttHeight > hostRect.height - 4) {
       y = Math.max(4, hostRect.height - ttHeight - 4);
     }
-    tt.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+    tt.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y + host.scrollTop)}px, 0)`;
   }
 
   private cancelTooltipHide(): void {
@@ -1326,7 +1432,7 @@ export class MJChartController extends BaseDisplayController<
         btn.appendChild(swatch);
         btn.appendChild(CreateHtmlElement(doc, 'span', undefined, category));
 
-        this.Listen(btn, 'click', () => this.SelectPoint(category, seriesName, value));
+        this.Listen(btn, 'click', () => this.SelectPoint(category, seriesName, value, idx));
         this.Listen(btn, 'keydown', (ev) => {
           const key = (ev as KeyboardEvent).key;
           const pos = buttons.indexOf(btn);
@@ -1469,7 +1575,12 @@ export class MJChartController extends BaseDisplayController<
     return `${label.slice(0, Math.max(1, maxChars - 1))}…`;
   }
 
+  private seriesFormatter(name: string): (value: number) => string {
+    return this.seriesFormatters?.get(name) ?? (this.isSecondary(name) ? this.secondary : this.primary);
+  }
+
   private isSecondary(name: string): boolean {
+    if (this.orderedSeries) return this.orderedSeries.some((s) => s.Name === name && s.AxisIndex === 1);
     return this.chartVariant === 'combo' && name === this.lastProjection?.AllSeriesNames.at(-1);
   }
 
@@ -1507,24 +1618,6 @@ export class MJChartController extends BaseDisplayController<
     return map;
   }
 
-  private computeMaxValue(seriesList: readonly Pick<ChartDataSeries, 'Data'>[], stacked: boolean): number {
-    let maxVal = 1;
-    if (stacked) {
-      const len = seriesList[0]?.Data.length ?? 0;
-      for (let i = 0; i < len; i++) {
-        const total = seriesList.reduce((acc, s) => acc + Math.max(0, s.Data[i] ?? 0), 0);
-        if (total > maxVal) maxVal = total;
-      }
-      return maxVal;
-    }
-    for (const s of seriesList) {
-      for (const v of s.Data) {
-        if (typeof v === 'number' && v > maxVal) maxVal = v;
-      }
-    }
-    return maxVal;
-  }
-
   private deriveVariantFromConfig(config: ChartViewConfigSpec): ChartVariant {
     if (config.chartType === 'bar') {
       if (config.stacked) return 'stacked-bar';
@@ -1536,7 +1629,9 @@ export class MJChartController extends BaseDisplayController<
   private applyVariantToConfig(variant: ChartVariant, config: ChartViewConfigSpec): ChartViewConfigSpec {
     switch (variant) {
       case 'stacked-bar':
-        return { ...config, chartType: 'bar', stacked: true, orientation: 'vertical' };
+        return { ...config, chartType: 'bar', stacked: true };
+      case 'combo':
+        return { ...config, chartType: 'combo' };
       case 'horizontal-bar':
         return { ...config, chartType: 'bar', stacked: false, orientation: 'horizontal' };
       default:

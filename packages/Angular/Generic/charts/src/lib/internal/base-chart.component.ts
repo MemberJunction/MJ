@@ -11,7 +11,7 @@ import {
     ViewChild,
     inject,
 } from '@angular/core';
-import { ChartSeriesEngine, type ChartViewConfigSpec, type DisplayRecord, type IDatasetSchema } from '@memberjunction/display-core';
+import { ChartSeriesEngine, type ChartViewConfigSpec, type DisplayRecord, type IDatasetSchema, type OrderedChartSeries } from '@memberjunction/display-core';
 import {
     MJChartController,
     type AfterChartPointSelectEventArgs as L1AfterChartPointSelectEventArgs,
@@ -78,12 +78,12 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
 
     protected abstract readonly ChartKind: string;
     protected abstract ResolveChartVariant(): ChartVariant;
-    protected abstract BuildL1Records(): DisplayRecord[];
+    protected abstract BuildL1Data(): Pick<MJChartControllerOptions, 'Records' | 'OrderedSeries' | 'SeriesFormatters'>;
     protected abstract BuildL1Config(): ChartViewConfigSpec;
     protected abstract ResolveSeriesNames(): string[];
-    protected abstract ResolvePointIndices(category: string, seriesName: string): { SeriesIndex: number; PointIndex: number };
-    protected abstract EmitDomainPoint(category: string, seriesName: string, value: number | null): void;
-    protected abstract ResolvePointForIndex(index: number): { Category: string; SeriesName: string; Value: number | null } | null;
+    protected abstract ResolvePointIndices(category: string, seriesName: string, categoryIndex?: number): { SeriesIndex: number; PointIndex: number };
+    protected abstract EmitDomainPoint(category: string, seriesName: string, value: number | null, pointIndex: number): void;
+    protected abstract ResolvePointForIndex(index: number): { Category: string; SeriesName: string; Value: number | null; Ordinal?: number } | null;
 
     private _height: number | 'fill' = DEFAULT_HEIGHT_PX;
     private _aspectRatio: number | null = null;
@@ -356,7 +356,7 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
         const resolved = this.ResolvePointForIndex(index);
         if (!resolved) return false;
         if (this.controller && !this.controller.IsDestroyed) {
-            return this.controller.SelectPoint(resolved.Category, resolved.SeriesName, resolved.Value);
+            return this.controller.SelectPoint(resolved.Category, resolved.SeriesName, resolved.Value, resolved.Ordinal ?? index);
         }
         return false;
     }
@@ -432,11 +432,35 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
         return field ? ChartSeriesEngine.BuildChartValueFormatter(this._config?.valueFormat, field, this.schema) : undefined;
     }
 
+    /** Use ordinal row identity so labels can repeat, and keep a separate field for each measure. */
+    protected BuildOrderedData(
+        categories: readonly string[], primary: readonly ChartSeries[], secondary: readonly ChartSeries[] = [],
+    ): Pick<MJChartControllerOptions, 'Records' | 'OrderedSeries' | 'SeriesFormatters'> {
+        const series = [...primary, ...secondary];
+        const formatters = new Map<string, ChartValueFormatter>();
+        const bindings = series.map<OrderedChartSeries>((item, index) => {
+            if (item.ValueFormatter) formatters.set(item.Name, item.ValueFormatter);
+            const axis = index < primary.length ? 0 : 1;
+            const field = axis === 0 ? 'Value' : 'SecondaryValue';
+            const ordinal = axis === 0 ? index : index - primary.length;
+            return { Field: ordinal ? field + ordinal : field, Name: item.Name, AxisIndex: axis };
+        });
+        const records = series.length === 0 ? [] : categories.map((category, index) => {
+            const row: DisplayRecord = { Category: category };
+            bindings.forEach((binding, i) => {
+                const value = series[i].Values[index];
+                row[binding.Field] = typeof value === 'number' && Number.isFinite(value) ? value : null;
+            });
+            return row;
+        });
+        return { Records: records, OrderedSeries: bindings, SeriesFormatters: formatters };
+    }
+
     /** Share the exact same options between mount and subsequent input changes. */
     protected BuildControllerOptions(): MJChartControllerOptions {
         const chart = this.BuildL1Config();
         return {
-            Records: this.BuildL1Records(),
+            ...this.BuildL1Data(),
             Schema: this.schema,
             Config: {
                 ...this._config,
@@ -472,7 +496,7 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
         this.controller = ctrl;
 
         ctrl.On('BeforeChartPointSelect', (l1Args: L1BeforeChartPointSelectEventArgs) => {
-            const { SeriesIndex, PointIndex } = this.ResolvePointIndices(l1Args.Category, l1Args.SeriesName);
+            const { SeriesIndex, PointIndex } = this.ResolvePointIndices(l1Args.Category, l1Args.SeriesName, l1Args.CategoryIndex);
             const before = new BeforeChartPointSelectEventArgs<MJBaseChartComponent>(
                 SeriesIndex,
                 PointIndex,
@@ -487,11 +511,11 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
         });
 
         ctrl.On('AfterChartPointSelect', (l1Args: L1AfterChartPointSelectEventArgs) => {
-            const { SeriesIndex, PointIndex } = this.ResolvePointIndices(l1Args.Category, l1Args.SeriesName);
+            const { SeriesIndex, PointIndex } = this.ResolvePointIndices(l1Args.Category, l1Args.SeriesName, l1Args.CategoryIndex);
             this.AfterPointSelect.emit(
                 new AfterChartPointSelectEventArgs<MJBaseChartComponent>(SeriesIndex, PointIndex, this.ChartKind, this),
             );
-            this.EmitDomainPoint(l1Args.Category, l1Args.SeriesName, l1Args.Value);
+            this.EmitDomainPoint(l1Args.Category, l1Args.SeriesName, l1Args.Value, PointIndex);
             this.cdr.markForCheck();
         });
 

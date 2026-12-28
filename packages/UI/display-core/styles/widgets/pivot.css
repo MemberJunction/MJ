@@ -12,8 +12,9 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-  background: var(--mj-bg-surface);
-  border: 1px solid var(--mj-border-default);
+  background: var(--mj-display-bg, var(--mj-bg-surface));
+  color: var(--mj-display-text, var(--mj-text-primary));
+  border: 1px solid var(--mj-display-border, var(--mj-border-default));
   overflow: hidden;
   container-type: inline-size;
   container-name: mj-pivot-shell;
@@ -351,7 +352,7 @@
   );
 }
 
-[data-theme='dark'] .mj-pivot-cell--heatmap {
+:is([data-theme='dark'], [data-doc-paper='dark']) .mj-pivot-cell--heatmap:not([data-doc-paper='light'] *) {
   background: color-mix(
     in srgb,
     var(--mj-pivot-tone-color, var(--mj-brand-primary)) calc(var(--mj-pivot-heat-pct, 14%) + 2%),
@@ -404,7 +405,7 @@
   z-index: 0;
 }
 
-[data-theme='dark'] .mj-pivot-databar-bg {
+:is([data-theme='dark'], [data-doc-paper='dark']) .mj-pivot-databar-bg:not([data-doc-paper='light'] *) {
   background: color-mix(in srgb, var(--mj-pivot-tone-color, var(--mj-brand-primary)) 16%, var(--mj-bg-surface));
 }
 

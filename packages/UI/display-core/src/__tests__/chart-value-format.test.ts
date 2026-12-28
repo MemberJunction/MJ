@@ -68,3 +68,56 @@ describe('Persisted combination chart configuration', () => {
     expect(ValidateTypedDisplayConfig('Chart', invalid).Errors).toHaveLength(4);
   });
 });
+
+describe('ChartSeriesEngine worksheet observations and raw data', () => {
+  const records = [
+    { Month: 'Mar', Total: -50 },
+    { Month: 'Feb', Total: 15 },
+    { Month: 'Jan', Total: 22 },
+    { Month: 'Feb', Total: 20 },
+  ];
+
+  it('keeps ordinal input separate from raw record aggregation and validates ordered fields', () => {
+    const raw = ChartSeriesEngine.Build(records, {
+      ChartType: 'bar', CategoryField: 'Month', ValueField: 'Total', Op: 'sum',
+    });
+    expect(raw.Categories).toEqual(['Feb', 'Jan', 'Mar']);
+    expect(raw.Series[0]?.Data).toEqual([35, 22, -50]);
+    const ordered = ChartSeriesEngine.Build(records, {
+      ChartType: 'line', CategoryField: 'Month', OrderedSeries: [{ Name: 'Sales', Field: 'Total' }],
+    });
+    expect(ordered.Categories).toEqual(['Mar', 'Feb', 'Jan', 'Feb']);
+    expect(ordered.Series[0]?.Data).toEqual([-50, 15, 22, 20]);
+    const denied = ChartSeriesEngine.Build(records, {
+      ChartType: 'line', CategoryField: 'Month', OrderedSeries: [{ Name: 'Sales', Field: 'Total' }],
+    }, null, new Set(['total']));
+    expect(denied.RestrictedByFls).toBe(true);
+    expect(denied.Series).toEqual([]);
+  });
+
+  it('preserves the saved top category limit without a synthetic bucket when grouping is disabled', () => {
+    const projection = ChartSeriesEngine.Build(records, {
+      ChartType: 'combo', CategoryField: 'Month', ValueField: 'Total', Op: 'sum',
+      SecondaryValueField: 'Total', SecondaryOp: 'avg', SortBy: 'value_desc', MaxCategories: 1, GroupOther: false,
+    });
+    expect(projection.Categories).toEqual(['Feb']);
+    expect(projection.Series.map(series => series.Data)).toEqual([[35], [17.5]]);
+    expect(projection.OverflowCategoryIndex).toBe(-1);
+  });
+
+  it('prefers explicit formats over numeric metadata and applies inference to whole names only', () => {
+    const fields: IDatasetSchema = {
+      Name: 'Sales',
+      Fields: [
+        { Name: 'TicketsClosed', DisplayName: 'Closed', DataType: 'number', Format: { Kind: 'integer' } },
+        { Name: 'NetRevenue', DisplayName: 'Revenue', DataType: 'number', Format: { Kind: 'decimal' } },
+      ],
+    };
+    expect(ChartSeriesEngine.BuildChartValueFormatter(undefined, 'TicketsClosed', fields)(42)).toBe('42');
+    expect(ChartSeriesEngine.BuildChartValueFormatter(undefined, 'NetRevenue', fields)(1245.25)).toBe('1,245.25');
+    expect(ChartSeriesEngine.BuildChartValueFormatter('currency', 'NetRevenue', fields)(42)).toBe('$42');
+    for (const name of ['TicketsClosed', 'CostCenter', 'GrossMargin', 'RevenueCount']) {
+      expect(ChartSeriesEngine.BuildChartValueFormatter(undefined, name)(42)).toBe('42');
+    }
+  });
+});

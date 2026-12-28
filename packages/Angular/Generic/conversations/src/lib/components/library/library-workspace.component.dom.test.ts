@@ -12,7 +12,8 @@ import {
   MJCollectionEntity,
   UserInfoEngine,
 } from '@memberjunction/core-entities';
-import { ArtifactIconService } from '@memberjunction/ng-artifacts';
+import { clearOverlayContainers, overlayQuery } from '@memberjunction/ng-test-utils';
+import { ArtifactIconService, ArtifactsModule, ArtifactViewerPanelComponent } from '@memberjunction/ng-artifacts';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJButtonDirective, MJConfirmService } from '@memberjunction/ng-ui-components';
 import { LibraryWorkspaceComponent } from './library-workspace.component';
@@ -163,6 +164,7 @@ class StubArtifactViewerPanelComponent {
   @Input() public ContextCollectionId?: string;
   @Input() public canEdit = false;
   @Input() public canShare = false;
+  @Input() public ShowSaveToCollection = false;
   @Input() public HasConnectedDriveLink = false;
   @Input() public ShowDriveExport = false;
   @Input() public Provider: IMetadataProvider | null = null;
@@ -430,10 +432,13 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     vi.unstubAllGlobals();
   });
 
-  function setupTestBed(confirmMock = vi.fn().mockResolvedValue(true)) {
+  function setupTestBed(confirmMock = vi.fn().mockResolvedValue(true), realPanel = false) {
+    const declarations = LIBRARY_WORKSPACE_STUB_DECLARATIONS.filter(stub => !realPanel ||
+      (stub !== StubArtifactViewerPanelComponent && stub !== StubArtifactTypePluginViewerComponent &&
+       stub !== StubArtifactTransferDialogComponent));
     TestBed.configureTestingModule({
-      imports: [CommonModule, FormsModule, MJButtonDirective],
-      declarations: [LibraryWorkspaceComponent, ...LIBRARY_WORKSPACE_STUB_DECLARATIONS],
+      imports: [CommonModule, FormsModule, MJButtonDirective, ...(realPanel ? [ArtifactsModule] : [])],
+      declarations: [LibraryWorkspaceComponent, ...declarations],
       providers: [
         {
           provide: ArtifactIconService,
@@ -457,6 +462,49 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
       ],
     });
   }
+
+  it('opens Library workflows from the real viewer and suppresses Analyze in both layouts', () => {
+    vi.spyOn(LibraryWorkspaceComponent.prototype, 'ngOnInit').mockImplementation(() => undefined);
+    vi.spyOn(ArtifactViewerPanelComponent.prototype, 'ngOnInit').mockResolvedValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed(undefined, true);
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = createWorkspaceProvider() as IMetadataProvider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    comp.IsLoading = false;
+    comp.ActiveArtifactId = 'budget';
+    comp.IsFullCanvasOpen = true;
+    const item = {
+      Id: 'budget', CanShare: true, CanEdit: false, LatestVersionId: 'latest',
+      ArtifactEntity: { ID: 'budget', Name: 'Budget' },
+    } as LibraryItemSummary;
+    vi.spyOn(comp, 'ActiveItem', 'get').mockReturnValue(item);
+    const root: HTMLElement = fixture.nativeElement;
+    const openMenu = () => {
+      fixture.detectChanges();
+      root.querySelector<HTMLButtonElement>('[data-testid="panel-more-actions-btn"]')!.click();
+      fixture.detectChanges();
+      expect(overlayQuery('.analyze-btn')).toBeNull();
+      expect(overlayQuery('.save-to-collection-btn')).not.toBeNull();
+      expect(overlayQuery('.share-btn')).not.toBeNull();
+    };
+    try {
+      openMenu();
+      (overlayQuery('.save-to-collection-btn') as HTMLElement).click();
+      expect(comp.IsSaveToCollectionOpen).toBe(true);
+      expect(comp.SaveToCollectionArtifact).toBe(item);
+      comp.IsSaveToCollectionOpen = false;
+      root.querySelector<HTMLButtonElement>('[data-testid="full-canvas-split-btn"]')!.click();
+      openMenu();
+      (overlayQuery('.share-btn') as HTMLElement).click();
+      expect(comp.IsArtifactShareOpen).toBe(true);
+      expect(comp.SharingArtifactEntity).toBe(item.ArtifactEntity);
+    } finally {
+      clearOverlayContainers();
+    }
+  });
 
   it('projects full-canvas navigation into one viewer and switches to a container-sized split pane', () => {
     vi.spyOn(LibraryWorkspaceComponent.prototype, 'ngOnInit').mockImplementation(() => undefined);

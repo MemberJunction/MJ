@@ -77,6 +77,7 @@ export function BuildChartRenderModel(
       DateBucket: cfg.dateBucket,
       SortBy: cfg.sortBy,
       MaxCategories: cfg.maxCategories ?? cfg.topN ?? undefined,
+      GroupOther: cfg.groupOther,
       GroupOverflowLabel: cfg.groupOverflowLabel,
       HiddenSeries: cfg.hiddenSeries,
       ComputeTrendline: Boolean(cfg.showTrendline),

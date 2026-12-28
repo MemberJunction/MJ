@@ -2,13 +2,17 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  ElementRef,
   EventEmitter,
   Input,
   OnDestroy,
   OnInit,
   Output,
+  ViewChild,
   inject,
 } from '@angular/core';
+import { PivotAggregatorEngine as DisplayPivotAggregator } from '@memberjunction/display-core';
+import { MJChartController, MJPivotController } from '@memberjunction/display-core/dom';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { CompositeKey, EntityInfo, LogError, RunView, UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
@@ -25,13 +29,14 @@ import type { ComponentSpec } from '@memberjunction/interactive-component-types'
 import {
   BUILT_IN_VIEW_TYPE_NAMES,
   ChartSeriesEngine,
+  EntitySchemaAdapter,
+  ToDisplayRecord,
   KanbanGroupingEngine,
   NormalizeBuiltInViewTypeName,
   NormalizeViewTypeConfigs,
   type NormalizedViewTypeConfigEntry,
   PivotAggregatorEngine,
   type BuiltInViewTypeName,
-  type ChartAggregateOp,
   type ChartSeriesConfig,
   type ChartViewConfigSpec,
   type EmbedContractSpec,
@@ -42,7 +47,6 @@ import {
   type PivotAggregateOp,
   type PivotConfig,
   type PivotShowAs,
-  type PivotValueConfig,
   type PivotViewConfigSpec,
   type ViewingRecord,
 } from '@memberjunction/viewing-core';
@@ -56,6 +60,13 @@ import {
   MJ_MAX_EMBED_DEPTH,
 } from '../artifact-type-plugin-viewer.component';
 import type { NavigationRequest } from '../base-artifact-viewer.component';
+
+/** Provenance is reported only by the viewer that actually finished displaying data. */
+export interface EmbedViewerCompletion {
+  Generation: number;
+  RowCount: number;
+  RefreshedAt: string;
+}
 
 /** Event emitted when a user requests opening the embedded source in its own tab. */
 export interface EmbedOpenInTabEvent {
@@ -191,6 +202,29 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   };
 
   /** The embedding block can provide its own signature, provenance and refresh controls. */
+  private refreshTrigger = 0;
+
+  @Input()
+  public set RefreshTrigger(value: number) {
+    if (this.refreshTrigger === value) return;
+    this.refreshTrigger = value;
+    if (this.initialized && this.EffectiveDisplayMode === 'live') this.loadTargetIfNeeded(true);
+  }
+
+  @Output() public readonly ViewerCompleted = new EventEmitter<EmbedViewerCompletion>();
+
+  /** Remount even when resolution finishes between two change detection passes. */
+  public get ViewerGeneration(): number {
+    return this.loadGeneration;
+  }
+
+  public OnViewerCompleted(generation: number, rowCount: number): void {
+    if (this.destroyed || generation !== this.loadGeneration || this.EffectiveDisplayMode !== 'live') return;
+    this.ViewerCompleted.emit({
+      Generation: this.refreshTrigger, RowCount: rowCount, RefreshedAt: new Date().toISOString(),
+    });
+  }
+
   @Input() public ShowSnapshotBar = true;
   public EmbeddedViewTypeConfigs: NormalizedViewTypeConfigEntry[] | null = null;
 
@@ -416,6 +450,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   }
 
   ngOnDestroy(): void {
+    this.frozenWidget?.Destroy();
     this.destroyed = true;
     this.loadGeneration++;
   }
@@ -619,78 +654,74 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     return rows.slice(0, MAX_FROZEN_TABLE_ROWS);
   }
 
-  /**
-   * Static bar chart preview computed from FLS-projected frozen snapshot rows via
-   * {@link ChartSeriesEngine}, honoring signed `DisplayState` configuration before heuristics.
-   */
+  private frozenWidget?: MJChartController | MJPivotController;
+
+  /** The keyed host changes with the projected snapshot, including a change of viewer or visual type. */
+  @ViewChild('frozenVisual')
+  public set FrozenVisual(host: ElementRef<HTMLElement> | undefined) {
+    this.frozenWidget?.Destroy();
+    this.frozenWidget = undefined;
+    const snap = this.EffectiveFrozenSnapshot;
+    if (!host || !snap || this.SnapshotProjectionError) return;
+    const { entityInfo, user } = this.resolveSnapshotSecurityContext(snap);
+    const options = {
+      Container: host.nativeElement,
+      Records: snap.Rows.map(ToDisplayRecord),
+      Schema: entityInfo ? EntitySchemaAdapter.FromEntity(entityInfo, { User: user }) : null,
+      DeniedFields: entityInfo && user ? entityInfo.GetDeniedReadFields(user) : undefined,
+      AriaLabel: this.Spec?.TitleOverride || this.EffectiveVisualTypeName,
+      HideTableToggle: true,
+    };
+    this.frozenWidget = this.EffectiveVisualTypeName === 'Chart'
+      ? new MJChartController({ ...options, Config: this.frozenChartConfig(snap) })
+      : new MJPivotController({ ...options, Config: this.frozenPivotConfig(snap) });
+  }
+
+  private frozenChartConfig(snap: FrozenBlockSnapshot): ChartViewConfigSpec {
+    const cfg = this.extractSignedDisplayStateConfig<ChartViewConfigSpec & { groupByField?: string }>(snap, 'Chart');
+    const categoryField = cfg?.categoryField || cfg?.groupByField ||
+      snap.Columns.find(c => (c.Type ?? 'string') === 'string' && !c.IsPrimaryKey)?.Name || snap.Columns[0]?.Name;
+    const valueField = cfg?.valueField || snap.Columns.find(c => c.Type === 'number')?.Name ||
+      snap.Columns.find(c => typeof snap.Rows[0]?.[c.Name] === 'number')?.Name;
+    return {
+      hideSummaryVisually: true,
+      legendPosition: 'top',
+      ...(cfg?.chartType === 'combo' ? { showPeakCallouts: true, showReferenceLine: true } : {}),
+      ...cfg,
+      categoryField,
+      valueField,
+      op: cfg?.op ?? (valueField ? 'sum' : 'count'),
+      maxCategories: cfg?.maxCategories ?? cfg?.topN,
+      secondarySeriesLabel: cfg?.secondarySeriesLabel ?? cfg?.secondaryLabel,
+    };
+  }
+
+  /** Compatibility summary for callers that only consume the primary measure. The widget renders all series. */
   public get FrozenChartBars(): FrozenChartBarItem[] {
     const snap = this.EffectiveFrozenSnapshot;
-    if (!snap || snap.Rows.length === 0 || snap.Columns.length === 0) {
-      return [];
-    }
-    const cfg = this.extractSignedDisplayStateConfig<ChartViewConfigSpec & { groupByField?: string }>(snap, 'Chart');
-    const fallbackLabelCol =
-      snap.Columns.find((c) => (c.Type ?? 'string') === 'string' && !c.IsPrimaryKey)?.Name ??
-      snap.Columns[0]?.Name;
-    const fallbackValueCol =
-      snap.Columns.find((c) => c.Type === 'number')?.Name ??
-      snap.Columns.find((c) => typeof snap.Rows[0]?.[c.Name] === 'number')?.Name;
-
-    const categoryField = cfg?.categoryField || cfg?.groupByField || fallbackLabelCol;
-    if (!categoryField) {
-      return [];
-    }
-    const op: ChartAggregateOp = cfg?.op ?? (cfg?.valueField || fallbackValueCol ? 'sum' : 'count');
-    const valueField = op === 'count' ? cfg?.valueField : cfg?.valueField || fallbackValueCol;
-    const configuredLimit =
-      typeof cfg?.topN === 'number' && cfg.topN > 0
-        ? cfg.topN
-        : typeof cfg?.maxCategories === 'number' && cfg.maxCategories > 0
-          ? cfg.maxCategories
-          : MAX_FROZEN_CHART_BARS;
-    const shouldGroupOther = cfg?.groupOther !== false;
-
-    const hiddenSeries: string[] | undefined = Array.isArray(cfg?.hiddenSeries)
-      ? cfg.hiddenSeries.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-      : undefined;
-
+    if (!snap?.Rows.length) return [];
+    const cfg = this.frozenChartConfig(snap);
+    if (!cfg.categoryField) return [];
     const chartConfig: ChartSeriesConfig = {
-      ChartType: cfg?.chartType && cfg.chartType !== 'scatter' ? cfg.chartType : 'bar',
-      CategoryField: categoryField,
-      ValueField: valueField,
-      SeriesField: cfg?.seriesField,
-      Op: op,
-      DateBucket: cfg?.dateBucket,
-      SortBy: cfg?.sortBy ?? 'value_desc',
-      ...(hiddenSeries && hiddenSeries.length > 0 ? { HiddenSeries: hiddenSeries } : {}),
-      ...(shouldGroupOther ? { MaxCategories: configuredLimit, GroupOverflowLabel: cfg?.groupOverflowLabel ?? 'Other' } : {}),
+      ChartType: cfg.chartType ?? 'bar', CategoryField: cfg.categoryField,
+      ValueField: cfg.valueField, SeriesField: cfg.seriesField, Op: cfg.op,
+      SecondaryValueField: cfg.secondaryValueField, SecondaryOp: cfg.secondaryOp,
+      SecondarySeriesLabel: cfg.secondarySeriesLabel, DateBucket: cfg.dateBucket,
+      HiddenSeries: cfg.hiddenSeries, SortBy: cfg.sortBy,
+      MaxCategories: cfg.maxCategories ?? undefined, GroupOther: cfg.groupOther, GroupOverflowLabel: cfg.groupOverflowLabel,
     };
-
     const { entityInfo, user } = this.resolveSnapshotSecurityContext(snap);
     const projection = ChartSeriesEngine.Build(snap.Rows as ViewingRecord[], chartConfig, entityInfo, user);
-    if (projection.RestrictedByFls || projection.Categories.length === 0 || projection.Series.length === 0) {
-      return [];
-    }
-
-    const barLimit = Math.min(configuredLimit, MAX_FROZEN_CHART_BARS);
-    const categories = projection.Categories.slice(0, shouldGroupOther ? MAX_FROZEN_CHART_BARS : barLimit);
-    const totals = categories.map((label, idx) => {
-      let val = 0;
-      for (const s of projection.Series) {
-        const cell = s.Data[idx];
-        if (typeof cell === 'number' && Number.isFinite(cell)) {
-          val += cell;
-        }
-      }
-      return { label, val };
+    const primary = projection.Series.find(series => series.AxisIndex !== 1);
+    if (projection.RestrictedByFls || !primary) return [];
+    const bars = projection.Categories.slice(0, MAX_FROZEN_CHART_BARS).flatMap((Label, index) => {
+      const Value = primary.Data[index];
+      return Value == null ? [] : [{ Label, Value }];
     });
-
-    const maxVal = totals.reduce((m, item) => Math.max(m, Math.abs(item.val)), 0) || 1;
-    return totals.map(({ label, val }) => ({
-      Label: label,
-      Value: val,
-      PercentHeight: Math.max(8, Math.round((Math.abs(val) / maxVal) * 100)),
-      FormattedValue: this.formatCompactNumber(val),
+    const max = Math.max(...bars.map(bar => Math.abs(bar.Value))) || 1;
+    return bars.map(bar => ({
+      ...bar, PercentHeight: Math.round(Math.abs(bar.Value) / max * 100),
+      FormattedValue: this.formatCompactNumber(bar.Value),
     }));
   }
 
@@ -755,52 +786,40 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     });
   }
 
-  /**
-   * Static Pivot cross-tab matrix computed from FLS-projected frozen snapshot rows via
-   * {@link PivotAggregatorEngine}, honoring signed `DisplayState` and computing 100% of
-   * `RowTotals`, `ColumnTotals`, and `GrandTotals` BEFORE capping displayed columns.
-   */
-  public get FrozenPivotMatrix(): FrozenPivotPreview | null {
-    const snap = this.EffectiveFrozenSnapshot;
-    if (!snap || snap.Rows.length === 0 || snap.Columns.length < 2) {
-      return null;
-    }
+  private frozenPivotConfig(snap: FrozenBlockSnapshot): PivotViewConfigSpec {
     const cfg = this.extractSignedDisplayStateConfig<
       PivotViewConfigSpec & { measureField?: string; op?: PivotAggregateOp; showAs?: PivotShowAs }
     >(snap, 'Pivot');
-
-    const stringCols = snap.Columns.filter((c) => (c.Type ?? 'string') === 'string' && !c.IsPrimaryKey);
-    const fallbackNumCol =
-      snap.Columns.find((c) => c.Type === 'number')?.Name ??
-      snap.Columns.find((c) => typeof snap.Rows[0]?.[c.Name] === 'number')?.Name;
-
-    const rowFields =
-      cfg?.rowFields && cfg.rowFields.length > 0
-        ? cfg.rowFields
-        : stringCols[0]?.Name
-          ? [stringCols[0].Name]
-          : [];
-    const columnFields: string[] = Array.isArray(cfg?.columnFields)
-      ? cfg.columnFields.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
-      : stringCols[1]?.Name
-        ? [stringCols[1].Name]
-        : [];
-
-    if (rowFields.length === 0 && columnFields.length === 0) {
-      return null;
-    }
-
-    const values: PivotValueConfig[] = this.resolveFrozenPivotValues(cfg, fallbackNumCol);
-    const pivotConfig: PivotConfig = {
-      RowFields: rowFields,
-      ColumnFields: columnFields,
-      Values: values,
-      BlankLabel: cfg?.blankLabel,
-      DateBuckets: cfg?.dateBuckets,
-      SortDirection: cfg?.sortDirection,
-      HideEmptyRows: cfg?.hideEmptyRows ?? (this.Compact || !this.ShowHeader),
+    const dimensions = snap.Columns.filter(c => (c.Type ?? 'string') === 'string' && !c.IsPrimaryKey);
+    const measure = cfg?.measureField || snap.Columns.find(c => c.Type === 'number')?.Name ||
+      snap.Columns.find(c => typeof snap.Rows[0]?.[c.Name] === 'number')?.Name;
+    return {
+      hideToolbarTitle: true,
+      ...cfg,
+      rowFields: cfg?.rowFields ?? dimensions.slice(0, 1).map(c => c.Name),
+      columnFields: cfg?.columnFields ?? dimensions.slice(1, 2).map(c => c.Name),
+      values: cfg?.values?.length ? cfg.values : [{
+        field: measure || '*', op: cfg?.op ?? (measure ? 'sum' : 'count'), showAs: cfg?.showAs,
+      }],
     };
+  }
 
+  /** Compact summary for existing consumers. The Core widget itself has no row or column cap. */
+  public get FrozenPivotMatrix(): FrozenPivotPreview | null {
+    const snap = this.EffectiveFrozenSnapshot;
+    if (!snap?.Rows.length) return null;
+    const cfg = this.frozenPivotConfig(snap);
+    const rowFields = cfg.rowFields ?? [];
+    const pivotConfig: PivotConfig = {
+      RowFields: rowFields, ColumnFields: cfg.columnFields ?? [],
+      Values: (cfg.values ?? []).map(value => ({
+        Field: value.field, Op: value.op, ShowAs: value.showAs, Label: value.label,
+        Format: value.format, CurrencyCode: value.currencyCode, Decimals: value.decimals,
+      })),
+      BlankLabel: cfg.blankLabel,
+      DateBuckets: cfg.dateBuckets, SortDirection: cfg.sortDirection,
+      HideEmptyRows: cfg.hideEmptyRows, ShowSubtotals: cfg.showSubtotals,
+    };
     const { entityInfo, user } = this.resolveSnapshotSecurityContext(snap);
     const projection = PivotAggregatorEngine.Build(snap.Rows as ViewingRecord[], pivotConfig, entityInfo, user);
     if (projection.Rows.length === 0 || projection.MetricLabels.length === 0) {
@@ -812,15 +831,15 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     const totalColCount = projection.ColumnKeys.length;
     const visibleColKeys = projection.ColumnKeys.slice(0, MAX_FROZEN_PIVOT_COLUMNS);
     const truncatedColumnCount = Math.max(0, totalColCount - visibleColKeys.length);
-    const colHeaders = projection.ColumnHeaders.slice(0, MAX_FROZEN_PIVOT_COLUMNS).map((parts) =>
-      parts.length > 0 ? parts.join(' / ') : 'Total',
-    );
-
+    const colHeaders = projection.ColumnHeaders.slice(0, MAX_FROZEN_PIVOT_COLUMNS).flatMap(parts => {
+      const title = parts.join(' / ') || 'Total';
+      return projection.MetricLabels.map(metric => projection.MetricLabels.length > 1 ? `${title} · ${metric}` : title);
+    });
     const rows = projection.Rows.slice(0, MAX_FROZEN_PIVOT_ROWS).map((pivotRow) => {
-      const cells = visibleColKeys.map((colKey) => {
-        const displayVal = pivotRow.DisplayCells.get(colKey)?.[primaryMetricLabel] ?? 0;
-        return this.formatPivotMetricValue(displayVal, primaryMetricCfg);
-      });
+      const cells = visibleColKeys.flatMap(colKey => projection.MetricConfigs.map((metric, index) => {
+        const value = pivotRow.DisplayCellValues.get(colKey)?.[index];
+        return value == null ? '—' : DisplayPivotAggregator.FormatValue(value, metric);
+      }));
       // Use PivotAggregatorEngine's full RowTotals computed over 100% of columns BEFORE column cap!
       const rawTotal = pivotRow.RowTotals[primaryMetricLabel] ?? null;
       const displayTotal =
@@ -830,7 +849,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       return {
         Label: pivotRow.RowLabels.join(' / ') || 'Total',
         Cells: cells,
-        Total: displayTotal != null ? this.formatPivotMetricValue(displayTotal, primaryMetricCfg) : '—',
+        Total: displayTotal != null ? DisplayPivotAggregator.FormatValue(displayTotal, primaryMetricCfg) : '—',
         RawTotal: rawTotal,
       };
     });
@@ -848,14 +867,15 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       ColHeaders: colHeaders,
       TruncatedColumnCount: truncatedColumnCount,
       Rows: rows,
-      GrandTotal: displayGrandTotal != null ? this.formatPivotMetricValue(displayGrandTotal, primaryMetricCfg) : '—',
+      GrandTotal: displayGrandTotal != null ? DisplayPivotAggregator.FormatValue(displayGrandTotal, primaryMetricCfg) : '—',
       RawGrandTotal: rawGrandTotal,
     };
   }
 
   public OnRefreshClick(): void {
+    const delegated = this.refreshTrigger > 0 && this.RefreshRequested.observed;
     this.RefreshRequested.emit();
-    if (this.EffectiveDisplayMode === 'live') {
+    if (!delegated && this.EffectiveDisplayMode === 'live') {
       this.loadTargetIfNeeded(true);
     }
   }
@@ -1540,53 +1560,6 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       return 'groupByField' in obj || 'wipLimits' in obj || 'swimlaneField' in obj;
     }
     return 'rowFields' in obj || 'columnFields' in obj || 'values' in obj || 'measureField' in obj;
-  }
-
-  private resolveFrozenPivotValues(
-    cfg: (PivotViewConfigSpec & { measureField?: string; op?: PivotAggregateOp; showAs?: PivotShowAs }) | null,
-    fallbackNumCol: string | undefined,
-  ): PivotValueConfig[] {
-    if (Array.isArray(cfg?.values) && cfg.values.length > 0) {
-      return cfg.values
-        .filter((v) => v && typeof v.field === 'string' && v.field.trim().length > 0)
-        .map((v) => ({
-          Field: v.field,
-          Op: v.op ?? 'sum',
-          Label: v.label,
-          ShowAs: v.showAs,
-          Format: v.format,
-          CurrencyCode: v.currencyCode,
-          Decimals: v.decimals,
-        }));
-    }
-    if (cfg?.measureField && cfg.measureField.trim().length > 0) {
-      return [
-        {
-          Field: cfg.measureField.trim(),
-          Op: cfg.op ?? 'sum',
-          ShowAs: cfg.showAs,
-        },
-      ];
-    }
-    return [
-      {
-        Field: fallbackNumCol ?? '*',
-        Op: fallbackNumCol ? 'sum' : 'count',
-      },
-    ];
-  }
-
-  private formatPivotMetricValue(val: number, cfg: PivotValueConfig): string {
-    if (cfg.ShowAs && cfg.ShowAs !== 'value') {
-      return `${(val * 100).toFixed(cfg.Decimals ?? 1)}%`;
-    }
-    if (cfg.Format === 'percent') {
-      return `${(val * 100).toFixed(cfg.Decimals ?? 1)}%`;
-    }
-    if (cfg.Format === 'integer') {
-      return Math.round(val).toLocaleString();
-    }
-    return this.formatCompactNumber(val);
   }
 
   private areNormalizedSetsEqual(

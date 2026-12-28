@@ -18,6 +18,8 @@ export interface ChartSeries {
     Name: string;
     /** Aligned index-for-index with `Categories`. `null`, `NaN` and `±Infinity` are missing values; how each chart draws them is in the README's Data rules table. */
     Values: ReadonlyArray<number | null>;
+    /** Format this measure independently when units differ across a shared axis. */
+    ValueFormatter?: ChartValueFormatter;
     Color?: ChartColor;
 }
 

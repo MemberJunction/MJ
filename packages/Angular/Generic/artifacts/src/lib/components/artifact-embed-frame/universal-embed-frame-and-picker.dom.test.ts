@@ -1,4 +1,5 @@
 import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { By } from '@angular/platform-browser';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { TestBed } from '@angular/core/testing';
@@ -59,6 +60,7 @@ class StubEntityViewerComponent {
   @Input() AutoSaveView = false;
   @Input() ShowRecycleBin = false;
   @Input() Config: Record<string, unknown> = {};
+  @Output() DataLoaded = new EventEmitter<{ loadedRowCount: number }>();
   @Output() RecordOpened = new EventEmitter<unknown>();
 }
 
@@ -92,6 +94,7 @@ class StubQueryViewerComponent {
   @Input() ShowToolbar = true;
   @Input() PersistState = false;
   @Input() PersistParameters = false;
+  @Output() QueryComplete = new EventEmitter<{ Results: Array<{ Name: string }> }>();
   @Output() EntityLinkClick = new EventEmitter<unknown>();
 
   public get SerializedParams(): string {
@@ -235,6 +238,21 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(viewerEl.getAttribute('data-view-type-id')).toBe('vt-pivot');
     expect(query(f, '[data-testid="embed-frame-type-badge"]')?.textContent?.trim()).toBe('Pivot');
     expect(query(f, '[data-testid="embed-frame-status-pill"]')?.textContent?.trim()).toContain('Live');
+    const viewer = () => f.debugElement.query(By.directive(StubEntityViewerComponent)).injector.get(StubEntityViewerComponent);
+    const stale = viewer();
+    const completed = vi.fn();
+    f.componentInstance.ViewerCompleted.subscribe(completed);
+    f.componentRef.setInput('RefreshTrigger', 2);
+    await vi.waitFor(() => {
+      f.detectChanges();
+      const refreshed = query(f, '[data-testid="stub-entity-viewer"]');
+      expect(refreshed).not.toBeNull();
+      expect(refreshed).not.toBe(viewerEl);
+    });
+    stale.DataLoaded.emit({ loadedRowCount: 3 });
+    expect(completed).not.toHaveBeenCalled();
+    viewer().DataLoaded.emit({ loadedRowCount: 3 });
+    expect(completed).toHaveBeenCalledWith(expect.objectContaining({ Generation: 2, RowCount: 3 }));
   });
 
   it.each([true, false])('applies compact defaults without mutating saved view configs (explicit options %s)', async explicit => {
@@ -376,6 +394,21 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     const qv = query(f, '[data-testid="stub-query-viewer"]') as HTMLElement | null;
     expect(qv).not.toBeNull();
     expect(qv?.getAttribute('data-query-id')).toBe(queryUuid);
+    const viewer = () => f.debugElement.query(By.directive(StubQueryViewerComponent)).injector.get(StubQueryViewerComponent);
+    const stale = viewer();
+    const completed = vi.fn();
+    f.componentInstance.ViewerCompleted.subscribe(completed);
+    f.componentRef.setInput('RefreshTrigger', 2);
+    await vi.waitFor(() => {
+      f.detectChanges();
+      const refreshed = query(f, '[data-testid="stub-query-viewer"]');
+      expect(refreshed).not.toBeNull();
+      expect(refreshed).not.toBe(qv);
+    });
+    stale.QueryComplete.emit({ Results: [{ Name: 'West' }] });
+    expect(completed).not.toHaveBeenCalled();
+    viewer().QueryComplete.emit({ Results: [{ Name: 'West' }] });
+    expect(completed).toHaveBeenCalledWith(expect.objectContaining({ Generation: 2, RowCount: 1 }));
   });
 
   it('blocks circular embeds via MJ_EMBEDDED_ARTIFACT_ANCESTORS and enforces MJ_MAX_EMBED_DEPTH = 3', () => {
@@ -767,6 +800,31 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
       { Label: 'East', Value: 20 },
     ]);
 
+    f.componentInstance.FrozenSnapshot = {
+      ...chartSnap,
+      DisplayState: JSON.stringify({
+        viewTypeConfigs: [{
+          viewTypeId: 'vt-chart',
+          config: {
+            chartType: 'combo', categoryField: 'Region', valueField: 'Sales', op: 'sum',
+            secondaryValueField: 'Margin', secondaryOp: 'avg',
+          },
+        }],
+      }),
+    };
+    const west = f.componentInstance.FrozenChartBars.find(bar => bar.Label === 'West');
+    expect(west?.Value).toBe(3000);
+    f.detectChanges();
+    expect(query(f, '.mj-chart-combo-dot[data-category="West"]')?.getAttribute('aria-label')).toContain('50');
+    expect(query(f, '.mj-chart-reference-line')).not.toBeNull();
+    f.componentInstance.FrozenSnapshot = {
+      ...f.componentInstance.FrozenSnapshot!,
+      Rows: [...chartSnap.Rows, { OrderName: 'O4', Region: 'North', Sales: 1500, Margin: 90 }],
+      TotalRowCount: 4,
+    };
+    f.detectChanges();
+    expect(query(f, '.mj-chart-peak-callout')).not.toBeNull();
+
     // 2. Frozen Kanban honoring signed DisplayState (groupByField: 'Owner', titleField: 'OrderName', summaryField: 'Sales', wipLimits)
     const kanbanSnap: FrozenBlockSnapshot = {
       ...chartSnap,
@@ -850,8 +908,27 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(pivot?.Rows[0].RawTotal).toBe(7);
     expect(pivot?.Rows[0].Total).toBe('7');
     expect(pivot?.RawGrandTotal).toBe(7);
-    expect(query(f, '[data-testid="embed-pivot-more-cols"]')?.textContent?.trim()).toBe('+1 more col');
-    expect(query(f, '[data-testid="embed-pivot-row-total"]')?.textContent?.trim()).toBe('7');
+    const root = f.nativeElement as HTMLElement;
+    expect(root.querySelectorAll('tbody .mj-pivot-cell')).toHaveLength(7);
+    expect(query(f, '.mj-pivot-row-total')?.textContent?.trim()).toBe('7');
+
+    f.componentInstance.FrozenSnapshot = {
+      ...pivotSnap,
+      Columns: [...pivotSnap.Columns, { Name: 'Cost', DisplayName: 'Cost', Type: 'number' }],
+      Rows: [
+        { Region: 'North', Month: 'M1', Units: 0, Cost: null },
+        { Region: 'South', Month: 'M2', Units: 3, Cost: 25 },
+      ],
+      TotalRowCount: 2,
+      DisplayState: JSON.stringify({ viewTypeConfigs: [{ viewTypeId: 'vt-pivot', config: {
+        rowFields: ['Region'], columnFields: ['Month'],
+        values: [{ field: 'Units', op: 'sum' }, { field: 'Cost', op: 'avg', format: 'currency' }],
+      } }] }),
+    };
+    f.detectChanges();
+    const values = Array.from(root.querySelectorAll('tbody .mj-pivot-cell .mj-pivot-cell-value'), el => el.textContent);
+    expect(values).toEqual(['0', '—', '—', '—', '—', '—', '3', '$25.00']);
+    expect(f.componentInstance.FrozenPivotMatrix?.Rows[0].Cells).toEqual(['0', '—', '—', '—']);
   });
 
   it('P1 #15: loads component_spec from MJ: Components into <mj-react-component>, forwards MappedParameters, and resolves name-only queries', async () => {

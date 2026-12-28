@@ -7,6 +7,8 @@
  * and AI agent styling stay in lockstep.
  */
 
+import { TokenizeDocument } from './document-tokenizer.js';
+
 export type DocumentDesignPresetID =
     | 'modern-clean'
     | 'executive-memo'
@@ -448,80 +450,39 @@ export function ApplyDocumentDesignConfigToMarkdown(
     return `---\n${fmLines.join('\n')}\n---\n${body}`;
 }
 
-/** Omit artwork and authoring metadata without changing the Markdown used for editing. */
-function* documentStatsLines(body: string): Generator<string> {
-    let svgFence = '';
-    let inComment = false;
-    for (const line of body.split('\n')) {
-        const trimmed = line.trim();
-        if (svgFence) {
-            if (trimmed.startsWith(svgFence) && /^(`+|~+)$/.test(trimmed)) svgFence = '';
-            continue;
-        }
-        const opening = !inComment && /^(`{3,}|~{3,})\s*svg(?:\s|$)/i.exec(trimmed);
-        if (opening) {
-            svgFence = opening[1];
-            yield '';
-            continue;
-        }
-        let offset = 0;
-        let visible = '';
-        while (offset < line.length) {
-            const marker = inComment ? '-->' : '<!--';
-            const index = line.indexOf(marker, offset);
-            if (!inComment) visible += line.slice(offset, index < 0 ? line.length : index);
-            if (index < 0) break;
-            offset = index + marker.length;
-            inComment = !inComment;
-        }
-        yield visible;
-    }
-}
-
 /**
  * Computes live document statistics (word count, character counts, headings, live blocks,
  * reading time, and estimated printed pages) using linear scanning.
  */
 export function ComputeDocumentStats(markdown: string): DocumentStats {
     const { Body } = ParseDocumentFrontmatter(markdown ?? '');
-    const lines = documentStatsLines(Body);
 
-    let inMjBlock = false;
     let liveBlockCount = 0;
     let headingCount = 0;
     let paragraphCount = 0;
     let inParagraph = false;
     const proseLines: string[] = [];
 
-    for (const rawLine of lines) {
-        const trimmed = rawLine.trim();
-        if (!inMjBlock && trimmed.startsWith(':::mj-block')) {
-            inMjBlock = true;
-            liveBlockCount++;
-            inParagraph = false;
-            continue;
-        }
-        if (inMjBlock) {
-            if (trimmed === ':::') {
-                inMjBlock = false;
+    for (const token of TokenizeDocument(Body)) {
+        if (token.Kind === 'mj-block') liveBlockCount++;
+        for (const rawLine of token.VisibleText.split('\n')) {
+            const trimmed = rawLine.trim();
+            if (trimmed.length === 0) {
+                inParagraph = false;
+                continue;
             }
-            continue;
+            if (isMarkdownHeadingLine(trimmed)) {
+                headingCount++;
+                inParagraph = false;
+                proseLines.push(stripLeadingHashes(trimmed));
+                continue;
+            }
+            if (!inParagraph) {
+                paragraphCount++;
+                inParagraph = true;
+            }
+            proseLines.push(trimmed);
         }
-        if (trimmed.length === 0) {
-            inParagraph = false;
-            continue;
-        }
-        if (isMarkdownHeadingLine(trimmed)) {
-            headingCount++;
-            inParagraph = false;
-            proseLines.push(stripLeadingHashes(trimmed));
-            continue;
-        }
-        if (!inParagraph) {
-            paragraphCount++;
-            inParagraph = true;
-        }
-        proseLines.push(trimmed);
     }
 
     const proseText = proseLines.join('\n');

@@ -1447,6 +1447,36 @@ export interface SpreadsheetCellStyleSpec {
 export type SpreadsheetCellValue = string | number | boolean | null;
 
 /**
+ * Parse a single user-edit or clipboard field, using the same accounting notation
+ * as FormatCellValue. A malformed number stays text (never silently drop digits).
+ * Bare numbers are raw values even on percent cells, so edits round-trip precisely.
+ */
+export function ParseSpreadsheetScalarInput(
+    raw: string,
+    style?: SpreadsheetCellStyleSpec
+): { Value: SpreadsheetCellValue; Formula: string | null } {
+    const text = raw.trim();
+    if (text.startsWith('=')) return { Formula: text, Value: null };
+    if (!text) return { Formula: null, Value: null };
+    const literal = { Formula: null, Value: raw };
+    if (style?.FormatType === 'text' || style?.NumberFormatPattern === '@') return literal;
+    if (/^(true|false)$/i.test(text)) return { Formula: null, Value: text.toLowerCase() === 'true' };
+
+    const accounting = text.startsWith('(') && text.endsWith(')');
+    const amount = accounting ? text.slice(1, -1).trim() : text;
+    const match = /^([+-]?)\s*(?:([$€£¥])\s*)?([+-]?)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)([eE][+-]?\d+)?(%)?$/.exec(amount);
+    if (!match) return literal;
+    const [, leadingSign, currency, innerSign, digits, exponent, percent] = match;
+    if ((leadingSign && innerSign) || (accounting && (leadingSign || innerSign)) || (currency && percent)) {
+        return literal;
+    }
+    const negative = accounting || (leadingSign || innerSign) === '-';
+    const number = Number(digits.replace(/,/g, '') + (exponent ?? ''));
+    if (!Number.isFinite(number)) return literal;
+    return { Formula: null, Value: (negative ? -number : number) / (percent ? 100 : 1) };
+}
+
+/**
  * Specification for a single populated cell in a worksheet (`§ 6.2`).
  *
  * Formulas are stored both in human-readable A1 notation (`Formula`) and against
@@ -4551,6 +4581,18 @@ export class SpreadsheetEngine {
             return resolveTokenAgainst(localLookup, r.trim(), c.trim());
         });
         return out.trim().startsWith('=') ? out : `=${out.trim()}`;
+    }
+
+    /** Only certify an actual reference whose stable IDs still resolve in this workbook. */
+    public HasResolvedStableReference(sheet: WorksheetSpec, cell: SpreadsheetCellSpec | undefined, workbook: WorkbookSpec): boolean {
+        if (!cell?.FormulaStable || !cell.Formula) return false;
+        const reference = /@(?:SHEET_)?(?:CELL|RANGE|COLS|ROWS)\(/;
+        const withoutLiterals = cell.FormulaStable.replace(/"(?:[^"]|"")*"/g, '');
+        if (!reference.test(withoutLiterals)) return false;
+        const resolved = this.ResolveFormulaFromStableIds(sheet, withoutLiterals, workbook);
+        const broken = /#(?:REF!|NAME\?)/i;
+        return !reference.test(resolved) &&
+            ![resolved, cell.Formula, cell.ComputedValue, cell.DisplayValue].some(value => typeof value === 'string' && broken.test(value));
     }
 
     private assertProtectedRangesAllowStructuralEdit(
@@ -13940,12 +13982,15 @@ export class SpreadsheetEngine {
 
     /**
      * Unfreezes a frozen table back to `'Live'` viewer-scoped mode.
+     * Supply a successful, viewer-scoped live result to replace the frozen cells
+     * immediately. A rejected refresh leaves the original snapshot intact.
      */
     public UnfreezeLiveTable(
         workbook: WorkbookSpec,
         sheetIdOrName: string,
         tableId: string,
-        recalculate = true
+        recalculate = true,
+        liveResult?: DocumentBlockExecutionResult
     ): SpreadsheetLiveTableSpec {
         const sheet = this.GetWorksheet(workbook, sheetIdOrName);
         if (!sheet) {
@@ -13954,6 +13999,9 @@ export class SpreadsheetEngine {
         const table = sheet.LiveTables.find((t) => t.TableID === tableId);
         if (!table) {
             throw new Error(`Live table '${tableId}' not found on worksheet '${sheet.Name}'.`);
+        }
+        if (liveResult && (!liveResult.Success || liveResult.AccessDenied || liveResult.Mode !== 'Live' || liveResult.BlockID !== tableId)) {
+            throw new Error('Cannot unfreeze without a successful live result for the same table.');
         }
         const prevSnapCols = table.FrozenSnapshot?.Columns?.length ?? 0;
         const prevSnapRows = table.FrozenSnapshot?.Rows?.length ?? 0;
@@ -13986,6 +14034,12 @@ export class SpreadsheetEngine {
         delete table.FrozenSnapshot;
         table.LastRowCount = 0;
         table.LastColumnCount = 0;
+        if (liveResult) {
+            table.LastRefreshedAt = new Date().toISOString();
+            table.AccessDenied = false;
+            table.LastError = null;
+            this.populateSheetCellsFromLiveTable(sheet, table, liveResult);
+        }
         this.workbookDagCache.delete(workbook);
         if (recalculate) {
             this.EvaluateWorkbook(workbook);

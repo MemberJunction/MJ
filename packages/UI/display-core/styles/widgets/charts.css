@@ -14,6 +14,7 @@
   width: 100%;
   height: 100%;
   min-height: 0;
+  overflow-y: auto;
   padding: 12px 16px;
   background: var(--mj-display-bg, var(--mj-bg-surface));
   border-radius: var(--mj-radius-sm, 6px);
@@ -38,11 +39,12 @@
   position: relative;
   flex: 1 1 200px;
   min-width: 0;
-  min-height: 0;
+  min-height: 150px;
   display: flex;
   flex-direction: column;
   width: 100%;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .mj-display-chart .mj-a11y-summary-text {
@@ -69,7 +71,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--mj-chart-axis-color, var(--mj-text-secondary));
+  color: var(--mj-chart-axis-color, var(--mj-display-text-muted, var(--mj-text-secondary)));
   font-size: inherit;
 }
 
@@ -90,6 +92,13 @@
   stroke-width: 1;
   stroke-dasharray: 3 3;
   shape-rendering: crispEdges;
+}
+
+.mj-chart-zero-line {
+  stroke: var(--mj-text-secondary);
+  stroke-opacity: 0.65;
+  stroke-width: 1;
+  pointer-events: none;
 }
 
 .mj-chart-grid .domain {
@@ -115,13 +124,13 @@
 
 .mj-chart-axis text,
 .mj-chart-axis-label {
-  fill: var(--mj-chart-axis-color, var(--mj-text-secondary));
+  fill: var(--mj-chart-axis-color, var(--mj-display-text-muted, var(--mj-text-secondary)));
   font-size: 11px;
   font-variant-numeric: tabular-nums lining-nums;
 }
 
 .mj-chart-axis-title {
-  fill: var(--mj-chart-axis-color, var(--mj-text-secondary));
+  fill: var(--mj-chart-axis-color, var(--mj-display-text-muted, var(--mj-text-secondary)));
   font-size: 11px;
   font-weight: 500;
 }
@@ -151,6 +160,15 @@
 
 .mj-chart-mark-inactive {
   opacity: 0.45;
+}
+
+/* Keep the zero edge square. Older SVG implementations retain the symmetric rx fallback. */
+@supports (clip-path: inset(0 round 2.5px) fill-box) and (rx: 0) {
+  .mj-chart-svg [data-bar-direction] { rx: 0; }
+  .mj-chart-svg [data-bar-direction="up"] { clip-path: inset(0 round 2.5px 2.5px 0 0) fill-box; }
+  .mj-chart-svg [data-bar-direction="down"] { clip-path: inset(0 round 0 0 2.5px 2.5px) fill-box; }
+  .mj-chart-svg [data-bar-direction="right"] { clip-path: inset(0 round 0 2.5px 2.5px 0) fill-box; }
+  .mj-chart-svg [data-bar-direction="left"] { clip-path: inset(0 round 2.5px 0 0 2.5px) fill-box; }
 }
 
 .mj-chart-bar:hover,
@@ -313,6 +331,10 @@
 }
 
 .mj-chart-data-label {
+  paint-order: stroke;
+  stroke: var(--mj-display-bg, var(--mj-bg-surface));
+  stroke-width: 3px;
+  stroke-linejoin: round;
   fill: var(--mj-chart-label-color, var(--mj-text-primary));
   font-size: 11px;
   font-weight: 600;
@@ -332,6 +354,8 @@
   font-size: inherit;
   color: var(--mj-chart-legend-color, var(--mj-text-secondary));
   flex-shrink: 0;
+  max-height: min(30%, 96px);
+  overflow-y: auto;
 }
 
 .mj-chart-legend-top .mj-chart-legend {
@@ -348,6 +372,7 @@
   border-left: 1px solid var(--mj-border-subtle, var(--mj-border-default));
   flex-wrap: nowrap;
   max-width: min(35%, 180px);
+  max-height: 100%;
   overflow-y: auto;
 }
 

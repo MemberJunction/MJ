@@ -161,7 +161,15 @@ describe('ArtifactViewerPanelComponent (DOM)', () => {
       ],
     });
     const service = TestBed.inject(MJArtifactSlideoverService);
-    service.Open({ ArtifactID: 'brief', Title: 'Brief' });
+    service.Open({ ArtifactID: 'brief', Title: 'Brief', CanShare: true });
+    f.detectChanges();
+    (query(f, '[data-testid="panel-more-actions-btn"]') as HTMLButtonElement).click();
+    f.detectChanges();
+    expect(overlayQuery('[data-testid="guest-share-btn"]')).not.toBeNull();
+    for (const selector of ['.save-to-collection-btn', '.share-btn', '.analyze-btn']) {
+      expect(overlayQuery(selector)).toBeNull();
+    }
+    (query(f, '[data-testid="panel-more-actions-btn"]') as HTMLButtonElement).click();
     f.detectChanges();
     service.NavigateToLink({ Type: 'artifact', ArtifactID: 'report', Title: 'Report' });
     f.detectChanges();
@@ -203,13 +211,16 @@ describe('ArtifactViewerPanelComponent (DOM)', () => {
   it('groups secondary actions in the More menu and routes sharing through the existing output', () => {
     const f = render({}, { canShare: true, HasConnectedDriveLink: true });
     const shares = capture(f.componentInstance.ShareRequested);
+    capture(f.componentInstance.SaveToCollectionRequested);
+    capture(f.componentInstance.ConnectedDriveSyncRequested);
+    f.detectChanges();
     expect(query(f, '.panel-header-right .share-btn')).toBeNull();
     openMoreActions(f);
     expect(overlayQuery('.save-to-collection-btn')).not.toBeNull();
     expect(overlayQuery('[data-testid="connected-drive-push-btn"]')).not.toBeNull();
     expect(overlayQuery('[data-testid="connected-drive-pull-btn"]')).not.toBeNull();
     expect(overlayQuery('[data-testid="guest-share-btn"]')).not.toBeNull();
-    expect(overlayQuery('.analyze-btn')).not.toBeNull();
+    expect(overlayQuery('.analyze-btn')).toBeNull();
     (overlayQuery('.share-btn') as HTMLElement).click();
     f.detectChanges();
     expect(shares).toEqual(['a1']);
@@ -217,8 +228,10 @@ describe('ArtifactViewerPanelComponent (DOM)', () => {
   });
 
   it('keeps Export to Drive available for hosts even without plugin formats and uses the displayed version', () => {
-    const f = render({ selectedVersionNumber: 3 }, { ShowDriveExport: true });
+    const f = render({ selectedVersionNumber: 3 });
     const versions = capture(f.componentInstance.ExportToDriveRequested);
+    f.componentRef.setInput('ShowDriveExport', true);
+    f.detectChanges();
     (query(f, '.export-btn') as HTMLButtonElement).click();
     f.detectChanges();
     (overlayQuery('[data-testid="full-canvas-export-drive-btn"]') as HTMLElement).click();
@@ -968,7 +981,7 @@ describe('ArtifactViewerPanelComponent (DOM) — default read-only security (B3)
       },
       { canEdit: false, DriverClass: 'MarkdownArtifactViewerPlugin' },
     );
-    openMoreActions(readOnly);
+    expect(query(readOnly, '[data-testid="panel-more-actions-btn"]')).toBeNull();
     expect(overlayQuery('[data-testid="living-report-refresh-btn"]')).toBeNull();
     expect(overlayQuery('[data-testid="living-report-schedule-btn"]')).toBeNull();
   });
@@ -1027,7 +1040,7 @@ describe('ArtifactViewerPanelComponent (DOM) — default read-only security (B3)
         PreVerifiedFrozenSnapshots: { b1: { Verified: true } },
       },
     );
-    openMoreActions(guestView);
+    expect(query(guestView, '[data-testid="panel-more-actions-btn"]')).toBeNull();
     expect(overlayQuery('[data-testid="living-report-refresh-btn"]')).toBeNull();
     expect(overlayQuery('[data-testid="living-report-schedule-btn"]')).toBeNull();
   });

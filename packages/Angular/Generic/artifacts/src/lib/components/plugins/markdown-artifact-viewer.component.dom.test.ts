@@ -1,4 +1,5 @@
 import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { By } from '@angular/platform-browser';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MarkdownModule } from '@memberjunction/ng-markdown';
@@ -428,6 +429,70 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     }
   });
 
+  it('preserves a hidden marker on adjacent Backspace', async () => {
+    const source = 'Before\n  <!-- end -->  \nAfter';
+    const f = await renderDocsViewer(source);
+    const v = f.componentInstance;
+    v.SetViewMode('edit');
+    f.detectChanges();
+
+    const root = f.nativeElement as HTMLElement;
+    const paragraphs = root.querySelectorAll('.mj-docs-editable-paragraph');
+    const last = paragraphs[paragraphs.length - 1];
+    window.getSelection()!.collapse(last, 0);
+    last.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Backspace', bubbles: true, cancelable: true,
+    }));
+
+    expect(v.MarkdownContent).toContain('  <!-- end -->  \n');
+    expect(v.MarkdownContent).toBe(source);
+  });
+
+  it('keeps multiline markers out of selection, Delete and Enter while applying adjacent edits', async () => {
+    const marker = '  <!-- begin\n\n# Hidden\nend -->  \n';
+    const f = await renderDocsViewer('Before\n' + marker + 'After');
+    const v = f.componentInstance;
+    v.SetViewMode('edit');
+    f.detectChanges();
+    const root = f.nativeElement as HTMLElement;
+    const paragraphs = root.querySelectorAll('.mj-docs-editable-paragraph');
+    expect(paragraphs).toHaveLength(2);
+    expect(v.CanEditSegment(v.DocumentSegments[1])).toBe(false);
+    expect(v.DocumentSegments[1].RawMarkdown).toBe(marker);
+    const focus = vi.spyOn(v, 'FocusEditableSegment');
+    window.getSelection()!.collapse(paragraphs[1], 0);
+    paragraphs[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    expect(focus).toHaveBeenCalledWith(v.DocumentSegments[0].SegmentID, 'end');
+    focus.mockRestore();
+    window.getSelection()!.collapse(paragraphs[0], 1);
+    const deletion = new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true });
+    paragraphs[0].dispatchEvent(deletion);
+    expect(deletion.defaultPrevented).toBe(true);
+    v.ReplaceSegmentMarkdown(v.DocumentSegments[2], 'Changed');
+    expect(v.MarkdownContent).toBe('Before\n' + marker + 'Changed');
+    f.detectChanges();
+    window.getSelection()!.collapse(paragraphs[0].firstChild!, 3);
+    paragraphs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(v.MarkdownContent).toBe('Bef\n\nore\n' + marker + 'Changed');
+  });
+
+  it.each(['~~~SVG figure=1', '````svg title'])('previews and edits %s with original fence delimiters', async opening => {
+    const source = [opening, '<svg><circle r="8"/></svg>', opening[0].repeat(5), 'After'].join('\n');
+    const f = await renderDocsViewer(source, false, undefined, false, true);
+    const root = f.nativeElement as HTMLElement;
+    const v = f.componentInstance;
+    v.SetViewMode('edit');
+    f.detectChanges();
+    expect(root.querySelector('.mj-docs-artwork svg circle')).toBeTruthy();
+    root.querySelector<HTMLButtonElement>('[data-testid^="docs-edit-svg-"]')!.click();
+    f.detectChanges();
+    const editor = root.querySelector<HTMLElement>('.mj-docs-editable-code__pre')!;
+    editor.textContent = '<svg><circle r="9"/></svg>';
+    editor.dispatchEvent(new Event('blur'));
+    expect(v.MarkdownContent).toBe(source.replace('r="8"', 'r="9"'));
+    expect(v.LiveDocumentStats.WordCount).toBe(1);
+  });
+
   it('renders safe SVG in Write and Read, hides marker lines and preserves the source when previewing', async () => {
     const fence = '```';
     const source = [
@@ -485,6 +550,36 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     expect(css).toContain('font-variant-numeric: tabular-nums lining-nums');
   });
 
+  it('discards older live executions and delayed viewer completions after a newer refresh', async () => {
+    const block = { BlockID: 'race', Kind: 'EntityView', Mode: 'Live', EntityName: 'MJ: Projects' } as const;
+    const result = { ...block, Success: true, Columns: [], Rows: [{ Name: 'New' }], TotalRowCount: 1 };
+    const execute = vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockResolvedValue(result);
+    try {
+      const f = await renderDocsViewer([':::mj-block', JSON.stringify(block), ':::'].join('\n'));
+      const comp = f.componentInstance;
+      const frame = () => f.debugElement.query(By.directive(StubArtifactEmbedFrameComponent)).injector.get(StubArtifactEmbedFrameComponent);
+      const previous = frame().RefreshTrigger;
+      let release!: (value: typeof result) => void;
+      execute.mockReturnValueOnce(new Promise<typeof result>(resolve => { release = resolve; }));
+      const first = comp.RefreshLiveBlock(block);
+      await comp.RefreshLiveBlock(block);
+      f.detectChanges();
+      expect(frame().RefreshTrigger).toBeGreaterThan(previous);
+      const stamp = new Date().toISOString();
+      frame().ViewerCompleted.emit({ Generation: frame().RefreshTrigger, RowCount: 11, RefreshedAt: stamp });
+      release({ ...result, Rows: [{ Name: 'Stale' }] });
+      await first;
+      frame().ViewerCompleted.emit({ Generation: previous, RowCount: 99, RefreshedAt: stamp });
+      f.detectChanges();
+      expect(comp.GetBlockExecutionResult(block).Rows).toEqual(result.Rows);
+      const footer = (f.nativeElement as HTMLElement).querySelector('[data-testid="live-provenance-banner"]');
+      expect(footer?.textContent).toContain('11 rows');
+      expect(footer?.textContent).toContain('FLS Verified');
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
   it('distinguishes successful live refreshes, verified snapshots and checked drift from failed comparisons', async () => {
     const block = { BlockID: 'revenue', Kind: 'EntityView', Mode: 'Live', EntityName: 'MJ: Projects', Title: 'Revenue' } as const;
     const result = {
@@ -502,7 +597,12 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
       expect(header().querySelectorAll('.mj-docs-badge')).toHaveLength(1);
       expect(header().textContent).not.toContain(block.EntityName);
       expect(footer().textContent).toContain('Source: MJ: Projects');
+      expect(footer().textContent).not.toContain('FLS Verified');
+      const frame = f.debugElement.query(By.directive(StubArtifactEmbedFrameComponent)).injector.get(StubArtifactEmbedFrameComponent);
+      frame.ViewerCompleted.emit({ Generation: frame.RefreshTrigger, RowCount: 7, RefreshedAt: new Date().toISOString() });
+      f.detectChanges();
       expect(footer().textContent).toContain('Refreshed just now');
+      expect(footer().textContent).toContain('7 rows');
       expect(footer().textContent).toContain('FLS Verified');
       execute.mockResolvedValueOnce({ ...result, Success: false, ErrorMessage: 'Access denied' });
       await comp.RefreshLiveBlock(comp.DocumentSegments[0].Descriptor!);
@@ -511,7 +611,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
 
       const frozen = {
         ...block, Mode: 'Frozen', FrozenSnapshot: {
-          FrozenByUserName: 'Alex Author', FrozenByUserID: 'author', FrozenAt: '2026-11-10T12:00:00Z',
+          EntityName: block.EntityName, FrozenByUserName: 'Alex Author', FrozenByUserID: 'author', FrozenAt: '2026-11-10T12:00:00Z',
           Columns: result.Columns, Rows: result.Rows, TotalRowCount: 1,
         },
       };
@@ -533,6 +633,47 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
       f.detectChanges();
       expect(footer().textContent).not.toContain('0 Drift');
       expect(root.querySelector('[data-testid="frozen-drift-panel-revenue"]')?.textContent).toContain('Unavailable');
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  it('withholds zero drift on added columns, missing coverage and a re-freeze during comparison', async () => {
+    const block = { BlockID: 'report', Kind: 'EntityView', EntityName: 'MJ: Projects' } as const;
+    const data = { Columns: [{ Name: 'Name', DisplayName: 'Name' }], Rows: [{ Name: 'East' }], TotalRowCount: 1 };
+    const result = { ...block, ...data, Mode: 'Live' as const, Success: true };
+    const source = (hash: string) => [':::mj-block', JSON.stringify({
+      ...block, Mode: 'Frozen', FrozenSnapshot: {
+        ...data, EntityName: block.EntityName, FrozenAt: '2026-11-10T12:00:00Z', SnapshotContentHash: hash,
+        FrozenByUserName: 'Alex Author', FrozenByUserID: 'author', SecurityWarningAcknowledged: true,
+      },
+    }), ':::'].join('\n');
+    const f = await renderDocsViewer(source('initial'));
+    const v = f.componentInstance;
+    const descriptor = v.DocumentSegments[0].Descriptor!;
+    const execute = vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock');
+    try {
+      execute.mockResolvedValueOnce({
+        ...result, Columns: [...data.Columns, { Name: 'Sales', DisplayName: 'Sales' }],
+        Rows: [{ Name: 'East', Sales: 450 }],
+      });
+      await v.CompareFrozenBlockWithLive(descriptor);
+      expect(v.GetFrozenDriftComparison('report')?.SchemaChanged).toBe(true);
+      expect(v.HasZeroDrift('report')).toBe(false);
+      await v.CompareFrozenBlockWithLive(descriptor);
+      execute.mockResolvedValueOnce({ ...result, TotalRowCount: 2 });
+      await v.CompareFrozenBlockWithLive(descriptor);
+      expect(v.GetFrozenDriftComparison('report')?.Complete).toBe(false);
+      expect(v.HasZeroDrift('report')).toBe(false);
+      await v.CompareFrozenBlockWithLive(descriptor);
+      let finish!: () => void;
+      execute.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(result); }));
+      const pending = v.CompareFrozenBlockWithLive(descriptor);
+      v.OnMarkdownChanged(source('replacement'));
+      finish();
+      await pending;
+      expect(v.GetFrozenDriftComparison('report')).toBeUndefined();
+      expect(v.HasZeroDrift('report')).toBe(false);
     } finally {
       execute.mockRestore();
     }
@@ -1990,6 +2131,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         Title: 'Revenue Table',
         EntityName: 'MJ: Artifacts',
         FrozenSnapshot: {
+          EntityName: 'MJ: Artifacts',
           FrozenAt: '2026-11-10T00:00:00Z',
           FrozenByUserID: '11111111-1111-4111-8111-111111111111',
           FrozenByUserName: 'Alex Author',

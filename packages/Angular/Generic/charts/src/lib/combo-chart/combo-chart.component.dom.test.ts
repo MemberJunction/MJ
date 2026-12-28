@@ -67,4 +67,26 @@ describe('MJComboChartComponent (L1A pure containment over MJChartController)', 
         expect(host.querySelector('.mj-chart-bar')?.getAttribute('aria-label')).toContain('$100');
         expect(host.querySelector('.mj-chart-combo-dot')?.getAttribute('aria-label')).toContain('$368');
     });
+
+    it('renders repeated labels and signed observations separately on both axes', () => {
+        const categories = ['Mar', 'Feb', 'Jan', 'Feb'];
+        const f = RenderComponentFixture(MJComboChartComponent, {
+            inputs: {
+                Categories: categories,
+                BarSeries: [{ Name: 'Delta', Values: [-50, 0, 22, 20] }],
+                LineSeries: [{ Name: 'Change', Values: [-8, 0, 1, 4] }],
+            },
+        });
+        const root: HTMLElement = f.nativeElement;
+        const bars = Array.from(root.querySelectorAll('.mj-chart-bar'));
+        const dots = Array.from(root.querySelectorAll('.mj-chart-combo-dot'));
+        expect(bars.map(el => el.getAttribute('data-category'))).toEqual(categories);
+        expect(dots.map(el => el.getAttribute('data-category'))).toEqual(categories);
+        expect(Number(bars[0].getAttribute('height'))).toBeGreaterThan(0);
+        expect(Number(dots[0].getAttribute('cy'))).toBeGreaterThan(Number(dots[1].getAttribute('cy')));
+        const clicks: ComboChartPointEvent[] = [];
+        f.componentInstance.SegmentClick.subscribe(e => clicks.push(e));
+        dots[3].dispatchEvent(new MouseEvent('click'));
+        expect(clicks[0]).toMatchObject({ CategoryIndex: 3, AxisIndex: 1, Value: 4 });
+    });
 });

@@ -60,7 +60,7 @@
           }
         </div>
         @let exportOptions = ExportOptions;
-        @if (exportOptions.length > 0 || ShowDriveExport) {
+        @if (exportOptions.length > 0 || (ShowDriveExport && ExportToDriveRequested.observed)) {
           <button type="button" class="export-btn"
                   [mjMenuTriggerFor]="exportMenu"
                   [disabled]="IsExporting"
@@ -82,58 +82,64 @@
                   }
                 </mj-menu-item>
               }
-              @if (ShowDriveExport) {
+              @if (ShowDriveExport && ExportToDriveRequested.observed) {
                 <mj-menu-item Icon="fa-solid fa-cloud-arrow-up" data-testid="full-canvas-export-drive-btn" [Disabled]="isLoading || !!error"
                               (Triggered)="ExportToDriveRequested.emit(selectedVersionNumber)">Export to Drive…</mj-menu-item>
               }
             </mj-menu>
           </ng-template>
         }
-        <button type="button" class="more-actions-btn" data-testid="panel-more-actions-btn"
-                aria-label="More actions" title="More actions" [mjMenuTriggerFor]="moreMenu">
-          <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
-        </button>
-        <ng-template #moreMenu>
-          <mj-menu class="panel-actions-menu" AriaLabel="More actions">
-            @if (ShowSaveToCollection) {
-              <mj-menu-item class="save-to-collection-btn" [class.in-collection]="isInCollection"
-                            [Icon]="isInCollection ? 'fa-solid fa-bookmark' : 'fa-regular fa-bookmark'"
-                            [title]="isInCollection ? 'Current version saved to ' + currentVersionCollections.length + ' collection(s)' : 'Save to Collection'"
-                            (Triggered)="OnSaveToLibrary()">Save to Collection</mj-menu-item>
-            }
-            @if (ShowConnectedDriveSyncControls) {
-              <mj-menu-item class="drive-sync-btn" data-testid="connected-drive-push-btn" Icon="fa-solid fa-cloud-arrow-up"
-                            (Triggered)="OnConnectedDriveSync('push')">Push to Connected Drive</mj-menu-item>
-              <mj-menu-item class="drive-sync-btn" data-testid="connected-drive-pull-btn" Icon="fa-solid fa-cloud-arrow-down"
-                            (Triggered)="OnConnectedDriveSync('pull')">Pull from Connected Drive and Compare</mj-menu-item>
-            }
-            @if (canShare) {
-              <mj-menu-item class="share-btn" Icon="fa-solid fa-share-nodes" (Triggered)="OnShare()">Share</mj-menu-item>
-              <mj-menu-item class="guest-share-btn" data-testid="guest-share-btn" Icon="fa-solid fa-link"
-                            title="External Guest Share Links (Frozen Snapshot Only)"
-                            (Triggered)="OpenGuestShareModal()">Guest Share Links</mj-menu-item>
-            }
-            @if (ShowLivingReportControls) {
-              <mj-menu-item class="living-report-btn" data-testid="living-report-refresh-btn" [Disabled]="LivingReportRefreshing"
-                            [Icon]="LivingReportRefreshing ? 'fa-solid fa-arrows-rotate fa-spin' : 'fa-solid fa-arrows-rotate'"
-                            title="Refresh live data and save a new version if data changed"
-                            (Triggered)="OnRefreshLivingArtifactNow()">{{ LivingReportRefreshing ? 'Refreshing…' : 'Refresh Live Data' }}</mj-menu-item>
-              <mj-menu-item class="living-report-btn" data-testid="living-report-schedule-btn" Icon="fa-solid fa-clock-rotate-left"
-                            [title]="ActiveLivingReportSchedule ? ActiveLivingReportSchedule.CronExpression + ' (' + ActiveLivingReportSchedule.Status + ')' : 'Schedule Recurring Living Report Refresh'"
-                            (Triggered)="OpenLivingReportScheduleModal()">
-                Living Report Schedule
-                @if (ActiveLivingReportBadgeLabel) {
-                  <span class="living-report-badge" data-testid="living-report-status-badge">{{ ActiveLivingReportBadgeLabel }}</span>
-                }
-              </mj-menu-item>
-            }
-            <mj-menu-item class="analyze-btn" Icon="fa-solid fa-magnifying-glass-chart" (Triggered)="OnAnalyze()">Analyze with AI</mj-menu-item>
-            @if (pluginViewer?.SupportsFeedback) {
-              <mj-menu-item class="feedback-btn" Icon="fa-solid fa-star-half-stroke"
-                            (Triggered)="pluginViewer?.AskUserForFeedback()">Feedback</mj-menu-item>
-            }
-          </mj-menu>
-        </ng-template>
+        @if (HasMoreActions) {
+          <button type="button" class="more-actions-btn" data-testid="panel-more-actions-btn"
+                  aria-label="More actions" title="More actions" [mjMenuTriggerFor]="moreMenu">
+            <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
+          </button>
+          <ng-template #moreMenu>
+            <mj-menu class="panel-actions-menu" AriaLabel="More actions">
+              @if (ShowSaveToCollection && SaveToCollectionRequested.observed) {
+                <mj-menu-item class="save-to-collection-btn" [class.in-collection]="isInCollection"
+                              [Icon]="isInCollection ? 'fa-solid fa-bookmark' : 'fa-regular fa-bookmark'"
+                              [title]="isInCollection ? 'Current version saved to ' + currentVersionCollections.length + ' collection(s)' : 'Save to Collection'"
+                              (Triggered)="OnSaveToLibrary()">Save to Collection</mj-menu-item>
+              }
+              @if (ShowConnectedDriveSyncControls && ConnectedDriveSyncRequested.observed) {
+                <mj-menu-item class="drive-sync-btn" data-testid="connected-drive-push-btn" Icon="fa-solid fa-cloud-arrow-up"
+                              (Triggered)="OnConnectedDriveSync('push')">Push to Connected Drive</mj-menu-item>
+                <mj-menu-item class="drive-sync-btn" data-testid="connected-drive-pull-btn" Icon="fa-solid fa-cloud-arrow-down"
+                              (Triggered)="OnConnectedDriveSync('pull')">Pull from Connected Drive and Compare</mj-menu-item>
+              }
+              @if (canShare && ShareRequested.observed) {
+                <mj-menu-item class="share-btn" Icon="fa-solid fa-share-nodes" (Triggered)="OnShare()">Share</mj-menu-item>
+              }
+              @if (canShare) {
+                <mj-menu-item class="guest-share-btn" data-testid="guest-share-btn" Icon="fa-solid fa-link"
+                              title="External Guest Share Links (Frozen Snapshot Only)"
+                              (Triggered)="OpenGuestShareModal()">Guest Share Links</mj-menu-item>
+              }
+              @if (ShowLivingReportControls) {
+                <mj-menu-item class="living-report-btn" data-testid="living-report-refresh-btn" [Disabled]="LivingReportRefreshing"
+                              [Icon]="LivingReportRefreshing ? 'fa-solid fa-arrows-rotate fa-spin' : 'fa-solid fa-arrows-rotate'"
+                              title="Refresh live data and save a new version if data changed"
+                              (Triggered)="OnRefreshLivingArtifactNow()">{{ LivingReportRefreshing ? 'Refreshing…' : 'Refresh Live Data' }}</mj-menu-item>
+                <mj-menu-item class="living-report-btn" data-testid="living-report-schedule-btn" Icon="fa-solid fa-clock-rotate-left"
+                              [title]="ActiveLivingReportSchedule ? ActiveLivingReportSchedule.CronExpression + ' (' + ActiveLivingReportSchedule.Status + ')' : 'Schedule Recurring Living Report Refresh'"
+                              (Triggered)="OpenLivingReportScheduleModal()">
+                  Living Report Schedule
+                  @if (ActiveLivingReportBadgeLabel) {
+                    <span class="living-report-badge" data-testid="living-report-status-badge">{{ ActiveLivingReportBadgeLabel }}</span>
+                  }
+                </mj-menu-item>
+              }
+              @if (AnalyzeRequested.observed) {
+                <mj-menu-item class="analyze-btn" Icon="fa-solid fa-magnifying-glass-chart" (Triggered)="OnAnalyze()">Analyze with AI</mj-menu-item>
+              }
+              @if (pluginViewer?.SupportsFeedback) {
+                <mj-menu-item class="feedback-btn" Icon="fa-solid fa-star-half-stroke"
+                              (Triggered)="pluginViewer?.AskUserForFeedback()">Feedback</mj-menu-item>
+              }
+            </mj-menu>
+          </ng-template>
+        }
         <ng-content select="[panelHeaderEnd]"></ng-content>
         @if (showMaximizeButton) {
           <button type="button" class="maximize-btn" [attr.aria-pressed]="isMaximized"

@@ -7,6 +7,7 @@
  */
 
 import { ComputeBoundedSequenceDiff, ComputeLineDiff } from '../diff/line-diff.js';
+import { TokenizeDocument } from '../docs/document-tokenizer.js';
 import { ParseDocumentBlocks } from '../docs/document-blocks.js';
 import { ComputeDocumentStats } from '../docs/document-design-presets.js';
 import type {
@@ -257,29 +258,32 @@ export function FilterDocumentSlashCommands(
  * so each block can be rendered, edited, anchored with `DocBlock` comments, or toggled inline.
  */
 export function ParseDocumentSegments(markdown: string): DocumentRenderSegment[] {
-  const normalized = (markdown ?? '').replace(/\r\n/g, '\n');
-  const rawSegments = ParseDocumentBlocks(normalized);
   const segments: DocumentRenderSegment[] = [];
-
-  for (const rawSeg of rawSegments) {
-    if (rawSeg.Type === 'mj-block' && rawSeg.BlockSpec) {
-      segments.push({
-        SegmentID: rawSeg.BlockSpec.BlockID,
-        Kind: 'mj-block',
-        BlockKind: 'mj-block',
-        StartLine: rawSeg.StartLine,
-        EndLine: rawSeg.EndLine,
-        RawMarkdown: rawSeg.RawText,
-        Descriptor: rawSeg.BlockSpec,
-      });
-    } else {
-      const trimmed = rawSeg.RawText.trim();
-      if (trimmed.length > 0) {
-        segments.push(...splitProseIntoLogicalBlocks(rawSeg.RawText, rawSeg.StartLine));
-      }
-    }
+  const prose: string[] = [];
+  let firstLine = 1;
+  function flushProse(): void {
+    if (prose.length) segments.push(...splitProseIntoLogicalBlocks(prose.join('\n'), firstLine));
+    prose.length = 0;
   }
-
+  for (const token of TokenizeDocument(markdown)) {
+    if (token.Kind === 'markdown') {
+      if (!prose.length) firstLine = token.StartLine;
+      prose.push(token.RawText);
+      continue;
+    }
+    flushProse();
+    segments.push({
+      SegmentID: token.BlockSpec?.BlockID ?? `${token.Kind}-${token.StartLine}`,
+      Kind: token.Kind === 'code' ? 'markdown' : token.Kind,
+      BlockKind: token.Kind,
+      StartLine: token.StartLine,
+      EndLine: token.EndLine,
+      RawMarkdown: token.RawText,
+      Fence: token.Fence,
+      Descriptor: token.BlockSpec,
+    });
+  }
+  flushProse();
   return segments;
 }
 
@@ -521,12 +525,6 @@ function buildWordChangeHunk(
   };
 }
 
-/** Keep standalone editor markers addressable without folding them into adjacent editable text. */
-function isCommentLine(line: string): boolean {
-  const text = line.trim();
-  return text.startsWith('<!--') && text.indexOf('-->', 4) === text.length - 3;
-}
-
 function splitProseIntoLogicalBlocks(raw: string, baseStartLine: number): DocumentRenderSegment[] {
   const lines = raw.split('\n');
   const result: DocumentRenderSegment[] = [];
@@ -541,7 +539,7 @@ function splitProseIntoLogicalBlocks(raw: string, baseStartLine: number): Docume
     }
 
     const blockStartIdx = idx;
-    const rawFirstLine = lines[idx].trimStart();
+    const rawFirstLine = lines[idx].trimStart().replace(/\r$/, '');
     const firstLine = lines[idx].trim();
 
     const headingMatch = /^(#{1,6})(?:\s+(.*)|$)$/.exec(rawFirstLine);
@@ -567,37 +565,11 @@ function splitProseIntoLogicalBlocks(raw: string, baseStartLine: number): Docume
       continue;
     }
 
-    if (firstLine.startsWith('```')) {
-      const codeLines = [lines[idx]];
-      idx++;
-      while (idx < lines.length && !lines[idx].trim().startsWith('```')) {
-        codeLines.push(lines[idx]);
-        idx++;
-      }
-      if (idx < lines.length) {
-        codeLines.push(lines[idx]);
-        idx++;
-      }
-      const startLine = baseStartLine + blockStartIdx;
-      result.push({
-        SegmentID: `code-${startLine}`,
-        Kind: 'markdown',
-        BlockKind: 'code',
-        StartLine: startLine,
-        EndLine: baseStartLine + idx - 1,
-        RawMarkdown: codeLines.join('\n'),
-      });
-      continue;
-    }
-
     const chunkLines: string[] = [];
-    const standaloneComment = isCommentLine(firstLine);
     while (
       idx < lines.length &&
       lines[idx].trim().length > 0 &&
-      (idx === blockStartIdx || (!standaloneComment && !isCommentLine(lines[idx]))) &&
-      !/^#{1,6}(?:\s+|$)/.test(lines[idx].trimStart()) &&
-      !lines[idx].trim().startsWith('```')
+      !/^#{1,6}(?:\s+|$)/.test(lines[idx].trimStart())
     ) {
       chunkLines.push(lines[idx]);
       idx++;
@@ -626,4 +598,33 @@ function splitProseIntoLogicalBlocks(raw: string, baseStartLine: number): Docume
   }
 
   return result;
+}
+
+/**
+ * Apply ordinary edits to their original lines. Structural edits use the editor's
+ * paragraph separator, except at comment boundaries where the marker owns its EOL.
+ */
+export function ComposeDocumentSegments(source: string, previous: DocumentRenderSegment[], blocks: string[]): string {
+  const content = blocks.filter(block => block.trim().length > 0);
+  const originals = previous.filter(segment => segment.RawMarkdown.trim().length > 0);
+  const markers = new Set(originals.filter(segment => segment.Kind === 'comment').map(segment => segment.RawMarkdown));
+
+  if (source && originals.length === content.length &&
+      originals.every((seg, i) => seg.Kind !== 'comment' || seg.RawMarkdown === content[i])) {
+    const lines = source.split('\n');
+    for (let i = originals.length - 1; i >= 0; i--) {
+      const seg = originals[i];
+      if (seg.RawMarkdown !== content[i]) {
+        lines.splice(seg.StartLine - 1, seg.EndLine - seg.StartLine + 1, content[i]);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  return content.map((block, i) => {
+    if (!i) return block;
+    const previousBlock = content[i - 1];
+    if (markers.has(previousBlock)) return previousBlock.endsWith('\n') ? block : '\n' + block;
+    return (markers.has(block) ? '\n' : '\n\n') + block;
+  }).join('');
 }

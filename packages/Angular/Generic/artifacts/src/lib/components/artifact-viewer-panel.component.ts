@@ -3580,6 +3580,13 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     return GetConnectedDriveLinkFromConfig(this.artifactVersion?.Configuration);
   }
 
+  public get HasMoreActions(): boolean {
+    return (this.ShowSaveToCollection && this.SaveToCollectionRequested.observed) ||
+      (this.ShowConnectedDriveSyncControls && this.ConnectedDriveSyncRequested.observed) ||
+      this.canShare || this.ShowLivingReportControls || this.AnalyzeRequested.observed ||
+      Boolean(this.PluginViewer?.SupportsFeedback);
+  }
+
   public get ShowConnectedDriveSyncControls(): boolean {
     return Boolean(this.HasConnectedDriveLink || this.ActiveConnectedDriveLink);
   }

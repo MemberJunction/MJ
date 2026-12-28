@@ -334,3 +334,81 @@ describe('MJChartController responsive layout', () => {
     expect(host.querySelector('.mj-chart-data-label')).toBeNull();
   });
 });
+
+describe('MJChartController signed and dense charts', () => {
+  it.each(['vertical', 'horizontal'] as const)('uses independent %s stacks on opposite sides of zero', (orientation) => {
+    mount({
+      Records: [30, -20, 40, -10].map((value, index) => ({ Region: 'West', Segment: String(index), Delta: value })),
+      Config: {
+        chartType: 'bar', orientation, stacked: true, categoryField: 'Region', valueField: 'Delta',
+        seriesField: 'Segment', op: 'sum',
+      },
+    });
+    const horizontal = orientation === 'horizontal';
+    const position = horizontal ? 'x' : 'y';
+    const extent = horizontal ? 'width' : 'height';
+    const zero = Number(host.querySelector('.mj-chart-zero-line')!.getAttribute(position + '1'));
+    const segments = Array.from(host.querySelectorAll('.mj-chart-bar'), (el) => {
+      const start = Number(el.getAttribute(position));
+      const length = Number(el.getAttribute(extent));
+      expect(length).toBeGreaterThan(0);
+      return horizontal ? { Start: start - zero, End: start + length - zero }
+        : { Start: zero - start - length, End: zero - start };
+    });
+    expect(segments).toHaveLength(4);
+    expect(segments[0]!.Start).toBeCloseTo(0);
+    expect(segments[1]!.End).toBeCloseTo(0);
+    expect(segments[2]!.Start).toBeCloseTo(segments[0]!.End);
+    expect(segments[3]!.End).toBeCloseTo(segments[1]!.Start);
+    expect(segments[2]!.End / -segments[3]!.Start).toBeCloseTo(70 / 30);
+  });
+
+  it('reserves enough SVG height for 24 horizontal labels in a 204px plot and recomputes after toggles', () => {
+    const resize = observeResize();
+    mount({
+      Records: Array.from({ length: 12 }, (_, month) =>
+        ['A', 'B'].map(Year => ({ Year, Month: String(month), Units: 10 }))).flat(),
+      Config: {
+        chartType: 'bar', orientation: 'horizontal', categoryField: 'Month', valueField: 'Units',
+        seriesField: 'Year', op: 'sum', showDataLabels: true, height: 204,
+      },
+    });
+    resize(376);
+    const svgHeight = () => parseFloat(host.querySelector<SVGSVGElement>('svg.mj-chart-svg')!.style.height);
+    const grouped = svgHeight();
+    expect(grouped).toBeGreaterThan(204);
+    const positions = Array.from(host.querySelectorAll('svg text.mj-chart-data-label'), (el) => Number(el.getAttribute('y')));
+    expect(positions).toHaveLength(24);
+    for (let i = 1; i < positions.length; i++) expect(positions[i]! - positions[i - 1]!).toBeGreaterThanOrEqual(14);
+    chart.ToggleSeries('B');
+    expect(svgHeight()).toBeLessThan(grouped);
+    expect(labels('svg text.mj-chart-data-label')).toHaveLength(12);
+  });
+
+  it('aligns both zeroes when only the combo line crosses zero', () => {
+    mount({
+      Records: [-5, 0, 10].map((AverageTicket, i) => ({ Month: String(i), TotalGross: 100, AverageTicket })),
+      Config: { ...combo, showPeakCallouts: false },
+    });
+    const zero = Number(host.querySelector('.mj-chart-zero-line')!.getAttribute('y1'));
+    const bar = host.querySelector('.mj-chart-bar')!;
+    expect(Number(bar.getAttribute('y')) + Number(bar.getAttribute('height'))).toBeCloseTo(zero);
+    const dots = Array.from(host.querySelectorAll('.mj-chart-combo-dot'), el => Number(el.getAttribute('cy')));
+    expect(dots[0]!).toBeGreaterThan(zero);
+    expect(dots[1]!).toBeCloseTo(zero);
+    expect(dots[2]!).toBeLessThan(zero);
+  });
+
+  it('places all-negative observations below zero and retains an empty gap between them', () => {
+    mount({
+      Records: [{ Month: 'B', Delta: -50 }, { Month: 'A', Delta: null }, { Month: 'A', Delta: -25 }],
+      Config: { chartType: 'area', categoryField: 'Month', showDataLabels: true },
+      OrderedSeries: [{ Name: 'Delta', Field: 'Delta' }],
+    });
+    const points = Array.from(host.querySelectorAll('.mj-chart-point'), (el) => Number(el.getAttribute('cy')));
+    expect(points).toHaveLength(2);
+    expect(points[0]!).toBeCloseTo(points[1]! * 2);
+    expect(labels('svg text.mj-chart-data-label')).toEqual(['-50', '-25']);
+    expect(host.querySelector('.mj-chart-area-fill')?.getAttribute('d')?.match(/M/g)).toHaveLength(2);
+  });
+});

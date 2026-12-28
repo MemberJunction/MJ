@@ -2,7 +2,7 @@ import { Component, EventEmitter, Input, Output } from '@angular/core';
 import type { CompositeKey, IMetadataProvider } from '@memberjunction/core';
 import type { FrozenBlockSnapshot, MJArtifactVersionEntity, MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import type { BuiltInViewTypeName, EmbedContractSpec, EmbedDisplayMode } from '@memberjunction/viewing-core';
-import type { EmbedOpenInTabEvent } from './artifact-embed-frame.component';
+import type { EmbedOpenInTabEvent, EmbedViewerCompletion } from './artifact-embed-frame.component';
 import type {
   UniversalEmbedCatalogItem,
   UniversalEmbedPickerTab,
@@ -22,6 +22,8 @@ import type { NavigationRequest } from '../base-artifact-viewer.component';
   ></div>`,
 })
 export class StubArtifactEmbedFrameComponent {
+  @Input() RefreshTrigger = 0;
+  @Output() ViewerCompleted = new EventEmitter<EmbedViewerCompletion>();
   @Input() Provider: IMetadataProvider | null = null;
   @Input() Spec: EmbedContractSpec | null = null;
   @Input() EntityName: string | null = null;

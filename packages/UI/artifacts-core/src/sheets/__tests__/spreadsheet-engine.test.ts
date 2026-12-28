@@ -13,6 +13,7 @@ import {
     MAX_VALIDATION_ALLOWED_VALUES,
     ParseCellAddress,
     ParseRangeAddress,
+    ParseSpreadsheetScalarInput,
     RegisterSafeRegexBatchSandboxExecutor,
     RegisterSafeRegexSandboxExecutor,
     RegisterSpreadsheetWorkerRunner,
@@ -43,6 +44,22 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
     beforeEach(() => {
         engine.ClearViewerFunctionCache();
         SetFrozenSnapshotSigningSecret('test-frozen-block-hmac-secret-at-least-32-bytes!!');
+    });
+
+    it('round-trips accounting, percentages and formulas through stored workbook values', () => {
+        const workbook = engine.CreateEmptyWorkbook('Budget');
+        const sheet = workbook.Worksheets[0];
+        const entries = ['($6,375,000)', '$1,120,000', '12.5%', '=SUM(A1:A2)', '1.25e3', '$1,2', 'true'];
+        entries.forEach((input, index) =>
+            engine.SetCell(workbook, sheet.SheetID, 'A' + (index + 1), ParseSpreadsheetScalarInput(input)));
+        const parsed = engine.ParseWorkbook(engine.SerializeWorkbook(workbook));
+        engine.EvaluateWorkbook(parsed);
+        const cells = parsed.Worksheets[0].Cells;
+        expect(entries.map((_, index) => cells['A' + (index + 1)].ComputedValue))
+            .toEqual([-6375000, 1120000, 0.125, -5255000, 1250, '$1,2', true]);
+        expect(cells['A4'].Formula).toBe('=SUM(A1:A2)');
+        expect(ParseSpreadsheetScalarInput('0012', { FormatType: 'text' }).Value).toBe('0012');
+        expect(ParseSpreadsheetScalarInput('0.125', { FormatType: 'percent' }).Value).toBe(0.125);
     });
 
     it('converts between 1-based column indices, letters, and A1 coordinates', () => {

@@ -21,6 +21,14 @@ describe('DocumentDesignPresets & Frontmatter helpers', () => {
         });
     });
 
+    it('treats comment starts in block JSON literally and excludes artwork with metadata', () => {
+        const body = [
+            'Before', ':::mj-block', '{"BlockID":"b1","Kind":"EntityView","Title":"<!--"}', ':::',
+            '~~~SVG chart-title', '<svg><title>Not prose</title></svg>', '~~~~', 'After block',
+        ].join('\n');
+        expect(ComputeDocumentStats(body)).toMatchObject({ WordCount: 3, LiveBlockCount: 1 });
+    });
+
     it('exposes five distinct design presets with valid hex color palettes', () => {
         expect(DOCUMENT_DESIGN_PRESETS).toHaveLength(5);
         for (const preset of DOCUMENT_DESIGN_PRESETS) {

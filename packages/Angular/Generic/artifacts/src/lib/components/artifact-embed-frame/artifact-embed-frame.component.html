@@ -242,21 +242,13 @@
             </div>
           </div>
         } @else if (EffectiveFrozenSnapshot && EffectiveFrozenSnapshot.Columns.length > 0 && EffectiveFrozenSnapshot.Rows.length > 0) {
-          @let bars = EffectiveVisualTypeName === 'Chart' ? FrozenChartBars : [];
-          @if (bars.length > 0) {
-            <div class="mj-embed-frame__frozen-chart" data-testid="embed-snapshot-chart">
-              <div class="mj-embed-frame__frozen-bars">
-                @for (bar of bars; track bar.Label) {
-                  <div class="mj-embed-frame__frozen-bar-col" [class.is-negative]="bar.Value < 0">
-                    <span class="mj-embed-frame__frozen-bar-val">{{ bar.FormattedValue }}</span>
-                    <div class="mj-embed-frame__frozen-bar-track">
-                      <div class="mj-embed-frame__frozen-bar-fill" [style.height.%]="bar.PercentHeight"></div>
-                    </div>
-                    <span class="mj-embed-frame__frozen-bar-label" [title]="bar.Label">{{ bar.Label }}</span>
-                  </div>
-                }
-              </div>
-            </div>
+          @if (EffectiveVisualTypeName === 'Chart' || EffectiveVisualTypeName === 'Pivot') {
+            @for (snapshot of [EffectiveFrozenSnapshot]; track snapshot) {
+              @for (visual of [EffectiveVisualTypeName]; track visual) {
+                <div #frozenVisual class="mj-embed-frame__frozen-visual" [style.height.px]="EffectiveHeightPx"
+                     [attr.data-testid]="visual === 'Chart' ? 'embed-snapshot-chart' : 'embed-snapshot-pivot'"></div>
+              }
+            }
           } @else if (EffectiveVisualTypeName === 'Kanban' && FrozenKanbanColumns.length > 0) {
             <div class="mj-embed-frame__frozen-kanban" data-testid="embed-snapshot-kanban">
               @for (col of FrozenKanbanColumns; track col.Stage) {
@@ -273,39 +265,6 @@
                   }
                 </div>
               }
-            </div>
-          } @else if (EffectiveVisualTypeName === 'Pivot' && FrozenPivotMatrix; as pivot) {
-            <div class="mj-embed-frame__snapshot-table-wrap" data-testid="embed-snapshot-pivot">
-              <table class="mj-embed-frame__snapshot-table mj-embed-frame__pivot">
-                <thead>
-                  <tr>
-                    <th>{{ pivot.RowLabel }}</th>
-                    @for (ch of pivot.ColHeaders; track ch) {
-                      <th>{{ ch }}</th>
-                    }
-                    @if (pivot.TruncatedColumnCount > 0) {
-                      <th class="mj-embed-frame__pivot-more" data-testid="embed-pivot-more-cols">
-                        +{{ pivot.TruncatedColumnCount }} more {{ pivot.TruncatedColumnCount === 1 ? 'col' : 'cols' }}
-                      </th>
-                    }
-                    <th>Total</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  @for (row of pivot.Rows; track row.Label) {
-                    <tr>
-                      <td class="mj-embed-frame__pivot-row-hdr">{{ row.Label }}</td>
-                      @for (cell of row.Cells; track $index) {
-                        <td>{{ cell }}</td>
-                      }
-                      @if (pivot.TruncatedColumnCount > 0) {
-                        <td class="mj-embed-frame__pivot-more">…</td>
-                      }
-                      <td class="mj-embed-frame__pivot-total" data-testid="embed-pivot-row-total">{{ row.Total }}</td>
-                    </tr>
-                  }
-                </tbody>
-              </table>
             </div>
           } @else {
             <div class="mj-embed-frame__snapshot-table-wrap" data-testid="embed-snapshot-table">
@@ -350,18 +309,21 @@
       </div>
     } @else if (IsEntityViewSource && ResolvedEntityInfo) {
       <div class="mj-embed-frame__viewer-host" [style.height.px]="EffectiveHeightPx" data-testid="embed-entity-viewer-host">
-        <mj-entity-viewer
-          [Provider]="Provider"
-          [Entity]="ResolvedEntityInfo"
-          [ViewEntity]="ResolvedViewEntity"
-          [ViewTypeID]="EffectiveViewTypeID"
-          [ViewTypeConfigs]="EmbeddedViewTypeConfigs"
-          [ExtraFilter]="ExtraFilter || undefined"
-          [AutoSaveView]="false"
-          [ShowRecycleBin]="false"
-          [Config]="CompactEntityViewerConfig"
-          (RecordOpened)="OnEntityRecordOpened($event)"
-        ></mj-entity-viewer>
+        @for (generation of [ViewerGeneration]; track generation) {
+          <mj-entity-viewer
+            (DataLoaded)="OnViewerCompleted(generation, $event.loadedRowCount)"
+            [Provider]="Provider"
+            [Entity]="ResolvedEntityInfo"
+            [ViewEntity]="ResolvedViewEntity"
+            [ViewTypeID]="EffectiveViewTypeID"
+            [ViewTypeConfigs]="EmbeddedViewTypeConfigs"
+            [ExtraFilter]="ExtraFilter || undefined"
+            [AutoSaveView]="false"
+            [ShowRecycleBin]="false"
+            [Config]="CompactEntityViewerConfig"
+            (RecordOpened)="OnEntityRecordOpened($event)"
+          ></mj-entity-viewer>
+        }
       </div>
     } @else if (IsComponentSpecSource && ResolvedComponentSpec) {
       <div class="mj-embed-frame__viewer-host" [style.height.px]="EffectiveHeightPx" data-testid="embed-component-viewer-host">
@@ -388,16 +350,19 @@
       </div>
     } @else if (IsSavedQuerySource && ResolvedQueryId) {
       <div class="mj-embed-frame__viewer-host" [style.height.px]="EffectiveHeightPx" data-testid="embed-query-viewer-host">
-        <mj-query-viewer
-          [Provider]="Provider"
-          [QueryId]="ResolvedQueryId"
-          [MappedParameters]="EffectiveQueryParameters"
-          [AutoRun]="true"
-          [ShowToolbar]="false"
-          [PersistState]="false"
-          [PersistParameters]="false"
-          (EntityLinkClick)="OnQueryEntityLinkClick($event)"
-        ></mj-query-viewer>
+        @for (generation of [ViewerGeneration]; track generation) {
+          <mj-query-viewer
+            (QueryComplete)="OnViewerCompleted(generation, $event.Results.length)"
+            [Provider]="Provider"
+            [QueryId]="ResolvedQueryId"
+            [MappedParameters]="EffectiveQueryParameters"
+            [AutoRun]="true"
+            [ShowToolbar]="false"
+            [PersistState]="false"
+            [PersistParameters]="false"
+            (EntityLinkClick)="OnQueryEntityLinkClick($event)"
+          ></mj-query-viewer>
+        }
       </div>
     } @else {
       <div class="mj-embed-frame__snapshot-empty" data-testid="embed-empty-state">

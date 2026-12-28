@@ -7072,6 +7072,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.7
         version: link:../../../MJCoreEntities
+      '@memberjunction/display-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/display-core
       '@memberjunction/excel-addin':
         specifier: 6.3.0-edge.7
         version: link:../../../OfficeAddins/Excel

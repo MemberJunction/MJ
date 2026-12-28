@@ -7,7 +7,15 @@
 import type { DisplayFieldValue, DisplayRecord, IDatasetSchema } from '../types/dataset-schema.js';
 import type { ChartAggregateOp, ChartCategorySort, ChartDateBucket, ChartType, PivotNumberFormat } from '../types/display-config.js';
 import { IsValidIsoCurrencyCode } from '../types/view-type-config-schemas.js';
+import { IsCurrencyFieldName, TokenizeFieldName } from '../utils/field-name-tokens.util.js';
 import { FormatDateBucket } from '../utils/date-utils.js';
+
+/** One already projected measure. Each input row is a separate observation, even for equal labels. */
+export interface OrderedChartSeries {
+  Field: string;
+  Name: string;
+  AxisIndex?: 0 | 1;
+}
 
 /** Configuration for {@link ChartSeriesEngine.Build}. */
 export interface ChartSeriesConfig {
@@ -22,9 +30,12 @@ export interface ChartSeriesConfig {
   DateBucket?: ChartDateBucket;
   SortBy?: ChartCategorySort;
   MaxCategories?: number;
+  GroupOther?: boolean;
   GroupOverflowLabel?: string;
   HiddenSeries?: readonly string[];
   ComputeTrendline?: boolean;
+  /** Preserve input row and series order without grouping, sorting, or truncating. */
+  OrderedSeries?: readonly OrderedChartSeries[];
 }
 
 /** Single named data series aligned 1:1 with {@link ChartProjection.Categories}. */
@@ -90,9 +101,7 @@ export class ChartSeriesEngine {
   ): (value: number) => string {
     const field = schema?.Fields.find((f) => f.Name.toLowerCase() === fieldName?.toLowerCase());
     const spec = field?.Format;
-    const monetary = /currency|revenue|price|amount|ticket|gross|cost|dues/i.test(fieldName ?? '');
-    const kind = format ?? (spec?.Kind === 'percent' ? 'percent'
-      : spec?.Kind === 'currency' || monetary ? 'currency' : 'compact');
+    const kind = format ?? spec?.Kind ?? (this.isMonetaryMeasure(fieldName) ? 'currency' : 'compact');
     const currency = IsValidIsoCurrencyCode(spec?.CurrencyCode) ? spec.CurrencyCode.trim().toUpperCase() : 'USD';
     const formatter = new Intl.NumberFormat('en-US', {
       style: kind === 'currency' || kind === 'percent' ? kind : 'decimal',
@@ -103,6 +112,13 @@ export class ChartSeriesEngine {
     });
     const divisor = kind === 'percent' && spec?.Scale === 'whole' ? 100 : 1;
     return (value) => formatter.format(Number.isFinite(value) ? value / divisor : 0);
+  }
+
+  private static isMonetaryMeasure(fieldName = ''): boolean {
+    const tokens = TokenizeFieldName(fieldName);
+    const head = tokens.at(-1);
+    return IsCurrencyFieldName(fieldName) || head === 'currency' || head === 'gross' ||
+      (head === 'ticket' && ['avg', 'average'].includes(tokens.at(-2) ?? ''));
   }
 
   /** Preserve friendly text and acronym runs. The raw name remains the series identity. */
@@ -126,7 +142,8 @@ export class ChartSeriesEngine {
     deniedFields?: ReadonlySet<string> | null,
   ): ChartProjection {
     const denied = new Set(Array.from(deniedFields ?? []).map((f) => f.trim().toLowerCase()));
-    const refs = [config.CategoryField, config.ValueField, config.SecondaryValueField, config.SeriesField]
+    const refs = [config.CategoryField, config.ValueField, config.SecondaryValueField, config.SeriesField,
+      ...(config.OrderedSeries ?? []).map((series) => series.Field)]
       .filter((f): f is string => typeof f === 'string' && f.trim().length > 0);
     if (refs.some((f) => denied.has(f.trim().toLowerCase()))) {
       return {
@@ -136,6 +153,18 @@ export class ChartSeriesEngine {
       };
     }
     if (config.ChartType === 'scatter') return this.buildScatter(records, config);
+
+    if (config.OrderedSeries) {
+      const series = config.OrderedSeries.map<ChartDataSeries>((s) => ({
+        Name: s.Name,
+        AxisIndex: s.AxisIndex ?? 0,
+        SeriesRenderType: s.AxisIndex === 1 || config.ChartType === 'line' ? 'line'
+          : config.ChartType === 'area' ? 'area' : 'bar',
+        Data: records.map((row) => this.toNum(row[s.Field])),
+      }));
+      const categories = records.map((row) => String(row[config.CategoryField] ?? ''));
+      return this.project(categories, series, config, records.length);
+    }
 
     const op: ChartAggregateOp = config.Op ?? 'count';
     const catMeta = schema?.Fields.find((f) => f.Name.toLowerCase() === config.CategoryField.toLowerCase());
@@ -181,7 +210,11 @@ export class ChartSeriesEngine {
     let overflowKey: string | null = null;
     let truncatedCount = 0;
     const maxCats = config.MaxCategories;
-    if (typeof maxCats === 'number' && maxCats > 0 && orderedCategories.length > maxCats) {
+    if (maxCats && maxCats > 0 && orderedCategories.length > maxCats && config.GroupOther === false) {
+      orderedKeys = orderedCategories.slice(0, maxCats);
+      finalLabels = [...orderedKeys];
+      truncatedCount = orderedCategories.length - orderedKeys.length;
+    } else if (typeof maxCats === 'number' && maxCats > 0 && orderedCategories.length > maxCats) {
       const overflowLabel =
         typeof config.GroupOverflowLabel === 'string' && config.GroupOverflowLabel.trim()
           ? config.GroupOverflowLabel.trim()
@@ -243,6 +276,14 @@ export class ChartSeriesEngine {
       });
     }
 
+    return this.project(finalLabels, allSeries, config, records.length, truncatedCount,
+      overflowKey === null ? -1 : orderedKeys.indexOf(overflowKey));
+  }
+
+  private static project(
+    categories: string[], allSeries: ChartDataSeries[], config: ChartSeriesConfig,
+    totalRecords: number, truncatedCount = 0, overflowIndex = -1,
+  ): ChartProjection {
     const allSeriesNames = allSeries.map((s) => s.Name);
     const hidden = new Set(
       Array.isArray(config.HiddenSeries)
@@ -257,13 +298,13 @@ export class ChartSeriesEngine {
     }
 
     return {
-      Categories: finalLabels,
-      CategoryIsOverflow: orderedKeys.map((k) => overflowKey !== null && k === overflowKey),
-      OverflowCategoryIndex: overflowKey !== null ? orderedKeys.indexOf(overflowKey) : -1,
+      Categories: categories,
+      CategoryIsOverflow: categories.map((_, i) => i === overflowIndex),
+      OverflowCategoryIndex: overflowIndex,
       Series: visibleSeries,
       AllSeriesNames: allSeriesNames,
       GrandTotal: grandTotal,
-      TotalRecords: records.length,
+      TotalRecords: totalRecords,
       TruncatedCategoryCount: truncatedCount,
       RestrictedByFls: false,
     };
