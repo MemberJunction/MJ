@@ -1067,7 +1067,15 @@
       >
         <!-- Visual Miniature Preview Header -->
         <div class="card-mini-preview" [attr.data-cat]="item.Category">
-          @if (!ShowCardThumbnails || item.ThumbnailPolicyMode === 'Icon') {
+          @if (ShowCardThumbnails && item.PosterUrl) {
+            <img
+              class="card-thumb-img"
+              [src]="item.PosterUrl"
+              [alt]="item.Name + ' preview'"
+              loading="lazy"
+              (error)="OnPosterThumbError(item)"
+            />
+          } @else if (!ShowCardThumbnails || item.ThumbnailPolicyMode === 'Icon') {
             <div class="mini-generic-glyph" aria-hidden="true">
               <i [class]="item.Icon"></i>
             </div>
@@ -1465,6 +1473,7 @@
   [isOpen]="IsArtifactShareOpen"
   [artifact]="SharingArtifactEntity"
   [currentUser]="EffectiveUser"
+  [Provider]="ProviderToUse"
   (saved)="IsArtifactShareOpen = false; ReloadWorkspaceData()"
   (cancelled)="IsArtifactShareOpen = false"
 ></mj-artifact-share-modal>

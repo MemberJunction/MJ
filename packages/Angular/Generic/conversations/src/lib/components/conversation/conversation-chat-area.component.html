@@ -962,6 +962,7 @@
       [isOpen]="isArtifactShareModalOpen"
       [artifact]="artifactToShare"
       [currentUser]="currentUser"
+      [Provider]="ProviderToUse"
       (saved)="onArtifactShared()"
       (cancelled)="onArtifactShareModalClose()">
     </mj-artifact-share-modal>
