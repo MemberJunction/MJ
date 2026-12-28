@@ -69,6 +69,18 @@ export interface InboxPrincipalContext {
   readonly IsSystem: false;
 }
 
+/** Constructs a validated non-System {@link InboxPrincipalContext} for a calling user. */
+export function CreatePrincipalContext(user: UserInfo): InboxPrincipalContext {
+  if (!user || !user.ID) {
+    throw new Error('Inbox operations require an authenticated non-System user.');
+  }
+  return {
+    UserID: user.ID,
+    ContextUser: user,
+    IsSystem: false,
+  };
+}
+
 /**
  * Axis 4 Plugin Base Class — Agent Extensions strictly ABOVE the Unified Inbox primitive.
  * When zero rows are enabled in `MJ: Inbox Agent Extensions`, zero calls run and 0px renders.

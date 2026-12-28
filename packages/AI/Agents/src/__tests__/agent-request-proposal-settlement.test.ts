@@ -327,8 +327,16 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
                 Commit: async () => undefined,
                 Rollback: async () => undefined,
             }),
-            EntityByName: (name: string) => (name === 'MJ: Graph Concepts' ? { ID: 'e-concepts', Name: name } : undefined),
+            EntityByName: (name: string) =>
+                name === 'MJ: Graph Concepts'
+                    ? { ID: 'e-concepts', Name: name }
+                    : name === 'MJ: Graphs'
+                      ? { ID: 'e-graphs', Name: name }
+                      : undefined,
             RunView: async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: Graphs') {
+                    return { Success: true, Results: [{ ID: GRAPH_ID, ScopeEntityID: null, ScopeEntity: null, ScopeRecordID: null, LoadMode: 'Preload' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
                 if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
                     return { Success: true, Results: [proposalState], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }
@@ -675,8 +683,16 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         const txProvider = {
             SupportsEntityTransactions: true,
             BeginEntityTransaction: async () => ({ IsNested: false, Commit: async () => undefined, Rollback: async () => undefined }),
-            EntityByName: (name: string) => (name === 'MJ: Graph Concepts' ? { ID: 'e-concepts', Name: name } : undefined),
+            EntityByName: (name: string) =>
+                name === 'MJ: Graph Concepts'
+                    ? { ID: 'e-concepts', Name: name }
+                    : name === 'MJ: Graphs'
+                      ? { ID: 'e-graphs', Name: name }
+                      : undefined,
             RunView: async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: Graphs') {
+                    return { Success: true, Results: [{ ID: GRAPH_ID, ScopeEntityID: null, ScopeEntity: null, ScopeRecordID: null, LoadMode: 'Preload' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
                 if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
                     return { Success: true, Results: [proposalState], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }

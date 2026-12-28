@@ -12781,18 +12781,30 @@ importers:
       '@memberjunction/actions-base':
         specifier: 6.3.0-edge.7
         version: link:../../Actions/Base
+      '@memberjunction/ai':
+        specifier: 6.3.0-edge.7
+        version: link:../../AI/Core
       '@memberjunction/ai-core-plus':
         specifier: 6.3.0-edge.7
         version: link:../../AI/CorePlus
       '@memberjunction/ai-prompts':
         specifier: 6.3.0-edge.7
         version: link:../../AI/Prompts
+      '@memberjunction/ai-segmentation':
+        specifier: 6.3.0-edge.7
+        version: link:../../AI/Segmentation
+      '@memberjunction/ai-vectordb':
+        specifier: 6.3.0-edge.7
+        version: link:../../AI/Vectors/Database
       '@memberjunction/communication-engine':
         specifier: 6.3.0-edge.7
         version: link:../engine
       '@memberjunction/communication-types':
         specifier: 6.3.0-edge.7
         version: link:../base-types
+      '@memberjunction/content-pipeline':
+        specifier: 6.3.0-edge.7
+        version: link:../../ContentPipeline/engine
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../../MJCore
@@ -12814,6 +12826,12 @@ importers:
       '@memberjunction/inbox-core':
         specifier: 6.3.0-edge.7
         version: link:../../UI/inbox-core
+      '@memberjunction/pii-protection':
+        specifier: 6.3.0-edge.7
+        version: link:../../PIIProtection/Core
+      '@memberjunction/search-engine':
+        specifier: 6.3.0-edge.7
+        version: link:../../SearchEngine
     devDependencies:
       '@types/node':
         specifier: 24.10.11

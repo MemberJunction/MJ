@@ -1,8 +1,10 @@
+import { ToOpaqueSenderCandidates } from '../registries/base-entity-resolver.js';
 import {
   BaseEntity,
   BaseEntityResult,
   CompositeKey,
   EntityField,
+  LogError,
   RunView,
   ValidationErrorInfo,
   ValidationErrorType,
@@ -27,6 +29,13 @@ import {
   EnforceAgentInboxDirectLoad,
   EnforceAgentInboxDirectWrite,
 } from './inbox-agent-binding-entity-guard.js';
+import {
+  ExtractIndexedContentItemIdsFromMetadata,
+  ExtractIndexedVectorIdsFromMetadata,
+  ExtractPendingDeletionVectorIdsFromMetadata,
+  ExtractVectorDatabaseByVectorIdFromMetadata,
+  GetInboxSemanticVectorService,
+} from '../search/inbox-semantic-search.js';
 
 /**
  * Send-control, identity, sender, timestamp, and audit fields that direct client/agent CRUD
@@ -111,6 +120,16 @@ const SERVER_CONTROLLED_METADATA_KEYS: ReadonlyArray<string> = [
   'boundThreadProviderId',
   'boundReplySource',
   'outboundAttachments',
+  'senderCandidates',
+  'senderDisambiguationReason',
+  'indexedVectorIds',
+  'indexedContentItemIds',
+  'indexGenerationByVectorId',
+  'pendingDeletionVectorIds',
+  'vectorDatabaseByVectorId',
+  'draftSourceManifest',
+  'triageProvenance',
+  'executedAutomationKeys',
 ];
 
 const ALLOWED_CREATE_AUTHORED_BY = new Set<string>(['Human', 'External Sender']);
@@ -168,6 +187,9 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
     if (this.IsSaved && !isAuthorized) {
       this.clearStaleBodyHtmlIfPlainTextEdited();
     }
+    // Strip any business-record snapshots from MetadataJSON.senderCandidates before persistence (R1-C3).
+    this.sanitizeOpaqueSenderCandidatesInMetadata();
+
     return super.Save(options);
   }
 
@@ -183,7 +205,117 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
         return false;
       }
     }
-    return super.Delete(options);
+    const messageId = this.ID;
+    const ownerUserId = this.OwnerUserID;
+    // Retrieve trusted committed cleanup inventory independently of in-memory caller mutations (R3-C1, R2-H7).
+    const providerForInventory = this.ProviderToUse as unknown as IMetadataProvider | null;
+    let committedMetadataJson: string | null | undefined = undefined;
+    let committedAccountId: string | null | undefined = this.AccountID;
+    const metaField = this.GetFieldByName('MetadataJSON');
+    if (metaField && typeof metaField.OldValue === 'string') {
+      committedMetadataJson = metaField.OldValue;
+    } else if (metaField && metaField.OldValue === null) {
+      committedMetadataJson = null;
+    }
+    if (
+      messageId &&
+      providerForInventory &&
+      typeof providerForInventory.EntityByName === 'function' &&
+      providerForInventory.EntityByName('MJ: Inbox Messages') &&
+      ('RunView' in providerForInventory || 'InternalRunView' in providerForInventory) &&
+      this.ContextCurrentUser
+    ) {
+      try {
+        const rv = RunView.FromMetadataProvider(providerForInventory);
+        const persistedRes = await rv.RunView<{ MetadataJSON?: string | null; AccountID?: string | null }>(
+          {
+            EntityName: 'MJ: Inbox Messages',
+            ExtraFilter: `ID = '${EscapeSQLString(messageId)}'`,
+            Fields: ['MetadataJSON', 'AccountID'],
+            MaxRows: 1,
+            BypassCache: true,
+            ResultType: 'simple',
+          },
+          this.ContextCurrentUser,
+        );
+        if (persistedRes.Success && persistedRes.Results?.[0]) {
+          committedMetadataJson = persistedRes.Results[0].MetadataJSON ?? null;
+          if (persistedRes.Results[0].AccountID) {
+            committedAccountId = persistedRes.Results[0].AccountID;
+          }
+        }
+      } catch {
+        // Fall back to committed OldValue snapshot if direct lookup is unavailable.
+      }
+    }
+    // Include BOTH active and pending-deletion vector IDs so hard-deleting a previously soft-deleted
+    // message upgrades queued SoftDelete cleanup to HardDelete rather than stranding pending vectors!
+    const durableVectorIds = Array.from(
+      new Set([
+        ...ExtractIndexedVectorIdsFromMetadata(committedMetadataJson),
+        ...ExtractPendingDeletionVectorIdsFromMetadata(committedMetadataJson),
+      ]),
+    );
+    const durableContentItemIds = ExtractIndexedContentItemIdsFromMetadata(committedMetadataJson);
+    const durableVectorDbByVid = ExtractVectorDatabaseByVectorIdFromMetadata(committedMetadataJson);
+    const deleted = await super.Delete(options);
+    if (deleted && messageId) {
+      try {
+        const semSvc = GetInboxSemanticVectorService();
+        if (semSvc.IsConfigured || durableVectorIds.length > 0 || durableContentItemIds.length > 0) {
+          const cleanup = await semSvc.DeleteMessageVector(messageId, ownerUserId, durableVectorIds, {
+            Provider: providerForInventory,
+            User: this.ContextCurrentUser,
+            AccountID: committedAccountId ?? undefined,
+            ContentItemIDs: durableContentItemIds,
+            DeletionKind: 'HardDelete',
+            VectorDatabaseByVectorId: durableVectorDbByVid,
+          });
+          if (!cleanup.Success) {
+            LogError(
+              `MJInboxMessageEntityServer.Delete: self-contained vector cleanup failed for message '${messageId}': ${cleanup.ErrorMessage}`,
+            );
+          }
+        }
+      } catch (err) {
+        LogError(
+          `MJInboxMessageEntityServer.Delete: self-contained vector cleanup failed for message '${messageId}': ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    return deleted;
+  }
+
+  private sanitizeOpaqueSenderCandidatesInMetadata(): void {
+    const raw = this.MetadataJSON;
+    if (!raw || !raw.trim()) return;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      const obj = parsed as Record<string, unknown>;
+      if (!Array.isArray(obj['senderCandidates'])) return;
+      const cleaned = ToOpaqueSenderCandidates(
+        obj['senderCandidates']
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+          .map((item) => ({
+            EntityID: typeof item['EntityID'] === 'string' ? item['EntityID'].trim() : '',
+            EntityName: typeof item['EntityName'] === 'string' ? item['EntityName'].trim() : '',
+            RecordID: typeof item['RecordID'] === 'string' ? item['RecordID'].trim() : '',
+            MatchedBy: (
+              item['MatchedBy'] === 'ExactEmail'
+                ? 'ExactEmail'
+                : item['MatchedBy'] === 'Domain'
+                  ? 'Domain'
+                  : 'DisplayName'
+            ) as 'ExactEmail' | 'DisplayName' | 'Domain',
+          }))
+          .filter((c) => Boolean(c.EntityID && c.RecordID)),
+      );
+      obj['senderCandidates'] = cleaned;
+      this.MetadataJSON = JSON.stringify(obj);
+    } catch {
+      // Leave unparseable JSON untouched; validation handles schema issues.
+    }
   }
 
   private checkSendControlIntegrity(): ValidationErrorInfo | null {
