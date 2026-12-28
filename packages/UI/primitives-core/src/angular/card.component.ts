@@ -17,6 +17,7 @@ import {
   type PrimitiveBeforeEvent,
   type StructuralDocument,
 } from '../core/index.js';
+import { OptionalBooleanAttribute, type BooleanInputValue } from './optional-boolean-attribute.js';
 
 function readOwnCssVar(vars: Readonly<Record<string, string>>, key: string): string | null {
   return Object.prototype.hasOwnProperty.call(vars, key) ? (vars[key] ?? null) : null;
@@ -79,6 +80,7 @@ export class MJCardFooterDirective {}
     '[style.--_mj-visual-role-padding]': 'cssVar("--_mj-visual-role-padding")',
     '(click)': 'OnActivate()',
     '(keydown.enter)': 'OnKeyActivate($event)',
+    '(keydown.space)': 'OnSpaceKeyDown($event)',
     '(keyup.space)': 'OnKeyActivate($event)',
   },
 })
@@ -90,6 +92,10 @@ export class MJCardComponent {
   public readonly Interactive = input(false, { transform: booleanAttribute });
   public readonly Selected = input(false, { transform: booleanAttribute });
   public readonly Hovered = input(false, { transform: booleanAttribute });
+  /** Toggle state for `aria-pressed`. Leave unset when activation navigates or opens something. */
+  public readonly Pressed = input<boolean | null, BooleanInputValue>(null, {
+    transform: OptionalBooleanAttribute,
+  });
   public readonly Disabled = input(false, { transform: booleanAttribute });
   public readonly Frameless = input(false, { transform: booleanAttribute });
   public readonly Padding = input<string>('md');
@@ -109,6 +115,7 @@ export class MJCardComponent {
       Interactive: this.Interactive(),
       Selected: this.Selected(),
       Hovered: this.Hovered(),
+      Pressed: this.Pressed(),
       Disabled: this.Disabled(),
       Frameless: this.Frameless(),
       Padding: this.Padding(),
@@ -142,12 +149,24 @@ export class MJCardComponent {
     this.AfterActivate.emit({ Reason: 'user' });
   }
 
+  /** Stops the browser scrolling the page on Space; activation waits for keyup, as native buttons do. */
+  protected OnSpaceKeyDown(event: Event): void {
+    if (this.isOwnKeyEvent(event)) {
+      event.preventDefault();
+    }
+  }
+
   protected OnKeyActivate(event: Event): void {
-    const state = this.computedProps();
-    if (!state.IsInteractive || state.IsDisabled) {
+    if (!this.isOwnKeyEvent(event)) {
       return;
     }
     event.preventDefault();
     this.OnActivate();
+  }
+
+  /** True when this host is operable and focused itself, so keys pressed on nested controls stay theirs. */
+  private isOwnKeyEvent(event: Event): boolean {
+    const state = this.computedProps();
+    return state.IsInteractive && !state.IsDisabled && event.target === event.currentTarget;
   }
 }

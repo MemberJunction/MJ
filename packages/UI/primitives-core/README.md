@@ -33,7 +33,7 @@ Framework-agnostic MJ UI Primitives Wave S0 + Wave 1 core (`surface`, `row`, `ba
 ### Wave 1 (`ComputeBadgeProps`, `ComputeMetricProps`, `ComputeCardProps`, `ComputeStatTileProps`, `ComputeIconProps`)
 - `ComputeBadgeProps(input)`: Computes `Tone`, `Variant` (`subtle` | `solid` | `outline`), `Size` (`xs` | `sm` | `md`), `Dot`, `Icon`, `Pill`, interactive button/no-drag metadata, and `AriaLabel`.
 - `ComputeMetricProps(input)`: Formats `Label`, `Value`, `FormattedDelta`, `Trend` (`up` | `down` | `flat`) with trend icon/tone mapping, `Unit`, `Size`, compact `xs` `Density` (`--mj-control-height-xs`), and accessible summary `AriaLabel`.
-- `ComputeCardProps(input)`: Computes surface `Level`/`Elevation`, `Interactive` (`-webkit-app-region: no-drag` metadata, `role="button"`, `aria-pressed`), `Disabled`, `Padding`, `Gap`, `Radius`, `Tone`, `VisualRole`, and `sunken` guards.
+- `ComputeCardProps(input)`: Computes surface `Level`/`Elevation`, `Interactive` (`-webkit-app-region: no-drag` metadata, `role="button"`), `Pressed` (`aria-pressed`, for toggles only: leave it unset when activating the card navigates), `Disabled`, `Padding`, `Gap`, `Radius`, `Tone`, `VisualRole`, and `sunken` guards.
 - `ComputeStatTileProps(input)`: Composes `ComputeCardProps` + `ComputeMetricProps` + optional `ComputeBadgeProps` + `ComputeIconProps` + pure sparkline polyline geometry (`Sparkline`), supporting interactive states and compact `xs` desktop-widget sizing.
 - `ComputeIconProps(input)`: Computes `Name`, `Size` (`xs` | `sm` | `md` | `lg` | `xl` mapped to 12/16/20/24/32px), `Tone`, and WCAG 1.1.1 decorative (`aria-hidden="true"`) vs labelled (`role="img"` + `aria-label`) semantics.
 

@@ -752,6 +752,14 @@ export const CORE_CARD_DESCRIPTOR: PrimitiveComponentDescriptor = {
       Description: 'Applies .is-hover state class programmatically.',
     },
     {
+      Name: 'Pressed',
+      Kind: 'nullable-boolean',
+      DefaultValue: CARD_DEFAULTS.Pressed,
+      BuiltInValues: ['null', 'false', 'true'],
+      OpenAxis: false,
+      Description: 'Toggle button state mapped to aria-pressed; true also applies selected styling. Leave null when activating the card navigates or opens something.',
+    },
+    {
       Name: 'Disabled',
       Kind: 'boolean',
       DefaultValue: CARD_DEFAULTS.Disabled,
@@ -919,6 +927,14 @@ export const CORE_STAT_TILE_DESCRIPTOR: PrimitiveComponentDescriptor = {
       BuiltInValues: ['false', 'true'],
       OpenAxis: false,
       Description: 'Applies hover state programmatically.',
+    },
+    {
+      Name: 'Pressed',
+      Kind: 'nullable-boolean',
+      DefaultValue: STAT_TILE_DEFAULTS.Pressed,
+      BuiltInValues: ['null', 'false', 'true'],
+      OpenAxis: false,
+      Description: 'Toggle button state mapped to aria-pressed; true also applies selected styling. Leave null when activating the tile navigates or opens something.',
     },
     {
       Name: 'Disabled',

@@ -18,6 +18,7 @@ export const CARD_DEFAULTS = {
   Interactive: false,
   Selected: false,
   Hovered: false,
+  Pressed: null as boolean | null,
   Disabled: false,
   Frameless: false,
   Padding: 'md',
@@ -141,7 +142,8 @@ export function ComputeCardProps(input: CardInputProps = {}): ComputedCardProps 
   const isFrameless = Boolean(input.Frameless) || safeLevel === 'bare';
   const isDisabled = Boolean(input.Disabled);
   const isInteractive = Boolean(input.Interactive) && !isSunken;
-  const isSelected = Boolean(input.Selected) && !isSunken;
+  const pressed = input.Pressed ?? null;
+  const isSelected = (Boolean(input.Selected) || pressed === true) && !isSunken;
   const isHovered = Boolean(input.Hovered) && !isSunken && !isDisabled;
 
   const classes = resolveCardClasses({
@@ -161,7 +163,10 @@ export function ComputeCardProps(input: CardInputProps = {}): ComputedCardProps 
 
   const ariaRole: 'button' | 'region' | null = isInteractive ? 'button' : ariaLabel ? 'region' : null;
   const tabIndex: 0 | null = isInteractive && !isDisabled ? 0 : null;
-  const ariaPressed: 'true' | 'false' | null = isInteractive ? (isSelected ? 'true' : 'false') : null;
+  // aria-pressed turns a button into a toggle, so an unset, unselected card stays a plain button.
+  const ariaPressedState = pressed ?? (isSelected ? true : null);
+  const ariaPressed: 'true' | 'false' | null =
+    isInteractive && ariaPressedState !== null ? (ariaPressedState ? 'true' : 'false') : null;
   const ariaDisabled: 'true' | null = isInteractive && isDisabled ? 'true' : null;
 
   return {
