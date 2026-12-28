@@ -26,6 +26,8 @@ export interface PivotConfig {
   Values: readonly PivotValueConfig[];
   BlankLabel?: string;
   ShowSubtotals?: boolean;
+  /** Omit empty leaves and branches without a visible leaf, retaining zeroes. */
+  HideEmptyRows?: boolean;
   CollapsedRowKeys?: readonly string[];
   DateBuckets?: Readonly<Record<string, ChartDateBucket>>;
   SortDirection?: 'asc' | 'desc';
@@ -67,6 +69,8 @@ export interface PivotTableProjection {
   ColumnKeys: string[];
   ColumnHeaders: string[][];
   Rows: PivotRow[];
+  /** Reflects all leaves, including those behind collapsed or hidden branches. */
+  HasEmptyRows?: boolean;
   ColumnTotalValues: ReadonlyMap<string, Array<number | null>>;
   DisplayColumnTotalValues: ReadonlyMap<string, Array<number | null>>;
   GrandTotalValues: Array<number | null>;
@@ -227,8 +231,16 @@ export class PivotAggregatorEngine {
     const collapsed = new Set(config.CollapsedRowKeys ?? []);
     const emittedSubs = new Set<string>();
     const rows: PivotRow[] = [];
+    let hasEmptyRows = false;
 
     for (const [rKey, rTuple] of sortedRows) {
+      // Check before emitting parents so an entirely empty branch leaves no orphan subtotal.
+      if (values.length && (!hasEmptyRows || config.HideEmptyRows) && this.isEmptyLeaf(
+        cellAccs.get(rKey)!, rowTotAccs.get(rKey)!, columnTotalValues, grandTotalValues, values,
+      )) {
+        hasEmptyRows = true;
+        if (config.HideEmptyRows) continue;
+      }
       if (showSubtotals) {
         let ancestorCollapsed = false;
         for (let depth = 1; depth < rTuple.length; depth++) {
@@ -253,7 +265,7 @@ export class PivotAggregatorEngine {
     return {
       RowFields: rowFields, ColumnFields: colFields, MetricLabels: metricLabels,
       MetricConfigs: [...values], ColumnKeys: columnKeys, ColumnHeaders: columnHeaders,
-      Rows: rows, ColumnTotalValues: columnTotalValues, DisplayColumnTotalValues: displayColumnTotalValues,
+      Rows: rows, HasEmptyRows: hasEmptyRows, ColumnTotalValues: columnTotalValues, DisplayColumnTotalValues: displayColumnTotalValues,
       GrandTotalValues: grandTotalValues, DisplayGrandTotalValues: displayGrandTotalValues,
       MetricBoundsByIndex: bounds, TotalInputRecords: records.length, OmittedFlsFields: Array.from(new Set(omitted)),
     };
@@ -344,6 +356,21 @@ export class PivotAggregatorEngine {
       outRows.push(line);
     }
     return { Headers: headers, Rows: outRows };
+  }
+
+  /** Check only populated buckets, even for collapsed leaves. A zero denominator can blank a percentage. */
+  private static isEmptyLeaf(
+    cells: ReadonlyMap<string, MetricAccumulator[]>, row: readonly MetricAccumulator[],
+    columns: ReadonlyMap<string, Array<number | null>>, grand: readonly (number | null)[],
+    metrics: readonly PivotValueConfig[],
+  ): boolean {
+    const totals = this.finalizeTuple(row, metrics);
+    if (this.applyShowAs(totals, totals, grand, grand, metrics).some(Number.isFinite)) return false;
+    for (const [key, accs] of cells) {
+      const raw = this.finalizeTuple(accs, metrics);
+      if (this.applyShowAs(raw, totals, columns.get(key)!, grand, metrics).some(Number.isFinite)) return false;
+    }
+    return true;
   }
 
   private static finalizeRow(

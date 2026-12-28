@@ -13,6 +13,7 @@ import {
     MAX_VALIDATION_ALLOWED_VALUES,
     ParseCellAddress,
     ParseRangeAddress,
+    ParseSpreadsheetScalarInput,
     RegisterSafeRegexBatchSandboxExecutor,
     RegisterSafeRegexSandboxExecutor,
     RegisterSpreadsheetWorkerRunner,
@@ -43,6 +44,89 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
     beforeEach(() => {
         engine.ClearViewerFunctionCache();
         SetFrozenSnapshotSigningSecret('test-frozen-block-hmac-secret-at-least-32-bytes!!');
+    });
+
+    describe('unfreezing a table atomically', () => {
+        function frozenTable(anchor: string) {
+            const workbook = engine.CreateEmptyWorkbook('Budget');
+            const sheet = workbook.Worksheets[0];
+            const table: SpreadsheetLiveTableSpec = {
+                TableID: 'sales', Title: 'Sales', SourceType: 'SavedQuery', QueryName: 'Sales',
+                AnchorCell: anchor, Mode: 'Live'
+            };
+            sheet.LiveTables.push(table);
+            const live: DocumentBlockExecutionResult = {
+                BlockID: table.TableID, Kind: table.SourceType, Mode: 'Live', Success: true,
+                Columns: [{ Name: 'Amount', DisplayName: 'Amount' }], Rows: [{ Amount: 10 }], TotalRowCount: 1
+            };
+            engine.FreezeLiveTable(workbook, sheet.SheetID, table.TableID, live, { ID: 'owner' }, true);
+            live.Rows = [{ Amount: 20 }, { Amount: 30 }];
+            live.TotalRowCount = 2;
+            return { workbook, sheet, table, live };
+        }
+
+        it.each([{ Formula: '=A2*1.15' }, { Value: 0 }, { Value: false }])(
+            'rejects expansion into an independently authored A3 containing %o', input => {
+                const { workbook, sheet, table, live } = frozenTable('A1');
+                engine.SetCell(workbook, sheet.SheetID, 'A3', input);
+                const before = structuredClone(sheet);
+                expect(() => engine.UnfreezeLiveTable(workbook, sheet.SheetID, table.TableID, false, live)).toThrow(/A3/);
+                expect(sheet).toEqual(before);
+            }
+        );
+
+        it('allows expansion into an empty row below the frozen table', () => {
+            const { workbook, sheet, table, live } = frozenTable('A1');
+            engine.UnfreezeLiveTable(workbook, sheet.SheetID, table.TableID, false, live);
+            expect(table.Mode).toBe('Live');
+            expect(sheet.Cells.A3.RawValue).toBe(30);
+        });
+
+        it.each(['row limit', 'column limit', 'protected range', 'formatting failure'])(
+            'leaves the original sheet and snapshot intact on %s', failure => {
+                // SR is the last dense column (512), and 10,000 is the last dense row.
+                const anchor = failure === 'row limit' ? 'A9999' : failure === 'column limit' ? 'SR1' : 'A1';
+                const { workbook, sheet, table, live } = frozenTable(anchor);
+                if (failure === 'column limit') {
+                    live.Columns = [];
+                    live.Rows = [{ Amount: 20, Tax: 2 }];
+                    live.TotalRowCount = 1;
+                }
+                if (failure === 'protected range') {
+                    sheet.ProtectedRanges = [{ RangeID: 'locked', Range: 'A3', LockedByUserID: 'other' }];
+                }
+                const before = structuredClone(sheet);
+                const snapshot = table.FrozenSnapshot;
+                const format = engine.FormatCellValue.bind(engine);
+                const spy = vi.spyOn(engine, 'FormatCellValue').mockImplementation((value, style) => {
+                    if (failure === 'formatting failure' && value === 30) throw new Error('Formatting failed');
+                    return format(value, style);
+                });
+                try {
+                    expect(() => engine.UnfreezeLiveTable(workbook, sheet.SheetID, table.TableID, false, live)).toThrow();
+                } finally {
+                    spy.mockRestore();
+                }
+                expect(table.FrozenSnapshot).toBe(snapshot);
+                expect(sheet).toEqual(before);
+            }
+        );
+    });
+
+    it('round-trips accounting, percentages and formulas through stored workbook values', () => {
+        const workbook = engine.CreateEmptyWorkbook('Budget');
+        const sheet = workbook.Worksheets[0];
+        const entries = ['($6,375,000)', '$1,120,000', '12.5%', '=SUM(A1:A2)', '1.25e3', '$1,2', 'true'];
+        entries.forEach((input, index) =>
+            engine.SetCell(workbook, sheet.SheetID, 'A' + (index + 1), ParseSpreadsheetScalarInput(input)));
+        const parsed = engine.ParseWorkbook(engine.SerializeWorkbook(workbook));
+        engine.EvaluateWorkbook(parsed);
+        const cells = parsed.Worksheets[0].Cells;
+        expect(entries.map((_, index) => cells['A' + (index + 1)].ComputedValue))
+            .toEqual([-6375000, 1120000, 0.125, -5255000, 1250, '$1,2', true]);
+        expect(cells['A4'].Formula).toBe('=SUM(A1:A2)');
+        expect(ParseSpreadsheetScalarInput('0012', { FormatType: 'text' }).Value).toBe('0012');
+        expect(ParseSpreadsheetScalarInput('0.125', { FormatType: 'percent' }).Value).toBe(0.125);
     });
 
     it('converts between 1-based column indices, letters, and A1 coordinates', () => {
@@ -2618,6 +2702,33 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         const expValXml = dec.decode(engine.ExtractZipArchive(engine.ExportToXlsxBytes(impVal, false)).get('xl/worksheets/sheet1.xml')!);
         expect(expValXml).toContain('<f>B1+1</f>');
         expect(expValXml).not.toContain('t="array"');
+    });
+
+    it('uses accounting negatives and the displayed precision of the currency pattern', () => {
+        const engine = new SpreadsheetEngine();
+        const style = { NumberFormatPattern: '$#,##0;[Red]($#,##0)' };
+        expect(engine.FormatCellValue(-6375000, style)).toBe('($6,375,000)');
+        expect(engine.FormatCellValue(1120000, style)).toBe('$1,120,000');
+        expect(engine.FormatCellValue(-5.2, { FormatType: 'currency' })).toBe('($5.20)');
+        expect(engine.FormatCellValue(5.2, { NumberFormatPattern: '$0.##' })).toBe('$5.2');
+        expect(engine.FormatCellValue(-20, { FormatType: 'integer' })).toBe('-20');
+    });
+
+    it('keeps chart values numeric and carries currency only for formatted series, including transient previews', () => {
+        const engine = new SpreadsheetEngine();
+        const wb = engine.CreateEmptyWorkbook('Budget', ['Forecast'], 10, 3);
+        const sheet = wb.Worksheets[0];
+        engine.SetCell(wb, sheet.SheetID, 'A1', { Value: 'Dues' }, false);
+        engine.SetCell(wb, sheet.SheetID, 'B1', { Value: -42, Style: { NumberFormatPattern: '$#,##0' } }, false);
+        engine.SetCell(wb, sheet.SheetID, 'C1', { Value: 12 }, false);
+        const chart = { HasHeaderRow: false };
+        const dataset = engine.ExtractChartDataset(wb, sheet.SheetID, 'A1:C1', chart);
+        expect(dataset?.Series[0]).toMatchObject({ Values: [-42], IsCurrency: true });
+        expect(dataset?.Series[1].IsCurrency).toBeUndefined();
+        expect(dataset?.RevisionHash).toBeTruthy();
+        const preview = engine.ExtractChartDataset(wb, sheet.SheetID, 'A1:C1', chart, { SkipEvaluate: true, SkipRevisionHash: true });
+        expect(preview?.RevisionHash).toBe('');
+        expect(preview?.Series).toEqual(dataset?.Series);
     });
 
     it('extracts charts from comma-separated non-contiguous ranges, row orientation, and custom category/series filters', () => {

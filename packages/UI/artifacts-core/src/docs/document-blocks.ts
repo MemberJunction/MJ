@@ -6,6 +6,7 @@
  * Zero framework, zero DOM, zero MemberJunction runtime dependencies.
  */
 
+import { TokenizeDocument } from './document-tokenizer.js';
 import { GetArtifactsGlobalStore } from '../common/global-store.js';
 import { IsValidUuid, NormalizeUuid, UuidsEqual } from '../common/uuid.js';
 
@@ -642,117 +643,42 @@ export function SerializeDocumentBlock(spec: DocumentBlockSpec): string {
 export function ParseDocumentBlocks(markdown: string, onHeading?: (level: number) => void): ParsedDocumentSegment[] {
     const lines = (markdown ?? '').split(/\r?\n/);
     const segments: ParsedDocumentSegment[] = [];
-    let proseLines: string[] = [];
-    let proseStartLine = 1;
-    let activeFenceChar: '`' | '~' | null = null;
-    let activeFenceLen = 0;
-
-    let i = 0;
-    while (i < lines.length) {
-        const rawLine = lines[i];
-        const trimmed = rawLine.trim();
-
-        if (activeFenceChar !== null) {
-            if (proseLines.length === 0) {
-                proseStartLine = i + 1;
-            }
-            proseLines.push(rawLine);
-            const closeFenceMatch = /^\s*(`{3,}|~{3,})\s*$/.exec(rawLine);
-            if (
-                closeFenceMatch &&
-                closeFenceMatch[1][0] === activeFenceChar &&
-                closeFenceMatch[1].length >= activeFenceLen
-            ) {
-                activeFenceChar = null;
-                activeFenceLen = 0;
-            }
-            i++;
-            continue;
+    let first = 1;
+    function flush(last: number): void {
+        if (last >= first) {
+            segments.push({
+                Type: 'markdown',
+                RawText: lines.slice(first - 1, last).join('\n'),
+                StartLine: first,
+                EndLine: last,
+            });
         }
-
-        const openFenceMatch = /^\s*(`{3,}|~{3,})/.exec(rawLine);
-        if (openFenceMatch) {
-            activeFenceChar = openFenceMatch[1][0] as '`' | '~';
-            activeFenceLen = openFenceMatch[1].length;
-            if (proseLines.length === 0) {
-                proseStartLine = i + 1;
-            }
-            proseLines.push(rawLine);
-            i++;
-            continue;
-        }
-
-        if (onHeading) {
-            const heading = /^ {0,3}(#{1,6})(?:\s|$)/.exec(rawLine);
-            if (heading) onHeading(heading[1].length);
-        }
-        if (/^:::mj-block(?:\s|$)/.test(trimmed)) {
-            let closeIdx = i + 1;
-            while (closeIdx < lines.length && lines[closeIdx].trim() !== ':::') {
-                closeIdx++;
-            }
-
-            if (proseLines.length > 0) {
-                segments.push({
-                    Type: 'markdown',
-                    RawText: proseLines.join('\n'),
-                    StartLine: proseStartLine,
-                    EndLine: i
-                });
-                proseLines = [];
-            }
-
-            const blockStartLine = i + 1;
-            const blockJsonLines = lines.slice(i + 1, closeIdx);
-            const blockEndLine = Math.min(closeIdx + 1, lines.length);
-            const rawJson = blockJsonLines.join('\n').trim();
-            let parsedSpec: DocumentBlockSpec | undefined;
-            try {
-                const candidate = JSON.parse(rawJson) as DocumentBlockSpec;
-                if (closeIdx < lines.length && candidate && typeof candidate.BlockID === 'string' &&
-                    candidate.BlockID.trim() && IsDocumentBlockKind(candidate.Kind)) {
-                    parsedSpec = candidate;
-                }
-            } catch {
-                parsedSpec = undefined;
-            }
-            const rawDirective = lines.slice(i, blockEndLine).join('\n');
-            if (parsedSpec) {
-                segments.push({
-                    Type: 'mj-block',
-                    RawText: rawDirective,
-                    BlockSpec: parsedSpec,
-                    StartLine: blockStartLine,
-                    EndLine: blockEndLine
-                });
+    }
+    for (const token of TokenizeDocument(markdown)) {
+        const { StartLine, EndLine } = token;
+        const rawText = lines.slice(StartLine - 1, EndLine).join('\n');
+        if (token.Kind === 'mj-block' && token.BlockSpec) {
+            const spec = token.BlockSpec;
+            const valid = typeof spec.BlockID === 'string' && spec.BlockID.trim().length > 0 && IsDocumentBlockKind(spec.Kind);
+            flush(StartLine - 1);
+            if (valid) {
+                segments.push({ Type: 'mj-block', RawText: rawText, BlockSpec: spec, StartLine, EndLine });
             } else {
-                segments.push({
-                    Type: 'malformed_mj_block',
-                    RawText: rawDirective,
-                    StartLine: blockStartLine,
-                    EndLine: blockEndLine
-                });
+                segments.push({ Type: 'malformed_mj_block', RawText: rawText, StartLine, EndLine });
             }
-            i = closeIdx + 1;
-            proseStartLine = i + 1;
-        } else {
-            if (proseLines.length === 0) {
-                proseStartLine = i + 1;
+            first = EndLine + 1;
+        } else if (token.Kind === 'markdown' && /^\s*:::mj-block(?:\s|$)/.test(rawText)) {
+            flush(StartLine - 1);
+            segments.push({ Type: 'malformed_mj_block', RawText: rawText, StartLine, EndLine });
+            first = EndLine + 1;
+        } else if (onHeading && token.Kind === 'markdown') {
+            for (const visibleLine of token.VisibleText.split(/\r?\n/)) {
+                const heading = /^ {0,3}(#{1,6})(?:\s|$)/.exec(visibleLine);
+                if (heading) onHeading(heading[1].length);
             }
-            proseLines.push(rawLine);
-            i++;
         }
     }
-
-    if (proseLines.length > 0) {
-        segments.push({
-            Type: 'markdown',
-            RawText: proseLines.join('\n'),
-            StartLine: proseStartLine,
-            EndLine: lines.length
-        });
-    }
-
+    flush(lines.length);
     return segments;
 }
 

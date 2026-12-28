@@ -295,6 +295,49 @@ The headless engine lives in [artifacts-core](../packages/UI/artifacts-core/src/
     - **`=MJ.IMPORTRANGE(artifact, range, [versionNumber])`** (`SpreadsheetEngine.executeImportRangeFunction`): Resolves the target `MJ: Artifacts` row by UUID or `Name`, enforces `ArtifactPermissionEngine.Instance.ResolvePermissions(...).CanRead` for the viewing `contextUser`, reads either inline workbook JSON or `ContentMode = 'File'` `.xlsx` bytes (`DocumentLiveBlockEngine.Instance.LoadArtifactFileBytes`), parses `'Sheet Name'!A1:D20` / `A1:D20` (`ParseSheetAndRangeSpecifier`), refreshes nested live tables/`=MJ.*` formulas recursively, prevents cycles with **`ImportRangeDepth` capped at `3`**, and caches per viewer (60s).
 - **Microsoft Excel Add-In (`packages/OfficeAddins/Excel`)**: Ships `MJ.QUERY` and `MJ.VIEW` custom functions with matching RLS/FLS enforcement and 2D spill matrix projection.
 
+### 8.1 Core L0/L1 Charts & Pivot Table Elevation + Docs & Sheets Studio Experience
+
+All analytical surfaces across MemberJunction — Data Explorer, Entity Views, Query Viewer, Dashboards, Docs, Sheets, Slides, and React — automatically inherit the L0/L1 chart and pivot architecture in `@memberjunction/display-core`, `@memberjunction/viewing-core`, `@memberjunction/ng-charts`, `@memberjunction/ng-pivot`, `@memberjunction/ng-data-viewer`, and `@memberjunction/display-react`:
+
+- **Core L0/L1 Charts (`MJChartController`, `ChartSeriesEngine`)**:
+  - WCAG-verified semantic and Brand Kit-aware palettes, signed negative domains with zero-relative bars and independent positive/negative stacks, grouped month/year x-axes with zero bottom-bar clipping, explicit-over-schema format precedence (`$326.14K`, `364.85`, `$2.88M`), dual-axis combo charts with white-haloed markers, dashed average/benchmark lines, direct peak callouts, collision-managed SVG data labels, bounded scrollable legends, and overflow-safe drilldown identity.
+- **Core L0/L1 Pivot Table (`MJPivotController`, `PivotAggregatorEngine`)**:
+  - Measured multi-row sticky header offsets and non-sticky multi-metric `Total` column groups eliminating sticky text overlap across horizontal and vertical scroll, financial `tabular-nums`, negative value accents, refined `Plain | Heatmap | Data Bars` contrast in Light & Dark themes, and `HideToolbarTitle` / `HideEmptyRows` card controls.
+- **Unified `48px` Chrome & Container-Responsive Split Drawers (`@container` + `ResizeObserver`)**:
+  - `ArtifactViewerPanelComponent`, `MJArtifactSlideoverComponent`, and `LibraryWorkspaceComponent` consolidate duplicate stacked headers into one calm `48px` header with single-line title truncation, version selector, `Export ▾`, and consumer-gated `⋯` overflow actions.
+  - Inside `680px`–`702px` Split Drawers, MJ Docs auto-collapses both `Document Outline` and `Comments & Suggestions` into backdrop-dimmed overlay drawers (`650px` editorial page width, zero toolbar overflow), while MJ Sheets auto-collapses its right-docked chart panel into a compact `Charts (N)` pill so 12+ rows remain immediately visible.
+- **MJ Docs Editorial & Live ↔ Frozen Fidelity**:
+  - Unified fence/directive-aware tokenizer (`document-tokenizer.ts`) preserves standalone HTML authoring markers atomically across edits, renders fenced `svg` brand mastheads visually in both Read and Write modes, and reconciles Outline and Footer reading statistics identically.
+  - Independent `Paper: Light / Dark` isolation re-declares both `--mj-*` and `--mj-display-*` tokens at the paper boundary so embedded charts and pivots remain crisp on white paper inside Dark Explorer chrome.
+  - Single-row `● Live` (`FLS Verified`, generation-tracked viewer reload) and `❄ Frozen Snapshot` (`HMAC-SHA256 Signed`, verified attribution, honest schema/identity/completeness guards) block framing eliminates visual noise and prevents incomplete partial totals.
+- **MJ Sheets Right-Docked `Charts & Model Insights` & Financial Grid Polish**:
+  - Replaces the vertical-crushing bottom chart strip with a collapsible `376px` right-docked `Charts & Model Insights` panel backed directly by Core L0/L1 `@memberjunction/ng-charts` (leaving 21 visible rows in Studio).
+  - Delivers higher-contrast Light & Dark gridlines, accounting parentheses with style-aware numeric parsing (`ParseSpreadsheetScalarInput`), subtotal and double-rule grand-total styling, formatted inline cell suggestions (`C6`), human-readable cross-sheet formulas paired with an accuracy-checked `Stable Ref ✓` chip, and a sleek `28px` bound-region `● Live` ↔ `❄ Frozen Snapshot` freshness strip with atomic Go Live rollback.
+
+![MJ Docs Full Studio Light showing ICF Brand Kit SVG masthead, unified 48px chrome, reconciled reading stats, and Review rail](./images/mj-docs-sheets/docs-studio-light.png)
+
+![MJ Docs Live Combo Chart embed powered by Core L0/L1 Charts with peak callouts, dashed benchmark line, grouped month/year axis, and FLS Verified footer](./images/mj-docs-sheets/docs-studio-live-combo-chart.png)
+
+![MJ Docs Live Pivot Heatmap embed powered by Core L0/L1 Pivot Table with collision-free headers, tabular numerals, and negative value accents](./images/mj-docs-sheets/docs-studio-live-pivot-heatmap.png)
+
+![MJ Docs Write mode rendering the Brand Kit SVG masthead visually with zero exposed raw SVG XML or HTML comment markers](./images/mj-docs-sheets/docs-write-mode-svg-masthead.png)
+
+![MJ Docs Frozen Snapshot block displaying HMAC-SHA256 Signed verification and honest partial-dataset completeness protection](./images/mj-docs-sheets/docs-frozen-snapshot.png)
+
+![MJ Docs Studio in Dark Explorer chrome with isolated white editorial paper and high-contrast embedded Core Combo Chart](./images/mj-docs-sheets/docs-studio-dark-embed.png)
+
+![MJ Docs inside a 702px Library Split Drawer recovering 650px editorial reading width with auto-collapsed Outline and Review overlay buttons](./images/mj-docs-sheets/docs-split-drawer-702px.png)
+
+![MJ Sheets Full Studio Light showing 21 visible rows, 376px right-docked Core horizontal grouped bar chart, Stable Ref chip, and formatted C6 inline suggestion](./images/mj-docs-sheets/sheets-studio-light.png)
+
+![MJ Sheets Full Studio Dark showing crisp visible gridlines, accounting rules, formatted C6 inline suggestion, and unclipped right-docked Core chart](./images/mj-docs-sheets/sheets-studio-dark.png)
+
+![MJ Sheets inside a 702px Library Split Drawer displaying all 11 budget rows with Charts collapsed into a compact toolbar pill](./images/mj-docs-sheets/sheets-split-drawer-702px.png)
+
+![Standard MemberJunction Data Explorer Entity View automatically inheriting Core L0/L1 Combo Chart elevations](./images/mj-docs-sheets/core-explorer-combo-chart.png)
+
+![Standard MemberJunction Data Explorer Entity View automatically inheriting Core L0/L1 Pivot Heatmap elevations](./images/mj-docs-sheets/core-explorer-pivot-heatmap.png)
+
 ---
 
 ## 9. Collaborative Suggest-Mode, Comments, WYSIWYG & Agent Execution (`NW-3`)

@@ -20,6 +20,7 @@ export interface PivotComponentState {
   CollapsedRowKeys: string[];
   SortDirection: 'asc' | 'desc';
   CellVisualization: PivotCellVisualization;
+  HideEmptyRows?: boolean;
 }
 
 /** Flattened column slot aligned with `(ColumnKey, MetricIndex)`. */
