@@ -1495,14 +1495,18 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
             });
             try {
                 await vi.waitFor(
-                    () => {
+                    async () => {
                         expect(ghCheckUpdatesSpy).toHaveBeenCalled();
+                        const snap = (await ghBoot.IpcRouter.InvokeChannel(
+                            DESKTOP_IPC_CHANNELS.UpdateGetSnapshot,
+                        )) as { status?: string; lastCheckedAt?: string };
+                        expect(snap.status).not.toBe('checking');
+                        expect(snap.lastCheckedAt).toBeTruthy();
                     },
-                    { timeout: 2000, interval: 10 },
+                    { timeout: 10000, interval: 25 },
                 );
-                // Let the initial auto-check promise and its finally() settle so the updater's
-                // single-flight guard does not coalesce the manual UpdateCheck into the first call.
-                await Promise.allSettled(ghCheckUpdatesSpy.mock.results.map((r) => r.value));
+                // Yield one macrotask so CheckForUpdates().finally(() => { this.inFlightCheck = null }) completes
+                // even after post-check refreshPolicy() finishes on slower Linux CI runners.
                 await new Promise((r) => setTimeout(r, 0));
                 const callsBeforeManual = ghCheckUpdatesSpy.mock.calls.length;
                 await ghBoot.IpcRouter.InvokeChannel(DESKTOP_IPC_CHANNELS.UpdateCheck);

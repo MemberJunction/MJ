@@ -1699,6 +1699,26 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
     color: var(--mj-text-secondary);
     cursor: pointer;
 }
+.tours-pref-reset-link {
+    align-self: flex-start;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--mj-text-link);
+    font-size: var(--mj-text-xs);
+    font-weight: var(--mj-font-medium);
+    font-family: inherit;
+    cursor: pointer;
+}
+.tours-pref-reset-link:hover {
+    color: var(--mj-text-link-hover);
+    text-decoration: underline;
+}
+.tours-pref-reset-link:focus-visible {
+    outline: var(--mj-ring-width) solid var(--mj-focus-ring-color);
+    outline-offset: 2px;
+    border-radius: var(--mj-radius-sm);
+}
 .tours-pref-modes {
     display: flex;
     align-items: center;

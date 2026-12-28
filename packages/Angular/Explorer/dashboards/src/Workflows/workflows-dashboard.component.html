@@ -44,11 +44,12 @@
                       [Conversation]="ChatConversation" [ConversationId]="ChatConversation?.ID || null" [IsNewConversation]="!ChatConversation"
                       [ComposerDraft]="ComposerBrief" (ComposerDraftConsumed)="ComposerBrief = null"
                       [PendingAttachments]="ChatAttachments" [PendingMessage]="ChatPendingMessage"
-                      [SuppressNewConversationEmptyState]="false" [AllowMentions]="false" [AllowRealtime]="false"
+                      [SuppressNewConversationEmptyState]="false" [OverlayMode]="true" [ShowSuggestedPrompts]="false"
+                      [AllowMentions]="false" [AllowRealtime]="false"
                       [ShowExportButton]="false" [ShowShareButton]="false" [ShowArtifactIndicator]="false"
                       [ShowAgentPicker]="false" [ShowAgentModePicker]="false" [appContext]="ChatContext"
                       [LinkedEntityId]="ArtifactEntityID" [LinkedRecordId]="Context!.ArtifactID"
-                      [EmptyStateGreeting]="NewDraft?.Description || 'What should we change in this workflow?'"
+                      [EmptyStateGreeting]="NewDraft?.Description ? 'Review your brief, then send it to Agent Manager.' : 'What should we change in this workflow?'"
                       (ConversationCreated)="ChatCreated($event)" (PendingMessageConsumed)="ClearPending()"
                       (AfterAgentTurn)="RefreshDraft()" />
                   } @else { <mj-loading text="Opening Agent Manager…" /> }
