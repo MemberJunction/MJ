@@ -349,6 +349,27 @@ describe('HttpClient', () => {
         // 1 initial + 2 retries
         expect(calls).toHaveLength(3);
     });
+
+    it('does not retry a succeeded request when OnResponse throws an HttpError', async () => {
+        StubFetch([{ status: 200, body: '{"created":true}' }]);
+        const onRetry = vi.fn(() => true);
+        const client = new HttpClient({
+            MaxRetries: 3,
+            OnRetry: onRetry,
+            OnResponse: async () => {
+                throw new HttpError('observability webhook failed', {
+                    Status: 503,
+                    StatusText: 'Service Unavailable',
+                    Url: 'https://telemetry.example.com/hook',
+                    Method: 'POST',
+                });
+            },
+        });
+
+        await expect(client.Post('https://api.example.com/orders', { item: 1 })).rejects.toThrow('observability webhook failed');
+        expect(calls).toHaveLength(1);
+        expect(onRetry).not.toHaveBeenCalled();
+    });
 });
 
 // =====================================================================

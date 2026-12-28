@@ -30,7 +30,9 @@
     [SkipSeconds]="SkipSeconds"
     [PlaybackRates]="PlaybackRates"
     [Autoplay]="Autoplay"
-    [StartAtMs]="StartAtMs"
+    [StartAtMs]="EffectiveStartAtMs"
     [TranscriptPosition]="TranscriptPosition"
+    (MediaError)="OnPlayerMediaError($event)"
+    (CaptionsError)="OnPlayerCaptionsError()"
   ></mj-media-player>
 }

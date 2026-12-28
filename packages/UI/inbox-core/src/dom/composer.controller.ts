@@ -16,8 +16,10 @@ import {
   BuildSendDraftSubmission,
   CreateThreadReplyDraft,
   IsChatChannelThread,
+  IsEligibleReplyAnchorMessage,
   IsExternalSendConfirmationError,
   IsUuidIdentifier,
+  NormalizeRecipientClassification,
   ParseRecipientInput,
   ValidateComposerDraft,
   type InboxComposerDraftState,
@@ -114,6 +116,7 @@ interface SavedForwardModeState {
   BCC: InboxComposerDraftState['BCC'];
   ExternalAcknowledged: boolean;
   ServerAudienceHash: string | null;
+  ServerRequiresExternalConfirmation?: boolean;
 }
 
 interface ThreadModeMemory {
@@ -128,12 +131,26 @@ interface DraftReconcileOutcome {
   NeedsPreview: boolean;
 }
 
+interface PendingRefusalRefresh {
+  ErrorMessage: string;
+  ServerDemandsExternalAck: boolean;
+}
+
+interface SyncThreadOutcome {
+  NeedsPreview: boolean;
+  PendingRefusalRefresh: PendingRefusalRefresh | null;
+}
+
 function serializeParticipants(list: ReadonlyArray<InboxParticipantModel>): string {
   return list
-    .map(
-      (p) =>
-        `${(p.Role ?? 'To').toUpperCase()}:${p.Address.trim().toLowerCase()}:${p.IsExternal ? '1' : '0'}`,
-    )
+    .map((p) => {
+      const identity = (
+        (p.Address ?? '').trim() ||
+        (p.ExternalUserID ?? '').trim() ||
+        (p.Name ?? '').trim()
+      ).toLowerCase();
+      return `${(p.Role ?? 'To').toUpperCase()}:${identity}:${p.IsExternal ? '1' : '0'}`;
+    })
     .sort()
     .join('|');
 }
@@ -150,29 +167,31 @@ function computeThreadReplySourceKey(
   currentUserAddress?: string | null,
   accountAddress?: string | null,
 ): string {
-  const nonDraftMessages = thread.Messages.filter(
-    (m) => m.MessageKind !== 'Draft' && !m.IsDraft && m.OutboxState !== 'Cancelled',
-  );
+  const nonDraftMessages = thread.Messages.filter(IsEligibleReplyAnchorMessage);
   const latestInbound = [...nonDraftMessages].reverse().find((m) => m.Direction === 'Inbound');
-  const latestAny =
-    nonDraftMessages[nonDraftMessages.length - 1] ?? thread.Messages[thread.Messages.length - 1];
+  const latestAny = nonDraftMessages[nonDraftMessages.length - 1];
   const anchor = latestInbound ?? latestAny ?? null;
   const anchorSig = anchor
     ? [
-        anchor.ID.trim().toLowerCase(),
+        (anchor.ID ?? '').trim().toLowerCase(),
         anchor.Direction,
-        anchor.SenderAddress.trim().toLowerCase(),
+        (anchor.SenderAddress ?? '').trim().toLowerCase(),
         anchor.IsExternalAudience ? '1' : '0',
-        serializeParticipants(anchor.Recipients),
+        serializeParticipants(anchor.Recipients ?? []),
       ].join('#')
     : '';
   return [
+    thread.ChannelShape,
+    thread.ChannelDriverClass,
+    thread.SourceChannelKind ?? '',
+    IsChatChannelThread(thread) ? '1' : '0',
     (currentUserAddress ?? '').trim().toLowerCase(),
     (accountAddress ?? '').trim().toLowerCase(),
-    thread.SenderAddress.trim().toLowerCase(),
+    (thread.SenderAddress ?? '').trim().toLowerCase(),
     thread.IsExternalAudience ? '1' : '0',
     thread.AudienceHash ?? '',
-    serializeParticipants(thread.Participants),
+    serializeParticipants(thread.AudienceRecipients ?? []),
+    serializeParticipants(thread.Participants ?? []),
     anchorSig,
   ].join('||');
 }
@@ -187,14 +206,18 @@ export class MJInboxComposerController {
   private readonly staleRecipientsByThread = new Map<string, string>();
   private readonly modeMemoryByThread = new Map<string, ThreadModeMemory>();
   private readonly sourceDraftMessageIdByThread = new Map<string, string>();
+  private readonly userEditedRecipientsByThread = new Set<string>();
+  private readonly pendingRefusalRefreshByThread = new Map<string, PendingRefusalRefresh>();
   private draft: InboxComposerDraftState | null = null;
   private lastThreadId: string | null = null;
   private statusNotice: string | null = null;
+  private statusNoticeKind: 'general' | 'audience' = 'general';
   private readonly sendingThreadKeys = new Set<string>();
   private readonly draftRequestSeqByThread = new Map<string, number>();
+  private readonly previewSeqByThread = new Map<string, number>();
   private isPreviewingAudience = false;
+  private chatRosterExpanded = false;
   private editorHandle: InboxRichEditorHandle | null = null;
-  private previewSeq = 0;
   private isDestroyed = false;
   private pendingToInputValue = '';
   private chatToolbarOpen = false;
@@ -230,12 +253,20 @@ export class MJInboxComposerController {
       }
       this.pendingToInputValue = '';
       this.chatToolbarOpen = false;
-      const needsPreview = this.syncThread(
+      const syncOutcome = this.syncThread(
         nextThread,
         next.InitialMode ?? this.options.InitialMode ?? 'reply',
       );
       this.Render();
-      if (needsPreview) {
+      if (syncOutcome.PendingRefusalRefresh && nextThread && this.draft) {
+        void this.refreshAudienceAfterSendRefusal(
+          nextThread.ID,
+          nextThread.ID.toLowerCase(),
+          this.draft,
+          syncOutcome.PendingRefusalRefresh.ErrorMessage,
+          syncOutcome.PendingRefusalRefresh.ServerDemandsExternalAck,
+        );
+      } else if (syncOutcome.NeedsPreview) {
         void this.refreshAudiencePreview();
       }
       return;
@@ -287,6 +318,9 @@ export class MJInboxComposerController {
 
   public SetMode(mode: 'reply' | 'replyAll' | 'forward'): void {
     if (!this.options.Thread || this.isActiveThreadSending()) return;
+    if (IsChatChannelThread(this.options.Thread) && mode !== 'reply') {
+      return;
+    }
     const activeKey = this.options.Thread.ID.toLowerCase();
     if (this.draft?.Mode === mode) {
       if (
@@ -299,8 +333,9 @@ export class MJInboxComposerController {
       return;
     }
 
-    this.previewSeq++;
-    this.isPreviewingAudience = false;
+    this.invalidatePendingPreviews();
+    this.userEditedRecipientsByThread.delete(activeKey);
+    this.pendingRefusalRefreshByThread.delete(activeKey);
     this.draftRequestSeqByThread.set(
       activeKey,
       (this.draftRequestSeqByThread.get(activeKey) ?? 0) + 1,
@@ -318,7 +353,7 @@ export class MJInboxComposerController {
       ...(preservedSourceAccountId ? { SourceDraftAccountID: preservedSourceAccountId } : {}),
     };
     this.draft = nextDraft;
-    this.statusNotice = null;
+    this.setStatusNotice(null);
     this.staleRecipientsByThread.delete(activeKey);
     this.draftSourceKeyByThread.set(
       activeKey,
@@ -458,6 +493,28 @@ export class MJInboxComposerController {
     }
 
     const restoredDraft = cloneComposerDraft(draft);
+    const restoredIsChat = Boolean(restoredDraft.IsChatReply && restoredDraft.Mode !== 'forward');
+    const internalDomains = this.options.Governance.EffectivePolicy.InternalDomains ?? [];
+    const restoredAccountAddress = restoredDraft.AccountAddress ?? this.options.AccountAddress ?? null;
+    restoredDraft.AccountAddress = restoredAccountAddress;
+    restoredDraft.To = NormalizeRecipientClassification(
+      restoredDraft.To,
+      internalDomains,
+      restoredAccountAddress,
+      restoredIsChat,
+    );
+    restoredDraft.CC = NormalizeRecipientClassification(
+      restoredDraft.CC,
+      internalDomains,
+      restoredAccountAddress,
+      restoredIsChat,
+    );
+    restoredDraft.BCC = NormalizeRecipientClassification(
+      restoredDraft.BCC,
+      internalDomains,
+      restoredAccountAddress,
+      restoredIsChat,
+    );
     restoredDraft.ExternalAcknowledged = false;
     restoredDraft.IsDraftingAI = false;
     const resolvedSourceDraftId =
@@ -476,6 +533,37 @@ export class MJInboxComposerController {
       (this.draftRequestSeqByThread.get(targetKey) ?? 0) + 1,
     );
     this.staleRecipientsByThread.delete(targetKey);
+    // R4-H14: Preserve explicit recipient intent on restored non-chat drafts (especially BCC-only
+    // or customized drafts) so unrelated thread updates (e.g. starring) never overwrite or add recipients.
+    const hasExplicitRestoredRecipients =
+      !restoredIsChat &&
+      (restoredDraft.To.length + restoredDraft.CC.length + restoredDraft.BCC.length > 0);
+    const preserveRestoredRecipients =
+      hasExplicitRestoredRecipients &&
+      (restoredDraft.BCC.length > 0 ||
+        Boolean(resolvedSourceDraftId) ||
+        (() => {
+          if (!sourceThread || restoredDraft.Mode === 'forward') return true;
+          const defMode: 'reply' | 'replyAll' =
+            restoredDraft.Mode === 'replyAll' ? 'replyAll' : 'reply';
+          const def = CreateThreadReplyDraft(
+            sourceThread,
+            defMode,
+            this.options.CurrentUserAddress,
+            this.options.AccountAddress,
+          );
+          return !(
+            areRecipientListsEqual(restoredDraft.To, def.To) &&
+            areRecipientListsEqual(restoredDraft.CC, def.CC) &&
+            areRecipientListsEqual(restoredDraft.BCC, def.BCC)
+          );
+        })());
+    if (preserveRestoredRecipients) {
+      this.userEditedRecipientsByThread.add(targetKey);
+    } else {
+      this.userEditedRecipientsByThread.delete(targetKey);
+    }
+    this.pendingRefusalRefreshByThread.delete(targetKey);
     this.draftsByThread.set(targetKey, restoredDraft);
     this.saveRestoredDraftModeMemory(targetKey, restoredDraft);
     if (resolvedSourceDraftId) {
@@ -499,13 +587,16 @@ export class MJInboxComposerController {
 
     if (isActive) {
       this.draft = restoredDraft;
-      this.statusNotice =
-        options?.Notice !== undefined ? options.Notice : 'Send cancelled — draft restored.';
-      this.previewSeq++;
+      this.setStatusNotice(
+        options?.Notice !== undefined ? options.Notice : 'Send cancelled — draft restored.',
+        'general',
+      );
+      this.nextPreviewSeq(targetKey);
       this.isPreviewingAudience = false;
       this.Render();
       if (
-        restoredDraft.To.length + restoredDraft.CC.length + restoredDraft.BCC.length > 0 &&
+        (restoredIsChat ||
+          restoredDraft.To.length + restoredDraft.CC.length + restoredDraft.BCC.length > 0) &&
         !restoredDraft.ServerAudienceHash
       ) {
         void this.refreshAudiencePreview();
@@ -916,6 +1007,7 @@ export class MJInboxComposerController {
     const bar = CreateEl(doc, 'div', 'mj-inbox-composer-bar');
     bar.dataset['testid'] = 'inbox-composer-attachments';
     const row = CreateEl(doc, 'div', 'mj-inbox-entity-strip');
+    const sending = this.isActiveThreadSending();
     for (const att of draft.Attachments) {
       const kb = Math.max(1, Math.round(att.SizeBytes / 1024));
       const chip = CreateBtn(
@@ -925,8 +1017,9 @@ export class MJInboxComposerController {
         `inbox-composer-remove-att-${att.ID}`,
       );
       chip.setAttribute('aria-label', `Remove attachment ${att.FileName}`);
+      chip.disabled = sending;
       this.listeners.Add(chip, 'click', () => {
-        if (!this.draft) return;
+        if (!this.draft || this.isActiveThreadSending()) return;
         this.draft = {
           ...this.draft,
           Attachments: this.draft.Attachments.filter((a) => !InboxIdsEqual(a.ID, att.ID)),
@@ -962,6 +1055,7 @@ export class MJInboxComposerController {
                 BCC: [...this.draft.BCC],
                 ExternalAcknowledged: this.draft.ExternalAcknowledged,
                 ServerAudienceHash: this.draft.ServerAudienceHash,
+                ServerRequiresExternalConfirmation: Boolean(this.draft.ServerRequiresExternalConfirmation),
               }
             : null;
       } else {
@@ -1002,6 +1096,7 @@ export class MJInboxComposerController {
           BCC: [...savedForward.BCC],
           ExternalAcknowledged: savedForward.ExternalAcknowledged,
           ServerAudienceHash: savedForward.ServerAudienceHash,
+          ServerRequiresExternalConfirmation: Boolean(savedForward.ServerRequiresExternalConfirmation),
         };
       }
       return { ...nextDraft, ServerAudienceHash: null };
@@ -1025,14 +1120,26 @@ export class MJInboxComposerController {
   private syncThread(
     thread: InboxThreadModel | null,
     mode: 'reply' | 'replyAll' | 'forward',
-  ): boolean {
-    this.previewSeq++;
+  ): SyncThreadOutcome {
+    if (this.lastThreadId) {
+      const prevKey = this.lastThreadId.toLowerCase();
+      if (!this.sendingThreadKeys.has(prevKey)) {
+        this.nextPreviewSeq(prevKey);
+      }
+    }
+    if (thread) {
+      const nextKey = thread.ID.toLowerCase();
+      if (!this.sendingThreadKeys.has(nextKey)) {
+        this.nextPreviewSeq(nextKey);
+      }
+    }
     this.isPreviewingAudience = false;
+    this.chatRosterExpanded = false;
     this.lastThreadId = thread?.ID ?? null;
-    this.statusNotice = null;
+    this.setStatusNotice(null);
     if (!thread) {
       this.draft = null;
-      return false;
+      return { NeedsPreview: false, PendingRefusalRefresh: null };
     }
     const threadKey = thread.ID.toLowerCase();
     const saved = this.draftsByThread.get(threadKey);
@@ -1042,7 +1149,26 @@ export class MJInboxComposerController {
       if (reconciled.Changed) {
         this.saveActiveDraft();
       }
-      return reconciled.NeedsPreview;
+      const pendingRefusal = this.pendingRefusalRefreshByThread.get(threadKey) ?? null;
+      if (pendingRefusal) {
+        if (this.options.OnPreviewAudience) {
+          // Keep pendingRefusal in the map until refreshAudienceAfterSendRefusal applies a usable
+          // hash so navigating away mid-refresh still triggers recovery upon returning (R3-M4).
+          this.isPreviewingAudience = true;
+          this.setStatusNotice(`${pendingRefusal.ErrorMessage} — refreshing recipients...`, 'audience');
+          return { NeedsPreview: false, PendingRefusalRefresh: pendingRefusal };
+        }
+        this.pendingRefusalRefreshByThread.delete(threadKey);
+        const validation = this.validateDraft(this.draft);
+        this.setStatusNotice(
+          validation.RequiresExternalAck
+            ? `${pendingRefusal.ErrorMessage} — check Confirm external send and click Send again.`
+            : `${pendingRefusal.ErrorMessage} — review recipients and click Send again.`,
+          'audience',
+        );
+        return { NeedsPreview: false, PendingRefusalRefresh: null };
+      }
+      return { NeedsPreview: reconciled.NeedsPreview, PendingRefusalRefresh: null };
     }
     this.draft = CreateThreadReplyDraft(
       thread,
@@ -1051,6 +1177,8 @@ export class MJInboxComposerController {
       this.options.AccountAddress,
     );
     this.staleRecipientsByThread.delete(threadKey);
+    this.userEditedRecipientsByThread.delete(threadKey);
+    this.pendingRefusalRefreshByThread.delete(threadKey);
     this.draftSourceKeyByThread.set(
       threadKey,
       computeThreadReplySourceKey(
@@ -1060,17 +1188,103 @@ export class MJInboxComposerController {
       ),
     );
     this.saveActiveDraft();
-    return false;
+    return { NeedsPreview: false, PendingRefusalRefresh: null };
   }
 
   private reconcileDraftWithThread(
     thread: InboxThreadModel,
     draft: InboxComposerDraftState,
   ): DraftReconcileOutcome {
-    if (draft.Mode === 'forward') {
-      return { Draft: draft, Changed: false, NeedsPreview: false };
-    }
     const threadKey = thread.ID.toLowerCase();
+    const isThreadChat = IsChatChannelThread(thread);
+    // R6-11: If thread hydration failed/revoked (HydrationError or scrubbed unhydrated thread),
+    // immediately scrub any cached verified hash/participants even when user has an unsent body!
+    const isRevokedOrScrubbed =
+      Boolean(thread.HydrationError) ||
+      (!thread.IsHydrated &&
+        thread.AudienceHash === null &&
+        (thread.AudienceRecipients === null || thread.AudienceRecipients === undefined) &&
+        thread.Messages.length === 0 &&
+        Boolean(draft.ServerAudienceHash));
+    if (isRevokedOrScrubbed) {
+      const nextSourceKey = computeThreadReplySourceKey(
+        thread,
+        this.options.CurrentUserAddress,
+        this.options.AccountAddress,
+      );
+      this.draftSourceKeyByThread.set(threadKey, nextSourceKey);
+      this.nextPreviewSeq(threadKey);
+      this.isPreviewingAudience = false;
+      const parkedMem = this.modeMemoryByThread.get(threadKey);
+      if (parkedMem?.ForwardState) {
+        parkedMem.ForwardState = {
+          ...parkedMem.ForwardState,
+          ServerAudienceHash: null,
+          ExternalAcknowledged: false,
+        };
+      }
+      // Preserve explicitly typed email recipients (Forward or user-edited Reply/BCC) across
+      // transient load errors while always clearing cached hashes, consent, and chat rosters.
+      const preserveUserRecipients =
+        !draft.IsChatReply &&
+        !isThreadChat &&
+        (draft.Mode === 'forward' || this.userEditedRecipientsByThread.has(threadKey));
+      return {
+        Draft: {
+          ...draft,
+          To: preserveUserRecipients ? draft.To : [],
+          CC: preserveUserRecipients ? draft.CC : [],
+          BCC: preserveUserRecipients ? draft.BCC : [],
+          ServerAudienceHash: null,
+          ExternalAcknowledged: false,
+          ServerRequiresAudienceVerification: Boolean(draft.IsChatReply || isThreadChat),
+        },
+        Changed: true,
+        NeedsPreview: false,
+      };
+    }
+
+    // R6-12: If a LocalJson thread started in Forward mode while email-shaped and then hydrated
+    // into a chat/conversation channel (Teams/Slack/Collaboration), switch cleanly to Reply chat mode!
+    if (draft.Mode === 'forward') {
+      if (!isThreadChat) {
+        return { Draft: draft, Changed: false, NeedsPreview: false };
+      }
+      const freshChat = CreateThreadReplyDraft(
+        thread,
+        'reply',
+        this.options.CurrentUserAddress,
+        this.options.AccountAddress,
+      );
+      this.draftSourceKeyByThread.set(
+        threadKey,
+        computeThreadReplySourceKey(
+          thread,
+          this.options.CurrentUserAddress,
+          this.options.AccountAddress,
+        ),
+      );
+      this.nextPreviewSeq(threadKey);
+      this.isPreviewingAudience = false;
+      return {
+        Draft: {
+          ...draft,
+          Mode: 'reply',
+          IsChatReply: true,
+          AccountAddress: freshChat.AccountAddress ?? draft.AccountAddress ?? null,
+          To: freshChat.To,
+          CC: [],
+          BCC: [],
+          Subject: freshChat.Subject,
+          ServerAudienceHash: freshChat.ServerAudienceHash,
+          ExternalAcknowledged: false,
+          ServerRequiresExternalConfirmation: false,
+          ServerRequiresAudienceVerification: false,
+        },
+        Changed: true,
+        NeedsPreview: false,
+      };
+    }
     const prevSourceKey = this.draftSourceKeyByThread.get(threadKey);
     const nextSourceKey = computeThreadReplySourceKey(
       thread,
@@ -1078,8 +1292,16 @@ export class MJInboxComposerController {
       this.options.AccountAddress,
     );
     const sourceChanged = prevSourceKey !== undefined && prevSourceKey !== nextSourceKey;
-    const hasNoRecipients = draft.To.length === 0 && draft.CC.length === 0;
-    if (!sourceChanged && !hasNoRecipients) {
+    const chatShapeChanged = Boolean(draft.IsChatReply) !== isThreadChat;
+    const userEditedRecipients = this.userEditedRecipientsByThread.has(threadKey);
+    const pendingRefusal = this.pendingRefusalRefreshByThread.has(threadKey);
+    const hasNoRecipients =
+      !userEditedRecipients &&
+      !pendingRefusal &&
+      draft.To.length === 0 &&
+      draft.CC.length === 0 &&
+      draft.BCC.length === 0;
+    if (!sourceChanged && !hasNoRecipients && !chatShapeChanged) {
       return { Draft: draft, Changed: false, NeedsPreview: false };
     }
 
@@ -1091,28 +1313,47 @@ export class MJInboxComposerController {
       this.options.AccountAddress,
     );
     const sameRecipients =
-      areRecipientListsEqual(draft.To, fresh.To) && areRecipientListsEqual(draft.CC, fresh.CC);
-    const isBlank = !draft.BodyPlainText.trim();
+      areRecipientListsEqual(draft.To, fresh.To) &&
+      areRecipientListsEqual(draft.CC, fresh.CC) &&
+      areRecipientListsEqual(draft.BCC, fresh.BCC);
+    const isBlank =
+      !draft.BodyPlainText.trim() && draft.Attachments.length === 0 && draft.BCC.length === 0;
     this.draftSourceKeyByThread.set(threadKey, nextSourceKey);
 
-    if (isBlank || (hasNoRecipients && (fresh.To.length > 0 || fresh.CC.length > 0))) {
-      return this.rebuildBlankReplyDraft(threadKey, mode, draft, fresh, sameRecipients);
+    if (
+      !userEditedRecipients &&
+      !pendingRefusal &&
+      (isBlank ||
+        chatShapeChanged ||
+        (hasNoRecipients && (fresh.To.length > 0 || fresh.CC.length > 0 || fresh.BCC.length > 0)))
+    ) {
+      return this.rebuildBlankReplyDraft(threadKey, mode, draft, fresh, sameRecipients, chatShapeChanged);
     }
 
-    if (sameRecipients) {
+    if (sameRecipients && !chatShapeChanged) {
       const hadStaleNotice = this.staleRecipientsByThread.delete(threadKey);
       if (
         mode === 'reply' &&
-        fresh.ServerAudienceHash &&
+        !userEditedRecipients &&
+        !pendingRefusal &&
         fresh.ServerAudienceHash !== draft.ServerAudienceHash
       ) {
+        // Any change in server-verified AudienceHash invalidates prior acknowledgement (R3-H4).
         return {
-          Draft: { ...draft, ServerAudienceHash: fresh.ServerAudienceHash },
+          Draft: {
+            ...draft,
+            ServerAudienceHash: fresh.ServerAudienceHash,
+            ExternalAcknowledged: false,
+          },
           Changed: true,
           NeedsPreview: false,
         };
       }
       return { Draft: draft, Changed: hadStaleNotice, NeedsPreview: false };
+    }
+
+    if (pendingRefusal) {
+      return { Draft: draft, Changed: false, NeedsPreview: false };
     }
 
     const nextLabel =
@@ -1131,33 +1372,54 @@ export class MJInboxComposerController {
     draft: InboxComposerDraftState,
     fresh: InboxComposerDraftState,
     sameRecipients: boolean,
+    chatShapeChanged: boolean = false,
   ): DraftReconcileOutcome {
     const hadStaleNotice = this.staleRecipientsByThread.delete(threadKey);
-    if (!sameRecipients) {
-      this.previewSeq++;
+    if (!sameRecipients || chatShapeChanged) {
+      this.nextPreviewSeq(threadKey);
       this.isPreviewingAudience = false;
     }
+    const effectiveMode: 'reply' | 'replyAll' = fresh.IsChatReply ? 'reply' : mode;
     const nextHash =
-      mode === 'reply'
+      effectiveMode === 'reply'
         ? fresh.ServerAudienceHash
-        : sameRecipients
+        : sameRecipients && !chatShapeChanged
           ? draft.ServerAudienceHash
           : null;
+    const hashChanged = nextHash !== draft.ServerAudienceHash;
     const nextDraft: InboxComposerDraftState = {
       ...draft,
+      Mode: effectiveMode,
+      IsChatReply: fresh.IsChatReply,
+      AccountAddress: fresh.AccountAddress ?? draft.AccountAddress ?? null,
       To: fresh.To,
       CC: fresh.CC,
+      BCC: fresh.BCC,
       Subject: fresh.Subject,
       ServerAudienceHash: nextHash,
-      ExternalAcknowledged: sameRecipients ? draft.ExternalAcknowledged : false,
+      ExternalAcknowledged:
+        sameRecipients && !hashChanged && !chatShapeChanged ? draft.ExternalAcknowledged : false,
+      ServerRequiresExternalConfirmation:
+        sameRecipients && !hashChanged && !chatShapeChanged
+          ? Boolean(draft.ServerRequiresExternalConfirmation)
+          : false,
+      ServerRequiresAudienceVerification:
+        sameRecipients && !hashChanged && !chatShapeChanged
+          ? Boolean(draft.ServerRequiresAudienceVerification)
+          : false,
     };
     const needsPreview =
-      mode === 'replyAll' &&
+      effectiveMode === 'replyAll' &&
+      !fresh.IsChatReply &&
       nextDraft.To.length + nextDraft.CC.length > 0 &&
       (!sameRecipients || !nextDraft.ServerAudienceHash);
     const changed =
       hadStaleNotice ||
+      chatShapeChanged ||
       !sameRecipients ||
+      nextDraft.Mode !== draft.Mode ||
+      nextDraft.IsChatReply !== draft.IsChatReply ||
+      nextDraft.AccountAddress !== draft.AccountAddress ||
       nextDraft.ServerAudienceHash !== draft.ServerAudienceHash ||
       nextDraft.ExternalAcknowledged !== draft.ExternalAcknowledged ||
       nextDraft.Subject !== draft.Subject;
@@ -1176,9 +1438,10 @@ export class MJInboxComposerController {
       this.options.AccountAddress,
     );
     const activeKey = this.options.Thread.ID.toLowerCase();
-    this.previewSeq++;
-    this.isPreviewingAudience = false;
+    this.invalidatePendingPreviews();
     this.staleRecipientsByThread.delete(activeKey);
+    this.userEditedRecipientsByThread.delete(activeKey);
+    this.pendingRefusalRefreshByThread.delete(activeKey);
     this.draftSourceKeyByThread.set(
       activeKey,
       computeThreadReplySourceKey(
@@ -1189,13 +1452,22 @@ export class MJInboxComposerController {
     );
     this.draft = {
       ...this.draft,
+      Mode: fresh.IsChatReply ? 'reply' : this.draft.Mode,
+      IsChatReply: fresh.IsChatReply,
+      AccountAddress: fresh.AccountAddress ?? this.draft.AccountAddress ?? null,
       To: fresh.To,
       CC: fresh.CC,
+      BCC: fresh.BCC,
       Subject: fresh.Subject,
       ServerAudienceHash: fresh.ServerAudienceHash,
       ExternalAcknowledged: false,
+      ServerRequiresExternalConfirmation: false,
+      ServerRequiresAudienceVerification:
+        Boolean(fresh.IsChatReply) && !fresh.ServerAudienceHash
+          ? Boolean(this.draft.ServerRequiresAudienceVerification)
+          : false,
     };
-    this.statusNotice = 'Recipients updated to the latest message.';
+    this.setStatusNotice('Recipients updated to the latest message.', 'audience');
     this.saveActiveDraft();
     this.Render();
     if (mode === 'replyAll' && this.draft.To.length + this.draft.CC.length > 0) {
@@ -1219,53 +1491,231 @@ export class MJInboxComposerController {
     return banner;
   }
 
+  private normalizeRecipientsForPreview(draft: InboxComposerDraftState): InboxParticipantModel[] {
+    return NormalizeRecipientClassification(
+      [...draft.To, ...draft.CC, ...draft.BCC],
+      this.options.Governance.EffectivePolicy.InternalDomains ?? [],
+      draft.AccountAddress ?? this.options.AccountAddress,
+      false,
+    );
+  }
+
+  private nextPreviewSeq(threadKey: string): number {
+    const next = (this.previewSeqByThread.get(threadKey) ?? 0) + 1;
+    this.previewSeqByThread.set(threadKey, next);
+    return next;
+  }
+
+  private isLatestPreviewSeq(threadKey: string, seq: number): boolean {
+    return this.previewSeqByThread.get(threadKey) === seq;
+  }
+
+  private resolveSourceDraftIdForDraft(draft: InboxComposerDraftState): string | null {
+    const threadKey = draft.ThreadID?.toLowerCase();
+    return (
+      (threadKey ? this.sourceDraftMessageIdByThread.get(threadKey) : undefined) ??
+      draft.SourceDraftMessageID ??
+      null
+    );
+  }
+
   private async refreshAudiencePreview(): Promise<void> {
-    const seq = ++this.previewSeq;
-    if (!this.draft || !this.options.OnPreviewAudience) {
+    if (!this.draft || !this.draft.ThreadID || !this.options.OnPreviewAudience) {
       this.isPreviewingAudience = false;
       return;
     }
-    const allRecipients = [...this.draft.To, ...this.draft.CC, ...this.draft.BCC];
-    if (allRecipients.length === 0) {
+    const targetThreadId = this.draft.ThreadID;
+    const targetKey = targetThreadId.toLowerCase();
+    const seq = this.nextPreviewSeq(targetKey);
+    const isChatReply = Boolean(this.draft.IsChatReply && this.draft.Mode !== 'forward');
+    const allRecipients = isChatReply ? [] : this.normalizeRecipientsForPreview(this.draft);
+    if (allRecipients.length === 0 && !isChatReply) {
       this.isPreviewingAudience = false;
       return;
     }
 
-    const targetThreadId = this.draft.ThreadID;
     const targetMode = this.draft.Mode;
     const messageKind =
       targetMode === 'replyAll' ? 'Reply All' : targetMode === 'forward' ? 'Forward' : 'Reply';
+    const sourceDraftId = this.resolveSourceDraftIdForDraft(this.draft);
     this.isPreviewingAudience = true;
     try {
       const res = await this.options.OnPreviewAudience({
         AccountID: this.draft.AccountID,
         ThreadID: targetThreadId,
+        ...(sourceDraftId ? { DraftMessageID: sourceDraftId } : {}),
         MessageKind: messageKind,
-        Recipients: allRecipients,
+        Recipients: isChatReply ? [] : allRecipients,
       });
-      if (seq !== this.previewSeq || !this.draft) return;
+      if (this.isDestroyed || !this.isLatestPreviewSeq(targetKey, seq) || !this.draft) return;
       if (!InboxIdsEqual(this.draft.ThreadID, targetThreadId) || this.draft.Mode !== targetMode) return;
       if (res.Success) {
-        const to = res.Recipients.filter((r) => (r.Role ?? 'To') === 'To');
-        const cc = res.Recipients.filter((r) => r.Role === 'CC');
-        const bcc = res.Recipients.filter((r) => r.Role === 'BCC');
-        this.draft = {
-          ...this.draft,
-          To: to.length > 0 ? to : this.draft.To,
-          CC: cc,
-          BCC: bcc,
-          ServerAudienceHash: res.AudienceHash ?? null,
-        };
-        this.saveActiveDraft();
+        const applied = this.applyPreviewResultToDraft(this.draft, res, false);
+        if (applied.Valid) {
+          this.draft = applied.Draft;
+          this.saveActiveDraft();
+        }
       }
     } catch {
       // Fall back cleanly to two-step server AudienceHash confirmation on send.
     } finally {
-      if (seq === this.previewSeq) {
+      if (!this.isDestroyed && this.isLatestPreviewSeq(targetKey, seq)) {
         this.isPreviewingAudience = false;
-        this.Render();
+        if (this.isThreadActive(targetThreadId)) {
+          this.Render();
+        }
       }
     }
+  }
+
+  private applyPreviewResultToDraft(
+    draft: InboxComposerDraftState,
+    res: InboxAudiencePreviewResult,
+    forceExternalConfirmOnExternal: boolean,
+  ): { Draft: InboxComposerDraftState; Valid: boolean } {
+    const isChatReply = Boolean(draft.IsChatReply && draft.Mode !== 'forward');
+    const rawList: unknown = res.Recipients;
+    if (!Array.isArray(rawList) || rawList.length === 0) {
+      return {
+        Valid: false,
+        Draft: {
+          ...draft,
+          ExternalAcknowledged: false,
+          ServerAudienceHash: null,
+        },
+      };
+    }
+
+    const normalizedRecipients: InboxParticipantModel[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        return {
+          Valid: false,
+          Draft: { ...draft, ExternalAcknowledged: false, ServerAudienceHash: null },
+        };
+      }
+      const rec = item as Record<string, unknown>;
+      // R5-M5: Strict field-type & role validation — reject malformed addresses, string booleans,
+      // and non-delivery roles (such as 'From' or unknown values) before committing any preview!
+      if (rec['Address'] !== undefined && typeof rec['Address'] !== 'string') {
+        return {
+          Valid: false,
+          Draft: { ...draft, ExternalAcknowledged: false, ServerAudienceHash: null },
+        };
+      }
+      if (rec['Name'] !== undefined && typeof rec['Name'] !== 'string') {
+        return {
+          Valid: false,
+          Draft: { ...draft, ExternalAcknowledged: false, ServerAudienceHash: null },
+        };
+      }
+      if (
+        rec['ExternalUserID'] !== undefined &&
+        rec['ExternalUserID'] !== null &&
+        typeof rec['ExternalUserID'] !== 'string'
+      ) {
+        return {
+          Valid: false,
+          Draft: { ...draft, ExternalAcknowledged: false, ServerAudienceHash: null },
+        };
+      }
+      if (rec['IsExternal'] !== undefined && typeof rec['IsExternal'] !== 'boolean') {
+        return {
+          Valid: false,
+          Draft: { ...draft, ExternalAcknowledged: false, ServerAudienceHash: null },
+        };
+      }
+      const roleRaw = rec['Role'];
+      if (
+        roleRaw !== undefined &&
+        roleRaw !== 'To' &&
+        roleRaw !== 'CC' &&
+        roleRaw !== 'BCC'
+      ) {
+        return {
+          Valid: false,
+          Draft: { ...draft, ExternalAcknowledged: false, ServerAudienceHash: null },
+        };
+      }
+      const addr = typeof rec['Address'] === 'string' ? rec['Address'].trim() : '';
+      const extId = typeof rec['ExternalUserID'] === 'string' ? rec['ExternalUserID'].trim() : '';
+      const name = typeof rec['Name'] === 'string' ? rec['Name'].trim() : '';
+      if (!addr && !extId && !name) {
+        return {
+          Valid: false,
+          Draft: { ...draft, ExternalAcknowledged: false, ServerAudienceHash: null },
+        };
+      }
+      const role: 'To' | 'CC' | 'BCC' =
+        roleRaw === 'CC' || roleRaw === 'BCC' ? roleRaw : 'To';
+      const isExternal = rec['IsExternal'] === true;
+      if (isChatReply && IsUuidIdentifier(addr)) {
+        normalizedRecipients.push({
+          ...(item as InboxParticipantModel),
+          Name: name || 'Teams Participant',
+          ExternalUserID: extId || addr,
+          Address: '',
+          Role: role,
+          IsExternal: isExternal,
+        });
+      } else {
+        normalizedRecipients.push({
+          ...(item as InboxParticipantModel),
+          Name: name || addr || extId,
+          Address: addr,
+          ...(extId ? { ExternalUserID: extId } : {}),
+          Role: role,
+          IsExternal: isExternal,
+        });
+      }
+    }
+
+    const to = normalizedRecipients.filter((r) => r.Role === 'To');
+    const cc = normalizedRecipients.filter((r) => r.Role === 'CC');
+    const bcc = normalizedRecipients.filter((r) => r.Role === 'BCC');
+    if (to.length + cc.length + bcc.length === 0) {
+      return {
+        Valid: false,
+        Draft: {
+          ...draft,
+          ExternalAcknowledged: false,
+          ServerAudienceHash: null,
+        },
+      };
+    }
+    const prevAll = [...draft.To, ...draft.CC, ...draft.BCC];
+    const prevSig = serializeParticipants(prevAll);
+    const nextSig = serializeParticipants([...to, ...cc, ...bcc]);
+    const nextHash =
+      res.AudienceHash && res.AudienceHash.trim().length > 0 ? res.AudienceHash.trim() : null;
+    const prevHash =
+      draft.ServerAudienceHash && draft.ServerAudienceHash.trim().length > 0
+        ? draft.ServerAudienceHash.trim()
+        : null;
+    // R4-H10: Any change to the verified recipient set, roles, external flags, or server hash
+    // invalidates prior external acknowledgement across ALL preview paths.
+    const audienceOrHashChanged =
+      prevSig !== nextSig || (prevHash !== null && nextHash !== prevHash);
+    const hasServerExternal = res.HasExternalRecipient || normalizedRecipients.some((r) => r.IsExternal);
+    return {
+      Valid: true,
+      Draft: {
+        ...draft,
+        To: to,
+        CC: cc,
+        BCC: bcc,
+        ExternalAcknowledged: audienceOrHashChanged ? false : draft.ExternalAcknowledged,
+        ServerAudienceHash: nextHash,
+        ServerRequiresExternalConfirmation: forceExternalConfirmOnExternal
+          ? hasServerExternal
+          : hasServerExternal
+            ? draft.ServerRequiresExternalConfirmation
+            : false,
+        ServerRequiresAudienceVerification: nextHash
+          ? false
+          : Boolean(draft.ServerRequiresAudienceVerification),
+      },
+    };
   }
 
   private buildResizeHandle(doc: Document): HTMLElement {
@@ -1340,26 +1790,81 @@ export class MJInboxComposerController {
     left.appendChild(CreateVendorChannelIcon(doc, ResolveVendorIconKind(thread), 15));
 
     const selfKeys = new Set(
-      [this.options.CurrentUserAddress, this.options.AccountAddress]
+      [this.options.AccountAddress]
         .map((a) => (a ?? '').trim().toLowerCase())
         .filter(Boolean),
     );
-    const participants = (thread.Participants ?? []).filter(
-      (p) => Boolean(p.Name?.trim()) || (Boolean(p.Address?.trim()) && !IsUuidIdentifier(p.Address)),
+    if (selfKeys.size === 0 && this.options.CurrentUserAddress?.trim()) {
+      selfKeys.add(this.options.CurrentUserAddress.trim().toLowerCase());
+    }
+    const hasDraftParticipants = Boolean(this.draft && this.draft.To.length > 0);
+    const sourceParticipants = hasDraftParticipants ? this.draft!.To : (thread.Participants ?? []);
+    const participants = sourceParticipants.filter(
+      (p) =>
+        Boolean(p.Name?.trim()) ||
+        Boolean(p.ExternalUserID?.trim()) ||
+        (Boolean(p.Address?.trim()) && !IsUuidIdentifier(p.Address)),
     );
-    const others = participants.filter((p) => {
-      if (p.IsSelf) return false;
+    // Deduplicate strictly by stable identity (never collapsing distinct people sharing a display name).
+    const othersById = new Map<string, InboxParticipantModel>();
+    for (const p of participants) {
+      if (p.IsSelf) continue;
       const addr = (p.Address ?? '').trim().toLowerCase();
-      return !(addr && selfKeys.has(addr));
-    });
+      if (!hasDraftParticipants && addr && selfKeys.has(addr)) continue;
+      const stableKey =
+        addr ||
+        (p.ExternalUserID ?? '').trim().toLowerCase() ||
+        `name:${(p.Name ?? '').trim().toLowerCase()}:${othersById.size}`;
+      if (!othersById.has(stableKey)) {
+        othersById.set(stableKey, p);
+      }
+    }
+    const others = [...othersById.values()];
 
-    const isOneOnOne = others.length === 1 && participants.length <= 2;
+    const isOneOnOne = others.length === 1 && (hasDraftParticipants || participants.length <= 2);
+    const formatPeerLabel = (p: InboxParticipantModel): string => {
+      const name = (p.Name ?? '').trim();
+      const addr = !IsUuidIdentifier(p.Address) ? (p.Address ?? '').trim() : '';
+      return name || addr || 'Teams Participant';
+    };
+    const otherNames = others.map(formatPeerLabel).filter(Boolean);
+    // When rendering from the verified/refreshed draft peer list, include the current user (+1)
+    // directly rather than relying on stale thread.Participants self-membership (R3-L2).
+    const totalCount = hasDraftParticipants ? others.length + 1 : participants.length;
+    // R5-L1: Respect the user's explicit Hide all toggle; audience notices perform a one-time
+    // auto-expansion inside setStatusNotice rather than pinning the roster permanently open.
+    const showFullInline = this.chatRosterExpanded;
+    const namesSummary =
+      otherNames.length > 0
+        ? ` (${otherNames.slice(0, 3).join(', ')}${otherNames.length > 3 ? ` +${otherNames.length - 3}` : ''})`
+        : '';
     const labelText = isOneOnOne
-      ? `Reply to ${others[0]!.Name || others[0]!.Address}`
-      : participants.length > 1
-        ? `Reply in ${thread.Subject} · ${participants.length} participants`
+      ? `Reply to ${otherNames[0] || thread.Subject}`
+      : totalCount > 1
+        ? `Reply in ${thread.Subject} · ${totalCount} participants${namesSummary}`
         : `Reply in ${thread.Subject}`;
     left.appendChild(CreateEl(doc, 'span', 'mj-inbox-chat-composer-title', labelText));
+
+    // R5-M12: Expose the expandable verified roster for EVERY chat roster size (including 1-3
+    // peers) so colliding names or UUID-only participants can always be verified before sending.
+    if (others.length > 0) {
+      const toggleBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-subtle',
+        showFullInline
+          ? 'Hide all'
+          : others.length > 3
+            ? `Show all (${others.length})`
+            : `Show recipients (${others.length})`,
+        'inbox-chat-roster-toggle',
+      );
+      toggleBtn.setAttribute('aria-expanded', String(showFullInline));
+      this.listeners.Add(toggleBtn, 'click', () => {
+        this.chatRosterExpanded = !showFullInline;
+        this.Render();
+      });
+      left.appendChild(toggleBtn);
+    }
 
     const rightControls = CreateEl(doc, 'div', 'mj-inbox-composer-bar-right');
     if (this.options.OnToggleExpanded) {
@@ -1380,6 +1885,32 @@ export class MJInboxComposerController {
     }
 
     bar.append(left, rightControls);
+
+    // R4-M9 + R5-M12: Render the full verified roster keyed by stable identity with
+    // disambiguating email or masked ExternalUserID + External badge for EVERY roster size.
+    if (others.length > 0 && showFullInline) {
+      const rosterList = CreateEl(doc, 'div', 'mj-inbox-entity-strip');
+      rosterList.dataset['testid'] = 'inbox-chat-roster-list';
+      for (const peer of others) {
+        const displayName = formatPeerLabel(peer);
+        const cleanAddr = !IsUuidIdentifier(peer.Address) ? (peer.Address ?? '').trim() : '';
+        const extUid = (peer.ExternalUserID ?? '').trim() || (IsUuidIdentifier(peer.Address) ? peer.Address.trim() : '');
+        const detail =
+          cleanAddr && cleanAddr.toLowerCase() !== displayName.toLowerCase()
+            ? `${displayName} <${cleanAddr}>`
+            : extUid
+              ? `${displayName} [ID …${extUid.slice(-6)}]`
+              : displayName;
+        const chip = CreateEl(
+          doc,
+          'span',
+          peer.IsExternal ? 'mj-inbox-chip mj-inbox-chip-ext' : 'mj-inbox-chip mj-inbox-chip-link',
+          peer.IsExternal ? `${detail} (External)` : detail,
+        );
+        rosterList.appendChild(chip);
+      }
+      bar.appendChild(rosterList);
+    }
     return bar;
   }
 
@@ -1450,6 +1981,7 @@ export class MJInboxComposerController {
         removeBtn.disabled = sending;
         this.listeners.Add(removeBtn, 'click', () => {
           if (!this.draft) return;
+          this.markActiveRecipientsEdited();
           this.draft = {
             ...this.draft,
             To: this.draft.To.filter(
@@ -1457,6 +1989,7 @@ export class MJInboxComposerController {
             ),
             ExternalAcknowledged: false,
             ServerAudienceHash: null,
+            ServerRequiresExternalConfirmation: false,
           };
           this.saveActiveDraft();
           this.Render();
@@ -1484,6 +2017,7 @@ export class MJInboxComposerController {
           raw,
           'To',
           this.options.Governance.EffectivePolicy.InternalDomains,
+          this.draft.AccountAddress ?? this.options.AccountAddress,
         );
         if (parsed.length === 0) return;
         const existingKeys = new Set(this.draft.To.map((r) => r.Address.trim().toLowerCase()));
@@ -1492,11 +2026,13 @@ export class MJInboxComposerController {
           input.value = '';
           return;
         }
+        this.markActiveRecipientsEdited();
         this.draft = {
           ...this.draft,
           To: [...this.draft.To, ...added],
           ExternalAcknowledged: false,
           ServerAudienceHash: null,
+          ServerRequiresExternalConfirmation: false,
         };
         this.saveActiveDraft();
         this.Render();
@@ -1514,11 +2050,13 @@ export class MJInboxComposerController {
             commitReplyInput();
           }
         } else if (keyEvt.key === 'Backspace' && !input.value && this.draft && this.draft.To.length > 0) {
+          this.markActiveRecipientsEdited();
           this.draft = {
             ...this.draft,
             To: this.draft.To.slice(0, -1),
             ExternalAcknowledged: false,
             ServerAudienceHash: null,
+            ServerRequiresExternalConfirmation: false,
           };
           this.saveActiveDraft();
           this.Render();
@@ -1544,16 +2082,19 @@ export class MJInboxComposerController {
     input.disabled = sending;
     this.listeners.Add(input, 'change', () => {
       if (!this.draft) return;
+      this.markActiveRecipientsEdited();
       const parsed = ParseRecipientInput(
         input.value,
         'To',
         this.options.Governance.EffectivePolicy.InternalDomains,
+        this.draft.AccountAddress ?? this.options.AccountAddress,
       );
       this.draft = {
         ...this.draft,
         To: parsed,
         ExternalAcknowledged: false,
         ServerAudienceHash: null,
+        ServerRequiresExternalConfirmation: false,
       };
       this.saveActiveDraft();
       this.Render();
@@ -1577,11 +2118,11 @@ export class MJInboxComposerController {
         doc,
         'span',
         undefined,
-        externalCount === 0
-          ? 'External recipient detected — confirm audience before sending'
-          : externalCount === 1
-            ? 'External recipient'
-            : `${externalCount} external recipients`,
+        externalCount === 1
+          ? 'External recipient'
+          : externalCount > 1
+            ? `${externalCount} external recipients`
+            : 'External audience',
       ),
     );
 
@@ -1589,9 +2130,10 @@ export class MJInboxComposerController {
     const checkbox = doc.createElement('input');
     checkbox.type = 'checkbox';
     checkbox.checked = draft.ExternalAcknowledged;
+    checkbox.disabled = this.isActiveThreadSending();
     checkbox.dataset['testid'] = 'inbox-external-ack-checkbox';
     this.listeners.Add(checkbox, 'change', () => {
-      if (!this.draft) return;
+      if (!this.draft || this.isActiveThreadSending()) return;
       this.draft = { ...this.draft, ExternalAcknowledged: checkbox.checked };
       this.saveActiveDraft();
       this.updateSendButtonState();
@@ -1604,6 +2146,7 @@ export class MJInboxComposerController {
   private validateDraft(draft: InboxComposerDraftState): ReturnType<typeof ValidateComposerDraft> {
     return ValidateComposerDraft(draft, this.options.Governance, {
       RequireExternalConfirmation: this.options.RequireExternalConfirmation,
+      CanRefreshAudiencePreview: Boolean(this.options.OnPreviewAudience),
     });
   }
 
@@ -1718,7 +2261,7 @@ export class MJInboxComposerController {
 
     const validation = this.validateDraft(this.draft);
     if (!validation.CanRequestAIDraft) {
-      this.statusNotice = validation.AIDraftDisabledReason;
+      this.setStatusNotice(validation.AIDraftDisabledReason, 'general');
       this.Render();
       return;
     }
@@ -1741,7 +2284,7 @@ export class MJInboxComposerController {
     const pendingDraft: InboxComposerDraftState = { ...this.draft, IsDraftingAI: true };
     this.draft = pendingDraft;
     this.draftsByThread.set(targetKey, pendingDraft);
-    this.statusNotice = 'Generating editable draft for your review...';
+    this.setStatusNotice('Generating editable draft for your review...', 'general');
     this.Render();
 
     let result: InboxDraftResultModel;
@@ -1780,23 +2323,50 @@ export class MJInboxComposerController {
     }
 
     if (stillActive && isLatestForThread) {
-      this.statusNotice = result.Success
-        ? 'Draft inserted for human review — edit freely before sending.'
-        : (result.ErrorMessage ?? 'Unable to generate draft reply.');
+      this.setStatusNotice(
+        result.Success
+          ? 'Draft inserted for human review — edit freely before sending.'
+          : (result.ErrorMessage ?? 'Unable to generate draft reply.'),
+        'general',
+      );
       this.Render();
     }
     this.options.OnAfterDraftReply?.(new AfterDraftReplyEventArgs(request, result));
   }
 
+  private setStatusNotice(message: string | null, kind: 'general' | 'audience' = 'general'): void {
+    this.statusNotice = message;
+    this.statusNoticeKind = message ? kind : 'general';
+    // R5-L1: Auto-expand the verified chat roster once when raising an audience-change notice so
+    // the user sees every participant immediately, while allowing Hide all to collapse it afterward.
+    if (message && kind === 'audience') {
+      this.chatRosterExpanded = true;
+    }
+  }
+
   private async resolvePreSendAudiencePreview(
     capturedDraft: InboxComposerDraftState,
-  ): Promise<InboxComposerDraftState> {
+  ): Promise<{
+    Draft: InboxComposerDraftState;
+    Succeeded: boolean;
+    AudienceChanged: boolean;
+    Superseded?: boolean;
+    ErrorMessage?: string;
+  }> {
     if (!this.options.OnPreviewAudience) {
-      return capturedDraft;
+      return { Draft: capturedDraft, Succeeded: false, AudienceChanged: false };
     }
-    const allRecipients = [...capturedDraft.To, ...capturedDraft.CC, ...capturedDraft.BCC];
-    if (allRecipients.length === 0) {
-      return capturedDraft;
+    const isChatReply = Boolean(capturedDraft.IsChatReply && capturedDraft.Mode !== 'forward');
+    const allRecipients = isChatReply ? [] : this.normalizeRecipientsForPreview(capturedDraft);
+    if (allRecipients.length === 0 && !isChatReply) {
+      return { Draft: capturedDraft, Succeeded: false, AudienceChanged: false };
+    }
+    const targetKey = capturedDraft.ThreadID?.toLowerCase() ?? '';
+    // R4-M6 + R5-M7: Capture our own preview sequence so stale pre-send previews that resolve
+    // after thread switching or a newer refusal refresh NEVER clobber the newer state!
+    const seq = targetKey ? this.nextPreviewSeq(targetKey) : 0;
+    if (targetKey) {
+      this.isPreviewingAudience = false;
     }
     const messageKind =
       capturedDraft.Mode === 'replyAll'
@@ -1804,35 +2374,55 @@ export class MJInboxComposerController {
         : capturedDraft.Mode === 'forward'
           ? 'Forward'
           : 'Reply';
+    const sourceDraftId = this.resolveSourceDraftIdForDraft(capturedDraft);
+    const beforeRecipients = [...capturedDraft.To, ...capturedDraft.CC, ...capturedDraft.BCC];
     try {
       const res = await this.options.OnPreviewAudience({
         AccountID: capturedDraft.AccountID,
         ThreadID: capturedDraft.ThreadID,
+        ...(sourceDraftId ? { DraftMessageID: sourceDraftId } : {}),
         MessageKind: messageKind,
-        Recipients: allRecipients,
+        Recipients: isChatReply ? [] : allRecipients,
       });
-      if (!res.Success) {
-        return capturedDraft;
+      if (this.isDestroyed || (targetKey && !this.isLatestPreviewSeq(targetKey, seq))) {
+        return { Draft: capturedDraft, Succeeded: false, AudienceChanged: false, Superseded: true };
       }
-      const prevExternalKeys = new Set(
-        allRecipients.filter((r) => r.IsExternal).map((r) => r.Address.trim().toLowerCase()),
-      );
-      const escalatedExternal = res.Recipients.some(
-        (r) => r.IsExternal && !prevExternalKeys.has(r.Address.trim().toLowerCase()),
-      );
-      const to = res.Recipients.filter((r) => (r.Role ?? 'To') === 'To');
-      const cc = res.Recipients.filter((r) => r.Role === 'CC');
-      const bcc = res.Recipients.filter((r) => r.Role === 'BCC');
+      const usableHash =
+        res.AudienceHash && res.AudienceHash.trim().length > 0 ? res.AudienceHash.trim() : null;
+      const applied = this.applyPreviewResultToDraft(capturedDraft, res, false);
+      if (!res.Success || !applied.Valid || (isChatReply && !usableHash)) {
+        return {
+          Draft: {
+            ...capturedDraft,
+            ServerAudienceHash: null,
+          },
+          Succeeded: false,
+          AudienceChanged: false,
+          ErrorMessage: res.ErrorMessage || 'Unable to verify recipients before sending.',
+        };
+      }
+      const nextDraft = applied.Draft;
+      const afterRecipients = [...nextDraft.To, ...nextDraft.CC, ...nextDraft.BCC];
+      const audienceChanged =
+        isChatReply && !areRecipientListsEqual(beforeRecipients, afterRecipients);
+      if (audienceChanged) {
+        nextDraft.ExternalAcknowledged = false;
+      }
       return {
-        ...capturedDraft,
-        To: to.length > 0 ? to : capturedDraft.To,
-        CC: cc,
-        BCC: bcc,
-        ExternalAcknowledged: escalatedExternal ? false : capturedDraft.ExternalAcknowledged,
-        ServerAudienceHash: res.AudienceHash ?? null,
+        Draft: nextDraft,
+        Succeeded: true,
+        AudienceChanged: audienceChanged,
       };
-    } catch {
-      return capturedDraft;
+    } catch (err) {
+      if (this.isDestroyed || (targetKey && !this.isLatestPreviewSeq(targetKey, seq))) {
+        return { Draft: capturedDraft, Succeeded: false, AudienceChanged: false, Superseded: true };
+      }
+      return {
+        Draft: capturedDraft,
+        Succeeded: false,
+        AudienceChanged: false,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
     }
   }
 
@@ -1844,17 +2434,20 @@ export class MJInboxComposerController {
         this.pendingToInputValue,
         'To',
         this.options.Governance.EffectivePolicy.InternalDomains,
+        this.draft.AccountAddress ?? this.options.AccountAddress,
       );
       this.pendingToInputValue = '';
       if (parsed.length > 0) {
         const existingKeys = new Set(this.draft.To.map((r) => r.Address.trim().toLowerCase()));
         const added = parsed.filter((r) => !existingKeys.has(r.Address.trim().toLowerCase()));
         if (added.length > 0) {
+          this.markActiveRecipientsEdited();
           this.draft = {
             ...this.draft,
             To: [...this.draft.To, ...added],
             ExternalAcknowledged: false,
             ServerAudienceHash: null,
+            ServerRequiresExternalConfirmation: false,
           };
           this.saveActiveDraft();
         }
@@ -1863,6 +2456,15 @@ export class MJInboxComposerController {
     const targetKey = targetThreadId.toLowerCase();
     if (this.sendingThreadKeys.has(targetKey)) return;
     const capturedSourceKey = this.draftSourceKeyByThread.get(targetKey) ?? null;
+
+    const capturedThreadSourceKey =
+      this.options.Thread && InboxIdsEqual(this.options.Thread.ID, targetThreadId)
+        ? computeThreadReplySourceKey(
+            this.options.Thread,
+            this.options.CurrentUserAddress,
+            this.options.AccountAddress,
+          )
+        : null;
 
     let capturedDraft: InboxComposerDraftState = {
       ...this.draft,
@@ -1880,7 +2482,7 @@ export class MJInboxComposerController {
       if (shouldRestoreFocusAfterSend) {
         this.restoreFocusAfterSendThreadId = targetThreadId;
       }
-      this.statusNotice = validation.BlockingReason;
+      this.setStatusNotice(validation.BlockingReason, 'general');
       this.Render();
       this.restoreComposerFocusIfAppropriate(targetThreadId, Boolean(this.draft?.BodyPlainText.trim()));
       return;
@@ -1899,7 +2501,10 @@ export class MJInboxComposerController {
           this.restoreFocusAfterSendThreadId = targetThreadId;
         }
         const names = missingContent.map((a) => `"${a.FileName}"`).join(', ');
-        this.statusNotice = `Cannot send attachment ${names} because its file content is stored on the server draft. Remove and re-attach it before sending.`;
+        this.setStatusNotice(
+          `Cannot send attachment ${names} because its file content is stored on the server draft. Remove and re-attach it before sending.`,
+          'general',
+        );
         this.Render();
         this.restoreComposerFocusIfAppropriate(targetThreadId, Boolean(this.draft?.BodyPlainText.trim()));
         return;
@@ -1923,7 +2528,7 @@ export class MJInboxComposerController {
         ExternalAcknowledged: false,
         ServerRequiresExternalConfirmation: false,
       };
-      this.statusNotice = null;
+      this.setStatusNotice(null);
       this.saveActiveDraft();
       this.editorHandle?.SetContent('', null);
       this.container?.querySelector('[data-testid="inbox-composer-status"]')?.remove();
@@ -1936,24 +2541,95 @@ export class MJInboxComposerController {
       this.Render();
     }
 
-    // Obtain a server HMAC AudienceHash before external sends when none is cached yet.
+    // Obtain a server HMAC AudienceHash before external or chat-channel sends when none is cached yet.
+    const isChatReply = Boolean(capturedDraft.IsChatReply && capturedDraft.Mode !== 'forward');
+    const mergeAudienceIntoCurrentDraft = (audienceSource: InboxComposerDraftState): InboxComposerDraftState => {
+      // R4-M7: Merge ONLY verified audience fields onto the live draft so concurrent AI drafting
+      // completions (`BodyPlainText`, `IsDraftingAI`) are never clobbered by stale `capturedDraft`.
+      const latestDraft =
+        (this.isThreadActive(targetThreadId)
+          ? this.draft
+          : this.draftsByThread.get(targetKey)) ?? capturedDraft;
+      return {
+        ...latestDraft,
+        To: audienceSource.To.map((r) => ({ ...r })),
+        CC: audienceSource.CC.map((r) => ({ ...r })),
+        BCC: audienceSource.BCC.map((r) => ({ ...r })),
+        ServerAudienceHash: audienceSource.ServerAudienceHash,
+        ExternalAcknowledged: audienceSource.ExternalAcknowledged,
+        ServerRequiresExternalConfirmation: Boolean(
+          audienceSource.ServerRequiresExternalConfirmation,
+        ),
+        ServerRequiresAudienceVerification: Boolean(
+          audienceSource.ServerRequiresAudienceVerification,
+        ),
+      };
+    };
+
     if (
-      validation.HasExternalRecipients &&
+      (validation.HasExternalRecipients || isChatReply) &&
       !validation.EffectiveAudienceHash &&
       this.options.OnPreviewAudience
     ) {
-      capturedDraft = await this.resolvePreSendAudiencePreview(capturedDraft);
-      if (this.isDestroyed) {
+      const preSendOutcome = await this.resolvePreSendAudiencePreview(capturedDraft);
+      if (this.isDestroyed || preSendOutcome.Superseded) {
         this.sendingThreadKeys.delete(targetKey);
+        if (!this.isDestroyed && this.isThreadActive(targetThreadId)) {
+          this.Render();
+        }
+        return;
+      }
+      capturedDraft = preSendOutcome.Draft;
+      // R3-H5: Connected implicit-audience chats MUST NOT dispatch if live audience verification
+      // failed/omitted a hash OR discovered different participants than the user reviewed.
+      const restorePreSendDraft = (): void => {
+        const liveNow = this.isThreadActive(targetThreadId)
+          ? this.draft
+          : (this.draftsByThread.get(targetKey) ?? null);
+        // If an AI draft completed while pre-send preview was pending, keep the AI draft intact
+        // rather than merging the superseded pre-send body ahead of it (R4-M7).
+        const aiDraftArrived =
+          Boolean(capturedDraft.IsDraftingAI) &&
+          Boolean(liveNow && !liveNow.IsDraftingAI && liveNow.BodyPlainText.trim());
+        if (!aiDraftArrived) {
+          this.restoreOptimisticallyClearedChatDraft(targetThreadId, targetKey, capturedDraft, isChat);
+        }
+      };
+      if (isChatReply && !preSendOutcome.Succeeded) {
+        this.sendingThreadKeys.delete(targetKey);
+        restorePreSendDraft();
+        const mergedDraft = mergeAudienceIntoCurrentDraft(capturedDraft);
+        this.draftsByThread.set(targetKey, mergedDraft);
+        if (this.isThreadActive(targetThreadId)) {
+          this.draft = mergedDraft;
+          this.setStatusNotice(
+            preSendOutcome.ErrorMessage
+              ? `Unable to verify recipients: ${preSendOutcome.ErrorMessage}`
+              : 'Unable to verify recipients before sending. Please try again.',
+            'audience',
+          );
+          this.Render();
+          this.restoreComposerFocusIfAppropriate(
+            targetThreadId,
+            Boolean(this.draft?.BodyPlainText.trim()),
+          );
+        }
         return;
       }
       validation = this.validateDraft(capturedDraft);
-      if (!validation.CanSend) {
+      if (preSendOutcome.AudienceChanged || !validation.CanSend) {
         this.sendingThreadKeys.delete(targetKey);
-        this.restoreOptimisticallyClearedChatDraft(targetThreadId, targetKey, capturedDraft, isChat);
-        this.reconcileRestoredChatDraftIfActive(targetThreadId, capturedSourceKey);
+        restorePreSendDraft();
+        const mergedDraft = mergeAudienceIntoCurrentDraft(capturedDraft);
+        this.draftsByThread.set(targetKey, mergedDraft);
         if (this.isThreadActive(targetThreadId)) {
-          this.statusNotice = validation.BlockingReason;
+          this.draft = mergedDraft;
+          this.setStatusNotice(
+            !validation.CanSend
+              ? validation.BlockingReason
+              : 'Recipients updated — review the current participants and click Send again.',
+            'audience',
+          );
           this.Render();
           this.restoreComposerFocusIfAppropriate(
             targetThreadId,
@@ -2029,6 +2705,7 @@ export class MJInboxComposerController {
       canUseSendDraft,
       sourceDraftMessageId,
       isChat,
+      capturedThreadSourceKey,
     );
     this.options.OnAfterReplySend?.(new AfterReplySendEventArgs(payload, result));
   }
@@ -2182,10 +2859,14 @@ export class MJInboxComposerController {
     usedSendDraft: boolean,
     sourceDraftMessageId: string | null,
     isChat: boolean,
+    capturedThreadSourceKey: string | null,
   ): void {
     const stillActive = this.isThreadActive(targetThreadId);
 
     if (result.Success) {
+      if (stillActive) {
+        this.invalidatePendingPreviews();
+      }
       // Read follow-up draft BEFORE clearing `draftsByThread` so typing before switching threads is preserved!
       const liveOrStoredDraft = stillActive
         ? this.draft
@@ -2211,6 +2892,8 @@ export class MJInboxComposerController {
       this.draftsByThread.delete(targetKey);
       this.draftSourceKeyByThread.delete(targetKey);
       this.staleRecipientsByThread.delete(targetKey);
+      this.userEditedRecipientsByThread.delete(targetKey);
+      this.pendingRefusalRefreshByThread.delete(targetKey);
       this.modeMemoryByThread.delete(targetKey);
       if (result.OutboxState === 'Queued') {
         const queuedDraft = cloneComposerDraft(capturedDraft);
@@ -2229,35 +2912,59 @@ export class MJInboxComposerController {
         }
       }
       if (stillActive && this.options.Thread) {
-        const freshDraft = CreateThreadReplyDraft(
+        const currentSourceKey = computeThreadReplySourceKey(
+          this.options.Thread,
+          this.options.CurrentUserAddress,
+          this.options.AccountAddress,
+        );
+        const freshBlankDraft = CreateThreadReplyDraft(
           this.options.Thread,
           'reply',
           this.options.CurrentUserAddress,
           this.options.AccountAddress,
         );
+        const threadUnchangedSinceSend =
+          capturedThreadSourceKey !== null && currentSourceKey === capturedThreadSourceKey;
+        const shouldCarryChatAudience =
+          threadUnchangedSinceSend &&
+          Boolean(capturedDraft.IsChatReply && capturedDraft.Mode !== 'forward') &&
+          capturedDraft.To.length > 0;
+        // R6-13: Only carry a post-send AudienceHash alongside capturedDraft.To when the server
+        // returned no different hash (so hash and displayed roster can never diverge!).
+        const carriedHash =
+          capturedDraft.ServerAudienceHash &&
+          (!result.AudienceHash || result.AudienceHash === capturedDraft.ServerAudienceHash)
+            ? capturedDraft.ServerAudienceHash
+            : null;
+        const baseNextDraft = shouldCarryChatAudience
+          ? {
+              ...freshBlankDraft,
+              To: capturedDraft.To.map((r) => ({ ...r })),
+              ServerAudienceHash: carriedHash,
+              ServerRequiresExternalConfirmation: Boolean(
+                capturedDraft.ServerRequiresExternalConfirmation,
+              ),
+              ExternalAcknowledged: false,
+            }
+          : freshBlankDraft;
         this.draft = hasFollowUp
           ? {
-              ...freshDraft,
+              ...baseNextDraft,
               BodyPlainText: followUpPlain,
               BodyHTML: followUpHtml,
               Attachments: followUpAttachments,
             }
-          : freshDraft;
-        this.draftSourceKeyByThread.set(
-          targetKey,
-          computeThreadReplySourceKey(
-            this.options.Thread,
-            this.options.CurrentUserAddress,
-            this.options.AccountAddress,
-          ),
-        );
+          : baseNextDraft;
+        this.draftSourceKeyByThread.set(targetKey, currentSourceKey);
         this.saveActiveDraft();
-        this.statusNotice =
+        this.setStatusNotice(
           result.OutboxState === 'Pending Approval'
             ? 'Queued for human approval (pending review).'
             : result.OutboxState === 'Sent'
               ? 'Reply sent.'
-              : 'Queued in Server Undo Outbox.';
+              : 'Queued in Server Undo Outbox.',
+          'general',
+        );
         if (hasFollowUp && this.editorHandle?.HasFocus()) {
           // User is actively typing a follow-up in the live chat editor — update controls & checkbox
           // in place without destroying the editor DOM or disrupting their caret.
@@ -2267,19 +2974,42 @@ export class MJInboxComposerController {
           this.Render();
           this.restoreComposerFocusIfAppropriate(targetThreadId, hasFollowUp);
         }
-      } else if (!stillActive && hasFollowUp && liveOrStoredDraft) {
-        // User typed a follow-up and switched to another thread before the send completed —
-        // keep their follow-up stored for when they return!
+      } else if (
+        !stillActive &&
+        (hasFollowUp ||
+          (Boolean(capturedDraft.IsChatReply && capturedDraft.Mode !== 'forward') &&
+            capturedDraft.To.length > 0 &&
+            capturedThreadSourceKey !== null))
+      ) {
+        // Preserve follow-up draft typed before switching threads AND refreshed chat participants/hash.
+        const carriedBgHash =
+          capturedDraft.ServerAudienceHash &&
+          (!result.AudienceHash || result.AudienceHash === capturedDraft.ServerAudienceHash)
+            ? capturedDraft.ServerAudienceHash
+            : null;
         this.draftsByThread.set(targetKey, {
-          ...cloneComposerDraft(liveOrStoredDraft),
+          Mode: 'reply',
+          AccountID: capturedDraft.AccountID,
+          AccountAddress: capturedDraft.AccountAddress ?? this.options.AccountAddress ?? null,
+          ThreadID: targetThreadId,
+          To: capturedDraft.To.map((r) => ({ ...r })),
+          CC: [],
+          BCC: [],
+          Subject: capturedDraft.Subject,
           BodyPlainText: followUpPlain,
           BodyHTML: followUpHtml,
           Attachments: followUpAttachments,
-          SourceDraftMessageID: null,
-          SourceDraftAccountID: null,
           ExternalAcknowledged: false,
-          ServerAudienceHash: null,
+          IsDraftingAI: false,
+          ServerAudienceHash: carriedBgHash,
+          IsChatReply: Boolean(capturedDraft.IsChatReply),
+          ServerRequiresExternalConfirmation: Boolean(
+            capturedDraft.ServerRequiresExternalConfirmation,
+          ),
         });
+        if (capturedThreadSourceKey !== null) {
+          this.draftSourceKeyByThread.set(targetKey, capturedThreadSourceKey);
+        }
       }
       return;
     }
@@ -2289,60 +3019,67 @@ export class MJInboxComposerController {
       const baseDraft = stillActive
         ? (this.draft ?? capturedDraft)
         : (this.draftsByThread.get(targetKey) ?? capturedDraft);
-      // Only refresh recipients from the thread for chat replies (whose audience is the channel's
-      // participant list). NEVER overwrite manually edited email Reply / Reply All To/CC/BCC fields!
-      let refreshedRecipients: Pick<InboxComposerDraftState, 'To' | 'CC' | 'BCC'> = {
-        To: baseDraft.To,
-        CC: baseDraft.CC,
-        BCC: baseDraft.BCC,
-      };
-      if (
-        isChat &&
-        stillActive &&
-        this.options.Thread &&
-        (baseDraft.Mode === 'reply' || baseDraft.Mode === 'replyAll')
-      ) {
-        const fresh = CreateThreadReplyDraft(
-          this.options.Thread,
-          baseDraft.Mode,
-          this.options.CurrentUserAddress,
-          this.options.AccountAddress,
-        );
-        refreshedRecipients = { To: fresh.To, CC: fresh.CC, BCC: fresh.BCC };
-      }
-      const updatedDraft: InboxComposerDraftState = {
+      const errMsg = result.ErrorMessage ?? 'Please confirm the verified audience';
+      const serverDemandsExternalAck = /externalacknowledged/i.test(errMsg);
+      const hasPreviewHook = Boolean(this.options.OnPreviewAudience);
+      const isChatReply = Boolean(baseDraft.IsChatReply && baseDraft.Mode !== 'forward');
+      const willAsyncRefresh = stillActive && hasPreviewHook;
+      const isDeferredChatRefresh = !stillActive && isChatReply && hasPreviewHook;
+      // R4-H12: Never install an unverified refusal AudienceHash onto an implicit-audience chat
+      // reply when participants cannot be refreshed via OnPreviewAudience.
+      const canInstallRefusalHashDirectly = !willAsyncRefresh && !isDeferredChatRefresh && !isChatReply;
+      const provisionalDraft: InboxComposerDraftState = {
         ...baseDraft,
-        ...refreshedRecipients,
-        ServerAudienceHash: result.AudienceHash ?? null,
+        ServerAudienceHash: canInstallRefusalHashDirectly ? (result.AudienceHash ?? null) : null,
         ExternalAcknowledged: false,
-        ServerRequiresExternalConfirmation: true,
+        ServerRequiresExternalConfirmation:
+          serverDemandsExternalAck || Boolean(baseDraft.ServerRequiresExternalConfirmation),
+        // R5-H9: Block hashless chat retries after an audience refusal until a fresh verified
+        // server preview supplies both refreshed participants and a matching AudienceHash!
+        ServerRequiresAudienceVerification:
+          isChatReply ? true : Boolean(baseDraft.ServerRequiresAudienceVerification),
       };
-      this.draftsByThread.set(targetKey, updatedDraft);
+      const provisionalValidation = this.validateDraft(provisionalDraft);
+      this.draftsByThread.set(targetKey, provisionalDraft);
       if (stillActive) {
-        this.draft = updatedDraft;
-        if (isChat && this.options.Thread) {
-          this.staleRecipientsByThread.delete(targetKey);
-          this.draftSourceKeyByThread.set(
+        this.draft = provisionalDraft;
+        if (willAsyncRefresh) {
+          // Record pending refusal refresh BEFORE invoking async preview so navigating away
+          // mid-refresh triggers recovery upon return (R3-M4).
+          this.pendingRefusalRefreshByThread.set(targetKey, {
+            ErrorMessage: errMsg,
+            ServerDemandsExternalAck: serverDemandsExternalAck,
+          });
+          this.isPreviewingAudience = true;
+          this.setStatusNotice(`${errMsg} — refreshing recipients...`, 'audience');
+          this.Render();
+          this.restoreComposerFocusIfAppropriate(targetThreadId, true);
+          void this.refreshAudienceAfterSendRefusal(
+            targetThreadId,
             targetKey,
-            computeThreadReplySourceKey(
-              this.options.Thread,
-              this.options.CurrentUserAddress,
-              this.options.AccountAddress,
-            ),
+            provisionalDraft,
+            errMsg,
+            serverDemandsExternalAck,
           );
+        } else {
+          this.pendingRefusalRefreshByThread.delete(targetKey);
+          this.setStatusNotice(
+            isChatReply
+              ? `${errMsg} — unable to refresh updated chat participants.`
+              : provisionalValidation.RequiresExternalAck
+                ? `${errMsg} — check Confirm external send and click Send again.`
+                : `${errMsg} — review recipients and click Send again.`,
+            'audience',
+          );
+          this.Render();
+          this.restoreComposerFocusIfAppropriate(targetThreadId, true);
         }
-        this.statusNotice = `${result.ErrorMessage ?? 'Please confirm the verified audience'} — check Confirm external send and click Send again.`;
-        this.Render();
-        this.restoreComposerFocusIfAppropriate(targetThreadId, true);
-        if (
-          this.options.OnPreviewAudience &&
-          ![...updatedDraft.To, ...updatedDraft.CC, ...updatedDraft.BCC].some((r) => r.IsExternal)
-        ) {
-          void this.refreshAudiencePreview();
-        }
+      } else if (isDeferredChatRefresh) {
+        this.pendingRefusalRefreshByThread.set(targetKey, {
+          ErrorMessage: errMsg,
+          ServerDemandsExternalAck: serverDemandsExternalAck,
+        });
       } else if (capturedSourceKey !== null) {
-        // Thread is inactive while external refusal arrived: restore pre-send source key so
-        // switching back reconciles against the latest participants and displays the warning.
         this.draftSourceKeyByThread.set(targetKey, capturedSourceKey);
       }
       return;
@@ -2351,12 +3088,166 @@ export class MJInboxComposerController {
     this.restoreOptimisticallyClearedChatDraft(targetThreadId, targetKey, capturedDraft, isChat);
     this.reconcileRestoredChatDraftIfActive(targetThreadId, capturedSourceKey);
     if (stillActive) {
-      this.statusNotice = result.ErrorMessage ?? 'Send failed.';
+      this.setStatusNotice(result.ErrorMessage ?? 'Send failed.', 'general');
       this.Render();
       this.restoreComposerFocusIfAppropriate(
         targetThreadId,
         Boolean(this.draft?.BodyPlainText.trim()),
       );
+    }
+  }
+
+  private markActiveRecipientsEdited(): void {
+    const activeKey = (this.draft?.ThreadID ?? this.lastThreadId)?.toLowerCase() ?? null;
+    if (activeKey) {
+      this.userEditedRecipientsByThread.add(activeKey);
+      this.pendingRefusalRefreshByThread.delete(activeKey);
+    }
+    this.invalidatePendingPreviews(true);
+  }
+
+  private invalidatePendingPreviews(clearAudienceNotice: boolean = false): void {
+    const wasPreviewing = this.isPreviewingAudience;
+    const activeKey = (this.draft?.ThreadID ?? this.lastThreadId)?.toLowerCase() ?? null;
+    if (activeKey) {
+      this.nextPreviewSeq(activeKey);
+    }
+    this.isPreviewingAudience = false;
+    if (
+      clearAudienceNotice &&
+      (wasPreviewing ||
+        this.statusNoticeKind === 'audience' ||
+        (this.statusNotice !== null && /refreshing recipients/i.test(this.statusNotice)))
+    ) {
+      this.setStatusNotice(null);
+    }
+  }
+
+  private async refreshAudienceAfterSendRefusal(
+    targetThreadId: string,
+    targetKey: string,
+    baseDraft: InboxComposerDraftState,
+    errorMessage: string,
+    serverDemandsExternalAck: boolean,
+  ): Promise<void> {
+    if (!this.options.OnPreviewAudience) return;
+    const seq = this.nextPreviewSeq(targetKey);
+    const isChatReply = Boolean(baseDraft.IsChatReply && baseDraft.Mode !== 'forward');
+    const allRecipients = isChatReply ? [] : this.normalizeRecipientsForPreview(baseDraft);
+    if (allRecipients.length === 0 && !isChatReply) {
+      this.isPreviewingAudience = false;
+      if (this.isThreadActive(targetThreadId)) {
+        this.setStatusNotice(
+          `${errorMessage} — unable to refresh recipients; please verify and try again.`,
+          'audience',
+        );
+        this.Render();
+      }
+      return;
+    }
+
+    const messageKind =
+      baseDraft.Mode === 'replyAll'
+        ? 'Reply All'
+        : baseDraft.Mode === 'forward'
+          ? 'Forward'
+          : 'Reply';
+    const sourceDraftId = this.resolveSourceDraftIdForDraft(baseDraft);
+    this.isPreviewingAudience = true;
+    try {
+      const res = await this.options.OnPreviewAudience({
+        AccountID: baseDraft.AccountID,
+        ThreadID: targetThreadId,
+        ...(sourceDraftId ? { DraftMessageID: sourceDraftId } : {}),
+        MessageKind: messageKind,
+        Recipients: isChatReply ? [] : allRecipients,
+      });
+      if (this.isDestroyed || !this.isLatestPreviewSeq(targetKey, seq)) return;
+
+      const stillActive = this.isThreadActive(targetThreadId);
+      const currentDraft = stillActive
+        ? (this.draft ?? baseDraft)
+        : (this.draftsByThread.get(targetKey) ?? baseDraft);
+      if (!InboxIdsEqual(currentDraft.ThreadID, targetThreadId) || currentDraft.Mode !== baseDraft.Mode) {
+        return;
+      }
+
+      if (!res.Success) {
+        if (stillActive) {
+          this.setStatusNotice(
+            `${errorMessage} — unable to refresh recipients; please try again.`,
+            'audience',
+          );
+        }
+        return;
+      }
+
+      const usableHash =
+        res.AudienceHash && res.AudienceHash.trim().length > 0 ? res.AudienceHash.trim() : null;
+      const applied = this.applyPreviewResultToDraft(
+        {
+          ...currentDraft,
+          ExternalAcknowledged: false,
+        },
+        res,
+        serverDemandsExternalAck,
+      );
+      if (!applied.Valid) {
+        if (stillActive) {
+          this.setStatusNotice(
+            `${errorMessage} — unable to verify updated recipients; please try again.`,
+            'audience',
+          );
+        }
+        return;
+      }
+      const refreshed = applied.Draft;
+      refreshed.ServerAudienceHash = usableHash;
+      refreshed.ServerRequiresAudienceVerification = usableHash
+        ? false
+        : Boolean(currentDraft.ServerRequiresAudienceVerification);
+      const nextValidation = this.validateDraft(refreshed);
+      this.draftsByThread.set(targetKey, refreshed);
+      if (usableHash) {
+        this.pendingRefusalRefreshByThread.delete(targetKey);
+      }
+      if (stillActive) {
+        this.draft = refreshed;
+        if (nextValidation.RequiresExternalAck && usableHash) {
+          this.setStatusNotice(
+            `${errorMessage} — check Confirm external send and click Send again.`,
+            'audience',
+          );
+        } else if (usableHash) {
+          this.setStatusNotice(
+            `${errorMessage} — audience refreshed; review recipients and click Send again.`,
+            'audience',
+          );
+        } else {
+          this.setStatusNotice(
+            `${errorMessage} — unable to verify updated recipients; please try again.`,
+            'audience',
+          );
+        }
+      }
+    } catch {
+      if (
+        !this.isDestroyed &&
+        this.isLatestPreviewSeq(targetKey, seq) &&
+        this.isThreadActive(targetThreadId)
+      ) {
+        this.setStatusNotice(
+          `${errorMessage} — unable to refresh recipients; please try again.`,
+          'audience',
+        );
+      }
+    } finally {
+      if (!this.isDestroyed && this.isLatestPreviewSeq(targetKey, seq)) {
+        this.isPreviewingAudience = false;
+        if (this.isThreadActive(targetThreadId)) {
+          this.Render();
+        }
+      }
     }
   }
 }

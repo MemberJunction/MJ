@@ -212,4 +212,120 @@ describe('SQLServerDataProvider - per-pool view column order cache', () => {
     await rwAfter.provider.loadViewColumnOrderCache();
     expect(rwAfter.executeSpy).not.toHaveBeenCalled();
   });
+
+  it('does not populate resolved view-column-order cache when an in-flight scan was invalidated before resolving (dbKey and pool)', async () => {
+    const dbPool = { config: { server: 'sql.stale.test', port: 1433, database: 'MJStaleTest', user: 'u1' } };
+    const plainPool = {};
+    SQLServerDataProvider.InvalidateViewColumnOrderCache(dbPool as object as sql.ConnectionPool);
+    SQLServerDataProvider.InvalidateViewColumnOrderCache(plainPool as object as sql.ConnectionPool);
+
+    let resolveDbScan!: (rows: ViewColumnRow[]) => void;
+    const dbScanDeferred = new Promise<ViewColumnRow[]>((resolve) => {
+      resolveDbScan = resolve;
+    });
+    let resolvePlainScan!: (rows: ViewColumnRow[]) => void;
+    const plainScanDeferred = new Promise<ViewColumnRow[]>((resolve) => {
+      resolvePlainScan = resolve;
+    });
+
+    const dbWorkerA = makeProvider(dbPool, () => dbScanDeferred);
+    const plainWorkerA = makeProvider(plainPool, () => plainScanDeferred);
+
+    const loadDbA = dbWorkerA.provider.loadViewColumnOrderCache();
+    const loadPlainA = plainWorkerA.provider.loadViewColumnOrderCache();
+
+    // Invalidate both caches while the earlier scans are still in flight.
+    SQLServerDataProvider.InvalidateViewColumnOrderCache(dbPool as object as sql.ConnectionPool);
+    SQLServerDataProvider.InvalidateViewColumnOrderCache(plainPool as object as sql.ConnectionPool);
+
+    // Resolve stale v1 scans after invalidation.
+    resolveDbScan([{ SchemaName: '__mj', ViewName: 'vwUsers', ColumnName: 'StaleCol' }]);
+    resolvePlainScan([{ SchemaName: '__mj', ViewName: 'vwUsers', ColumnName: 'StaleCol' }]);
+    await Promise.all([loadDbA, loadPlainA]);
+
+    const resolvedByDbKey = (SQLServerDataProvider as unknown as {
+      _resolvedViewColumnOrderByDbKey: Map<string, Map<string, string[]>>;
+      _resolvedViewColumnOrderByPool: WeakMap<sql.ConnectionPool, Map<string, string[]>>;
+      viewColumnOrderDbKey(pool: sql.ConnectionPool): string | null;
+    });
+    const dbKey = resolvedByDbKey.viewColumnOrderDbKey(dbPool as object as sql.ConnectionPool)!;
+    expect(resolvedByDbKey._resolvedViewColumnOrderByDbKey.get(dbKey)).toBeUndefined();
+    expect(resolvedByDbKey._resolvedViewColumnOrderByPool.get(plainPool as sql.ConnectionPool)).toBeUndefined();
+  });
+
+  it('does not overwrite a fresh post-invalidation view-column-order scan when an older scan resolves late', async () => {
+    const dbPool = { config: { server: 'sql.stale2.test', port: 1433, database: 'MJStaleTest2', user: 'u1' } };
+    SQLServerDataProvider.InvalidateViewColumnOrderCache(dbPool as object as sql.ConnectionPool);
+
+    let resolveOldScan!: (rows: ViewColumnRow[]) => void;
+    const oldScanDeferred = new Promise<ViewColumnRow[]>((resolve) => {
+      resolveOldScan = resolve;
+    });
+    const workerA = makeProvider(dbPool, () => oldScanDeferred);
+    const loadA = workerA.provider.loadViewColumnOrderCache();
+
+    SQLServerDataProvider.InvalidateViewColumnOrderCache(dbPool as object as sql.ConnectionPool);
+
+    // Worker B starts and completes a fresh v2 scan while Worker A is still pending.
+    const workerB = makeProvider(dbPool, [{ SchemaName: '__mj', ViewName: 'vwUsers', ColumnName: 'FreshCol' }]);
+    await workerB.provider.loadViewColumnOrderCache();
+
+    // Now Worker A resolves late with stale v1 columns.
+    resolveOldScan([{ SchemaName: '__mj', ViewName: 'vwUsers', ColumnName: 'StaleCol' }]);
+    await loadA;
+
+    const internals = (SQLServerDataProvider as unknown as {
+      _resolvedViewColumnOrderByDbKey: Map<string, Map<string, string[]>>;
+      viewColumnOrderDbKey(pool: sql.ConnectionPool): string | null;
+    });
+    const dbKey = internals.viewColumnOrderDbKey(dbPool as object as sql.ConnectionPool)!;
+    expect(internals._resolvedViewColumnOrderByDbKey.get(dbKey)?.get('__mj.vwusers')).toEqual(['FreshCol']);
+  });
+
+  it('does not populate or overwrite resolved MSTVF capability cache when an in-flight probe was invalidated', async () => {
+    const dbPool = { config: { server: 'sql.mstvf.test', port: 1433, database: 'MJMstvfTest', user: 'u1' } };
+    const plainPool = {};
+    SQLServerDataProvider.InvalidateViewColumnOrderCache(dbPool as object as sql.ConnectionPool);
+    SQLServerDataProvider.InvalidateViewColumnOrderCache(plainPool as object as sql.ConnectionPool);
+
+    type MstvfSurface = ProviderTestSurface & {
+      loadMstvfCapabilityCache(): Promise<void>;
+    };
+
+    let resolveDbProbe!: (rows: Array<{ CanBypassOrOwner: number; HasSelect: number }>) => void;
+    const dbProbeDeferred = new Promise<Array<{ CanBypassOrOwner: number; HasSelect: number }>>((resolve) => {
+      resolveDbProbe = resolve;
+    });
+    let resolvePlainProbe!: (rows: Array<{ CanBypassOrOwner: number; HasSelect: number }>) => void;
+    const plainProbeDeferred = new Promise<Array<{ CanBypassOrOwner: number; HasSelect: number }>>((resolve) => {
+      resolvePlainProbe = resolve;
+    });
+
+    const dbProvider = new SQLServerDataProvider() as unknown as MstvfSurface;
+    dbProvider._pool = dbPool as object as sql.ConnectionPool;
+    dbProvider.ExecuteSQL = vi.fn(() => dbProbeDeferred);
+
+    const plainProvider = new SQLServerDataProvider() as unknown as MstvfSurface;
+    plainProvider._pool = plainPool as sql.ConnectionPool;
+    plainProvider.ExecuteSQL = vi.fn(() => plainProbeDeferred);
+
+    const loadDb = dbProvider.loadMstvfCapabilityCache();
+    const loadPlain = plainProvider.loadMstvfCapabilityCache();
+
+    SQLServerDataProvider.InvalidateViewColumnOrderCache(dbPool as object as sql.ConnectionPool);
+    SQLServerDataProvider.InvalidateViewColumnOrderCache(plainPool as object as sql.ConnectionPool);
+
+    resolveDbProbe([{ CanBypassOrOwner: 1, HasSelect: 1 }]);
+    resolvePlainProbe([{ CanBypassOrOwner: 1, HasSelect: 1 }]);
+    await Promise.all([loadDb, loadPlain]);
+
+    const internals = (SQLServerDataProvider as unknown as {
+      _resolvedMstvfCapabilityByDbKey: Map<string, unknown>;
+      _resolvedMstvfCapabilityByPool: WeakMap<sql.ConnectionPool, unknown>;
+      viewColumnOrderDbKey(pool: sql.ConnectionPool): string | null;
+    });
+    const dbKey = `${internals.viewColumnOrderDbKey(dbPool as object as sql.ConnectionPool)!}#__mj`;
+    expect(internals._resolvedMstvfCapabilityByDbKey.get(dbKey)).toBeUndefined();
+    expect(internals._resolvedMstvfCapabilityByPool.get(plainPool as sql.ConnectionPool)).toBeUndefined();
+  });
 });

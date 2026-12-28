@@ -396,6 +396,12 @@ export interface BaseViewGenerationContext {
     rootFieldsSelect: string;
     /** Root ID JOIN clauses (for recursive FKs) */
     rootJoins: string;
+    /**
+     * Newly discovered physical base-table columns not yet present in stale `entity.Fields`
+     * metadata (e.g. during early base-view regeneration right after `ALTER TABLE ADD COLUMN`
+     * when `baseViewExcludedFields` forces explicit column enumeration).
+     */
+    extraBaseTableColumns?: readonly string[];
 }
 
 /**
@@ -733,19 +739,38 @@ export abstract class CodeGenDatabaseProvider {
      * view's own joined columns and are appended by the caller from
      * {@link BaseViewGenerationContext}; including them here would project them twice.
      */
-    protected baseTableSelectList(entity: EntityInfo, alias: string, excludedFieldNames: ReadonlySet<string>): string {
+    protected baseTableSelectList(
+        entity: EntityInfo,
+        alias: string,
+        excludedFieldNames: ReadonlySet<string>,
+        extraBaseTableColumns?: readonly string[]
+    ): string {
         if (excludedFieldNames.size === 0) {
             return `${alias}.*`;
         }
+        // Include both regular physical columns (!IsVirtual) and stored/computed base-table columns
+        // (IsComputed — PostgreSQL marks STORED generated columns both IsVirtual and IsComputed).
+        // View-only joined virtual fields (IsVirtual && !IsComputed) are appended by the caller.
         const columns = entity.Fields
-            .filter((f) => !f.IsVirtual && !excludedFieldNames.has(f.Name.trim().toLowerCase()))
-            .sort((a, b) => a.Sequence - b.Sequence);
+            .filter((f) => (!f.IsVirtual || f.IsComputed) && !excludedFieldNames.has(f.Name.trim().toLowerCase()))
+            .sort((a, b) => a.Sequence - b.Sequence)
+            .map((f) => f.Name);
+        if (extraBaseTableColumns && extraBaseTableColumns.length > 0) {
+            const knownLower = new Set(columns.map((c) => c.trim().toLowerCase()));
+            for (const extra of extraBaseTableColumns) {
+                const lower = extra.trim().toLowerCase();
+                if (lower && !knownLower.has(lower) && !excludedFieldNames.has(lower)) {
+                    columns.push(extra);
+                    knownLower.add(lower);
+                }
+            }
+        }
         // An exclusion that would leave nothing to select is a misconfiguration, not an instruction:
         // a zero-column view will not create. Fall back to the star and let the run continue.
         if (columns.length === 0) {
             return `${alias}.*`;
         }
-        return columns.map((f) => `${alias}.${this.Dialect.QuoteIdentifier(f.Name)}`).join(',\n    ');
+        return columns.map((name) => `${alias}.${this.Dialect.QuoteIdentifier(name)}`).join(',\n    ');
     }
 
     /**
@@ -2103,6 +2128,17 @@ export abstract class CodeGenDatabaseProvider {
      * Result columns: FieldName, Type, Length, Precision, Scale, AllowsNull.
      */
     abstract getViewColumnsSQL(schema: string, viewName: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
+
+    /**
+     * Whether view column introspection ({@link getViewColumnsSQL}) accurately reports NOT NULL
+     * nullability for view columns.
+     * - SQL Server: `true` — `sys.columns.is_nullable` derives view-column nullability from underlying columns/expressions.
+     * - PostgreSQL: `false` — `pg_attribute.attnotnull` is ALWAYS `false` on views, so CodeGen must not
+     *   clobber authored non-null virtual entity fields (or PKs) to `AllowsNull = true`.
+     */
+    get ViewColumnsReportNullability(): boolean {
+        return true;
+    }
 
     // ─── METADATA MANAGEMENT: TYPE SYSTEM ────────────────────────────
 

@@ -1008,6 +1008,8 @@ export interface InboxThreadModel extends InboxRecordSources {
   MentionsCurrentUser: boolean;
   SnoozedUntil?: string | null;
   AudienceHash?: string | null;
+  /** Caller-visible authoritative recipient roster bound to {@link AudienceHash} when returned by `Inbox.GetThread`. */
+  AudienceRecipients?: InboxParticipantModel[] | null;
   Tags: string[];
   TriagePriority?: 'Urgent' | 'High' | 'Normal' | 'Low' | null;
   TriageCategoryName?: string | null;
@@ -1303,6 +1305,8 @@ export interface InboxEffectiveGovernanceState {
 export interface InboxAudiencePreviewRequest {
   AccountID?: string;
   ThreadID?: string | null;
+  /** Optional saved draft message ID so preview preserves explicit additions stored in draft metadata (e.g. MJ Collaboration). */
+  DraftMessageID?: string | null;
   MessageKind: 'Original' | 'Reply' | 'Reply All' | 'Forward';
   Recipients: InboxParticipantModel[];
 }
@@ -1434,6 +1438,8 @@ export interface InboxSendDraftSubmission {
   /** Server-issued HMAC AudienceHash (never client-computed). */
   ExpectedAudienceHash?: string | null;
   ExternalAcknowledged: boolean;
+  /** True when sending an implicit-audience conversation reply draft (Teams, Slack, MJ Collaboration). */
+  IsChatReply?: boolean;
 }
 
 /** Attach-to-Record submission payload. */

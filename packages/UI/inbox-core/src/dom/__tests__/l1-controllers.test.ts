@@ -5,6 +5,7 @@ import {
   IsExternalSendConfirmationError,
   IsRealInboxMessage,
   type InboxAttachSubmission,
+  type InboxThreadModel,
   type InboxWorkspaceData,
 } from '../../index.js';
 import {
@@ -2169,11 +2170,9 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
       const snapAfterBob = raCtrl.GetDraftSnapshot()!;
       expect(snapAfterBob.To.map((r) => r.Address)).toEqual(['bob@client.io']);
-      expect(snapAfterBob.CC.map((r) => r.Address)).toEqual([
-        'carol@acme.internal',
-        'alice@partner.org',
-        'dave@acme.internal',
-      ]);
+      // R4-H13: Reply All derives strictly from Bob's eligible anchor message (never unioning
+      // dropped/historical thread.Participants like alice/dave who may have been removed or BCC'd).
+      expect(snapAfterBob.CC.map((r) => r.Address)).toEqual(['carol@acme.internal']);
       expect(snapAfterBob.ExternalAcknowledged).toBe(false);
       expect(snapAfterBob.ServerAudienceHash).toBe('hmac-replyall-bob-full');
 
@@ -2199,8 +2198,6 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(raSent.Recipients.map((r: { Address: string; Role?: string }) => `${r.Role}:${r.Address}`)).toEqual([
         'To:bob@client.io',
         'CC:carol@acme.internal',
-        'CC:alice@partner.org',
-        'CC:dave@acme.internal',
       ]);
       expect(raSent.ExpectedAudienceHash).toBe('hmac-replyall-bob-full');
     } finally {
@@ -6379,7 +6376,8 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
       sendBtn.click();
       await flushMicrotasks();
       expect(sendReplySpy).toHaveBeenCalledTimes(1);
-      expect(sendReplySpy.mock.calls[0]![0].ExternalAcknowledged).toBe(true);
+      // R3-H4: Client accurately submits ExternalAcknowledged=false when no confirmation checkbox was shown/checked.
+      expect(sendReplySpy.mock.calls[0]![0].ExternalAcknowledged).toBe(false);
 
       // 4. Settings -> Display & Layout lets user toggle External Confirmation ON and configure Undo Send Delay
       settingsBtn.click();
@@ -7327,5 +7325,1787 @@ describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto
     expect(modalErrText).toContain('ChatMessage.Send');
     expect(modalErrText).not.toContain('Acknowledge external audience');
     modal.Destroy();
+  });
+
+  it('Teams/Slack chat reply pre-fetches AudienceHash when unhydrated, renders Confirm external send on external guests, and recovers cleanly from TOCTOU participant changes', async () => {
+    const data = createFixtureData();
+    const teamsThread: InboxThreadModel = {
+      ...data.Threads[0]!,
+      ID: 'thr-teams-toctou',
+      ChannelDisplayName: 'Teams',
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      ChannelShape: 'Conversation',
+      SourceChannelKind: 'Teams',
+      Subject: 'Product Launch Chat',
+      Participants: [{ Name: 'Marco Bellini', Address: 'marco@acme.internal', IsExternal: false }],
+      AudienceHash: null,
+      IsExternalAudience: false,
+      Messages: [
+        {
+          ...data.Threads[0]!.Messages[0]!,
+          ID: 'msg-teams-1',
+          ThreadID: 'thr-teams-toctou',
+          SourceChannelKind: 'Teams',
+          SenderName: 'Marco Bellini',
+          SenderAddress: 'marco@acme.internal',
+          Recipients: [],
+        },
+      ],
+    };
+
+    const host = document.createElement('div');
+    const previewSpy = vi
+      .fn()
+      // 1st call: pre-send preview on unhydrated chat reply (empty To) -> internal colleague only
+      .mockResolvedValueOnce({
+        Success: true,
+        Recipients: [{ Name: 'Marco Bellini', Address: 'marco@acme.internal', Role: 'To' as const, IsExternal: false }],
+        HasExternalRecipient: false,
+        AudienceHash: 'hmac-teams-t0-internal',
+      })
+      // 2nd call: post-TOCTOU refusal preview -> new external guest joined the Teams chat!
+      .mockResolvedValueOnce({
+        Success: true,
+        Recipients: [
+          { Name: 'Marco Bellini', Address: 'marco@acme.internal', Role: 'To' as const, IsExternal: false },
+          { Name: 'Vendor Guest', Address: 'guest@partner.io', Role: 'To' as const, IsExternal: true },
+        ],
+        HasExternalRecipient: true,
+        AudienceHash: 'hmac-teams-t1-external',
+      });
+
+    const sendSpy = vi
+      .fn()
+      // 1st send: true TOCTOU refusal because Vendor Guest joined between t0 and t1
+      .mockResolvedValueOnce({
+        Success: false,
+        OutboxState: 'None' as const,
+        AudienceHash: 'hmac-teams-t1-external',
+        ErrorMessage: 'Audience changed since preview (AudienceHash TOCTOU check failed). Please re-review recipients.',
+      })
+      // 2nd send: after user checks Confirm external send, succeeds with fresh hash!
+      .mockResolvedValueOnce({
+        Success: true,
+        ThreadID: 'thr-teams-toctou',
+        MessageID: 'msg-teams-sent-1',
+        OutboxState: 'Sent' as const,
+        AudienceHash: 'hmac-teams-t1-external',
+      });
+
+    const composer = new MJInboxComposerController({
+      Thread: teamsThread,
+      Governance: data.Governance,
+      CurrentUserAddress: 'alex@acme.internal',
+      AccountAddress: 'alex@acme.internal',
+      OnPreviewAudience: previewSpy,
+      OnSendReply: sendSpy,
+    });
+    composer.Mount(host);
+
+    // Chat reply renders chat-native header and no To: editor
+    expect(host.querySelector('[data-testid="inbox-chat-composer-header"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="inbox-composer-to-input"]')).toBeNull();
+    expect(host.querySelector('[data-testid="inbox-external-ack-checkbox"]')).toBeNull();
+
+    composer.SetDraftBody('Sharing the latest roadmap deck.');
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+
+    // Pre-send preview ran with Recipients: [] for unhydrated chat thread, then send used t0 hash
+    expect(previewSpy).toHaveBeenCalledTimes(2);
+    expect(previewSpy.mock.calls[0]![0]).toMatchObject({
+      ThreadID: 'thr-teams-toctou',
+      MessageKind: 'Reply',
+      Recipients: [],
+    });
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    expect(sendSpy.mock.calls[0]![0]).toMatchObject({
+      ThreadID: 'thr-teams-toctou',
+      Recipients: [],
+      ExpectedAudienceHash: 'hmac-teams-t0-internal',
+    });
+
+    // After TOCTOU refusal + automatic audience refresh, the Confirm external send checkbox MUST appear!
+    const ackCheckbox = host.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]');
+    expect(ackCheckbox).not.toBeNull();
+    expect(ackCheckbox!.checked).toBe(false);
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.disabled).toBe(true);
+    expect(host.querySelector('[data-testid="inbox-composer-status"]')?.textContent).toContain('Confirm external send');
+
+    // Checking Confirm external send enables Send and submits the fresh t1 hash + ExternalAcknowledged: true
+    ackCheckbox!.checked = true;
+    ackCheckbox!.dispatchEvent(new Event('change'));
+    const sendBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!;
+    expect(sendBtn.disabled).toBe(false);
+    sendBtn.click();
+    await flushMicrotasks();
+
+    expect(sendSpy).toHaveBeenCalledTimes(2);
+    expect(sendSpy.mock.calls[1]![0]).toMatchObject({
+      ThreadID: 'thr-teams-toctou',
+      Recipients: [],
+      ExpectedAudienceHash: 'hmac-teams-t1-external',
+      ExternalAcknowledged: true,
+    });
+    expect(host.querySelector('[data-testid="inbox-composer-status"]')?.textContent).toContain('Reply sent.');
+    composer.Destroy();
+
+    // Subcase: Internal-only TOCTOU change (no external recipients) refreshes hash cleanly without demanding a nonexistent checkbox
+    const internalHost = document.createElement('div');
+    const slackThread: InboxThreadModel = {
+      ...teamsThread,
+      ID: 'thr-slack-toctou-internal',
+      ChannelDisplayName: 'Slack',
+      ChannelDriverClass: 'LocalJsonMultiSource',
+      SourceChannelKind: 'Slack',
+      Subject: '#eng-launch',
+      AudienceHash: 'hmac-slack-t0',
+    };
+    const slackPreviewSpy = vi.fn().mockResolvedValueOnce({
+      Success: true,
+      Recipients: [
+        { Name: 'Marco Bellini', Address: 'marco@acme.internal', Role: 'To' as const, IsExternal: false },
+        { Name: 'Nora Lin', Address: 'nora@acme.internal', Role: 'To' as const, IsExternal: false },
+      ],
+      HasExternalRecipient: false,
+      AudienceHash: 'hmac-slack-t1',
+    });
+    const slackSendSpy = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Success: false,
+        OutboxState: 'None' as const,
+        AudienceHash: 'hmac-slack-t1',
+        ErrorMessage: 'Audience changed since preview (AudienceHash TOCTOU check failed). Please re-review recipients.',
+      })
+      .mockResolvedValueOnce({
+        Success: true,
+        ThreadID: 'thr-slack-toctou-internal',
+        MessageID: 'msg-slack-sent-1',
+        OutboxState: 'Sent' as const,
+        AudienceHash: 'hmac-slack-t1',
+      });
+
+    const slackComposer = new MJInboxComposerController({
+      Thread: slackThread,
+      Governance: data.Governance,
+      CurrentUserAddress: 'alex@acme.internal',
+      AccountAddress: 'alex@acme.internal',
+      OnPreviewAudience: slackPreviewSpy,
+      OnSendReply: slackSendSpy,
+    });
+    slackComposer.Mount(internalHost);
+    slackComposer.SetDraftBody('Deploying build 42.');
+    internalHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+
+    const slackNotice = internalHost.querySelector('[data-testid="inbox-composer-status"]')?.textContent ?? '';
+    expect(slackNotice).toContain('audience refreshed');
+    expect(slackNotice).not.toContain('Confirm external send');
+    expect(internalHost.querySelector('[data-testid="inbox-external-ack-checkbox"]')).toBeNull();
+    const slackRetryBtn = internalHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!;
+    expect(slackRetryBtn.disabled).toBe(false);
+    slackRetryBtn.click();
+    await flushMicrotasks();
+
+    expect(slackSendSpy).toHaveBeenCalledTimes(2);
+    expect(slackSendSpy.mock.calls[1]![0].ExpectedAudienceHash).toBe('hmac-slack-t1');
+    slackComposer.Destroy();
+  });
+
+  it('Astra Round 1 regressions (H1, H2, M8-M15, L4): reopened UUID chat drafts, preview race invalidation, chat header updates, modal session isolation, and missing-hash vs ExternalAcknowledged distinction', async () => {
+    const data = createFixtureData();
+    const uuidId = '65000000-0000-4000-8000-000000000001';
+    const uuidId2 = '65000000-0000-4000-8000-000000000002';
+
+    // H1: Reopening a Teams draft with a UUID-only participant keeps IsChatReply=true so Send is enabled!
+    const chris = { Name: 'Chris', Address: uuidId, IsExternal: false };
+    const teamsThread: InboxThreadModel = {
+      ...data.Threads[0]!,
+      ID: 'thr-teams-h1',
+      ChannelDisplayName: 'Teams',
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      ChannelShape: 'Conversation',
+      SourceChannelKind: 'Teams',
+      Subject: 'Design Sync',
+      IsExternalAudience: false,
+      AudienceHash: 'hmac-teams-h1',
+      Participants: [{ Name: 'Chris', Address: '', ExternalUserID: uuidId, IsExternal: false }],
+      Messages: [
+        {
+          ...data.Threads[0]!.Messages[0]!,
+          ID: 'msg-in-h1',
+          ThreadID: 'thr-teams-h1',
+          SourceChannelKind: 'Teams',
+          SenderName: 'Chris',
+          SenderAddress: '',
+          Recipients: [],
+          IsExternalAudience: false,
+        },
+        {
+          ...data.Threads[0]!.Messages[0]!,
+          ID: 'dr1',
+          ThreadID: 'thr-teams-h1',
+          Direction: 'Outbound',
+          MessageKind: 'Reply',
+          SourceChannelKind: 'Teams',
+          IsDraft: true,
+          OutboxState: 'None',
+          Recipients: [chris],
+          BodyPlainText: 'Saved Teams draft',
+          IsExternalAudience: false,
+        },
+      ],
+    };
+    const ws = new MJInboxWorkspaceController({
+      Data: { ...data, Threads: [teamsThread], InitialThreadID: teamsThread.ID },
+    });
+    const pane = document.createElement('div');
+    ws.Mount(pane);
+    try {
+      pane.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-edit-dr1"]')!.click();
+      await flushMicrotasks();
+      expect(
+        pane.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.disabled,
+      ).toBe(false);
+    } finally {
+      ws.Destroy();
+    }
+
+    // H2: Removing the last email recipient invalidates an in-flight refusal refresh preview
+    let resolveDelayedPreview!: () => void;
+    const delayedPreviewGate = new Promise<void>((resolve) => {
+      resolveDelayedPreview = resolve;
+    });
+    const h2Host = document.createElement('div');
+    const h2PreviewSpy = vi.fn().mockImplementationOnce(async () => {
+      await delayedPreviewGate;
+      return {
+        Success: true,
+        Recipients: data.Threads[0]!.Participants,
+        HasExternalRecipient: true,
+        AudienceHash: 'hmac-stale-refresh',
+      };
+    });
+    const h2SendSpy = vi.fn().mockResolvedValueOnce({
+      Success: false,
+      OutboxState: 'None' as const,
+      AudienceHash: 'hmac-stale-refresh',
+      ErrorMessage: 'Audience changed since preview',
+    });
+    const h2Composer = new MJInboxComposerController({
+      Thread: data.Threads[0]!,
+      Governance: data.Governance,
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      AccountAddress: 'claire@cheese-federation.org',
+      OnPreviewAudience: h2PreviewSpy,
+      OnSendReply: h2SendSpy,
+    });
+    h2Composer.Mount(h2Host);
+    h2Composer.SetDraftBody('Hello');
+    const h2Ack = h2Host.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+    h2Ack.checked = true;
+    h2Ack.dispatchEvent(new Event('change'));
+    h2Host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    // M9: While refresh is still pending, composer MUST NOT claim "Verified recipients" or "audience refreshed"
+    expect(h2Host.querySelector('[data-testid="inbox-composer-status"]')?.textContent).toContain('refreshing');
+    expect(h2Composer.GetDraftSnapshot()?.ServerAudienceHash).toBeNull();
+    // Remove last recipient while preview is in flight -> invalidates pending preview
+    h2Host.querySelector<HTMLButtonElement>('.mj-inbox-recipient-chip-remove')!.click();
+    expect(h2Composer.GetDraftSnapshot()!.To).toHaveLength(0);
+    resolveDelayedPreview();
+    await flushMicrotasks();
+    expect(h2Composer.GetDraftSnapshot()!.To).toHaveLength(0);
+    h2Composer.Destroy();
+
+    // M8 + M10 + M11 + R2-L5 + R2-M6: Late preview cannot overwrite successful send; chat header stays updated after successful retry; UUID-only swap detected
+    let resolveLateRefresh!: () => void;
+    const lateRefreshGate = new Promise<void>((resolve) => {
+      resolveLateRefresh = resolve;
+    });
+    const chatHost = document.createElement('div');
+    const chatPreviewSpy = vi
+      .fn()
+      .mockImplementationOnce(async () => ({
+        Success: true,
+        Recipients: [
+          { Name: 'Sam', Address: 'sam@cheese-federation.org', Role: 'To' as const, IsExternal: false },
+          { Name: 'Sue', Address: 'sue@cheese-federation.org', Role: 'To' as const, IsExternal: false },
+        ],
+        HasExternalRecipient: false,
+        AudienceHash: 'hmac-sam-sue',
+      }))
+      .mockImplementationOnce(async () => {
+        await lateRefreshGate;
+        return {
+          Success: true,
+          Recipients: [{ Name: 'Old', Address: 'old@cheese-federation.org', Role: 'To' as const, IsExternal: false }],
+          HasExternalRecipient: false,
+          AudienceHash: 'hmac-late-stale',
+        };
+      })
+      .mockImplementationOnce(async () => ({
+        Success: true,
+        Recipients: [
+          { Name: 'Sam', Address: 'sam@cheese-federation.org', Role: 'To' as const, IsExternal: false },
+          { Name: 'Sue', Address: 'sue@cheese-federation.org', Role: 'To' as const, IsExternal: false },
+        ],
+        HasExternalRecipient: false,
+        AudienceHash: 'hmac-sam-sue-retry',
+      }));
+    const chatSendSpy = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Success: false,
+        OutboxState: 'None' as const,
+        AudienceHash: 'hmac-sam-sue',
+        ErrorMessage: 'Audience changed since preview',
+      })
+      .mockResolvedValueOnce({
+        Success: false,
+        OutboxState: 'None' as const,
+        AudienceHash: 'hmac-mid',
+        ErrorMessage: 'Audience changed since preview',
+      })
+      .mockResolvedValueOnce({
+        Success: true,
+        ThreadID: 'thr-teams-h1',
+        MessageID: 'sent-m8',
+        OutboxState: 'Sent' as const,
+        AudienceHash: 'hmac-sam-sue-retry',
+      });
+    const chatComposer = new MJInboxComposerController({
+      Thread: {
+        ...teamsThread,
+        Participants: [{ Name: 'Sam', Address: 'sam@cheese-federation.org', IsExternal: false }],
+      },
+      Governance: data.Governance,
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      AccountAddress: 'claire@cheese-federation.org',
+      OnPreviewAudience: chatPreviewSpy,
+      OnSendReply: chatSendSpy,
+    });
+    chatComposer.Mount(chatHost);
+    chatComposer.SetDraftBody('First attempt');
+    chatHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    // M10: Header MUST display refreshed participant Sue!
+    expect(chatPreviewSpy).toHaveBeenCalledTimes(1);
+    expect(chatHost.querySelector('[data-testid="inbox-chat-composer-header"]')?.textContent).toContain('Sue');
+
+    // Trigger second refusal whose refresh stays pending while retry pre-fetches fresh hash and succeeds
+    chatHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(chatPreviewSpy).toHaveBeenCalledTimes(2);
+    chatHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(chatPreviewSpy).toHaveBeenCalledTimes(3);
+    expect(chatSendSpy).toHaveBeenCalledTimes(3);
+    expect(chatSendSpy.mock.calls[2]?.[0]?.ExpectedAudienceHash).toBe('hmac-sam-sue-retry');
+    expect(chatHost.querySelector('[data-testid="inbox-composer-status"]')?.textContent).toContain('Reply sent.');
+    // R2-M6: Successful retry retains refreshed chat participants & hash until newer hydration supersedes!
+    expect(chatHost.querySelector('[data-testid="inbox-chat-composer-header"]')?.textContent).toContain('Sue');
+    expect(chatComposer.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-sam-sue-retry');
+    resolveLateRefresh();
+    await flushMicrotasks();
+    expect(chatHost.querySelector('[data-testid="inbox-composer-status"]')?.textContent).toContain('Reply sent.');
+    expect(chatHost.querySelector('[data-testid="inbox-chat-composer-header"]')?.textContent).toContain('Sue');
+    expect(chatComposer.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-sam-sue-retry');
+
+    // M11: Swapping a UUID-only participant for a DIFFERENT UUID-only participant while typing triggers stale-recipients notice
+    const uuidThread1: InboxThreadModel = {
+      ...teamsThread,
+      ID: 'thr-uuid-swap',
+      Participants: [{ Name: 'Member A', Address: '', ExternalUserID: uuidId, IsExternal: false }],
+      AudienceHash: 'hmac-uuid-a',
+    };
+    chatComposer.Update({ Thread: uuidThread1 });
+    chatComposer.SetDraftBody('Drafting reply to Member A');
+    chatComposer.Update({
+      Thread: {
+        ...uuidThread1,
+        Participants: [{ Name: 'Member B', Address: '', ExternalUserID: uuidId2, IsExternal: false }],
+        AudienceHash: 'hmac-uuid-b',
+      },
+    });
+    expect(chatHost.querySelector('[data-testid="inbox-composer-recipients-changed"]')).not.toBeNull();
+    expect(chatComposer.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-uuid-a');
+    chatComposer.Destroy();
+
+    // L4: Missing-hash error with RequireExternalSendConfirm=false must NOT force external checkbox!
+    const l4Host = document.createElement('div');
+    const l4Composer = new MJInboxComposerController({
+      Thread: {
+        ...data.Threads[0]!,
+        AudienceHash: null,
+      },
+      Governance: {
+        EffectivePolicy: { ...data.Governance.EffectivePolicy, RequireExternalSendConfirm: false },
+        LockedByTier: {},
+        AppliedPolicyIDs: [],
+      },
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      AccountAddress: 'claire@cheese-federation.org',
+      OnSendReply: vi.fn().mockResolvedValueOnce({
+        Success: false,
+        OutboxState: 'None' as const,
+        AudienceHash: 'hmac-missing-hash-only',
+        ErrorMessage: 'External sends require ExpectedAudienceHash from thread/compose preview.',
+      }),
+    });
+    l4Composer.Mount(l4Host);
+    l4Composer.SetDraftBody('External note without confirm policy');
+    l4Host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(l4Host.querySelector('[data-testid="inbox-external-ack-checkbox"]')).toBeNull();
+    expect(l4Composer.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-missing-hash-only');
+    l4Composer.Destroy();
+
+    // M12 + M15: Compose modal applies connected account domain when InternalDomains is empty AND invalidates in-flight sends on account switch!
+    let finishAccountASend!: (val: {
+      Success: false;
+      OutboxState: 'None';
+      AudienceHash: string;
+      ErrorMessage: string;
+    }) => void;
+    const modalSendSpy = vi.fn(
+      () =>
+        new Promise<{
+          Success: false;
+          OutboxState: 'None';
+          AudienceHash: string;
+          ErrorMessage: string;
+        }>((resolve) => {
+          finishAccountASend = resolve;
+        }),
+    );
+    const modalHost = document.createElement('div');
+    const twoAccounts = [
+      { ...data.Accounts[0]!, ID: 'acct-a', AddressOrHandle: 'claire@cheese-federation.org' },
+      { ...data.Accounts[0]!, ID: 'acct-b', DisplayLabel: 'Second Work', AddressOrHandle: 'claire@other-corp.org' },
+    ];
+    const modal = new MJInboxComposeModalController({
+      IsOpen: true,
+      Accounts: twoAccounts,
+      RecipientCandidates: [],
+      Governance: {
+        EffectivePolicy: { ...data.Governance.EffectivePolicy, InternalDomains: [], RequireExternalSendConfirm: true },
+        LockedByTier: {},
+        AppliedPolicyIDs: [],
+      },
+      OnSendMessage: modalSendSpy,
+    });
+    modal.Mount(modalHost);
+    // M15: Same-domain colleague under acct-a ('cheese-federation.org') is internal even when org InternalDomains=[]!
+    const toEl = modalHost.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+    toEl.value = 'marco@cheese-federation.org';
+    toEl.dispatchEvent(new Event('input'));
+    toEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(modal.GetDraftSnapshot().To[0]?.IsExternal).toBe(false);
+    expect(modalHost.querySelector('[data-testid="inbox-compose-external-ack"]')).toBeNull();
+
+    const subjEl = modalHost.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!;
+    subjEl.value = 'Hello';
+    subjEl.dispatchEvent(new Event('input'));
+    const bodyEl = modalHost.querySelector<HTMLTextAreaElement>('[data-testid="inbox-compose-body"]')!;
+    bodyEl.value = 'Body';
+    bodyEl.dispatchEvent(new Event('input'));
+    modalHost.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+    await flushMicrotasks();
+
+    // M12: Switch from acct-a to acct-b while acct-a's send is pending -> acct-a's refusal MUST NOT contaminate acct-b!
+    const acctSelect = modalHost.querySelector<HTMLSelectElement>('[data-testid="inbox-compose-account-select"]')!;
+    acctSelect.value = 'acct-b';
+    acctSelect.dispatchEvent(new Event('change'));
+    // marco@cheese-federation.org is now external relative to acct-b ('other-corp.org')
+    expect(modal.GetDraftSnapshot().To[0]?.IsExternal).toBe(true);
+
+    finishAccountASend({
+      Success: false,
+      OutboxState: 'None',
+      AudienceHash: 'hmac-from-acct-a',
+      ErrorMessage: 'External recipients detected. Explicit ExternalAcknowledged confirmation is required.',
+    });
+    await flushMicrotasks();
+    expect(modal.GetDraftSnapshot().ServerAudienceHash).toBeNull();
+    // R2-M7 + R3-L4: Switching accounts while a send is in-flight MUST re-enable the actual rich-text editor!
+    const modalEditor = modalHost.querySelector<HTMLElement>('[data-testid="inbox-compose-body"]');
+    expect(modalEditor).not.toBeNull();
+    expect(modalEditor!.getAttribute('contenteditable')).toBe('true');
+    expect(modalEditor!.getAttribute('aria-disabled')).toBeNull();
+    modal.Destroy();
+  });
+
+  it('Astra Round 2 & 3 regressions (R2-H1..R3-H5, R3-M4..R3-M7, R3-L1..R3-L5): chat Forward guard, restored legacy draft parity, cross-thread preview isolation, deferred/interrupted refusal refresh, failed/changed pre-send preview guard, background chat retry retention, modal send lock, and strict types', async () => {
+    const data = createFixtureData();
+
+    // R2-H1: Chat composer ignores SetMode('forward') and keeps reply mode cleanly
+    const teamsChat: InboxThreadModel = {
+      ...data.Threads[0]!,
+      ID: 'thr-r2-teams-chat',
+      ChannelShape: 'Conversation',
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      SourceChannelKind: 'Teams',
+      Subject: 'Ops Chat',
+      AudienceHash: 'hmac-ops-1',
+      Participants: [
+        { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', IsSelf: true, IsExternal: false },
+        { Name: 'Sam Patel', Address: 'sam@cheese-federation.org', IsExternal: false },
+        { Name: 'Nora Lin', Address: 'nora@cheese-federation.org', IsExternal: false },
+      ],
+    };
+    const r2ChatHost = document.createElement('div');
+    const r2ChatComposer = new MJInboxComposerController({
+      Thread: teamsChat,
+      Governance: data.Governance,
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      AccountAddress: 'claire@cheese-federation.org',
+    });
+    r2ChatComposer.Mount(r2ChatHost);
+    r2ChatComposer.SetMode('forward');
+    expect(r2ChatComposer.GetDraftSnapshot()?.Mode).toBe('reply');
+    r2ChatComposer.Destroy();
+
+    // R3-H4 + R3-H5: Failed pre-send preview on chat NEVER dispatches; changing pre-send preview pauses for user review;
+    // client NEVER fabricates ExternalAcknowledged=true; hash-only update resets ExternalAcknowledged=false!
+    for (const hash of ['server-hash', null]) {
+      const h45Host = document.createElement('div');
+      const h45Send = vi.fn().mockResolvedValue({ Success: true, OutboxState: 'Sent' as const });
+      const h45Composer = new MJInboxComposerController({
+        Thread: { ...teamsChat, AudienceHash: hash },
+        Governance: data.Governance,
+        AccountAddress: 'claire@cheese-federation.org',
+        CurrentUserAddress: 'claire@cheese-federation.org',
+        OnPreviewAudience: vi.fn().mockRejectedValue(new Error('Unavailable')),
+        OnSendReply: h45Send,
+      });
+      h45Composer.Mount(h45Host);
+      h45Composer.SetDraftBody('Review this');
+      h45Host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+      await flushMicrotasks();
+      if (hash) {
+        expect(h45Send).toHaveBeenCalledTimes(1);
+        expect(h45Send.mock.calls[0]?.[0]?.ExternalAcknowledged).toBe(false);
+      } else {
+        expect(h45Send).not.toHaveBeenCalled();
+        expect(h45Host.querySelector('[data-testid="inbox-composer-status"]')?.textContent).toMatch(/Unable to verify/i);
+      }
+      h45Composer.Destroy();
+    }
+
+    // R3-H5: Pre-send preview that discovers an additional participant (Nora) pauses and renders Nora before sending!
+    const h5ChangeHost = document.createElement('div');
+    const h5ChangeSend = vi.fn().mockResolvedValue({ Success: true, OutboxState: 'Sent' as const });
+    const h5ChangeComposer = new MJInboxComposerController({
+      Thread: {
+        ...teamsChat,
+        AudienceHash: null,
+        Participants: [{ Name: 'Sam Patel', Address: 'sam@cheese-federation.org', IsExternal: false }],
+      },
+      Governance: data.Governance,
+      AccountAddress: 'claire@cheese-federation.org',
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      OnPreviewAudience: vi.fn().mockResolvedValue({
+        Success: true,
+        Recipients: [
+          { Name: 'Sam Patel', Address: 'sam@cheese-federation.org', Role: 'To' as const, IsExternal: false },
+          { Name: 'Nora Lin', Address: 'nora@cheese-federation.org', Role: 'To' as const, IsExternal: false },
+        ],
+        HasExternalRecipient: false,
+        AudienceHash: 'hmac-sam-nora-new',
+      }),
+      OnSendReply: h5ChangeSend,
+    });
+    h5ChangeComposer.Mount(h5ChangeHost);
+    h5ChangeComposer.SetDraftBody('Adding check');
+    h5ChangeHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(h5ChangeSend).not.toHaveBeenCalled();
+    // R3-L2: 2 refreshed peers + self = 3 participants even when stale thread.Participants omitted self!
+    expect(h5ChangeHost.querySelector('[data-testid="inbox-chat-composer-header"]')?.textContent).toContain(
+      '3 participants (Sam Patel, Nora Lin)',
+    );
+    h5ChangeComposer.Destroy();
+
+    // R2-H2 + R3-L5: Restored legacy same-domain email draft normalizes IsExternal=false identically across Preview & SendDraft
+    const previewPayloads: Array<Array<{ IsExternal: boolean }>> = [];
+    const sendDraftPayloads: Array<Array<{ IsExternal: boolean }>> = [];
+    const legacyHost = document.createElement('div');
+    const legacyComposer = new MJInboxComposerController({
+      Thread: {
+        ...data.Threads[0]!,
+        ID: 'thr-r2-legacy-email',
+        AudienceHash: null,
+      },
+      Governance: {
+        EffectivePolicy: { ...data.Governance.EffectivePolicy, InternalDomains: [], RequireExternalSendConfirm: true },
+        LockedByTier: {},
+        AppliedPolicyIDs: [],
+      },
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      AccountAddress: 'claire@cheese-federation.org',
+      OnPreviewAudience: vi.fn(async (req: { Recipients: Array<{ IsExternal: boolean; Name: string; Address: string; Role?: 'To' | 'CC' | 'BCC' | 'From' }> }) => {
+        previewPayloads.push(req.Recipients.map((r) => ({ IsExternal: r.IsExternal })));
+        return {
+          Success: true,
+          Recipients: req.Recipients,
+          HasExternalRecipient: req.Recipients.some((r) => r.IsExternal),
+          AudienceHash: req.Recipients.some((r) => r.IsExternal) ? 'hmac-ext' : 'hmac-internal',
+        };
+      }),
+      OnSendDraft: vi.fn(async (sub: { MessageID: string; ExpectedAudienceHash?: string | null; Recipients: Array<{ IsExternal: boolean }> }) => {
+        sendDraftPayloads.push(sub.Recipients.map((r) => ({ IsExternal: r.IsExternal })));
+        return {
+          Success: true,
+          ThreadID: 'thr-r2-legacy-email',
+          MessageID: sub.MessageID,
+          OutboxState: 'Sent' as const,
+          AudienceHash: sub.ExpectedAudienceHash ?? 'hmac-internal',
+        };
+      }),
+    });
+    legacyComposer.Mount(legacyHost);
+    legacyComposer.RestoreDraft(
+      {
+        Mode: 'reply',
+        AccountID: data.Accounts[0]!.ID,
+        AccountAddress: 'claire@cheese-federation.org',
+        ThreadID: 'thr-r2-legacy-email',
+        To: [{ Name: 'Marco', Address: 'marco@cheese-federation.org', Role: 'To', IsExternal: true }],
+        CC: [],
+        BCC: [],
+        Subject: 'Re: Legacy',
+        BodyPlainText: 'Restored body',
+        Attachments: [],
+        ExternalAcknowledged: false,
+        IsDraftingAI: false,
+        ServerAudienceHash: null,
+        SourceDraftMessageID: 'draft-legacy-r2h2',
+      },
+      { Force: true, SourceDraftMessageID: 'draft-legacy-r2h2' },
+    );
+    await flushMicrotasks();
+    expect(previewPayloads[0]?.[0]?.IsExternal).toBe(false);
+    expect(legacyComposer.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-internal');
+    legacyHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(sendDraftPayloads).toHaveLength(1);
+    expect(sendDraftPayloads[0]?.[0]?.IsExternal).toBe(false);
+    legacyComposer.Destroy();
+
+    // R2-M2 + R2-M3: Successful send on thread A does NOT cancel thread B's refusal refresh; background chat refusal refreshes on return!
+    let finishThreadASend!: (val: { Success: true; ThreadID: string; MessageID: string; OutboxState: 'Sent'; AudienceHash: string }) => void;
+    let finishThreadBPreview!: (val: {
+      Success: true;
+      Recipients: Array<{ Name: string; Address: string; Role: 'To'; IsExternal: boolean }>;
+      HasExternalRecipient: boolean;
+      AudienceHash: string;
+    }) => void;
+    let finishThreadCSend!: (val: { Success: false; OutboxState: 'None'; AudienceHash: string; ErrorMessage: string }) => void;
+    const threadA = { ...teamsChat, ID: 'thr-r2-a', Subject: 'Chat A', AudienceHash: 'hmac-a' };
+    const threadB = { ...teamsChat, ID: 'thr-r2-b', Subject: 'Chat B', AudienceHash: 'hmac-b-old' };
+    const threadC = {
+      ...teamsChat,
+      ID: 'thr-r2-c',
+      Subject: 'Chat C',
+      AudienceHash: 'hmac-c-old',
+      Participants: [
+        { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', IsSelf: true, IsExternal: false },
+        { Name: 'Sam Patel', Address: 'sam@cheese-federation.org', IsExternal: false },
+      ],
+    };
+    const crossPreviewSpy = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishThreadBPreview = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        Success: true,
+        Recipients: [
+          { Name: 'Sam Patel', Address: 'sam@cheese-federation.org', Role: 'To' as const, IsExternal: false },
+          { Name: 'Sue Guest', Address: 'sue@outside.io', Role: 'To' as const, IsExternal: true },
+        ],
+        HasExternalRecipient: true,
+        AudienceHash: 'hmac-c-refreshed',
+      });
+    const crossSendSpy = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishThreadASend = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        Success: false,
+        OutboxState: 'None' as const,
+        AudienceHash: 'hmac-b-new',
+        ErrorMessage: 'Audience changed on B',
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishThreadCSend = resolve;
+          }),
+      );
+    const crossHost = document.createElement('div');
+    const crossComposer = new MJInboxComposerController({
+      Thread: threadA,
+      Governance: {
+        EffectivePolicy: { ...data.Governance.EffectivePolicy, RequireExternalSendConfirm: true },
+        LockedByTier: {},
+        AppliedPolicyIDs: [],
+      },
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      AccountAddress: 'claire@cheese-federation.org',
+      OnPreviewAudience: crossPreviewSpy,
+      OnSendReply: crossSendSpy,
+    });
+    crossComposer.Mount(crossHost);
+    crossComposer.SetDraftBody('Sending on A');
+    crossHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+
+    // Switch to B, trigger refusal -> B starts async preview
+    crossComposer.Update({ Thread: threadB });
+    crossComposer.SetDraftBody('Sending on B');
+    crossHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(crossPreviewSpy).toHaveBeenCalledTimes(1);
+
+    // Thread A send completes while B's preview is in flight -> MUST NOT cancel B's preview!
+    finishThreadASend({ Success: true, ThreadID: 'thr-r2-a', MessageID: 'sent-a', OutboxState: 'Sent', AudienceHash: 'hmac-a' });
+    await flushMicrotasks();
+    finishThreadBPreview({
+      Success: true,
+      Recipients: [{ Name: 'Sam Patel', Address: 'sam@cheese-federation.org', Role: 'To', IsExternal: false }],
+      HasExternalRecipient: false,
+      AudienceHash: 'hmac-b-new',
+    });
+    await flushMicrotasks();
+    expect(crossComposer.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-b-new');
+    // R2-L7 + R5-M12: Group chat shrinking from 2 others to 1 other renders 'Reply to Sam Patel' cleanly
+    // while also exposing the disambiguated roster details for single-peer verification!
+    expect(crossHost.querySelector('.mj-inbox-chat-composer-title')?.textContent).toBe(
+      'Reply to Sam Patel',
+    );
+    expect(crossHost.querySelector('[data-testid="inbox-chat-roster-list"]')?.textContent).toContain(
+      'Sam Patel <sam@cheese-federation.org>',
+    );
+
+    // R2-M3: Send on C -> switch away -> C gets TOCTOU refusal in background -> returning to C refreshes live roster!
+    crossComposer.Update({ Thread: threadC });
+    crossComposer.SetDraftBody('Sending on C');
+    crossHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    crossComposer.Update({ Thread: threadB });
+    finishThreadCSend({
+      Success: false,
+      OutboxState: 'None',
+      AudienceHash: 'hmac-c-refreshed',
+      ErrorMessage: 'Audience changed on C',
+    });
+    await flushMicrotasks();
+    // Return to C -> immediately calls OnPreviewAudience and updates header + guardrail + hash!
+    crossComposer.Update({ Thread: threadC });
+    await flushMicrotasks();
+    expect(crossPreviewSpy).toHaveBeenCalledTimes(2);
+    expect(crossHost.querySelector('[data-testid="inbox-chat-composer-header"]')?.textContent).toContain('Sue Guest');
+    expect(crossComposer.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-c-refreshed');
+    expect(crossHost.querySelector('[data-testid="inbox-external-ack-checkbox"]')).not.toBeNull();
+    crossComposer.Destroy();
+
+    // R2-M4 + R2-M5 + R2-L6: Removing last recipient survives ordinary thread updates & clears refresh notice; missing server hash clears open nonblank reply; preview without hash does not claim "audience refreshed"
+    const m45Host = document.createElement('div');
+    const m45Thread: InboxThreadModel = {
+      ...data.Threads[0]!,
+      ID: 'thr-r2-m45',
+      AudienceHash: 'hmac-initial-m45',
+    };
+    const m45Composer = new MJInboxComposerController({
+      Thread: m45Thread,
+      Governance: data.Governance,
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      AccountAddress: 'claire@cheese-federation.org',
+      OnPreviewAudience: vi.fn().mockResolvedValue({
+        Success: true,
+        Recipients: [{ Name: 'Elena Vance', Address: 'elena@memberorg.org', Role: 'To' as const, IsExternal: true }],
+        HasExternalRecipient: true,
+        AudienceHash: undefined,
+      }),
+      OnSendReply: vi.fn().mockResolvedValueOnce({
+        Success: false,
+        OutboxState: 'None' as const,
+        AudienceHash: 'hmac-refusal-trigger',
+        ErrorMessage: 'AudienceHash missing',
+      }),
+    });
+    m45Composer.Mount(m45Host);
+    m45Composer.SetDraftBody('Open nonblank reply');
+    expect(m45Composer.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-initial-m45');
+    // R2-M5: Thread refreshes with same participants and AudienceHash=null -> clears cached hash!
+    m45Composer.Update({ Thread: { ...m45Thread, AudienceHash: null } });
+    expect(m45Composer.GetDraftSnapshot()?.ServerAudienceHash).toBeNull();
+    expect(m45Host.querySelector('.mj-inbox-verified-hint')?.textContent).toContain('Recipients checked on send');
+
+    // R2-L6: Refusal refresh returning Success:true WITHOUT AudienceHash must NOT claim "audience refreshed"!
+    const m45Ack = m45Host.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]');
+    if (m45Ack) {
+      m45Ack.checked = true;
+      m45Ack.dispatchEvent(new Event('change'));
+    }
+    m45Host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(m45Host.querySelector('[data-testid="inbox-composer-status"]')?.textContent).toMatch(/unable to verify/i);
+
+    // R2-M4 + R3-L1: Remove last recipient chip -> clears completed audience-refresh notice AND ordinary thread update MUST NOT restore removed recipient!
+    m45Host.querySelector<HTMLButtonElement>('.mj-inbox-recipient-chip-remove')!.click();
+    expect(m45Composer.GetDraftSnapshot()?.To).toHaveLength(0);
+    expect(m45Host.querySelector('[data-testid="inbox-composer-status"]')).toBeNull();
+    m45Composer.Update({ Thread: { ...m45Thread, IsStarred: true } });
+    expect(m45Composer.GetDraftSnapshot()?.To).toHaveLength(0);
+    expect(m45Composer.GetDraftSnapshot()?.ServerAudienceHash).toBeNull();
+    m45Composer.Destroy();
+
+    // R3-M4 + R3-M5: Navigating away during refusal refresh preserves recovery on return; background retry success caches refreshed audience!
+    let resolveAbortedPreview!: (val: { Success: true; Recipients: Array<{ Name: string; Address: string; Role: 'To'; IsExternal: boolean }>; HasExternalRecipient: boolean; AudienceHash: string }) => void;
+    let resolveBgSuccess!: (val: { Success: true; ThreadID: string; MessageID: string; OutboxState: 'Sent'; AudienceHash: string }) => void;
+    const m45ChatPreview = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveAbortedPreview = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        Success: true,
+        Recipients: [
+          { Name: 'Sam Patel', Address: 'sam@cheese-federation.org', Role: 'To' as const, IsExternal: false },
+          { Name: 'Sue Guest', Address: 'sue@cheese-federation.org', Role: 'To' as const, IsExternal: false },
+        ],
+        HasExternalRecipient: false,
+        AudienceHash: 'hmac-m4-recovered',
+      });
+    const m45ChatSend = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Success: false,
+        OutboxState: 'None' as const,
+        AudienceHash: 'hmac-m4-recovered',
+        ErrorMessage: 'Audience changed',
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveBgSuccess = resolve;
+          }),
+      );
+    const m45ChatHost = document.createElement('div');
+    const m45ChatComposer = new MJInboxComposerController({
+      Thread: threadC,
+      Governance: data.Governance,
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      AccountAddress: 'claire@cheese-federation.org',
+      OnPreviewAudience: m45ChatPreview,
+      OnSendReply: m45ChatSend,
+    });
+    m45ChatComposer.Mount(m45ChatHost);
+    m45ChatComposer.SetDraftBody('First try');
+    m45ChatHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    // Navigate away while refusal refresh is in-flight!
+    m45ChatComposer.Update({ Thread: threadB });
+    resolveAbortedPreview({
+      Success: true,
+      Recipients: [{ Name: 'Stale', Address: 'stale@cheese-federation.org', Role: 'To', IsExternal: false }],
+      HasExternalRecipient: false,
+      AudienceHash: 'hmac-aborted',
+    });
+    await flushMicrotasks();
+    // Returning to threadC MUST trigger a fresh recovery preview (R3-M4)!
+    m45ChatComposer.Update({ Thread: threadC });
+    await flushMicrotasks();
+    expect(m45ChatPreview).toHaveBeenCalledTimes(2);
+    expect(m45ChatComposer.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-m4-recovered');
+    expect(m45ChatHost.querySelector('[data-testid="inbox-chat-composer-header"]')?.textContent).toContain('Sue Guest');
+
+    // Now retry send on threadC, switch away to threadB BEFORE send completes, then complete send (R3-M5)!
+    m45ChatHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    m45ChatComposer.Update({ Thread: threadB });
+    resolveBgSuccess({
+      Success: true,
+      ThreadID: threadC.ID,
+      MessageID: 'sent-bg-m5',
+      OutboxState: 'Sent',
+      AudienceHash: 'hmac-m4-recovered',
+    });
+    await flushMicrotasks();
+    // Returning to threadC before newer hydration MUST retain Sue Guest & hmac-m4-recovered!
+    m45ChatComposer.Update({ Thread: threadC });
+    expect(m45ChatComposer.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-m4-recovered');
+    expect(m45ChatHost.querySelector('[data-testid="inbox-chat-composer-header"]')?.textContent).toContain('Sue Guest');
+    m45ChatComposer.Destroy();
+
+    // R2-M8 + R3-M7: Modal SendDraft preserves IsExternal=true on cloned recipients AND blocks duplicate concurrent sends!
+    let resolveDupSend!: (val: { Success: true; MessageID: string; OutboxState: 'Sent'; AudienceHash: string }) => void;
+    const dupSendSpy = vi.fn(
+      () =>
+        new Promise<{ Success: true; MessageID: string; OutboxState: 'Sent'; AudienceHash: string }>((resolve) => {
+          resolveDupSend = resolve;
+        }),
+    );
+    const dupModalHost = document.createElement('div');
+    const dupModal = new MJInboxComposeModalController({
+      IsOpen: true,
+      Accounts: data.Accounts,
+      RecipientCandidates: [],
+      Governance: data.Governance,
+      OnSendMessage: dupSendSpy,
+    });
+    dupModal.Mount(dupModalHost);
+    const dupTo = dupModalHost.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+    dupTo.value = 'sam@cheese-federation.org';
+    dupTo.dispatchEvent(new Event('input'));
+    dupTo.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    const dupSubj = dupModalHost.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!;
+    dupSubj.value = 'Single send';
+    dupSubj.dispatchEvent(new Event('input'));
+    const dupBody = dupModalHost.querySelector<HTMLTextAreaElement>('[data-testid="inbox-compose-body"]')!;
+    dupBody.value = 'Must not duplicate';
+    dupBody.dispatchEvent(new Event('input'));
+    dupModalHost.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(dupSendSpy).toHaveBeenCalledTimes(1);
+    // Attempting to add another recipient and click Send while first send is still pending MUST be ignored (R3-M7)!
+    const dupToWhileSending = dupModalHost.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+    expect(dupToWhileSending.disabled).toBe(true);
+    dupToWhileSending.value = 'nora@cheese-federation.org';
+    dupToWhileSending.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    dupModalHost.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(dupSendSpy).toHaveBeenCalledTimes(1);
+    resolveDupSend({ Success: true, MessageID: 'sent-single', OutboxState: 'Sent', AudienceHash: 'hmac-1' });
+    await flushMicrotasks();
+    dupModal.Destroy();
+
+    const modalSendDraftSpy = vi.fn().mockResolvedValue({
+      Success: true,
+      MessageID: 'draft-modal-m8',
+      OutboxState: 'Sent' as const,
+      AudienceHash: 'hmac-modal-ext',
+    });
+    const m8ModalHost = document.createElement('div');
+    const m8Modal = new MJInboxComposeModalController({
+      IsOpen: false,
+      Accounts: data.Accounts,
+      RecipientCandidates: [],
+      Governance: {
+        EffectivePolicy: { ...data.Governance.EffectivePolicy, RequireExternalSendConfirm: true },
+        LockedByTier: {},
+        AppliedPolicyIDs: [],
+      },
+      OnSendDraft: modalSendDraftSpy,
+    });
+    m8Modal.Mount(m8ModalHost);
+    m8Modal.RestoreDraftAndOpen(
+      {
+        Mode: 'compose',
+        AccountID: data.Accounts[0]!.ID,
+        AccountAddress: data.Accounts[0]!.AddressOrHandle,
+        ThreadID: null,
+        To: [{ Name: 'Partner', Address: 'partner@outside.io', Role: 'To', IsExternal: true }],
+        CC: [],
+        BCC: [],
+        Subject: 'External proposal',
+        BodyPlainText: 'Please review',
+        Attachments: [],
+        ExternalAcknowledged: false,
+        IsDraftingAI: false,
+        ServerAudienceHash: 'hmac-modal-ext',
+        SourceDraftMessageID: 'draft-modal-m8',
+      },
+      { Force: true, SourceDraftMessageID: 'draft-modal-m8' },
+    );
+    const extAck = m8ModalHost.querySelector<HTMLInputElement>('[data-testid="inbox-compose-external-ack"]')!;
+    extAck.checked = true;
+    extAck.dispatchEvent(new Event('change'));
+    m8ModalHost.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(modalSendDraftSpy).toHaveBeenCalledTimes(1);
+    expect(modalSendDraftSpy.mock.calls[0]?.[0]?.Recipients?.[0]?.IsExternal).toBe(true);
+    m8Modal.Destroy();
+  });
+
+  it('Astra Round 4 UI regressions (R4-H10, R4-H12, R4-H14, R4-H16, R4-M6..M9, R4-L3): background preview invalidates consent on internal expansion, empty preview fails closed, restored BCC-only replies preserve recipients on Star, pending modal file reads cannot cross-contaminate sessions, pre-send preview supersedes refusal refresh, AI draft survives preview failure, attachments/ack lock during send, and >3 chat peers expand cleanly', async () => {
+    const data = createFixtureData();
+    const baseThread = data.Threads[0]!;
+
+    // R4-H10 + R4-H12: Background preview adding internal recipient B resets ExternalAcknowledged=false;
+    // preview returning empty Recipients: [] MUST NOT install a new hash onto stale draft.To!
+    let resolveBgPreview!: (res: {
+      Success: boolean;
+      Recipients: Array<{ Name: string; Address: string; Role: 'To'; IsExternal: boolean }>;
+      HasExternalRecipient: boolean;
+      AudienceHash: string;
+    }) => void;
+    const bgPreviewSpy = vi.fn().mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveBgPreview = resolve;
+        }),
+    );
+    const h10Host = document.createElement('div');
+    const h10Ctrl = new MJInboxComposerController({
+      Thread: { ...baseThread, ID: 'thr-r4-h10', AudienceHash: null },
+      Governance: {
+        EffectivePolicy: { ...data.Governance.EffectivePolicy, RequireExternalSendConfirm: true },
+        LockedByTier: {},
+        AppliedPolicyIDs: [],
+      },
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      AccountAddress: 'claire@cheese-federation.org',
+      OnPreviewAudience: bgPreviewSpy,
+    });
+    h10Ctrl.Mount(h10Host);
+    h10Ctrl.RestoreDraft(
+      {
+        Mode: 'reply',
+        AccountID: data.Accounts[0]!.ID,
+        AccountAddress: 'claire@cheese-federation.org',
+        ThreadID: 'thr-r4-h10',
+        To: [{ Name: 'Ext A', Address: 'a@outside.io', Role: 'To', IsExternal: true }],
+        CC: [],
+        BCC: [],
+        Subject: 'Re: Ext',
+        BodyPlainText: 'Draft body',
+        Attachments: [],
+        ExternalAcknowledged: false,
+        IsDraftingAI: false,
+        ServerAudienceHash: null,
+        SourceDraftMessageID: 'draft-h10',
+      },
+      { Force: true, SourceDraftMessageID: 'draft-h10' },
+    );
+    // Acknowledge Ext A while preview is in flight
+    const ackBox = h10Host.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+    ackBox.checked = true;
+    ackBox.dispatchEvent(new Event('change'));
+    expect(h10Ctrl.GetDraftSnapshot()?.ExternalAcknowledged).toBe(true);
+    // Background preview resolves adding internal B -> MUST reset ExternalAcknowledged=false!
+    resolveBgPreview({
+      Success: true,
+      Recipients: [
+        { Name: 'Ext A', Address: 'a@outside.io', Role: 'To', IsExternal: true },
+        { Name: 'Int B', Address: 'b@cheese-federation.org', Role: 'To', IsExternal: false },
+      ],
+      HasExternalRecipient: true,
+      AudienceHash: 'hmac-a-plus-b',
+    });
+    await flushMicrotasks();
+    expect(h10Ctrl.GetDraftSnapshot()?.ExternalAcknowledged).toBe(false);
+    expect(h10Ctrl.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-a-plus-b');
+    h10Ctrl.Destroy();
+
+    // R4-H14: Restored BCC-only reply survives unrelated thread Star update without gaining visible To!
+    const h14Host = document.createElement('div');
+    const bccThread = { ...baseThread, ID: 'thr-r4-h14', IsStarred: false };
+    const h14Ctrl = new MJInboxComposerController({
+      Thread: bccThread,
+      Governance: data.Governance,
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      AccountAddress: 'claire@cheese-federation.org',
+    });
+    h14Ctrl.Mount(h14Host);
+    h14Ctrl.RestoreDraft(
+      {
+        Mode: 'reply',
+        AccountID: data.Accounts[0]!.ID,
+        AccountAddress: 'claire@cheese-federation.org',
+        ThreadID: 'thr-r4-h14',
+        To: [],
+        CC: [],
+        BCC: [{ Name: 'Audit', Address: 'audit@cheese-federation.org', Role: 'BCC', IsExternal: false }],
+        Subject: 'Re: BCC Only',
+        BodyPlainText: 'Private reply',
+        Attachments: [],
+        ExternalAcknowledged: false,
+        IsDraftingAI: false,
+        ServerAudienceHash: null,
+        SourceDraftMessageID: 'draft-bcc-only',
+      },
+      { Force: true, SourceDraftMessageID: 'draft-bcc-only', CurrentThread: bccThread },
+    );
+    h14Ctrl.Update({ Thread: { ...bccThread, IsStarred: true } });
+    expect(h14Ctrl.GetDraftSnapshot()?.To).toHaveLength(0);
+    expect(h14Ctrl.GetDraftSnapshot()?.CC).toHaveLength(0);
+    expect(h14Ctrl.GetDraftSnapshot()?.BCC.map((r) => r.Address)).toEqual(['audit@cheese-federation.org']);
+    h14Ctrl.Destroy();
+
+    // R4-M6 + R4-M7 + R4-M8 + R4-M9:
+    // 1) Pre-send preview supersedes an earlier in-flight refusal refresh (hash B not overwritten by hash A)
+    // 2) AI drafting completing during failed pre-send preview keeps AI body & clears IsDraftingAI=false
+    // 3) Attachment removal & external ack checkbox are disabled during in-flight send
+    // 4) Chat header expands full verified roster when >3 peers (showing peer #4 change clearly!)
+    let resolveRefusalPreview!: (res: {
+      Success: boolean;
+      Recipients: Array<{ Name: string; Address: string; Role: 'To'; IsExternal: boolean }>;
+      HasExternalRecipient: boolean;
+      AudienceHash: string;
+    }) => void;
+    let resolveAiDraft!: (res: { Success: boolean; BodyPlainText: string }) => void;
+    const chatThreadR4 = {
+      ...baseThread,
+      ID: 'thr-r4-chat-4peers',
+      ChannelShape: 'Conversation' as const,
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      SourceChannelKind: 'Teams' as const,
+      Subject: 'Ops Room',
+      AudienceHash: null,
+      Participants: [
+        { Name: 'Peer 1', Address: 'p1@co.org', Role: 'To' as const, IsExternal: false },
+        { Name: 'Peer 2', Address: 'p2@co.org', Role: 'To' as const, IsExternal: false },
+        { Name: 'Peer 3', Address: 'p3@co.org', Role: 'To' as const, IsExternal: false },
+        { Name: 'Guest 4 Old', Address: 'g4old@outside.io', Role: 'To' as const, IsExternal: true },
+      ],
+    };
+    const previewSpyR4 = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRefusalPreview = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        Success: true,
+        Recipients: [
+          { Name: 'Peer 1', Address: 'p1@co.org', Role: 'To' as const, IsExternal: false },
+          { Name: 'Peer 2', Address: 'p2@co.org', Role: 'To' as const, IsExternal: false },
+          { Name: 'Peer 3', Address: 'p3@co.org', Role: 'To' as const, IsExternal: false },
+          { Name: 'Guest 4 New', Address: 'g4new@outside.io', Role: 'To' as const, IsExternal: true },
+        ],
+        HasExternalRecipient: true,
+        AudienceHash: 'hmac-newer-B',
+      })
+      .mockResolvedValueOnce({
+        Success: false,
+        Recipients: [],
+        HasExternalRecipient: true,
+        AudienceHash: null,
+        ErrorMessage: 'Graph timeout',
+      });
+    const sendSpyR4 = vi.fn().mockResolvedValueOnce({
+      Success: false,
+      OutboxState: 'Cancelled' as const,
+      AudienceHash: 'hmac-stale-A',
+      ErrorMessage: 'Dispatch blocked: AudienceHash missing or does not match current recipients.',
+    });
+    const draftAiSpy = vi.fn().mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveAiDraft = resolve;
+        }),
+    );
+    const chatHostR4 = document.createElement('div');
+    const chatCtrlR4 = new MJInboxComposerController({
+      Thread: chatThreadR4,
+      Governance: {
+        EffectivePolicy: { ...data.Governance.EffectivePolicy, RequireExternalSendConfirm: true, AllowAgentDrafting: true },
+        LockedByTier: {},
+        AppliedPolicyIDs: [],
+      },
+      CurrentUserAddress: 'claire@co.org',
+      AccountAddress: 'claire@co.org',
+      OnPreviewAudience: previewSpyR4,
+      OnSendReply: sendSpyR4,
+      OnDraftReply: draftAiSpy,
+    });
+    chatCtrlR4.Mount(chatHostR4);
+    // Expand toggle visible for >3 peers (R4-M9)
+    expect(chatHostR4.querySelector('[data-testid="inbox-chat-roster-toggle"]')).toBeTruthy();
+
+    // Seed an initial hash so first Send hits server refusal and starts slow refusal refresh (preview call #1)
+    chatCtrlR4.RestoreDraft(
+      {
+        ...chatCtrlR4.GetDraftSnapshot()!,
+        BodyPlainText: 'Hello team',
+        ServerAudienceHash: 'hmac-initial',
+        ExternalAcknowledged: false,
+      },
+      { Force: true, CurrentThread: chatThreadR4 },
+    );
+    const ackInitial = chatHostR4.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+    ackInitial.checked = true;
+    ackInitial.dispatchEvent(new Event('change'));
+    chatHostR4.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    // Refusal refresh (preview #1) is now pending! Click Send again -> triggers pre-send preview (#2) returning hash B!
+    const ackAfterRefusal = chatHostR4.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+    ackAfterRefusal.checked = true;
+    ackAfterRefusal.dispatchEvent(new Event('change'));
+    chatHostR4.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(chatCtrlR4.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-newer-B');
+    // Expanded roster automatically surfaces Guest 4 New!
+    expect(chatHostR4.querySelector('[data-testid="inbox-chat-roster-list"]')?.textContent).toContain('Guest 4 New');
+    // Now resolve the earlier stale refusal refresh with hash A -> MUST be ignored (R4-M6)!
+    resolveRefusalPreview({
+      Success: true,
+      Recipients: [
+        { Name: 'Peer 1', Address: 'p1@co.org', Role: 'To', IsExternal: false },
+      ],
+      HasExternalRecipient: false,
+      AudienceHash: 'hmac-older-A',
+    });
+    await flushMicrotasks();
+    expect(chatCtrlR4.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-newer-B');
+
+    // R4-M7: AI draft resolves while pre-send preview fails -> preserves AI body & IsDraftingAI=false!
+    chatCtrlR4.RestoreDraft(
+      {
+        ...chatCtrlR4.GetDraftSnapshot()!,
+        BodyPlainText: 'Old body',
+        ServerAudienceHash: null,
+        ExternalAcknowledged: true,
+      },
+      { Force: true, CurrentThread: chatThreadR4 },
+    );
+    // Start AI draft, then resolve it immediately before Send's preview failure settles
+    chatHostR4.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-draft-btn"]')!.click();
+    expect(chatCtrlR4.GetDraftSnapshot()?.IsDraftingAI).toBe(true);
+    const ackM7 = chatHostR4.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+    ackM7.checked = true;
+    ackM7.dispatchEvent(new Event('change'));
+    const sendPromise = (async () => {
+      chatHostR4.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    })();
+    resolveAiDraft({ Success: true, BodyPlainText: 'Fresh AI drafted response' });
+    await sendPromise;
+    await flushMicrotasks();
+    expect(chatCtrlR4.GetDraftSnapshot()?.IsDraftingAI).toBe(false);
+    expect(chatCtrlR4.GetDraftSnapshot()?.BodyPlainText).toBe('Fresh AI drafted response');
+    chatCtrlR4.Destroy();
+
+    // R4-H16: Compose modal file read started in session 1 then modal closed & reopened in session 2
+    // MUST NOT leak old.txt into session 2!
+    const origFileReader = globalThis.FileReader;
+    let triggerReadFinish!: () => void;
+    class DeferredFileReader {
+      public result: string | null = null;
+      public onload: (() => void) | null = null;
+      public onerror: (() => void) | null = null;
+      public readAsDataURL(): void {
+        triggerReadFinish = () => {
+          this.result = 'data:text/plain;base64,b2xk';
+          this.onload?.();
+        };
+      }
+    }
+    Object.defineProperty(globalThis, 'FileReader', { value: DeferredFileReader, configurable: true });
+    try {
+      const attModalHost = document.createElement('div');
+      const attModal = new MJInboxComposeModalController({
+        IsOpen: true,
+        Accounts: data.Accounts,
+        RecipientCandidates: [],
+        Governance: data.Governance,
+      });
+      attModal.Mount(attModalHost);
+      const fileInput = attModalHost.querySelector<HTMLInputElement>('[data-testid="inbox-compose-attachment-input"]')!;
+      const fakeFile = new File(['old'], 'old.txt', { type: 'text/plain' });
+      Object.defineProperty(fileInput, 'files', {
+        value: {
+          length: 1,
+          item: (idx: number) => (idx === 0 ? fakeFile : null),
+          0: fakeFile,
+        },
+        configurable: true,
+      });
+      fileInput.dispatchEvent(new Event('change'));
+      // Close and open a fresh compose session BEFORE FileReader finishes!
+      attModal.Close();
+      attModal.Open();
+      triggerReadFinish();
+      await flushMicrotasks();
+      expect(attModalHost.querySelector('[data-testid="inbox-compose-attachments"]')).toBeNull();
+      attModal.Destroy();
+    } finally {
+      Object.defineProperty(globalThis, 'FileReader', { value: origFileReader, configurable: true });
+    }
+  });
+
+  it('Astra Round 5 UI regressions (R5-H9, R5-M5..M8, R5-M10, R5-M12, R5-L1): chat refusal without preview blocks hashless retry, malformed preview roles/booleans rejected, modal applies full preview roster & locks account switch during pending file reads, superseded pre-send preview discarded, LocalJson email->Teams flips IsChatReply, Hide all collapses during audience notice, and small/colliding chat rosters stay distinct', async () => {
+    const data = createFixtureData();
+    const baseThread = data.Threads[0]!;
+
+    // 1) R5-H9: Chat refusal WITHOUT OnPreviewAudience blocks hashless retry!
+    const noPreviewHost = document.createElement('div');
+    const noPreviewSendSpy = vi.fn(async () => ({
+      Success: false,
+      OutboxState: 'None' as const,
+      AudienceHash: 'hmac-refused-new',
+      ErrorMessage: 'Audience changed: another colleague joined this chat.',
+    }));
+    const teamsChatR5 = {
+      ...baseThread,
+      ID: 'thr-r5-nopreview',
+      ChannelShape: 'Conversation' as const,
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      SourceChannelKind: 'Teams' as const,
+      AudienceHash: 'hmac-old',
+      AudienceRecipients: [
+        { Name: 'Sam Patel', Address: 'sam@cheese-federation.org', Role: 'To' as const, IsExternal: false },
+      ],
+      Participants: [
+        { Name: 'Sam Patel', Address: 'sam@cheese-federation.org', Role: 'To' as const, IsExternal: false },
+      ],
+    };
+    const noPreviewCtrl = new MJInboxComposerController({
+      Thread: teamsChatR5,
+      Governance: {
+        EffectivePolicy: { ...data.Governance.EffectivePolicy, RequireExternalSendConfirm: true },
+        LockedByTier: {},
+        AppliedPolicyIDs: [],
+      },
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      AccountAddress: 'claire@cheese-federation.org',
+      OnSendReply: noPreviewSendSpy,
+    });
+    noPreviewCtrl.Mount(noPreviewHost);
+    noPreviewCtrl.SetDraftBody('First send attempt');
+    noPreviewHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(noPreviewSendSpy).toHaveBeenCalledTimes(1);
+    expect(noPreviewCtrl.GetDraftSnapshot()?.ServerAudienceHash).toBeNull();
+    expect(noPreviewCtrl.GetDraftSnapshot()?.ServerRequiresAudienceVerification).toBe(true);
+    const retryBtn = noPreviewHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!;
+    expect(retryBtn.disabled).toBe(true);
+    retryBtn.click();
+    await flushMicrotasks();
+    expect(noPreviewSendSpy).toHaveBeenCalledTimes(1); // Hashless retry blocked!
+
+    // R5-L1 + R5-M12: Small chat roster shows toggle & details, auto-expanded on audience notice,
+    // and clicking Hide all ACTUALLY collapses it even while the audience notice remains visible!
+    const rosterToggle = noPreviewHost.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-roster-toggle"]')!;
+    expect(rosterToggle).toBeTruthy();
+    expect(rosterToggle.textContent).toBe('Hide all');
+    expect(noPreviewHost.querySelector('[data-testid="inbox-chat-roster-list"]')?.textContent).toContain(
+      'Sam Patel <sam@cheese-federation.org>',
+    );
+    rosterToggle.click();
+    expect(noPreviewHost.querySelector('[data-testid="inbox-chat-roster-list"]')).toBeNull();
+    expect(noPreviewHost.querySelector('[data-testid="inbox-chat-roster-toggle"]')?.textContent).toContain('Show recipients');
+    noPreviewCtrl.Destroy();
+
+    // 2) R5-M5: Preview returning Role: 'From' or string IsExternal: "false" MUST fail closed!
+    const badPreviewHost = document.createElement('div');
+    const badPreviewSpy = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Success: true,
+        Recipients: [{ Name: 'Sender Only', Address: 'from@outside.io', Role: 'From', IsExternal: true }],
+        HasExternalRecipient: true,
+        AudienceHash: 'hmac-from-role-bad',
+      })
+      .mockResolvedValueOnce({
+        Success: true,
+        Recipients: [{ Name: 'Bad Bool', Address: 'bad@outside.io', Role: 'To', IsExternal: 'false' }],
+        HasExternalRecipient: false,
+        AudienceHash: 'hmac-str-bool-bad',
+      });
+    const badPreviewCtrl = new MJInboxComposerController({
+      Thread: { ...teamsChatR5, ID: 'thr-r5-badpreview', AudienceHash: null },
+      Governance: data.Governance,
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      AccountAddress: 'claire@cheese-federation.org',
+      OnPreviewAudience: badPreviewSpy as never,
+      OnSendReply: vi.fn(async () => ({ Success: true, OutboxState: 'Sent' as const })),
+    });
+    badPreviewCtrl.Mount(badPreviewHost);
+    badPreviewCtrl.SetDraftBody('Check From role');
+    badPreviewHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(badPreviewCtrl.GetDraftSnapshot()?.ServerAudienceHash).toBeNull();
+    badPreviewHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(badPreviewCtrl.GetDraftSnapshot()?.ServerAudienceHash).toBeNull();
+    badPreviewCtrl.Destroy();
+
+    // 3) R5-M7: Pre-send preview superseded when switching away & back starts a newer refusal refresh!
+    let resolveSlowPreSend!: (v: unknown) => void;
+    let resolveNewerRefresh!: (v: unknown) => void;
+    let previewCallIdx = 0;
+    const racePreviewSpy = vi.fn(() => {
+      previewCallIdx++;
+      return new Promise((resolve) => {
+        if (previewCallIdx === 1) resolveSlowPreSend = resolve;
+        else resolveNewerRefresh = resolve;
+      });
+    });
+    const raceThreadA = { ...teamsChatR5, ID: 'thr-r5-m7-a', AudienceHash: null };
+    const raceThreadB = { ...teamsChatR5, ID: 'thr-r5-m7-b', AudienceHash: 'hmac-b' };
+    const raceHost = document.createElement('div');
+    const raceCtrl = new MJInboxComposerController({
+      Thread: raceThreadA,
+      Governance: data.Governance,
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      AccountAddress: 'claire@cheese-federation.org',
+      OnPreviewAudience: racePreviewSpy as never,
+      OnSendReply: vi.fn(async () => ({
+        Success: false,
+        OutboxState: 'None' as const,
+        AudienceHash: 'hmac-refusal',
+        ErrorMessage: 'Audience changed',
+      })),
+    });
+    raceCtrl.Mount(raceHost);
+    raceCtrl.SetDraftBody('Sending A');
+    // Start slow pre-send preview (#1) on A
+    raceHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(previewCallIdx).toBe(1);
+    // Simulate a pending refusal refresh queued on A when switching away & back (launches preview #2!)
+    (raceCtrl as unknown as { pendingRefusalRefreshByThread: Map<string, { ErrorMessage: string; ServerDemandsExternalAck: boolean }> }).pendingRefusalRefreshByThread.set(
+      'thr-r5-m7-a',
+      { ErrorMessage: 'Audience changed', ServerDemandsExternalAck: false },
+    );
+    raceCtrl.Update({ Thread: raceThreadB });
+    raceCtrl.Update({ Thread: raceThreadA });
+    await flushMicrotasks();
+    expect(previewCallIdx).toBe(2);
+    // Resolve newer refresh (#2) FIRST with hmac-newer
+    resolveNewerRefresh({
+      Success: true,
+      Recipients: [{ Name: 'Newer Peer', Address: 'newer@cheese-federation.org', Role: 'To', IsExternal: false }],
+      HasExternalRecipient: false,
+      AudienceHash: 'hmac-newer-r5m7',
+    });
+    await flushMicrotasks();
+    expect(raceCtrl.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-newer-r5m7');
+    // Now resolve older pre-send preview (#1) with hmac-stale -> MUST BE DISCARDED!
+    resolveSlowPreSend({
+      Success: true,
+      Recipients: [{ Name: 'Stale Peer', Address: 'stale@cheese-federation.org', Role: 'To', IsExternal: false }],
+      HasExternalRecipient: false,
+      AudienceHash: 'hmac-stale-r5m7',
+    });
+    await flushMicrotasks();
+    expect(raceCtrl.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-newer-r5m7');
+    raceCtrl.Destroy();
+
+    // 4) R5-M8: LocalJson email-shaped thread hydrating into Teams flips draft.IsChatReply = true!
+    const flipHost = document.createElement('div');
+    const localPreHydrate = {
+      ...baseThread,
+      ID: 'thr-r5-m8-local',
+      ChannelShape: 'Mail' as const,
+      ChannelDriverClass: 'LocalJsonMultiSource',
+      SourceChannelKind: 'Email' as const,
+      AudienceHash: 'hmac-email-pre',
+    };
+    const flipCtrl = new MJInboxComposerController({
+      Thread: localPreHydrate,
+      Governance: data.Governance,
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      AccountAddress: 'claire@cheese-federation.org',
+    });
+    flipCtrl.Mount(flipHost);
+    expect(flipCtrl.GetDraftSnapshot()?.IsChatReply).toBeFalsy();
+    flipCtrl.SetDraftBody('Typed before hydration finished');
+    flipCtrl.Update({
+      Thread: {
+        ...localPreHydrate,
+        SourceChannelKind: 'Teams',
+        AudienceHash: 'hmac-teams-post',
+        AudienceRecipients: [
+          { Name: 'Sam Patel', Address: 'sam@cheese-federation.org', Role: 'To', IsExternal: false },
+        ],
+      },
+    });
+    expect(flipCtrl.GetDraftSnapshot()?.IsChatReply).toBe(true);
+    expect(flipCtrl.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-teams-post');
+    flipCtrl.Destroy();
+
+    // 5) R5-M6 + R5-M10: Compose modal compares full returned response roster (applying added
+    // recipient & clearing ExternalAcknowledged) AND locks account select during pending file read!
+    const modalHostR5 = document.createElement('div');
+    const modalR5 = new MJInboxComposeModalController({
+      IsOpen: true,
+      Accounts: [
+        ...data.Accounts,
+        {
+          ...data.Accounts[0]!,
+          ID: 'acct-r5-second',
+          DisplayLabel: 'Second Account',
+          AddressOrHandle: 'claire@other-corp.org',
+        },
+      ],
+      RecipientCandidates: [],
+      Governance: {
+        EffectivePolicy: { ...data.Governance.EffectivePolicy, RequireExternalSendConfirm: true, InternalDomains: ['cheese-federation.org'] },
+        LockedByTier: {},
+        AppliedPolicyIDs: [],
+      },
+      OnPreviewAudience: vi.fn(async () => ({
+        Success: true,
+        Recipients: [
+          { Name: 'Alice', Address: 'alice@outside.io', Role: 'To' as const, IsExternal: true },
+          { Name: 'Expanded Bob', Address: 'bob@outside.io', Role: 'CC' as const, IsExternal: true },
+        ],
+        HasExternalRecipient: true,
+        AudienceHash: 'hmac-modal-expanded-2',
+      })),
+    });
+    modalR5.Mount(modalHostR5);
+    const toInputR5 = modalHostR5.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+    toInputR5.value = 'alice@outside.io';
+    toInputR5.dispatchEvent(new Event('input'));
+    toInputR5.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await flushMicrotasks();
+    // Modal MUST apply the server's expanded CC recipient AND keep ExternalAcknowledged=false!
+    expect(modalR5.GetDraftSnapshot().To.map((r) => r.Address)).toEqual(['alice@outside.io']);
+    expect(modalR5.GetDraftSnapshot().CC.map((r) => r.Address)).toEqual(['bob@outside.io']);
+    expect(modalR5.GetDraftSnapshot().ServerAudienceHash).toBe('hmac-modal-expanded-2');
+    expect(modalR5.GetDraftSnapshot().ExternalAcknowledged).toBe(false);
+
+    // R5-M10: While FileReader is pending, account selector MUST be disabled and ignore change!
+    const origFR = globalThis.FileReader;
+    let finishR5Read!: () => void;
+    class PendingFR {
+      public result: string | null = null;
+      public onload: (() => void) | null = null;
+      public onerror: (() => void) | null = null;
+      public readAsDataURL(): void {
+        finishR5Read = () => {
+          this.result = 'data:text/plain;base64,aGk=';
+          this.onload?.();
+        };
+      }
+    }
+    Object.defineProperty(globalThis, 'FileReader', { value: PendingFR, configurable: true });
+    try {
+      const fileInputR5 = modalHostR5.querySelector<HTMLInputElement>('[data-testid="inbox-compose-attachment-input"]')!;
+      const fileR5 = new File(['hi'], 'pending.txt', { type: 'text/plain' });
+      Object.defineProperty(fileInputR5, 'files', {
+        value: { length: 1, item: (i: number) => (i === 0 ? fileR5 : null), 0: fileR5 },
+        configurable: true,
+      });
+      const initialAcct = modalR5.GetDraftSnapshot().AccountID;
+      fileInputR5.dispatchEvent(new Event('change'));
+      const acctSelectR5 = modalHostR5.querySelector<HTMLSelectElement>('[data-testid="inbox-compose-account-select"]')!;
+      expect(acctSelectR5.disabled).toBe(true);
+      acctSelectR5.value = 'acct-r5-second';
+      acctSelectR5.dispatchEvent(new Event('change'));
+      // Account switch rejected while file read pending!
+      expect(modalR5.GetDraftSnapshot().AccountID).toBe(initialAcct);
+      finishR5Read();
+      await flushMicrotasks();
+      expect(modalR5.GetDraftSnapshot().Attachments.map((a) => a.FileName)).toEqual(['pending.txt']);
+      expect(modalHostR5.querySelector<HTMLSelectElement>('[data-testid="inbox-compose-account-select"]')!.disabled).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, 'FileReader', { value: origFR, configurable: true });
+    }
+    modalR5.Destroy();
+
+    // 6) R5-M12: ThreadDetailController MUST NOT merge an email-only and a UID-only participant
+    // from AudienceRecipients merely because they share a display name!
+    const detailHostR5 = document.createElement('div');
+    const collidingThread = {
+      ...teamsChatR5,
+      ID: 'thr-r5-m12-detail',
+      AudienceRecipients: [
+        { Name: 'Alex Smith', Address: 'alex@cheese-federation.org', Role: 'To' as const, IsExternal: false },
+        { Name: 'Alex Smith', Address: '', ExternalUserID: '11111111-1111-4111-8111-111111111111', Role: 'To' as const, IsExternal: false },
+      ],
+      Participants: [],
+      Messages: [],
+    };
+    const detailCtrlR5 = new MJInboxThreadDetailController({
+      Thread: collidingThread,
+      AccountAddress: 'claire@cheese-federation.org',
+    });
+    detailCtrlR5.Mount(detailHostR5);
+    detailHostR5.querySelector<HTMLButtonElement>('[data-testid="inbox-participants-trigger"]')!.click();
+    const popoverR5 = detailHostR5.querySelector('[data-testid="inbox-participants-popover"]');
+    expect(popoverR5?.textContent).toContain('Participants (2)');
+    detailCtrlR5.Destroy();
+
+    // 7) R6-10..R6-13: Modal pre-send expansion pauses instead of sending on same click; revoked
+    // thread scrubs cached hash/recipients even with unsent body; LocalJson Forward->Teams flips
+    // cleanly to Reply chat mode; post-send differing result hash does NOT pair with old roster!
+    const govNoConfirm = {
+      ...data.Governance,
+      EffectivePolicy: {
+        ...data.Governance.EffectivePolicy,
+        RequireExternalSendConfirm: false,
+        InternalDomains: ['cheese-federation.org'],
+      },
+    };
+    const partnerR6 = { Name: 'Partner', Address: 'partner@outside.io', Role: 'To' as const, IsExternal: true };
+    const extraR6 = { Name: 'Extra', Address: 'extra@outside.io', Role: 'CC' as const, IsExternal: true };
+    const r6ModalHost = document.createElement('div');
+    const r6ModalSend = vi.fn(async () => ({ Success: true, OutboxState: 'Sent' as const }));
+    let r6PrevCount = 0;
+    const r6Modal = new MJInboxComposeModalController({
+      IsOpen: false,
+      Accounts: data.Accounts,
+      RecipientCandidates: [],
+      Governance: govNoConfirm,
+      OnPreviewAudience: async () =>
+        ++r6PrevCount === 1
+          ? { Success: false, Recipients: [], HasExternalRecipient: true, AudienceHash: null }
+          : { Success: true, Recipients: [partnerR6, extraR6], HasExternalRecipient: true, AudienceHash: 'hmac-expanded-r6' },
+      OnSendMessage: r6ModalSend,
+    });
+    r6Modal.Mount(r6ModalHost);
+    r6Modal.RestoreDraftAndOpen({
+      Mode: 'compose',
+      AccountID: data.Accounts[0]!.ID,
+      ThreadID: null,
+      To: [partnerR6],
+      CC: [],
+      BCC: [],
+      Subject: 'R6-10',
+      BodyPlainText: 'Pause on expansion',
+      Attachments: [],
+      ExternalAcknowledged: false,
+      IsDraftingAI: false,
+      ServerAudienceHash: null,
+    });
+    await flushMicrotasks();
+    r6ModalHost.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(r6ModalSend).not.toHaveBeenCalled(); // Paused for review instead of sending on same click!
+    expect(r6Modal.GetDraftSnapshot().CC.map((r) => r.Address)).toEqual(['extra@outside.io']);
+    r6Modal.Destroy();
+
+    // R6-11: Revoked/errored hydration scrubs cached hash and recipients even with unsent body!
+    const r6RevokeHost = document.createElement('div');
+    const r6Initial = {
+      ...teamsChatR5,
+      ID: 'thr-r6-revoke',
+      Participants: [],
+      AudienceRecipients: [partnerR6],
+      AudienceHash: 'hmac-r6-initial',
+    };
+    const r6RevokeCtrl = new MJInboxComposerController({ Thread: r6Initial, Governance: govNoConfirm });
+    r6RevokeCtrl.Mount(r6RevokeHost);
+    r6RevokeCtrl.SetDraftBody('Unsent work');
+    r6RevokeCtrl.Update({
+      Thread: {
+        ...r6Initial,
+        Messages: [],
+        AudienceHash: null,
+        AudienceRecipients: null,
+        IsHydrated: false,
+        HydrationError: 'Access revoked',
+      },
+    });
+    expect(r6RevokeCtrl.GetDraftSnapshot()?.ServerAudienceHash).toBeNull();
+    expect(r6RevokeCtrl.GetDraftSnapshot()?.To).toEqual([]);
+    expect(r6RevokeHost.textContent).not.toContain('Verified recipients');
+    r6RevokeCtrl.Destroy();
+
+    // R6-12: LocalJson thread in Forward mode hydrating into Teams flips cleanly to Reply chat mode!
+    const r6FwdHost = document.createElement('div');
+    const r6Mail = {
+      ...baseThread,
+      ID: 'thr-r6-fwd-flip',
+      ChannelShape: 'Mail' as const,
+      ChannelDriverClass: 'LocalJsonMultiSource',
+      SourceChannelKind: 'Email' as const,
+      AudienceHash: null,
+    };
+    const r6FwdCtrl = new MJInboxComposerController({ Thread: r6Mail, Governance: govNoConfirm });
+    r6FwdCtrl.Mount(r6FwdHost);
+    r6FwdCtrl.SetMode('forward');
+    r6FwdCtrl.Update({
+      Thread: { ...r6Mail, SourceChannelKind: 'Teams', AudienceRecipients: [partnerR6], AudienceHash: 'hmac-r6-teams' },
+    });
+    expect(r6FwdCtrl.GetDraftSnapshot()?.Mode).toBe('reply');
+    expect(r6FwdCtrl.GetDraftSnapshot()?.IsChatReply).toBe(true);
+    r6FwdCtrl.Destroy();
+
+    // R6-13: Post-send response returning a DIFFERENT AudienceHash MUST NOT pair it with old roster!
+    const r6PostHost = document.createElement('div');
+    const r6PostCtrl = new MJInboxComposerController({
+      Thread: r6Initial,
+      Governance: govNoConfirm,
+      OnSendReply: async () => ({ Success: true, OutboxState: 'Sent' as const, AudienceHash: 'hmac-different-r6' }),
+    });
+    r6PostCtrl.Mount(r6PostHost);
+    r6PostCtrl.SetDraftBody('Hi');
+    r6PostHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(r6PostCtrl.GetDraftSnapshot()?.ServerAudienceHash).toBeNull();
+    r6PostCtrl.Destroy();
+
+    // Opus M1: Transient HydrationError clears hash & ack while preserving user-typed Forward
+    // recipients and user-edited Reply BCC recipients!
+    const m1FwdHost = document.createElement('div');
+    const m1Mail = {
+      ...baseThread,
+      ID: 'thr-m1-transient-fwd',
+      ChannelShape: 'Mail' as const,
+      ChannelDriverClass: 'OutlookGraph',
+      SourceChannelKind: 'Email' as const,
+      AudienceHash: 'hmac-m1-orig',
+    };
+    const m1FwdCtrl = new MJInboxComposerController({ Thread: m1Mail, Governance: govNoConfirm });
+    m1FwdCtrl.Mount(m1FwdHost);
+    m1FwdCtrl.SetMode('forward');
+    const fwdInput = m1FwdHost.querySelector<HTMLInputElement>('[data-testid="inbox-forward-to-input"]')!;
+    fwdInput.value = 'carol@partner.io';
+    fwdInput.dispatchEvent(new Event('change'));
+    expect(m1FwdCtrl.GetDraftSnapshot()?.To.map((r) => r.Address)).toEqual(['carol@partner.io']);
+    m1FwdCtrl.Update({
+      Thread: {
+        ...m1Mail,
+        Messages: [],
+        AudienceHash: null,
+        AudienceRecipients: null,
+        IsHydrated: false,
+        HydrationError: 'Connection reset by server',
+      },
+    });
+    expect(m1FwdCtrl.GetDraftSnapshot()?.ServerAudienceHash).toBeNull();
+    expect(m1FwdCtrl.GetDraftSnapshot()?.ExternalAcknowledged).toBe(false);
+    expect(m1FwdCtrl.GetDraftSnapshot()?.To.map((r) => r.Address)).toEqual(['carol@partner.io']);
+    m1FwdCtrl.Destroy();
+
+    const m1BccHost = document.createElement('div');
+    const m1BccCtrl = new MJInboxComposerController({ Thread: m1Mail, Governance: govNoConfirm });
+    m1BccCtrl.Mount(m1BccHost);
+    m1BccCtrl.RestoreDraft(
+      {
+        ...m1BccCtrl.GetDraftSnapshot()!,
+        To: [{ Name: 'Carol', Address: 'carol@partner.io', Role: 'To', IsExternal: true }],
+        BCC: [{ Name: 'Boss', Address: 'boss@cheese-federation.org', Role: 'BCC', IsExternal: false }],
+        ServerAudienceHash: 'hmac-m1-bcc',
+        ExternalAcknowledged: true,
+      },
+      { Force: true, CurrentThread: m1Mail },
+    );
+    m1BccCtrl.Update({
+      Thread: {
+        ...m1Mail,
+        Messages: [],
+        AudienceHash: null,
+        AudienceRecipients: null,
+        IsHydrated: false,
+        HydrationError: 'Connection reset by server',
+      },
+    });
+    expect(m1BccCtrl.GetDraftSnapshot()?.ServerAudienceHash).toBeNull();
+    expect(m1BccCtrl.GetDraftSnapshot()?.ExternalAcknowledged).toBe(false);
+    expect(m1BccCtrl.GetDraftSnapshot()?.To.map((r) => r.Address)).toEqual(['carol@partner.io']);
+    expect(m1BccCtrl.GetDraftSnapshot()?.BCC.map((r) => r.Address)).toEqual(['boss@cheese-federation.org']);
+    m1BccCtrl.Destroy();
   });
 });

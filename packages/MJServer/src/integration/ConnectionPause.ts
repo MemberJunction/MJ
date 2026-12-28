@@ -220,3 +220,10 @@ export function DescribePauseOutcome(paused: ReadonlyArray<PausedScheduleRecord>
     if (kinds.includes('discovery')) parts.push('schema refresh');
     return `Paused the ${parts.join(' and ')} schedule${parts.length > 1 ? 's' : ''}.`;
 }
+
+/** Operator-facing sentence for schedules a resume could not switch back on. Empty when there are none. */
+export function DescribeUnresumedSchedules(unresumed: ReadonlyArray<PausedScheduleRecord>): string {
+    if (unresumed.length === 0) return '';
+    const names = unresumed.map(r => `the ${r.Kind === 'discovery' ? 'schema refresh' : 'data sync'} schedule (${r.ID})`);
+    return `Could not resume ${names.join(' and ')}. Reactivate the connection again to retry.`;
+}

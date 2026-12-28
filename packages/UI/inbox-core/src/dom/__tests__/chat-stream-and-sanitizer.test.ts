@@ -1267,7 +1267,7 @@ describe('Adversarial Security, Layout & UX Regressions (DOM Clobbering, Scroll,
       Success: false,
       OutboxState: 'None',
       ErrorCode: 'EXTERNAL_SEND_CONFIRMATION_REQUIRED',
-      ErrorMessage: 'Audience changed to include external participants',
+      ErrorMessage: 'External recipients detected — ExternalAcknowledged confirmation required',
       AudienceHash: 'hmac-new-vendor-hash',
     });
     await flushMicrotasks();
@@ -1310,7 +1310,7 @@ describe('Adversarial Security, Layout & UX Regressions (DOM Clobbering, Scroll,
     const emailSend = vi.fn(async () => ({
       Success: false,
       OutboxState: 'None' as const,
-      ErrorMessage: 'Audience changed — external recipients detected',
+      ErrorMessage: 'External recipients detected — ExternalAcknowledged confirmation required',
       AudienceHash: 'hmac-email-ext-1',
     }));
     const emailCtrl = new MJInboxComposerController({
@@ -1348,11 +1348,15 @@ describe('Adversarial Security, Layout & UX Regressions (DOM Clobbering, Scroll,
 
     // 2. R6-M2: Server refuses chat send for external audience BEFORE local thread updates (preview fails)
     // -> checkbox MUST STILL appear unchecked and Send MUST be disabled!
-    const chatLocalInternal = makeTeamsThread({ ID: 'thr-r6-m2', IsExternalAudience: false });
+    const chatLocalInternal = makeTeamsThread({
+      ID: 'thr-r6-m2',
+      IsExternalAudience: false,
+      AudienceHash: 'hmac-initial-internal',
+    });
     const m2Send = vi.fn(async () => ({
       Success: false,
       OutboxState: 'None' as const,
-      ErrorMessage: 'External recipients detected — confirm audience',
+      ErrorMessage: 'External recipients detected — ExternalAcknowledged confirmation required',
       AudienceHash: 'hmac-server-only-vendor',
     }));
     const m2Ctrl = new MJInboxComposerController({

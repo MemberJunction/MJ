@@ -270,6 +270,25 @@ export abstract class EntityCompanion<TWire = unknown> {
     }
 
     /**
+     * Captures an opaque snapshot of this companion before a remote graph RPC begins, allowing
+     * post-RPC result adoption to preserve concurrent local mutations.
+     */
+    public CapturePreRpcSnapshot?(): unknown;
+
+    /**
+     * Stages authoritative post-save result deserialization without mutating this companion yet.
+     * Returns a synchronous commit callback that applies the staged state and merges any
+     * concurrent mutations captured in `preRpcSnapshot`.
+     */
+    public PrepareResultDeserialize?(data: TWire, preRpcSnapshot?: unknown): Promise<() => void>;
+
+    /**
+     * Resets this companion after a remote graph save while preserving concurrent mutations
+     * made after `preRpcSnapshot` was captured.
+     */
+    public AcceptChangesAfterRpc?(preRpcSnapshot?: unknown): void;
+
+    /**
      * Rebinds the provider used by this companion and its child entities.
      * Subclasses with child entities override this to propagate the provider.
      */
