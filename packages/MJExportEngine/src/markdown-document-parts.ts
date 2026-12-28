@@ -3,7 +3,12 @@
  * document, tables, fenced code, list items, headings, inline marks and the frozen snapshot check.
  */
 
-import { PrepareDocumentExport, type DocumentExportDataOptions } from '@memberjunction/artifacts-core';
+import {
+  BuildBlockIdentityBinding,
+  PrepareDocumentExport,
+  ValidateFrozenBlockSnapshot,
+  type DocumentExportDataOptions,
+} from '@memberjunction/artifacts-core';
 import { StripDocRecordLinksToPlainText } from '@memberjunction/ai-core-plus';
 import {
   DocumentLiveBlockEngine,
@@ -18,12 +23,24 @@ export interface FrozenSnapshotViewerOptions extends DocumentExportDataOptions {
   ContextUser?: SlideDeckPptxExportOptions['ContextUser'];
   /** Optional metadata provider for resolving entity field permissions. */
   Provider?: SlideDeckPptxExportOptions['Provider'];
+  /** Optional host artifact ID used to verify bound frozen snapshot signatures. */
+  HostArtifactID?: string;
 }
 
 /** Bind the same viewer projection to preflight and all three export formats. */
 export function ViewerExportData(options?: FrozenSnapshotViewerOptions): DocumentExportDataOptions {
+  const verifyFrozenSnapshot = options?.VerifyFrozenSnapshot ?? (
+    options?.HostArtifactID
+      ? (spec: DocumentBlockSpec) => ValidateFrozenBlockSnapshot(
+          spec.FrozenSnapshot,
+          undefined,
+          BuildBlockIdentityBinding(spec, options.HostArtifactID),
+        ).Valid
+      : undefined
+  );
   return {
     ...options,
+    ...(verifyFrozenSnapshot ? { VerifyFrozenSnapshot: verifyFrozenSnapshot } : {}),
     ProjectFrozenSnapshot: options?.ProjectFrozenSnapshot ?? ((spec) =>
       DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(spec, options?.ContextUser, options?.Provider)),
   };

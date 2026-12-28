@@ -684,22 +684,23 @@ describe('presentations', () => {
             },
         };
 
-        const markdownDoc = ['# Members', '', DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(frozenBlock)].join('\n');
-        useArtifact('type-md', markdownDoc, 'Members Doc');
+        const unsignedMarkdownDoc = ['# Members', '', DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(frozenBlock)].join('\n');
+        // Both Docs and Slides hosts require a bound HMAC signature before projecting even readable fields.
+        useArtifact('type-md', unsignedMarkdownDoc, 'Members Doc');
 
-        const docxFile = await BuildArtifactFile('art-1', 'docx', restrictedUser);
-        const docxXml = zipEntryText(docxFile!.Data, 'word/document.xml') ?? '';
-        expect(docxXml).toContain('Visible Alice');
-        expect(docxXml).not.toContain('TOP-SECRET-99');
+        const unsignedDocx = await BuildArtifactFile('art-1', 'docx', restrictedUser);
+        const unsignedDocxXml = zipEntryText(unsignedDocx!.Data, 'word/document.xml') ?? '';
+        expect(unsignedDocxXml).not.toContain('Visible Alice');
+        expect(unsignedDocxXml).not.toContain('TOP-SECRET-99');
 
-        const mdFile = await BuildArtifactFile('art-1', 'md', restrictedUser);
-        const mdText = fileText(mdFile!.Data);
-        expect(mdText).toContain('Visible Alice');
-        expect(mdText).not.toContain('TOP-SECRET-99');
+        const unsignedMd = await BuildArtifactFile('art-1', 'md', restrictedUser);
+        const unsignedMdText = fileText(unsignedMd!.Data);
+        expect(unsignedMdText).not.toContain('Visible Alice');
+        expect(unsignedMdText).not.toContain('TOP-SECRET-99');
 
         state.printedHtml.length = 0;
         await BuildArtifactFile('art-1', 'pdf', restrictedUser);
-        expect(state.printedHtml[0]).toContain('Visible Alice');
+        expect(state.printedHtml[0]).not.toContain('Visible Alice');
         expect(state.printedHtml[0]).not.toContain('TOP-SECRET-99');
 
         const deck = SlideDeckEngine.Instance.CreateDefaultDeck('Q3 Review', 'deck-1');
@@ -707,7 +708,6 @@ describe('presentations', () => {
             ...deck.Slides[2],
             Regions: [{ RegionID: 'frozen', Label: 'Members Snapshot', Kind: 'mj-block', MarkdownContent: '', BlockSpec: frozenBlock }],
         };
-        // The Slides host requires a bound signature before projecting even readable fields.
         useArtifact('type-slides', JSON.stringify(deck), 'Q3 Review');
         state.printedHtml.length = 0;
         await BuildArtifactFile('art-1', 'pdf', restrictedUser);
@@ -718,6 +718,25 @@ describe('presentations', () => {
         try {
             const snapshot = { ...frozenBlock.FrozenSnapshot!, Binding: BuildBlockIdentityBinding(frozenBlock, 'art-1') };
             frozenBlock.FrozenSnapshot = { ...snapshot, SnapshotContentHash: ComputeFrozenSnapshotHash(snapshot) };
+
+            const signedMarkdownDoc = ['# Members', '', DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(frozenBlock)].join('\n');
+            useArtifact('type-md', signedMarkdownDoc, 'Members Doc');
+
+            const docxFile = await BuildArtifactFile('art-1', 'docx', restrictedUser);
+            const docxXml = zipEntryText(docxFile!.Data, 'word/document.xml') ?? '';
+            expect(docxXml).toContain('Visible Alice');
+            expect(docxXml).not.toContain('TOP-SECRET-99');
+
+            const mdFile = await BuildArtifactFile('art-1', 'md', restrictedUser);
+            const mdText = fileText(mdFile!.Data);
+            expect(mdText).toContain('Visible Alice');
+            expect(mdText).not.toContain('TOP-SECRET-99');
+
+            state.printedHtml.length = 0;
+            await BuildArtifactFile('art-1', 'pdf', restrictedUser);
+            expect(state.printedHtml[0]).toContain('Visible Alice');
+            expect(state.printedHtml[0]).not.toContain('TOP-SECRET-99');
+
             useArtifact('type-slides', JSON.stringify(deck), 'Q3 Review');
             state.printedHtml.length = 0;
             await BuildArtifactFile('art-1', 'pdf', restrictedUser);

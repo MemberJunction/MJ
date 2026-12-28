@@ -4,6 +4,7 @@
 "@memberjunction/viewing-core": minor
 "@memberjunction/core-entities": minor
 "@memberjunction/export-engine": minor
+"@memberjunction/messaging-adapters": minor
 "@memberjunction/ai-agents": minor
 "@memberjunction/ng-artifacts": minor
 "@memberjunction/server": minor
