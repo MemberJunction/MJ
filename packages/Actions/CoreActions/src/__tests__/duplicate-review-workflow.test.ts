@@ -269,9 +269,6 @@ async function runRealFlowGraph(
             const payloadKey = expr.replace(/^payload\./, '');
             inputParams.push({ Name: paramName, Value: payload[payloadKey], Type: 'Input' });
         }
-        for (const outName of Object.keys(current.fields.ActionOutputMapping ?? {})) {
-            inputParams.push({ Name: outName, Value: undefined, Type: 'Output' });
-        }
 
         const runParams: RunActionParams = {
             Action: { ID: 'act-1', Name: actionName, DriverClass: actionName } as never,
@@ -282,8 +279,9 @@ async function runRealFlowGraph(
         };
         await actionInstance.Run(runParams);
 
+        // Mirror FlowAgentType (flow-agent-type.ts:1583): ONLY copy params with Type==='Output' or 'Both'!
         for (const [outName, targetKey] of Object.entries(current.fields.ActionOutputMapping ?? {})) {
-            const outParam = runParams.Params.find((p) => p.Name === outName);
+            const outParam = runParams.Params.find((p) => p.Name === outName && (p.Type === 'Output' || p.Type === 'Both'));
             if (outParam) {
                 payload[targetKey] = outParam.Value;
             }

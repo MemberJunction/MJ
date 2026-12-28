@@ -2197,7 +2197,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (276 classes)
+// @memberjunction/core-actions (281 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -2217,6 +2217,11 @@ import {
     AggregateDataAction,
     AssembleMyBriefingAction,
     AssignUserRolesAction,
+    AuthAttemptSilentOAuthRefreshAction,
+    AuthFinalizeConnectedAccountHealthCheckAction,
+    AuthNotifyConnectedAccountOwnersAction,
+    AuthRunConnectedAccountHealthWorkflowAction,
+    AuthScanExpiringConnectedAccountsAction,
     BettyAction,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
@@ -4375,6 +4380,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     AggregateDataAction,
     AssembleMyBriefingAction,
     AssignUserRolesAction,
+    AuthAttemptSilentOAuthRefreshAction,
+    AuthFinalizeConnectedAccountHealthCheckAction,
+    AuthNotifyConnectedAccountOwnersAction,
+    AuthRunConnectedAccountHealthWorkflowAction,
+    AuthScanExpiringConnectedAccountsAction,
     BettyAction,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
@@ -4514,15 +4524,15 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InviteToListAction,
     JSONTransformAction,
     ListAvailableRhythmsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     ListConnectedChatChannelsAction,
     ListDashboardsAction,
     ListMCPToolsAction,
     ListMyAgentRoutinesAction,
     ListMyPendingApprovalsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     ListObjectsAction,
     ListStorageAccountsAction,
     ListUserViewsAction,
@@ -4718,15 +4728,15 @@ const CLASS_REGISTRATIONS_9: any[] = [
     MJInboxAccountEntityServer,
     MJInboxEntityLinkEntityServer,
     MJInboxMessageEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     MJInboxRuleEntityServer,
     MJInboxThreadEntityServer,
     OutlookGraphInboxProvider,
     RollbackInboxTriagePlanAction,
     SearchInboxMessagesAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     SendInboxMessageAction,
     SharedMailboxInboxProvider,
     SimulateInboxTriagePlanAction,
@@ -4835,7 +4845,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2087;
+export const CLASS_REGISTRATIONS_COUNT = 2092;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

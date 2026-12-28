@@ -1,0 +1,26 @@
+[
+  {
+    "fields": {
+      "Name": "Connected Account Expiry and Remediation Watch",
+      "Description": "Daily scheduled job driving Auth: Connected Account Expiry and Remediation Workflow (via Auth.ConnectedAccountHealthWorkflow) to scan expiring or revoked MJ: User Connected Accounts, attempt compiled server-side silent OAuth refreshes, and nudge owners to reconnect before active workflow bindings break. Shipped Disabled until an administrator opts in.",
+      "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=ActionScheduledJobDriver",
+      "CronExpression": "0 30 6 * * *",
+      "Timezone": "UTC",
+      "Status": "Disabled",
+      "MaxRuntimeMinutes": 30,
+      "Configuration": {
+        "ActionID": "@lookup:MJ: Actions.Name=Auth: Run Connected Account Health Workflow",
+        "Params": [
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=ExpiryWindowHours&Action=Auth: Run Connected Account Health Workflow",
+            "ValueType": "Static",
+            "Value": "72"
+          }
+        ]
+      }
+    },
+    "primaryKey": {
+      "ID": "b7eb1ac0-615a-4ec7-8613-9cca42f9b5e2"
+    }
+  }
+]

@@ -218,6 +218,11 @@ function setOutputParam(params: RunActionParams, name: string, value: string | n
     const existing = getParam(params, name);
     if (existing) {
         existing.Value = value;
+        // FlowAgentType builds mapped inputs as Type='Input' and only extracts Type==='Output'||'Both'
+        // back into the payload (flow-agent-type.ts:1583). Upgrade Input -> Both for two-way params!
+        if (existing.Type === 'Input') {
+            existing.Type = 'Both';
+        }
     } else {
         params.Params.push({ Name: name, Value: value, Type: 'Output' });
     }
