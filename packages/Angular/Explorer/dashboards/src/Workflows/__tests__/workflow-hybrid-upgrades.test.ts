@@ -90,6 +90,9 @@ describe('Workflow Blueprint SVG, Spark-Barcode & Waterfall Helpers', () => {
         expect(html).toContain('<mj-workflow-studio');
         expect(html).toContain('<mj-conversation-chat-area');
         expect(html).toContain('[AllowedAgentIDs]="AgentManagerID ? [AgentManagerID] : null"');
+        expect(html).toContain('[ShowSuggestedPrompts]="false"');
+        expect(html).toContain('[OverlayMode]="true"');
+        expect(html).not.toContain('[EmptyStateGreeting]="NewDraft?.Description ||');
         expect(html).not.toContain('<mj-flow-agent-editor');
         expect(html).not.toContain('Advanced Record');
         expect(html).toContain('<article class="wf-bp-card"');
