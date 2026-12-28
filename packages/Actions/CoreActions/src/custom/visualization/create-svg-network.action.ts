@@ -16,7 +16,7 @@ import {
     Branding,
 } from './shared/svg-types';
 import { SVGUtils } from './shared/svg-utils';
-import { GetPalette, GenerateCSS, GetFontSpec, GetColorForIndex } from './shared/svg-theming';
+import { GetPalette, GenerateCSS, GetFontSpec, GetColorForIndex, GetContrastingTextColor } from './shared/svg-theming';
 
 /**
  * Action that generates SVG network graphs including force-directed layouts, decision trees, and radial networks.
@@ -328,6 +328,11 @@ export class CreateSVGNetworkAction extends BaseAction {
         nodesGroup.setAttribute('id', 'nodes');
         contentContainer.appendChild(nodesGroup);
 
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+
         for (const node of simNodes) {
             const g = doc.createElementNS(ns, 'g');
             g.setAttribute('transform', `translate(${node.x}, ${node.y})`);
@@ -341,6 +346,12 @@ export class CreateSVGNetworkAction extends BaseAction {
 
             const radius = node.size || 10;
             const color = node.group ? groupColorMap.get(node.group) || palette.categorical[0] : palette.categorical[0];
+            const labelHalfW = showLabels && node.label ? SVGUtils.EstimateTextWidth(node.label, 11) / 2 : 0;
+            const halfW = Math.max(radius, labelHalfW);
+            minX = Math.min(minX, node.x - halfW);
+            maxX = Math.max(maxX, node.x + halfW);
+            minY = Math.min(minY, node.y - radius);
+            maxY = Math.max(maxY, node.y + radius + (showLabels && node.label ? 20 : 0));
 
             const circle = doc.createElementNS(ns, 'circle');
             circle.setAttribute('r', String(radius));
@@ -363,15 +374,24 @@ export class CreateSVGNetworkAction extends BaseAction {
             nodesGroup.appendChild(g);
         }
 
-        // Add legend if requested
-        if (showLegend && groups.length > 0) {
-            this.addLegend(doc, svg, groups, groupColorMap, vb, GetFontSpec(branding.font));
+        // Place legend outside node bounds so it never overlaps nodes or clips
+        if (showLegend && groups.length > 0 && Number.isFinite(maxX)) {
+            const font = GetFontSpec(branding.font);
+            const legendX = maxX + 28;
+            const legendY = minY;
+            const legendWidth = 34 + Math.max(...groups.map((grp) => SVGUtils.EstimateTextWidth(grp, font.size - 2)));
+            const legendHeight = groups.length * 25;
+            this.addLegend(doc, svg, groups, groupColorMap, legendX, legendY, font, palette.foreground);
+            maxX = legendX + legendWidth;
+            maxY = Math.max(maxY, legendY + legendHeight);
         }
 
-        // Add title if present
-        if (title) {
-            this.addTitle(doc, svg, title, vb.width, GetFontSpec(branding.font));
-        }
+        SVGUtils.FitViewBox(svg, { minX, minY, maxX, maxY }, {
+            padding: 36,
+            title,
+            font: GetFontSpec(branding.font),
+            titleColor: palette.foreground,
+        });
 
         // Add interactivity features (script-free so they survive SVGUtils.SanitizeSVG)
         if (enableTooltips) {
@@ -409,14 +429,18 @@ export class CreateSVGNetworkAction extends BaseAction {
         const nodeShapeParam = this.getParamValue(params, 'NodeShape');
         const nodeShape = (nodeShapeParam ? this.ensureString(nodeShapeParam, 'NodeShape') : 'rect') as NodeShape;
 
-        // Create hierarchy
+        // Create hierarchy and compute dynamic node sizes from label lengths
         const hierarchy = d3Hierarchy.hierarchy(rootNode);
+        const measureNodeBox = (d: DecisionNode): { width: number; height: number } => {
+            const labelW = SVGUtils.EstimateTextWidth(d.label || '', 11);
+            const valueW = d.value != null ? SVGUtils.EstimateTextWidth(String(d.value), 9) : 0;
+            const w = Math.max(84, Math.max(labelW, valueW) + 28);
+            const h = d.value != null ? 48 : 38;
+            return { width: w, height: h };
+        };
+        const maxBoxWidth = Math.max(84, ...hierarchy.descendants().map((n) => measureNodeBox(n.data).width));
 
-        // Create tree layout
-        const vb = SVGUtils.calculateViewBox(viewBox);
-        const treeLayout = d3Hierarchy.tree<DecisionNode>().size([vb.contentWidth, vb.contentHeight]);
-
-        // Calculate layout
+        const treeLayout = d3Hierarchy.tree<DecisionNode>().nodeSize([maxBoxWidth + 28, 108]);
         const treeData = treeLayout(hierarchy);
 
         // Create SVG
@@ -439,13 +463,12 @@ export class CreateSVGNetworkAction extends BaseAction {
         const palette = GetPalette(branding.palette);
         const ns = svg.namespaceURI!;
 
-        // Create pan/zoom wrapper around the padded layout container
+        // Create pan/zoom wrapper around the layout container
         const contentContainer = doc.createElementNS(ns, 'g');
         contentContainer.setAttribute('id', enablePanZoom ? 'pan-zoom-container' : 'content-container');
         svg.appendChild(contentContainer);
 
         const container = doc.createElementNS(ns, 'g');
-        container.setAttribute('transform', `translate(${vb.x}, ${vb.y})`);
         contentContainer.appendChild(container);
 
         // Render links
@@ -467,9 +490,15 @@ export class CreateSVGNetworkAction extends BaseAction {
             container.appendChild(path);
         });
 
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+
         // Render nodes
         treeData.descendants().forEach((node) => {
             const g = doc.createElementNS(ns, 'g');
+            g.setAttribute('data-tree-node', node.data.id);
             g.setAttribute('transform', `translate(${node.x}, ${node.y})`);
             g.setAttribute('data-node-id', node.data.id);
 
@@ -482,58 +511,77 @@ export class CreateSVGNetworkAction extends BaseAction {
 
             const colorIndex = node.depth % palette.categorical.length;
             const fillColor = palette.categorical[colorIndex];
+            const textColor = GetContrastingTextColor(fillColor);
+            const { width: boxW, height: boxH } = measureNodeBox(node.data);
 
             // Render shape based on nodeShape
             switch (nodeShape) {
-                case 'circle':
+                case 'circle': {
+                    const r = Math.max(25, boxW / 2);
+                    minX = Math.min(minX, node.x - r);
+                    maxX = Math.max(maxX, node.x + r);
+                    minY = Math.min(minY, node.y - r);
+                    maxY = Math.max(maxY, node.y + r);
                     const circle = doc.createElementNS(ns, 'circle');
-                    circle.setAttribute('r', '25');
+                    circle.setAttribute('r', String(r));
                     circle.setAttribute('fill', fillColor);
                     circle.setAttribute('stroke', '#333');
                     circle.setAttribute('stroke-width', '2');
                     g.appendChild(circle);
                     break;
-                case 'pill':
+                }
+                case 'pill': {
+                    minX = Math.min(minX, node.x - boxW / 2);
+                    maxX = Math.max(maxX, node.x + boxW / 2);
+                    minY = Math.min(minY, node.y - boxH / 2);
+                    maxY = Math.max(maxY, node.y + boxH / 2);
                     const pill = doc.createElementNS(ns, 'path');
-                    pill.setAttribute('d', SVGUtils.roundedRectPath(-40, -20, 80, 40, 20));
+                    pill.setAttribute('d', SVGUtils.roundedRectPath(-boxW / 2, -boxH / 2, boxW, boxH, boxH / 2));
                     pill.setAttribute('fill', fillColor);
                     pill.setAttribute('stroke', '#333');
                     pill.setAttribute('stroke-width', '2');
                     g.appendChild(pill);
                     break;
-                default: // rect
+                }
+                default: {
+                    minX = Math.min(minX, node.x - boxW / 2);
+                    maxX = Math.max(maxX, node.x + boxW / 2);
+                    minY = Math.min(minY, node.y - boxH / 2);
+                    maxY = Math.max(maxY, node.y + boxH / 2);
                     const rect = doc.createElementNS(ns, 'rect');
-                    rect.setAttribute('x', '-30');
-                    rect.setAttribute('y', '-20');
-                    rect.setAttribute('width', '60');
-                    rect.setAttribute('height', '40');
+                    rect.setAttribute('x', String(-boxW / 2));
+                    rect.setAttribute('y', String(-boxH / 2));
+                    rect.setAttribute('width', String(boxW));
+                    rect.setAttribute('height', String(boxH));
                     rect.setAttribute('fill', fillColor);
                     rect.setAttribute('stroke', '#333');
                     rect.setAttribute('stroke-width', '2');
-                    rect.setAttribute('rx', '5');
+                    rect.setAttribute('rx', '6');
                     g.appendChild(rect);
                     break;
+                }
             }
 
             // Add label
             if (showLabels) {
                 const labelText = doc.createElementNS(ns, 'text');
-                labelText.setAttribute('y', node.data.value != null ? '-5' : '0');
+                labelText.setAttribute('y', node.data.value != null ? '-6' : '0');
                 labelText.setAttribute('text-anchor', 'middle');
                 labelText.setAttribute('dominant-baseline', 'middle');
                 labelText.setAttribute('font-size', '11');
                 labelText.setAttribute('font-weight', 'bold');
-                labelText.setAttribute('fill', '#FFF');
+                labelText.setAttribute('fill', textColor);
                 labelText.textContent = node.data.label;
                 g.appendChild(labelText);
 
                 // Add value if present
                 if (node.data.value != null) {
                     const valueText = doc.createElementNS(ns, 'text');
-                    valueText.setAttribute('y', '8');
+                    valueText.setAttribute('y', '10');
                     valueText.setAttribute('text-anchor', 'middle');
+                    valueText.setAttribute('dominant-baseline', 'middle');
                     valueText.setAttribute('font-size', '9');
-                    valueText.setAttribute('fill', '#FFF');
+                    valueText.setAttribute('fill', textColor);
                     valueText.setAttribute('opacity', '0.9');
                     valueText.textContent = String(node.data.value);
                     g.appendChild(valueText);
@@ -543,10 +591,12 @@ export class CreateSVGNetworkAction extends BaseAction {
             container.appendChild(g);
         });
 
-        // Add title if present
-        if (title) {
-            this.addTitle(doc, svg, title, vb.width, GetFontSpec(branding.font));
-        }
+        SVGUtils.FitViewBox(svg, { minX, minY, maxX, maxY }, {
+            padding: 36,
+            title,
+            font: GetFontSpec(branding.font),
+            titleColor: palette.foreground,
+        });
 
         // Add interactivity features (script-free so they survive SVGUtils.SanitizeSVG)
         if (enableTooltips) {
@@ -691,6 +741,11 @@ export class CreateSVGNetworkAction extends BaseAction {
         nodesGroup.setAttribute('id', 'nodes');
         contentContainer.appendChild(nodesGroup);
 
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+
         for (const node of simNodes) {
             const g = doc.createElementNS(ns, 'g');
             g.setAttribute('transform', `translate(${node.x}, ${node.y})`);
@@ -703,6 +758,12 @@ export class CreateSVGNetworkAction extends BaseAction {
 
             const radius = node.isCentral ? 20 : node.size || 12;
             const color = node.isCentral ? palette.categorical[4] : palette.categorical[0];
+            const labelHalfW = showLabels && node.label ? SVGUtils.EstimateTextWidth(node.label, node.isCentral ? 12 : 10) / 2 : 0;
+            const halfW = Math.max(radius, labelHalfW);
+            minX = Math.min(minX, node.x - halfW);
+            maxX = Math.max(maxX, node.x + halfW);
+            minY = Math.min(minY, node.y - radius);
+            maxY = Math.max(maxY, node.y + radius + (showLabels && node.label ? 20 : 0));
 
             const circle = doc.createElementNS(ns, 'circle');
             circle.setAttribute('r', String(radius));
@@ -725,10 +786,12 @@ export class CreateSVGNetworkAction extends BaseAction {
             nodesGroup.appendChild(g);
         }
 
-        // Add title if present
-        if (title) {
-            this.addTitle(doc, svg, title, vb.width, GetFontSpec(branding.font));
-        }
+        SVGUtils.FitViewBox(svg, { minX, minY, maxX, maxY }, {
+            padding: 36,
+            title,
+            font: GetFontSpec(branding.font),
+            titleColor: palette.foreground,
+        });
 
         // Add interactivity features (script-free so they survive SVGUtils.SanitizeSVG)
         if (enableTooltips) {
@@ -775,13 +838,15 @@ export class CreateSVGNetworkAction extends BaseAction {
         svg: SVGElement,
         groups: string[],
         groupColorMap: Map<string, string>,
-        vb: { width: number; height: number; x: number; y: number },
-        font: { family: string; size: number }
+        x: number,
+        y: number,
+        font: { family: string; size: number },
+        textColor: string
     ): void {
         const ns = svg.namespaceURI!;
         const legendGroup = doc.createElementNS(ns, 'g');
         legendGroup.setAttribute('id', 'legend');
-        legendGroup.setAttribute('transform', `translate(${vb.width - 150}, 50)`);
+        legendGroup.setAttribute('transform', `translate(${x}, ${y})`);
 
         groups.forEach((group, i) => {
             const g = doc.createElementNS(ns, 'g');
@@ -799,6 +864,7 @@ export class CreateSVGNetworkAction extends BaseAction {
             text.setAttribute('x', '25');
             text.setAttribute('y', '15');
             text.setAttribute('font-size', String(font.size - 2));
+            text.setAttribute('fill', textColor);
             text.textContent = group;
             g.appendChild(text);
 

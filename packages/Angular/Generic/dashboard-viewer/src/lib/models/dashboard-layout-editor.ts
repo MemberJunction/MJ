@@ -13,6 +13,7 @@ import {
     RemovePanelFromLayout as CoreRemovePanelFromLayout,
     ResizePanel as CoreResizePanel,
     SimplifyLayout as CoreSimplifyLayout,
+    SwapPanels as CoreSwapPanels,
     type GoldenLayoutConfigLike,
     type LayoutPathStep as CoreLayoutPathStep,
     type PanelPlacement as CorePanelPlacement,
@@ -58,6 +59,15 @@ export function RemovePanelFromLayout(layout: ResolvedLayoutConfig | null, panel
 export function MovePanel(layout: ResolvedLayoutConfig | null, panelId: string, position: PanelPosition): ResolvedLayoutConfig {
     try {
         return CoreMovePanel(layout as unknown as GoldenLayoutConfigLike | null, panelId, position) as unknown as ResolvedLayoutConfig;
+    } catch (err) {
+        if (err instanceof CoreLayoutEditError) throw new LayoutEditError(err.message);
+        throw err;
+    }
+}
+
+export function SwapPanels(layout: ResolvedLayoutConfig | null, panelIdA: string, panelIdB: string): ResolvedLayoutConfig {
+    try {
+        return CoreSwapPanels(layout as unknown as GoldenLayoutConfigLike | null, panelIdA, panelIdB) as unknown as ResolvedLayoutConfig;
     } catch (err) {
         if (err instanceof CoreLayoutEditError) throw new LayoutEditError(err.message);
         throw err;
