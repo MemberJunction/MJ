@@ -166,16 +166,30 @@ class ThrowingToolsChannelServer extends BaseRealtimeChannelServer {
     }
 }
 
+/** A channel that emits a context note during OnSessionStarted and exposes a mid-session trigger. */
+@RegisterClass(BaseRealtimeChannelServer, 'HostTestNoteEmitterServer')
+class NoteEmitterChannelServer extends BaseRealtimeChannelServer {
+    public get ChannelName(): string { return 'NoteEmitter'; }
+    public override async OnSessionStarted(): Promise<void> {
+        this.Context?.SendContextNote?.('[media-library] 1. "Deck" (pdf) fileId: f-1', { StateKey: 'agent-media-kit' });
+    }
+    public EmitMidSessionNote(text: string): void {
+        this.Context?.SendContextNote?.(text);
+    }
+}
+
 // Keep the classes referenced so the decorators can never be tree-shaken in the test bundle.
 void AlphaChannelServer;
 void BetaChannelServer;
 void ToolsChannelServer;
 void ToolsLongChannelServer;
 void ThrowingToolsChannelServer;
+void NoteEmitterChannelServer;
 
 const TOOLS_ROW: RegistryRow = { ID: 'ch-t', Name: 'Tools', ServerPluginClass: 'HostTestToolsServer' };
 const TOOLS_LONG_ROW: RegistryRow = { ID: 'ch-tl', Name: 'ToolsLong', ServerPluginClass: 'HostTestToolsLongServer' };
 const THROW_TOOLS_ROW: RegistryRow = { ID: 'ch-tt', Name: 'ThrowTools', ServerPluginClass: 'HostTestThrowingToolsServer' };
+const NOTE_EMITTER_ROW: RegistryRow = { ID: 'ch-ne', Name: 'NoteEmitter', ServerPluginClass: 'HostTestNoteEmitterServer' };
 
 // ---------------------------------------------------------------------------------------------
 // Fixtures
@@ -610,5 +624,44 @@ describe('RealtimeChannelServerHost — PruneSessionChannels (scope resolved aft
         host.PruneSessionChannels('session-1', ['Alpha']);
         behavior.stateReplacement = 'REPLACED';
         expect(await host.OnChannelStateSave('session-1', 'Alpha', '{"v":1}')).toBe('{"v":1}');
+    });
+
+    it('collects initial context notes per channel, drops them when the emitting channel is pruned, and ignores mid-session notes', async () => {
+        const received: string[] = [];
+        setRegistryRows([NOTE_EMITTER_ROW, ALPHA_ROW]);
+        await host.OnSessionStarted(
+            { ...ctx('session-notes'), SendContextNote: (text) => received.push(text) },
+            USER,
+            PROVIDER,
+        );
+
+        // Forwarded to caller's sink AND recorded in the host's per-session initial buffer.
+        expect(received).toEqual(['[media-library] 1. "Deck" (pdf) fileId: f-1']);
+
+        // Mid-session notes emitted AFTER OnSessionStarted forward to the sink but do NOT accumulate in the initial buffer.
+        const emitter = host.GetSessionPlugin('session-notes', 'NoteEmitter') as NoteEmitterChannelServer;
+        emitter.EmitMidSessionNote('[mid-session] update');
+        expect(received).toHaveLength(2);
+
+        const consumed = host.ConsumeInitialContextNotes('session-notes');
+        expect(consumed).toEqual([
+            {
+                ChannelName: 'NoteEmitter',
+                Text: '[media-library] 1. "Deck" (pdf) fileId: f-1',
+                Options: { StateKey: 'agent-media-kit' },
+            },
+        ]);
+        // Consumed once — second consume returns empty array for the live session.
+        expect(host.ConsumeInitialContextNotes('session-notes')).toEqual([]);
+
+        // When a channel is pruned before consumption, its initial notes are dropped too.
+        await host.OnSessionStarted(
+            { ...ctx('session-pruned'), SendContextNote: () => undefined },
+            USER,
+            PROVIDER,
+        );
+        host.PruneSessionChannels('session-pruned', ['NoteEmitter']);
+        expect(host.ConsumeInitialContextNotes('session-pruned')).toEqual([]);
+        expect(host.ConsumeInitialContextNotes('unknown-session')).toBeNull();
     });
 });

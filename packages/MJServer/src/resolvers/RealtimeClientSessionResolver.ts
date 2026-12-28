@@ -501,6 +501,15 @@ export class StartRealtimeClientSessionResult {
      */
     @Field(() => Boolean, { nullable: true })
     TrustNativeResumption?: boolean;
+
+    /**
+     * Initial background context notes emitted by server-side channel plugins during session start
+     * (e.g. `MediaChannelServer`'s `[media-library]` kit manifest). Delivered by the browser runtime
+     * via `SendContextNote` once the live model control channel connects. Null when no server channel
+     * emitted a startup note (or when the emitting channel was pruned out of scope).
+     */
+    @Field(() => [String], { nullable: true })
+    InitialContextNotes?: string[];
 }
 
 /**
@@ -846,6 +855,7 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         const hostNarrowing = ParseRealtimeHostNarrowing(hostNarrowingJson);
         // Run session creation + recording metadata stamp IN PARALLEL with independent read-only
         // hydration of conversation history/artifacts and prior channel states.
+        const collectedInitialContextNotes: Array<{ text: string; stateKey?: string }> = [];
         const [session, { Messages: conversationMessages, Artifacts: conversationArtifacts }, priorChannelStatesJson] =
             await Promise.all([
                 RunWithTrustedSessionConfigWrites(() =>
@@ -857,6 +867,12 @@ export class RealtimeClientSessionResolver extends ResolverBase {
                             conversationOwnershipVerified: Boolean(verifiedConversationId),
                             lastSessionID: lastSessionId,
                             config: JSON.stringify(config),
+                            OnInitialContextNote: (text, options) => {
+                                collectedInitialContextNotes.push({
+                                    text,
+                                    ...(options?.StateKey ? { stateKey: options.StateKey } : {}),
+                                });
+                            },
                         },
                         contextUser,
                         provider,
@@ -873,7 +889,7 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         const result = await this.prepareClientSessionOrClose(
             session, coAgentID, effectiveTargetId, contextUser, provider, preferredModelId, clientTools, prior?.Text,
             configOverridesJson, maxSessionSeconds, applicationId, this.parseAppContext(appContextJson), conversationMessages,
-            channelCandidates, showsAgentVideo, conversationArtifacts, hostNarrowing,
+            channelCandidates, showsAgentVideo, conversationArtifacts, hostNarrowing, collectedInitialContextNotes,
         );
         await this.stampVerificationPolicy(session, result.EffectiveConfigJson, lastSessionId, contextUser, provider);
         result.PriorChannelStatesJson = priorChannelStatesJson ?? undefined;
@@ -2358,6 +2374,7 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         showsAgentVideo?: boolean,
         conversationArtifacts?: ConversationArtifactSummary[],
         hostNarrowing?: RealtimeHostNarrowing,
+        collectedInitialContextNotes?: ReadonlyArray<{ text: string; stateKey?: string }>,
     ): Promise<StartRealtimeClientSessionResult> {
         const prep = await this.clientSessionService.PrepareClientSession(
             {
@@ -2427,6 +2444,10 @@ export class RealtimeClientSessionResolver extends ResolverBase {
             prep.HostNarrowing,
         );
         this.pruneExcludedServerChannels(session.ID, prep.ClientPolicy);
+        const initialContextNotes = this.filterInitialContextNotesForPolicy(
+            collectedInitialContextNotes ?? [],
+            prep.ClientPolicy,
+        );
 
         const cfg = prep.ClientConfig;
         return {
@@ -2453,7 +2474,31 @@ export class RealtimeClientSessionResolver extends ResolverBase {
             TrustNativeResumption: cfg.TrustNativeResumption,
             OutputMode: prep.OutputMode,
             ToolPolicy: prep.ToolPolicy,
+            ...(initialContextNotes ? { InitialContextNotes: initialContextNotes } : {}),
         };
+    }
+
+    /**
+     * Filters startup context notes collected during `SessionManager.CreateSession` against the
+     * resolved channel policy, dropping notes whose emitting channel was excluded out of scope
+     * (e.g. `MediaChannelServer`'s `agent-media-kit` / `[media-library]` note when `'Media'` is
+     * excluded). Returns `undefined` when no notes remain so the additive GraphQL field stays null.
+     */
+    private filterInitialContextNotesForPolicy(
+        notes: ReadonlyArray<{ text: string; stateKey?: string }>,
+        policy: RealtimeSessionClientPolicy | undefined,
+    ): string[] | undefined {
+        if (notes.length === 0) {
+            return undefined;
+        }
+        const mediaExcluded = (policy?.ExcludedChannels ?? []).some(
+            (excluded) => NormalizeChannelKey(excluded.Key) === 'media',
+        );
+        const surviving = notes
+            .filter((note) => !(mediaExcluded && (note.stateKey === 'agent-media-kit' || note.text.startsWith('[media-library]'))))
+            .map((note) => note.text.trim())
+            .filter((text) => text.length > 0);
+        return surviving.length > 0 ? surviving : undefined;
     }
 
     /**

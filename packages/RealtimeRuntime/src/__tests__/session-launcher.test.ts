@@ -129,6 +129,8 @@ class MintProvider {
     public RejectTiming = false;
     /** A server that predates `DesktopControlNoteTemplate`. */
     public RejectDesktopControlNote = false;
+    /** A server that predates `InitialContextNotes`. */
+    public RejectInitialContextNotes = false;
     /** What the mint returns, over the defaults. */
     public MintOverrides: Partial<StartRealtimeClientSessionResult> = {};
     public Entities: unknown[] = [{ Name: 'MJ: AI Agent Channels' }];
@@ -153,6 +155,9 @@ class MintProvider {
                     : null,
                 this.RejectDesktopControlNote && query.includes('DesktopControlNoteTemplate')
                     ? 'Cannot query field "DesktopControlNoteTemplate" on type "StartRealtimeClientSessionResult".'
+                    : null,
+                this.RejectInitialContextNotes && query.includes('InitialContextNotes')
+                    ? 'Cannot query field "InitialContextNotes" on type "StartRealtimeClientSessionResult".'
                     : null,
             ].filter((message): message is string => message !== null);
             if (rejections.length > 0) {
@@ -738,5 +743,27 @@ describe('RealtimeSessionRuntime.Launcher', () => {
         expect(legacy.provider.mints()[1].query).not.toContain('DesktopControlNoteTemplate');
         expect(legacy.runtime.DesktopControlNoteTemplate).toBeNull();
         await legacy.runtime.EndRealtimeSession();
+    });
+
+    it('requests InitialContextNotes on the mint and retries cleanly when an older server lacks it', async () => {
+        const provider = new MintProvider();
+        provider.MintOverrides = { InitialContextNotes: ['[media-library] 1. "Overview" (pdf) fileId: f-1'] };
+        const launcher = new DefaultRealtimeSessionLauncher();
+        const result = await launcher.Launch(request(), { Provider: provider as unknown as IMetadataProvider });
+        expect(provider.mints()[0].query).toContain('InitialContextNotes');
+        expect(result.InitialContextNotes).toEqual(['[media-library] 1. "Overview" (pdf) fileId: f-1']);
+
+        const legacyProvider = new MintProvider();
+        legacyProvider.RejectInitialContextNotes = true;
+        const legacyLauncher = new DefaultRealtimeSessionLauncher();
+        const legacyResult = await legacyLauncher.Launch(request(), { Provider: legacyProvider as unknown as IMetadataProvider });
+        expect(legacyResult.EphemeralToken).toBe('t');
+        expect(legacyProvider.mints()).toHaveLength(2);
+        expect(legacyProvider.mints()[0].query).toContain('InitialContextNotes');
+        expect(legacyProvider.mints()[1].query).not.toContain('InitialContextNotes');
+        // Remembered on subsequent launches against the same older server.
+        await legacyLauncher.Launch(request(), { Provider: legacyProvider as unknown as IMetadataProvider });
+        expect(legacyProvider.mints()).toHaveLength(3);
+        expect(legacyProvider.mints()[2].query).not.toContain('InitialContextNotes');
     });
 });

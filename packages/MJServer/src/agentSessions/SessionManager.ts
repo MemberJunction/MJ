@@ -8,6 +8,7 @@ import {
 import { RunWithTrustedSessionConfigWrites } from '@memberjunction/core-entities-server';
 import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import { RealtimeClientSessionService, RealtimeChannelServerHost, RealtimeMintSnapshotRegistry } from '@memberjunction/ai-agents';
+import type { RealtimeContextNoteOptions } from '@memberjunction/ai';
 import type { BridgeDisconnectReason } from '@memberjunction/ai-bridge-base';
 import { ParseSessionDeadlineMs, VerifyTimeLimitClaim } from './sessionDeadline.js';
 import { GetHostInstanceID } from './HostInstance.js';
@@ -42,6 +43,14 @@ export interface CreateSessionInput {
     lastSessionID?: string;
     /** Free-form, low-traffic session state. Serialized verbatim into `AIAgentSession.Config`. */
     config?: string;
+    /**
+     * Optional sink invoked for each initial context note emitted by server-side channel plugins
+     * during session startup (e.g. `MediaChannelServer`'s `[media-library]` kit manifest).
+     * Even when omitted, `SessionManager` provides a collecting `SendContextNote` sink on the
+     * channel context so startup notes are captured (accessible via {@link SessionManager.GetInitialContextNotes})
+     * rather than silently dropped.
+     */
+    OnInitialContextNote?: (text: string, options?: RealtimeContextNoteOptions) => void;
 }
 
 /**
@@ -164,6 +173,13 @@ export class SessionManager {
     private readonly runIDVerifier = new SessionRunIDVerifier();
 
     /**
+     * Startup context notes collected from server-side channel plugins during {@link CreateSession},
+     * keyed by the returned session entity so entries are garbage-collected automatically when the
+     * caller drops the entity reference.
+     */
+    private readonly initialContextNotesBySession = new WeakMap<MJAIAgentSessionEntity, string[]>();
+
+    /**
      * @param realtimeClientSessionService The shared {@link RealtimeClientSessionService} instance to
      *   finalize observability runs through. Pass the SAME instance your resolver/service used to create
      *   and write to the session's co-agent `AIAgentRun`/`AIPromptRun` (e.g.
@@ -201,8 +217,16 @@ export class SessionManager {
             ?? await this.createConversation(input, contextUser, provider);
 
         const session = await this.persistNewSession(input, conversationID, contextUser, provider);
-        await this.notifyChannelPluginsSessionStarted(session, contextUser, provider);
+        await this.notifyChannelPluginsSessionStarted(session, contextUser, provider, input.OnInitialContextNote);
         return session;
+    }
+
+    /**
+     * Returns any initial context notes emitted by server-side channel plugins during
+     * {@link CreateSession} for `session` (e.g. `MediaChannelServer`'s `[media-library]` manifest).
+     */
+    public GetInitialContextNotes(session: MJAIAgentSessionEntity): string[] {
+        return [...(this.initialContextNotesBySession.get(session) ?? [])];
     }
 
     /**
@@ -395,7 +419,9 @@ export class SessionManager {
         session: MJAIAgentSessionEntity,
         contextUser: UserInfo,
         provider: IMetadataProvider,
+        onInitialContextNote?: (text: string, options?: RealtimeContextNoteOptions) => void,
     ): Promise<void> {
+        const collectedNotes: string[] = [];
         try {
             await RealtimeChannelServerHost.Instance.OnSessionStarted(
                 {
@@ -406,12 +432,25 @@ export class SessionManager {
                     // Hand the verbatim per-session config blob to data-aware channels (e.g. the Media
                     // channel reads a per-session mediaCollectionID override from it). Opaque here.
                     AgentSessionConfig: session.Config_ ?? null,
+                    // Provide a collecting perception sink so startup notes (such as MediaChannelServer's
+                    // [media-library] manifest) are captured for the mint response rather than dropped.
+                    SendContextNote: (text: string, options?: RealtimeContextNoteOptions) => {
+                        const trimmed = text?.trim() ?? '';
+                        if (trimmed.length === 0) {
+                            return;
+                        }
+                        collectedNotes.push(trimmed);
+                        onInitialContextNote?.(trimmed, options);
+                    },
                 },
                 contextUser,
                 provider,
             );
         } catch (e) {
             LogError(`SessionManager.notifyChannelPluginsSessionStarted failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        if (collectedNotes.length > 0) {
+            this.initialContextNotesBySession.set(session, collectedNotes);
         }
     }
 

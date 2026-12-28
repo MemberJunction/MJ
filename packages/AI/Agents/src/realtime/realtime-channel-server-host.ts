@@ -30,6 +30,7 @@ import {
     BaseRealtimeChannelServer,
     RealtimeChannelServerContext,
     RealtimeChannelCloseReason,
+    RealtimeContextNoteOptions,
     RealtimeToolDefinition,
     ServerChannelToolResult,
 } from '@memberjunction/ai';
@@ -49,12 +50,34 @@ interface RealtimeChannelServerDefinitionRow {
     ServerPluginClass: string | null;
 }
 
+/**
+ * A background context note emitted by a server-side channel plugin during
+ * {@link RealtimeChannelServerHost.OnSessionStarted} (e.g. `MediaChannelServer`'s `[media-library]`
+ * kit manifest). Tagged with its emitting channel so out-of-scope channels pruned via
+ * {@link RealtimeChannelServerHost.PruneSessionChannels} have their startup notes dropped too.
+ */
+export interface CollectedChannelContextNote {
+    /** The `MJ: AI Agent Channels` registry row name whose plugin emitted this note. */
+    ChannelName: string;
+    /** The formatted context note text. */
+    Text: string;
+    /** Optional retention options (`StateKey`, `Ephemeral`, `MemoryText`) supplied by the plugin. */
+    Options?: RealtimeContextNoteOptions;
+}
+
+/** Internal record pairing a collected startup note with its normalized channel key for pruning. */
+interface StoredInitialContextNote extends CollectedChannelContextNote {
+    channelKey: string;
+}
+
 /** Per-session plugin bookkeeping: instances keyed by registry-row channel name (lowercased). */
 interface SessionPluginEntry {
     /** channel name (trimmed, lowercased) → the session's one plugin instance for that channel. */
     plugins: Map<string, BaseRealtimeChannelServer>;
     /** Pending deferred-disposal timer once the session closed; null while the session is live. */
     disposeTimer: ReturnType<typeof setTimeout> | null;
+    /** Initial context notes emitted during `OnSessionStarted`, cleared once consumed or disposed. */
+    initialContextNotes: StoredInitialContextNote[];
 }
 
 /**
@@ -241,9 +264,9 @@ export class RealtimeChannelServerHost extends BaseSingleton<RealtimeChannelServ
                 return;
             }
             const rows = await this.fetchChannelDefinitions(contextUser, provider);
-            const plugins = await this.instantiateSessionPlugins(rows, ctx, contextUser, provider);
+            const { plugins, initialContextNotes } = await this.instantiateSessionPlugins(rows, ctx, contextUser, provider);
             if (plugins.size > 0) {
-                this.sessions.set(key, { plugins, disposeTimer: null });
+                this.sessions.set(key, { plugins, disposeTimer: null, initialContextNotes });
             }
         } catch (error) {
             LogError(`[RealtimeChannelServerHost] OnSessionStarted failed for session ${ctx.AgentSessionID}: ${this.message(error)}`);
@@ -269,16 +292,41 @@ export class RealtimeChannelServerHost extends BaseSingleton<RealtimeChannelServ
             return [];
         }
         const dropped: string[] = [];
+        const droppedKeys = new Set<string>();
         for (const name of channelNames) {
             const key = this.channelKey(name);
             const plugin = entry.plugins.get(key);
             if (plugin) {
                 entry.plugins.delete(key);
+                droppedKeys.add(key);
                 this.safeDispose(plugin, name);
                 dropped.push(name);
             }
         }
+        if (droppedKeys.size > 0 && entry.initialContextNotes.length > 0) {
+            entry.initialContextNotes = entry.initialContextNotes.filter((note) => !droppedKeys.has(note.channelKey));
+        }
         return dropped;
+    }
+
+    /**
+     * Returns and clears the initial context notes emitted by surviving server-side channel plugins
+     * during {@link OnSessionStarted} for `agentSessionID` (excluding any channels dropped by
+     * {@link PruneSessionChannels}). Returns `null` when `agentSessionID` has no tracked session
+     * entry in this host, or an empty array when the session had no surviving startup notes.
+     */
+    public ConsumeInitialContextNotes(agentSessionID: string): CollectedChannelContextNote[] | null {
+        const entry = this.sessions.get(this.sessionKey(agentSessionID));
+        if (!entry) {
+            return null;
+        }
+        const notes = entry.initialContextNotes.map<CollectedChannelContextNote>(({ ChannelName, Text, Options }) => ({
+            ChannelName,
+            Text,
+            ...(Options ? { Options } : {}),
+        }));
+        entry.initialContextNotes = [];
+        return notes;
     }
 
     /**
@@ -398,31 +446,75 @@ export class RealtimeChannelServerHost extends BaseSingleton<RealtimeChannelServ
         ctx: RealtimeChannelServerContext,
         contextUser: UserInfo,
         provider: IMetadataProvider,
-    ): Promise<Map<string, BaseRealtimeChannelServer>> {
+    ): Promise<{ plugins: Map<string, BaseRealtimeChannelServer>; initialContextNotes: StoredInitialContextNote[] }> {
         const plugins = new Map<string, BaseRealtimeChannelServer>();
+        const initialContextNotes: StoredInitialContextNote[] = [];
         for (const row of rows) {
             const plugin = this.resolveChannelPlugin(row);
             if (!plugin) {
                 continue;
             }
+            const channelKey = this.channelKey(row.Name);
+            const pluginInitialNotes: StoredInitialContextNote[] = [];
+            let collectingInitialNotes = true;
+            const channelCtx = this.buildChannelStartContext(ctx, row.Name, channelKey, (note) => {
+                if (collectingInitialNotes) {
+                    pluginInitialNotes.push(note);
+                }
+            });
             try {
-                plugin.Initialize(ctx);
+                plugin.Initialize(channelCtx);
                 // Hand the session's MJ data context to channels that need DB access at start
                 // (e.g. the Media channel resolving an agent's media kit), BEFORE OnSessionStarted.
                 if (IsRealtimeChannelServerDataAware(plugin)) {
                     plugin.SetSessionDataContext(contextUser, provider);
                 }
                 await plugin.OnSessionStarted();
-                plugins.set(this.channelKey(row.Name), plugin);
+                plugins.set(channelKey, plugin);
+                initialContextNotes.push(...pluginInitialNotes);
             } catch (error) {
                 LogError(
                     `[RealtimeChannelServerHost] Server plugin for channel '${row.Name}' failed during session start ` +
                         `— dropping it for session ${ctx.AgentSessionID}: ${this.message(error)}`,
                 );
                 this.safeDispose(plugin, row.Name);
+            } finally {
+                collectingInitialNotes = false;
             }
         }
-        return plugins;
+        return { plugins, initialContextNotes };
+    }
+
+    /**
+     * Wraps `ctx.SendContextNote` when present so startup notes are attributed to their emitting
+     * channel (enabling scope pruning via {@link PruneSessionChannels}) while still forwarding every
+     * call to the caller's sink. When `ctx.SendContextNote` is absent, returns `ctx` verbatim.
+     */
+    private buildChannelStartContext(
+        ctx: RealtimeChannelServerContext,
+        channelName: string,
+        channelKey: string,
+        onCollected: (note: StoredInitialContextNote) => void,
+    ): RealtimeChannelServerContext {
+        if (!ctx.SendContextNote) {
+            return ctx;
+        }
+        const upstreamSink = ctx.SendContextNote;
+        return {
+            ...ctx,
+            SendContextNote: (text: string, options?: RealtimeContextNoteOptions) => {
+                const trimmed = text?.trim() ?? '';
+                if (trimmed.length > 0) {
+                    onCollected({
+                        channelKey,
+                        ChannelName: channelName,
+                        Text: trimmed,
+                        ...(options ? { Options: options } : {}),
+                    });
+                }
+                upstreamSink(text, options);
+            },
+        };
     }
 
     /**

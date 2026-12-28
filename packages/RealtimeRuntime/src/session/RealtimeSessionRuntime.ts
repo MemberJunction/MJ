@@ -633,6 +633,12 @@ export interface StartRealtimeClientSessionResult {
   OutputMode?: string | null;
   /** OPTIONAL — server-resolved tool policy ceiling (`'full'` or `'read-only'`). */
   ToolPolicy?: string | null;
+  /**
+   * OPTIONAL — initial background context notes emitted by server-side channel plugins during
+   * session start (e.g. `MediaChannelServer`'s `[media-library]` kit manifest). Delivered via
+   * {@link RealtimeSessionRuntime.SendContextNote} once the live control channel opens.
+   */
+  InitialContextNotes?: string[] | null;
 }
 
 /** The fields of a mint or refresh result that carry the session's catalog timing (see {@link StartRealtimeClientSessionResult}). */
@@ -2251,7 +2257,11 @@ export class RealtimeSessionRuntime {
       // Tell the model which channels exist and how to use them, from the channels' own descriptors —
       // as soon as the control channel is usable (which may be right now, or a moment after Connect).
       this.catalogNotePending = true;
+      this.pendingInitialContextNotes = (session.InitialContextNotes ?? [])
+        .map((note) => note?.trim() ?? '')
+        .filter((note) => note.length > 0);
       this.flushChannelCatalogNote();
+      this.flushInitialContextNotes();
       this.flushFocusedChannelNote();
       this.flushPendingChannelSpokenResponse();
 
@@ -3717,6 +3727,9 @@ export class RealtimeSessionRuntime {
   /** Whether the channel catalog note still has to be sent (see {@link flushChannelCatalogNote}). */
   private catalogNotePending = false;
 
+  /** Server-emitted initial channel context notes queued until the live control channel opens. */
+  private pendingInitialContextNotes: string[] = [];
+
   /** Latest channel-requested spoken prompt queued while the realtime control channel is still connecting. */
   private pendingChannelSpokenResponse: string | null = null;
 
@@ -4569,6 +4582,26 @@ export class RealtimeSessionRuntime {
     }
   }
 
+  /**
+   * Delivers initial background context notes collected by server-side channel plugins at session
+   * mint (e.g. `MediaChannelServer`'s `[media-library]` manifest) once the live control channel is
+   * usable. Sent once per session; cleared on flush and teardown.
+   */
+  private flushInitialContextNotes(): void {
+    if (this.pendingInitialContextNotes.length === 0 || !this.isSessionLive()) {
+      return;
+    }
+    const notes = this.pendingInitialContextNotes;
+    this.pendingInitialContextNotes = [];
+    for (const note of notes) {
+      if (note.startsWith('[media-library]')) {
+        this.SendContextNote(note, { StateKey: 'agent-media-kit' });
+      } else {
+        this.SendContextNote(note);
+      }
+    }
+  }
+
   /** One catalog entry: a channel's descriptor, whether it is open, and whether its tools were declared natively. */
   private catalogEntry(plugin: BaseRealtimeChannelClient, isOpen: boolean): ChannelCatalogEntry {
     const display = this.GetResolvedChannel(plugin.ChannelName)?.DisplayPolicy;
@@ -5080,6 +5113,7 @@ export class RealtimeSessionRuntime {
     // nothing to dispose — only the bookkeeping to forget.
     this.discardUnmountedChannels();
     this.catalogNotePending = false;
+    this.pendingInitialContextNotes = [];
     this.pendingChannelSpokenResponse = null;
     this.focusedChannelKey = null;
     this.lastNotedFocusedChannel = undefined;
@@ -5427,6 +5461,7 @@ export class RealtimeSessionRuntime {
       }
       this.setConnectionState(mapped);
       this.flushChannelCatalogNote();
+      this.flushInitialContextNotes();
       this.flushFocusedChannelNote();
       this.flushPendingChannelSpokenResponse();
     }

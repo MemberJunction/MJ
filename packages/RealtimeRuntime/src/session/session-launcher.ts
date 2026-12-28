@@ -134,6 +134,8 @@ interface MintExtensions {
   OutputModePolicy: boolean;
   /** Server-resolved desktop-control session note (`DesktopControlNoteTemplate` on the mint reply). */
   DesktopControlNote: boolean;
+  /** Server-emitted initial channel context notes (`InitialContextNotes` on the mint reply). */
+  InitialContextNotes: boolean;
 }
 
 /** What the launcher says, once, when the server rejects an extension of the mint. */
@@ -147,6 +149,7 @@ const UNSUPPORTED_EXTENSION_WARNINGS: Readonly<Record<keyof MintExtensions, stri
   HostNarrowing: '[RealtimeSession] The server does not take hostNarrowingJson — minting without it; narrowing will still be enforced locally.',
   OutputModePolicy: '[RealtimeSession] The server does not report OutputMode/ToolPolicy — minting without them.',
   DesktopControlNote: '[RealtimeSession] The server does not report DesktopControlNoteTemplate — minting without it; desktop clients will use fallback wording.',
+  InitialContextNotes: '[RealtimeSession] The server does not report InitialContextNotes — minting without them; server-generated initial channel notes will not be delivered.',
 };
 
 /** The mint's catalog-timing fields, asked for together under the `Timing` extension. */
@@ -199,6 +202,9 @@ function unsupportedExtension(error: unknown, asked: MintExtensions): keyof Mint
   }
   if (asked.DesktopControlNote && IsUnsupportedGraphQLExtension(error, 'DesktopControlNoteTemplate')) {
     return 'DesktopControlNote';
+  }
+  if (asked.InitialContextNotes && IsUnsupportedGraphQLExtension(error, 'InitialContextNotes')) {
+    return 'InitialContextNotes';
   }
   if (
     asked.ChannelScoping &&
@@ -286,6 +292,7 @@ export class DefaultRealtimeSessionLauncher implements IRealtimeSessionLauncher 
       HostNarrowing: hostNarrowingJson !== null && !this.serverLacks.has('HostNarrowing'),
       OutputModePolicy: !this.serverLacks.has('OutputModePolicy'),
       DesktopControlNote: !this.serverLacks.has('DesktopControlNote'),
+      InitialContextNotes: !this.serverLacks.has('InitialContextNotes'),
     };
     for (;;) {
       try {
@@ -332,6 +339,7 @@ export class DefaultRealtimeSessionLauncher implements IRealtimeSessionLauncher 
       asked.OutputModePolicy ? 'OutputMode' : '',
       asked.OutputModePolicy ? 'ToolPolicy' : '',
       asked.DesktopControlNote ? 'DesktopControlNoteTemplate' : '',
+      asked.InitialContextNotes ? 'InitialContextNotes' : '',
     ]
       .filter((field) => field.length > 0)
       .map((field) => `\n          ${field}`)

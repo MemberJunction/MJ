@@ -961,9 +961,40 @@ describe('SessionManager — server-side channel plugin lifecycle notifications'
             ConversationID: 'conv-existing',
             // Verbatim per-session config blob handed to data-aware channels; null when unset.
             AgentSessionConfig: null,
+            // Collecting perception sink wired so startup notes (e.g. MediaChannelServer's [media-library]) are never dropped.
+            SendContextNote: expect.any(Function),
         });
         expect((user as { ID: string }).ID).toBe('user-1');
         expect(prov).toBe(provider);
+    });
+
+    it('CreateSession wires a collecting SendContextNote sink that captures initial channel notes and forwards them to OnInitialContextNote', async () => {
+        hasPermissionMock.mockResolvedValue(true);
+        const session = makeSessionEntity({ ID: 'session-media', AgentID: 'agent-1', UserID: 'user-1' });
+        const { provider } = makeProvider(() => session);
+        const mediaNote = '[media-library] 1. "Architecture Diagram" (image) fileId: file-123';
+        hostSessionStartedMock.mockImplementationOnce(async (ctx: { SendContextNote?: (text: string, options?: { StateKey?: string }) => void }) => {
+            ctx.SendContextNote?.(mediaNote, { StateKey: 'agent-media-kit' });
+            ctx.SendContextNote?.('   '); // blank notes are ignored
+        });
+        const forwarded: Array<{ text: string; stateKey?: string }> = [];
+        const mgr = new SessionManager();
+
+        const created = await mgr.CreateSession(
+            {
+                agentID: 'agent-1',
+                userID: 'user-1',
+                conversationID: 'conv-existing',
+                OnInitialContextNote: (text, options) => {
+                    forwarded.push({ text, stateKey: options?.StateKey });
+                },
+            },
+            makeUser(),
+            provider,
+        );
+
+        expect(forwarded).toEqual([{ text: mediaNote, stateKey: 'agent-media-kit' }]);
+        expect(mgr.GetInitialContextNotes(created)).toEqual([mediaNote]);
     });
 
     it('CreateSession does NOT notify the host when the session save fails (no half-open plugins)', async () => {

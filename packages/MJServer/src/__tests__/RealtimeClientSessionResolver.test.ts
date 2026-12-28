@@ -5389,4 +5389,56 @@ describe('RealtimeClientSessionResolver — conversation artifact hydration', ()
         expect(badMimeUpload.Success).toBe(false);
         expect(badMimeUpload.ErrorMessage).toMatch(/unsupported recording mime/i);
     });
+
+    it('surfaces initial server-channel context notes (e.g. [media-library]) on StartRealtimeClientSessionResult', async () => {
+        hasPermissionMock.mockResolvedValue(true);
+        currentProvider = makeProvider(() => makeSessionEntity());
+        const mediaNote = '[media-library] 1. "Product Brochure" (pdf) fileId: f-brochure';
+        createSessionMock.mockImplementationOnce(async (input: { OnInitialContextNote?: (text: string) => void }) => {
+            input.OnInitialContextNote?.(mediaNote);
+            return makeSessionEntity({ ID: 'session-media-notes', ConversationID: 'conv-media' });
+        });
+        prepareClientSessionMock.mockResolvedValue({
+            Success: true,
+            ClientConfig: {
+                Provider: 'openai',
+                Model: 'gpt-realtime',
+                EphemeralToken: 'ek_media',
+                ExpiresAt: '2099-01-01T00:00:00Z',
+                SessionConfig: {},
+            },
+        });
+
+        const result = await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-media');
+
+        expect(result.InitialContextNotes).toEqual([mediaNote]);
+    });
+
+    it('omits InitialContextNotes when the Media channel is excluded by ClientPolicy', async () => {
+        hasPermissionMock.mockResolvedValue(true);
+        currentProvider = makeProvider(() => makeSessionEntity());
+        const mediaNote = '[media-library] 1. "Hidden Asset" (image) fileId: f-hidden';
+        createSessionMock.mockImplementationOnce(
+            async (input: { OnInitialContextNote?: (text: string, options?: { StateKey?: string }) => void }) => {
+                input.OnInitialContextNote?.(mediaNote, { StateKey: 'agent-media-kit' });
+                return makeSessionEntity({ ID: 'session-pruned-media', ConversationID: 'conv-media' });
+            },
+        );
+        prepareClientSessionMock.mockResolvedValue({
+            Success: true,
+            ClientPolicy: { Version: 1, Channels: [], ExcludedChannels: [{ Key: 'Media', Reason: 'disabled' }] },
+            ClientConfig: {
+                Provider: 'openai',
+                Model: 'gpt-realtime',
+                EphemeralToken: 'ek_media',
+                ExpiresAt: '2099-01-01T00:00:00Z',
+                SessionConfig: {},
+            },
+        });
+
+        const result = await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-media');
+
+        expect(pruneSessionChannelsMock).toHaveBeenCalledWith('session-pruned-media', ['Media']);
+        expect(result.InitialContextNotes).toBeUndefined();
+    });
 });

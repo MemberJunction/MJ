@@ -59,6 +59,7 @@ class Host implements IRealtimeMediaHost {
 class SimpleMintProvider {
     public readonly sessionId = 'transport-mem';
     public Entities: unknown[] = [{ Name: 'MJ: AI Agent Channels' }];
+    public InitialContextNotes: string[] | null | undefined = undefined;
 
     public async ExecuteGQL(query: string): Promise<unknown> {
         if (query.includes('mutation StartRealtimeClientSession')) {
@@ -73,6 +74,7 @@ class SimpleMintProvider {
                 ModelName: 'Fake',
                 NarrationInstructionsTemplate: null,
                 PriorChannelStatesJson: null,
+                ...(this.InitialContextNotes !== undefined ? { InitialContextNotes: this.InitialContextNotes } : {}),
             };
             return { StartRealtimeClientSession: result };
         }
@@ -192,5 +194,57 @@ describe('RealtimeSessionRuntime & BaseRealtimeChannelClient context-note memory
         expect(postWithdrawSeedTexts.some((t) => t.includes('exposure_changed'))).toBe(true);
 
         channel.Dispose();
+    });
+
+    it('delivers minted InitialContextNotes to the live session once connected (immediate and deferred listening) without resending', async () => {
+        const mediaNote = '[media-library] 1. "Demo Slide" (image) fileId: file-1';
+        const generalNote = '[custom-channel] initial state ready';
+
+        // 1. Deferred listening: Connect resolves while still 'connecting', notes wait until 'listening' arrives.
+        MemoryOptionsFakeClient.ListenOnConnect = false;
+        const provider = new SimpleMintProvider();
+        provider.InitialContextNotes = [mediaNote, '   ', generalNote];
+        const runtime = new RealtimeSessionRuntime(new Host());
+        runtime.Provider = provider as unknown as IMetadataProvider;
+
+        await runtime.StartRealtimeSession('agent-1', null, null, 'Sage');
+        expect(MemoryOptionsFakeClient.RecordedCalls).toHaveLength(0);
+
+        MemoryOptionsFakeClient.Instance!.EmitState('listening');
+        expect(MemoryOptionsFakeClient.RecordedCalls).toEqual([
+            { Text: mediaNote, Options: { StateKey: 'agent-media-kit' } },
+            { Text: generalNote, Options: undefined },
+        ]);
+        // Keyed media-kit note lands in reconnect memory's keyed state bucket so it survives reconnects.
+        expect(MemoryOptionsFakeClient.Instance!.ConversationMemory.GetKeyedState('agent-media-kit')).toBe(mediaNote);
+
+        // Subsequent state transitions must NOT resend initial context notes.
+        MemoryOptionsFakeClient.Instance!.EmitState('speaking');
+        MemoryOptionsFakeClient.Instance!.EmitState('listening');
+        expect(MemoryOptionsFakeClient.RecordedCalls).toHaveLength(2);
+        await runtime.EndRealtimeSession();
+
+        // 2. Immediate listening: Connect reports 'listening' before resolving, notes flush right away.
+        MemoryOptionsFakeClient.RecordedCalls = [];
+        MemoryOptionsFakeClient.ListenOnConnect = true;
+        provider.InitialContextNotes = [mediaNote];
+        await runtime.StartRealtimeSession('agent-1', null, null, 'Sage');
+        expect(MemoryOptionsFakeClient.RecordedCalls).toEqual([
+            { Text: mediaNote, Options: { StateKey: 'agent-media-kit' } },
+        ]);
+        await runtime.EndRealtimeSession();
+
+        // 3. Teardown before 'listening' clears pending notes so they never leak into a later session.
+        MemoryOptionsFakeClient.RecordedCalls = [];
+        MemoryOptionsFakeClient.ListenOnConnect = false;
+        provider.InitialContextNotes = [mediaNote];
+        await runtime.StartRealtimeSession('agent-1', null, null, 'Sage');
+        await runtime.EndRealtimeSession();
+
+        MemoryOptionsFakeClient.ListenOnConnect = true;
+        provider.InitialContextNotes = null;
+        await runtime.StartRealtimeSession('agent-1', null, null, 'Sage');
+        expect(MemoryOptionsFakeClient.RecordedCalls).toEqual([]);
+        await runtime.EndRealtimeSession();
     });
 });
