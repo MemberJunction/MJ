@@ -36,6 +36,7 @@ export class StubArtifactEmbedFrameComponent {
   @Input() public IsSlideSlot = false;
   @Input() Editable = false;
   @Input() ShowHeader = true;
+  @Input() ShowSnapshotBar = true;
   @Input() Compact = false;
   @Input() AncestorArtifactIDs: ReadonlySet<string> | null = null;
   @Input() QueryParameters: Record<string, string | number | boolean | null> | null = null;

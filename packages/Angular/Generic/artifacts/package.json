@@ -49,6 +49,7 @@
     "@memberjunction/interactive-component-types": "6.3.0-edge.7",
     "@memberjunction/ng-base-forms": "6.3.0-edge.7",
     "@memberjunction/ng-base-types": "6.3.0-edge.7",
+    "@memberjunction/ng-charts": "6.3.0-edge.7",
     "@memberjunction/ng-code-editor": "6.3.0-edge.7",
     "@memberjunction/ng-composer": "6.3.0-edge.7",
     "@memberjunction/ng-export-service": "6.3.0-edge.7",

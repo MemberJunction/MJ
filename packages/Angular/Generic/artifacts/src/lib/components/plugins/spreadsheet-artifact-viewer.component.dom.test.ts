@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { By } from '@angular/platform-browser';
+import { MJBarChartComponent, MJChartsModule } from '@memberjunction/ng-charts';
 import { FormsModule } from '@angular/forms';
 import { TestBed } from '@angular/core/testing';
 import { UserInfo, type IMetadataProvider, type IRunViewProvider } from '@memberjunction/core';
@@ -20,7 +22,7 @@ import {
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { renderComponentFixture, query, capture } from '@memberjunction/ng-test-utils';
 import {
-  SHEETS_OBJECTS_PANE_HEIGHT_SETTING_KEY,
+  SHEETS_OBJECTS_PANE_WIDTH_SETTING_KEY,
   SpreadsheetArtifactViewerComponent,
 } from './spreadsheet-artifact-viewer.component';
 import {
@@ -62,6 +64,7 @@ class XlsxPreviewStubComponent {
 afterEach(() => {
   TestBed.resetTestingModule();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function makeMockCollaborationSession(): DocumentCollaborationSession {
@@ -97,6 +100,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     return renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
+        MJChartsModule,
         SheetPluginViewerStubComponent,
         StubArtifactEmbedFrameComponent,
         StubUniversalEmbedPickerComponent,
@@ -166,6 +170,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
+        MJChartsModule,
         SheetPluginViewerStubComponent,
         StubArtifactEmbedFrameComponent,
         StubUniversalEmbedPickerComponent,
@@ -194,6 +199,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
+        MJChartsModule,
         SheetPluginViewerStubComponent,
         StubArtifactEmbedFrameComponent,
         StubUniversalEmbedPickerComponent,
@@ -216,7 +222,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     expect(committed).toEqual(['{}']);
   });
 
-  it('toggles chart placement between docked strip and floating sheet canvas, and persists splitter height in workbook', () => {
+  it('toggles chart placement between the right dock and sheet canvas, persisting width separately from workbook', () => {
     const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('ChartPlacementTest');
     const ws = wb.Worksheets[0];
     SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'A1', { Value: 'Month' }, false);
@@ -251,6 +257,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
+        MJChartsModule,
         SheetPluginViewerStubComponent,
         StubArtifactEmbedFrameComponent,
         StubUniversalEmbedPickerComponent,
@@ -269,26 +276,26 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     });
     f.detectChanges();
 
-    // 1. Starts docked in bottom strip with splitter
+    // 1. Starts docked on the right with splitter
     expect(query(f, '[data-testid="sheet-chart-card-chart-1"]')).not.toBeNull();
     expect(query(f, '[data-testid="sheet-floating-chart-chart-1"]')).toBeNull();
     const splitter = query(f, '[data-testid="sheets-objects-splitter"]') as HTMLElement | null;
     expect(splitter).not.toBeNull();
 
-    // 2. Drag splitter upward by 90px -> persists per-user via UserInfoEngine without mutating shared WorkbookSpec
+    // 2. Drag splitter left by 90px -> persists per-user via UserInfoEngine without mutating shared WorkbookSpec
     const setSettingSpy = vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
-    splitter!.dispatchEvent(new MouseEvent('mousedown', { clientY: 500, bubbles: true }));
-    document.dispatchEvent(new MouseEvent('mousemove', { clientY: 410 }));
-    document.dispatchEvent(new MouseEvent('mouseup', { clientY: 410 }));
+    splitter!.dispatchEvent(new MouseEvent('mousedown', { clientX: 500, bubbles: true }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 410 }));
+    document.dispatchEvent(new MouseEvent('mouseup', { clientX: 410 }));
     f.detectChanges();
-    expect(setSettingSpy).toHaveBeenCalledWith(SHEETS_OBJECTS_PANE_HEIGHT_SETTING_KEY, '360');
+    expect(setSettingSpy).toHaveBeenCalledWith(SHEETS_OBJECTS_PANE_WIDTH_SETTING_KEY, '466');
     expect(f.componentInstance.Workbook.PreferredObjectsPaneHeightPx).toBeUndefined();
-    expect(f.componentInstance.ResolvedObjectsPaneHeightPx).toBe(360);
+    expect(f.componentInstance.ResolvedObjectsPaneWidthPx).toBe(466);
     const stripEl = query(f, '[data-testid="sheets-objects-strip"]') as HTMLElement | null;
-    expect(stripEl?.style.height).toBe('360px');
+    expect(stripEl?.style.width).toBe('466px');
     expect(SpreadsheetEngine.Instance.ParseWorkbook(f.componentInstance.SourceJsonText).PreferredObjectsPaneHeightPx).toBeUndefined();
 
-    // 3. Toggle chart onto sheet canvas -> floating chart appears inside grid canvas, bottom strip hides (no other docked objects)
+    // 3. Toggle chart onto sheet canvas -> floating chart appears inside grid canvas, right panel hides (no other docked objects)
     const moveBtn = query(f, '[data-testid="sheet-chart-placement-chart-1"]') as HTMLButtonElement | null;
     expect(moveBtn).not.toBeNull();
     moveBtn!.click();
@@ -354,6 +361,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
+        MJChartsModule,
         SheetPluginViewerStubComponent,
         StubArtifactEmbedFrameComponent,
         StubUniversalEmbedPickerComponent,
@@ -402,6 +410,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
+        MJChartsModule,
         SheetPluginViewerStubComponent,
         StubArtifactEmbedFrameComponent,
         StubUniversalEmbedPickerComponent,
@@ -421,6 +430,210 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     f.detectChanges();
     return f;
   }
+
+  describe('container-responsive financial workbook', () => {
+    function budgetFixture() {
+      return createEditableWorkbookFixture('Operating budget', workbook => {
+        const sheet = workbook.Worksheets[0];
+        const set = (address: string, value: string | number, bold = false) =>
+          SpreadsheetEngine.Instance.SetCell(workbook, sheet.SheetID, address, {
+            Value: value,
+            Style: typeof value === 'number'
+              ? { FormatType: 'currency', NumberFormatPattern: '$#,##0' }
+              : { Bold: bold },
+          }, false);
+        set('A1', 'Region');
+        set('B1', 'Forecast');
+        set('C1', 'Plan');
+        set('A2', 'North');
+        set('B2', 2880000);
+        set('C2', 960000);
+        set('A3', 'West');
+        set('B3', 1000000);
+        set('C3', 800000);
+        set('A4', 'Total expenses', true);
+        set('B4', -6375000);
+        set('A5', 'Grand Total', true);
+        set('A6', 'Net income', true);
+        set('C6', 1040000);
+        SpreadsheetEngine.Instance.SetCell(workbook, sheet.SheetID, 'B6', { Formula: '=SUM(B2:B3)' });
+        sheet.Charts.push({
+          ChartID: 'plan', Title: 'Budget comparison', ChartType: 'bar', SheetID: sheet.SheetID,
+          SourceRange: 'A1:C3', PositionCell: 'F3', Placement: 'dock',
+        });
+      });
+    }
+
+    it.each([680, 702, 760, 960])('overlays the charts at %ipx and restores the Studio dock on resize', width => {
+      let resize: (size: number) => void = () => { throw new Error('Shell was never observed'); };
+      const disconnected = vi.fn();
+      class Observer implements ResizeObserver {
+        constructor(private readonly callback: ResizeObserverCallback) {}
+        observe(target: Element): void {
+          if (!target.classList.contains('mj-sheets-shell')) return;
+          this.disconnect = disconnected;
+          resize = size => this.callback([{
+            target, contentRect: new DOMRect(0, 0, size, 720), borderBoxSize: [], contentBoxSize: [], devicePixelContentBoxSize: [],
+          }], this);
+        }
+        disconnect(): void {}
+        unobserve(): void {}
+      }
+      vi.stubGlobal('ResizeObserver', Observer);
+      const f = budgetFixture();
+      const panel = () => query(f, '[data-testid="sheets-objects-strip"]');
+      const toggle = query(f, '[data-testid="sheets-toggle-charts-panel-btn"]') as HTMLButtonElement;
+      expect(toggle.textContent).toContain('Charts (1)');
+      expect(panel()?.parentElement).toBe(query(f, '.mj-sheets-workspace-body'));
+      expect((panel() as HTMLElement).style.width).toBe('376px');
+      expect(panel()?.textContent).toContain('Charts & Model Insights');
+      resize(width);
+      f.detectChanges();
+      expect(f.componentInstance.IsNarrowHost).toBe(true);
+      expect(panel()).toBeNull();
+      toggle.click();
+      f.detectChanges();
+      expect(panel()?.classList.contains('overlay')).toBe(true);
+      expect(query(f, '[data-testid="sheets-objects-splitter"]')).toBeNull();
+      (query(f, '[data-testid="sheets-charts-backdrop"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(panel()).toBeNull();
+      resize(961);
+      f.detectChanges();
+      expect(panel()?.classList.contains('overlay')).toBe(false);
+      f.destroy();
+      expect(disconnected).toHaveBeenCalledOnce();
+    });
+
+    it('uses core charts with stable inputs, compact currency labels and optional vertical bars', () => {
+      const f = budgetFixture();
+      const viewer = f.componentInstance;
+      const selectType = (type: string) => {
+        const select = query(f, '[data-testid="sheet-chart-type-plan"]') as HTMLSelectElement;
+        select.value = type;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        f.detectChanges();
+        expect(viewer.ActiveSheet.Charts[0].ChartType).toBe(type);
+      };
+      const getPlot = () => {
+        const current = viewer.ActiveSheet.Charts[0];
+        return viewer.GetRangePlot(current, viewer.GetChartDataset(current)!);
+      };
+      const evaluate = vi.spyOn(SpreadsheetEngine.Instance, 'EvaluateWorkbook');
+      const plot = getPlot();
+      expect(plot.Series).toHaveLength(2);
+      expect(plot.Format(2880000)).toBe('$2.88M');
+      expect(plot.Format(960000)).toBe('$960K');
+      expect(getPlot()).toBe(plot);
+      expect(evaluate).not.toHaveBeenCalled();
+      const bars = f.debugElement.query(By.directive(MJBarChartComponent)).injector.get(MJBarChartComponent);
+      expect(bars.Orientation).toBe('horizontal');
+      expect(bars.ShowDataLabels).toBe(true);
+      expect(bars.HideSummaryVisually).toBe(true);
+      expect(bars.HideTableToggle).toBe(true);
+      expect(bars.LegendPosition).toBe('top');
+      expect(query(f, '[data-testid="sheet-chart-svg-plan"] mj-bar-chart')).not.toBeNull();
+      (query(f, '[data-testid="sheet-chart-orientation-plan"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(bars.Orientation).toBe('vertical');
+      SpreadsheetEngine.Instance.SetCell(viewer.Workbook, viewer.ActiveSheetID, 'C2', { Value: 780000 });
+      expect(getPlot().Series[1].Values[0]).toBe(780000);
+      f.detectChanges();
+      selectType('line');
+      expect(query(f, 'mj-area-chart')).not.toBeNull();
+      selectType('pie');
+      expect(query(f, 'mj-donut-chart')).not.toBeNull();
+      expect(getPlot().Slices[0]).toMatchObject({ Label: 'North', Value: 2880000 });
+    });
+
+    it('shows one editable range, quiet local sync, icon-only currencies and an opaque stable-ref chip', () => {
+      const f = budgetFixture();
+      const viewer = f.componentInstance;
+      const stable = '=@SHEET_CELL(sheet-2,sheet-2-row-9,sheet-2-col-4)';
+      viewer.ActiveSheet.Cells['B6'].FormulaStable = stable;
+      viewer.ConnectionStatus = 'local';
+      viewer.SelectCell(6, 2);
+      f.detectChanges();
+      const badge = query(f, '[data-testid="sheet-stable-formula-badge"]') as HTMLElement;
+      expect(badge.textContent?.trim()).toBe('Stable Ref ✓');
+      expect(badge.dataset.stableFormula).toBe(stable);
+      expect(badge.title).toBe(stable);
+      const range = query(f, '[data-testid="sheet-active-cell-address"] [data-testid="sheet-selected-range-input"]');
+      expect(range).toBeInstanceOf(HTMLInputElement);
+      expect(query(f, '.mj-sheets-formula-bar')?.textContent).not.toContain('SHEET_CELL');
+      expect(viewer.AllToolbarItems.filter(item => ['currency', 'percent'].includes(item.Key)).map(item => item.ShortLabel))
+        .toEqual([undefined, undefined]);
+      const status = query(f, '[data-testid="sheets-collab-status"]') as HTMLElement;
+      expect(status.title).toBe('Saved Locally');
+      expect(status.textContent?.trim()).toBe('');
+    });
+
+    it('distinguishes accounting rows, formats C6 and jumps to the pending edit without applying it', () => {
+      const f = budgetFixture();
+      const viewer = f.componentInstance;
+      viewer.CellSuggestions = [{
+        SuggestionID: 'proposal', SheetID: viewer.ActiveSheetID, Range: 'C6', ProposedValue: '1120000',
+        CurrentDisplayValue: '$1,040,000', Rationale: 'Updated plan', AuthorName: 'Finance',
+        AuthorUserID: 'agent', IsAgent: true, CreatedAt: '2026-12-12', Status: 'pending',
+      }];
+      viewer.SelectCell(1, 1);
+      f.detectChanges();
+      expect(query(f, '.financial-header [data-address="A1"]')).not.toBeNull();
+      expect(query(f, '.financial-subtotal [data-address="B4"]')?.textContent).toContain('($6,375,000)');
+      expect(query(f, '.financial-grand-total [data-address="A5"]')).not.toBeNull();
+      const cell = query(f, '.financial-grand-total [data-address="C6"]') as HTMLElement;
+      expect(cell.querySelector('ins')?.textContent?.trim()).toBe('$1,120,000');
+      expect(cell.querySelector('.mj-sheets-cell-suggestion-delta')?.textContent?.trim()).toBe('+$80k');
+      const insights = query(f, '[data-testid="sheets-model-insights"]') as HTMLElement;
+      expect(insights.textContent).toContain('1 formula · 0 live tables · 1 pending');
+      const jump = query(f, '[data-testid="sheets-jump-to-suggestion"]') as HTMLButtonElement;
+      expect(jump.textContent).toContain('C6 · Pending');
+      jump.click();
+      f.detectChanges();
+      expect(viewer.ActiveCellAddress).toBe('C6');
+      expect(viewer.ActiveSheet.Cells['C6'].RawValue).toBe(1040000);
+      expect(viewer.FocusedSuggestionID).toBe('proposal');
+    });
+
+    it('keeps the 28px bound strip below the formula bar and only attributes verified snapshots', () => {
+      const f = createEditableWorkbookFixture('Dues', workbook => {
+        workbook.Worksheets[0].LiveTables.push({
+          TableID: 'dues', Title: 'Chapter dues', SourceType: 'SavedQuery', QueryName: 'Dues', AnchorCell: 'C14',
+          Mode: 'Live', LastRowCount: 4, LastColumnCount: 4, LastRefreshedAt: '2026-10-10T10:00:00Z',
+        });
+      });
+      const viewer = f.componentInstance;
+      const table = viewer.ActiveSheet.LiveTables[0];
+      const strip = query(f, '[data-testid="sheets-freshness-strip"]') as HTMLElement;
+      expect(strip.previousElementSibling).toBe(query(f, '[data-testid="sheets-formula-bar"]'));
+      expect(strip.textContent).toMatch(/Live.*Chapter dues.*C14:F18.*Refreshed.*4 rows/s);
+      expect(query(f, '[data-testid="sheets-freshness-refresh"]')).not.toBeNull();
+      expect(query(f, '[data-testid="sheets-freshness-freeze"]')).not.toBeNull();
+      expect(query(f, '[data-address="F18"]')?.getAttribute('data-bound-mode')).toBe('Live');
+      expect(query(f, '[data-address="G18"]')?.getAttribute('data-bound-mode')).toBeNull();
+      table.Mode = 'Frozen';
+      table.FrozenSnapshot = {
+        FrozenAt: '2026-12-10T12:00:00Z', FrozenByUserName: 'Original', FrozenByUserID: 'user-1',
+        Columns: [], Rows: [], TotalRowCount: 0, SecurityWarningAcknowledged: true,
+      };
+      f.componentRef.setInput('PreVerifiedFrozenSnapshots', { dues: { Verified: false } });
+      f.detectChanges();
+      expect(strip.textContent).toContain('Unverified snapshot');
+      expect(strip.textContent).not.toContain('Original');
+      expect(strip.textContent).not.toContain('Signed');
+      f.componentRef.setInput('PreVerifiedFrozenSnapshots', { dues: { Verified: true, FrozenByUserName: 'Signer' } });
+      f.detectChanges();
+      expect(strip.textContent).toMatch(/Frozen Snapshot.*HMAC-SHA256 Signed.*Signer.*Compare Live.*Go live/s);
+      expect(query(f, '[data-address="C14"]')?.getAttribute('data-bound-mode')).toBe('Frozen');
+      const styles = Array.from(document.querySelectorAll('style'), style => style.textContent).join('');
+      expect(styles).toMatch(/\.mj-sheets-freshness[^{}]*\{[^}]*height:\s*28px/);
+      expect(styles).toContain('container-name: mj-sheets');
+      expect(styles).toContain('@container mj-sheets (max-width: 960px)');
+      expect(styles).toContain('color-mix(in srgb, var(--mj-border-default) 82%, var(--mj-bg-surface))');
+      expect(styles).toContain('3px double var(--mj-brand-primary)');
+      expect(styles).toContain('tabular-nums lining-nums');
+    });
+  });
 
   it('preserves multi-cell range on inside right-click and refocuses on outside right-click', () => {
     const f = createEditableWorkbookFixture('RangePreservationTest');
@@ -1242,6 +1455,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
+        MJChartsModule,
         SheetPluginViewerStubComponent,
         StubArtifactEmbedFrameComponent,
         StubUniversalEmbedPickerComponent,
@@ -1292,6 +1506,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
+        MJChartsModule,
         SheetPluginViewerStubComponent,
         StubArtifactEmbedFrameComponent,
         StubUniversalEmbedPickerComponent,
@@ -1839,12 +2054,12 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       expect(f.componentInstance.GetCellPendingSuggestions(5, 3)).toHaveLength(1);
       expect(f.componentInstance.GetCellPendingSuggestions(1, 2)).toHaveLength(0);
 
-      // Grid cell C4 renders <del>, <ins>, numeric delta badge (+29,400), and pending highlight class
+      // Grid cell C4 renders <del>, <ins>, numeric delta badge (+$29.4k), and pending highlight class
       const cellC4 = query(f, '[data-testid="sheet-cell-C4"]') as HTMLElement;
       expect(cellC4.classList.contains('has-pending-suggestion')).toBe(true);
       expect(cellC4.querySelector('del')?.textContent?.trim()).toBe('$441,000');
       expect(cellC4.querySelector('ins')?.textContent?.trim()).toBe('$470,400');
-      expect(cellC4.querySelector('.mj-sheets-cell-suggestion-delta')?.textContent?.trim()).toBe('+29,400');
+      expect(cellC4.querySelector('.mj-sheets-cell-suggestion-delta')?.textContent?.trim()).toBe('+$29.4k');
 
       // Formula bar displays proposed value + "(suggested by Analyst; was $441,000)"
       const formulaHint = query(f, '[data-testid="sheet-formula-suggestion-hint"]') as HTMLElement;
@@ -2034,6 +2249,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
         imports: [
           FormsModule,
+          MJChartsModule,
           SheetPluginViewerStubComponent,
           StubArtifactEmbedFrameComponent,
           StubUniversalEmbedPickerComponent,
@@ -2207,6 +2423,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
         imports: [
           FormsModule,
+          MJChartsModule,
           SheetPluginViewerStubComponent,
           StubArtifactEmbedFrameComponent,
           StubUniversalEmbedPickerComponent,
@@ -2401,6 +2618,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
         imports: [
           FormsModule,
+          MJChartsModule,
           SheetPluginViewerStubComponent,
           StubArtifactEmbedFrameComponent,
           StubUniversalEmbedPickerComponent,

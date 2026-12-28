@@ -54,6 +54,7 @@ class StubEntityViewerComponent {
   @Input() Entity: EntityInfo | null = null;
   @Input() ViewEntity: MJUserViewEntityExtended | null = null;
   @Input() ViewTypeID: string | null = null;
+  @Input() ViewTypeConfigs: ArtifactEmbedFrameComponent['EmbeddedViewTypeConfigs'] = null;
   @Input() ExtraFilter?: string;
   @Input() AutoSaveView = false;
   @Input() ShowRecycleBin = false;
@@ -234,6 +235,51 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(viewerEl.getAttribute('data-view-type-id')).toBe('vt-pivot');
     expect(query(f, '[data-testid="embed-frame-type-badge"]')?.textContent?.trim()).toBe('Pivot');
     expect(query(f, '[data-testid="embed-frame-status-pill"]')?.textContent?.trim()).toContain('Live');
+  });
+
+  it.each([true, false])('applies compact defaults without mutating saved view configs (explicit options %s)', async explicit => {
+    const { provider, ordersEntity } = createMockProvider();
+    const saved = {
+      Chart: {
+        chartType: 'combo', categoryField: 'Month', valueField: 'Revenue',
+        ...(explicit ? { showPeakCallouts: false, showReferenceLine: false, legendPosition: 'bottom' } : {}),
+      },
+      'vt-pivot': { rowFields: ['Region'], ...(explicit ? { hideEmptyRows: false } : {}) },
+    };
+    const original = JSON.stringify(saved);
+    const view = Object.create(MJUserViewEntityExtended.prototype) as MJUserViewEntityExtended;
+    Object.defineProperties(view, {
+      ID: { value: 'view-orders-chart' }, Name: { value: 'Orders' }, EntityID: { value: ordersEntity.ID },
+      ViewTypeID: { value: 'vt-chart' }, DisplayStateObject: { value: { viewTypeConfigs: saved } },
+    });
+    const f = renderComponentFixture(ArtifactEmbedFrameComponent, {
+      imports: [CommonModule, FormsModule, MJButtonDirective, StubEntityViewerComponent,
+        StubArtifactPluginViewerComponent, StubQueryViewerComponent],
+      declarations: [ArtifactEmbedFrameComponent],
+      inputs: {
+        Provider: provider, ViewEntity: view, ShowHeader: false, Compact: true,
+        Spec: { SourceKind: 'user_view', TargetId: 'view-orders-chart', DisplayMode: 'live' },
+      },
+    });
+    await vi.waitFor(() => {
+      f.detectChanges();
+      expect(query(f, '[data-testid="stub-entity-viewer"]')).not.toBeNull();
+    });
+    const viewer = f.debugElement.query(de => de.componentInstance instanceof StubEntityViewerComponent)
+      .injector.get(StubEntityViewerComponent);
+    const configs = viewer.ViewTypeConfigs;
+    expect(configs?.find(entry => entry.viewTypeId === 'vt-chart')?.config).toMatchObject({
+      categoryField: 'Month', valueField: 'Revenue', hideSummaryVisually: true,
+      legendPosition: explicit ? 'bottom' : 'top', showPeakCallouts: !explicit, showReferenceLine: !explicit,
+    });
+    f.componentInstance.OnViewTypeOverrideSelect('Pivot');
+    f.detectChanges();
+    expect(viewer.ViewTypeID).toBe('vt-pivot');
+    expect(viewer.ViewTypeConfigs).toBe(configs);
+    expect(configs?.find(entry => entry.viewTypeId === 'vt-pivot')?.config).toMatchObject({
+      rowFields: ['Region'], hideToolbarTitle: true, hideEmptyRows: !explicit,
+    });
+    expect(JSON.stringify(saved)).toBe(original);
   });
 
   it('delegates artifact embeds to <mj-artifact-type-plugin-viewer> respecting VersionId pinning', async () => {
@@ -437,6 +483,10 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
     expect(query(f, '[data-testid="embed-frame-status-pill"]')?.textContent?.trim()).toContain('Presentation Frozen');
     expect(query(f, '[data-testid="embed-snapshot-chart"]')).not.toBeNull();
     expect(query(f, '[data-testid="embed-snapshot-verified"]')?.textContent).toContain('Verified HMAC');
+    f.componentRef.setInput('ShowSnapshotBar', false);
+    f.detectChanges();
+    expect(query(f, '.mj-embed-frame__snapshot-bar')).toBeNull();
+    expect(query(f, '[data-testid="embed-snapshot-chart"]')).not.toBeNull();
   });
 
   it('emits DisplayModeChanged, ViewTypeOverrideChanged, OpenInTabRequested, and RemoveRequested', () => {

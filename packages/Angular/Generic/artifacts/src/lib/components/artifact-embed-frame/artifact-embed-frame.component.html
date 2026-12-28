@@ -195,41 +195,43 @@
       </div>
     } @else if (EffectiveDisplayMode === 'snapshot') {
       <div class="mj-embed-frame__snapshot" data-testid="embed-snapshot-view">
-        <div class="mj-embed-frame__snapshot-bar">
-          <span class="mj-embed-frame__snapshot-meta">
-            <i class="fa-solid fa-snowflake" aria-hidden="true"></i>
-            @if (PresentationMode) {
-              <span>Presentation Frozen · {{ EffectiveVisualTypeName }}</span>
-            } @else {
-              <span>Snapshot · {{ EffectiveVisualTypeName }}</span>
-            }
-            @if (SnapshotVerified === true) {
-              @if (EffectiveFrozenSnapshot?.FrozenByUserName) {
-                <span data-testid="embed-snapshot-attribution">· Frozen by {{ EffectiveFrozenSnapshot?.FrozenByUserName }}</span>
+        @if (ShowSnapshotBar) {
+          <div class="mj-embed-frame__snapshot-bar">
+            <span class="mj-embed-frame__snapshot-meta">
+              <i class="fa-solid fa-snowflake" aria-hidden="true"></i>
+              @if (PresentationMode) {
+                <span>Presentation Frozen · {{ EffectiveVisualTypeName }}</span>
+              } @else {
+                <span>Snapshot · {{ EffectiveVisualTypeName }}</span>
               }
-              <span class="mj-embed-frame__verified-chip" data-testid="embed-snapshot-verified">
-                <i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Verified HMAC
-              </span>
-            } @else if (EffectiveFrozenSnapshot) {
-              <span class="mj-embed-frame__unverified-chip" data-testid="embed-snapshot-unverified">
-                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
-                {{ SnapshotVerified === false ? 'Signature invalid — attribution suppressed' : 'Unverified snapshot — attribution suppressed' }}
-              </span>
+              @if (SnapshotVerified === true) {
+                @if (EffectiveFrozenSnapshot?.FrozenByUserName) {
+                  <span data-testid="embed-snapshot-attribution">· Frozen by {{ EffectiveFrozenSnapshot?.FrozenByUserName }}</span>
+                }
+                <span class="mj-embed-frame__verified-chip" data-testid="embed-snapshot-verified">
+                  <i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Verified HMAC
+                </span>
+              } @else if (EffectiveFrozenSnapshot) {
+                <span class="mj-embed-frame__unverified-chip" data-testid="embed-snapshot-unverified">
+                  <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                  {{ SnapshotVerified === false ? 'Signature invalid — attribution suppressed' : 'Unverified snapshot — attribution suppressed' }}
+                </span>
+              }
+            </span>
+            @if (!PresentationMode) {
+              <button
+                type="button"
+                mjButton
+                variant="flat"
+                size="sm"
+                data-testid="embed-snapshot-refresh-btn"
+                (click)="OnRefreshClick()"
+              >
+                <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Refresh
+              </button>
             }
-          </span>
-          @if (!PresentationMode) {
-            <button
-              type="button"
-              mjButton
-              variant="flat"
-              size="sm"
-              data-testid="embed-snapshot-refresh-btn"
-              (click)="OnRefreshClick()"
-            >
-              <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Refresh
-            </button>
-          }
-        </div>
+          </div>
+        }
 
         @if (SnapshotProjectionError) {
           <div class="mj-embed-frame__callout mj-embed-frame__callout--error" data-testid="embed-snapshot-fls-blocked" role="alert">
@@ -240,11 +242,12 @@
             </div>
           </div>
         } @else if (EffectiveFrozenSnapshot && EffectiveFrozenSnapshot.Columns.length > 0 && EffectiveFrozenSnapshot.Rows.length > 0) {
-          @if (EffectiveVisualTypeName === 'Chart' && FrozenChartBars.length > 0) {
+          @let bars = EffectiveVisualTypeName === 'Chart' ? FrozenChartBars : [];
+          @if (bars.length > 0) {
             <div class="mj-embed-frame__frozen-chart" data-testid="embed-snapshot-chart">
               <div class="mj-embed-frame__frozen-bars">
-                @for (bar of FrozenChartBars; track bar.Label) {
-                  <div class="mj-embed-frame__frozen-bar-col">
+                @for (bar of bars; track bar.Label) {
+                  <div class="mj-embed-frame__frozen-bar-col" [class.is-negative]="bar.Value < 0">
                     <span class="mj-embed-frame__frozen-bar-val">{{ bar.FormattedValue }}</span>
                     <div class="mj-embed-frame__frozen-bar-track">
                       <div class="mj-embed-frame__frozen-bar-fill" [style.height.%]="bar.PercentHeight"></div>
@@ -273,7 +276,7 @@
             </div>
           } @else if (EffectiveVisualTypeName === 'Pivot' && FrozenPivotMatrix; as pivot) {
             <div class="mj-embed-frame__snapshot-table-wrap" data-testid="embed-snapshot-pivot">
-              <table class="mj-embed-frame__snapshot-table">
+              <table class="mj-embed-frame__snapshot-table mj-embed-frame__pivot">
                 <thead>
                   <tr>
                     <th>{{ pivot.RowLabel }}</th>
@@ -352,6 +355,7 @@
           [Entity]="ResolvedEntityInfo"
           [ViewEntity]="ResolvedViewEntity"
           [ViewTypeID]="EffectiveViewTypeID"
+          [ViewTypeConfigs]="EmbeddedViewTypeConfigs"
           [ExtraFilter]="ExtraFilter || undefined"
           [AutoSaveView]="false"
           [ShowRecycleBin]="false"

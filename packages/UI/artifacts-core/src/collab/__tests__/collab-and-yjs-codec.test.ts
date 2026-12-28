@@ -40,6 +40,18 @@ describe('collab-helpers & yjs-crdt-codec (L0 pure)', () => {
     ).toEqual(['research-agent', 'analyst']);
   });
 
+  it('preserves masthead markers, original lines and artwork independently of surrounding prose', () => {
+    const lines = [
+      'Before', '  <!-- icf-masthead:start -->', '```svg', '<svg><title>Report masthead</title></svg>',
+      '```', '<!-- icf-masthead:end -->', 'After',
+    ];
+    const md = lines.join('\n');
+    const segments = ParseDocumentSegments(md);
+    expect(segments.map(s => [s.StartLine, s.EndLine])).toEqual([[1, 1], [2, 2], [3, 5], [6, 6], [7, 7]]);
+    expect(segments.map(s => s.RawMarkdown).join('\n')).toBe(md);
+    expect(ComputeDocumentWordStats(md).Words).toBe(2);
+  });
+
   it('parses document segments, outline, word stats, slash commands, and word-level redlines', () => {
     const md = [
       '# Executive Summary',

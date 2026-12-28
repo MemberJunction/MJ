@@ -338,6 +338,8 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   }
   @Input() IsMaximized: boolean = false;
   @Input() HasConnectedDriveLink = false;
+  /** Offer the host's Save As workflow separately from sync with an existing file. */
+  @Input() ShowDriveExport = false;
   private _driverClass?: string;
   /** Optional explicit plugin DriverClass override (for anonymous/guest share rendering without metadata lookup). */
   @Input()
@@ -442,6 +444,8 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   @Output() SelectionChanged = new EventEmitter<ArtifactSelectionAnchor>();
   /** CamelCase alias for {@link SelectionChanged}. */
   @Output() selectionChanged = this.SelectionChanged;
+  /** The Library should prompt for a drive destination for the displayed version. */
+  @Output() ExportToDriveRequested = new EventEmitter<number>();
   @Output() ConnectedDriveSyncRequested = new EventEmitter<{
     artifactId: string;
     versionId?: string;
@@ -1332,6 +1336,8 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
       }
       this.isLoading = false;
       this.updateArtifactIcon();
+      // Projected title bindings belong to the host view, which may use OnPush.
+      this.cdr.markForCheck();
       this.cdr.detectChanges();
     }
   }
@@ -2163,6 +2169,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     this.SelectedVersionNumber = fullVersion.VersionNumber || 1;
     this.artifactVersion = fullVersion;
     this.JsonContent = this.formatJSON(fullVersion.Content || '{}');
+    this.cdr.markForCheck();
     this.cdr.detectChanges();
 
     // Load attributes and collection data in parallel

@@ -448,13 +448,43 @@ export function ApplyDocumentDesignConfigToMarkdown(
     return `---\n${fmLines.join('\n')}\n---\n${body}`;
 }
 
+/** Omit artwork and authoring metadata without changing the Markdown used for editing. */
+function* documentStatsLines(body: string): Generator<string> {
+    let svgFence = '';
+    let inComment = false;
+    for (const line of body.split('\n')) {
+        const trimmed = line.trim();
+        if (svgFence) {
+            if (trimmed.startsWith(svgFence) && /^(`+|~+)$/.test(trimmed)) svgFence = '';
+            continue;
+        }
+        const opening = !inComment && /^(`{3,}|~{3,})\s*svg(?:\s|$)/i.exec(trimmed);
+        if (opening) {
+            svgFence = opening[1];
+            yield '';
+            continue;
+        }
+        let offset = 0;
+        let visible = '';
+        while (offset < line.length) {
+            const marker = inComment ? '-->' : '<!--';
+            const index = line.indexOf(marker, offset);
+            if (!inComment) visible += line.slice(offset, index < 0 ? line.length : index);
+            if (index < 0) break;
+            offset = index + marker.length;
+            inComment = !inComment;
+        }
+        yield visible;
+    }
+}
+
 /**
  * Computes live document statistics (word count, character counts, headings, live blocks,
  * reading time, and estimated printed pages) using linear scanning.
  */
 export function ComputeDocumentStats(markdown: string): DocumentStats {
     const { Body } = ParseDocumentFrontmatter(markdown ?? '');
-    const lines = Body.split('\n');
+    const lines = documentStatsLines(Body);
 
     let inMjBlock = false;
     let liveBlockCount = 0;
@@ -475,9 +505,6 @@ export function ComputeDocumentStats(markdown: string): DocumentStats {
             if (trimmed === ':::') {
                 inMjBlock = false;
             }
-            continue;
-        }
-        if (trimmed.startsWith('<!--') && trimmed.endsWith('-->')) {
             continue;
         }
         if (trimmed.length === 0) {

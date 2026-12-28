@@ -152,7 +152,7 @@ class StubArtifactTypePluginViewerComponent {
 @Component({
   standalone: false,
   selector: 'mj-artifact-viewer-panel',
-  template: '<div class="stub-viewer-panel"></div>',
+  template: '<div class="stub-viewer-panel"><ng-content></ng-content></div>',
 })
 class StubArtifactViewerPanelComponent {
   @Input() public artifactId: string | null = null;
@@ -164,6 +164,9 @@ class StubArtifactViewerPanelComponent {
   @Input() public canEdit = false;
   @Input() public canShare = false;
   @Input() public HasConnectedDriveLink = false;
+  @Input() public ShowDriveExport = false;
+  @Input() public Provider: IMetadataProvider | null = null;
+  @Output() public ExportToDriveRequested = new EventEmitter<number>();
   @Input() public IsMaximized = false;
   @Input() public ShowMaximizeButton = false;
   @Input() public ShowCloseButton = false;
@@ -454,6 +457,30 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
       ],
     });
   }
+
+  it('projects full-canvas navigation into one viewer and switches to a container-sized split pane', () => {
+    vi.spyOn(LibraryWorkspaceComponent.prototype, 'ngOnInit').mockImplementation(() => undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed();
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = createWorkspaceProvider() as IMetadataProvider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    comp.IsLoading = false;
+    comp.ActiveArtifactId = 'budget';
+    comp.IsFullCanvasOpen = true;
+    fixture.detectChanges();
+    const root: HTMLElement = fixture.nativeElement;
+    expect(root.querySelector('.stub-viewer-panel [data-testid="full-canvas-back-btn"]')).not.toBeNull();
+    const split = root.querySelector<HTMLButtonElement>('.stub-viewer-panel [data-testid="full-canvas-split-btn"]');
+    split?.click();
+    fixture.detectChanges();
+    expect(root.querySelector('.split-studio-viewer-host .stub-viewer-panel')).not.toBeNull();
+    expect(root.querySelector('.split-studio-utility-bar')).toBeNull();
+    const styles = Array.from(document.querySelectorAll('style'), el => el.textContent).join('');
+    expect(styles).toMatch(/\.split-studio-viewer-host[^{}]*\{[^}]*container-type:\s*inline-size;[^}]*container-name:\s*mj-artifact-host/);
+  });
 
   it('syncs collectionId in Hub mode, treats version=latest as undefined, and renders expired/revoked guest error banner', async () => {
     vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);

@@ -1777,7 +1777,7 @@ export interface SpreadsheetChartDataset {
     SheetID: string;
     SourceRange: string;
     Categories: string[];
-    Series: Array<{ Name: string; Values: number[]; ColumnIndex?: number }>;
+    Series: Array<{ Name: string; Values: number[]; ColumnIndex?: number; IsCurrency?: boolean }>;
     Columns: DocumentBlockColumn[];
     Rows: Array<Record<string, string | number>>;
     RevisionHash: string;
@@ -11387,12 +11387,7 @@ export class SpreadsheetEngine {
         if (typeof value === 'number') {
             switch (formatType) {
                 case 'currency':
-                    return new Intl.NumberFormat('en-US', {
-                        style: 'currency',
-                        currency: 'USD',
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2
-                    }).format(value);
+                    return this.formatAccountingCurrency(value, style?.NumberFormatPattern);
                 case 'percent':
                     return `${(value * 100).toFixed(1)}%`;
                 case 'integer':
@@ -11413,6 +11408,20 @@ export class SpreadsheetEngine {
             }
         }
         return String(value);
+    }
+
+    private formatAccountingCurrency(value: number, pattern?: string): string {
+        const section = pattern?.split(';', 1)[0];
+        const decimals = section && /[0#]/.test(section) ? /\.([0#]+)/.exec(section)?.[1] ?? '' : '00';
+        // Keep imported patterns within Intl.NumberFormat's portable fraction digit range.
+        const maximum = Math.min(decimals.length, 20);
+        return new Intl.NumberFormat('en-US', {
+            style: 'currency',
+            currency: 'USD',
+            currencySign: 'accounting',
+            minimumFractionDigits: Math.min(decimals.lastIndexOf('0') + 1, maximum),
+            maximumFractionDigits: maximum
+        }).format(value);
     }
 
     private formatValueWithCustomPattern(value: SpreadsheetCellValue, pattern: string): string {
@@ -13990,10 +13999,6 @@ export class SpreadsheetEngine {
     // -----------------------------------------------------------------------
 
     /**
-     * Extracts a live {@link SpreadsheetChartDataset} from a chart spec (or ad-hoc range) on `workbook`.
-     * Always evaluates the workbook first so formula cells in the chart range reflect latest values (`Accept #5`).
-     */
-    /**
      * Reads one or more comma-separated A1 ranges (supporting optional `'SheetName'!` prefixes)
      * into a single aligned 2D cell grid for chart dataset extraction.
      */
@@ -14094,12 +14099,13 @@ export class SpreadsheetEngine {
         return transposed;
     }
 
+    /** Renderers reading an evaluated model can skip evaluation and, for transient previews, omit the revision hash. */
     public ExtractChartDataset(
         workbook: WorkbookSpec,
         sheetIdOrName: string,
         chartIdOrRange: string,
         overrideSpec?: Partial<SpreadsheetChartSpec>,
-        options?: { SkipEvaluate?: boolean }
+        options?: { SkipEvaluate?: boolean; SkipRevisionHash?: boolean }
     ): SpreadsheetChartDataset | null {
         if (!options?.SkipEvaluate) {
             this.EvaluateWorkbook(workbook);
@@ -14246,7 +14252,7 @@ export class SpreadsheetEngine {
         }
         const usedColumnKeys = new Set<string>([categoryColName]);
 
-        const series: Array<{ Name: string; Values: number[]; ColumnIndex?: number }> = activeSeriesIndices.map((c) => {
+        const series: SpreadsheetChartDataset['Series'] = activeSeriesIndices.map((c) => {
             const colMeta = detectedColumns[c];
             const baseName = colMeta ? colMeta.Name : `Series ${c}`;
             const hasCollision = (rawSeriesNameCounts.get(baseName) ?? 0) > 1 || usedColumnKeys.has(baseName);
@@ -14263,7 +14269,11 @@ export class SpreadsheetEngine {
                 const raw = r[c]?.ComputedValue ?? r[c]?.RawValue;
                 return parseChartNumericValue(raw) ?? 0;
             });
-            return { Name: sName, Values: vals, ColumnIndex: c };
+            const isCurrency = dataRows.some(row => {
+                const style = row[c]?.Style;
+                return (style?.FormatType ?? this.InferFormatTypeFromPattern(style?.NumberFormatPattern)) === 'currency';
+            });
+            return { Name: sName, Values: vals, ColumnIndex: c, ...(isCurrency ? { IsCurrency: true } : {}) };
         });
 
         const columns: DocumentBlockColumn[] = [
@@ -14301,7 +14311,7 @@ export class SpreadsheetEngine {
             Series: series,
             Columns: columns,
             Rows: rows,
-            RevisionHash: this.ComputeRevisionHash(workbook),
+            RevisionHash: options?.SkipRevisionHash ? '' : this.ComputeRevisionHash(workbook),
             DetectedColumns: detectedColumns,
             EffectiveHasHeaderRow: hasHeaderRow
         };

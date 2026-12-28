@@ -11,7 +11,7 @@ import {
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { CompositeKey, EntityInfo, LogError, RunView, UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
   ArtifactPermissionEngine,
   DocumentLiveBlockEngine,
@@ -27,6 +27,8 @@ import {
   ChartSeriesEngine,
   KanbanGroupingEngine,
   NormalizeBuiltInViewTypeName,
+  NormalizeViewTypeConfigs,
+  type NormalizedViewTypeConfigEntry,
   PivotAggregatorEngine,
   type BuiltInViewTypeName,
   type ChartAggregateOp,
@@ -188,6 +190,10 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     gridSelectionMode: 'none',
   };
 
+  /** The embedding block can provide its own signature, provenance and refresh controls. */
+  @Input() public ShowSnapshotBar = true;
+  public EmbeddedViewTypeConfigs: NormalizedViewTypeConfigEntry[] | null = null;
+
   public IsLoading = false;
   public ErrorMessage: string | null = null;
   public AccessDenied = false;
@@ -347,6 +353,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   }
   set ShowHeader(value: boolean) {
     this._showHeader = Boolean(value);
+    this.updateEmbeddedViewConfigs();
     this.cdr.markForCheck();
   }
 
@@ -356,6 +363,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   }
   set Compact(value: boolean) {
     this._compact = Boolean(value);
+    this.updateEmbeddedViewConfigs();
     this.cdr.markForCheck();
   }
 
@@ -790,6 +798,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       BlankLabel: cfg?.blankLabel,
       DateBuckets: cfg?.dateBuckets,
       SortDirection: cfg?.sortDirection,
+      HideEmptyRows: cfg?.hideEmptyRows ?? (this.Compact || !this.ShowHeader),
     };
 
     const { entityInfo, user } = this.resolveSnapshotSecurityContext(snap);
@@ -1026,6 +1035,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
 
       if (this.IsEntityViewSource) {
         await this.loadEntityViewSource(gen);
+        if (gen === this.loadGeneration && !this.destroyed) this.updateEmbeddedViewConfigs();
       } else if (this.IsComponentSpecSource) {
         await this.loadComponentSpecSource(gen);
       } else if (this.IsArtifactSource) {
@@ -1047,6 +1057,37 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     }
   }
 
+  /** Supply a stable input between loads. Never write presentation defaults into a saved view. */
+  private updateEmbeddedViewConfigs(): void {
+    if (!this.initialized || !this.IsEntityViewSource || this.EffectiveDisplayMode !== 'live') return;
+    const compact = this.Compact || !this.ShowHeader;
+    if (!compact && !this.EmbeddedViewTypeConfigs) return;
+
+    const types = ['Chart', 'Pivot'].flatMap(type => {
+      const id = this.viewTypeIdByName.get(type.toLowerCase());
+      return id ? [{ CanonicalId: id, Aliases: [type, `${type}ViewType`] }] : [];
+    });
+    const entries = NormalizeViewTypeConfigs(this.ResolvedViewEntity?.DisplayStateObject?.viewTypeConfigs, types);
+    this.EmbeddedViewTypeConfigs = entries;
+    if (!compact) return;
+
+    const byId = new UUIDMap(entries.map(entry => [entry.viewTypeId, entry] as const));
+    for (const { CanonicalId: id, Aliases: [type] } of types) {
+      const active = byId.Get(id);
+      const saved = active?.config ?? {};
+      const defaults: ChartViewConfigSpec | PivotViewConfigSpec = type === 'Pivot'
+        ? { hideToolbarTitle: true, hideEmptyRows: true }
+        : {
+            hideSummaryVisually: true,
+            legendPosition: 'top',
+            ...(saved['chartType'] === 'combo' ? { showPeakCallouts: true, showReferenceLine: true } : {}),
+          };
+      const config = { ...defaults, ...saved };
+      if (active) active.config = config;
+      else entries.push({ viewTypeId: id, config });
+    }
+  }
+
   private async loadEntityViewSource(gen: number): Promise<void> {
     const provider = this.ProviderToUse;
     if (!provider || !this._spec) {
@@ -1060,6 +1101,10 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       return;
     }
 
+    this.ResolvedViewEntity = null;
+    this.ResolvedViewTypeID = null;
+    this.ResolvedViewTypeName = null;
+    this.ResolvedEntityInfo = null;
     if (this._viewEntity) {
       this.ResolvedViewEntity = this._viewEntity;
       this.ResolvedTitle = this._viewEntity.Name || this.ResolvedTitle;

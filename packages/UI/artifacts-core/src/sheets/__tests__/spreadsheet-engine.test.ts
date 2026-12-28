@@ -2620,6 +2620,33 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         expect(expValXml).not.toContain('t="array"');
     });
 
+    it('uses accounting negatives and the displayed precision of the currency pattern', () => {
+        const engine = new SpreadsheetEngine();
+        const style = { NumberFormatPattern: '$#,##0;[Red]($#,##0)' };
+        expect(engine.FormatCellValue(-6375000, style)).toBe('($6,375,000)');
+        expect(engine.FormatCellValue(1120000, style)).toBe('$1,120,000');
+        expect(engine.FormatCellValue(-5.2, { FormatType: 'currency' })).toBe('($5.20)');
+        expect(engine.FormatCellValue(5.2, { NumberFormatPattern: '$0.##' })).toBe('$5.2');
+        expect(engine.FormatCellValue(-20, { FormatType: 'integer' })).toBe('-20');
+    });
+
+    it('keeps chart values numeric and carries currency only for formatted series, including transient previews', () => {
+        const engine = new SpreadsheetEngine();
+        const wb = engine.CreateEmptyWorkbook('Budget', ['Forecast'], 10, 3);
+        const sheet = wb.Worksheets[0];
+        engine.SetCell(wb, sheet.SheetID, 'A1', { Value: 'Dues' }, false);
+        engine.SetCell(wb, sheet.SheetID, 'B1', { Value: -42, Style: { NumberFormatPattern: '$#,##0' } }, false);
+        engine.SetCell(wb, sheet.SheetID, 'C1', { Value: 12 }, false);
+        const chart = { HasHeaderRow: false };
+        const dataset = engine.ExtractChartDataset(wb, sheet.SheetID, 'A1:C1', chart);
+        expect(dataset?.Series[0]).toMatchObject({ Values: [-42], IsCurrency: true });
+        expect(dataset?.Series[1].IsCurrency).toBeUndefined();
+        expect(dataset?.RevisionHash).toBeTruthy();
+        const preview = engine.ExtractChartDataset(wb, sheet.SheetID, 'A1:C1', chart, { SkipEvaluate: true, SkipRevisionHash: true });
+        expect(preview?.RevisionHash).toBe('');
+        expect(preview?.Series).toEqual(dataset?.Series);
+    });
+
     it('extracts charts from comma-separated non-contiguous ranges, row orientation, and custom category/series filters', () => {
         const engine = new SpreadsheetEngine();
         const wb = engine.CreateEmptyWorkbook('NonContiguousCharts', ['Trade'], 10, 6);

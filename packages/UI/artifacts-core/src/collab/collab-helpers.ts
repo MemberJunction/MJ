@@ -8,6 +8,7 @@
 
 import { ComputeBoundedSequenceDiff, ComputeLineDiff } from '../diff/line-diff.js';
 import { ParseDocumentBlocks } from '../docs/document-blocks.js';
+import { ComputeDocumentStats } from '../docs/document-design-presets.js';
 import type {
   DocumentDiffResult,
   DocumentOutlineItem,
@@ -333,16 +334,12 @@ export function ComputeDocumentWordStats(markdown: string): DocumentWordStats {
   const normalized = (markdown ?? '').replace(/\r\n/g, '\n');
   const parsed = ParseDocumentBlocks(normalized);
   const blockSegs = parsed.filter((d) => d.Type === 'mj-block' && d.BlockSpec);
-  const words = normalized
-    .trim()
-    .split(/\s+/)
-    .filter((w) => w.length > 0).length;
   const lines = normalized.length === 0 ? 0 : normalized.split('\n').length;
   const liveBlocks = blockSegs.filter((d) => d.BlockSpec?.Kind !== 'Artifact').length;
   const embeddedArtifacts = blockSegs.filter((d) => d.BlockSpec?.Kind === 'Artifact').length;
 
   return {
-    Words: normalized.trim().length === 0 ? 0 : words,
+    Words: ComputeDocumentStats(normalized).WordCount,
     Characters: normalized.length,
     Lines: lines,
     LiveBlocks: liveBlocks,
@@ -524,6 +521,12 @@ function buildWordChangeHunk(
   };
 }
 
+/** Keep standalone editor markers addressable without folding them into adjacent editable text. */
+function isCommentLine(line: string): boolean {
+  const text = line.trim();
+  return text.startsWith('<!--') && text.indexOf('-->', 4) === text.length - 3;
+}
+
 function splitProseIntoLogicalBlocks(raw: string, baseStartLine: number): DocumentRenderSegment[] {
   const lines = raw.split('\n');
   const result: DocumentRenderSegment[] = [];
@@ -588,9 +591,11 @@ function splitProseIntoLogicalBlocks(raw: string, baseStartLine: number): Docume
     }
 
     const chunkLines: string[] = [];
+    const standaloneComment = isCommentLine(firstLine);
     while (
       idx < lines.length &&
       lines[idx].trim().length > 0 &&
+      (idx === blockStartIdx || (!standaloneComment && !isCommentLine(lines[idx]))) &&
       !/^#{1,6}(?:\s+|$)/.test(lines[idx].trimStart()) &&
       !lines[idx].trim().startsWith('```')
     ) {

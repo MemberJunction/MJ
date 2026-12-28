@@ -1,30 +1,30 @@
 <div class="artifact-viewer-panel" [class.no-header]="!showHeader">
   @if (showHeader) {
-    <div class="panel-header">
-      <div class="panel-header-left">
-        <h3>
-          <i class="fa-solid" [ngClass]="artifactIcon"></i>
-          {{ displayName }}
-        </h3>
-        @if (displayDescription) {
-          <p class="header-description">{{ displayDescription }}</p>
-        }
-      </div>
+    <header class="panel-header">
+      <ng-content select="[panelHeaderStart]"></ng-content>
+      <h3 [title]="DisplayDescription ? displayName + ' — ' + DisplayDescription : displayName">
+        <i class="fa-solid" [ngClass]="artifactIcon" aria-hidden="true"></i>
+        <span class="panel-title"><ng-content select="[panelHeaderTitle]">{{ displayName }}</ng-content></span>
+      </h3>
+      <ng-content select="[panelHeaderStatus]"></ng-content>
       <div class="panel-header-right">
-        <div class="version-selector"
-             [class.clickable]="allVersions.length > 1"
-             [class.comparing]="IsCompareMode"
-             (click)="toggleVersionDropdown(); $event.stopPropagation()">
-          <i class="fa-solid" [ngClass]="IsCompareMode ? 'fa-code-compare' : 'fa-history'"></i>
-          <span class="version-label">{{ IsCompareMode ? ('v' + CompareBaseVersionNumber + ' → v' + CompareTargetVersionNumber) : ('v' + selectedVersionNumber) }}</span>
-          @if (allVersions.length > 1) {
-            <i class="fa-solid fa-chevron-down dropdown-icon" [class.open]="showVersionDropdown"></i>
-          }
+        <div class="version-control" (keydown.escape)="ShowVersionDropdown && $event.stopPropagation(); CloseHeaderMenus(); versionTrigger.focus()">
+          <button type="button" class="version-selector" #versionTrigger
+                  [class.clickable]="allVersions.length > 1"
+                  [class.comparing]="IsCompareMode"
+                  [disabled]="allVersions.length <= 1"
+                  [attr.aria-expanded]="ShowVersionDropdown"
+                  (click)="ToggleVersionDropdown(); $event.stopPropagation()">
+            <span class="version-label">{{ IsCompareMode ? ('v' + CompareBaseVersionNumber + ' → v' + CompareTargetVersionNumber) : ('v' + selectedVersionNumber) }}</span>
+            @if (allVersions.length > 1) {
+              <i class="fa-solid fa-chevron-down dropdown-icon" [class.open]="showVersionDropdown"></i>
+            }
+          </button>
           @if (showVersionDropdown) {
             <div class="version-dropdown" (click)="$event.stopPropagation()">
               <div class="version-dropdown-list">
                 @for (version of allVersions; track version.ID) {
-                  <div class="version-option"
+                  <button type="button" class="version-option"
                        [class.selected]="!IsCompareMode && version.VersionNumber === selectedVersionNumber"
                        (click)="selectVersion(version); $event.stopPropagation()">
                     <span class="version-number">{{ GetVersionLabel(version.VersionNumber) }}</span>
@@ -32,7 +32,7 @@
                     @if (!IsCompareMode && version.VersionNumber === selectedVersionNumber) {
                       <i class="fa-solid fa-check"></i>
                     }
-                  </div>
+                  </button>
                 }
               </div>
               @if (allVersions.length > 1) {
@@ -59,21 +59,15 @@
             </div>
           }
         </div>
-        @if (pluginViewer?.SupportsFeedback) {
-          <button class="feedback-btn"
-                  (click)="pluginViewer?.AskUserForFeedback()"
-                  title="Inspect & rate components">
-            <i class="fa-solid fa-star-half-stroke"></i>
-          </button>
-        }
         @let exportOptions = ExportOptions;
-        @if (exportOptions.length > 0) {
-          <button class="export-btn"
+        @if (exportOptions.length > 0 || ShowDriveExport) {
+          <button type="button" class="export-btn"
                   [mjMenuTriggerFor]="exportMenu"
                   [disabled]="IsExporting"
                   [attr.aria-label]="IsExporting ? 'Exporting…' : 'Export'"
                   [title]="IsExporting ? 'Exporting…' : 'Export'">
             <i class="fa-solid" [ngClass]="IsExporting ? 'fa-spinner fa-spin' : 'fa-file-export'" aria-hidden="true"></i>
+            <span class="export-label">Export <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></span>
           </button>
           <ng-template #exportMenu>
             <mj-menu class="export-menu" AriaLabel="Export">
@@ -88,95 +82,73 @@
                   }
                 </mj-menu-item>
               }
+              @if (ShowDriveExport) {
+                <mj-menu-item Icon="fa-solid fa-cloud-arrow-up" data-testid="full-canvas-export-drive-btn" [Disabled]="isLoading || !!error"
+                              (Triggered)="ExportToDriveRequested.emit(selectedVersionNumber)">Export to Drive…</mj-menu-item>
+              }
             </mj-menu>
           </ng-template>
         }
-        @if (showSaveToCollection) {
-          <button class="save-to-collection-btn"
-                  [class.in-collection]="isInCollection"
-                  (click)="onSaveToLibrary()"
-                  [title]="isInCollection ? 'Current version saved to ' + currentVersionCollections.length + ' collection(s)' : 'Save to Collection'">
-            <i [class]="isInCollection ? 'fa-solid fa-bookmark' : 'fa-regular fa-bookmark'"></i>
-          </button>
-        }
-        @if (ShowConnectedDriveSyncControls) {
-          <button
-            type="button"
-            class="drive-sync-btn"
-            (click)="OnConnectedDriveSync('push')"
-            title="Push this version to Connected Drive"
-            data-testid="connected-drive-push-btn"
-          >
-            <i class="fa-solid fa-cloud-arrow-up"></i>
-          </button>
-          <button
-            type="button"
-            class="drive-sync-btn"
-            (click)="OnConnectedDriveSync('pull')"
-            title="Pull latest version from Connected Drive and compare"
-            data-testid="connected-drive-pull-btn"
-          >
-            <i class="fa-solid fa-cloud-arrow-down"></i>
-          </button>
-        }
-        @if (canShare) {
-          <button class="share-btn"
-                  (click)="onShare()"
-                  title="Share">
-            <i class="fa-solid fa-share-nodes"></i>
-          </button>
-          <button class="guest-share-btn"
-                  type="button"
-                  (click)="OpenGuestShareModal()"
-                  title="External Guest Share Links (Frozen Snapshot Only)"
-                  data-testid="guest-share-btn">
-            <i class="fa-solid fa-link"></i>
-          </button>
-        }
-        @if (ShowLivingReportControls) {
-          <button
-            type="button"
-            class="living-report-btn"
-            [disabled]="LivingReportRefreshing"
-            (click)="OnRefreshLivingArtifactNow()"
-            [title]="LivingReportRefreshing ? 'Refreshing live blocks & tables…' : 'Refresh Live Data Now (saves a new version if data changed)'"
-            data-testid="living-report-refresh-btn"
-          >
-            <i class="fa-solid fa-arrows-rotate" [class.fa-spin]="LivingReportRefreshing"></i>
-          </button>
-          <button
-            type="button"
-            class="living-report-btn"
-            [class.living-report-btn--active]="ActiveLivingReportSchedule?.Enabled"
-            (click)="OpenLivingReportScheduleModal()"
-            [title]="ActiveLivingReportSchedule ? 'Living Report Schedule: ' + ActiveLivingReportSchedule.CronExpression + ' (' + ActiveLivingReportSchedule.Status + ')' : 'Schedule Recurring Living Report Refresh'"
-            data-testid="living-report-schedule-btn"
-          >
-            <i class="fa-solid fa-clock-rotate-left"></i>
-            @if (ActiveLivingReportBadgeLabel) {
-              <span class="living-report-badge" data-testid="living-report-status-badge">{{ ActiveLivingReportBadgeLabel }}</span>
-            }
-          </button>
-        }
-        <button class="analyze-btn"
-                (click)="OnAnalyze()"
-                title="Analyze this artifact with AI">
-          <i class="fa-solid fa-magnifying-glass-chart"></i>
+        <button type="button" class="more-actions-btn" data-testid="panel-more-actions-btn"
+                aria-label="More actions" title="More actions" [mjMenuTriggerFor]="moreMenu">
+          <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
         </button>
+        <ng-template #moreMenu>
+          <mj-menu class="panel-actions-menu" AriaLabel="More actions">
+            @if (ShowSaveToCollection) {
+              <mj-menu-item class="save-to-collection-btn" [class.in-collection]="isInCollection"
+                            [Icon]="isInCollection ? 'fa-solid fa-bookmark' : 'fa-regular fa-bookmark'"
+                            [title]="isInCollection ? 'Current version saved to ' + currentVersionCollections.length + ' collection(s)' : 'Save to Collection'"
+                            (Triggered)="OnSaveToLibrary()">Save to Collection</mj-menu-item>
+            }
+            @if (ShowConnectedDriveSyncControls) {
+              <mj-menu-item class="drive-sync-btn" data-testid="connected-drive-push-btn" Icon="fa-solid fa-cloud-arrow-up"
+                            (Triggered)="OnConnectedDriveSync('push')">Push to Connected Drive</mj-menu-item>
+              <mj-menu-item class="drive-sync-btn" data-testid="connected-drive-pull-btn" Icon="fa-solid fa-cloud-arrow-down"
+                            (Triggered)="OnConnectedDriveSync('pull')">Pull from Connected Drive and Compare</mj-menu-item>
+            }
+            @if (canShare) {
+              <mj-menu-item class="share-btn" Icon="fa-solid fa-share-nodes" (Triggered)="OnShare()">Share</mj-menu-item>
+              <mj-menu-item class="guest-share-btn" data-testid="guest-share-btn" Icon="fa-solid fa-link"
+                            title="External Guest Share Links (Frozen Snapshot Only)"
+                            (Triggered)="OpenGuestShareModal()">Guest Share Links</mj-menu-item>
+            }
+            @if (ShowLivingReportControls) {
+              <mj-menu-item class="living-report-btn" data-testid="living-report-refresh-btn" [Disabled]="LivingReportRefreshing"
+                            [Icon]="LivingReportRefreshing ? 'fa-solid fa-arrows-rotate fa-spin' : 'fa-solid fa-arrows-rotate'"
+                            title="Refresh live data and save a new version if data changed"
+                            (Triggered)="OnRefreshLivingArtifactNow()">{{ LivingReportRefreshing ? 'Refreshing…' : 'Refresh Live Data' }}</mj-menu-item>
+              <mj-menu-item class="living-report-btn" data-testid="living-report-schedule-btn" Icon="fa-solid fa-clock-rotate-left"
+                            [title]="ActiveLivingReportSchedule ? ActiveLivingReportSchedule.CronExpression + ' (' + ActiveLivingReportSchedule.Status + ')' : 'Schedule Recurring Living Report Refresh'"
+                            (Triggered)="OpenLivingReportScheduleModal()">
+                Living Report Schedule
+                @if (ActiveLivingReportBadgeLabel) {
+                  <span class="living-report-badge" data-testid="living-report-status-badge">{{ ActiveLivingReportBadgeLabel }}</span>
+                }
+              </mj-menu-item>
+            }
+            <mj-menu-item class="analyze-btn" Icon="fa-solid fa-magnifying-glass-chart" (Triggered)="OnAnalyze()">Analyze with AI</mj-menu-item>
+            @if (pluginViewer?.SupportsFeedback) {
+              <mj-menu-item class="feedback-btn" Icon="fa-solid fa-star-half-stroke"
+                            (Triggered)="pluginViewer?.AskUserForFeedback()">Feedback</mj-menu-item>
+            }
+          </mj-menu>
+        </ng-template>
+        <ng-content select="[panelHeaderEnd]"></ng-content>
         @if (showMaximizeButton) {
-          <button class="maximize-btn"
+          <button type="button" class="maximize-btn" [attr.aria-pressed]="isMaximized"
                   (click)="onMaximizeToggle()"
                   [title]="isMaximized ? 'Restore Width' : 'Maximize Width'">
             <i class="fa-solid" [ngClass]="isMaximized ? 'fa-compress-arrows-alt' : 'fa-arrows-left-right'"></i>
           </button>
         }
         @if (showCloseButton) {
-          <button class="close-btn" (click)="onClose()" title="Close">
+          <button type="button" class="close-btn" (click)="onClose()" title="Close">
             <i class="fa-solid fa-times"></i>
           </button>
         }
       </div>
-    </div>
+    </header>
   }
 
   <mj-artifact-transfer-dialog
@@ -354,7 +326,7 @@
                     <span>{{ artifact.Description }}</span>
                   </div>
                 }
-                @if (artifactVersion?.Description && artifact.Description && artifactVersion?.Description !== artifact.Description) {
+                @if (artifactVersion?.Description && artifactVersion?.Description !== artifact.Description) {
                   <div class="meta-item full-width">
                     <label>Version Description</label>
                     <span>{{ artifactVersion?.Description }}</span>
