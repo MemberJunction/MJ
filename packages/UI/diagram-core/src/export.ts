@@ -80,6 +80,11 @@ export function ImportDiagramFromJson(raw: string, maxTokens?: number): DiagramD
 }
 
 function escapeXml(value: string): string {
+    // XML 1.0 excludes these code points even as character references. Unicode
+    // mode matches lone surrogates while preserving valid supplementary text.
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u.test(value)) {
+        throw new Error('Diagram text contains a character unsupported by XML 1.0');
+    }
     return value
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
@@ -126,8 +131,9 @@ export function ExportDiagramToSvg(doc: DiagramDocument, options?: DiagramSvgExp
 
     const vx = Math.floor(bounds.MinX - pad);
     const vy = Math.floor(bounds.MinY - pad);
-    const vw = Math.ceil(bounds.Width + pad * 2);
-    const vh = Math.ceil(bounds.Height + pad * 2);
+    // Round both extremes outwards so a fractional origin cannot clip the far edge.
+    const vw = Math.max(1, Math.ceil(bounds.MaxX + pad) - vx);
+    const vh = Math.max(1, Math.ceil(bounds.MaxY + pad) - vy);
 
     const parts: string[] = [
         `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx} ${vy} ${vw} ${vh}" width="${vw}" height="${vh}" role="img" aria-label="${escapeXml(doc.Title ?? 'Diagram')}">`,

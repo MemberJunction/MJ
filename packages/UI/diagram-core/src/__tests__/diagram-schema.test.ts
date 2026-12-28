@@ -171,6 +171,29 @@ function expandedErd(): DiagramDocument {
 }
 
 describe('native export boundaries', () => {
+    it('encloses fractional callout bounds after rounding the SVG origin down', () => {
+        const doc: DiagramDocument = {
+            ...base, Nodes: [],
+            Annotations: [{
+                ID: 'note', PageID: 'page', LayerID: 'layer', Kind: 'callout', Text: 'Résumé 🧩',
+                Position: { X: -0.4, Y: 0.5 }, Size: box.Size,
+            }],
+        };
+        const svg = ExportDiagramToSvg(read(doc), { Padding: 0 });
+        expect(svg).toContain('viewBox="-1 0 121 81"');
+        expect(svg).toContain('Résumé 🧩');
+    });
+
+    it.each(['\u0000', '\u001f', '\ud800', '\udfff', '\ufffe', '\uffff'])(
+        'preserves %j in native JSON and refuses to emit invalid XML',
+        character => {
+            const Label = 'Before' + character + 'after';
+            const doc = ImportDiagramFromJson(ExportDiagramToJson({ ...base, Nodes: [{ ...node, Label }] }));
+            expect(doc.Nodes[0]!.Label).toBe(Label);
+            expect(() => ExportDiagramToSvg(doc)).toThrow(/XML/);
+        },
+    );
+
     it('exports only the visible Mermaid graph of the selected page, defaulting to the first by order', () => {
         const doc: DiagramDocument = {
             ...extended,
