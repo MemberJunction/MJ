@@ -79,72 +79,166 @@ const TEAMS_HOSTED_IMG_SRC_RE =
   /\bsrc\s*=\s*(?:"https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta)\/chats\/[^/"\s]+\/messages\/[^/"\s]+\/hostedContents\/[^/"\s?]+\/\$value"|'https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta)\/chats\/[^/'\s]+\/messages\/[^/'\s]+\/hostedContents\/[^/'\s?]+\/\$value')/i;
 const SAFE_INLINE_IMG_SRC_RE =
   /\bsrc\s*=\s*(?:"(?:data:|blob:)|'(?:data:|blob:)|(?:data:|blob:))/i;
+const INLINE_EVENT_ATTR_RE = /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+const META_REFRESH_ATTR_RE = /\bhttp-equiv\s*=\s*["']?refresh["']?/i;
+const TAG_NAME_START_RE = /^([a-z][a-z0-9-]*)/i;
 
-const BLOCK_ELEMENT_REGEXES: Readonly<Record<string, { Open: RegExp; Close: RegExp }>> = {
-  script: { Open: /<\s*script(?=[\s/>])/gi, Close: /<\/\s*script[^<>]*>/gi },
-  noscript: { Open: /<\s*noscript(?=[\s/>])/gi, Close: /<\/\s*noscript[^<>]*>/gi },
-  iframe: { Open: /<\s*iframe(?=[\s/>])/gi, Close: /<\/\s*iframe[^<>]*>/gi },
-  object: { Open: /<\s*object(?=[\s/>])/gi, Close: /<\/\s*object[^<>]*>/gi },
-  embed: { Open: /<\s*embed(?=[\s/>])/gi, Close: /<\/\s*embed[^<>]*>/gi },
-  applet: { Open: /<\s*applet(?=[\s/>])/gi, Close: /<\/\s*applet[^<>]*>/gi },
-  form: { Open: /<\s*form(?=[\s/>])/gi, Close: /<\/\s*form[^<>]*>/gi },
-  base: { Open: /<\s*base(?=[\s/>])/gi, Close: /<\/\s*base[^<>]*>/gi },
-  style: { Open: /<\s*style(?=[\s/>])/gi, Close: /<\/\s*style[^<>]*>/gi },
-};
+function parseHtmlTagName(rawTag: string): { TagName: string; IsClosing: boolean; IsSelfClosing: boolean } {
+  const trimmed = rawTag.trim();
+  const isClosing = trimmed.startsWith('/');
+  const isSelfClosing = !isClosing && trimmed.endsWith('/');
+  const body = isClosing ? trimmed.slice(1).trim() : trimmed;
+  const match = TAG_NAME_START_RE.exec(body);
+  return {
+    TagName: match ? match[1]!.toLowerCase() : '',
+    IsClosing: isClosing,
+    IsSelfClosing: isSelfClosing,
+  };
+}
+
+function stripInlineEventAttrsInTag(rawTag: string): string {
+  let cleaned = rawTag;
+  let prev: string;
+  do {
+    prev = cleaned;
+    cleaned = cleaned.replace(INLINE_EVENT_ATTR_RE, '');
+  } while (cleaned !== prev);
+  return cleaned;
+}
 
 /**
- * Remove all occurrences of an HTML block element (`<tag ...>...</tag ...>`) in strictly linear
- * time without regex backtracking, handling arbitrary whitespace/attributes inside closing tags
- * (e.g. `</script >`).
+ * Single-pass linear character scanner that strips disallowed HTML block elements, void/orphan
+ * disallowed tags, optional `<meta http-equiv="refresh">` tags, and inline `on*=` attributes
+ * without HTML-filtering regexes.
  */
-export function StripHtmlBlockElement(
+export function StripDisallowedHtmlLinear(
   html: string,
-  tagName: keyof typeof BLOCK_ELEMENT_REGEXES,
-  replacement = '',
+  options: {
+    BlockTags: ReadonlySet<string>;
+    VoidOrSingleTags: ReadonlySet<string>;
+    StripMetaRefresh?: boolean;
+  },
 ): string {
   if (!html) return '';
-  const pair = BLOCK_ELEMENT_REGEXES[tagName];
-  if (!pair) return html;
-  const openRe = new RegExp(pair.Open.source, 'gi');
-  const closeRe = new RegExp(pair.Close.source, 'gi');
-  let out = '';
-  let cursor = 0;
-  let removed = false;
-  let cachedClose: { Index: number; End: number } | null | undefined = undefined;
 
-  for (;;) {
-    openRe.lastIndex = cursor;
-    const openMatch = openRe.exec(html);
-    if (!openMatch) {
-      out += html.slice(cursor);
-      break;
-    }
-    const openEnd = html.indexOf('>', openMatch.index);
-    if (openEnd === -1) {
-      out += html.slice(cursor);
-      break;
-    }
-    out += html.slice(cursor, openMatch.index);
-    if (replacement) out += replacement;
-    removed = true;
+  const scanPass = (source: string, stripOrphanAndAttrs: boolean): string => {
+    const out: string[] = [];
+    let skipUntilTag: string | null = null;
+    let i = 0;
 
-    if (html[openEnd - 1] === '/') {
-      cursor = openEnd + 1;
+    while (i < source.length) {
+      if (source[i] === '<') {
+        const closeIdx = source.indexOf('>', i + 1);
+        if (closeIdx === -1) {
+          if (!skipUntilTag && !stripOrphanAndAttrs) {
+            out.push(source.slice(i));
+          }
+          break;
+        }
+        const nextOpen = source.indexOf('<', i + 1);
+        if (nextOpen !== -1 && nextOpen < closeIdx) {
+          if (!skipUntilTag) {
+            out.push(source.slice(i, nextOpen));
+          }
+          i = nextOpen;
+          continue;
+        }
+
+        const rawTag = source.slice(i + 1, closeIdx);
+        const parsed = parseHtmlTagName(rawTag);
+
+        if (skipUntilTag) {
+          if (parsed.IsClosing && parsed.TagName === skipUntilTag) {
+            skipUntilTag = null;
+          }
+          i = closeIdx + 1;
+          continue;
+        }
+
+        if (!parsed.IsClosing && options.BlockTags.has(parsed.TagName)) {
+          if (!parsed.IsSelfClosing) {
+            skipUntilTag = parsed.TagName;
+          }
+          i = closeIdx + 1;
+          continue;
+        }
+
+        if (stripOrphanAndAttrs) {
+          if (options.BlockTags.has(parsed.TagName) || options.VoidOrSingleTags.has(parsed.TagName)) {
+            i = closeIdx + 1;
+            continue;
+          }
+          if (options.StripMetaRefresh && parsed.TagName === 'meta' && META_REFRESH_ATTR_RE.test(rawTag)) {
+            i = closeIdx + 1;
+            continue;
+          }
+          out.push(`<${stripInlineEventAttrsInTag(rawTag)}>`);
+          i = closeIdx + 1;
+          continue;
+        }
+
+        out.push(source.slice(i, closeIdx + 1));
+        i = closeIdx + 1;
+        continue;
+      }
+
+      const nextTag = source.indexOf('<', i);
+      const end = nextTag === -1 ? source.length : nextTag;
+      if (!skipUntilTag) {
+        out.push(source.slice(i, end));
+      }
+      i = end;
+    }
+
+    return out.join('');
+  };
+
+  let cleaned = html;
+  let outerPrev: string;
+  do {
+    outerPrev = cleaned;
+    let blockPrev: string;
+    do {
+      blockPrev = cleaned;
+      cleaned = scanPass(cleaned, false);
+    } while (cleaned !== blockPrev);
+    cleaned = scanPass(cleaned, true);
+  } while (cleaned !== outerPrev);
+
+  return cleaned;
+}
+
+function extractVisibleTextLinear(html: string): string {
+  const out: string[] = [];
+  let skipUntilTag: 'script' | 'style' | null = null;
+  let i = 0;
+
+  while (i < html.length) {
+    if (html[i] === '<') {
+      const closeIdx = html.indexOf('>', i + 1);
+      if (closeIdx === -1) break;
+      const parsed = parseHtmlTagName(html.slice(i + 1, closeIdx));
+      if (skipUntilTag) {
+        if (parsed.IsClosing && parsed.TagName === skipUntilTag) {
+          skipUntilTag = null;
+        }
+      } else if (!parsed.IsClosing && (parsed.TagName === 'script' || parsed.TagName === 'style')) {
+        if (!parsed.IsSelfClosing) {
+          skipUntilTag = parsed.TagName;
+        }
+      }
+      i = closeIdx + 1;
       continue;
     }
-    if (cachedClose !== null && (cachedClose === undefined || cachedClose.Index < openEnd + 1)) {
-      closeRe.lastIndex = openEnd + 1;
-      const closeMatch = closeRe.exec(html);
-      cachedClose = closeMatch ? { Index: closeMatch.index, End: closeMatch.index + closeMatch[0].length } : null;
+    const nextTag = html.indexOf('<', i);
+    const end = nextTag === -1 ? html.length : nextTag;
+    if (!skipUntilTag) {
+      out.push(html.slice(i, end));
     }
-    if (!cachedClose) {
-      // Unclosed dangerous block (e.g. unclosed <script>): strip through end of input.
-      cursor = html.length;
-      break;
-    }
-    cursor = cachedClose.End;
+    i = end;
   }
-  return removed ? out : html;
+
+  return out.join('');
 }
 
 function trimLeadingBreaks(input: string): string {
@@ -307,19 +401,11 @@ export function HasVisibleHtmlContent(rawHtml: string | null | undefined): boole
   if (imgTags && imgTags.some((tag) => SAFE_INLINE_IMG_SRC_RE.test(tag))) {
     return true;
   }
-  let textOnly = withoutPlaceholders;
-  let prevText: string;
-  do {
-    prevText = textOnly;
-    textOnly = StripHtmlBlockElement(StripHtmlBlockElement(textOnly, 'style'), 'script').replace(
-      /<[^<>]+>/g,
-      '',
-    );
-  } while (textOnly !== prevText);
+  const textOnly = extractVisibleTextLinear(withoutPlaceholders);
   return textOnly.replace(/&nbsp;/gi, ' ').replace(/\u00a0/g, ' ').trim().length > 0;
 }
 
-const CHANNEL_DISALLOWED_BLOCK_TAGS: ReadonlyArray<string> = [
+const CHANNEL_DISALLOWED_BLOCK_TAGS = new Set<string>([
   'script',
   'noscript',
   'iframe',
@@ -329,7 +415,8 @@ const CHANNEL_DISALLOWED_BLOCK_TAGS: ReadonlyArray<string> = [
   'form',
   'base',
   'style',
-];
+]);
+const CHANNEL_DISALLOWED_VOID_TAGS = new Set<string>(['meta', 'link']);
 
 /**
  * Sanitize caller-supplied HTML before dispatching to channel APIs such as Microsoft Teams.
@@ -341,21 +428,13 @@ export function SanitizeInboxChannelHtml(rawHtml: string): string {
   if (!rawHtml || !rawHtml.trim()) {
     return '';
   }
-  let cleaned = StripTeamsAttachmentPlaceholders(rawHtml).replace(/\u0000/g, '');
-  let prev: string;
-  do {
-    prev = cleaned;
-    let blockPrev: string;
-    do {
-      blockPrev = cleaned;
-      for (const tag of CHANNEL_DISALLOWED_BLOCK_TAGS) {
-        cleaned = StripHtmlBlockElement(cleaned, tag);
-      }
-    } while (cleaned !== blockPrev);
-    cleaned = cleaned
-      .replace(/<\/?\s*(?:script|iframe|object|embed|applet|base|meta|link)\b[^<>]*\/?>/gi, '')
-      .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-  } while (cleaned !== prev);
+  let cleaned = StripDisallowedHtmlLinear(
+    StripTeamsAttachmentPlaceholders(rawHtml).replace(/\u0000/g, ''),
+    {
+      BlockTags: CHANNEL_DISALLOWED_BLOCK_TAGS,
+      VoidOrSingleTags: CHANNEL_DISALLOWED_VOID_TAGS,
+    },
+  );
 
   cleaned = cleaned.replace(
     /\b(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,

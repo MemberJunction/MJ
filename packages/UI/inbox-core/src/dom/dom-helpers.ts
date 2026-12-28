@@ -6,7 +6,7 @@
 
 import { InboxIdsEqual } from '../engines/inbox-ids.js';
 import {
-  StripHtmlBlockElement,
+  StripDisallowedHtmlLinear,
   StripTeamsAttachmentPlaceholders,
   StripTeamsHostedContentImages,
 } from '../engines/message-format.engine.js';
@@ -238,7 +238,7 @@ export function FormatAttachmentSize(sizeBytes: number): string {
   return `${mb.toFixed(1)} MB`;
 }
 
-const EMAIL_DISALLOWED_BLOCK_TAGS: ReadonlyArray<string> = [
+const EMAIL_DISALLOWED_BLOCK_TAGS = new Set<string>([
   'script',
   'noscript',
   'iframe',
@@ -247,7 +247,8 @@ const EMAIL_DISALLOWED_BLOCK_TAGS: ReadonlyArray<string> = [
   'applet',
   'form',
   'base',
-];
+]);
+const EMAIL_DISALLOWED_VOID_TAGS = new Set<string>();
 
 /**
  * Belt-and-suspenders HTML sanitizer applied before loading email HTML into a strict
@@ -255,24 +256,14 @@ const EMAIL_DISALLOWED_BLOCK_TAGS: ReadonlyArray<string> = [
  * and enforces `target="_blank" rel="noopener noreferrer"` on anchor tags.
  */
 export function SanitizeEmailHtml(rawHtml: string): string {
-  let cleaned = StripTeamsHostedContentImages(StripTeamsAttachmentPlaceholders(rawHtml));
-  let prev: string;
-  do {
-    prev = cleaned;
-    let blockPrev: string;
-    do {
-      blockPrev = cleaned;
-      for (const tag of EMAIL_DISALLOWED_BLOCK_TAGS) {
-        cleaned = StripHtmlBlockElement(cleaned, tag);
-      }
-    } while (cleaned !== blockPrev);
-    cleaned = cleaned
-      .replace(/<\/?\s*(?:script|iframe|object|embed|applet|base)\b[^<>]*\/?>/gi, '')
-      .replace(/<\s*meta\b[^<>]*>/gi, (tag) =>
-        /\bhttp-equiv\s*=\s*["']?refresh["']?/i.test(tag) ? '' : tag,
-      )
-      .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-  } while (cleaned !== prev);
+  let cleaned = StripDisallowedHtmlLinear(
+    StripTeamsHostedContentImages(StripTeamsAttachmentPlaceholders(rawHtml)),
+    {
+      BlockTags: EMAIL_DISALLOWED_BLOCK_TAGS,
+      VoidOrSingleTags: EMAIL_DISALLOWED_VOID_TAGS,
+      StripMetaRefresh: true,
+    },
+  );
 
   cleaned = cleaned.replace(
     /\b(href|src)\s*=\s*(["'])\s*(?:javascript|vbscript):[^"']*\2/gi,
