@@ -80,6 +80,13 @@ function record(value: unknown): value is Fields {
 const legacyRecord = /^\$(?:\.(?:Nodes|Groups|Edges)\[\d+\](?:\.(?:Position|Size|(?:Port|Badges|Waypoints)\[\d+\]))?)?$/;
 const transient = new Set(['Viewport', 'Selection', 'Hover', 'Filters', 'Cursor', 'Routes', 'ResolvedValues']);
 
+// S02 treated empty references as absent and fell back to the default line width.
+function omitLegacyValue(key: string, value: unknown, check: Check): boolean {
+    if (key === 'StrokeWidth') return typeof value === 'number' && Number.isFinite(value) && value <= 0;
+    if (value === '' && ['SourcePortID', 'TargetPortID', 'GroupID', 'ParentGroupID'].includes(key)) return true;
+    return check === CheckDiagramColor && typeof value === 'string' && !safeColor(value);
+}
+
 function shape(required: Record<string, Check>, optional: Record<string, Check> = {}): Check {
     return (value, path, context) => {
         if (!record(value)) fail(path, 'expected object');
@@ -92,13 +99,7 @@ function shape(required: Record<string, Check>, optional: Record<string, Check> 
                 delete value[key];
                 continue;
             }
-            if (
-                context?.legacy &&
-                legacyRecord.test(path) &&
-                check === CheckDiagramColor &&
-                typeof value[key] === 'string' &&
-                !safeColor(value[key])
-            ) {
+            if (context?.legacy && legacyRecord.test(path) && omitLegacyValue(key, value[key], check)) {
                 delete value[key];
                 continue;
             }
@@ -502,32 +503,53 @@ export function CompareDiagramOrder(a: Item & { Order?: number }, b: Item & { Or
     return delta || (left < right ? -1 : left > right ? 1 : 0);
 }
 
-// S02 paints arrays in order within each layer. Only advance z when a canonical
-// tie-break would reverse peers, carrying that floor into the next paint category.
+type PaintEntry = { item: Item; rank: number; z: number; appended: boolean };
+
+// Compute paint order before encoding it. Legacy ties follow the array, current
+// ties follow canonical IDs, and implicit additions follow their existing peers.
 function preservePaintOrder(doc: DiagramDocument, previous?: DiagramDocument): void {
     const categories = ['Groups', 'Edges', 'Nodes', 'Annotations'] as const;
     if (previous && categories.every(key => (doc[key]?.length ?? 0) <= (previous[key]?.length ?? 0))) return;
+    const layers = new DiagramIdMap<PaintEntry[]>();
     const floors = new DiagramIdMap<number>();
-    const raised = new DiagramIdSet();
-    for (const key of categories) {
+    for (const [rank, key] of categories.entries()) {
         const priorLength = previous?.[key]?.length ?? 0;
-        const peers = new DiagramIdMap<Item>();
         for (const [i, item] of (doc[key] ?? []).entries()) {
             const layer = item.LayerID!;
-            const last = peers.Get(layer);
+            const entries = layers.Get(layer) ?? [];
+            const appended = !!previous && i >= priorLength && item.ZIndex === undefined;
             const floor = floors.Get(layer) ?? 0;
-            const appended = i >= priorLength && item.ZIndex === undefined;
-            if (appended || (raised.Has(layer) && i < priorLength)) {
-                const inverted = last && CanonicalDiagramKey(last.ID) > CanonicalDiagramKey(item.ID);
-                const minimum = inverted ? floor + 1 : floor;
-                if ((item.ZIndex ?? 0) < minimum) {
-                    item.ZIndex = minimum;
-                    raised.Add(layer);
-                }
-            }
-            if (!last || CompareDiagramOrder(last, item) < 0) peers.Set(layer, item);
-            floors.Set(layer, Math.max(floor, item.ZIndex ?? 0));
+            const z = appended ? floor : item.ZIndex ?? 0;
+            entries.push({ item, rank, z, appended });
+            layers.Set(layer, entries);
+            floors.Set(layer, Math.max(floor, z));
         }
+    }
+    for (const entries of layers.Values()) {
+        if (previous && !entries.some(entry => entry.appended)) continue;
+        entries.sort((a, b) => a.z - b.z || a.rank - b.rank || Number(a.appended) - Number(b.appended) ||
+            (previous && !a.appended ? CompareDiagramOrder(a.item, b.item) : 0));
+        encodePaintOrder(entries);
+    }
+}
+
+function encodePaintOrder(entries: PaintEntry[]): void {
+    let last: PaintEntry | undefined;
+    let floor = -Infinity;
+    for (const entry of entries) {
+        const inverted = last && (last.rank > entry.rank ||
+            (last.rank === entry.rank && CanonicalDiagramKey(last.item.ID) > CanonicalDiagramKey(entry.item.ID)));
+        if (inverted && entry.z <= floor) {
+            // At extreme finite magnitudes adding one may no longer advance the value.
+            if (floor + 1 === floor) {
+                entries.forEach(({ item }, index) => item.ZIndex = index);
+                return;
+            }
+            floor++;
+        }
+        floor = Math.max(floor, entry.z);
+        if ((entry.item.ZIndex ?? 0) < floor) entry.item.ZIndex = floor;
+        last = entry;
     }
 }
 

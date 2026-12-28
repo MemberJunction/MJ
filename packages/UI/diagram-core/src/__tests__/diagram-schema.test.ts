@@ -513,3 +513,63 @@ describe('document boundary regressions', () => {
         expect(ValidateDiagramDocument({ ...base, Metadata: { nested: [Infinity] } })[0]?.Path).toBe('$.Metadata.nested[0]');
     });
 });
+
+describe('authored stacking', () => {
+    const a = { ...node, ID: 'a', Label: 'A' };
+    const b = { ...node, ID: 'b', Label: 'B' };
+    const graph = { ...base, Nodes: [a, b], Groups: [{ ...group, ID: 'group-z' }] };
+    const painted = (doc: DiagramDocument) =>
+        Array.from(ExportDiagramToSvg(read(doc)).matchAll(/data-\w+-id="([^"]+)"/g), match => match[1]);
+
+    it.each([['a', 5], ['b', -1]] as const)('keeps %s at z=%i in order across a group insertion', (ID, ZIndex) => {
+        const store = new DiagramDocumentStore(graph);
+        store.UpdateNode(ID, { ZIndex });
+        const before = painted(store.Document);
+        store.AddGroup({ ...group, ID: 'group-b' });
+        expect(painted(store.Document).filter(id => id !== 'group-b')).toEqual(before);
+        expect(store.Document.Nodes.find(n => n.ID === ID)?.ZIndex).toBe(ZIndex);
+    });
+
+    it('keeps annotations in effective order when inserting a node', () => {
+        const note = { ...placement, ...box, Kind: 'sticky' as const, Text: 'Note' };
+        const store = new DiagramDocumentStore({ ...base, SchemaVersion: 2, Pages: extended.Pages, Layers: extended.Layers,
+            Nodes: [{ ...b, ...placement }], Annotations: [{ ...note, ID: 'n1', ZIndex: 5 }, { ...note, ID: 'n2' }] });
+        store.AddNode({ ...a, ...placement });
+        expect(painted(store.Document)).toEqual(['b', 'a', 'n2', 'n1']);
+    });
+
+    it('upgrades legacy nodes using zero for an absent z-index', () => {
+        expect(painted({ ...graph, SchemaVersion: 1, Nodes: [{ ...a, ZIndex: 5 }, b] })).toEqual(['group-z', 'b', 'a']);
+    });
+
+    it('preserves canonical ties across paste even when IDs and array order disagree', () => {
+        const store = new DiagramDocumentStore({ ...base, SchemaVersion: 2, Nodes: [b, a] });
+        store.SelectAll();
+        store.CopySelection();
+        store.PasteClipboard();
+        expect(read(store.Document).Nodes.map(n => n.Label)).toEqual(['A', 'B', 'A', 'B']);
+    });
+
+    it('pastes overlapping nodes in source paint order above existing nodes', () => {
+        const store = new DiagramDocumentStore({ ...base, SchemaVersion: 2, Nodes: [{ ...a, ZIndex: 3 }, { ...b, ZIndex: 1 }] });
+        store.SelectAll();
+        store.CopySelection();
+        store.PasteClipboard();
+        expect(read(store.Document).Nodes.map(n => n.Label)).toEqual(['B', 'A', 'B', 'A']);
+    });
+});
+
+describe('inert legacy fields', () => {
+    it.each([
+        ['Edges', 'StrokeWidth', 0], ['Edges', 'StrokeWidth', -1],
+        ['Edges', 'SourcePortID', ''], ['Edges', 'TargetPortID', ''],
+        ['Nodes', 'GroupID', ''], ['Groups', 'ParentGroupID', ''],
+    ] as const)('drops %s[0].%s = %j only on a private legacy copy', (collection, key, value) => {
+        const doc = { ...structuredClone(legacyGraph), SchemaVersion: 1 };
+        Object.assign(doc[collection][0]!, { [key]: value });
+        expect(read(doc)[collection][0]).not.toHaveProperty(key);
+        expect(new DiagramDocumentStore(doc).Document[collection][0]).not.toHaveProperty(key);
+        expect(doc[collection][0]).toHaveProperty(key, value);
+        expect(() => read({ ...doc, SchemaVersion: 2 })).toThrow(key);
+    });
+});

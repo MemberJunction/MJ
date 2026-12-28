@@ -14,7 +14,7 @@ import {
     DistributeDiagramNodes,
     type DiagramHierarchicalLayoutOptions,
 } from './layout.js';
-import { NormalizeDiagramDocument } from './model-validation.js';
+import { CompareDiagramOrder, NormalizeDiagramDocument } from './model-validation.js';
 import { GetEffectiveNodePorts } from './routing.js';
 import type {
     DiagramAlignment,
@@ -517,6 +517,8 @@ export class DiagramDocumentStore {
         if (!nodes.length && !groups.length && !notes?.length) return null;
 
         const edges = this.document.Edges.filter((e) => nodeSet.Has(e.SourceNodeID) && nodeSet.Has(e.TargetNodeID));
+        // Capture source tie-breaks before paste replaces IDs and rebases z-indices.
+        for (const peers of [groups, edges, nodes, notes]) peers?.sort(CompareDiagramOrder);
         this.clipboard = {
             Nodes: CloneDiagramValue(nodes),
             Edges: CloneDiagramValue(edges),
