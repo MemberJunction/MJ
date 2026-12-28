@@ -21,8 +21,11 @@ interface BCAccountApiRecord {
     netChange?: number;
     /** Not exposed by standard BC API v2.0 `accounts`; kept optional for fallback compatibility. */
     balance?: number;
+    /** Not exposed by standard BC API v2.0 `accounts`; kept optional for fallback compatibility. */
     debitAmount?: number;
+    /** Not exposed by standard BC API v2.0 `accounts`; kept optional for fallback compatibility. */
     creditAmount?: number;
+    /** Not exposed by standard BC API v2.0 `accounts`; kept optional for fallback compatibility. */
     indentation?: number;
     lastModifiedDateTime?: string;
 }
@@ -38,13 +41,24 @@ interface BCGLAccountSummary {
     headerAccounts: number;
     accountsByCategory: Record<string, number>;
     accountsByType: Record<string, number>;
+    /**
+     * Sum of {@link BCGLAccount.debitAmount}. Not available from standard Business Central
+     * API v2.0 `accounts` (`Microsoft.NAV.account`); always `0` on standard BC v2.0 responses
+     * and kept only for backwards shape compatibility. Use `netBalance` instead.
+     */
     totalDebit: number;
+    /**
+     * Sum of {@link BCGLAccount.creditAmount}. Not available from standard Business Central
+     * API v2.0 `accounts` (`Microsoft.NAV.account`); always `0` on standard BC v2.0 responses
+     * and kept only for backwards shape compatibility. Use `netBalance` instead.
+     */
     totalCredit: number;
+    /** Sum of {@link BCGLAccount.balance} (derived from Business Central API v2.0 `netChange`). */
     netBalance: number;
 }
 
 /**
- * Interface for a GL Account (Chart of Accounts) entry from Business Central
+ * Interface for a GL Account (Chart of Accounts) entry from Business Central.
  */
 export interface BCGLAccount {
     id: string;
@@ -54,12 +68,30 @@ export interface BCGLAccount {
     subCategory: string;
     accountType: string;
     directPosting: boolean;
+    /**
+     * Cumulative account balance. Standard Business Central API v2.0 `accounts` exposes
+     * `netChange` rather than a separate `balance` field, so this is populated from `netChange`
+     * unless `balance` is explicitly supplied by a custom endpoint.
+     */
     balance: number;
     blocked: boolean;
     lastModifiedDateTime: Date;
+    /** G/L Account Net Change exposed by Business Central API v2.0 `accounts`. */
     netChange: number;
+    /**
+     * Not available from Business Central API v2.0 `accounts` (`Microsoft.NAV.account`).
+     * Always `0` on standard BC v2.0 responses and kept only for shape compatibility.
+     */
     debitAmount: number;
+    /**
+     * Not available from Business Central API v2.0 `accounts` (`Microsoft.NAV.account`).
+     * Always `0` on standard BC v2.0 responses and kept only for shape compatibility.
+     */
     creditAmount: number;
+    /**
+     * Not available from Business Central API v2.0 `accounts` (`Microsoft.NAV.account`).
+     * Always `0` on standard BC v2.0 responses and kept only for shape compatibility.
+     */
     indentation: number;
 }
 
@@ -247,6 +279,8 @@ export class GetBusinessCentralGLAccountsAction extends BusinessCentralBaseActio
                 ? this.parseBCDate(bcAccount.lastModifiedDateTime)
                 : new Date(0),
             netChange,
+            // BC API v2.0 `accounts` does not expose debitAmount, creditAmount, or indentation;
+            // default to 0 solely to preserve BCGLAccount shape compatibility.
             debitAmount: bcAccount.debitAmount ?? 0,
             creditAmount: bcAccount.creditAmount ?? 0,
             indentation: bcAccount.indentation ?? 0
@@ -277,7 +311,8 @@ export class GetBusinessCentralGLAccountsAction extends BusinessCentralBaseActio
             // Count by type
             summary.accountsByType[account.accountType] = (summary.accountsByType[account.accountType] || 0) + 1;
             
-            // Sum totals
+            // Sum totals (totalDebit/totalCredit remain 0 on standard BC API v2.0 `accounts`,
+            // which omits debitAmount/creditAmount; netBalance sums netChange-backed balances)
             summary.totalDebit += account.debitAmount;
             summary.totalCredit += account.creditAmount;
             summary.netBalance += account.balance;

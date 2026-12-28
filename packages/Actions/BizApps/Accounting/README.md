@@ -337,7 +337,13 @@ Common inputs on every action: `CompanyID` (required), `FiscalYear`,
 QBO also emits `GLCodes`; BC also emits `GLAccounts`. Both emit `Accounts`
 (`ChartOfAccount[]`) and `TotalCount`. On Business Central, `MinBalance` and
 `MaxBalance` are applied post-read while paging through `accounts` (following
-`@odata.nextLink` / `$skip`) before enforcing `MaxResults`.
+`@odata.nextLink` / `$skip`) before enforcing `MaxResults`. Business Central API
+v2.0 `accounts` (`Microsoft.NAV.account`) exposes `netChange` (mapped to both
+`netChange` and `balance` on `GLAccounts`) and does not expose `debitAmount`,
+`creditAmount`, or `indentation`; those `BCGLAccount` fields and
+`Summary.totalDebit` / `Summary.totalCredit` are always `0` on standard BC API
+v2.0 responses and are kept only for shape compatibility (use `balance` /
+`netChange` and `Summary.netBalance`).
 
 ### GetAccountBalances
 

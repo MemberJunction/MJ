@@ -786,6 +786,9 @@ describe('GetBusinessCentralGLAccountsAction', () => {
       displayName: string;
       balance: number;
       netChange: number;
+      debitAmount: number;
+      creditAmount: number;
+      indentation: number;
       directPosting: boolean;
       blocked: boolean;
     }>;
@@ -796,6 +799,9 @@ describe('GetBusinessCentralGLAccountsAction', () => {
       displayName: 'Checking Account',
       balance: 4250.75,
       netChange: 4250.75,
+      debitAmount: 0,
+      creditAmount: 0,
+      indentation: 0,
       directPosting: true,
       blocked: false,
     });
@@ -804,6 +810,9 @@ describe('GetBusinessCentralGLAccountsAction', () => {
       number: '40000',
       balance: -1000,
       netChange: -1000,
+      debitAmount: 0,
+      creditAmount: 0,
+      indentation: 0,
       blocked: true,
     });
 
@@ -819,8 +828,16 @@ describe('GetBusinessCentralGLAccountsAction', () => {
       { id: 'acct-2', code: '40000', name: 'Product Revenue', accountType: 'Posting', isActive: false },
     ]);
     expect(params.find((p) => p.Name === 'TotalCount')?.Value).toBe(2);
-    const summary = params.find((p) => p.Name === 'Summary')?.Value as { netBalance: number; activeAccounts: number; blockedAccounts: number };
+    const summary = params.find((p) => p.Name === 'Summary')?.Value as {
+      netBalance: number;
+      totalDebit: number;
+      totalCredit: number;
+      activeAccounts: number;
+      blockedAccounts: number;
+    };
     expect(summary.netBalance).toBeCloseTo(3250.75);
+    expect(summary.totalDebit).toBe(0);
+    expect(summary.totalCredit).toBe(0);
     expect(summary.activeAccounts).toBe(1);
     expect(summary.blockedAccounts).toBe(1);
   });
