@@ -12,5 +12,6 @@ export * from './compose-modal.controller.js';
 export * from './channel-registry.controller.js';
 export * from './attach-modal.controller.js';
 export * from './attachment-preview-modal.controller.js';
+export * from './message-action-popover.controller.js';
 export * from './rules.controller.js';
 export * from './workspace.controller.js';

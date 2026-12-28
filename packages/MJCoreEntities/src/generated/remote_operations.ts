@@ -3831,6 +3831,26 @@ export interface WorkflowDraftOutput {
     errorMessage?: string;
 }
 
+export interface WorkflowOpenDraftInput { AgentID?: string; Name?: string; BaseAgentID?: string; CategoryID?: string; }
+
+export interface WorkflowOpenDraftOutput { VersionNumber?: number; ArtifactID: string; ArtifactVersionID: string; ContentHash: string; Draft: object; }
+
+export interface WorkflowPreparePublishInput { ArtifactID: string; }
+
+export interface WorkflowPreparePublishOutput { ArtifactID: string; ArtifactVersionID: string; ContentHash: string; LiveFingerprint: string | null; Diff: object[]; Drift: object[]; AgentDiff?: object; Diagnostics: object[]; CanPublish: boolean; }
+
+export interface WorkflowPreviewInput { ArtifactID: string; ArtifactVersionID?: string; Payload?: object; Fixtures?: Record<string, object>; SimulatedFailures?: Record<string, string>; SimulatedHumanAnswers?: Record<string, object>; AuthorizedReadStepIDs?: string[]; TestStepID?: string; StepThrough?: boolean; ThroughStep?: number; AllowAIExecution?: boolean; MaxBudgetUSD?: number; }
+
+export interface WorkflowPreviewOutput { Status: string; UnpinnedAIStepIDs: string[]; EstimatedCostUSD: number | null; BudgetCeilingUSD?: number; ActualCostUSD: number; Disclaimer: string; Trace: object[]; Payload: object; Message?: string; }
+
+export interface WorkflowPublishInput { ArtifactID: string; ArtifactVersionID: string; ContentHash: string; LiveFingerprint: string | null; }
+
+export interface WorkflowPublishOutput { AgentID: string; ArtifactID: string; ArtifactVersionID: string; ContentHash: string; Draft: object; }
+
+export interface WorkflowRebaseDraftInput { ArtifactID: string; ArtifactVersionID: string; ContentHash: string; LiveFingerprint: string | null; Confirm?: boolean; Resolution?: 'keep-draft' | 'take-live'; }
+
+export interface WorkflowRebaseDraftOutput { Conflicts: string[]; Rebased?: { ArtifactID: string; ArtifactVersionID: string; ContentHash: string; Draft: object; VersionNumber: number; }; }
+
 /** Input for `Workflow.Save`. */
 export interface WorkflowSaveInput {
     /** The workflow to save, as a `WorkflowSpec`. */
@@ -3888,6 +3908,8 @@ export interface WorkflowSaveOutput {
     agentID?: string;
     /** Scheduled Jobs created, updated or disabled by this save. */
     scheduledJobIDs?: string[];
+    /** Graph features that could not be persisted. */
+    Losses?: Array<{ Kind: string; TempId?: string; Detail: string }>;
     /** Triggers the spec asked for that this build cannot yet reconcile, stated rather than dropped. */
     unreconciled?: string[];
     /** Every validation failure, not just the first, when the workflow was rejected. */
@@ -5924,6 +5946,91 @@ export class WorkflowDraftOperation extends BaseRemotableOperation<WorkflowDraft
 }
 
 // ============================================================
+// Workflow.OpenDraft — Open Workflow Draft
+// ============================================================
+/**
+ * Open Workflow Draft
+ * Open the shared draft for an editable Flow or start an unpublished workflow.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Workflow.OpenDraft'. This generated base provides the typed contract only (client-safe).
+ */
+export class WorkflowOpenDraftOperation extends BaseRemotableOperation<WorkflowOpenDraftInput, WorkflowOpenDraftOutput> {
+    public readonly OperationKey = "Workflow.OpenDraft";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "workflow:write";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_6ab319d7379b44a2";
+}
+
+// ============================================================
+// Workflow.PreparePublish — Prepare Workflow Publication
+// ============================================================
+/**
+ * Prepare Workflow Publication
+ * Validate the latest draft and compare it with the current workflow before requesting approval.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Workflow.PreparePublish'. This generated base provides the typed contract only (client-safe).
+ */
+export class WorkflowPreparePublishOperation extends BaseRemotableOperation<WorkflowPreparePublishInput, WorkflowPreparePublishOutput> {
+    public readonly OperationKey = "Workflow.PreparePublish";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "workflow:write";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_e36102e35697d1b3";
+}
+
+// ============================================================
+// Workflow.Preview — Preview Workflow
+// ============================================================
+/**
+ * Preview Workflow
+ * Simulate a workflow under the caller identity without dispatching tasks, sending notifications or changing live records.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Workflow.Preview'. This generated base provides the typed contract only (client-safe).
+ */
+export class WorkflowPreviewOperation extends BaseRemotableOperation<WorkflowPreviewInput, WorkflowPreviewOutput> {
+    public readonly OperationKey = "Workflow.Preview";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "workflow:write";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_8a0f5cae9219667c";
+}
+
+// ============================================================
+// Workflow.Publish — Publish Workflow
+// ============================================================
+/**
+ * Publish Workflow
+ * Publish the reviewed draft version after verifying its hash, live baseline and action permissions.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Workflow.Publish'. This generated base provides the typed contract only (client-safe).
+ */
+export class WorkflowPublishOperation extends BaseRemotableOperation<WorkflowPublishInput, WorkflowPublishOutput> {
+    public readonly OperationKey = "Workflow.Publish";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "workflow:write";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_de091df4b5e4a004";
+}
+
+// ============================================================
+// Workflow.RebaseDraft — Rebase Workflow Draft
+// ============================================================
+/**
+ * Rebase Workflow Draft
+ * Reconcile a draft with live changes and pin a fresh baseline after user confirmation.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Workflow.RebaseDraft'. This generated base provides the typed contract only (client-safe).
+ */
+export class WorkflowRebaseDraftOperation extends BaseRemotableOperation<WorkflowRebaseDraftInput, WorkflowRebaseDraftOutput> {
+    public readonly OperationKey = "Workflow.RebaseDraft";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "workflow:write";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_da6246814ba44588";
+}
+
+// ============================================================
 // Workflow.Save — Save Workflow
 // ============================================================
 /**
@@ -5937,7 +6044,7 @@ export class WorkflowSaveOperation extends BaseRemotableOperation<WorkflowSaveIn
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiredScope = "workflow:write";
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_4649d0191277725e";
+    public readonly ContractFingerprint = "ro_fp_19c80cd5d2e163a5";
 }
 
 // ============================================================

@@ -6,7 +6,7 @@
 
 import { Metadata, type UserInfo } from '@memberjunction/core';
 import { DocumentBlockExecutionResult, SlideDeckEngine, SlideDeckSpec } from '@memberjunction/core-entities';
-import { BuildPrintableSlideDeckHtml, BuildSlideDeckPptx, SlideDeckExportUser } from '@memberjunction/export-engine';
+import { BuildPrintableSlideDeckHtml, BuildSlideDeckPptxAsync, SlideDeckExportUser } from '@memberjunction/export-engine';
 import { RegisterClass } from '@memberjunction/global';
 import {
     ArtifactFile, ArtifactFileBaseName, ArtifactFileSource, ArtifactFileType, ArtifactText, ArtifactTitle, BaseArtifactFileExporter,
@@ -43,20 +43,32 @@ export class SlideDeckArtifactFileExporter extends BaseArtifactFileExporter {
         const baseName = ArtifactFileBaseName(title || deck.Title);
         const exportedBy: SlideDeckExportUser = { ID: contextUser.ID, Name: contextUser.Name };
         if (fileType.Key === POWERPOINT_FILE_TYPE.Key) {
-            const pptx = BuildSlideDeckPptx(deck, noBlockResults(), {
+            const pptx = await BuildSlideDeckPptxAsync(deck, noBlockResults(), {
+                ApproveAssetUrl: approvedAssetOrigin,
                 LiveBlockNote: LIVE_BLOCK_NOTE,
                 ExportedBy: exportedBy,
                 ContextUser: contextUser,
                 Provider: contextUser.OwningProvider ?? Metadata.Provider,
                 HostArtifactID: source.Latest.Artifact.ID,
             });
-            return { FileName: `${baseName}.pptx`, Data: pptx.Bytes, Description: 'The presentation in PowerPoint format.' };
+            return { FileName: `${baseName}.pptx`, Data: pptx.Bytes, Description: ['The presentation in PowerPoint format.', ...pptx.Warnings].join(' ') };
         }
         if (fileType.Key === PDF_FILE_TYPE.Key) {
             const data = await printDeck(deck, exportedBy, contextUser, source.Latest.Artifact.ID);
             return data ? { FileName: `${baseName}.pdf`, Data: data, Description: 'The presentation as a PDF.' } : null;
         }
         return null;
+    }
+}
+
+/** Deployment-owned HTTPS origins only. A deck cannot grant itself outbound access. */
+function approvedAssetOrigin(value: string): boolean {
+    try {
+        const url = new URL(value);
+        if (url.protocol !== 'https:' || url.username || url.password) return false;
+        return (process.env.MJ_SLIDES_ASSET_ORIGINS ?? '').split(',').some(origin => origin.trim() === url.origin);
+    } catch {
+        return false;
     }
 }
 

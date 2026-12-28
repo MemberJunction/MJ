@@ -50,6 +50,7 @@ import {
     DEFAULT_QUERY_VISUAL_CONFIG,
     QueryRowClickEvent,
     QueryEntityLinkClickEvent,
+    EntityLinkRecordKey,
     QueryGridStateChangedEvent,
     QuerySelectionChangedEvent,
     BuildColumnsForResult,
@@ -592,6 +593,19 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
         }
     }
 
+    /**
+     * Resolves the target record key for an entity-linked cell: uses `col.linkKeyField` on `row`
+     * when configured (for name-column links), otherwise falls back to the cell's own value.
+     * Returns `null` when no key is available so the template renders plain text.
+     */
+    public GetEntityLinkRecordKey(
+        col: QueryGridColumnConfig,
+        row: DisplayRecord,
+        value: DisplayFieldValue
+    ): string | null {
+        return EntityLinkRecordKey(col, row as Record<string, unknown>, value);
+    }
+
     public OnEntityLinkCellClick(
         col: QueryGridColumnConfig,
         value: DisplayFieldValue,
@@ -602,9 +616,13 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
         if (!col.targetEntityName || value === null || value === undefined || value === '') {
             return;
         }
+        const recordId = this.GetEntityLinkRecordKey(col, row, value);
+        if (recordId === null) {
+            return;
+        }
         this.EntityLinkClick.emit({
             entityName: col.targetEntityName,
-            recordId: String(value),
+            recordId,
             column: col,
             rowData: row as Record<string, unknown>
         });

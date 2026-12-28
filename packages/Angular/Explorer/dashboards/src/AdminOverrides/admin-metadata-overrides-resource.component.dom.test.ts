@@ -302,6 +302,7 @@ describe('AdminMetadataOverridesResourceComponent DOM & Logic (Slice 6)', () => 
     let registeredToolNames: string[] = [];
     const navStub = {
       QueryParamChanged$: EMPTY,
+      ResourceReattached$: EMPTY,
       IsTabShowingResource: () => true,
       ObserveTabQueryParams: () => EMPTY,
       UpdateActiveTabQueryParams: vi.fn(),

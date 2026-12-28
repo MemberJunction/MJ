@@ -636,6 +636,13 @@ class TestServerVersionProvider extends DatabaseProviderBase {
                 ['OwnerID', 'ParentID']
             ),
             buildSupportEntityInfo(
+                '9798ecc2-6361-409a-9ec2-ab49aa9dcf6a',
+                'MJ: Record Artifacts',
+                'RecordArtifact',
+                'vwRecordArtifacts',
+                ['Role', 'PinnedArtifactVersionID']
+            ),
+            buildSupportEntityInfo(
                 '88888888-8888-4888-8888-888888888888',
                 'MJ: Artifact Guest Share Links',
                 'ArtifactGuestShareLink',
@@ -1568,6 +1575,23 @@ describe('R5-1 & R5-2: Concurrency security, fail-closed lookups, and TrustLocal
             expect(saved3).toBe(true);
             expect(capturedEvents).toHaveLength(3);
             expect(capturedEvents[2]?.IsRestore).toBe(false);
+
+            // A rolled-back save discards the queued task. Only the surviving commit runs it.
+            const token = { Epoch: 1, FrameIds: [1] };
+            vi.spyOn(provider, 'CapturePostCommitToken').mockReturnValue(token);
+            const pending: Array<() => Promise<void>> = [];
+            const schedule = vi.spyOn(provider, 'ScheduleAfterCommit').mockImplementation((_key, task) => { pending.push(task); });
+            expect(await entity.Save()).toBe(true);
+            expect(schedule).toHaveBeenCalledWith(expect.stringContaining(ARTIFACT_VERSION_SAVED_EVENT_CODE),
+                expect.any(Function), ARTIFACT_VERSION_SAVED_EVENT_CODE, token);
+            expect(capturedEvents).toHaveLength(3);
+            pending.length = 0;
+            entity.Content = 'Committed version';
+            expect(await entity.Save()).toBe(true);
+            expect(capturedEvents).toHaveLength(3);
+            await pending[0]();
+            expect(capturedEvents).toHaveLength(4);
+            expect(capturedEvents[3].Content).toBe('Committed version');
         } finally {
             sub.unsubscribe();
             superSaveSpy.mockRestore();
@@ -1787,6 +1811,44 @@ describe('R5-1 & R5-2: Concurrency security, fail-closed lookups, and TrustLocal
                 provider
             )
         ).rejects.toThrow(/does not match/);
+    });
+
+    it.each(['{"Kind":', '{"Kind":"Flow","SchemaVersion":1}'])('refuses malformed Workflow content even for system compaction (%s)', async content => {
+        const provider = new TestServerVersionProvider(async params => {
+            expect(params.EntityName).toBe('MJ: Artifacts');
+            expect(params.Parameters).toMatchObject({ id: targetArtifactId });
+            return { Success: true, Results: [{ Type: 'Workflow' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
+        });
+        const actor = makeRoleUser(systemUserId, 'sys@example.com', provider);
+        vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(actor);
+        const persist = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+        const version: MJArtifactVersionEntityServer = Object.create(MJArtifactVersionEntityServer.prototype, {
+            ResultHistory: { value: [] }, IsSaved: { value: false }, ArtifactID: { value: targetArtifactId },
+            Content: { value: content }, ContextCurrentUser: { value: actor }, ProviderToUse: { value: provider },
+            GetFieldByName: { value: (name: string) => ({ Dirty: name === 'Content' }) }
+        });
+        MarkTrustedCompactionVersionSave(version);
+        expect(await version.Save()).toBe(false);
+        expect(version.ResultHistory[0]?.Message).toContain('Invalid Workflow draft content');
+        expect(persist).not.toHaveBeenCalled();
+    });
+
+    it.each(['Content','ContentHash'])('refuses direct %s edits and deletion of a pinned workflow receipt', async field => {
+        const provider = new TestServerVersionProvider(async params => {
+            expect(params.EntityName).toBe('MJ: Record Artifacts');
+            expect(params.Parameters).toMatchObject({id:targetVersionId});
+            return { Success:true, Results:[{ID:targetArtifactId}], RowCount:1, TotalRowCount:1, ExecutionTime:1, ErrorMessage:'' };
+        });
+        const actor = makeRoleUser(ownerUserId, 'claire.dubois@icf.example', provider);
+        const receipt: MJArtifactVersionEntityServer = Object.create(MJArtifactVersionEntityServer.prototype,{
+            ResultHistory:{value:[]}, IsSaved:{value:true}, ID:{value:targetVersionId}, ArtifactID:{value:targetArtifactId},
+            ContextCurrentUser:{value:actor}, ProviderToUse:{value:provider},
+            GetFieldByName:{value:(name:string)=>({Dirty:name===field,OldValue:'ICF'})}
+        });
+        expect(await receipt.Save()).toBe(false);
+        expect(receipt.ResultHistory[0]?.Message).toContain('workflow receipts are immutable');
+        expect(await receipt.Delete()).toBe(false);
+        expect(receipt.ResultHistory[1]?.Message).toContain('workflow receipts cannot be deleted');
     });
 
     it('B3 / S8: enforces locks & UserID/hash/version immutability on Save() and cascades guest share links on Delete()', async () => {

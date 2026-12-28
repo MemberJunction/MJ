@@ -20,12 +20,14 @@ const {
     mockResolveHandoffTarget,
     mockResolveConversationAgentPreset,
     mockBuildReplyOnBranchPathFilter,
+    mockBuildStoppedPredecessorFilter,
     mockLoadBranchesFresh,
     mockFromMetadataProvider,
 } = vi.hoisted(() => ({
     mockResolveHandoffTarget: vi.fn(),
     mockResolveConversationAgentPreset: vi.fn(),
     mockBuildReplyOnBranchPathFilter: vi.fn(),
+    mockBuildStoppedPredecessorFilter: vi.fn(),
     mockLoadBranchesFresh: vi.fn(),
     mockFromMetadataProvider: vi.fn(),
 }));
@@ -84,8 +86,12 @@ vi.mock('@memberjunction/ai-core-plus', async (importOriginal) => {
         ...actual,
         MJAIAgentRunEntityExtended: {
             ...actual.MJAIAgentRunEntityExtended,
-            SettledStatuses: actual.MJAIAgentRunEntityExtended.SettledStatuses ?? ['Completed', 'Failed', 'Cancelled'],
+            SettledStatuses: actual.MJAIAgentRunEntityExtended.SettledStatuses ?? ['Completed', 'AwaitingFeedback'],
+            CancelledStatus: actual.MJAIAgentRunEntityExtended.CancelledStatus ?? 'Cancelled',
+            UserRequestCancellationReason: actual.MJAIAgentRunEntityExtended.UserRequestCancellationReason ?? 'User Request',
+            IsUserStopped: actual.MJAIAgentRunEntityExtended.IsUserStopped.bind(actual.MJAIAgentRunEntityExtended),
             BuildReplyOnBranchPathFilter: mockBuildReplyOnBranchPathFilter,
+            BuildStoppedPredecessorFilter: mockBuildStoppedPredecessorFilter,
         },
     };
 });
@@ -246,6 +252,12 @@ describe('VS-SAGE-3: Server-side Handoff Execution', () => {
         });
         mockLoadBranchesFresh.mockResolvedValue([]);
         mockBuildReplyOnBranchPathFilter.mockReturnValue("ConversationDetailID IN ('d1')");
+        mockBuildStoppedPredecessorFilter.mockImplementation(
+            (conversationId: string, agentId: string, branchId: string | null, branches: ReadonlyArray<unknown>) =>
+                `ConversationID='${conversationId}' AND ParentRunID IS NULL AND AgentID='${agentId}' ` +
+                `AND (Status IN ('Completed', 'AwaitingFeedback') OR (Status='Cancelled' AND CancellationReason='User Request')) ` +
+                `AND ${mockBuildReplyOnBranchPathFilter(conversationId, branchId, branches)}`
+        );
         mockFromMetadataProvider.mockReturnValue({
             RunView: vi.fn(async () => ({ Success: true, Results: [] })),
         });
@@ -647,11 +659,12 @@ describe('VS-SAGE-3: Server-side Handoff Execution', () => {
             const provider = makeProvider([sourceRow, targetRow]);
             const runner = new AgentRunner(provider);
 
+            const runViewMock = vi.fn(async () => ({
+                Success: true,
+                Results: [{ ID: 'target-prior-run-99', Status: 'Completed', CancellationReason: null }],
+            }));
             mockFromMetadataProvider.mockReturnValue({
-                RunView: vi.fn(async () => ({
-                    Success: true,
-                    Results: [{ ID: 'target-prior-run-99' }],
-                })),
+                RunView: runViewMock,
             });
 
             const runInConvSpy = vi.spyOn(runner, 'RunAgentInConversation').mockResolvedValue({
@@ -682,14 +695,70 @@ describe('VS-SAGE-3: Server-side Handoff Execution', () => {
             });
 
             expect(mockLoadBranchesFresh).toHaveBeenCalledWith(CONV_ID, USER, provider);
-            expect(mockBuildReplyOnBranchPathFilter).toHaveBeenCalledWith(
+            expect(mockBuildStoppedPredecessorFilter).toHaveBeenCalledWith(
                 CONV_ID,
+                targetAgent.ID,
                 BRANCH_1,
                 []
+            );
+            expect(runViewMock).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    EntityName: 'MJ: AI Agent Runs',
+                    BypassCache: true,
+                    OrderBy: '__mj_CreatedAt DESC',
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                }),
+                USER
             );
             const [targetParams] = runInConvSpy.mock.calls[0];
             expect(targetParams.lastRunId).toBe('target-prior-run-99');
             expect(targetParams.autoPopulateLastRunPayload).toBe(true);
+        });
+
+        it('does not chain lastRunId when the newest target predecessor run on the branch path was stopped by the user', async () => {
+            const sourceRow = makeDetail('detail-source', BRANCH_1);
+            const targetRow = makeDetail('detail-target', null);
+            const provider = makeProvider([sourceRow, targetRow]);
+            const runner = new AgentRunner(provider);
+
+            mockFromMetadataProvider.mockReturnValue({
+                RunView: vi.fn(async () => ({
+                    Success: true,
+                    Results: [{ ID: 'target-stopped-run-77', Status: 'Cancelled', CancellationReason: 'User Request' }],
+                })),
+            });
+
+            const runInConvSpy = vi.spyOn(runner, 'RunAgentInConversation').mockResolvedValue({
+                agentResult: { success: true } as ExecuteAgentResult,
+                conversationId: CONV_ID,
+                agentResponseDetailId: targetRow.ID,
+            });
+
+            await runner.FollowHandoffs({
+                params: {
+                    agent: sourceAgent,
+                    conversationMessages: [],
+                    contextUser: USER,
+                    handoffChain: [],
+                    provider,
+                },
+                sourceResult: {
+                    success: true,
+                    handoff: {
+                        targetAgentId: targetAgent.ID,
+                        targetAgentName: targetAgent.Name!,
+                        sourceAgentId: sourceAgent.ID,
+                        brief: 'Start fresh task',
+                    },
+                } as ExecuteAgentResult,
+                conversationId: CONV_ID,
+                sourceConversationDetailId: sourceRow.ID,
+            });
+
+            const [targetParams] = runInConvSpy.mock.calls[0];
+            expect(targetParams.lastRunId).toBeUndefined();
+            expect(targetParams.autoPopulateLastRunPayload).toBeUndefined();
         });
 
         it('follows a two-hop chain (A -> B -> C) and stops when the final run has no handoff', async () => {

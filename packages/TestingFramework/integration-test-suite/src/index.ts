@@ -373,6 +373,7 @@ export * from './checks/eval-trials-pareto-calibration.checks';
 export * from './checks/eval-architect.checks';
 export * from './checks/eval-promotion-fork.checks';
 export * from './checks/harbor-substrate-driver.checks';
+export * from './checks/workflow-artifact-studio.checks';
 export * from './checks/graphql-resolver-pen-it.checks';
 export * from './checks/graphql-wire-auth-ws-pen-it.checks';
 export * from './checks/graphql-fls-sqli-xss-pen-it.checks';

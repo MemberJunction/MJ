@@ -1,3 +1,5 @@
+import * as Y from 'yjs';
+import { PopulateSlideDeckCrdt, ReconstructSlideDeckJsonFromCrdt } from '../../collab/yjs-crdt-codec.js';
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
     SlideDeckEngine,
@@ -596,8 +598,10 @@ describe('SlideDeckEngine (Wave 2 Slides Schema, Layouts, Theme Seeds, Freeze & 
         }).Deck;
         const polished = engine.BeautifySlide(deck, kpiBulletSlide.AddedSlide.SlideID);
         expect(polished.UpdatedSlide?.Layout).toBe('KpiStrip');
-        expect(polished.UpdatedSlide?.Transition).toBe('slide');
-        expect(polished.UpdatedSlide?.Regions.map((r) => r.RevealStep)).toEqual([1, 2, 3]);
+        expect(polished.UpdatedSlide?.Transition).toBe('none');
+        const animated = engine.BeautifySlide(deck, kpiBulletSlide.AddedSlide.SlideID, { EnableMotion: true });
+        expect(animated.UpdatedSlide?.Transition).toBe('slide');
+        expect(animated.UpdatedSlide?.Regions.map((r) => r.RevealStep)).toEqual([1, 2, 3]);
         expect(polished.UpdatedSlide?.Regions[0].BigNumberValue).toBe('$18.2M');
 
         // Export to PPTX with new layouts & gradient background cleanly
@@ -605,5 +609,57 @@ describe('SlideDeckEngine (Wave 2 Slides Schema, Layouts, Theme Seeds, Freeze & 
         expect(pptxBytes.length).toBeGreaterThan(500);
         const reimported = engine.ImportDeckFromPptxBytes(pptxBytes);
         expect(reimported.Slides.length).toBe(polished.Deck.Slides.length);
+    });
+});
+
+describe('Content integrity', () => {
+    const engine = new SlideDeckEngine();
+    it('does not repeat a cover sentence or lose the rest of the paragraph', () => {
+        const cover = engine.ConvertMarkdownToSlideDeck('# Update\nOne point. Other context.\nAuthor').Slides[0];
+        expect(cover.Subtitle).toBe('One point.');
+        expect(cover.Regions[0].MarkdownContent).toBe('Other context.\nAuthor');
+    });
+
+    it.each(['authoring','repair','synthesis'] as const)('keeps %s placeholders free of demo claims', purpose => {
+        for (const { Kind } of SLIDE_LAYOUT_CATALOG) {
+            const slide = engine.CreateSlide(Kind, purpose);
+            expect(slide.Regions.every(r => !r.BigNumberValue && !r.BlockSpec && !r.MarkdownContent)).toBe(true);
+        }
+        expect(engine.CreateSlide('FullBleedImage', purpose).Regions[0].Kind).toBe('image');
+        expect(engine.CreateSlide('KpiStrip','starter-demo').Regions[0].BigNumberValue).toBeTruthy();
+    });
+
+    it.each([3,4])('keeps the lead and conclusion when promoting %i metrics, with lock protection', count => {
+        const slide = engine.CreateSlide('TitleAndBody');
+        const region = slide.Regions[0];
+        region.MarkdownContent = ['Start here.', ...['- ARR: $12M','- Seats: 42','- Renewal: 84%','- Margin: 9%'].slice(0,count), 'End here.'].join('\n');
+        const deck = { ...engine.CreateDefaultDeck(), Slides: [slide] };
+        const polished = engine.BeautifySlide(deck, slide.SlideID);
+        expect(polished.UpdatedSlide?.Layout).toBe('KpiStrip');
+        expect(polished.UpdatedSlide?.Regions).toHaveLength(count);
+        expect(polished.UpdatedSlide?.Regions[0].MarkdownContent).toContain('Start here.');
+        expect(polished.UpdatedSlide?.Regions[count-1].MarkdownContent).toContain('End here.');
+        expect(engine.BeautifyDeck(polished.Deck).Improvements).toEqual([]);
+        region.Locked = true;
+        expect(engine.BeautifySlide(deck, slide.SlideID).UpdatedSlide).toBeNull();
+        expect(engine.BeautifyDeck(deck).Deck).toBe(deck);
+        slide.Locked = true;
+        expect(engine.BeautifyDeck(deck).Deck).toBe(deck);
+    });
+
+    it('round trips all presentation visuals through canonical JSON and the Yjs room', () => {
+        const deck = engine.CreateDefaultDeck();
+        deck.Theme.LogoVariants = { ForDarkSurface: '/white.png', ForLightSurface: '/black.png' };
+        const slide = deck.Slides[0];
+        slide.Visual = { AxisLabels: { Vertical: 'Return', Horizontal: 'Risk' }, Surface:'tinted', Motif:'accent-rail', SectionOrdinal:'IV', FitPolicy:'fixed', ImageFocalPoint:{ X:0, Y:0.5 } };
+        slide.Regions[0].Visual = { Role:'Impact', Emphasis:'primary', Alignment:'end', NumericColumns:['Net'] };
+        const doc = new Y.Doc();
+        PopulateSlideDeckCrdt(doc, engine.SerializeDeckSpec(deck));
+        const result = engine.ParseDeckSpec(ReconstructSlideDeckJsonFromCrdt(doc));
+        expect(result.SchemaVersion).toBe('1.0');
+        expect(result.Theme.LogoVariants).toEqual(deck.Theme.LogoVariants);
+        expect(result.Slides[0].Visual).toEqual(slide.Visual);
+        expect(result.Slides[0].Regions[0].Visual).toEqual(slide.Regions[0].Visual);
+        doc.destroy();
     });
 });

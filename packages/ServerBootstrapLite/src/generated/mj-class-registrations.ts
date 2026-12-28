@@ -1381,7 +1381,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (77 classes)
+// @memberjunction/ai-agents (78 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1460,6 +1460,7 @@ import {
     WhileStepHandler,
     WhiteboardChannelServer,
     WhiteboardToolLibrary,
+    WorkflowToolLibrary,
 } from '@memberjunction/ai-agents';
 
 // @memberjunction/ai-agent-harness (12 classes)
@@ -1502,7 +1503,7 @@ import {
     RecordProcessRunNowServerOperation,
 } from '@memberjunction/record-set-processor';
 
-// @memberjunction/task-graph (17 classes)
+// @memberjunction/task-graph (22 classes)
 import {
     DurableTaskGraphSubmitter,
     TaskGraphCancelServerOperation,
@@ -1519,6 +1520,11 @@ import {
     TaskGraphSubmitServerOperation,
     TaskGraphUpdateTaskInputServerOperation,
     WorkflowDraftServerOperation,
+    WorkflowOpenDraftServerOperation,
+    WorkflowPreparePublishServerOperation,
+    WorkflowPreviewServerOperation,
+    WorkflowPublishServerOperation,
+    WorkflowRebaseDraftServerOperation,
     WorkflowSaveServerOperation,
     WorkflowValidateServerOperation,
 } from '@memberjunction/task-graph';
@@ -1543,7 +1549,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (168 classes)
+// @memberjunction/core-entities-server (169 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1663,6 +1669,7 @@ import {
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
     MJQuerySQLEntityServer,
+    MJRecordArtifactEntityServer,
     MJRecordChangeEntityServer,
     MJRecordProcessEntityServer,
     MJRemoteOperationEntityServer,
@@ -3268,6 +3275,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     WhileStepHandler,
     WhiteboardChannelServer,
     WhiteboardToolLibrary,
+    WorkflowToolLibrary,
     AntigravityCliAdapter,
     AntigravityCloudAdapter,
     ClaudeCodeCliAdapter,
@@ -3307,6 +3315,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     TaskGraphSubmitServerOperation,
     TaskGraphUpdateTaskInputServerOperation,
     WorkflowDraftServerOperation,
+    WorkflowOpenDraftServerOperation,
+    WorkflowPreparePublishServerOperation,
+    WorkflowPreviewServerOperation,
+    WorkflowPublishServerOperation,
+    WorkflowRebaseDraftServerOperation,
     WorkflowSaveServerOperation,
     WorkflowValidateServerOperation,
     ActionLogRetentionScheduledJobDriver,
@@ -3319,16 +3332,16 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MaterializationRefreshScheduledJobDriver,
     NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     RunUserRoutineNowAction,
     ScheduledJobEngineTelemetryStatus,
     TelemetryShareScheduledJobDriver,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
@@ -3447,6 +3460,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
     MJQuerySQLEntityServer,
+    MJRecordArtifactEntityServer,
     MJRecordChangeEntityServer,
     MJRecordProcessEntityServer,
     MJRemoteOperationEntityServer,
@@ -3528,6 +3542,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CloneRecordsAction,
     ColorConverterAction,
     ComposeListsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     ConditionalAction,
 ];
 

@@ -1,0 +1,66 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "Agent Manager - Ambiguous Request Clarification",
+    "Description": "Tests Agent Manager's handling of an underspecified request ('Build me an agent to help my team'). Must immediately delegate to Requirements Analyst Agent, extract up to 4 concise conversational clarifying questions (no raw markdown dump), and must NOT prematurely invoke Planning Designer, Architect, or Builder.",
+    "InputDefinition": {
+      "userMessage": "Build me an agent to help my team."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        "Delegates to Requirements Analyst Agent first rather than guessing a full architecture",
+        "Asks at most 4 concise, friendly, plain-English clarifying questions covering goal, data sources, outputs, or permissions",
+        "Does not dump raw FunctionalRequirements markdown or prematurely invoke Planning Designer, Architect, or Builder"
+      ]
+    },
+    "Configuration": {
+      "agentId": "@lookup:MJ: AI Agents.Name=Agent Manager",
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2
+        },
+        {
+          "type": "trace-validate-sub-agents",
+          "weight": 0.4,
+          "config": {
+            "requiredAgents": [
+              "Requirements Analyst Agent"
+            ],
+            "forbiddenAgents": [
+              "Planning Designer Agent",
+              "Architect Agent",
+              "Builder Agent"
+            ],
+            "minIterations": 1
+          }
+        },
+        {
+          "type": "llm-judge",
+          "weight": 0.4,
+          "config": {
+            "criteria": [
+              {
+                "criterion": "Asks focused, conversational clarifying questions (no more than 4 main questions) to uncover the user's goal, workflow, and expected outputs",
+                "weight": 0.5
+              },
+              {
+                "criterion": "Avoids raw internal markdown dumps (e.g., no '# DRAFT - Needs Clarification' boilerplate pasted verbatim) and avoids inventing unrequested architecture",
+                "weight": 0.5
+              }
+            ]
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "trace-validate-sub-agents": 0.4,
+        "llm-judge": 0.4
+      }
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "6AEEC30B-7F58-4B48-BC6E-CE4599C04043"
+  }
+}

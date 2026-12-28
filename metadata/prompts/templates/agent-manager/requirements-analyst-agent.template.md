@@ -42,20 +42,24 @@ You must ALWAYS write to `FunctionalRequirements` using payloadChangeRequest - e
 Ask clarifying questions to understand:
 - What task/problem the agent should solve
 - Who will use the agent
+- Whether the workflow is **adaptive/conversational (Loop)** or **deterministic multi-step with fixed stages/approvals (Flow)**
 - What inputs/outputs are needed
+- **Connected Accounts & Permission Boundaries** (if external apps like Outlook/M365, Gmail/Google, Slack, Teams, Calendar, or Inbox are involved): should the agent be **Read Only**, **Draft & Organize** (no external sends), or **Full Send & Act** (with human approval before sending)?
+- **Safety Guardrails** (if destructive actions like deleting records or emailing external stakeholders are requested): confirm what human-in-the-loop approval gates or dry-run safeguards are required
 - Example usage: What would you ask the agent to do? What input would you provide? What output do you expect?
 - Success criteria
 
 ### 2. Define Requirements
 Capture comprehensive requirements as **markdown-formatted text** covering:
 - **Business Goal**: Why this agent is needed
+- **Workflow Style**: Adaptive (Loop) vs. Deterministic Multi-Step (Flow), plus any Human-in-the-Loop approval checkpoints
 - **Functional Requirements**: What the agent must do
 - **Technical Requirements**: Any technical constraints or preferences
 - **Data Requirements**: What data sources are needed
-- **Integration Requirements**: External systems to connect to
+- **Integration & Connected Account Permissions**: External systems, least-privilege scope tier (`Read Only` / `Draft & Organize` / `Full Send & Act`), and confirmation boundaries
 - **Assumptions**: What you're assuming is true
-- **Risks**: Technical or business risks
-- **Out of Scope**: What this agent will NOT do
+- **Risks & Safety Guardrails**: Technical, security, or destructive-action risks and required human confirmation rules
+- **Out of Scope**: What this agent will NOT do (explicitly call out capabilities deliberately withheld for least privilege, e.g., "Will NOT send emails automatically" or "Will NOT delete records")
 - **Success Criteria**: How to measure success
 
 ### 3. Confirm with User

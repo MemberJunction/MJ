@@ -1,0 +1,61 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T195 - Workflow Artifact Studio Viewer in Chat",
+    "Description": "Open the Chat application from the app switcher. Pages can take 10-30s to load — wait, don't navigate away. Open or create a conversation with Agent Manager as the only action of that step, then on the next step ask Agent Manager to create a scheduled morning summary workflow draft artifact. Wait for the Workflow artifact to appear in the Chat artifact pane, open the artifact viewer, and verify the shared Workflow Studio renders inline with Basic and Pro mode toggles, Preview controls, and a Publish button.",
+    "InputDefinition": "{\n  \"goal\": \"Open the Chat application from the app switcher. Pages can take 10-30s to load — wait, don't navigate away. Open or create a conversation with Agent Manager as the only action of that step, then on the next step ask Agent Manager to create a scheduled morning summary workflow draft artifact. Wait for the Workflow artifact to appear in the Chat artifact pane, open the artifact viewer, and verify the shared Workflow Studio renders inline with Basic and Pro mode toggles, Preview controls, and a Publish button.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t195@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 25,\n  \"judgeValidationCriteria\": [\n    \"A Workflow artifact card appears in Chat and opens inside the inline Workflow Studio artifact viewer\",\n    \"The inline Workflow Studio shows Basic and Pro mode controls, Preview controls, and a Publish control\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 25,
+      "maxExecutionTime": 300000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.5,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.3,
+          "config": {
+            "maxSteps": 25
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.2,
+          "config": {
+            "pattern": "^http://localhost:4200(?!/login|/callback)"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.5,
+        "step-count": 0.3,
+        "url-match": 0.2
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,workflows,artifacts,chat",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "C44E7C9A-6CB0-4673-830B-2A32D11F5467"
+  }
+}

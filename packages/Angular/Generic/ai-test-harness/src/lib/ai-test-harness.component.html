@@ -126,7 +126,7 @@
                         <button mjButton variant="primary" (click)="DebugWorkflow()"
                                 [disabled]="isExecuting && !WorkflowParentTaskID"
                                 title="Start paused — nothing is claimed until you continue or step">
-                          <i class="fa-solid fa-bug"></i> Debug (Start Paused)
+                          <i class="fa-solid fa-forward-step"></i> Step through (Start Paused)
                         </button>
                         <button mjButton variant="secondary" (click)="RunWorkflow()"
                                 [disabled]="isExecuting && !WorkflowParentTaskID">
@@ -148,19 +148,19 @@
                         <button mjButton variant="secondary" (click)="DebugWorkflow()"
                                 [disabled]="isExecuting && !WorkflowParentTaskID"
                                 title="Start paused — nothing is claimed until you continue or step">
-                          <i class="fa-solid fa-bug"></i> Debug
+                          <i class="fa-solid fa-forward-step"></i> Step through
                         </button>
                       }
                     }
                     @if (WorkflowDebuggerActive && !WorkflowParentTaskID) {
                       <span class="workflow-starting">
                         <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
-                        Starting debugger&hellip;
+                        Starting live trace&hellip;
                       </span>
                     }
                     <span class="workflow-hint">
                       @if (InitialDebugMode && !WorkflowParentTaskID) {
-                        Debug mode &mdash; starts paused before the first step so you can step through or set breakpoints.
+                        Live trace starts paused before the first step so you can step through or set breakpoints.
                       } @else {
                         Runs on the dispatcher &mdash; you can close this and it keeps running.
                       }

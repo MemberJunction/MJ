@@ -149,16 +149,20 @@
     <ng-template #entityLinkCellTpl let-value let-row="Row" let-field="Field">
       @if (GetEntityLinkColumn(field); as linkCol) {
         @if (value !== null && value !== undefined && value !== '') {
-          <span class="entity-link-cell">
-            <button
-              type="button"
-              class="entity-link"
-              [title]="'Open ' + linkCol.targetEntityName + ' record'"
-              (click)="OnEntityLinkCellClick(linkCol, value, row, $event)">
-              {{ FormatCellValue(value, linkCol) }}
-            </button>
-            <i class="fa-solid fa-arrow-up-right-from-square entity-link-icon" aria-hidden="true"></i>
-          </span>
+          @if (GetEntityLinkRecordKey(linkCol, row, value) !== null) {
+            <span class="entity-link-cell">
+              <button
+                type="button"
+                class="entity-link"
+                [title]="'Open ' + linkCol.targetEntityName + ' record'"
+                (click)="OnEntityLinkCellClick(linkCol, value, row, $event)">
+                {{ FormatCellValue(value, linkCol) }}
+              </button>
+              <i class="fa-solid fa-arrow-up-right-from-square entity-link-icon" aria-hidden="true"></i>
+            </span>
+          } @else {
+            <span>{{ FormatCellValue(value, linkCol) }}</span>
+          }
         }
       } @else {
         <span>{{ FormatFieldValue(value, field) }}</span>

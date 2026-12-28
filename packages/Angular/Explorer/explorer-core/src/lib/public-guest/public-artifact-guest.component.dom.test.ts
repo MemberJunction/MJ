@@ -360,3 +360,14 @@ describe('PublicArtifactGuestComponent (Magic Link resource-share guest route)',
     expect(window.sessionStorage.getItem('mj_magic_link_token')).toBeNull();
   });
 });
+
+it('M01 maps independently approved directives and retains duplicate denials', () => {
+  const provenance = { TargetType: 'SlideRegion', TargetID: 'r', SlideID: 's', RegionID: 'r',
+    SnapshotVerified: true, FrozenByUserName: 'Owner', FrozenAt: '2026-01-01' } as const;
+  const result = BuildPreVerifiedFrozenSnapshotsMap([
+    { ...provenance, BlockID: 'a' }, { ...provenance, BlockID: 'b' },
+    { ...provenance, BlockID: 'b', SnapshotVerified: false },
+  ]);
+  expect(result?.['s:r:a']?.Verified).toBe(true);
+  expect(result?.['s:r:b']?.Verified).toBe(false);
+});

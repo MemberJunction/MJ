@@ -38,6 +38,11 @@ import { AnalysisOrchestrator } from '../core/AnalysisOrchestrator.js';
 import { StateManager } from '../state/StateManager.js';
 import { SQLGenerator } from '../generators/SQLGenerator.js';
 import { MarkdownGenerator } from '../generators/MarkdownGenerator.js';
+import {
+  ResolveExportProvider,
+  ResolveSQLGeneratorProvider,
+  type ExportProvider
+} from '../utils/provider-resolution.js';
 import { DBAutoDocConfig, DatabaseConfig, AIConfig, AnalysisConfig } from '../types/config.js';
 import { DatabaseDocumentation, AnalysisSummary } from '../types/state.js';
 
@@ -482,6 +487,9 @@ export class DBAutoDocAPI {
 
       /** Minimum confidence threshold for inclusion (0-1, default: 0) */
       confidenceThreshold?: number;
+
+      /** Target database platform override for dialect-specific SQL output (defaults to state.database.provider, then 'sqlserver') */
+      provider?: ExportProvider;
     }
   ): Promise<ExportResult> {
     try {
@@ -508,10 +516,12 @@ export class DBAutoDocAPI {
 
       // Generate SQL
       if (generateSQL) {
+        const provider = ResolveExportProvider(options?.provider, state.database.provider);
         const sqlGen = new SQLGenerator();
-        const sql = sqlGen.generate(state, {
+        const sql = sqlGen.Generate(state, {
           approvedOnly: options?.approvedOnly || false,
-          confidenceThreshold: options?.confidenceThreshold || 0
+          confidenceThreshold: options?.confidenceThreshold || 0,
+          provider: ResolveSQLGeneratorProvider(provider)
         });
 
         const sqlPath = path.join(outputDir, 'extended-props.sql');
@@ -556,6 +566,9 @@ export class DBAutoDocAPI {
 
       /** Minimum confidence threshold for inclusion (0-1, default: 0) */
       confidenceThreshold?: number;
+
+      /** Target database platform override for dialect-specific SQL output (defaults to state.database.provider, then 'sqlserver') */
+      provider?: ExportProvider;
     }
   ): Promise<ExportResult> {
     return this.Export(stateFile, options);

@@ -1,3 +1,8 @@
+import { ReadSlideRaster } from '../slides/slide-raster.js';
+import { IsSupportedPptxImageDataUri } from '../slides/slide-deck-pptx-engine.js';
+import { IndexSlideBlockOccurrences, SlideBlockOccurrenceKey, SlideBlockResult } from '../slides/slide-block-occurrences.js';
+import { ParseSlideRegionMarkdown } from '../slides/slide-markdown.js';
+import { ExpandSlidesForOverflowSafeOutput } from '../slides/slide-overflow.js';
 /**
  * Pure L0 slide-deck export helpers: offline raster asset fetching & magic-byte validation,
  * PPTX raster media augmentation, PKZIP inspection, printable 16:9 / 4:3 HTML & CSS rendering,
@@ -11,9 +16,14 @@ import type {
   DocumentBlockSpec,
   FrozenSnapshotViewerProjection,
 } from '../docs/document-blocks.js';
+import { BuildSlideRenderPlan, BuildSlideSceneStyles, RenderSlideSceneHtml } from '../slides/slide-scene-renderer.js';
+import { ComputeSlideGeometry, GetSlideLogicalPage, LogicalPxToEmu } from '../slides/slide-geometry.js';
+import { ResolveSlideTokens } from '../slides/slide-visual-tokens.js';
 import { GetDefaultSpreadsheetEngine } from '../sheets/spreadsheet-engine.js';
 import {
   GetDefaultSlideDeckEngine,
+  VerifyAndProjectFrozenBlockForExport,
+  type FrozenBlockExportVerificationOptions,
   HasPngSignature,
   HasValidPngDataUri,
   MAX_STANDALONE_HTML_DATA_URI_CHARS,
@@ -53,6 +63,7 @@ export interface ResolveOfflineAssetsOptions {
   MaxTotalBytes?: number;
   /** Optional `fetch` implementation override for deterministic unit testing. */
   FetchImpl?: typeof fetch;
+  ApproveAssetUrl?: (url: string) => boolean;
 }
 
 /** Result of generating a single-file offline HTML5 presentation. */
@@ -79,7 +90,7 @@ export interface SlideDeckPrintableParts {
 }
 
 /** Options controlling raster PNG augmentation of an engine-generated `.pptx` archive. */
-export interface SlideDeckRasterMediaAugmentOptions {
+export interface SlideDeckRasterMediaAugmentOptions extends FrozenBlockExportVerificationOptions {
   RasterizedImagesByBlockId?: ReadonlyMap<string, Uint8Array>;
   RasterizeVisualBlock?: (
     block: DocumentBlockSpec,
@@ -89,7 +100,7 @@ export interface SlideDeckRasterMediaAugmentOptions {
 }
 
 /** Optional host hook for viewer-scoped FLS projection of frozen snapshots in printable HTML. */
-export interface SlideDeckPrintableRenderHooks {
+export interface SlideDeckPrintableRenderHooks extends FrozenBlockExportVerificationOptions {
   ProjectFrozenSnapshotForViewer?: (block: DocumentBlockSpec) => FrozenSnapshotViewerProjection;
 }
 
@@ -156,43 +167,13 @@ export function BuildSlidePictureXml(
       </p:pic>`;
 }
 
-/** Detects PNG/JPEG/GIF/WebP MIME type strictly from raw binary magic bytes. */
+/**
+ * Reject partial downloads and MIME spoofs before creating a data URI. In particular, legacy
+ * inline PNG compatibility must never apply to untrusted network bytes.
+ */
 export function SniffRasterMimeFromBytes(bytes: Uint8Array): string | null {
-  if (
-    bytes.byteLength >= 4 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47
-  ) {
-    return 'image/png';
-  }
-  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return 'image/jpeg';
-  }
-  if (
-    bytes.byteLength >= 4 &&
-    bytes[0] === 0x47 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x38
-  ) {
-    return 'image/gif';
-  }
-  if (
-    bytes.byteLength >= 12 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  ) {
-    return 'image/webp';
-  }
-  return null;
+  const raster = ReadSlideRaster(bytes);
+  return raster ? 'image/' + raster.Format : null;
 }
 
 /** Encodes raw bytes as a `data:<mimeType>;base64,...` URI safely across browser and Node runtimes. */
@@ -288,6 +269,10 @@ function collectExternalImageUrlsForDeck(
   const logoUrl = !hasUsableThemeLogoDataUri ? sanitizeExternal(deck.Master?.LogoUrl) : null;
 
   const uniqueSlideUrls = new Set<string>();
+  for (const url of [deck.Theme.LogoVariants?.ForLightSurface, deck.Theme.LogoVariants?.ForDarkSurface]) {
+    const candidate = sanitizeExternal(url);
+    if (candidate && candidate !== logoUrl) uniqueSlideUrls.add(candidate);
+  }
   const slides = includeHidden ? deck.Slides : deck.Slides.filter((s) => !s.Hidden);
   for (const slide of slides) {
     for (const region of slide.Regions) {
@@ -406,44 +391,76 @@ async function fetchRasterImageAsDataUri(
   }
 }
 
+export interface SlideDeckAssetOptions {
+  AssetFetchTimeoutMs?: number;
+  MaxAssetBytes?: number;
+  AssetFetchImpl?: typeof fetch;
+  IncludeHiddenSlides?: boolean;
+  OnWarning?: (warning: string) => void;
+  /** Hosts can limit external requests to approved media origins. */
+  ApproveAssetUrl?: (url: string) => boolean;
+}
+
 /**
- * Fetches an external `Master.LogoUrl` when `Theme.LogoDataUri` is not yet populated and embeds
- * it on a cloned deck if the response passes PNG magic-byte verification. Fails soft otherwise.
+ * Synchronous export can only embed inline media. Report omissions without disclosing asset URLs.
  */
-export async function ResolveDeckWithInlinePngLogo(
-  deck: SlideDeckSpec,
-  options?: {
-    AssetFetchTimeoutMs?: number;
-    MaxAssetBytes?: number;
-    AssetFetchImpl?: typeof fetch;
-  },
-): Promise<SlideDeckSpec> {
-  if (HasValidPngDataUri(deck.Theme?.LogoDataUri)) {
-    return deck;
-  }
-  const rawLogoUrl = GetDefaultSlideDeckEngine().SanitizeImageUrl(deck.Master?.LogoUrl);
-  if (!rawLogoUrl || rawLogoUrl.toLowerCase().startsWith('data:')) {
-    return deck;
-  }
-  const fetchFn =
-    options?.AssetFetchImpl ??
-    (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
-  if (!fetchFn) {
-    return deck;
-  }
-  const timeoutMs = resolvePositiveLimit(options?.AssetFetchTimeoutMs, OFFLINE_ASSET_FETCH_TIMEOUT_MS);
-  const maxBytes = resolvePositiveLimit(options?.MaxAssetBytes, OFFLINE_ASSET_MAX_BYTES);
-  const fetched = await fetchRasterImageAsDataUri(rawLogoUrl, fetchFn, timeoutMs, maxBytes);
-  if (!fetched || !fetched.DataUri.toLowerCase().startsWith('data:image/png;base64,')) {
-    return deck;
-  }
-  return {
-    ...deck,
-    Theme: {
-      ...deck.Theme,
-      LogoDataUri: fetched.DataUri,
-    },
+export function UnresolvedPptxAssetWarnings(deck: SlideDeckSpec, options?: SlideDeckAssetOptions): string[] {
+  const warnings: string[] = [];
+  const check = (asset: string | undefined, label: string) => {
+    if (!asset || IsSupportedPptxImageDataUri(asset)) return;
+    const warning = `Could not embed ${label}. Use asynchronous export for approved remote images.`;
+    warnings.push(warning);
+    options?.OnWarning?.(warning);
   };
+  check(deck.Theme.LogoDataUri || deck.Master.LogoUrl, 'master logo');
+  check(deck.Theme.LogoVariants?.ForLightSurface, 'light-surface logo');
+  check(deck.Theme.LogoVariants?.ForDarkSurface, 'dark-surface logo');
+  for (const slide of deck.Slides) {
+    if (!options?.IncludeHiddenSlides && slide.Hidden) continue;
+    for (const region of slide.Regions) {
+      if (region.Kind === 'image') check(region.ImageUrl, `image on slide ${slide.SlideNumber} (${region.RegionID})`);
+    }
+  }
+  return warnings;
+}
+
+/** Resolve every distinct asset once using the same bounded, MIME-checked fetches as offline HTML. */
+export async function ResolveDeckAssetsForPptx(deck: SlideDeckSpec, options: SlideDeckAssetOptions = {}) {
+  const warnings: string[] = [];
+  const includeHidden = !!options.IncludeHiddenSlides;
+  const assets = await ResolveOfflineAssetsAsDataUris(deck, {
+    IncludeHiddenSlides: includeHidden, TimeoutMs: options.AssetFetchTimeoutMs,
+    MaxBytesPerAsset: options.MaxAssetBytes, FetchImpl: options.AssetFetchImpl,
+    ApproveAssetUrl: options.ApproveAssetUrl
+  });
+  const resolve = (raw: string | undefined, label: string) => {
+    if (!raw) return undefined;
+    const source = assets.get(raw.trim()) ?? raw;
+    if (IsSupportedPptxImageDataUri(source)) return source;
+    const warning = `Could not embed ${label}. Check access and provide a PNG, JPEG or GIF image.`;
+    warnings.push(warning);
+    options.OnWarning?.(warning);
+    return undefined;
+  };
+  const theme = { ...deck.Theme };
+  if (theme.LogoVariants) theme.LogoVariants = {
+    ForLightSurface: resolve(theme.LogoVariants.ForLightSurface, 'light-surface logo'),
+    ForDarkSurface: resolve(theme.LogoVariants.ForDarkSurface, 'dark-surface logo')
+  };
+  if (!IsSupportedPptxImageDataUri(theme.LogoDataUri)) {
+    theme.LogoDataUri = resolve(deck.Master.LogoUrl ?? theme.LogoDataUri, 'master logo');
+  }
+  const slides = deck.Slides.map(slide => !includeHidden && slide.Hidden ? slide : {
+    ...slide, Regions: slide.Regions.map(region => region.Kind !== 'image' ? region : {
+      ...region, ImageUrl: resolve(region.ImageUrl, `image on slide ${slide.SlideNumber} (${region.RegionID})`)
+    })
+  });
+  return { Deck: { ...deck, Theme: theme, Slides: slides }, Warnings: warnings };
+}
+
+/** Compatibility entry point for existing async PPTX callers. */
+export async function ResolveDeckWithInlinePngLogo(deck: SlideDeckSpec, options?: SlideDeckAssetOptions): Promise<SlideDeckSpec> {
+  return (await ResolveDeckAssetsForPptx(deck, options)).Deck;
 }
 
 /**
@@ -483,7 +500,7 @@ export async function ResolveOfflineAssetsAsDataUris(
 
   let committedBytes = estimateExistingEmbedMapBytes(resolved);
 
-  if (logoUrl && committedBytes < maxTotalBytes) {
+  if (logoUrl && options?.ApproveAssetUrl?.(logoUrl) !== false && committedBytes < maxTotalBytes) {
     const logoBudget = Math.min(maxBytes, maxTotalBytes - committedBytes);
     const logoFetched = await fetchRasterImageAsDataUri(logoUrl, fetchFn, timeoutMs, logoBudget);
     if (logoFetched && committedBytes + logoFetched.ByteLength <= maxTotalBytes) {
@@ -502,6 +519,7 @@ export async function ResolveOfflineAssetsAsDataUris(
         break;
       }
       const url = slideUrls[nextIdx++];
+      if (options?.ApproveAssetUrl?.(url) === false) continue;
       const slotBudget = Math.min(maxBytes, remaining);
       reservedBytes += slotBudget;
       const task = fetchRasterImageAsDataUri(url, fetchFn, timeoutMs, slotBudget)
@@ -545,9 +563,44 @@ export function InspectPptxArchiveEntries(pptxBytes: Uint8Array): Map<string, st
   return entries;
 }
 
+/** Only replace approved visual slots. A pre-rendered bitmap cannot have denied fields removed. */
+function rasterForRegion(
+  region: SlideRegionSpec,
+  slide: SlideSpec,
+  results: ReadonlyMap<string, DocumentBlockExecutionResult>,
+  counts: ReadonlyMap<string, number>, blockIndex: number,
+  theme: { Primary: string; Accent: string },
+  options?: SlideDeckRasterMediaAugmentOptions,
+): Uint8Array | undefined {
+  const blocks = ParseSlideRegionMarkdown(region).flatMap(node => node.Type === 'mj-block' && node.BlockSpec ? [node.BlockSpec] : []);
+  const block = blocks[blockIndex];
+  if (!block) {
+    if (region.Kind !== 'image' || !HasValidPngDataUri(region.ImageUrl)) return undefined;
+    const data = region.ImageUrl!.trim().split(',')[1];
+    return typeof atob === 'function'
+      ? Uint8Array.from(atob(data), char => char.charCodeAt(0))
+      : Buffer.from(data, 'base64');
+  }
+
+  const check = VerifyAndProjectFrozenBlockForExport(slide, region, block, options);
+  if (check.HasSnapshot && (!check.Verified || !check.FlsAllowed || check.FlsScrubbedColumns)) return undefined;
+  if (!check.Snapshot && (block.Mode === 'Frozen' || options?.HostArtifactID || options?.VerifiedSnapshotKeys ||
+      options?.VerifiedBlockIds || options?.DeniedBlockIds)) return undefined;
+  const key = SlideBlockOccurrenceKey(slide, region, block);
+  const images = options?.RasterizedImagesByBlockId;
+  const explicit = counts.get(key) === 1
+    ? images?.get(key) ?? (counts.get(block.BlockID) === 1 ? images?.get(block.BlockID) : undefined)
+    : undefined;
+  if (explicit && HasPngSignature(explicit)) return explicit;
+  if (!options?.RasterizeVisualBlock || block.DisplayMode === 'chart' || block.ChartType || block.SheetChartID) return undefined;
+  const projected = check.Snapshot ? { ...block, FrozenSnapshot: check.Snapshot } : block;
+  const bytes = options.RasterizeVisualBlock(projected, theme, check.Snapshot ? undefined : SlideBlockResult(results, counts, slide, region, block));
+  return bytes && HasPngSignature(bytes) ? bytes : undefined;
+}
+
 /**
- * Augments an engine-generated `.pptx` archive with raster PNG `<p:pic>` parts for
- * inline Whiteboards/diagrams, explicit `RasterizedImagesByBlockId`, or inline base64 PNGs.
+ * Augment a generated deck in place in its logical shape tree, preserving z-order,
+ * shape IDs and native images. A second pass never duplicates an existing picture.
  */
 export function AugmentPptxWithRasterMedia(
   engineBytes: Uint8Array,
@@ -556,177 +609,57 @@ export function AugmentPptxWithRasterMedia(
   blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
   options?: SlideDeckRasterMediaAugmentOptions,
 ): Uint8Array {
-  const deckEngine = GetDefaultSlideDeckEngine();
-  const mediaPlacements: Array<{
-    slideNum: number;
-    name: string;
-    bytes: Uint8Array;
-    x: number;
-    y: number;
-    w: number;
-    h: number;
-  }> = [];
-
-  const marginX = 609600;
-  const slideW = frozenDeck.AspectRatio === '4:3' ? 9144000 : 12192000;
-  const contentW = slideW - marginX * 2;
-
-  slides.forEach((slide, slideIdx) => {
-    const slideNum = slideIdx + 1;
-    const regionCount = Math.max(slide.Regions.length, 1);
-    const regionWidth = Math.floor(contentW / regionCount);
-
-    slide.Regions.forEach((region, rIdx) => {
-      const x = marginX + rIdx * regionWidth;
-      const y = 1752600;
-      const w = Math.max(regionWidth - 152400, 457200);
-      const h = 4419600;
-
-      const block = deckEngine.ExtractRegionBlockSpec(region);
-      if (block) {
-        const explicitBytes = options?.RasterizedImagesByBlockId?.get(block.BlockID);
-        if (explicitBytes && explicitBytes.byteLength > 0) {
-          mediaPlacements.push({
-            slideNum,
-            name: block.Title || region.Label,
-            bytes: explicitBytes,
-            x,
-            y,
-            w,
-            h,
-          });
-          return;
-        }
-        const isChartBlock =
-          block.DisplayMode === 'chart' ||
-          Boolean(block.ChartType) ||
-          Boolean(block.SheetChartID);
-        if (!isChartBlock && options?.RasterizeVisualBlock) {
-          const liveResult = blockResultsByBlockId.get(block.BlockID);
-          const pngBytes = options.RasterizeVisualBlock(
-            block,
-            {
-              Primary: frozenDeck.Theme?.PrimaryColor,
-              Accent: frozenDeck.Theme?.AccentColor,
-            },
-            liveResult,
-          );
-          if (pngBytes && pngBytes.byteLength > 0) {
-            mediaPlacements.push({
-              slideNum,
-              name: block.Title || region.Label,
-              bytes: pngBytes,
-              x,
-              y,
-              w,
-              h,
-            });
-          }
-        }
-        return;
-      }
-
-      if (region.Kind === 'image' && region.ImageUrl) {
-        const pngMatch = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/i.exec(region.ImageUrl.trim());
-        if (pngMatch) {
-          const rawStr =
-            typeof atob === 'function'
-              ? atob(pngMatch[1])
-              : Buffer.from(pngMatch[1], 'base64').toString('binary');
-          const pngBytes = new Uint8Array(rawStr.length);
-          for (let i = 0; i < rawStr.length; i++) {
-            pngBytes[i] = rawStr.charCodeAt(i);
-          }
-          mediaPlacements.push({
-            slideNum,
-            name: region.ImageAlt || region.Label,
-            bytes: pngBytes,
-            x,
-            y,
-            w,
-            h,
-          });
-        }
-      }
-    });
-  });
-
-  if (mediaPlacements.length === 0) {
-    return engineBytes;
-  }
-
-  const binEntries = InspectPptxArchiveBinaryEntries(engineBytes);
-  const mutableEntries = new Map<string, string | Uint8Array>();
-  const decoder = new TextDecoder('utf-8');
-  binEntries.forEach((value, key) => {
-    mutableEntries.set(key, value);
-  });
-
-  let nextImageIndex = 1;
-  let nextShapeId = 500;
-  const picXmlBySlide = new Map<number, string[]>();
-  const relXmlBySlide = new Map<number, string[]>();
-
-  for (const item of mediaPlacements) {
-    const mediaFileName = `image${nextImageIndex++}.png`;
-    const relId = `rIdImg${item.slideNum}_${nextImageIndex - 1}`;
-    mutableEntries.set(`ppt/media/${mediaFileName}`, item.bytes);
-
-    const pics = picXmlBySlide.get(item.slideNum) ?? [];
-    pics.push(BuildSlidePictureXml(nextShapeId++, item.name, relId, item.x, item.y, item.w, item.h));
-    picXmlBySlide.set(item.slideNum, pics);
-
-    const rels = relXmlBySlide.get(item.slideNum) ?? [];
-    rels.push(
-      `  <Relationship Id="${EscapeSlideXml(relId)}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${EscapeSlideXml(mediaFileName)}"/>`,
-    );
-    relXmlBySlide.set(item.slideNum, rels);
-  }
-
-  picXmlBySlide.forEach((pics, slideNum) => {
-    const slidePath = `ppt/slides/slide${slideNum}.xml`;
-    const rawSlide = mutableEntries.get(slidePath);
-    if (rawSlide instanceof Uint8Array) {
-      const slideXml = decoder
-        .decode(rawSlide)
-        .replace('</p:spTree>', () => `${pics.join('\n')}\n    </p:spTree>`);
-      mutableEntries.set(slidePath, slideXml);
-    }
-
-    const relsPath = `ppt/slides/_rels/slide${slideNum}.xml.rels`;
-    const relLines = relXmlBySlide.get(slideNum) ?? [];
-    const rawRels = mutableEntries.get(relsPath);
-    if (rawRels instanceof Uint8Array) {
-      const relsXml = decoder
-        .decode(rawRels)
-        .replace('</Relationships>', () => `${relLines.join('\n')}\n</Relationships>`);
-      mutableEntries.set(relsPath, relsXml);
-    }
-  });
-
-  const rawContentTypes = mutableEntries.get('[Content_Types].xml');
-  if (rawContentTypes instanceof Uint8Array) {
-    const ctXml = decoder.decode(rawContentTypes);
-    if (!ctXml.includes('Extension="png"')) {
-      mutableEntries.set(
-        '[Content_Types].xml',
-        ctXml.replace(
-          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
-          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n  <Default Extension="png" ContentType="image/png"/>',
-        ),
-      );
-    }
-  }
-
+  if (!options?.RasterizeVisualBlock && !options?.RasterizedImagesByBlockId?.size &&
+      !slides.some(slide => slide.Regions.some(region => region.Kind === 'image'))) return engineBytes;
+  const entries = InspectPptxArchiveBinaryEntries(engineBytes);
+  const decoder = new TextDecoder();
   const encoder = new TextEncoder();
-  const archiveEntries: Array<{ Name: string; Data: Uint8Array }> = [];
-  mutableEntries.forEach((value, name) => {
-    archiveEntries.push({
-      Name: name,
-      Data: value instanceof Uint8Array ? value : encoder.encode(value),
+  let imageIndex = 0;
+  const counts = IndexSlideBlockOccurrences(frozenDeck);
+
+  slides.forEach((slide, index) => {
+    const slidePath = `ppt/slides/slide${index + 1}.xml`;
+    const relsPath = `ppt/slides/_rels/slide${index + 1}.xml.rels`;
+    const slideXml = decoder.decode(entries.get(slidePath));
+    const rels = decoder.decode(entries.get(relsPath));
+    if (!slideXml || !rels) return;
+    const tokens = ResolveSlideTokens(slide, frozenDeck.Theme, frozenDeck.Master, { StrictOffline: true });
+    const geometry = ComputeSlideGeometry(slide, frozenDeck.AspectRatio, { Motif: tokens.Motif });
+    const links: string[] = [];
+    // Match only deterministic slot names emitted by the native writer, never arbitrary shape text.
+    const updated = slideXml.replace(/<p:(sp|graphicFrame)>[\s\S]*?<\/p:\1>/g, shape => {
+      const match = /<p:cNvPr id="(\d+)" name="(?:MJBlock|MJImage|InlineBlock)-(\d+)(?:-(\d+))?"\/>/.exec(shape);
+      if (!match) return shape;
+      const slot = Number(match[2]);
+      const region = slide.Regions[slot];
+      if (!region) return shape;
+      const bytes = rasterForRegion(region, slide, blockResultsByBlockId, counts, Number(match[3] ?? 0),
+        { Primary: tokens.Primary, Accent: tokens.Accent }, options);
+      if (!bytes) return shape;
+      do { imageIndex++; } while (entries.has(`ppt/media/image${imageIndex}.png`));
+      const file = `image${imageIndex}.png`;
+      const relId = `rIdImg${index + 1}_${imageIndex}`;
+      entries.set(`ppt/media/${file}`, bytes);
+      links.push(`<Relationship Id="${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${file}"/>`);
+      const rect = geometry.Regions[slot].ContentBounds;
+      const transform = /<a:off x="(\d+)" y="(\d+)"\s*\/>\s*<a:ext cx="(\d+)" cy="(\d+)"\s*\/>/.exec(shape);
+      const [x, y, w, h] = transform ? transform.slice(1).map(Number)
+        : [rect.X, rect.Y, rect.Width, rect.Height].map(LogicalPxToEmu);
+      return BuildSlidePictureXml(Number(match[1]), region.ImageAlt || region.BlockSpec?.Title || region.Label, relId,
+        x, y, w, h);
     });
+    if (links.length) {
+      entries.set(slidePath, encoder.encode(updated));
+      entries.set(relsPath, encoder.encode(rels.replace('</Relationships>', () => links.join('') + '</Relationships>')));
+    }
   });
-  return GetDefaultSpreadsheetEngine().BuildZipArchive(archiveEntries);
+  if (!imageIndex) return engineBytes;
+  const types = decoder.decode(entries.get('[Content_Types].xml'));
+  if (!types.includes('Extension="png"')) {
+    entries.set('[Content_Types].xml', encoder.encode(types.replace('</Types>',
+      '<Default Extension="png" ContentType="image/png"/></Types>')));
+  }
+  return GetDefaultSpreadsheetEngine().BuildZipArchive(Array.from(entries, ([Name, Data]) => ({ Name, Data })));
 }
 
 /** Parses a Markdown pipe table inside a slide region into structured headers and rows. */
@@ -753,247 +686,36 @@ export function ParseMarkdownPipeTable(markdown: string): { Headers: string[]; R
   return { Headers: headers, Rows: rows };
 }
 
-function sanitizeStyleDeclarationValue(value: string): string {
-  return GetDefaultSlideDeckEngine()
-    .SanitizeCssValue(value, '')
-    .replace(/<\/style/gi, '')
-    .replace(/[<>;{}]/g, '');
-}
-
-function renderPrintableRegionHtml(
-  region: SlideRegionSpec,
-  originallyLiveBlockIds: ReadonlySet<string>,
-  hooks?: SlideDeckPrintableRenderHooks,
-): string {
-  const engine = GetDefaultSlideDeckEngine();
-  const block = engine.ExtractRegionBlockSpec(region);
-  if (block) {
-    if (block.FrozenSnapshot) {
-      let cols = block.FrozenSnapshot.Columns;
-      let rows = block.FrozenSnapshot.Rows;
-      if (hooks?.ProjectFrozenSnapshotForViewer && !originallyLiveBlockIds.has(block.BlockID)) {
-        const projection = hooks.ProjectFrozenSnapshotForViewer(block);
-        if (!projection.Allowed) {
-          return `<div class="print-region-card">
-              <h4>${escapeHtmlPure(block.Title || region.Label)} (${escapeHtmlPure(block.Kind)})</h4>
-              <p>Frozen snapshot restricted under viewer field-level security.</p>
-            </div>`;
-        }
-        cols = projection.Columns;
-        rows = projection.Rows;
-      }
-      if (cols.length > 0) {
-        const ths = cols.map((c) => `<th>${escapeHtmlPure(c.DisplayName || c.Name)}</th>`).join('');
-        const trs = rows
-          .map((row) => {
-            const tds = cols.map((c) => `<td>${escapeHtmlPure(String(row[c.Name] ?? ''))}</td>`).join('');
-            return `<tr>${tds}</tr>`;
-          })
-          .join('');
-        const chartNote =
-          block.DisplayMode === 'chart' || Boolean(block.SheetChartID)
-            ? ` · ${escapeHtmlPure(block.ChartType || 'bar')} chart`
-            : '';
-        return `<div class="print-region-card">
-          <h4>${escapeHtmlPure(block.Title || region.Label)} (Frozen Snapshot${chartNote})</h4>
-          <table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>
-        </div>`;
-      }
-    }
-    return `<div class="print-region-card">
-        <h4>${escapeHtmlPure(block.Title || region.Label)} (${escapeHtmlPure(block.Kind)})</h4>
-        <p>Artifact / Block ID: ${escapeHtmlPure(block.ArtifactID || block.BlockID)}</p>
-      </div>`;
-  }
-
-  if (region.Kind === 'big-number') {
-    return `<div class="print-region-card">
-        <div class="print-big-number">${escapeHtmlPure(region.BigNumberValue || '')}</div>
-        <div><strong>${escapeHtmlPure(region.BigNumberLabel || '')}</strong></div>
-        ${region.BigNumberDelta ? `<div>${escapeHtmlPure(region.BigNumberDelta)}</div>` : ''}
-      </div>`;
-  }
-
-  if (region.Kind === 'quote') {
-    return `<div class="print-region-card">
-        <blockquote>${escapeHtmlPure(region.MarkdownContent)}</blockquote>
-        ${region.QuoteAttribution ? `<cite>— ${escapeHtmlPure(region.QuoteAttribution)}</cite>` : ''}
-      </div>`;
-  }
-
-  if (region.Kind === 'image') {
-    const safeSrc = engine.SanitizeImageUrl(region.ImageUrl ?? '');
-    if (safeSrc) {
-      return `<div class="print-region-card">
-          <img src="${escapeHtmlPure(safeSrc)}" alt="${escapeHtmlPure(region.ImageAlt || region.Label)}" />
-        </div>`;
-    }
-    return `<div class="print-region-card"><p>${escapeHtmlPure(region.ImageAlt || region.Label)}</p></div>`;
-  }
-
-  if (region.Kind === 'table') {
-    const parsedTable = ParseMarkdownPipeTable(region.MarkdownContent);
-    if (parsedTable) {
-      const ths = parsedTable.Headers.map((h) => `<th>${escapeHtmlPure(h)}</th>`).join('');
-      const trs = parsedTable.Rows.map(
-        (row) => `<tr>${row.map((cell) => `<td>${escapeHtmlPure(cell)}</td>`).join('')}</tr>`,
-      ).join('');
-      return `<div class="print-region-card"><table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
-    }
-  }
-
-  const lines = (region.MarkdownContent || '')
-    .split('\n')
-    .map((l) => `<p>${escapeHtmlPure(l)}</p>`)
-    .join('');
-  return `<div class="print-region-card">${lines}</div>`;
-}
-
-/**
- * Builds the sanitized title, print stylesheet CSS, and slide sections HTML for a frozen deck.
- */
+/** Compose one physical page per visible slide. Handouts reserve a separate area below the artwork. */
 export function BuildPrintableSlideDeckParts(
   frozenDeck: SlideDeckSpec,
-  includeSpeakerNotes: boolean,
+  includeSpeakerNotes = false,
   originallyLiveBlockIds: ReadonlySet<string> = new Set(),
   hooks?: SlideDeckPrintableRenderHooks,
 ): SlideDeckPrintableParts {
-  const engine = GetDefaultSlideDeckEngine();
-  const rawTheme = frozenDeck.Theme;
-  const theme = {
-    PrimaryColor: engine.SanitizeCssValue(rawTheme?.PrimaryColor, '#4f46e5'),
-    AccentColor: engine.SanitizeCssValue(rawTheme?.AccentColor, '#0ea5e9'),
-    BackgroundColor: engine.SanitizeCssValue(rawTheme?.BackgroundColor, '#ffffff'),
-    SurfaceColor: engine.SanitizeCssValue(rawTheme?.SurfaceColor, '#f8fafc'),
-    TextColor: engine.SanitizeCssValue(rawTheme?.TextColor, '#0f172a'),
-    MutedTextColor: engine.SanitizeCssValue(rawTheme?.MutedTextColor, '#475569'),
-    HeadingFont: engine.SanitizeCssValue(rawTheme?.HeadingFont, 'Inter, system-ui, sans-serif'),
-    BodyFont: engine.SanitizeCssValue(rawTheme?.BodyFont, 'Inter, system-ui, sans-serif'),
-  };
-  const visibleSlides = frozenDeck.Slides.filter((s) => !s.Hidden);
-  const total = visibleSlides.length;
-  const isFourByThree = frozenDeck.AspectRatio === '4:3';
-
-  const slideSections = visibleSlides.map((slide, idx) => {
-    const regionsHtml = slide.Regions.map((r) =>
-      renderPrintableRegionHtml(r, originallyLiveBlockIds, hooks),
-    ).join('\n');
-    const notesHtml =
-      includeSpeakerNotes && slide.SpeakerNotes
-        ? `<div class="print-speaker-notes"><strong>Speaker Notes:</strong> ${escapeHtmlPure(slide.SpeakerNotes)}</div>`
-        : '';
-    return `<section class="print-slide-page" data-slide-id="${escapeHtmlPure(slide.SlideID)}">
-  <div class="print-slide-canvas">
-    <header class="print-slide-master-header">
-      <span>${escapeHtmlPure(frozenDeck.Master.HeaderText || frozenDeck.Title)}</span>
-      <span>${escapeHtmlPure(frozenDeck.Master.OrganizationName || '')}</span>
-    </header>
-    <div class="print-slide-heading">
-      <h1>${escapeHtmlPure(slide.Title)}</h1>
-      ${slide.Subtitle ? `<p class="print-slide-subtitle">${escapeHtmlPure(slide.Subtitle)}</p>` : ''}
-    </div>
-    <div class="print-slide-regions layout-${escapeHtmlPure(slide.Layout.toLowerCase())}">
-      ${regionsHtml}
-    </div>
-    <footer class="print-slide-master-footer">
-      <span>${escapeHtmlPure(frozenDeck.Master.FooterText || '')}</span>
-      ${frozenDeck.Master.ShowSlideNumbers ? `<span>${idx + 1} / ${total}</span>` : ''}
-    </footer>
-  </div>
-  ${notesHtml}
-</section>`;
+  frozenDeck = ExpandSlidesForOverflowSafeOutput(frozenDeck, hooks);
+  const { Width: width, Height: height } = GetSlideLogicalPage(frozenDeck.AspectRatio);
+  const size = frozenDeck.AspectRatio === '4:3' ? '720pt 540pt' : '960pt 540pt';
+  const sections = frozenDeck.Slides.filter(slide => !slide.Hidden).map(slide => {
+    const plan = BuildSlideRenderPlan(slide, frozenDeck, {
+      ...hooks, Mode: 'print',
+      PreProjectedBlockIds: hooks?.PreProjectedBlockIds ?? originallyLiveBlockIds
+    });
+    const notes = includeSpeakerNotes && slide.SpeakerNotes
+      ? `<aside class="print-speaker-notes"><strong>Speaker Notes</strong>\n${escapeHtmlPure(slide.SpeakerNotes)}</aside>` : '';
+    return `<section class="print-slide-page" data-slide-id="${escapeHtmlPure(slide.SlideID)}">` +
+      `<div class="print-slide-canvas">${RenderSlideSceneHtml(plan)}</div>${notes}</section>`;
   });
-
-  const css = `    @page { size: ${isFourByThree ? '10in 7.5in' : '16in 9in'}; margin: 0; }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: ${sanitizeStyleDeclarationValue(theme.BodyFont || 'Inter, system-ui, sans-serif')};
-      background: ${sanitizeStyleDeclarationValue(theme.BackgroundColor)};
-      color: ${sanitizeStyleDeclarationValue(theme.TextColor)};
-    }
-    .print-slide-page {
-      page-break-after: always;
-      padding: 32px 48px;
-      min-height: 100vh;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-    }
-    .print-slide-canvas {
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      border: 2px solid ${sanitizeStyleDeclarationValue(theme.PrimaryColor)};
-      border-radius: 12px;
-      padding: 28px 36px;
-      background: ${sanitizeStyleDeclarationValue(theme.BackgroundColor)};
-    }
-    .print-slide-master-header, .print-slide-master-footer {
-      display: flex;
-      justify-content: space-between;
-      font-size: 12px;
-      color: ${sanitizeStyleDeclarationValue(theme.MutedTextColor)};
-    }
-    .print-slide-heading h1 {
-      margin: 12px 0 4px;
-      font-size: 32px;
-      color: ${sanitizeStyleDeclarationValue(theme.PrimaryColor)};
-      font-family: ${sanitizeStyleDeclarationValue(theme.HeadingFont || 'Inter, system-ui, sans-serif')};
-    }
-    .print-slide-subtitle {
-      margin: 0 0 16px;
-      font-size: 18px;
-      color: ${sanitizeStyleDeclarationValue(theme.MutedTextColor)};
-    }
-    .print-slide-regions {
-      flex: 1;
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-      gap: 20px;
-      align-items: start;
-    }
-    .print-region-card {
-      background: ${sanitizeStyleDeclarationValue(theme.SurfaceColor)};
-      border-radius: 8px;
-      padding: 16px;
-    }
-    .print-region-card img {
-      max-width: 100%;
-      max-height: 360px;
-      object-fit: contain;
-      display: block;
-    }
-    .print-big-number {
-      font-size: 54px;
-      font-weight: 800;
-      color: ${sanitizeStyleDeclarationValue(theme.AccentColor)};
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      margin-top: 8px;
-      font-size: 13px;
-    }
-    th, td {
-      border: 1px solid ${sanitizeStyleDeclarationValue(theme.MutedTextColor)};
-      padding: 6px 10px;
-      text-align: left;
-    }
-    .print-speaker-notes {
-      margin-top: 12px;
-      padding: 10px 14px;
-      font-size: 13px;
-      background: ${sanitizeStyleDeclarationValue(theme.SurfaceColor)};
-      border-left: 4px solid ${sanitizeStyleDeclarationValue(theme.AccentColor)};
-    }`;
-
-  return {
-    Title: frozenDeck.Title,
-    Css: css,
-    BodyHtml: slideSections.join('\n'),
-  };
+  const scale = includeSpeakerNotes ? 0.65 : 1;
+  const css = `${BuildSlideSceneStyles({ Mode: 'print' })}
+    @page { size: ${size}; margin: 0; }
+    html, body { margin: 0; padding: 0; }
+    .print-slide-page { width: ${width}px; break-after: page; }
+    .print-slide-page:last-child { break-after: auto; }
+    .print-slide-canvas { width: ${width*scale}px; height: ${height*scale}px; margin: 0 auto; overflow: hidden; }
+    .print-slide-canvas .mj-slide-scene { transform: scale(${scale}); }
+    ${includeSpeakerNotes ? '.print-speaker-notes { margin: 24px 64px; padding-top: 16px; border-top: 1px solid; white-space: pre-wrap; overflow-wrap: anywhere; font: 18px/1.4 system-ui; }' : ''}`;
+  return { Title: frozenDeck.Title, Css: css, BodyHtml: sections.join('\n') };
 }
 
 /**
@@ -1001,7 +723,7 @@ export function BuildPrintableSlideDeckParts(
  */
 export function BuildPrintableSlideDeckHtml(
   frozenDeck: SlideDeckSpec,
-  includeSpeakerNotes = true,
+  includeSpeakerNotes = false,
   originallyLiveBlockIds: ReadonlySet<string> = new Set(),
   hooks?: SlideDeckPrintableRenderHooks,
 ): string {
@@ -1011,6 +733,11 @@ export function BuildPrintableSlideDeckHtml(
     originallyLiveBlockIds,
     hooks,
   );
+  return AssemblePrintableSlideDeckHtml(parts);
+}
+
+/** Reuse the exact page fragments sent to the print sandbox. */
+export function AssemblePrintableSlideDeckHtml(parts: SlideDeckPrintableParts): string {
   return `<!DOCTYPE html>
 <html>
 <head>

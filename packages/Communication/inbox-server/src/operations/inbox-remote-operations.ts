@@ -1451,6 +1451,129 @@ export class InboxExecuteProviderActionServerOperation extends BaseRemotableOper
   }
 }
 
+export interface InboxListMessageActionsOpInput {
+  ThreadID: string;
+  MessageID?: string | null;
+}
+
+export interface InboxListMessageActionsOpOutput {
+  Success: boolean;
+  ThreadID: string;
+  OffersJSON: string;
+  ErrorCode?: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ListMessageActions')
+export class InboxListMessageActionsServerOperation extends BaseRemotableOperation<
+  InboxListMessageActionsOpInput,
+  InboxListMessageActionsOpOutput
+> {
+  public readonly OperationKey = 'Inbox.ListMessageActions';
+
+  protected override async InternalExecute(
+    input: InboxListMessageActionsOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxListMessageActionsOpOutput> {
+    const res = await getSharedInboxService().ListMessageActions(provider, user, {
+      ThreadID: input.ThreadID,
+      MessageID: input.MessageID,
+    });
+    return {
+      Success: res.Success,
+      ThreadID: res.ThreadID,
+      OffersJSON: JSON.stringify(res.Offers),
+      ErrorCode: res.ErrorCode,
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
+export interface InboxExecuteMessageActionOpInput {
+  ActionKey: string;
+  OfferID: string;
+  ThreadID: string;
+  MessageID?: string | null;
+  InputsJSON?: string | null;
+}
+
+export interface InboxExecuteMessageActionOpOutput {
+  Success: boolean;
+  ActionKey: string;
+  OfferID: string;
+  Message?: string;
+  ErrorCode?: string;
+  ErrorMessage?: string;
+  RefreshConnectedRecords: boolean;
+  CreatedLinksJSON: string;
+  CreatedRecordEntityName?: string;
+  CreatedRecordID?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ExecuteMessageAction')
+export class InboxExecuteMessageActionServerOperation extends BaseRemotableOperation<
+  InboxExecuteMessageActionOpInput,
+  InboxExecuteMessageActionOpOutput
+> {
+  public readonly OperationKey = 'Inbox.ExecuteMessageAction';
+
+  protected override async InternalExecute(
+    input: InboxExecuteMessageActionOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxExecuteMessageActionOpOutput> {
+    const parsedInputs = parseMessageActionInputsJson(input.InputsJSON);
+    if (parsedInputs.Ok === false) {
+      return {
+        Success: false,
+        ActionKey: input.ActionKey,
+        OfferID: input.OfferID,
+        ErrorMessage: parsedInputs.Error,
+        RefreshConnectedRecords: false,
+        CreatedLinksJSON: '[]',
+      };
+    }
+
+    const res = await getSharedInboxService().ExecuteMessageAction(provider, user, {
+      ActionKey: input.ActionKey,
+      OfferID: input.OfferID,
+      ThreadID: input.ThreadID,
+      MessageID: input.MessageID,
+      Inputs: parsedInputs.Inputs,
+    });
+    return {
+      Success: res.Success,
+      ActionKey: res.ActionKey,
+      OfferID: res.OfferID,
+      Message: res.Message,
+      ErrorCode: res.ErrorCode,
+      ErrorMessage: res.ErrorMessage,
+      RefreshConnectedRecords: Boolean(res.RefreshConnectedRecords),
+      CreatedLinksJSON: JSON.stringify(res.CreatedLinks ?? []),
+      CreatedRecordEntityName: res.CreatedRecordEntityName,
+      CreatedRecordID: res.CreatedRecordID,
+    };
+  }
+}
+
+function parseMessageActionInputsJson(
+  raw: string | null | undefined,
+): { Ok: true; Inputs: Record<string, unknown> | undefined } | { Ok: false; Error: string } {
+  if (raw === undefined || raw === null || raw.trim() === '') {
+    return { Ok: true, Inputs: undefined };
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { Ok: false, Error: 'InputsJSON must be a JSON object.' };
+    }
+    return { Ok: true, Inputs: parsed as Record<string, unknown> };
+  } catch {
+    return { Ok: false, Error: 'InputsJSON is not valid JSON.' };
+  }
+}
+
 function parseProposedRulesJson(
   raw: string | undefined,
 ): { Ok: true; Rules: InboxProposedRuleSpec[] | undefined } | { Ok: false; Error: string } {

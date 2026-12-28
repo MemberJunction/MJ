@@ -37,6 +37,7 @@ function describeDiscoveredFK(fk: FKCandidate): string {
  */
 
 import { IsUniquelyIndexed } from '../utils/index-hints.js';
+import { ResolveExportProvider, type ExportProvider } from '../utils/provider-resolution.js';
 import { DatabaseDocumentation, SchemaDefinition, TableDefinition, ColumnDefinition } from '../types/state.js';
 import { PKCandidate, FKCandidate, KeyVerificationStamp } from '../types/discovery.js';
 import { PickBestPKCandidate } from '../discovery/ApplyPrimaryKeys.js';
@@ -45,10 +46,9 @@ import { EnumCandidateGate } from '../discovery/EnumCandidateGate.js';
 import { GetIndexAdvisorData } from '../plugins/index-advisor/IndexAdvisorPlugin.js';
 import { IndexMigrationGenerator } from '../plugins/index-advisor/IndexMigrationGenerator.js';
 import type { IndexProposal } from '../plugins/index-advisor/IndexAdvisorTypes.js';
-import type { AutoDocExporterOptions } from '../plugins/types.js';
 
 /** Database platform a proposed index name is built for. */
-type IndexNameProvider = AutoDocExporterOptions['Provider'];
+type IndexNameProvider = ExportProvider;
 
 /** Per-table proposed index entry emitted into `additionalSchemaInfo.json` for CodeGen. */
 export interface ProposedIndexEntry {
@@ -289,9 +289,7 @@ export class AdditionalSchemaInfoGenerator {
 
   /** The platform proposed index names are built for: the explicit option, else the analyzed platform, else SQL Server. */
   private resolveIndexNameProvider(state: DatabaseDocumentation, explicit: IndexNameProvider | undefined): IndexNameProvider {
-    if (explicit) return explicit;
-    const analyzed = state.database?.provider;
-    return analyzed === 'postgresql' || analyzed === 'mysql' || analyzed === 'sqlserver' ? analyzed : 'sqlserver';
+    return ResolveExportProvider(explicit, state.database?.provider);
   }
 
   /**

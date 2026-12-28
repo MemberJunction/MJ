@@ -24,6 +24,7 @@ import { MJEmptyStateComponent, MJAlertComponent, MJButtonDirective, MJMenuCompo
 import { JsonArtifactViewerComponent } from './components/plugins/json-artifact-viewer.component';
 import { CodeArtifactViewerComponent } from './components/plugins/code-artifact-viewer.component';
 import { MarkdownArtifactViewerComponent } from './components/plugins/markdown-artifact-viewer.component';
+import { SlideMiniatureModule } from './components/slides/slide-miniature.component';
 import { SlideDeckArtifactViewerComponent } from './components/plugins/slide-deck-artifact-viewer.component';
 import { SpreadsheetArtifactViewerComponent } from './components/plugins/spreadsheet-artifact-viewer.component';
 import { HtmlArtifactViewerComponent } from './components/plugins/html-artifact-viewer.component';
@@ -182,6 +183,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     ArtifactVersionCompareComponent,
     GitDiffLinesViewComponent,
     DocsVersionDiffComponent,
+    SlideMiniatureModule,
     SlidesVersionDiffComponent,
     SpreadsheetVersionDiffComponent,
     ComponentVersionDiffComponent,

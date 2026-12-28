@@ -6,7 +6,7 @@ This guide is the canonical architectural reference for MemberJunction's collabo
 - **Hierarchical Collection ACL & Guest External Sharing (`NW-1`, `NW-2`)** (Cycle-safe `ParentID` collection ACL inheritance with `'Defer'`, `MJ: Artifact Guest Share Links` linked to `MJ: Magic Link Invites` (`Kind: 'resource-share'`, `IdentityMode: 'anonymous'`), `/magic-link/redeem` → `/guest/artifact#token=<jwt>`, `ResolveGuestArtifactSnapshot`, viewer `DriverClass` allowlist + `FrozenProvenance` server verification, and Live-vs-Frozen drift banner)
 - **Viewer-Scoped Live MJ Blocks & MS OLE Inline Artifacts** (`DocumentLiveBlockEngine`, `O5` freeze confirmation, and inline `Whiteboard` / cross-artifact `Sheet` chart embedding)
 - **MJ Docs (`Markdown Document`)** with progressive-disclosure formatting chrome, in-place **WYSIWYG `<ins>`/`<del>` Suggesting Redlines** (`ComputeWordLevelDiff`, **Suggesting View / Clean Preview** toggle, paired Thread + Suggestion margin cards, granular hunk Accept/Reject, responsive drawer collapse), Yjs-backed `suggestions` proposals, anchored `DocBlock` threads (`NW-3`), and `.md` / `.docx` / `.pdf` import/export
-- **MJ Slides (`Presentation`)** with 11 structured 16:9 layouts, per-slide Yjs CRDT co-editing, Organization Brand Color Seed theme derivation, `O6` Presenter View freeze, **16:9 stage redlines & manual Suggest Edit composer**, anchored `SlideRegion` threads/suggestions (`NW-3`), and standards-compliant OpenXML `.pptx` export including native DrawingML charts (`ppt/charts/chartN.xml`)
+- **MJ Slides (`Presentation`)** with a **fixed-coordinate logical slide canvas (`1280×720` 16:9 / `960×720` 4:3)** scaled uniformly via `ObserveStage` across Studio, 680px Explorer Slideover Drawer (auto-collapsed compact bottom miniature strip), Presenter View, Audience Popout, Offline HTML, Print/PDF, and 1:1 `9,525 EMU/px` `.pptx`; **16 editorial layouts**; **WCAG AA+ Brand Kit v2** tokens and surface-matched logos; **virtualized real miniature thumbnails**; **3-tier content fitting & overflow pagination**; per-slide Yjs CRDT co-editing; `O6` Presenter View freeze; **stage redlines & manual Suggest Edit composer**; anchored `SlideRegion` threads/suggestions (`NW-3`); and standards-compliant OpenXML `.pptx` export including native DrawingML charts (`ppt/charts/chartN.xml`) and external hyperlinks (`a:hlinkClick`)
 - **MJ Sheets (`Excel Spreadsheet`)** with stable `RowID`/`ColumnID` formula compilation (`@RANGE`), **100+ function headless evaluator** including 2D dynamic arrays (`FILTER`, `UNIQUE`, `SORT`, `SORTBY`, `SEQUENCE`, `LET`, `LAMBDA`) with `#SPILL!` collision detection, merged cells (`MergeRanges`), conditional formatting, data validation, named ranges (`NW-4`), **in-cell `<del>`/`<ins>` suggestions with numeric delta badges & formula bar hint**, viewer-scoped `=MJ.QUERY` / `=MJ.VIEW` & `=MJ.AI` AST evaluation, native `.xlsx` DrawingML charts (`xl/charts/chartN.xml`), and Microsoft Excel Add-In custom functions
 - **Git-Style Visual Version Compare (`<mj-artifact-version-compare>`)** across Documents, Spreadsheets, Presentations, Interactive `ComponentSpec` artifacts, SQL Queries, and structured JSON/text
 - **Top-Level `Library` Application, Stateless Connected Cloud Drives, & Bidirectional `ArtifactWorkspace` (`NW-6`)** (`Hub` + `Power Navigator` + `Full-Canvas Studio`, 7 AI Agent Client Tools, zero-`MJ: Files` remote drive browsing, Linked Drive Push/Pull/ETag sync, Multi-Artifact Synthesis, `Chat -> Library` & `Agent Activity` scoping)
@@ -207,12 +207,52 @@ Located in `packages/AI/Agents/src/artifact-tools/`, **13 registered `BaseArtifa
 
 ---
 
-## 7. MJ Slides — Collaborative Presentation Studio (`NW-4`)
+## 7. MJ Slides — Collaborative Presentation Studio v2 (`NW-4` + Fixed-Coordinate Canvas Overhaul)
 
-- **`SlideDeckEngine` (`packages/MJCoreEntities/src/custom/SlideDeckEngine.ts`)**:
-  - 11 canonical 16:9 layouts (`Title`, `SectionHeader`, `TitleAndBody`, `TwoColumn`, `Comparison`, `LiveDataSlide`, `ChartAndText`, `BigNumber`, `Quote`, `FullBleedImage`, `Blank`), Organization Brand Color Seeds (`DeriveThemeFromBrandSeeds`), `"Make a Deck from This Doc"` (`ConvertMarkdownToSlideDeck`), and `O6` Presenter Mode Freeze (`FreezeDeckLiveBlocksForPresentation`).
-- **Native OpenXML `.pptx` Charts (`SlideDeckPptxEngine.ts` & `SlideDeckExportService`)**:
-  - Generates standards-compliant `.pptx` packages (`ppt/presentation.xml`, `ppt/slides/slide1..N.xml`, DrawingML `<a:tbl>` tables, **native `ppt/charts/chartN.xml` charts**, and `ppt/notesSlides/notesSlide1..N.xml` speaker notes) alongside 16:9 print-ready PDF HTML.
+MJ Slides uses a **single-source L0/L1/L3A presentation architecture** anchored on a fixed-coordinate logical slide canvas (`1280×720` for 16:9, `960×720` for 4:3) so every presentation surface — Desktop Studio, 680px Explorer Slideover Drawer, Fullscreen Present, Presenter View, Audience Popout, Offline HTML, Print/PDF, and PowerPoint `.pptx` — renders the exact same slide composition with zero reflow and zero footer/notes collision.
+
+### 7.1 Shared L0 Geometry, Editorial Design System & WCAG AA+ Brand Kit v2 (`@memberjunction/artifacts-core`)
+
+- **Canonical 16-Layout Geometry Registry (`slide-geometry.ts`, `slide-scene-renderer.ts`)**:
+  - Exhaustive `LayoutRegistry` covering all **16 layouts** (`Title`, `SectionHeader`, `TitleAndBody`, `TwoColumn`, `Comparison`, `KpiStrip`, `BigNumber`, `LiveDataSlide`, `ChartAndText`, `Timeline`, `BentoGrid`, `Quadrant`, `MetricComparison`, `Quote`, `FullBleedImage`, `Blank`) in both **16:9 (`1280×720`)** and **4:3 (`960×720`)**.
+  - Editorial treatments include full-bleed Hero Covers with ambient glows and geometric accents, Section Dividers with smart ordinal deduplication, 3- and 4-card `KpiStrip` financial scorecards (`tabular-nums`), executive `.mj-financial-table` styling (right-aligned numeric columns, subtle hairlines, highlighted subtotals), signed-domain SVG charts (`slide-chart-model.ts`, honoring `XColumn`, `YColumns`, `DisplayState.dateBucket`, combo aggregation, and genuine `null` gaps), and connected `Timeline` tracks.
+  - Shared Markdown pipeline (`slide-markdown.ts` on `@memberjunction/markdown-core`) powers HTML, density scoring, PPTX runs, and lossless editable round-trips (`Parse -> Render -> Edit -> Serialize`).
+- **Brand Kit v2 Contrast & Surface-Matched Logos (`slide-visual-tokens.ts`)**:
+  - `ResolveSlideTokens` and `SelectReadableInk` enforce WCAG AA+ contrast (`>= 4.5:1` body/labels, `>= 3.0:1` display/accents, plus guaranteed composited scrims on `FullBleedImage` headers and captions) across all 8 built-in themes and custom Brand Kits, with independent light/dark `Theme.LogoVariants` selection.
+- **L1 Browser Stage & Fit Controllers (`@memberjunction/artifacts-core/dom`)**:
+  - `ObserveStage` (`slide-stage-viewport.ts`) drives uniform `transform: scale(s)` inside a clipping viewport shell (`overflow: clip; contain: layout paint`) via `ResizeObserver` + `requestAnimationFrame` outside Angular change detection, isolating slide transition motion from stage scaling and allowing edge-to-edge fullscreen upscaling (`> 1×`).
+  - `ToLogicalCoordinates` maps pointer/laser interactions accurately across arbitrary host scales (including `(0, 0)` origin).
+  - `FitSlideSceneGroups` (`slide-fit-controller.ts`) applies group-scoped measured fitting (`100% -> 92% -> 85% -> 78%`) while honoring `FitPolicy: 'fixed'` and sharing measured scales across active stage, miniatures, and Audience Popout.
+  - `CreateThumbnailVisibilityObserver` (`slide-miniature.ts`) virtualizes miniature rendering via `IntersectionObserver` so 30–100 slide decks stay responsive.
+
+### 7.2 Responsive Studio, 680px Slideover Drawer, Real Miniatures & Presenter View (`@memberjunction/ng-artifacts`)
+
+- **Fixed-Coordinate Studio & Auto-Compact Drawer Chrome (`SlideDeckArtifactViewerComponent`, `SlideMiniatureComponent`)**:
+  - Desktop Studio renders a 224px virtualized filmstrip of **real scaled miniature compositions** (`inert`, `aria-hidden="true"`, zero `contenteditable`, zero live embeds), active logical stage with hover-only floating region controls, calm telemetry strip, and collapsible Speaker Notes strictly outside the clipping viewport.
+  - At narrow host widths (`@container slides (max-width: 900px)`, including the 680px Explorer Artifact Slideover Drawer), the filmstrip auto-collapses into a compact docked horizontal miniature strip (`+129%` more usable stage area), right inspectors overlay cleanly without crushing the canvas, and Speaker Notes remain structurally separated below.
+  - **3-Tier Content Fitting & Zero-Overflow Guard (`slide-density.ts`, `slide-overflow.ts`)**: Combines L0 composition budgets (`AnalyzeSlideDensity`), L1 measured group fitting, and editor-only one-click repairs (`Auto-Fit`, `Move Detail to Notes`, `Split Slide`) executed inside scoped Yjs CRDT transactions with isolated undo boundaries (`StopUndoCapture`) and full downstream lock validation.
+  - **Presenter View & Audience Popout (`audience-stage.ts`)**: Freezes live MJ blocks (`O6`) and renders the current slide alongside a **live scaled Next Slide miniature**, elapsed timer, Speaker Notes cockpit, logical laser projection, and a matching scaled Audience window. Version comparison (`SlidesVersionDiffComponent`) renders canonical scaled Base/Target previews with snapshot-payload redaction in redlines.
+
+![MJ Slides Studio mode rendering the 30-slide ICF Consolidated Multi-Company Executive Board Pack Hero Cover with real scaled miniature filmstrip and separated Speaker Notes](./images/mj-slides/slides-studio-hero-cover.png)
+
+![MJ Slides inside a 680px Explorer Artifact Slideover Drawer showing auto-collapsed bottom miniature strip, crisp 16:9 scaled financial table, and zero Speaker Notes collision](./images/mj-slides/slides-drawer-680px.png)
+
+![MJ Slides Brand Kit v2 4-card KpiStrip financial scorecard with real ICF logo, tabular numerals, and WCAG AA+ verified contrast](./images/mj-slides/slides-kpi-strip-brand-kit.png)
+
+![MJ Slides Dark Keynote SectionHeader divider with full-bleed ambient surface and editorial hierarchy](./images/mj-slides/slides-section-divider.png)
+
+![MJ Slides Presenter View with frozen live-data banner, scaled current slide, live scaled Next Slide miniature preview, elapsed timer, and Speaker Notes cockpit](./images/mj-slides/slides-presenter-view.png)
+
+![MJ Slides Comparison layout contrasting two strategic models with Brand Kit v2 tinted cards and structured bullets](./images/mj-slides/slides-comparison-layout.png)
+
+### 7.3 Shared-Geometry `.pptx`, PDF, Offline HTML & Smart AI Composer
+
+- **1:1 PowerPoint (`9,525 EMU/px`), PDF & Standalone Offline HTML (`SlideDeckPptxEngine`, `slide-deck-export.util.ts`, `SlideDeckExportService`, `MJExportEngine`)**:
+  - Maps logical `1280×720` (`12,192,000 × 6,858,000 EMU`) and `960×720` (`9,144,000 × 6,858,000 EMU`) placements directly into editable DrawingML shapes (independent KPI label/value/delta/narrative shapes, native `ppt/charts/chartN.xml` charts with signed domains and null gaps, validated `a:hlinkClick` external hyperlinks, aspect-preserved light/dark brand logos, and readable `>= 10pt` paginated continuation tables).
+  - Preserves imported Office formatting via persistent slide-part & semantic-shape patching (`pptx-patch-adapter.ts`).
+  - Unifies Slides PDF (`960pt × 540pt` / `720pt × 540pt`, slides-only by default with optional Presenter Handout PDF), Standalone Offline HTML (strict zero-network option + real miniature Overview grid), and server attachment exports under one viewer-scoped FLS/HMAC verification and overflow-safe pagination pipeline (`ExpandSlidesForOverflowSafeOutput`).
+- **Smart AI Deck Composer (`ArtifactSynthesisEngine`, `SlideDeckToolLibrary`, `multi-artifact-synthesis.template.md`)**:
+  - Preserves all **16 layouts** and all **7 region kinds** with catalog-verified chart tuples, neutral non-demo authoring defaults (`SlideCreationPurpose`), prose-preserving 3- and 4-metric `BeautifySlide`, cover deduplication, `AnalyzeDeckComposition` pacing checks, and lock-safe agent tools (`analyze_deck_design`, `split_slide`, `move_detail_to_notes`).
 
 ---
 
