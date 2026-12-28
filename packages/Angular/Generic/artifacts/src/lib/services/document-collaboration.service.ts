@@ -61,6 +61,9 @@ import {
   type DocumentWordDiffResult as CoreDocumentWordDiffResult,
   type DocumentWordDiffSpan as CoreDocumentWordDiffSpan,
 } from '@memberjunction/artifacts-core';
+import {
+  ParseWorkflowDraftContent, ReadWorkflowDraftMap, WORKFLOW_DRAFT_MAP, WriteWorkflowDraftMap, type WorkflowMapValue
+} from '@memberjunction/ai-core-plus';
 import { LogError, Metadata, type IMetadataProvider } from '@memberjunction/core';
 import { GetGlobalObjectStore, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
@@ -956,6 +959,8 @@ export class DocumentCollaborationSession {
   private canEdit: boolean;
   private applyingRemote = false;
   private readonly initialSeedContent: string;
+  /** Persists across Y.Doc swaps, including a deferred seed while reconnecting after an HTTP save. */
+  private isWorkflow: boolean;
   private overrideSeedContent: string | null = null;
   private seededInDoc = false;
   private hasCompletedInitialSync = false;
@@ -1239,9 +1244,11 @@ export class DocumentCollaborationSession {
 
   /**
    * Returns the current string content of the shared Yjs `Y.Text('content')` CRDT
-   * (or the reconstructed `SlideDeckSpec` / `WorkbookSpec` JSON when the room hosts a deck or workbook).
+   * (or the reconstructed JSON when the room hosts a workflow, deck or workbook).
    */
   public GetContent(): string {
+    const workflow = ReadWorkflowDraftMap(this.Doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP));
+    if (workflow !== null) return workflow;
     const seedFallback = this.overrideSeedContent ?? this.initialSeedContent;
     return ReadEffectiveContentFromYDoc(
       this.Doc,
@@ -1278,6 +1285,7 @@ export class DocumentCollaborationSession {
     this.transport = deferInitialSeedForRemoteSync ? 'websocket' : 'local-only';
     this.hasCompletedInitialSync = this.transport === 'local-only';
     this.initialSeedContent = SanitizeSpreadsheetContent(initialContent ?? '');
+    this.isWorkflow = ParseWorkflowDraftContent(this.initialSeedContent) !== null;
     this.lastSyncedRemoteContent = this.initialSeedContent;
     this.endpointResolver = endpointResolver;
     this.onMergeConflict = onMergeConflict;
@@ -1285,9 +1293,7 @@ export class DocumentCollaborationSession {
     this.Doc = new Y.Doc();
     if (initialContent && this.transport === 'local-only') {
       this.Doc.transact(() => {
-        PopulateSlideDeckCrdt(this.Doc, this.initialSeedContent);
-        this.Doc.getText('content').insert(0, this.initialSeedContent);
-        PopulateSpreadsheetCrdt(this.Doc, this.initialSeedContent);
+        this.seedDocument(this.initialSeedContent);
       }, 'init');
       this.seededInDoc = true;
     }
@@ -1376,6 +1382,7 @@ export class DocumentCollaborationSession {
       if (HasStructuredSlideDeck(doc)) SyncContentTextFromSlideCrdt(doc);
       if (origin === 'remote') {
         if (HasYDocStructuredContent(doc)) {
+          if (doc.getMap(WORKFLOW_DRAFT_MAP).size) this.isWorkflow = true;
           this.seededInDoc = true;
           this.hasCompletedInitialSync = true;
           this.setLiveSyncUnavailable(false);
@@ -1418,6 +1425,7 @@ export class DocumentCollaborationSession {
     this.destroyUndoManager();
     const scopes = [
       doc.getText('content'),
+      doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP),
       doc.getMap<string>('slidesById'),
       doc.getArray<string>('slideOrder'),
       doc.getMap<string>('deckMeta'),
@@ -1480,21 +1488,27 @@ export class DocumentCollaborationSession {
     const unsentLocalSnapshot = this.hasUnsentLocalEdits ? this.GetContent() : null;
     const baseBeforeReset = this.lastSyncedRemoteContent;
 
+    // Stage resets before tearing down the active editor. A malformed snapshot must never
+    // replace a valid workflow or silently switch the session back to Y.Text.
+    const nextDoc = new Y.Doc();
+    const workflow = nextDoc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP);
+    const seeded = WriteWorkflowDraftMap(workflow, payload, () => new Y.Map<WorkflowMapValue>()) ||
+      HydrateYDocFromRoomResetPayload(nextDoc, payload);
+    if (this.isWorkflow || workflow.size) {
+      if (nextDoc.getText('content').length || !ParseWorkflowDraftContent(ReadWorkflowDraftMap(workflow) ?? '')) {
+        nextDoc.destroy();
+        this.setLiveSyncUnavailable(true, 'Invalid Workflow room reset. Reconnect to resync the draft.');
+        return;
+      }
+      this.isWorkflow = true;
+    }
     const previousDoc = this.Doc;
     this.destroyUndoManager();
     this.detachDocObservers(previousDoc);
 
-    const nextDoc = new Y.Doc();
     this.Doc = nextDoc;
-    this.seededInDoc = false;
+    this.seededInDoc = seeded;
     this.overrideSeedContent = null;
-
-    this.applyingRemote = true;
-    try {
-      this.seededInDoc = HydrateYDocFromRoomResetPayload(nextDoc, payload);
-    } finally {
-      this.applyingRemote = false;
-    }
 
     this.hasCompletedInitialSync = true;
     if (this.socket && this.socket.readyState === WebSocket.OPEN) {
@@ -1547,6 +1561,9 @@ export class DocumentCollaborationSession {
     }
     if (this.socket && this.socket.readyState === WebSocket.OPEN) {
       return;
+    }
+    if (this.isWorkflow && !ParseWorkflowDraftContent(committedContent)) {
+      throw new Error('Invalid Workflow draft content.');
     }
     const previousDoc = this.Doc;
     this.destroyUndoManager();
@@ -1766,20 +1783,36 @@ export class DocumentCollaborationSession {
     await this.Retry(wsUrl, provider);
   }
 
-  /**
-   * Updates the local `Y.Text('content')` value with minimal diff insertion/deletion.
-   */
+  private writeWorkflow(content: string): boolean {
+    const written = WriteWorkflowDraftMap(
+      this.Doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP), content, () => new Y.Map<WorkflowMapValue>(),
+    );
+    if (!written && this.isWorkflow) throw new Error('Invalid Workflow draft content.');
+    if (written) this.isWorkflow = true;
+    return written;
+  }
+
+  private seedDocument(content: string): void {
+    const safeContent = SanitizeSpreadsheetContent(content);
+    if (this.writeWorkflow(safeContent)) return;
+    PopulateSlideDeckCrdt(this.Doc, safeContent);
+    this.Doc.getText('content').insert(0, safeContent);
+    PopulateSpreadsheetCrdt(this.Doc, safeContent);
+  }
+
+  /** Workflow fields live in shared maps, so two edits never splice overlapping serialized JSON. */
   public SetContent(newMarkdown: string): void {
     if (!this.CanMutateDocument || this.applyingRemote) {
       return;
     }
     newMarkdown = SanitizeSpreadsheetContent(newMarkdown);
-    if (this.ContentText.toString() === newMarkdown) {
+    if (!this.isWorkflow && this.ContentText.toString() === newMarkdown) {
       return;
     }
     this.seededInDoc = true;
 
     this.Doc.transact(() => {
+      if (this.writeWorkflow(newMarkdown)) return;
       PopulateSlideDeckCrdt(this.Doc, newMarkdown);
       if (HasStructuredSlideDeck(this.Doc)) return;
       ApplyMinimalTextDiffToYText(this.Doc.getText('content'), newMarkdown);
@@ -2041,9 +2074,7 @@ export class DocumentCollaborationSession {
         ) {
           this.seededInDoc = true;
           this.Doc.transact(() => {
-            PopulateSlideDeckCrdt(this.Doc, this.initialSeedContent);
-            this.Doc.getText('content').insert(0, this.initialSeedContent);
-            PopulateSpreadsheetCrdt(this.Doc, this.initialSeedContent);
+            this.seedDocument(this.initialSeedContent);
           }, 'local');
         } else if (decoded.DocHasContent) {
           this.seededInDoc = true;
@@ -2062,7 +2093,7 @@ export class DocumentCollaborationSession {
         if (this.hasCompletedInitialSync) {
           this.reconnectAttempts = 0;
         }
-        if (this.ContentText.length > 0) {
+        if (HasYDocStructuredContent(this.Doc)) {
           this.seededInDoc = true;
         }
       }
@@ -2174,9 +2205,7 @@ export class DocumentCollaborationSession {
     if (!this.seededInDoc && this.ContentText.length === 0 && this.initialSeedContent.length > 0) {
       this.seededInDoc = true;
       this.Doc.transact(() => {
-        PopulateSlideDeckCrdt(this.Doc, this.initialSeedContent);
-        this.Doc.getText('content').insert(0, this.initialSeedContent);
-        PopulateSpreadsheetCrdt(this.Doc, this.initialSeedContent);
+        this.seedDocument(this.initialSeedContent);
       }, 'init');
     }
   }

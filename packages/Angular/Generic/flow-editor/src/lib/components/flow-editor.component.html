@@ -11,11 +11,13 @@
         [ReadOnly]="ReadOnly"
         [PanMode]="panMode"
         [LayoutDirection]="AutoLayoutDirection"
+        [RoutingStyle]="RoutingStyle"
         (ZoomInClicked)="ZoomIn()"
         (ZoomOutClicked)="ZoomOut()"
         (FitToScreenClicked)="ZoomToFit()"
         (AutoLayoutClicked)="AutoArrange()"
         (LayoutDirectionToggled)="onLayoutDirectionToggled($event)"
+        (RoutingStyleToggled)="onRoutingStyleToggled($event)"
         (GridToggled)="onGridToggled($event)"
         (MinimapToggled)="onMinimapToggled($event)"
         (LegendToggled)="onLegendToggled($event)"
@@ -88,9 +90,9 @@
           <!-- Interactive connection drawing -->
           @if (!ReadOnly) {
             <f-connection-for-create
-              fType="bezier"
-              [fRadius]="8"
-              [fOffset]="12">
+              [fType]="RoutingStyle === 'orthogonal' ? OrthogonalConnectionType : 'bezier'"
+              [fRadius]="RoutingStyle === 'orthogonal' ? 10 : 8"
+              [fOffset]="RoutingStyle === 'orthogonal' ? 22 : 12">
               <svg viewBox="0 0 10 10" fMarker type="end"
                 orient="auto" [refX]="9" [refY]="5" [height]="10" [width]="10">
                 <path d="M0 0L10 5L0 10Z" fill="var(--mj-text-disabled)"/>
@@ -99,15 +101,15 @@
           }
 
           <!-- Connections -->
-          @for (conn of Connections; track trackConnectionById($index, conn)) {
+          @for (conn of Connections; track trackConnectionByStyle($index, conn)) {
             <f-connection
               [fConnectionId]="conn.ID"
               [fOutputId]="conn.SourcePortID"
               [fInputId]="conn.TargetPortID"
-              fType="bezier"
+              [fType]="RoutingStyle === 'orthogonal' ? OrthogonalConnectionType : 'bezier'"
               fBehavior="fixed"
-              [fRadius]="8"
-              [fOffset]="12"
+              [fRadius]="RoutingStyle === 'orthogonal' ? 10 : 8"
+              [fOffset]="RoutingStyle === 'orthogonal' ? 22 : 12"
               [fSelectionDisabled]="false"
               [fReassignDisabled]="ReadOnly"
               [style.--connection-color]="conn.Color || 'var(--mj-text-disabled)'"
@@ -129,7 +131,7 @@
               </svg>
               <!-- Connection label -->
               @if (conn.Label) {
-                <div fConnectionContent [position]="0.5"
+                <div fConnectionContent [position]="getConnectionLabelPosition(conn)"
                   class="mj-flow-connection-label"
                   [style.backgroundColor]="ConnectionLabelBackground"
                   [style.borderColor]="ConnectionLabelBorderColor"
@@ -152,6 +154,7 @@
             <mj-flow-node
               fNode
               fDragHandle
+              [attr.data-node-id]="node.ID"
               [fNodeId]="node.ID"
               [fNodePosition]="{ x: node.Position.X, y: node.Position.Y }"
               [fNodeDraggingDisabled]="ReadOnly || panMode || spacePressed || node.Locked === true"

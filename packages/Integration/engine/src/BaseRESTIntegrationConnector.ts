@@ -2,6 +2,7 @@ import { Metadata, RunView, type IMetadataProvider, type UserInfo } from '@membe
 import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type { MJCompanyIntegrationEntity, MJIntegrationObjectEntity, MJIntegrationObjectFieldEntity } from '@memberjunction/core-entities';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
+import { CatalogFieldCacheVersion, CurrentCatalogCI } from './CatalogScope.js';
 import { ComputeContentHash } from './ContentHash.js';
 import type { ConnectorRunRecorder } from './ConnectorRunRecorder.js';
 import { SerializeKeyValue } from './KeySerialization.js';
@@ -1724,18 +1725,32 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * MEMOISED. This sits on per-record paths — `RawToExternalRecord` / `TransformRecord` resolve
      * an object's fields for every record transformed, and several callers then run a `.find()` for
      * the primary key over the freshly-sorted result — so the filter and sort were being repeated
-     * per record over a list that only changes when the engine reloads its metadata.
+     * per record over a list that only changes when metadata reloads or the per-connection field
+     * cache mutates.
      *
-     * Invalidation is the ARRAY IDENTITY of the engine's field cache: it is replaced wholesale on
-     * load/refresh, so a new array yields a new memo automatically, including after a schema
-     * refresh. A fresh copy is returned per call, preserving the previous contract for callers that
-     * sort or splice the result.
+     * Invalidation keys on three values:
+     * 1. Array identity of the engine's shared `IntegrationObjectFields` cache (reloads/refreshes).
+     * 2. {@link CatalogFieldCacheVersion} (any warm, drop, refresh, or eviction of per-connection
+     *    field rows — e.g. dropping transiently warmed rows after `ConnectionTest` so
+     *    `IntrospectSchema` on the same connector instance does not read stale pre-upgrade values).
+     * 3. {@link CurrentCatalogCI} (entering, switching, or exiting a connection catalog scope).
+     *
+     * A fresh copy is returned per call, preserving the previous contract for callers that sort or
+     * splice the result.
      */
     protected GetCachedFields(objectID: string): MJIntegrationObjectFieldEntity[] {
         const allFields = IntegrationEngineBase.Instance.IntegrationObjectFields;
-        if (this.__cachedFieldsSource !== allFields) {
+        const scopeVersion = CatalogFieldCacheVersion();
+        const scopeCI = CurrentCatalogCI() ?? '';
+        if (
+            this.__cachedFieldsSource !== allFields ||
+            this.__cachedFieldsScopeVersion !== scopeVersion ||
+            this.__cachedFieldsScopeCI !== scopeCI
+        ) {
             this.__cachedFieldsByObject = new Map();
             this.__cachedFieldsSource = allFields;
+            this.__cachedFieldsScopeVersion = scopeVersion;
+            this.__cachedFieldsScopeCI = scopeCI;
         }
 
         const key = objectID?.trim().toLowerCase() ?? '';
@@ -1760,9 +1775,11 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         return computed.slice();
     }
 
-    /** Memo backing {@link GetCachedFields}, keyed on the engine field cache's array identity. */
+    /** Memo backing {@link GetCachedFields}, keyed on shared field array identity + catalog scope state. */
     private __cachedFieldsByObject: Map<string, MJIntegrationObjectFieldEntity[]> = new Map();
     private __cachedFieldsSource: MJIntegrationObjectFieldEntity[] | null = null;
+    private __cachedFieldsScopeVersion: number = -1;
+    private __cachedFieldsScopeCI: string = '';
 
     // ── Conversion helpers ───────────────────────────────────────────
 

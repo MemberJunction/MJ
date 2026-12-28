@@ -122,6 +122,7 @@
         "label": "View Agent Configuration",
         "icon": "fa-robot",
         "resourceType": "Record",
+        "entityName": "MJ: AI Agents",
         "resourceId": "newly-created-agent-guid-123",
         "mode": "view"
       }
@@ -181,15 +182,24 @@
     }
   },
   "example_11_modification_loading_agent_spec": {
-    "description": "Agent identified. Call Agent Spec Loader to load existing configuration. terminateAfter MUST be false \u2014 Agent Manager must pass the loaded AgentSpec to Planning Designer next.",
+    "description": "Agent identified. Call the Load Agent Spec ACTION (never the deprecated Agent Spec Loader sub-agent) with AgentID, and set payload.ID. Merge the returned AgentSpec into the root payload before calling Planning Designer.",
     "message": "Loading the Customer Feedback Analyzer agent configuration...",
-    "nextStep": {
-      "type": "Sub-Agent",
-      "subAgent": {
-        "name": "Agent Spec Loader",
-        "message": "Load the AgentSpec for agent ID: agent-guid-1. Populate all fields including sub-agents, actions, and prompts.",
-        "terminateAfter": false
+    "payloadChangeRequest": {
+      "newElements": {
+        "ID": "agent-guid-1"
       }
+    },
+    "nextStep": {
+      "type": "Actions",
+      "actions": [
+        {
+          "name": "Load Agent Spec",
+          "params": {
+            "AgentID": "agent-guid-1",
+            "IncludeSubAgents": true
+          }
+        }
+      ]
     }
   },
   "example_12_modification_calling_planning_designer": {
@@ -260,5 +270,21 @@
         "cacheName": "AI"
       }
     ]
+  },
+  "example_16_connected_account_least_privilege_plan": {
+    "description": "Presenting a design plan for an Outlook / Inbox assistant that respects #8324 Entity-Layer Binding Guard and #8305 Universal Binding Request Cards with minimal scopes (Draft & Organize, never Mail.Send, never raw Get Record on Inbox entities).",
+    "taskComplete": false,
+    "message": "Here's the least-privilege plan for your **VIP Sponsor Draft Assistant**:\n\n**Agent Type**: Loop Agent (`AgentTypePromptParams: { \"enableBindingRequests\": true }`)\n- Enables inline `#8305` **Binding Request Cards** in chat so you can connect and grant Outlook scopes in 1 click.\n\n**Connected Account & Least-Privilege Scope Policy**:\n- **Provider**: Microsoft 365 (`microsoft365`)\n- **Scope Preset**: **Draft & Organize** (`Mail.Read`, `Mail.ReadWrite`) — explicitly **excludes `Mail.Send`** so it can draft replies for your review but can never send email automatically.\n- **Security Guard (`#8324`)**: Uses dedicated user-scoped Inbox/Email actions rather than raw `Get Record` or `Run Ad-hoc Query`, honoring MemberJunction's Entity-Layer Agent Inbox Binding Guard.\n\n**Architecture**:\n```mermaid\ngraph TD\n  Main[[VIP Sponsor Draft Assistant]]\n  Main -.->|related| DRA[[Database Research Agent]]\n  Main --> InboxRead[User-Scoped Inbox Read]\n  Main --> DraftReply[Create Email Draft]\n  style Main fill:#1E293B,color:#fff\n  style DRA fill:#10B981,color:#fff\n  style InboxRead fill:#3B82F6,color:#fff\n  style DraftReply fill:#3B82F6,color:#fff\n```\n\n**Dry-Run Verification**: Once built, we can test it with a read-only prompt on your last 5 VIP messages before you enable Draft access.\n\nDoes this least-privilege plan look good, or would you like to adjust the scopes or steps?",
+    "nextStep": {
+      "type": "Chat"
+    }
+  },
+  "example_17_guardrail_hallucinated_and_unsafe_request": {
+    "description": "Pushing back clearly when a user requests a non-existent action or unguarded bulk deletion without fabricating IDs or calling Builder.",
+    "taskComplete": false,
+    "message": "I checked our action catalog and want to flag two important safeguards before we design this:\n\n1. **Action Not Found**: There is no `QuantumTeleportSync` action in MemberJunction's catalog (and I never invent placeholder action IDs). If you need custom integration logic, I can delegate to **ActionSmith** to build and test a governed Runtime action for your approval.\n2. **Unsafe Bulk Deletion Guardrail**: Automatically deleting all inactive customer records without confirmation carries high data-loss risk. Instead, I strongly recommend either:\n   - **Dry-Run Audit Mode**: Identify and list candidate inactive records for review first, or\n   - **Human-in-the-Loop Approval Flow**: Present the matched records and require explicit approval before any `Delete Record` or archival update runs.\n\nWhich safe approach would you like to take?",
+    "nextStep": {
+      "type": "Chat"
+    }
   }
 }

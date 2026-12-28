@@ -11,6 +11,7 @@
  * would only find out by running it.
  */
 import { describe, it, expect } from 'vitest';
+import type { AgentStep } from '../agent-spec';
 import { ConfigOf } from '../task-graph/task-graph-spec';
 import {
     ConvertTaskGraphToAgentSpec,
@@ -18,6 +19,11 @@ import {
     type SaveAsWorkflowOptions,
 } from '../task-graph/task-graph-to-agent-spec';
 import type { TaskGraphSpec } from '../task-graph/task-graph-spec';
+
+function configurationOf(step: AgentStep) {
+    const configuration = step.Configuration;
+    return typeof configuration === 'string' ? JSON.parse(configuration) : configuration;
+}
 
 function optionsOf(over: Partial<SaveAsWorkflowOptions> = {}): SaveAsWorkflowOptions {
     let n = 0;
@@ -63,6 +69,17 @@ describe('ConvertTaskGraphToAgentSpec', () => {
         const path = result.Spec!.Paths![0];
         expect(steps.get(path.OriginStepID)).toBe('Gather');
         expect(steps.get(path.DestinationStepID)).toBe('Summarize');
+    });
+
+    it('breaks priority ties in author order and keeps explicit routing sequences', () => {
+        const g = graph();
+        const next = g.tasks[1];
+        g.tasks.push({ ...next, name: 'ICF review', tempId: 'c' },
+            { ...next, name: 'ICF publish', tempId: 'd', dependsOn: [{ tempId: 'a', sequence: 9 }] });
+        const result = ConvertTaskGraphToAgentSpec(g, optionsOf());
+        const spec = result.Spec!;
+        const config = JSON.parse(spec.TypeConfiguration!);
+        expect(spec.Paths!.map(path => config.paths[path.ID].sequence)).toEqual([0, 1, 9]);
     });
 
     it('carries an edge condition across unchanged', () => {
@@ -123,7 +140,7 @@ describe('ConvertTaskGraphToAgentSpec — losses are reported, never silent', ()
         const human = result.Spec!.Steps!.find((s) => s.Name === 'Approve')!;
         expect(human.StepType).toBe('Human');
         expect(human.Description).toBe('Approve the draft');
-        expect(JSON.parse(human.Configuration!)).toEqual({ expiresInHours: 24, provider: 'BizAppsTasks', providerConfiguration: { taskTypeCode: 'APPROVAL' } });
+        expect(configurationOf(human)).toEqual({ expiresInHours: 24, provider: 'BizAppsTasks', providerConfiguration: { taskTypeCode: 'APPROVAL' } });
     });
 
     it('saves External and Wait steps with their configuration', () => {
@@ -135,8 +152,8 @@ describe('ConvertTaskGraphToAgentSpec — losses are reported, never silent', ()
         });
         const steps = ConvertTaskGraphToAgentSpec(g, optionsOf()).Spec!.Steps!;
         expect(steps.map((s) => s.StepType)).toEqual(['External', 'Wait']);
-        expect(JSON.parse(steps[0].Configuration!)).toEqual({ domain: 'stripe', correlationKey: 'payload.invoiceId' });
-        expect(JSON.parse(steps[1].Configuration!)).toEqual({ durationSeconds: 86400 });
+        expect(configurationOf(steps[0])).toEqual({ domain: 'stripe', correlationKey: 'payload.invoiceId' });
+        expect(configurationOf(steps[1])).toEqual({ durationSeconds: 86400 });
     });
 
     it('drops edges that pointed at a dropped node, rather than dangling them', () => {
@@ -198,6 +215,11 @@ describe('ConvertTaskGraphToAgentSpec — losses are reported, never silent', ()
 
     it('does not flag the default continuation', () => {
         expect(ConvertTaskGraphToAgentSpec(graph({ continuation: 'message' }), optionsOf()).Losses).toEqual([]);
+    });
+
+    it('creates a disabled blank ICF workflow only when explicitly drafting', () => {
+        const result = ConvertTaskGraphToAgentSpec(graph({ tasks: [] }), { ...optionsOf(), AllowEmptyDraft: true });
+        expect(result).toMatchObject({ Success: true, Losses: [], Spec: { Status: 'Disabled', Steps: [], Paths: [] } });
     });
 
     it('refuses an empty graph', () => {
