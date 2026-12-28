@@ -10,12 +10,14 @@ describe('MJDonutChartComponent (L1A pure containment over MJChartController)', 
                 AriaLabel: 'Market Share',
                 Slices: [
                     { Label: 'Enterprise', Value: 60 },
-                    { Label: 'SMB', Value: 40 },
+                    { Label: 'SMB', Value: 40, Color: 'var(--brand-bars)' },
                 ],
                 InnerRadiusRatio: 0.65,
             },
         });
         const comp = fixture.componentInstance;
+        const mark = fixture.nativeElement.querySelector('.mj-chart-slice[data-category="SMB"]') as SVGElement;
+        expect(mark.getAttribute('fill')).toBe('var(--brand-bars)');
         expect(comp.Controller!.ChartVariant).toBe('donut');
 
         const slices: ChartSliceEvent[] = [];

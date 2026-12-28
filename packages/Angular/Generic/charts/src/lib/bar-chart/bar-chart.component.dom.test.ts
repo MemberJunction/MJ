@@ -10,12 +10,14 @@ describe('MJBarChartComponent (L1A pure containment over MJChartController)', ()
                 AriaLabel: 'Quarterly Revenue',
                 Categories: ['Q1', 'Q2', 'Q3'],
                 Series: [
-                    { Name: 'North', Values: [100, 150, 200] },
+                    { Name: 'North', Values: [100, 150, 200], Color: 'var(--brand-bars)' },
                     { Name: 'South', Values: [80, 120, 140] },
                 ],
             },
         });
         const comp = fixture.componentInstance;
+        const mark = fixture.nativeElement.querySelector('.mj-chart-bar[data-series="North"]') as SVGElement;
+        expect(mark.getAttribute('fill')).toBe('var(--brand-bars)');
         expect(comp.Controller).not.toBeNull();
         expect(comp.Controller!.IsMounted).toBe(true);
         expect(comp.Controller!.ChartVariant).toBe('bar');

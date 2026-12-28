@@ -103,6 +103,10 @@ export class MJBarChartComponent extends MJBaseChartComponent {
         };
     }
 
+    protected override GetPrimarySeries(): readonly ChartSeries[] {
+        return this._series;
+    }
+
     protected ResolveSeriesNames(): string[] {
         return this._series.map((s) => s.Name);
     }

@@ -81,8 +81,12 @@ export class MJDonutChartComponent extends MJBaseChartComponent {
             categoryField: 'Category',
             valueField: 'Value',
             op: 'sum',
-            showDataLabels: this.showDataLabels || this._showPercentLabels,
+            showDataLabels: this.ShowDataLabels || this._showPercentLabels,
         };
+    }
+
+    protected override GetPrimarySeries(): readonly DonutSlice[] {
+        return this._slices;
     }
 
     protected ResolveSeriesNames(): string[] {

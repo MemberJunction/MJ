@@ -5,7 +5,8 @@
  */
 
 import type { DisplayFieldValue, DisplayRecord, IDatasetSchema } from '../types/dataset-schema.js';
-import type { ChartAggregateOp, ChartCategorySort, ChartDateBucket, ChartType } from '../types/display-config.js';
+import type { ChartAggregateOp, ChartCategorySort, ChartDateBucket, ChartType, PivotNumberFormat } from '../types/display-config.js';
+import { IsValidIsoCurrencyCode } from '../types/view-type-config-schemas.js';
 import { FormatDateBucket } from '../utils/date-utils.js';
 
 /** Configuration for {@link ChartSeriesEngine.Build}. */
@@ -81,6 +82,42 @@ const OVERFLOW_BUCKET_KEY = '__mj_display_overflow_bucket__';
 
 /** Pure L0 chart series aggregation engine. */
 export class ChartSeriesEngine {
+  /** Resolve once per axis, including a consistent percentage scale across all values. */
+  public static BuildChartValueFormatter(
+    format?: PivotNumberFormat,
+    fieldName?: string,
+    schema?: IDatasetSchema | null,
+  ): (value: number) => string {
+    const field = schema?.Fields.find((f) => f.Name.toLowerCase() === fieldName?.toLowerCase());
+    const spec = field?.Format;
+    const monetary = /currency|revenue|price|amount|ticket|gross|cost|dues/i.test(fieldName ?? '');
+    const kind = format ?? (spec?.Kind === 'percent' ? 'percent'
+      : spec?.Kind === 'currency' || monetary ? 'currency' : 'compact');
+    const currency = IsValidIsoCurrencyCode(spec?.CurrencyCode) ? spec.CurrencyCode.trim().toUpperCase() : 'USD';
+    const formatter = new Intl.NumberFormat('en-US', {
+      style: kind === 'currency' || kind === 'percent' ? kind : 'decimal',
+      currency,
+      notation: kind === 'currency' || kind === 'compact' ? 'compact' : 'standard',
+      minimumFractionDigits: 0,
+      maximumFractionDigits: kind === 'integer' ? 0 : 2,
+    });
+    const divisor = kind === 'percent' && spec?.Scale === 'whole' ? 100 : 1;
+    return (value) => formatter.format(Number.isFinite(value) ? value / divisor : 0);
+  }
+
+  /** Preserve friendly text and acronym runs. The raw name remains the series identity. */
+  public static SeriesDisplayName(name: string, schema?: IDatasetSchema | null): string {
+    const aggregate = /^(AVG|SUM|MIN|MAX|COUNT)\((.+)\)$/.exec(name);
+    const fieldName = aggregate?.[2] ?? name;
+    const field = schema?.Fields.find((f) => f.Name.toLowerCase() === fieldName.toLowerCase());
+    const label = field?.DisplayName?.trim();
+    if (label && label !== fieldName) return label;
+    const words = /^[\w]+$/.test(fieldName)
+      ? fieldName.replace(/_+/g, ' ').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z\d])([A-Z])/g, '$1 $2')
+      : fieldName;
+    return aggregate ? aggregate[1]![0] + aggregate[1]!.slice(1).toLowerCase() + ' ' + words : words;
+  }
+
   /** Builds a {@link ChartProjection} over `records`. */
   public static Build(
     records: readonly DisplayRecord[],

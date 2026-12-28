@@ -180,8 +180,13 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'showDataLabels', Type: 'boolean', Description: 'Render value labels on marks.' },
       { Name: 'showTrendline', Type: 'boolean', Description: 'Overlay OLS trendline on scatter plots.' },
       { Name: 'hiddenSeries', Type: 'string[]', Description: 'Series toggled off in legend.' },
-      { Name: 'legendPosition', Type: 'string', Enum: ['right', 'bottom', 'hidden'], Description: 'Legend placement.' },
+      { Name: 'legendPosition', Type: 'string', Enum: ['top', 'right', 'bottom', 'hidden'], Description: 'Legend placement.' },
       { Name: 'valueFormat', Type: 'string', Enum: ['number', 'currency', 'percent', 'compact', 'integer'], Description: 'Axis/tooltip number format.' },
+      { Name: 'secondaryValueFormat', Type: 'string', Enum: [...VALID_NUMBER_FORMATS], Description: 'Secondary combo axis and tooltip number format.' },
+      { Name: 'referenceLine', Type: 'object', Description: 'Combo benchmark with numeric value, optional label and left or right axis.' },
+      { Name: 'showReferenceLine', Type: 'boolean', Description: 'Show the combo benchmark, defaulting to the mean primary value.' },
+      { Name: 'showPeakCallouts', Type: 'boolean', Description: 'Label combo bar and line peaks when space permits.' },
+      { Name: 'hideSummaryVisually', Type: 'boolean', Description: 'Keep the chart summary available to screen readers only.' },
       { Name: 'drilldownTabs', Type: 'object[]', Description: 'Persisted drill-down tabs.' },
       { Name: 'activeDrilldownTabId', Type: 'string', Nullable: true, Description: 'Active drill-down tab ID.' },
       { Name: 'drilldownSplitSize', Type: 'number', Min: 10, Max: 90, Description: 'Drill-down split percentage.' },
@@ -200,6 +205,8 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'blankLabel', Type: 'string', Description: 'Label for null/blank dimension values.' },
       { Name: 'showGrandTotals', Type: 'boolean', Description: 'Show Grand Total row and column.' },
       { Name: 'showSubtotals', Type: 'boolean', Description: 'Show parent group subtotal rows.' },
+      { Name: 'hideEmptyRows', Type: 'boolean', Description: 'Omit leaf rows without metric values.' },
+      { Name: 'hideToolbarTitle', Type: 'boolean', Description: 'Suppress the toolbar title in embedded pivot tables.' },
       { Name: 'cellVisualization', Type: 'string', Enum: ['none', 'heatmap', 'databars'], Description: 'Cell conditional visualization mode.' },
       { Name: 'colorScale', Type: 'string', Enum: ['brand', 'traffic-light', 'traffic-light-reverse', 'warm-heat', 'cool-blue', 'diverging', 'distinct-columns'], Description: 'Semantic color scale preset for heatmap cells and data bars.' },
       { Name: 'colorByColumn', Type: 'boolean', Description: 'Assigns distinct harmonious semantic tones per pivot column group.' },
@@ -817,6 +824,17 @@ function validateObjectProp(
     return;
   }
   const recordVal = value as Record<string, unknown>;
+  if (viewType === 'Chart' && key === 'referenceLine') {
+    const { value: benchmark, label, axis } = recordVal;
+    if (typeof benchmark !== 'number' || !Number.isFinite(benchmark) ||
+        (label !== undefined && typeof label !== 'string') ||
+        (axis !== undefined && axis !== 'left' && axis !== 'right')) {
+      errors.push('Chart.referenceLine requires a finite value, optional string label and optional left or right axis.');
+    } else {
+      normalized[key] = recordVal;
+    }
+    return;
+  }
   if (viewType === 'Kanban' && key === 'wipLimits') {
     const cleanLimits: Record<string, number> = {};
     for (const [colKey, limitVal] of Object.entries(recordVal)) {

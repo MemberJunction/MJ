@@ -49,7 +49,7 @@
     /* Calendar / Timeline / Pivot / Cluster / TagCloud / Map */
     --mj-display-calendar-event-bg: color-mix(in srgb, var(--mj-brand-primary) 16%, var(--mj-bg-surface));
     --mj-display-pivot-subtotal-bg: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface));
-    --mj-display-pivot-heatmap-high: color-mix(in srgb, var(--mj-brand-primary) 35%, var(--mj-bg-surface));
+    --mj-display-pivot-heatmap-high: color-mix(in srgb, var(--mj-brand-primary) 16%, var(--mj-bg-surface));
     --mj-display-cluster-hull-fill: color-mix(in srgb, var(--mj-brand-primary) 14%, transparent);
     --mj-display-tag-color-primary: var(--mj-brand-primary);
     --mj-display-map-pin-bg: var(--mj-brand-primary);
@@ -60,6 +60,7 @@
     --mj-display-kanban-wip-over-bg: color-mix(in srgb, var(--mj-status-error) 18%, var(--mj-bg-surface));
     --mj-display-gantt-baseline-bg: color-mix(in srgb, var(--mj-text-muted) 45%, transparent);
     --mj-display-gantt-holiday-bg: color-mix(in srgb, var(--mj-text-muted) 16%, transparent);
+    --mj-display-pivot-heatmap-high: color-mix(in srgb, var(--mj-brand-primary) 18%, var(--mj-bg-surface));
     --mj-display-pivot-subtotal-bg: color-mix(in srgb, var(--mj-brand-primary) 16%, var(--mj-bg-surface));
     --mj-display-cluster-hull-fill: color-mix(in srgb, var(--mj-brand-primary) 22%, transparent);
   }

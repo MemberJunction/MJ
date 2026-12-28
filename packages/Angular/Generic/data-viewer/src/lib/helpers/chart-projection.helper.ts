@@ -27,6 +27,7 @@ export interface ChartRenderModel {
   ScatterPoints: ScatterChartPoint[];
   Trendline: ScatterChartTrendline | null;
   Formatter: ChartValueFormatter;
+  SecondaryFormatter?: ChartValueFormatter;
   InnerRadiusRatio: number;
   CenterLabel: string;
   CenterValue: string;
@@ -36,19 +37,7 @@ export interface ChartRenderModel {
 
 /** Builds a value formatter matching `ChartViewConfigSpec.valueFormat`. */
 export function BuildChartValueFormatter(format?: PivotNumberFormat): ChartValueFormatter {
-  switch (format) {
-    case 'currency':
-      return (v) =>
-        new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(v);
-    case 'percent':
-      return (v) => `${(v * 100).toFixed(1)}%`;
-    case 'integer':
-      return (v) => Math.round(v).toLocaleString();
-    case 'compact':
-      return (v) => new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(v);
-    default:
-      return (v) => v.toLocaleString();
-  }
+  return ChartSeriesEngine.BuildChartValueFormatter(format);
 }
 
 /**
@@ -65,7 +54,10 @@ export function BuildChartRenderModel(
   const chartType = cfg.chartType ?? 'bar';
   const smart = BuildSmartDisplayConfigForModality('Chart', schema, rows, cfg as Record<string, unknown>, deniedFields) as ChartViewConfigSpec;
   const categoryField = smart.categoryField ?? pickDefaultCategoryField(schema, deniedFields);
-  const formatter = BuildChartValueFormatter(cfg.valueFormat);
+  // Preserve the source metadata before L1A maps the projected measures to Value / SecondaryValue.
+  const formatter = ChartSeriesEngine.BuildChartValueFormatter(
+    cfg.valueFormat, cfg.op === 'count' ? undefined : cfg.valueField, schema,
+  );
 
   if (!categoryField) {
     return emptyChartModel(chartType, formatter);
@@ -148,6 +140,11 @@ export function BuildChartRenderModel(
     ScatterPoints: scatterPoints,
     Trendline: trendline,
     Formatter: formatter,
+    SecondaryFormatter: chartType === 'combo'
+      ? ChartSeriesEngine.BuildChartValueFormatter(
+          cfg.secondaryValueFormat, cfg.secondaryOp === 'count' ? undefined : cfg.secondaryValueField, schema,
+        )
+      : undefined,
     InnerRadiusRatio: chartType === 'pie' ? 0 : 0.65,
     CenterLabel: chartType === 'donut' ? 'Total' : '',
     CenterValue: chartType === 'donut' ? formatter(projection.GrandTotal) : '',

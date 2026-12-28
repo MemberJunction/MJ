@@ -9,8 +9,7 @@ import { MJCancellableEventArgs, MJEventArgs } from '@memberjunction/display-cor
 
 /**
  * A design-token color reference: `var(--token-name)`.
- * Any other value (hex, named color, a bare `--token`) is logged once and
- * replaced by the series' default `var(--mj-viz-N)`.
+ * The shared chart controller falls back to its semantic palette for invalid tokens.
  */
 export type ChartColor = string;
 

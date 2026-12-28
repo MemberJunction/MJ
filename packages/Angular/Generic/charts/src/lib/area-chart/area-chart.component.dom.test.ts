@@ -9,10 +9,12 @@ describe('MJAreaChartComponent (L1A pure containment over MJChartController)', (
             inputs: {
                 AriaLabel: 'Monthly Traffic',
                 Categories: ['Jan', 'Feb', 'Mar'],
-                Series: [{ Name: 'Visits', Values: [120, 180, 240] }],
+                Series: [{ Name: 'Visits', Values: [120, 180, 240], Color: 'var(--brand-bars)' }],
             },
         });
         const comp = fixture.componentInstance;
+        const mark = fixture.nativeElement.querySelector('.mj-chart-line[data-series="Visits"]') as SVGElement;
+        expect(mark.getAttribute('stroke')).toBe('var(--brand-bars)');
         expect(comp.Controller!.ChartVariant).toBe('area');
         expect(fixture.nativeElement.querySelector('[data-chart-variant="area"]')).not.toBeNull();
 

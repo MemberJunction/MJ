@@ -82,8 +82,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 8px 12px;
+  gap: 6px 10px;
+  padding: 6px 10px;
   background: var(--mj-bg-surface-card);
   border-bottom: 1px solid var(--mj-border-default);
   flex-shrink: 0;
@@ -94,7 +94,7 @@
 .mj-pivot-toolbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
   flex-wrap: wrap;
 }
 
@@ -112,26 +112,29 @@
   background: var(--mj-bg-surface-sunken);
   border: 1px solid var(--mj-border-subtle);
   color: var(--mj-text-secondary);
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums lining-nums;
 }
 
 /* ── Visualization Mode Segmented Switcher ────────────────────────────────── */
 
 .mj-pivot-viz-toggle {
   display: inline-flex;
+  gap: 2px;
+  padding: 2px;
   border: 1px solid var(--mj-border-default);
-  border-radius: 6px;
-  overflow: hidden;
-  background: var(--mj-bg-surface);
+  border-radius: 999px;
+  background: var(--mj-bg-surface-sunken);
 }
 
 .mj-pivot-viz-btn {
   border: none;
-  background: transparent;
+  background: var(--mj-bg-surface-sunken);
+  border-radius: 999px;
   color: var(--mj-text-secondary);
   font-size: 12px;
   font-weight: 500;
-  padding: 4px 10px;
+  padding: 4px 9px;
+  min-height: 24px;
   cursor: pointer;
   transition: background-color var(--mj-display-transition-ms, 160ms) ease,
               color var(--mj-display-transition-ms, 160ms) ease;
@@ -143,8 +146,8 @@
 }
 
 .mj-pivot-viz-btn.active {
-  background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
-  color: var(--mj-brand-primary);
+  background: var(--mj-brand-primary);
+  color: var(--mj-brand-on-primary, var(--mj-text-inverse));
   font-weight: 600;
 }
 
@@ -159,7 +162,8 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 9px;
+  padding: 4px 8px;
+  min-height: 28px;
   border: 1px solid var(--mj-border-default);
   border-radius: 6px;
   background: var(--mj-bg-surface);
@@ -180,8 +184,8 @@
 
 .mj-pivot-action-btn.active {
   background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
-  border-color: color-mix(in srgb, var(--mj-brand-primary) 35%, transparent);
-  color: var(--mj-brand-primary);
+  border-color: color-mix(in srgb, var(--mj-brand-primary) 35%, var(--mj-bg-surface));
+  color: var(--mj-text-primary);
 }
 
 .mj-pivot-fls-notice {
@@ -202,6 +206,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+  isolation: isolate;
 }
 
 .mj-pivot-table {
@@ -209,12 +214,14 @@
   border-collapse: separate;
   border-spacing: 0;
   font-size: 13px;
+  font-variant-numeric: tabular-nums lining-nums;
 }
 
 .mj-pivot-row-header,
 .mj-pivot-col-header,
 .mj-pivot-metric-sub {
-  padding: 8px 12px;
+  padding: 6px 10px;
+  line-height: 17px;
   background: var(--mj-bg-surface-card);
   color: var(--mj-text-secondary);
   border-bottom: 1px solid var(--mj-border-default);
@@ -222,9 +229,15 @@
   text-align: left;
   font-weight: 600;
   position: sticky;
-  top: 0;
-  z-index: 3;
   white-space: nowrap;
+}
+
+.mj-pivot-group-start {
+  border-left: 1px solid var(--mj-border-default);
+}
+
+.mj-pivot-total-group-start {
+  border-left-color: var(--mj-border-strong);
 }
 
 .mj-pivot-col-header,
@@ -232,8 +245,12 @@
   text-align: right;
 }
 
+.mj-pivot-col-header[colspan] {
+  text-align: center;
+}
+
 .mj-pivot-col-header[data-mj-pivot-col-tone] {
-  box-shadow: inset 0 -2px 0 var(--mj-pivot-tone-color, transparent);
+  box-shadow: inset 0 -2px 0 var(--mj-pivot-tone-color, var(--mj-border-default));
 }
 
 .mj-pivot-col-header-inner {
@@ -252,37 +269,10 @@
   flex-shrink: 0;
 }
 
-.mj-pivot-sticky-left {
-  position: sticky;
-  left: 0;
-  z-index: 2;
-}
-
-.mj-pivot-sticky-corner {
-  z-index: 5;
-}
-
-.mj-pivot-sticky-right {
-  position: sticky;
-  right: 0;
-  z-index: 2;
-  border-left: 1px solid var(--mj-border-default);
-}
-
-thead .mj-pivot-sticky-right {
-  z-index: 4;
-}
-
-.mj-pivot-sticky-footer {
-  position: sticky;
-  bottom: 0;
-  z-index: 3;
-}
-
 /* ── Row Labels & Multi-Level Hierarchy ───────────────────────────────────── */
 
 .mj-pivot-row-label {
-  padding: 8px 12px;
+  padding: 6px 10px;
   background: var(--mj-bg-surface);
   color: var(--mj-text-primary);
   border-bottom: 1px solid var(--mj-border-subtle);
@@ -292,11 +282,8 @@ thead .mj-pivot-sticky-right {
   white-space: nowrap;
 }
 
-.mj-pivot-subtotal-row .mj-pivot-row-label,
-.mj-pivot-subtotal-row .mj-pivot-cell,
-.mj-pivot-subtotal-row .mj-pivot-row-total {
-  background: var(--mj-display-pivot-subtotal-bg, var(--mj-bg-surface-card));
-  font-weight: 600;
+.mj-pivot-row:not([data-depth='0']) .mj-pivot-row-label:not(.mj-pivot-row-label--subtotal) {
+  color: var(--mj-text-secondary);
 }
 
 .mj-pivot-hierarchy-cell {
@@ -339,17 +326,19 @@ thead .mj-pivot-sticky-right {
 .mj-pivot-col-total,
 .mj-pivot-grand-total-cell {
   position: relative;
-  padding: 8px 12px;
+  z-index: 1;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--mj-border-subtle);
   border-right: 1px solid var(--mj-border-subtle);
   text-align: right;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums lining-nums;
   color: var(--mj-text-primary);
   white-space: nowrap;
 }
 
 .mj-pivot-cell {
   cursor: pointer;
+  background: var(--mj-bg-surface);
   transition: outline-color var(--mj-display-transition-ms, 160ms) ease,
               background-color var(--mj-display-transition-ms, 160ms) ease;
 }
@@ -365,13 +354,13 @@ thead .mj-pivot-sticky-right {
 [data-theme='dark'] .mj-pivot-cell--heatmap {
   background: color-mix(
     in srgb,
-    var(--mj-pivot-tone-color, var(--mj-brand-primary)) calc(var(--mj-pivot-heat-pct, 14%) + 6%),
+    var(--mj-pivot-tone-color, var(--mj-brand-primary)) calc(var(--mj-pivot-heat-pct, 14%) + 2%),
     var(--mj-bg-surface)
   );
 }
 
 .mj-pivot-cell:hover {
-  outline: 1px solid color-mix(in srgb, var(--mj-pivot-tone-color, var(--mj-brand-primary)) 65%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--mj-pivot-tone-color, var(--mj-brand-primary)) 65%, var(--mj-bg-surface));
   outline-offset: -1px;
 }
 
@@ -405,20 +394,18 @@ thead .mj-pivot-sticky-right {
 
 .mj-pivot-databar-bg {
   position: absolute;
-  top: 4px;
-  bottom: 4px;
+  top: 5px;
+  bottom: 5px;
   left: 4px;
   max-width: calc(100% - 8px);
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--mj-pivot-tone-color, var(--mj-brand-primary)) 22%, transparent);
-  border-right: 2px solid color-mix(in srgb, var(--mj-pivot-tone-color, var(--mj-brand-primary)) 68%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--mj-pivot-tone-color, var(--mj-brand-primary)) 13%, var(--mj-bg-surface));
   pointer-events: none;
   z-index: 0;
 }
 
 [data-theme='dark'] .mj-pivot-databar-bg {
-  background: color-mix(in srgb, var(--mj-pivot-tone-color, var(--mj-brand-primary)) 28%, transparent);
-  border-right-color: color-mix(in srgb, var(--mj-pivot-tone-color, var(--mj-brand-primary)) 78%, transparent);
+  background: color-mix(in srgb, var(--mj-pivot-tone-color, var(--mj-brand-primary)) 16%, var(--mj-bg-surface));
 }
 
 .mj-pivot-table .mj-sr-only {
@@ -436,11 +423,7 @@ thead .mj-pivot-sticky-right {
 /* ── Row Total & Sticky Grand Total Footer ────────────────────────────────── */
 
 .mj-pivot-total-header,
-.mj-pivot-row-total,
-.mj-pivot-col-total,
-.mj-pivot-grand-total-row,
-.mj-pivot-grand-total-label,
-.mj-pivot-grand-total-cell {
+.mj-pivot-row-total {
   background: var(--mj-bg-surface-sunken);
   font-weight: 600;
 }
@@ -448,10 +431,56 @@ thead .mj-pivot-sticky-right {
 .mj-pivot-grand-total-row th,
 .mj-pivot-grand-total-row td {
   border-top: 2px solid var(--mj-border-strong);
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+  color: var(--mj-text-primary);
+  font-weight: 700;
 }
 
-.mj-pivot-grand-total-cell {
-  color: var(--mj-brand-primary);
+.mj-pivot-table .mj-pivot-cell--negative {
+  color: var(--mj-status-error-text, var(--mj-status-error));
+}
+
+.mj-pivot-subtotal-row .mj-pivot-row-label,
+.mj-pivot-subtotal-row .mj-pivot-cell,
+.mj-pivot-subtotal-row .mj-pivot-row-total {
+  background: var(--mj-display-pivot-subtotal-bg, var(--mj-bg-surface-card));
+  border-top: 1px solid var(--mj-border-default);
+  font-weight: 700;
+}
+
+/* Apply stacking after cell styles so row totals retain their sticky position. */
+.mj-pivot-table .mj-pivot-sticky-left {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+}
+
+.mj-pivot-table .mj-pivot-sticky-right {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+}
+
+.mj-pivot-sticky-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+}
+
+.mj-pivot-table thead tr:first-child th {
+  top: 0;
+  z-index: 5;
+}
+
+/* Fallback: 17px line + 12px vertical padding + 1px divider. */
+.mj-pivot-table thead tr:nth-child(2) th {
+  top: var(--mj-pivot-head-row1-h, 30px);
+  z-index: 4;
+}
+
+.mj-pivot-table thead tr:first-child .mj-pivot-sticky-corner,
+.mj-pivot-table thead tr:first-child .mj-pivot-sticky-right {
+  z-index: 6;
 }
 
 /* ── Compact Card Mode & Narrow Container Query ───────────────────────────── */
@@ -460,8 +489,10 @@ thead .mj-pivot-sticky-right {
   font-size: 12px;
 }
 
-.mj-pivot-shell--compact .mj-pivot-row-header,
-.mj-pivot-shell--compact .mj-pivot-col-header,
+.mj-pivot-shell--compact thead th {
+  padding-inline: 8px;
+}
+
 .mj-pivot-shell--compact .mj-pivot-row-label,
 .mj-pivot-shell--compact .mj-pivot-cell,
 .mj-pivot-shell--compact .mj-pivot-row-total,
@@ -470,22 +501,38 @@ thead .mj-pivot-sticky-right {
   padding: 5px 8px;
 }
 
-@container mj-pivot-shell (max-width: 420px) {
+@container mj-pivot-shell (max-width: 640px) {
   .mj-pivot-toolbar {
     padding: 6px 8px;
+    gap: 4px;
+    justify-content: flex-start;
+  }
+
+  /* Let controls share a line with the summary in narrow drawers. */
+  .mj-pivot-toolbar-right {
+    display: contents;
+  }
+
+  .mj-pivot-action-btn,
+  .mj-pivot-viz-btn {
+    font-size: 11px;
+    padding-inline: 6px;
   }
 
   .mj-pivot-table {
     font-size: 12px;
   }
 
-  .mj-pivot-row-header,
-  .mj-pivot-col-header,
+  .mj-pivot-table thead th {
+    padding-inline: 6px;
+    font-size: 11px;
+  }
+
   .mj-pivot-row-label,
   .mj-pivot-cell,
   .mj-pivot-row-total,
   .mj-pivot-col-total,
   .mj-pivot-grand-total-cell {
-    padding: 5px 8px;
+    padding: 5px 6px;
   }
 }
