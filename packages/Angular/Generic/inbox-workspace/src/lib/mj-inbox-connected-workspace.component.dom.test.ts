@@ -10,7 +10,9 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function createWorkspaceProvider(): IMetadataProvider {
+function createWorkspaceProvider(
+  routeOperation?: (key: string) => Promise<RemoteOpResult<unknown>>,
+): IMetadataProvider {
   return {
     Entities: [],
     EntityByName: () => undefined,
@@ -18,6 +20,9 @@ function createWorkspaceProvider(): IMetadataProvider {
     RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
     RunViews: vi.fn(async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }))),
     RouteOperation: vi.fn(async (key: string): Promise<RemoteOpResult<unknown>> => {
+      if (routeOperation) {
+        return routeOperation(key);
+      }
       if (key === 'Inbox.ListThreads') {
         return {
           Success: true,
@@ -1807,7 +1812,7 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     fixture2.destroy();
   });
 
-  it('renders a compact cross-system conflict pill in center header that opens/focuses full cards in right Connected Records rail without duplicating cards', async () => {
+  it('renders Connected Records first with collapsed field-notes disclosure in right rail, compact center pill, and expands/focuses on click without duplicating cards', async () => {
     const conflicts = [
       {
         FieldKey: 'title_role',
@@ -1831,101 +1836,108 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
       },
     ];
 
-    const prov = {
-      CurrentUser: { ID: 'user-conflict-1', Name: 'Alice', Email: 'alice@meridian.example' },
-      Entities: [],
-      EntityByName: () => undefined,
-      RunView: vi.fn(async () => ({ Success: true, Results: [] })),
-      RouteOperation: vi.fn(async (key: string) => {
-        if (key === 'Inbox.ListChannelTypes') {
-          return { Success: true, ResultCode: 'SUCCESS', Output: { ChannelTypesJSON: '[]' } };
-        }
-        if (key === 'Inbox.ListAccounts') {
-          return {
-            Success: true,
-            ResultCode: 'SUCCESS',
-            Output: {
-              AccountsJSON: JSON.stringify([
-                { ID: 'acct-c1', DisplayName: 'Alice', AddressOrHandle: 'alice@meridian.example', IsActive: true },
-              ]),
-            },
-          };
-        }
-        if (key === 'Inbox.ListThreads') {
-          return {
-            Success: true,
-            ResultCode: 'SUCCESS',
-            Output: {
-              ThreadsJSON: JSON.stringify([
-                {
-                  ID: 'thr-c1',
-                  AccountID: 'acct-c1',
-                  Subject: 'Congress Operations',
-                  Snippet: 'Checking schedule',
-                  Status: 'Open',
-                  LastMessageAt: '2026-12-28T12:00:00.000Z',
-                  MessageCount: 1,
-                },
-              ]),
-              ThreadSummariesJSON: '[]',
-              TotalCount: 1,
-            },
-          };
-        }
-        if (key === 'Inbox.GetThread') {
-          return {
-            Success: true,
-            ResultCode: 'SUCCESS',
-            Output: {
-              Found: true,
-              ThreadJSON: JSON.stringify({
+    const prov = createWorkspaceProvider(async (key: string): Promise<RemoteOpResult<unknown>> => {
+      if (key === 'Inbox.ListChannelTypes') {
+        return { Success: true, ResultCode: 'SUCCESS', Output: { ChannelTypesJSON: '[]' } };
+      }
+      if (key === 'Inbox.ListAccounts') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            AccountsJSON: JSON.stringify([
+              { ID: 'acct-c1', DisplayName: 'Alice', AddressOrHandle: 'alice@meridian.example', IsActive: true },
+            ]),
+          },
+        };
+      }
+      if (key === 'Inbox.ListThreads') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            ThreadsJSON: JSON.stringify([
+              {
                 ID: 'thr-c1',
                 AccountID: 'acct-c1',
                 Subject: 'Congress Operations',
+                Snippet: 'Checking schedule',
                 Status: 'Open',
                 LastMessageAt: '2026-12-28T12:00:00.000Z',
                 MessageCount: 1,
-              }),
-              MessagesJSON: JSON.stringify([
-                {
-                  ID: 'msg-c1',
-                  ThreadID: 'thr-c1',
-                  Direction: 'Inbound',
-                  MessageKind: 'Original',
-                  SenderName: 'Claire Moreau',
-                  SenderAddress: 'claire@congress.org',
-                  BodyPlainText: 'Please confirm congress keynote times.',
-                  OutboxState: 'None',
-                },
-              ]),
-              LinksJSON: '[]',
-              ReanchoredLinksJSON: '[]',
-              FrontDoorContextJSON: JSON.stringify({
+              },
+            ]),
+            ThreadSummariesJSON: '[]',
+            TotalCount: 1,
+          },
+        };
+      }
+      if (key === 'Inbox.GetThread') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: 'thr-c1',
+              AccountID: 'acct-c1',
+              Subject: 'Congress Operations',
+              Status: 'Open',
+              LastMessageAt: '2026-12-28T12:00:00.000Z',
+              MessageCount: 1,
+            }),
+            MessagesJSON: JSON.stringify([
+              {
+                ID: 'msg-c1',
                 ThreadID: 'thr-c1',
-                SenderFactStrip: {
-                  EntityID: 'e-people',
-                  EntityName: 'People',
-                  RecordID: 'p-1',
-                  DisplayName: 'Claire Moreau',
-                  SenderAddress: 'claire@congress.org',
-                  VerificationState: 'Matched',
-                  Facts: [],
-                  SummaryLine: 'Claire Moreau · People',
-                },
-                SenderDisambiguation: null,
-                Discrepancies: conflicts,
-                VerifiedRecords: [],
-                EvaluatedAt: '2026-12-28T12:00:00.000Z',
-              }),
-            },
-          };
-        }
-        if (key === 'Inbox.GetAgentSlotContributions') {
-          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '[]' } };
-        }
-        return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
-      }),
-    } as unknown as IMetadataProvider;
+                Direction: 'Inbound',
+                MessageKind: 'Original',
+                SenderName: 'Claire Moreau',
+                SenderAddress: 'claire@congress.org',
+                BodyPlainText: 'Please confirm congress keynote times.',
+                OutboxState: 'None',
+              },
+            ]),
+            LinksJSON: JSON.stringify([
+              {
+                ID: 'lnk-claire',
+                ThreadID: 'thr-c1',
+                MessageID: 'msg-c1',
+                TargetEntityID: 'e-people',
+                TargetEntity: 'People',
+                TargetRecordID: 'p-1',
+                TargetDisplayName: 'Claire Moreau',
+                TextQuoteAnchorJSON: null,
+                Confidence: 0.99,
+                State: 'Confirmed',
+              },
+            ]),
+            ReanchoredLinksJSON: '[]',
+            FrontDoorContextJSON: JSON.stringify({
+              ThreadID: 'thr-c1',
+              SenderFactStrip: {
+                EntityID: 'e-people',
+                EntityName: 'People',
+                RecordID: 'p-1',
+                DisplayName: 'Claire Moreau',
+                SenderAddress: 'claire@congress.org',
+                VerificationState: 'Matched',
+                Facts: [],
+                SummaryLine: 'Claire Moreau · People',
+              },
+              SenderDisambiguation: null,
+              Discrepancies: conflicts,
+              VerifiedRecords: [],
+              EvaluatedAt: '2026-12-28T12:00:00.000Z',
+            }),
+          },
+        };
+      }
+      if (key === 'Inbox.GetAgentSlotContributions') {
+        return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '[]' } };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+    });
 
     const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
       imports: [MJInboxConnectedWorkspaceComponent],
@@ -1948,12 +1960,25 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     const pill = centerPane?.querySelector<HTMLButtonElement>('[data-testid="inbox-discrepancy-pill"]');
     expect(pill?.textContent).toBe('2 cross-system conflicts');
 
-    // Right rail holds both full detailed amber discrepancy cards
-    const railDiscrepancies = inspectorPane?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
-    expect(railDiscrepancies?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(2);
-    expect(railDiscrepancies?.textContent).toContain('Director of Congress Operations');
+    // Right rail renders Connected Records cards FIRST, followed by collapsed "2 field notes" disclosure!
+    const recordList = inspectorPane?.querySelector<HTMLElement>('.mj-inbox-record-list');
+    const disclosure = inspectorPane?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies-disclosure"]');
+    expect(recordList).not.toBeNull();
+    expect(disclosure).not.toBeNull();
+    expect(Boolean(recordList!.compareDocumentPosition(disclosure!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    const railToggle = inspectorPane?.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-discrepancies-toggle"]');
+    expect(railToggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(railToggle?.textContent).toBe('2 field notes');
+    expect(inspectorPane?.querySelector('[data-testid="inbox-rail-discrepancies"]')).toBeNull();
 
-    // Collapse the right rail, then click the compact center pill -> right rail re-opens & focuses discrepancies!
+    // Expanding the disclosure directly shows both full amber discrepancy cards
+    railToggle!.click();
+    const expandedRail = inspectorPane?.querySelector<HTMLElement>('[data-testid="inbox-rail-discrepancies"]');
+    expect(expandedRail?.querySelectorAll('.mj-inbox-discrepancy-badge')).toHaveLength(2);
+    expect(expandedRail?.textContent).toContain('Director of Congress Operations');
+
+    // Collapse the disclosure and the right rail, then click the compact center pill -> re-opens rail, expands & focuses discrepancies!
+    inspectorPane?.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-discrepancies-toggle"]')?.click();
     const collapseBtn = inspectorPane?.querySelector<HTMLButtonElement>('[data-testid="inbox-collapse-inspector"]');
     expect(collapseBtn).not.toBeNull();
     collapseBtn!.click();

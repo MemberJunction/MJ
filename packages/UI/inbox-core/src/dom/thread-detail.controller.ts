@@ -76,6 +76,7 @@ import {
   FormatAttachmentSize,
   FormatCleanQuotedText,
   FormatDiscrepancyConflictCountLabel,
+  FormatDiscrepancyFieldNoteLabel,
   CreateInboxIconButton,
   FormatFriendlyThreadSourceLabel,
   FormatShortTime,
@@ -230,7 +231,10 @@ export class MJInboxThreadDetailController {
   private lastRenderedThreadId: string | null = null;
   private lastDetailRenderFingerprint: string | null = null;
   private lastInspectorHost: HTMLElement | null = null;
-  private pendingFocusRailDiscrepancies = false;
+  private railDiscrepanciesExpanded = false;
+  private pendingFocusDiscrepanciesThreadId: string | null = null;
+  private pendingFocusCancelCleanup: (() => void) | null = null;
+  private readonly railDiscrepanciesPanelId = `mj-inbox-rail-discrepancies-${Math.random().toString(36).slice(2, 9)}`;
   private themeObserver: MutationObserver | null = null;
 
   constructor(options: InboxThreadDetailControllerOptions) {
@@ -329,7 +333,8 @@ export class MJInboxThreadDetailController {
       this.tagInputDraft = '';
       this.isSavingTags = false;
       this.openMessageActionsMenuId = null;
-      this.pendingFocusRailDiscrepancies = false;
+      this.railDiscrepanciesExpanded = false;
+      this.clearPendingDiscrepancyFocus();
       this.clearPerMessageOffersCache();
       this.actionPopoverCtrl?.Close(true);
       this.optimisticReactionsByMsgId.clear();
@@ -406,6 +411,7 @@ export class MJInboxThreadDetailController {
       this.openMessageActionsMenuId ?? '',
       this.loadingMessageOffersId ?? '',
       this.messageOffersByMsgId.size,
+      this.railDiscrepanciesExpanded,
       isDarkTheme,
     ]);
   }
@@ -437,6 +443,10 @@ export class MJInboxThreadDetailController {
     // Clear cached FrontDoorContext, TriageProvenance, and inline preloaded link previews immediately so
     // withdrawn facts/discrepancies/reasoning vanish before fresh server re-verification completes (R1-H20, R2-H10).
     if (thread) {
+      if (!recordKey) {
+        this.railDiscrepanciesExpanded = false;
+        this.clearPendingDiscrepancyFocus();
+      }
       const nextThread: InboxThreadModel = {
         ...thread,
         ...(!recordKey ? { FrontDoorContext: null, TriageProvenance: null } : {}),
@@ -552,14 +562,18 @@ export class MJInboxThreadDetailController {
     wrapper.appendChild(this.buildMessagesSection(doc, thread));
     this.contentHostEl.appendChild(wrapper);
     if (!this.options.InspectorHost) this.renderInspector(doc, thread, records);
-    if (this.pendingFocusRailDiscrepancies && !this.options.InspectorCollapsed) {
-      this.pendingFocusRailDiscrepancies = false;
-      this.focusRailDiscrepanciesElement();
-    }
 
     this.previewHost?.ReconcileActiveTrigger(this.links);
     if (scrollEl) {
       scrollEl.scrollTop = threadChanged ? 0 : prevScrollTop;
+    }
+    if (
+      this.pendingFocusDiscrepanciesThreadId &&
+      !this.options.InspectorCollapsed &&
+      InboxIdsEqual(thread.ID, this.pendingFocusDiscrepanciesThreadId)
+    ) {
+      this.clearPendingDiscrepancyFocus();
+      this.focusRailDiscrepanciesElement();
     }
   }
 
@@ -578,7 +592,8 @@ export class MJInboxThreadDetailController {
     this.actionPopoverHost?.remove();
     this.actionPopoverHost = null;
     this.openMessageActionsMenuId = null;
-    this.pendingFocusRailDiscrepancies = false;
+    this.railDiscrepanciesExpanded = false;
+    this.clearPendingDiscrepancyFocus();
     this.clearPerMessageOffersCache();
     this.listeners.Clear();
     this.discardingMessageIds.clear();
@@ -629,7 +644,10 @@ export class MJInboxThreadDetailController {
     const button = CreateBtn(doc, 'mj-inbox-btn-subtle mj-inbox-record-toggle', 'Records', 'inbox-toggle-inspector');
     button.appendChild(CreateEl(doc, 'span', 'mj-inbox-pill', String(count)));
     button.setAttribute('aria-expanded', String(!this.options.InspectorCollapsed));
-    this.listeners.Add(button, 'click', () => this.toggleInspector(!this.options.InspectorCollapsed));
+    this.listeners.Add(button, 'click', () => {
+      this.clearPendingDiscrepancyFocus();
+      this.toggleInspector(!this.options.InspectorCollapsed);
+    });
     return button;
   }
 
@@ -661,13 +679,12 @@ export class MJInboxThreadDetailController {
     head.append(CreateEl(doc, 'h3', undefined, 'Connected Records'), CreateEl(doc, 'span', 'mj-inbox-pill', String(links.length)));
     if (thread) head.appendChild(this.buildAttach(doc, thread, false));
     const close = CreateInboxIconButton(doc, 'fa-solid fa-xmark', 'Close connected records', 'inbox-collapse-inspector');
-    this.listeners.Add(close, 'click', () => this.toggleInspector(true));
+    this.listeners.Add(close, 'click', () => {
+      this.clearPendingDiscrepancyFocus();
+      this.toggleInspector(true);
+    });
     section.appendChild(head);
     head.appendChild(close);
-    const railDiscrepancies = thread?.FrontDoorContext?.Discrepancies ?? [];
-    if (railDiscrepancies.length > 0 && !this.options.InspectorCollapsed) {
-      section.appendChild(this.buildDiscrepancyBadges(doc, railDiscrepancies, 'inbox-rail-discrepancies'));
-    }
     if (!links.length) {
       const empty = CreateEl(doc, 'div', 'mj-inbox-record-empty');
       empty.append(CreateEl(doc, 'i', 'fa-solid fa-link'), CreateEl(doc, 'span', undefined,
@@ -680,6 +697,10 @@ export class MJInboxThreadDetailController {
         cardsWrap.appendChild(this.records.BuildCard(doc, group.Primary, group.Secondary));
       }
       section.appendChild(cardsWrap);
+    }
+    const railDiscrepancies = thread?.FrontDoorContext?.Discrepancies ?? [];
+    if (railDiscrepancies.length > 0 && !this.options.InspectorCollapsed) {
+      section.appendChild(this.buildRailDiscrepancyDisclosure(doc, railDiscrepancies));
     }
     const offers = this.options.MessageActionOffers ?? [];
     if (thread && !this.options.InspectorCollapsed && offers.length > 0) {
@@ -1424,16 +1445,97 @@ export class MJInboxThreadDetailController {
     return pill;
   }
 
+  private buildRailDiscrepancyDisclosure(
+    doc: Document,
+    discrepancies: ReadonlyArray<InboxCrossSystemDiscrepancyModel>,
+  ): HTMLElement {
+    const disclosure = CreateEl(doc, 'div', 'mj-inbox-rail-discrepancies-disclosure');
+    disclosure.dataset['testid'] = 'inbox-rail-discrepancies-disclosure';
+
+    const label = FormatDiscrepancyFieldNoteLabel(discrepancies.length);
+    const toggle = CreateBtn(
+      doc,
+      'mj-inbox-rail-discrepancies-toggle',
+      '',
+      'inbox-rail-discrepancies-toggle',
+    );
+    toggle.setAttribute('aria-expanded', String(this.railDiscrepanciesExpanded));
+    toggle.setAttribute('aria-controls', this.railDiscrepanciesPanelId);
+    toggle.setAttribute(
+      'aria-label',
+      `${label} — ${this.railDiscrepanciesExpanded ? 'collapse' : 'expand'} cross-system discrepancies`,
+    );
+
+    const warnIcon = CreateEl(doc, 'i', 'fa-solid fa-triangle-exclamation');
+    warnIcon.setAttribute('aria-hidden', 'true');
+    const text = CreateEl(doc, 'span', 'mj-inbox-rail-discrepancies-toggle-label', label);
+    const caret = CreateEl(
+      doc,
+      'i',
+      this.railDiscrepanciesExpanded
+        ? 'fa-solid fa-caret-down mj-inbox-rail-discrepancies-toggle-caret'
+        : 'fa-solid fa-caret-right mj-inbox-rail-discrepancies-toggle-caret',
+    );
+    caret.setAttribute('aria-hidden', 'true');
+
+    toggle.append(warnIcon, text, caret);
+    this.listeners.Add(toggle, 'click', () => {
+      this.clearPendingDiscrepancyFocus();
+      this.railDiscrepanciesExpanded = !this.railDiscrepanciesExpanded;
+      this.Render();
+    });
+    disclosure.appendChild(toggle);
+
+    if (this.railDiscrepanciesExpanded) {
+      const badges = this.buildDiscrepancyBadges(doc, discrepancies, 'inbox-rail-discrepancies');
+      badges.id = this.railDiscrepanciesPanelId;
+      disclosure.appendChild(badges);
+    }
+    return disclosure;
+  }
+
+  private armPendingDiscrepancyFocus(threadId: string): void {
+    this.clearPendingDiscrepancyFocus();
+    this.pendingFocusDiscrepanciesThreadId = threadId;
+    const doc = this.container?.ownerDocument;
+    if (!doc) return;
+    const onFocusMove = (): void => {
+      this.clearPendingDiscrepancyFocus();
+    };
+    doc.addEventListener('focusin', onFocusMove, { once: true });
+    this.pendingFocusCancelCleanup = () => {
+      doc.removeEventListener('focusin', onFocusMove);
+    };
+  }
+
+  private clearPendingDiscrepancyFocus(): void {
+    this.pendingFocusDiscrepanciesThreadId = null;
+    if (this.pendingFocusCancelCleanup) {
+      this.pendingFocusCancelCleanup();
+      this.pendingFocusCancelCleanup = null;
+    }
+  }
+
   private openAndFocusRailDiscrepancies(): void {
+    const originatingThreadId = this.options.Thread?.ID ?? null;
+    if (!originatingThreadId) return;
+    const needsExpandDisclosure = !this.railDiscrepanciesExpanded;
+    this.railDiscrepanciesExpanded = true;
     if (this.options.InspectorCollapsed) {
       this.toggleInspector(false);
-      if (this.options.InspectorCollapsed) {
-        // Host opens the inspector asynchronously; focus once Render() runs uncollapsed.
-        this.pendingFocusRailDiscrepancies = true;
+      if (this.isDestroyed || !InboxIdsEqual(this.options.Thread?.ID, originatingThreadId)) {
+        this.clearPendingDiscrepancyFocus();
         return;
       }
+      if (this.options.InspectorCollapsed) {
+        // Host opens the inspector asynchronously; focus once Render() runs uncollapsed for this thread.
+        this.armPendingDiscrepancyFocus(originatingThreadId);
+        return;
+      }
+    } else if (needsExpandDisclosure) {
+      this.Render();
     }
-    this.pendingFocusRailDiscrepancies = false;
+    this.clearPendingDiscrepancyFocus();
     this.focusRailDiscrepanciesElement();
   }
 

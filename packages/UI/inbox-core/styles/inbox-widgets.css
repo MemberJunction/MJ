@@ -3996,6 +3996,49 @@
   opacity: 0.75;
 }
 
+.mj-inbox-rail-discrepancies-disclosure {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mj-inbox-rail-discrepancies-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--mj-inbox-radius-sm);
+  border: 1px solid var(--mj-inbox-warning-border);
+  background: var(--mj-inbox-warning-soft);
+  color: var(--mj-inbox-warning);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--mj-inbox-transition-ms) ease,
+    border-color var(--mj-inbox-transition-ms) ease;
+}
+
+.mj-inbox-rail-discrepancies-toggle:hover {
+  background: color-mix(in srgb, var(--mj-status-warning) 18%, var(--mj-bg-surface));
+  border-color: var(--mj-status-warning);
+}
+
+.mj-inbox-rail-discrepancies-toggle:focus-visible {
+  outline: 2px solid var(--mj-inbox-border-focus);
+  outline-offset: 2px;
+}
+
+.mj-inbox-rail-discrepancies-toggle-caret {
+  margin-left: auto;
+  font-size: 10px;
+  opacity: 0.8;
+}
+
 .mj-inbox-discrepancies {
   display: flex;
   flex-direction: column;
@@ -4007,6 +4050,7 @@
 
 .mj-inbox-records .mj-inbox-discrepancies {
   margin-top: 0;
+  margin-bottom: 0;
 }
 
 .mj-inbox-discrepancies:focus {
