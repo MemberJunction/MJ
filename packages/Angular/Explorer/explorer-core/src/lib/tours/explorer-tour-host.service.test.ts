@@ -3,6 +3,7 @@ import { BehaviorSubject, Observable, Subject } from 'rxjs';
 import {
   MemoryProgressStore,
   TourSession,
+  TourTriggerCoordinator,
   type ITourAnchorDomBridge,
   type TourDefinition,
   type TourResolvedAnchorInfo,
@@ -1918,6 +1919,52 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
         expect(host.IsPreferencesLoaded()).toBe(false);
         resolveColdConfig();
         await vi.waitFor(() => expect(host.IsPreferencesLoaded()).toBe(true));
+
+        // 4. Silent CurrentUser switch during active eval drops queued signal for previous user
+        const evalSpy = vi.spyOn(TourTriggerCoordinator.prototype, 'EvaluateForContext');
+        const hostSignal = new ExplorerTourHost();
+        try {
+          mocks.mockTourEngine.GetTours.mockResolvedValue([makeOfferTour('sig.tour', 'Offer')]);
+          mocks.mockUserInfoEngine.Loaded = true;
+          mocks.mockUserInfoEngine.GetSetting.mockReturnValue(
+            JSON.stringify({ OffersEnabled: true, PreferredGuideMode: 'Visual', ShowBeacons: true }),
+          );
+          attachStubHost(hostSignal);
+          void hostSignal.EvaluateProactiveTriggers({ SignalKey: 'userA.only' });
+          Object.assign(md, { CurrentUser: { ID: 'user-3', UserRoles: [] } });
+          await new Promise((r) => setTimeout(r, 20));
+          expect(evalSpy.mock.calls.map(([args]) => args.SignalKey)).not.toContain('userA.only');
+        } finally {
+          evalSpy.mockRestore();
+          hostSignal.ngOnDestroy();
+        }
+
+        // 5. Failed beacon opt-in rollback clears any pending beacon shown during in-flight write
+        const hostRollback = new ExplorerTourHost();
+        const rbState: { offer: TourPendingOffer | null } = { offer: null };
+        const rbSub = hostRollback.PendingOffer$.subscribe((o) => (rbState.offer = o));
+        try {
+          mocks.mockTourEngine.GetTours.mockResolvedValue([makeOfferTour('hint.tour', 'Beacon')]);
+          mocks.mockUserInfoEngine.Loaded = true;
+          mocks.mockUserInfoEngine.GetSetting.mockReturnValue(
+            JSON.stringify({ OffersEnabled: true, PreferredGuideMode: 'Visual', ShowBeacons: false }),
+          );
+          let failBeaconOptIn!: () => void;
+          mocks.mockUserInfoEngine.SetSetting.mockImplementationOnce(
+            () =>
+              new Promise<boolean>((resolve) => {
+                failBeaconOptIn = () => resolve(false);
+              }),
+          );
+          hostRollback.SavePreferences({ OffersEnabled: true, PreferredGuideMode: 'Visual', ShowBeacons: true });
+          attachStubHost(hostRollback);
+          await vi.waitFor(() => expect(rbState.offer?.Delivery).toBe('Beacon'));
+          failBeaconOptIn();
+          await vi.waitFor(() => expect(rbState.offer).toBeNull());
+        } finally {
+          rbSub.unsubscribe();
+          hostRollback.ngOnDestroy();
+        }
       } finally {
         Object.assign(md, { CurrentUser: originalUser });
         host.ngOnDestroy();

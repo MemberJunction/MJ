@@ -770,6 +770,17 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
 
       const prefs = this.GetPreferences();
       this.preferencesSubject.next(prefs);
+      if (
+        !this.IsPreferencesLoaded() ||
+        this.providerToUse !== md ||
+        (md.CurrentUser?.ID ?? '').trim().toLowerCase() !== initialUserId ||
+        !this.tourHostComponent ||
+        this.isTourInProgress() ||
+        this.pendingOfferSubject.getValue() !== null
+      ) {
+        return;
+      }
+      const effectivePrefs = this.GetPreferences();
 
       const match = this.triggerCoordinator.EvaluateForContext({
         Tours: tours,
@@ -777,7 +788,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
         Location: location,
         Principal: this.Principal,
         Runs: runs,
-        Preferences: prefs,
+        Preferences: effectivePrefs,
         ActiveSessionStatus: this.activeSessionViewSubject.getValue()?.Status ?? null,
         SignalKey: extra?.SignalKey,
         SignalPayload: extra?.SignalPayload,
@@ -806,6 +817,9 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       });
     } finally {
       this.evaluatingProactiveTriggers = false;
+      if (this.syncActiveContext()) {
+        this.preferencesSubject.next(this.readCurrentContextPreferences());
+      }
       const queued = this.pendingProactiveEvalArgs;
       if (queued !== undefined) {
         this.pendingProactiveEvalArgs = undefined;
@@ -2124,7 +2138,9 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
   ): void {
     const removed = this.deletePendingPrefCacheIfSeq(provider, userId, writeSeq);
     if (removed && emitOnActive && this.isActivePrefContext(provider, userId)) {
-      this.preferencesSubject.next(this.GetPreferences());
+      const currentPrefs = this.GetPreferences();
+      this.clearSuppressedPendingOffer(currentPrefs);
+      this.preferencesSubject.next(currentPrefs);
     }
   }
 
