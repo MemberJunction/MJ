@@ -1,8 +1,13 @@
-// Types, Schemas & Contracts
+// Types, Schemas & Contracts (L2 MJ-aware generic viewing core)
+// Note: For L3 source-bound data sources (EntityViewDataSource, SavedQueryDataSource, RuntimeDataSource),
+// import from '@memberjunction/viewing-core/datasources'.
 export * from './types/view-metadata.types.js';
 export * from './types/view-config-schemas.js';
 
-// View-Type Registry Core
+// IMJDatasetSchema & 3 Canonical Schema Adapters (Entity, Query, Runtime) + FLS-safe Smart Defaults
+export * from './schema/index.js';
+
+// View-Type Registry Core (13-modality schema-driven evaluation)
 export * from './registry/view-type-registry.core.js';
 
 // Filter Pill Adapter & PR #7481 AST Shapes
@@ -11,8 +16,13 @@ export * from './filters/filter-pill.adapter.js';
 // Query Planner
 export * from './query/viewer-query-planner.js';
 
-// Inline & Bulk Grid Edit Session
+// Inline & Bulk Grid Edit Session (+ Entity.BulkUpdateField Remote Operation Contract)
+export * from './editing/bulk-update.operation.js';
 export * from './editing/grid-edit-session.util.js';
+export * from './editing/bulk-edit-auth-policy.js';
+export * from './editing/bulk-execute-field-rules.operation.js';
+export * from './editing/bulk-edit-suggest-rules.operation.js';
+export * from './editing/bulk-edit-session.core.js';
 
 // Workspace Draft State & Layout Preferences
 export * from './workspace/workspace-preferences.js';
@@ -41,3 +51,11 @@ export * from './projections/grid-formatting.engine.js';
 export * from './projections/tag-cloud.engine.js';
 export * from './projections/cluster-geometry.util.js';
 export * from './projections/spatial-filter.util.js';
+
+// Master-Detail Inbound Relationship Discovery, Saved Views & Form Contribution Driver Contracts
+export * from './relationships/inbound-relationships.js';
+export * from './relationships/saved-view-detail.helper.js';
+export * from './contracts/form-detail-contribution.contracts.js';
+
+// Bidirectional View <-> Query Interoperability Kernel (Grain Analyzer, Discovery, Binding Compilers)
+export * from './interoperability/index.js';

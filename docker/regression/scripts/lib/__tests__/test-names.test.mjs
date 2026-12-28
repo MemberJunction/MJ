@@ -4,7 +4,12 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { countTestNames, formatTestNames, parseTestNames } from '../test-names.cjs';
+import { countTestNames, formatTestNames, isRegressionTestFile, isStrictRegressionTestFile, parseTestNames, testIdOf } from '../test-names.cjs';
+import { readTestUserEmails } from '../../setup-per-test-users.cjs';
+import { ReadTests } from '../../../lanes/lib/files.mjs';
+import { ParseRefusals } from '../../../lanes/lib/classify.mjs';
+import { BrowserErrors } from '../../../lanes/lib/package.mjs';
+import { ReadReportData } from '../../../lanes/lib/report-html.mjs';
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
 const SCRIPTS_DIR = join(LIB_DIR, '../..');
@@ -308,5 +313,132 @@ exit 0
         expect(res.stderr).not.toContain('cannot contain a comma');
         const captured = execFileSync('cat', [capturedEnvFile], { encoding: 'utf8' });
         expect(captured).toBe(JSON.stringify([COMMA_TEST_A, PLAIN_TEST]));
+    });
+});
+
+describe('REG-MJ-#### test ID family support', () => {
+    let repo;
+
+    beforeEach(() => {
+        repo = mkdtempSync(join(tmpdir(), 'regression-reg-mj-'));
+        const testsDir = join(repo, 'metadata-optional/regression-test/tests/regression');
+        writeJson(join(testsDir, '.T001-login-smoke.json'), {
+            fields: {
+                Name: 'T001 - Login Smoke',
+                Tags: 'P0,regression',
+                InputDefinition: JSON.stringify({
+                    goal: 'Log in.',
+                    startUrl: 'http://localhost:4200',
+                    auth: { bindings: [{ domains: ['localhost'], method: { Type: 'APIKey', HeaderName: 'X-MJ-Dev-User', Key: 'cu-t001@regression.test' } }] },
+                }),
+                Configuration: {},
+            },
+        });
+        writeJson(join(testsDir, '.REG-MJ-0194-rubrics-app.json'), {
+            fields: {
+                Name: 'REG-MJ-0194 - Rubrics App Catalog Navigation',
+                Tags: 'P2,regression,rubrics',
+                InputDefinition: JSON.stringify({
+                    goal: 'Open Rubrics.',
+                    startUrl: 'http://localhost:4200/app/rubrics',
+                    auth: { bindings: [{ domains: ['localhost'], method: { Type: 'APIKey', HeaderName: 'X-MJ-Dev-User', Key: 'cu-reg-mj-0194@regression.test' } }] },
+                }),
+                Configuration: {},
+            },
+        });
+        writeJson(join(testsDir, '.mj-sync.json'), { entity: 'MJ: Tests' });
+    });
+
+    afterEach(() => {
+        rmSync(repo, { recursive: true, force: true });
+    });
+
+    it('matches both T### and REG-MJ-#### file names and prefixes', () => {
+        expect(isRegressionTestFile('.T001-login-smoke.json')).toBe(true);
+        expect(isRegressionTestFile('.REG-MJ-0194-rubrics-app.json')).toBe(true);
+        expect(isRegressionTestFile('.mj-sync.json')).toBe(false);
+        expect(isRegressionTestFile('.FOO-0001-other.json')).toBe(false);
+
+        expect(isStrictRegressionTestFile('.T001-login-smoke.json')).toBe(true);
+        expect(isStrictRegressionTestFile('.REG-MJ-0194-rubrics-app.json')).toBe(true);
+        expect(isStrictRegressionTestFile('.REG-MJ-12-short.json')).toBe(false);
+
+        expect(testIdOf('T171 - MJ Meet')).toBe('T171');
+        expect(testIdOf('REG-MJ-0194 - Rubrics App Catalog Navigation')).toBe('REG-MJ-0194');
+        expect(testIdOf('Other Test')).toBeNull();
+    });
+
+    it('provisions dev-login users for REG-MJ files in setup-per-test-users.cjs', () => {
+        const testsDir = join(repo, 'metadata-optional/regression-test/tests/regression');
+        expect(readTestUserEmails(testsDir)).toEqual([
+            'cu-reg-mj-0194@regression.test',
+            'cu-t001@regression.test',
+        ]);
+    });
+
+    it('includes REG-MJ files in lane discovery via ReadTests', () => {
+        const tests = ReadTests(repo);
+        expect(tests.map((t) => t.Name)).toEqual([
+            'REG-MJ-0194 - Rubrics App Catalog Navigation',
+            'T001 - Login Smoke',
+        ]);
+    });
+
+    it('parses REG-MJ refusal lines and browser diagnostic lines', () => {
+        const refusalLog = '[REG-MJ-0194] Not recording trace: step 2 coordinate click\n[T036] Not recording trace: step 4 drag\n';
+        expect(ParseRefusals(refusalLog)).toEqual({
+            'REG-MJ-0194': 'step 2 coordinate click',
+            T036: 'step 4 drag',
+        });
+
+        const browserLog = '[ComputerUseTestDriver] [REG-MJ-0194] Step 3 — browser diagnostics: console.error: boom\n';
+        expect(BrowserErrors(browserLog, 'REG-MJ-0194')).toEqual([
+            { step: 3, messages: ['console.error: boom'] },
+        ]);
+    });
+
+    it('resolves REG-MJ test numbers and failure packages in ReadReportData', () => {
+        const resultsRoot = join(repo, 'results');
+        const laneId = '20261223-0000-deadbeef';
+        writeJson(join(resultsRoot, 'next/collect.json'), {
+            Target: 'next',
+            Exit: 1,
+            Record: 'targets/next/run.json',
+            ScriptLaneRun: null,
+            LlmLaneRun: laneId,
+            RunDirs: [],
+            Missing: [],
+        });
+        writeJson(join(resultsRoot, 'next/targets/next/run.json'), {
+            Target: 'next',
+            Ref: 'origin/next',
+            Commit: 'deadbeef',
+            LlmLaneExit: 1,
+        });
+        writeJson(join(resultsRoot, 'next/lanes', laneId, 'llm-lane.json'), {
+            runId: laneId,
+            commit: 'deadbeef',
+            appVersion: '6.3.0',
+            newScript: [],
+            scriptKept: [],
+            passedNoScript: [],
+            staleScript: [],
+            passedOnRetry: [],
+            failedTwice: [{ name: 'REG-MJ-0194 - Rubrics App Catalog Navigation', reason: 'failed' }],
+            notRun: [],
+        });
+        writeJson(join(resultsRoot, 'next/lanes', laneId, 'failures/REG-MJ-0194/test.json'), {
+            name: 'REG-MJ-0194 - Rubrics App Catalog Navigation',
+            number: 'REG-MJ-0194',
+            goal: 'Open Rubrics.',
+            startUrl: 'http://localhost:4200/app/rubrics',
+            criteria: ['Rubrics loads'],
+            tags: ['P2', 'regression'],
+        });
+
+        const data = ReadReportData(resultsRoot, 'REG-MJ Report');
+        expect(data.Targets[0].Failures[0].Number).toBe('REG-MJ-0194');
+        expect(data.Targets[0].Failures[0].Goal).toBe('Open Rubrics.');
+        expect(data.Targets[0].AllTests[0].Number).toBe('REG-MJ-0194');
     });
 });

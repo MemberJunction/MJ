@@ -56,14 +56,17 @@ function makeMockEntity(): EntityInfo {
 
 describe('Views v2 L0 viewing-core engines & schemas', () => {
   describe('Typed View Config Schemas & Validation', () => {
-    it('exports schemas for all 10 built-in view types', () => {
-      expect(BUILT_IN_VIEW_TYPE_NAMES).toHaveLength(10);
+    it('exports schemas for all 13 built-in view types', () => {
+      expect(BUILT_IN_VIEW_TYPE_NAMES).toHaveLength(13);
       for (const name of BUILT_IN_VIEW_TYPE_NAMES) {
         expect(VIEW_TYPE_CONFIG_SCHEMAS[name]).toBeDefined();
         expect(VIEW_TYPE_CONFIG_SCHEMAS[name].DriverClass).toBe(`${name}ViewType`);
       }
       expect(NormalizeBuiltInViewTypeName('tag_cloud')).toBe('TagCloud');
       expect(NormalizeBuiltInViewTypeName('ChartViewType')).toBe('Chart');
+      expect(NormalizeBuiltInViewTypeName('gantt')).toBe('Gantt');
+      expect(NormalizeBuiltInViewTypeName('graph')).toBe('Graph');
+      expect(NormalizeBuiltInViewTypeName('hierarchy')).toBe('Hierarchy');
       expect(NormalizeBuiltInViewTypeName('unknown-type')).toBeNull();
     });
 

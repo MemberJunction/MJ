@@ -97,3 +97,22 @@ describe('traceUrlMatches precision (review #3)', () => {
         expect(TraceUrlMatches('http://localhost:4200/app', 'http://localhost:4200/other?x=1')).toBe(false);
     });
 });
+
+describe('timestamped draft URL guards', () => {
+    const route = 'http://localhost:4200/app/archiving/Configuration';
+    it.each(['?policy=', '/'])('matches raw and normalized draft keys after %s', separator => {
+        const recorded = route + separator + 'new-1798328369664';
+        const current = route + separator + 'new-1798332960212';
+        const pattern = NormalizeTraceUrl(recorded);
+        expect(NormalizeTraceUrl(pattern)).toBe(pattern);
+        expect(TraceUrlMatches(recorded, current)).toBe(true);
+        expect(TraceUrlMatches(pattern, current)).toBe(true);
+        expect(TraceUrlMatches(recorded.slice(route.indexOf('/app')), current)).toBe(true);
+    });
+
+    it.each(['?policy=new-123', '?policy=renew-1798328369664', '?policy=new-1798328369664-old',
+        '?new-1798328369664=policy', '/new-1798328369664-old', '?policy=1798328369664'])(
+        'preserves non-draft components in %s', suffix => {
+            expect(TraceUrlMatches(route + suffix, route + suffix.replace('3', '4'))).toBe(false);
+        });
+});

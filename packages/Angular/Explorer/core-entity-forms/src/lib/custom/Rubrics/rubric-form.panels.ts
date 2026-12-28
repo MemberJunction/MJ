@@ -21,6 +21,7 @@ function host(panel: BaseFormPanel<MJRubricEntity>): MJRubricFormComponentExtend
         contributionKey: 'rubric-author',
         inclusion: 'Primary',
         leadsWhenUnsaved: true,
+        detailEligible: false,
     },
 })
 @Component({
@@ -52,6 +53,7 @@ export class RubricAuthorPanel extends BaseFormPanel<MJRubricEntity> {
         sortKey: 90,
         contributionKey: 'rubric-diff',
         inclusion: 'Primary',
+        detailEligible: false,
     },
 })
 @Component({
@@ -80,6 +82,7 @@ export class RubricDiffPanel extends BaseFormPanel<MJRubricEntity> {
         sortKey: 80,
         contributionKey: 'rubric-publish',
         inclusion: 'Primary',
+        detailEligible: false,
     },
 })
 @Component({
@@ -117,6 +120,7 @@ export class RubricPublishPanel extends BaseFormPanel<MJRubricEntity> {
         sortKey: 95,
         contributionKey: 'rubric-versions',
         inclusion: 'Primary',
+        detailEligible: false,
     },
 })
 @Component({

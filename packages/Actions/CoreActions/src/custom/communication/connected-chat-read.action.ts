@@ -131,6 +131,13 @@ export class ListConnectedChatChannelsAction extends BaseAction {
             { Name: 'ConnectedProviders', Value: result.ConnectedProviders, Type: 'Output' },
             { Name: 'Warnings', Value: result.Warnings, Type: 'Output' },
         ];
+        if (result.ActionableCommand) {
+            outputParams.push({
+                Name: 'ActionableCommandJSON',
+                Value: JSON.stringify(result.ActionableCommand),
+                Type: 'Output',
+            });
+        }
 
         return {
             Success: result.Success,
@@ -198,6 +205,13 @@ export class ReadConnectedChatMessagesAction extends BaseAction {
             { Name: 'MessageCount', Value: result.Messages.length, Type: 'Output' },
             { Name: 'UntrustedContentEnvelope', Value: result.UntrustedContentEnvelope, Type: 'Output' },
         ];
+        if (result.ActionableCommand) {
+            outputParams.push({
+                Name: 'ActionableCommandJSON',
+                Value: JSON.stringify(result.ActionableCommand),
+                Type: 'Output',
+            });
+        }
 
         return {
             Success: result.Success,

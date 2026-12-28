@@ -158,7 +158,7 @@
         } @else {
             @for (evt of FilteredEvents; track TrackBySeq($index, evt)) {
                 <div class="em-row" [class.em-row--expanded]="evt.expanded">
-                    <div class="em-row-head" (click)="ToggleRow(evt)">
+                    <div class="em-row-head" data-testid="event-monitor-row-toggle" (click)="ToggleRow(evt)">
                         <i class="em-row-chev fa-solid fa-chevron-right"
                            [class.em-row-chev--down]="evt.expanded"></i>
                         <span class="em-row-time">{{ evt.timestamp | date:'HH:mm:ss.SSS' }}</span>

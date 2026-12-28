@@ -2,7 +2,7 @@ import { Type } from '@angular/core';
 import { EntityInfo, IMetadataProvider } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseViewTypeDescriptor } from '../view-type.contracts';
-import { CalendarViewRendererComponent } from '../renderers/calendar-view-renderer.component';
+import { CalendarDataRendererComponent } from '@memberjunction/ng-data-viewer';
 import { CalendarViewPropSheetComponent } from '../renderers/calendar-view-prop-sheet.component';
 import { IsCalendarDateField } from '@memberjunction/viewing-core';
 
@@ -19,7 +19,7 @@ export class CalendarViewType extends BaseViewTypeDescriptor {
   readonly Name = 'CalendarViewType';
   readonly DisplayName = 'Calendar';
   readonly Icon = 'fa-solid fa-calendar-days';
-  readonly RendererComponent: Type<unknown> = CalendarViewRendererComponent;
+  readonly RendererComponent: Type<unknown> = CalendarDataRendererComponent;
   override readonly PropSheetComponent: Type<unknown> = CalendarViewPropSheetComponent;
 
   override IsAvailableFor(entity: EntityInfo, _provider?: IMetadataProvider): boolean {

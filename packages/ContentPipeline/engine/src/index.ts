@@ -21,6 +21,7 @@ export * from './ContentFetcher.js';
 export * from './ContentMediaLoader.js';
 export * from './MediaClipHelper.js';
 export * from './ContentPipelineDeleteMarker.js';
+export * from './ExtractPIIOptionsResolver.js';
 export * from './ExtractorCascade.js';
 export * from './PipelineStageRegistration.js';
 export * from './ContentPipelineStartup.js';

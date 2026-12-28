@@ -83,6 +83,9 @@ export const MUTATING_ARTIFACT_TOOL_NAMES: ReadonlySet<string> = new Set([
     'release_lock',
     'propose_suggestion',
     'review_suggestion',
+    // WorkflowToolLibrary
+    'add_step', 'update_step', 'remove_step', 'connect_steps', 'update_path', 'remove_path',
+    'set_trigger', 'remove_trigger', 'set_mapping', 'set_fixture', 'set_agent_fields',
     // WhiteboardToolLibrary
     'upsert_nodes',
     'UpsertNodes',
@@ -167,7 +170,10 @@ export type ArtifactAgentPresencePhase = 'enter' | 'working' | 'settled' | 'exit
  */
 export interface ArtifactAgentTargetLocation {
     /** Viewer domain for deterministic coordinate mapping. */
-    Domain: 'spreadsheet' | 'document' | 'slides' | 'whiteboard' | 'generic';
+    Domain: 'spreadsheet' | 'document' | 'slides' | 'whiteboard' | 'workflow' | 'generic';
+    StepID?: string;
+    PathID?: string;
+    Field?: string;
     /** Spreadsheet target worksheet ID. */
     SheetID?: string;
     /** Spreadsheet target worksheet display name. */
@@ -277,6 +283,7 @@ export function ResolvePresenceDomain(artifactTypeName: string | undefined): Art
     if (normalized === 'presentation' || normalized === 'slides' || normalized === 'slide deck') {
         return 'slides';
     }
+    if (normalized === 'workflow') return 'workflow';
     if (normalized === 'whiteboard' || normalized === 'whiteboard diagram') {
         return 'whiteboard';
     }
@@ -304,6 +311,12 @@ export function ExtractAgentTargetLocation(
             return extractSlideDeckLocation(input, contentStr, toolData);
         case 'document':
             return extractDocumentLocation(toolName, input, contentStr, toolData);
+        case 'workflow': {
+            const text = (v: ArtifactJsonValue | undefined) => typeof v === 'string' ? v : undefined;
+            const changed = input.Changes && typeof input.Changes === 'object' ? Object.keys(input.Changes)[0] : undefined;
+            return { Domain: 'workflow', StepID: text(input.StepID ?? input.stepId), PathID: text(input.PathID ?? input.pathId),
+                Field: text(input.Field ?? input.field) ?? changed };
+        }
         case 'whiteboard':
             return { Domain: 'whiteboard' };
         default:

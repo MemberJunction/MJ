@@ -3,9 +3,11 @@
  * and write the text of the script PR. No file access happens here.
  */
 
+import { TEST_ID_PATTERN } from '../../scripts/lib/test-names.cjs';
+
 const NO_RESULT = 'no result for this test';
 const NO_REFUSAL_REASON = 'no script was recorded; the log gives no reason';
-const REFUSAL_LINE = /\[(T\d+)\] Not recording trace: (.*)$/gm;
+const REFUSAL_LINE = new RegExp(`\\[(${TEST_ID_PATTERN})\\] Not recording trace: (.*)$`, 'gm');
 
 function testNumber(name) {
     return name.split(' ')[0];

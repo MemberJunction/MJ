@@ -240,7 +240,7 @@ export class ISAEntityResolver {
             }
 
             const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-            const entityInfo = provider.Entities.find(e => e.Name === EntityName);
+            const entityInfo = provider.EntityByName(EntityName);
 
             if (!entityInfo) {
                 return {
@@ -345,7 +345,7 @@ export class ISAEntityResolver {
             }
 
             const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-            const entityInfo = provider.Entities.find(e => e.Name === EntityName);
+            const entityInfo = provider.EntityByName(EntityName);
 
             if (!entityInfo) {
                 return {

@@ -24,6 +24,7 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
             [Logos]="State.EffectiveLogos"
             [Theme]="State.Theme"
             [DisplayName]="State.EffectiveDisplayName"
+            [BrandSlug]="State.BrandConfig?.slug ?? null"
             Size="lg"
           ></mj-desktop-brand-logo>
           <div>
@@ -82,7 +83,7 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
         }
 
         <div class="mj-connect-section">
-          <label class="mj-connect-label" for="mj-desk-server-url">Workspace or MJAPI Server URL</label>
+          <label class="mj-connect-label" for="mj-desk-server-url">Workspace or API Server URL</label>
           <div class="mj-connect-url-stack">
             <input
               id="mj-desk-server-url"
@@ -152,53 +153,55 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
           </div>
         }
 
-        <div class="mj-connect-section">
-          <span class="mj-connect-label">Local Development Authentication</span>
-          <div class="mj-connect-dev-row">
-            <input
-              type="email"
-              class="mj-connect-input"
-              [value]="DevEmailDraft"
-              (input)="OnDevEmailInput($event)"
-              placeholder="Optional dev email (alex@example.com)"
-              data-testid="desktop-dev-email-input"
-            />
-            <button
-              type="button"
-              class="mj-connect-btn mj-connect-btn-primary"
-              [disabled]="State.ConnectionStatus === 'connecting'"
-              data-testid="desktop-local-dev-signin-btn"
-              (click)="LocalDevSignInRequested.emit({ ServerUrl: ServerUrlDraft, Email: DevEmailDraft })"
-            >
-              <i class="fa-solid fa-bolt" aria-hidden="true"></i>
-              <span>Local Dev Sign In</span>
-            </button>
+        @if (State.AllowDevAuth) {
+          <div class="mj-connect-section" data-testid="desktop-local-dev-auth-section">
+            <span class="mj-connect-label">Local Development Authentication</span>
+            <div class="mj-connect-dev-row">
+              <input
+                type="email"
+                class="mj-connect-input"
+                [value]="DevEmailDraft"
+                (input)="OnDevEmailInput($event)"
+                placeholder="Optional dev email (alex@example.com)"
+                data-testid="desktop-dev-email-input"
+              />
+              <button
+                type="button"
+                class="mj-connect-btn mj-connect-btn-primary"
+                [disabled]="State.ConnectionStatus === 'connecting'"
+                data-testid="desktop-local-dev-signin-btn"
+                (click)="LocalDevSignInRequested.emit({ ServerUrl: ServerUrlDraft, Email: DevEmailDraft })"
+              >
+                <i class="fa-solid fa-bolt" aria-hidden="true"></i>
+                <span>Local Dev Sign In</span>
+              </button>
+            </div>
           </div>
-        </div>
 
-        <details class="mj-connect-advanced">
-          <summary class="mj-connect-advanced-summary">Advanced: Direct Bearer Token (Encrypted via OS Keychain)</summary>
-          <div class="mj-connect-advanced-body">
-            <input
-              type="password"
-              class="mj-connect-input"
-              [value]="BearerTokenDraft"
-              (input)="OnBearerTokenInput($event)"
-              placeholder="Paste JWT bearer token..."
-              data-testid="desktop-bearer-token-input"
-            />
-            <button
-              type="button"
-              class="mj-connect-btn mj-connect-btn-primary"
-              [disabled]="State.ConnectionStatus === 'connecting'"
-              data-testid="desktop-bearer-connect-btn"
-              (click)="BearerSignInRequested.emit({ ServerUrl: ServerUrlDraft, Token: BearerTokenDraft })"
-            >
-              <i class="fa-solid fa-key" aria-hidden="true"></i>
-              <span>Save to Keychain &amp; Connect</span>
-            </button>
-          </div>
-        </details>
+          <details class="mj-connect-advanced" data-testid="desktop-direct-bearer-section">
+            <summary class="mj-connect-advanced-summary">Advanced: Direct Bearer Token (Encrypted via OS Keychain)</summary>
+            <div class="mj-connect-advanced-body">
+              <input
+                type="password"
+                class="mj-connect-input"
+                [value]="BearerTokenDraft"
+                (input)="OnBearerTokenInput($event)"
+                placeholder="Paste JWT bearer token..."
+                data-testid="desktop-bearer-token-input"
+              />
+              <button
+                type="button"
+                class="mj-connect-btn mj-connect-btn-primary"
+                [disabled]="State.ConnectionStatus === 'connecting'"
+                data-testid="desktop-bearer-connect-btn"
+                (click)="BearerSignInRequested.emit({ ServerUrl: ServerUrlDraft, Token: BearerTokenDraft })"
+              >
+                <i class="fa-solid fa-key" aria-hidden="true"></i>
+                <span>Save to Keychain &amp; Connect</span>
+              </button>
+            </div>
+          </details>
+        }
 
         <footer class="mj-connect-footer">
           <span class="mj-connect-security-note" data-testid="desktop-keychain-status">

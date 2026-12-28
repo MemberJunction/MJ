@@ -32,6 +32,7 @@
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/realtime-runtime": "6.3.0-edge.7",
     "@memberjunction/theme-engine": "6.3.0-edge.7",
+    "psl": "^1.15.0",
     "rxjs": "^7.8.2"
   },
   "devDependencies": {

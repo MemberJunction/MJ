@@ -33,13 +33,17 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@memberjunction/aiengine', () => ({ AIEngine: { Instance: mocks.engine } }));
-vi.mock('@memberjunction/ai-prompts', () => ({
-    AIPromptRunner: class {
-        public ExecutePrompt(params: AIPromptParams): Promise<FakeRunResult> {
-            return mocks.execute(params);
-        }
-    },
-}));
+vi.mock('@memberjunction/ai-prompts', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/ai-prompts')>();
+    return {
+        ...actual,
+        AIPromptRunner: class {
+            public ExecutePrompt(params: AIPromptParams): Promise<FakeRunResult> {
+                return mocks.execute(params);
+            }
+        },
+    };
+});
 
 import { ManagedPromptConceptSynthesizer } from '../../ManagedPromptConceptSynthesizer.js';
 

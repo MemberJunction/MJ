@@ -290,7 +290,7 @@ export class RealtimeWhiteboardChannel extends BaseRealtimeChannelClient<Realtim
   /** Output subscriptions on the bound surface (SceneDelta / AgentUndo / FocusModeChange). */
   private surfaceSubs: Subscription[] = [];
   /** Board-mutation subscription driving the debounced state-of-record save. */
-  private stateChangedSub: Subscription | null = null;
+  private stateChangedSub: { unsubscribe(): void } | null = null;
   /** Per-widget ambient-interaction note throttles (ItemID → window state). */
   private interactionThrottles = new KeyedNoteThrottle<WhiteboardWidgetInteractionEvent>(
     WHITEBOARD_INTERACTION_NOTE_THROTTLE_MS, (interaction) => this.sendInteractionNote(interaction));
@@ -302,7 +302,7 @@ export class RealtimeWhiteboardChannel extends BaseRealtimeChannelClient<Realtim
   /** The parsed `ChannelConfig` (defaults until {@link OnInitialize}). */
   private config: WhiteboardChannelConfig = { ...DEFAULT_WHITEBOARD_CHANNEL_CONFIG };
   /** Widget-state subscription driving the throttled save. */
-  private widgetStateSub: Subscription | null = null;
+  private widgetStateSub: { unsubscribe(): void } | null = null;
   /** Trailing timer of the widget-state save throttle, or null when idle. */
   private widgetStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
   /** When the widget-state path last requested a save (epoch ms). */

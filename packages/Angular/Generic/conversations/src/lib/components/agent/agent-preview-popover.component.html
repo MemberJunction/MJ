@@ -1,0 +1,130 @@
+@if (Visible && Summary) {
+  <div
+    #cardEl
+    class="mj-agent-preview-card"
+    data-testid="agent-preview-popover"
+    role="dialog"
+    [attr.aria-label]="'Agent preview: ' + DisplayName"
+    [ngStyle]="PopoverStyle"
+    (mouseenter)="OnCardMouseEnter()"
+    (mouseleave)="OnCardMouseLeave()"
+    (focusin)="OnCardFocusIn()"
+    (focusout)="OnCardFocusOut($event)">
+
+    <div class="mj-agent-preview-header">
+      <div class="mj-agent-preview-identity">
+        <div class="mj-agent-preview-avatar" [class.has-image]="EffectiveLogoURL !== null">
+          @if (EffectiveLogoURL; as logoUrl) {
+            <img
+              [src]="logoUrl"
+              [alt]="DisplayName"
+              class="mj-agent-preview-avatar-img"
+              (error)="OnAvatarImageError()" />
+          } @else {
+            <i [class]="Summary.IconClass" aria-hidden="true"></i>
+          }
+        </div>
+        <div class="mj-agent-preview-title-group">
+          <div class="mj-agent-preview-title-row">
+            <span class="mj-agent-preview-name" data-testid="agent-preview-name" [title]="DisplayName">
+              {{ DisplayName }}
+            </span>
+            @if (Summary.Status) {
+              <span
+                class="mj-agent-preview-status"
+                data-testid="agent-preview-status"
+                [ngClass]="StatusBadgeClass">
+                {{ Summary.Status }}
+              </span>
+            }
+          </div>
+          @if (Summary.Description) {
+            <p class="mj-agent-preview-description" data-testid="agent-preview-description" [title]="Summary.Description">
+              {{ Summary.Description }}
+            </p>
+          }
+        </div>
+      </div>
+    </div>
+
+    <div class="mj-agent-preview-section">
+      <div class="mj-agent-preview-section-header">
+        <span class="mj-agent-preview-section-title">Connected Accounts</span>
+        @if (!IsLoading && Summary.TotalAccountCount > 0) {
+          <span class="mj-agent-preview-section-count" data-testid="agent-preview-bound-count">
+            {{ Summary.BoundAccountCount }}/{{ Summary.TotalAccountCount }} bound
+          </span>
+        }
+      </div>
+
+      @if (IsLoading) {
+        <div class="mj-agent-preview-loading" data-testid="agent-preview-loading" role="status">
+          <i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i>
+          <span>Checking connected accounts…</span>
+        </div>
+      } @else if (LoadError) {
+        <div class="mj-agent-preview-error" role="alert">
+          <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+          <span>{{ LoadError }}</span>
+        </div>
+      } @else if (Summary.AccountBindings.length === 0) {
+        <div class="mj-agent-preview-empty" data-testid="agent-preview-empty-accounts">
+          <i class="fa-solid fa-plug-circle-minus" aria-hidden="true"></i>
+          <span>No connected accounts yet</span>
+        </div>
+      } @else {
+        <ul class="mj-agent-preview-bindings-list" data-testid="agent-preview-bindings-list">
+          @for (item of Summary.AccountBindings; track item.AccountID) {
+            <li
+              class="mj-agent-preview-binding-row"
+              data-testid="agent-preview-binding-row"
+              [attr.data-binding-status]="item.BindingStatus"
+              [title]="item.IdentitySummary">
+              <span class="mj-agent-preview-provider">
+                @if (item.LogoURL) {
+                  <img [src]="item.LogoURL" alt="" class="mj-agent-preview-provider-logo" />
+                } @else {
+                  <i [class]="item.IconClass + ' mj-agent-preview-provider-icon'" aria-hidden="true"></i>
+                }
+                <span class="mj-agent-preview-provider-name">{{ item.ProviderName }}</span>
+                @if (item.AccountLabel) {
+                  <span class="mj-agent-preview-account-label">· {{ item.AccountLabel }}</span>
+                }
+              </span>
+              <span
+                class="mj-agent-preview-binding-pill"
+                [class.mj-agent-preview-binding-pill--bound]="item.BindingStatus === 'bound'"
+                [class.mj-agent-preview-binding-pill--paused]="item.BindingStatus === 'paused'"
+                [class.mj-agent-preview-binding-pill--unbound]="item.BindingStatus === 'not-bound'">
+                {{ item.StatusSummaryText }}
+              </span>
+            </li>
+          }
+        </ul>
+      }
+    </div>
+
+    <div class="mj-agent-preview-footer">
+      <button
+        mjButton
+        variant="primary"
+        size="sm"
+        type="button"
+        data-testid="agent-preview-configure-bindings-btn"
+        (click)="OnConfigureBindingsClick($event)">
+        <i class="fa-solid fa-plug" aria-hidden="true"></i>
+        <span>Configure Bindings</span>
+      </button>
+      <button
+        mjButton
+        variant="outline"
+        size="sm"
+        type="button"
+        data-testid="agent-preview-open-agent-btn"
+        (click)="OnOpenAgentClick($event)">
+        <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+        <span>Agent Settings</span>
+      </button>
+    </div>
+  </div>
+}

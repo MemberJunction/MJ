@@ -223,7 +223,12 @@ export class AgentPromptCatalogAndNarrowingHelper {
             const baseAgentEntity = agent.BaseAgentID
                 ? engine.Agents.find((a) => UUIDsEqual(a.ID, agent.BaseAgentID))
                 : undefined;
-            const agentBaseAgentName = baseAgentEntity?.Name ?? '';
+            // Base agents fall back to agent.Name so required template params referenced inside
+            // `{% if agentIsDerivedInstance %}` blocks remain non-empty; derived instances whose
+            // base record is unavailable use a neutral fallback instead of claiming self-derivation.
+            const agentBaseAgentName = agentIsDerivedInstance
+                ? (baseAgentEntity?.Name || 'base agent')
+                : agent.Name;
             const effectiveAgentName = agentIsDerivedInstance
                 ? agent.Name
                 : cachedUserPolicy?.DisplayNameOverride?.trim() || agent.Name;
@@ -282,10 +287,13 @@ export class AgentPromptCatalogAndNarrowingHelper {
 
             const result: AgentContextData & Record<string, unknown> = {
                 ...contextData,
+                // Always supply a non-empty agentBaseAgentName (falling back to agent.Name on base agents) because
+                // MJTemplateEntityExtended.ValidateTemplateInput treats '' as missing for required params referenced
+                // inside `{% if agentIsDerivedInstance %}` blocks (e.g. Chief of Staff - System Prompt).
+                agentBaseAgentName,
                 ...(agentIsDerivedInstance
                     ? {
                           agentIsDerivedInstance: true,
-                          agentBaseAgentName,
                           agentInstanceID: agent.ID,
                       }
                     : {}),

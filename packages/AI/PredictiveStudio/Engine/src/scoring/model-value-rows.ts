@@ -4,7 +4,7 @@
  * The two shapes one scored record takes: the {@link ScoredRow} of C6 (built from the sidecar's prediction) and the
  * `Source = 'Model'` Feature Value it is stored as (§5.8.1's mapping: `ValueNumeric` the adverse-class probability of a
  * classification or the point prediction of a regression, `ValueText` the predicted class, `ValueJSON`
- * `{ Probabilities, Drivers, Interval }` with the members the problem type has, `Confidence` the predicted class's
+ * `{ Probabilities, Quantiles, Drivers, Interval }` with the members the problem type has, `Confidence` the predicted class's
  * probability). Model version, artifact hash and feature-schema hash are read through the row's model and run, never
  * copied onto it.
  */
@@ -50,7 +50,11 @@ export class ModelValueRows {
     }
     const drivers = row.drivers.items.map((d) => ({ ...d }));
     if (row.output.kind === 'value') {
-      const json = row.output.interval === null ? { Drivers: drivers } : { Drivers: drivers, Interval: [row.output.interval.lower, row.output.interval.upper] };
+      const json = {
+        Drivers: drivers,
+        Quantiles: row.output.quantiles,
+        Interval: row.output.interval === null ? undefined : [row.output.interval.lower, row.output.interval.upper],
+      };
       return { RecordID: row.recordId, Value: ModelValueRows.typed(row.output.point, null, json), Confidence: null, InTraining: row.inTraining };
     }
     const output = row.output;
@@ -91,6 +95,14 @@ export class ModelValueRows {
 
   /** The score output: a regression's point, or a classification's probability vector with its adverse probability. */
   private static output(prediction: Prediction, c: ScoredRowContext): ScoreOutput {
+    if (c.Task?.kind === 'quantile') {
+      // Python formats small levels with a different exponent spelling. Normalize numeric keys before storing.
+      const quantiles = Object.fromEntries(Object.entries(prediction.quantiles ?? {}).map(([tau, value]) => [String(Number(tau)), value]));
+      if (c.Task.quantiles.some((tau) => !Number.isFinite(quantiles[tau]))) {
+        throw new Error('ModelValueRows: a quantile prediction is missing a finite value for a declared level');
+      }
+      return { kind: 'value', point: prediction.score, interval: null, quantiles };
+    }
     if (c.ClassOrder === null || (c.Task !== null && c.Task.kind !== 'binary' && c.Task.kind !== 'multiclass')) {
       return { kind: 'value', point: prediction.score, interval: null };
     }

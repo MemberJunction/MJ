@@ -13,6 +13,7 @@ import { ZodBooleanWithTransforms as zodBooleanWithTransforms } from './zodConfi
 import { ArtifactGuestSharingEnabledDefault } from './magicLinkConfigUnits.js';
 import { ResolveServerRole, type ServerRole } from './serverRoleConfigUnits.js';
 import { NormalizeInviteOnlyUserHandling } from './auth/inviteOnlyPolicy.js';
+import { RegisterBulkEditPreviewTokenKeyMaterial } from './operations/bulkEditPreviewKeyMaterial.js';
 import { DEFAULT_ROUTE_RATE_LIMITS, type RouteRateLimitName } from './routeRateLimitConfigUnits.js';
 import {
   RegisterServerUserImpersonationConfig,
@@ -1402,6 +1403,7 @@ export const LimitsConfigSchema = z.object({
 const configInfoSchema = z.object({
   userHandling: userHandlingInfoSchema,
   userImpersonation: UserImpersonationConfigSchema.optional().default({}),
+  bulkEdit: z.object({ previewTokenSecret: z.string().optional().default(process.env.MJ_BULK_EDIT_PREVIEW_SECRET || '') }).optional().default({}),
   magicLink: magicLinkSchema.optional().default({}),
   devAuth: devAuthSchema.optional().default({}),
   widget: widgetSchema.optional().default({}),
@@ -1859,6 +1861,10 @@ export function LoadConfig() {
   // Register user impersonation configuration into the process-wide GlobalObjectStore slot so
   // resolvers and auth guards can inspect it without pulling full DB config validation into unit tests.
   RegisterServerUserImpersonationConfig(configParsing.data.userImpersonation);
+  RegisterBulkEditPreviewTokenKeyMaterial({
+    ConfiguredSecret: configParsing.data.bulkEdit?.previewTokenSecret,
+    FallbackKeyMaterial: configParsing.data.magicLink?.rsaPrivateKey || configParsing.data.apiKey || process.env.MJ_ENCRYPTION_KEY,
+  });
 
   return configParsing.data;
 }

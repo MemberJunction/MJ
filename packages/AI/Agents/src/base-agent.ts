@@ -34,6 +34,7 @@ import type {
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
+    AgentExecutionContext,
     CODE_FALLBACK_LIMITS,
     LimitsConfigResolver,
     Metadata,
@@ -42,6 +43,7 @@ import {
     type IMetadataProvider,
     type UserInfo,
 } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import type {
     ConversationBranchRow,
     MJAIAgentConfigurationEntity,
@@ -281,10 +283,23 @@ export class BaseAgent extends BaseAgentContextBase {
             this.helperCache.ResetForRun(plugins.length > 0 ? plugins : undefined);
             const runBody = (): Promise<ExecuteAgentResult<R>> =>
                 ServerOperationScopeManager.Instance.RunAsServerWork(() => this.executeRun<C, R>(params));
-            if (params.contextUser) {
-                return await RLSSessionContext.Instance.RunWithUser(params.contextUser, runBody);
+            const runWithUser = (): Promise<ExecuteAgentResult<R>> =>
+                params.contextUser
+                    ? RLSSessionContext.Instance.RunWithUser(params.contextUser, runBody)
+                    : runBody();
+            const agentCtx = AgentExecutionContext?.Instance;
+            if (params.agent?.ID && agentCtx) {
+                return await agentCtx.Run(
+                    {
+                        AgentID: params.agent.ID,
+                        AgentName: params.agent.Name ?? null,
+                        AgentRunID: params.parentRun?.ID ?? null,
+                        ContextUser: params.contextUser ?? null,
+                    },
+                    runWithUser,
+                );
             }
-            return await runBody();
+            return await runWithUser();
         } catch (error) {
             if (error instanceof AgentHelperResolutionError) {
                 return {
@@ -315,21 +330,51 @@ export class BaseAgent extends BaseAgentContextBase {
         contextUser?: UserInfo,
         options?: ExecuteSingleActionOptions
     ): Promise<ActionResult> {
-        return this.getActionsHelper().ExecuteSingleAction(
-            this.getRunContext(),
-            params,
-            action,
-            actionEntity,
-            contextUser,
-            options
-        );
+        const invoke = (): Promise<ActionResult> =>
+            this.getActionsHelper().ExecuteSingleAction(
+                this.getRunContext(),
+                params,
+                action,
+                actionEntity,
+                contextUser,
+                options
+            );
+        const agentId = params.agent?.ID;
+        const agentCtx = AgentExecutionContext?.Instance;
+        const activeAgentId = agentCtx?.ActiveAgentID ?? null;
+        if (agentId && agentCtx && (!activeAgentId || !UUIDsEqual(activeAgentId, agentId))) {
+            return agentCtx.Run(
+                {
+                    AgentID: agentId,
+                    AgentName: params.agent?.Name ?? null,
+                    AgentRunID: this._agentRun?.ID ?? null,
+                    ContextUser: contextUser ?? params.contextUser ?? null,
+                },
+                invoke,
+            );
+        }
+        return invoke();
     }
 
     /** Opens a raw bridged {@link IRealtimeSession} for voice/video transports. */
     public StartBridgeRealtimeSession(params: ExecuteAgentParams): Promise<IRealtimeSession> {
         const plugins = ResolveAgentHelperPluginsForRun(params.agent, params.helperPlugins);
         this.helperCache.ResetForRun(plugins.length > 0 ? plugins : undefined);
-        return this.getRealtimeHelper().StartBridgeRealtimeSession(this.getRunContext(), params);
+        const start = (): Promise<IRealtimeSession> =>
+            this.getRealtimeHelper().StartBridgeRealtimeSession(this.getRunContext(), params);
+        const agentCtx = AgentExecutionContext?.Instance;
+        if (params.agent?.ID && agentCtx) {
+            return agentCtx.Run(
+                {
+                    AgentID: params.agent.ID,
+                    AgentName: params.agent.Name ?? null,
+                    AgentRunID: this._agentRun?.ID ?? null,
+                    ContextUser: params.contextUser ?? null,
+                },
+                start,
+            );
+        }
+        return start();
     }
 
     /** Ends an active conversation-scoped skill (`MJ: Conversation Skills`). */

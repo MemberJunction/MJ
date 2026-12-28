@@ -36,6 +36,7 @@
     "@angular/forms": "^21.2.22"
   },
   "dependencies": {
+    "@memberjunction/record-preview-core": "6.3.0-edge.7",
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
@@ -58,12 +59,13 @@
     "rxjs": "^7.8.2",
     "@memberjunction/ui-primitives-core": "6.3.0-edge.7",
     "tslib": "^2.8.1",
-    "@memberjunction/viewing-core": "6.3.0-edge.7"
+    "@memberjunction/viewing-core": "6.3.0-edge.7",
+    "@memberjunction/forms-core": "6.3.0-edge.7"
   },
   "sideEffects": false,
   "repository": {
     "type": "git",
     "url": "https://github.com/MemberJunction/MJ"
   },
-  "mjUILayer": "widgets"
+  "mjUILayer": "L3A"
 }

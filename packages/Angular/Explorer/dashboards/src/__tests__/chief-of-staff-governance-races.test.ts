@@ -478,4 +478,56 @@ describe('ChiefOfStaffGovernanceComponent — generation token, agent mismatch g
 
         expect(canInstantiateMock).toHaveBeenCalledTimes(2);
     });
+
+    it('preserves explicit ?tab=connected-accounts and ?tab=governance deep-links over saved/default preferences on initial load and when already open', async () => {
+        const { component, internal } = createGovernanceHarness();
+        const governanceInternal = component as unknown as {
+            GetQueryParams: () => Record<string, string>;
+            OnPageInit: () => void;
+            OnDashboardPreferencesLoaded: (prefs: ReturnType<typeof ParseMyAgentsDashboardPreferences>) => void;
+            DashboardPrefs: ReturnType<typeof ParseMyAgentsDashboardPreferences>;
+            persistDashboardPreferences: ReturnType<typeof vi.fn>;
+            requestAgentSwitch: ReturnType<typeof vi.fn>;
+        };
+
+        governanceInternal.DashboardPrefs = ParseMyAgentsDashboardPreferences(null);
+        governanceInternal.persistDashboardPreferences = vi.fn();
+        governanceInternal.requestAgentSwitch = vi.fn().mockResolvedValue(true);
+
+        // 1. First open via 1-click chat CTA: ?agent=<AGENT_SF>&tab=connected-accounts
+        governanceInternal.GetQueryParams = () => ({
+            agent: AGENT_SF.ID,
+            tab: 'connected-accounts',
+        });
+        governanceInternal.OnPageInit();
+        expect(component.ActiveSubTab).toBe('connected-accounts');
+
+        // Preferences subsequently finish loading with default/saved 'activity' -> MUST NOT overwrite explicit deep-link tab
+        governanceInternal.OnDashboardPreferencesLoaded(
+            ParseMyAgentsDashboardPreferences(JSON.stringify({ activeAgentSubTab: 'activity' }))
+        );
+        expect(component.ActiveSubTab).toBe('connected-accounts');
+
+        // 2. Page already open on 'activity' -> deep-link arrives for ?agent=<AGENT_SF>&tab=governance
+        component.SetActiveSubTab('activity');
+        expect(component.ActiveSubTab).toBe('activity');
+
+        internal.OnQueryParamsChanged({ agent: AGENT_SF.ID, tab: 'governance' }, 'deeplink');
+        expect(component.ActiveSubTab).toBe('governance');
+        expect(governanceInternal.DashboardPrefs.activeAgentSubTab).toBe('governance');
+
+        // Simulated preference save-event reload from switching agent MUST keep 'governance'
+        governanceInternal.OnDashboardPreferencesLoaded(
+            ParseMyAgentsDashboardPreferences(JSON.stringify({ activeAgentSubTab: 'activity' }))
+        );
+        expect(component.ActiveSubTab).toBe('governance');
+
+        // 3. Manual user click on another tab clears the deep-link override so normal preference sync resumes
+        component.SetActiveSubTab('persona');
+        expect(component.ActiveSubTab).toBe('persona');
+        governanceInternal.OnDashboardPreferencesLoaded(
+            ParseMyAgentsDashboardPreferences(JSON.stringify({ activeAgentSubTab: 'activity' }))
+        );
+        expect(component.ActiveSubTab).toBe('activity');
+    });
 });

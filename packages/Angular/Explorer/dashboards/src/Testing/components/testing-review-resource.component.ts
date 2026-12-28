@@ -44,10 +44,10 @@ export class TestingReviewResourceComponent extends BaseResourceComponent implem
   }
 
   async GetResourceDisplayName(data: ResourceData): Promise<string> {
-    return 'Review';
+    return 'Review & Judges';
   }
 
   async GetResourceIconClass(data: ResourceData): Promise<string> {
-    return 'fa-solid fa-clipboard-check';
+    return 'fa-solid fa-scale-balanced';
   }
 }

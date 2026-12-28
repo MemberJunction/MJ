@@ -114,6 +114,7 @@ import {
     ValidateUserViewProperties,
     ResolveViewPropertyValues,
     BuildViewPropertyFilter,
+    AgentExecutionContext,
     ServerOperationScopeManager,
     NormalizeRunViewParameters,
     CollectListFilterIds,
@@ -212,6 +213,7 @@ import {
 } from './recordChangeSnapshot.js';
 import { NodeAsyncServerOperationScopeTracker } from './NodeAsyncServerOperationScopeTracker.js';
 import { NodeAsyncRLSIdentityTracker } from './NodeAsyncRLSIdentityTracker.js';
+import { NodeAsyncAgentExecutionContextTracker } from './NodeAsyncAgentExecutionContextTracker.js';
 import {
     ExecuteWithTransactionLocalRLSStampForProvider,
     PrepareSameBatchRLSStampForProvider,
@@ -238,6 +240,8 @@ import {
 ServerOperationScopeManager.Instance.SetTracker(new NodeAsyncServerOperationScopeTracker());
 // Install Node AsyncLocalStorage-backed request identity tracker for per-statement native RLS stamping.
 RLSSessionContext.Instance.SetTracker(new NodeAsyncRLSIdentityTracker());
+// Install Node AsyncLocalStorage-backed ambient agent execution tracker for entity-layer security guards.
+AgentExecutionContext.Instance.SetTracker(new NodeAsyncAgentExecutionContextTracker());
 import { EncryptionEngine, IsEncryptionKeyUnavailable, ReportEncryptionKeyUnavailable } from '@memberjunction/encryption';
 import { GeoCodeSyncService, GeocodeResult } from '@memberjunction/geo-core';
 
@@ -676,6 +680,16 @@ export function FormatSqlParameterTypesForError(parameters: unknown): string {
     return summaries
         .map(s => `${s.name}:${s.type}${s.byteLength !== undefined ? `(${s.byteLength}B)` : ''}`)
         .join(', ');
+}
+
+/**
+ * Formats the error message thrown when a caller-supplied `ExtraFilter` or `OrderBy`
+ * fails {@link DatabaseProviderBase.ValidateUserProvidedSQLClause}.
+ */
+export function FormatInvalidSQLClauseError(clauseType: 'ExtraFilter' | 'OrderBy', clause: string): string {
+    return clauseType === 'ExtraFilter'
+        ? `Invalid Extra Filter: ${clause}, contains one more for forbidden keywords`
+        : `Invalid Order By clause: ${clause}, contains one more for forbidden keywords`;
 }
 
 /** The run-time checks of a saved query for one user, and why the draft screen or relation gate refused it, if it did. */
@@ -6220,7 +6234,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // 2. ExtraFilter
             if (extraFilter.length > 0) {
                 if (!this.ValidateUserProvidedSQLClause(extraFilter))
-                    throw new Error(`Invalid Extra Filter: ${extraFilter}, contains one more for forbidden keywords`);
+                    throw new Error(FormatInvalidSQLClauseError('ExtraFilter', extraFilter));
                 whereSQL = bHasWhere ? `${whereSQL} AND (${extraFilter})` : `(${extraFilter})`;
                 bHasWhere = true;
             }
@@ -6463,11 +6477,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     viewSQL = logResult.executeViewSQL;
                     userViewRunID = logResult.runID;
                 } else if (orderBy.length > 0) {
-                    if (!usingKeyset && !orderByIsPkFallback && !this.ValidateUserProvidedSQLClause(orderBy)) throw new Error(`Invalid Order By clause: ${orderBy}, contains one more for forbidden keywords`);
+                    if (!usingKeyset && !orderByIsPkFallback && !this.ValidateUserProvidedSQLClause(orderBy)) throw new Error(FormatInvalidSQLClauseError('OrderBy', orderBy));
                     viewSQL += ` ORDER BY ${orderBy}`;
                 }
             } else if (orderBy.length > 0) {
-                if (!usingKeyset && !orderByIsPkFallback && !this.ValidateUserProvidedSQLClause(orderBy)) throw new Error(`Invalid Order By clause: ${orderBy}, contains one more for forbidden keywords`);
+                if (!usingKeyset && !orderByIsPkFallback && !this.ValidateUserProvidedSQLClause(orderBy)) throw new Error(FormatInvalidSQLClauseError('OrderBy', orderBy));
                 viewSQL += ` ORDER BY ${orderBy}`;
             }
 

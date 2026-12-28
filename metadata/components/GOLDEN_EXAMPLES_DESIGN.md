@@ -111,7 +111,7 @@ The 8 golden examples now demonstrate **THREE distinct patterns**:
 
 **Component Testing:**
 ```bash
-cd /Users/jordanfanapour/Documents/GitHub/MJ/packages/React/component-linter-tests
+cd <repo-root>/packages/React/component-linter-tests
 npm run test:fixture fixtures/valid-components/[component-name].json
 ```
 

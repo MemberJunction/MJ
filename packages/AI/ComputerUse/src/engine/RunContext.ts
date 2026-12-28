@@ -17,6 +17,7 @@
 import { RunComputerUseParams } from '../types/params.js';
 import { StepRecord, JudgeVerdict } from '../types/judge.js';
 import type { InteractiveElement } from '../types/browser.js';
+import type { BaseBrowserAdapter } from '../browser/BaseBrowserAdapter.js';
 import type { CheckpointLatch } from './verdict.js';
 import { SummarizeOlderSteps, DEFAULT_MAX_VERBATIM_STEPS } from './perception.js';
 import { DistillActionError } from './step-control.js';
@@ -69,6 +70,15 @@ export class RunContext {
 
     /** Run start timestamp (for total duration calculation) */
     public readonly StartTime: number;
+
+    /** Originating engine invocation token for cooperative cancellation isolation on reused engines. */
+    public RunToken?: number;
+
+    /** Originating AbortSignal bound to this specific run invocation. */
+    public AbortSignal?: AbortSignal;
+
+    /** Browser adapter bound at the start of this run invocation. */
+    public Adapter?: BaseBrowserAdapter;
 
     /**
      * Ring buffer of recent screenshots (base64 PNG strings).

@@ -197,7 +197,7 @@ packages/MJExplorer/
 | MJ UI Components | Grids, dropdowns, buttons, dialogs, inputs, navigation |
 | AG Grid | High-performance data grids |
 | Golden Layout | Flexible window management |
-| dhtmlx-gantt | Gantt chart visualization |
+| `@memberjunction/ng-gantt` | Pure MJ Gantt chart visualization |
 
 ## Scripts
 

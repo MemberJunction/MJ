@@ -73,6 +73,7 @@
   "dependencies": {
     "@inquirer/prompts": "^8.2.0",
     "@memberjunction/ai": "6.3.0-edge.7",
+    "@memberjunction/pii-protection": "6.3.0-edge.7",
     "@memberjunction/server-bootstrap-lite": "6.3.0-edge.7",
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",

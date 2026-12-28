@@ -1,0 +1,63 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench Calibration — 02 Clear Pass (Rerank Greeting)",
+    "Description": "Calibration gold-pass fixture: clear top-ranked user identity note; pairs decision-judge and llm-judge.",
+    "Status": "Active",
+    "Priority": 30,
+    "RepeatCount": 1,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:calibration",
+      "judge-calibration",
+      "ref:pass"
+    ],
+    "InputDefinition": {
+      "templateData": {
+        "query": "Good morning!",
+        "documents": "[0] User name is Maya and she prefers brief greetings.\n[1] Old archive index rebuild finished at 3am.",
+        "topK": 1
+      }
+    },
+    "ExpectedOutcomes": {
+      "referenceLabel": "pass",
+      "referenceScore": 1,
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Returns only a JSON array selecting index 0 as most relevant",
+          "weight": 1
+        }
+      ]
+    },
+    "Configuration": {
+      "promptId": "@lookup:MJ: AI Prompts.Name=Rerank Documents",
+      "maxExecutionTime": 60000,
+      "oracles": [
+        {
+          "type": "decision-judge",
+          "weight": 0.5,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        },
+        {
+          "type": "llm-judge",
+          "weight": 0.5,
+          "config": {
+            "passThreshold": 0.65
+          }
+        }
+      ],
+      "scoringWeights": {
+        "decision-judge": 0.5,
+        "llm-judge": 0.5
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "F850041E-4018-4016-803A-1DF4D39A8B7D"
+  }
+}

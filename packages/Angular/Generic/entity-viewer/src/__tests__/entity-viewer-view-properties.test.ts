@@ -104,6 +104,23 @@ describe('EntityViewerComponent with view properties', () => {
         expect(plain.calls[0][0].ViewID).toBeUndefined();
     });
 
+    it('reports empty, failed and rejected loads separately to the embedding host', async () => {
+        const { provider } = recordingProvider();
+        const viewer = makeViewer(fakeView(null), provider);
+        const events: string[] = [];
+        viewer.DataLoadStarted.subscribe(() => events.push('start'));
+        viewer.DataLoadError.subscribe(error => events.push(error.message));
+        viewer.DataLoaded.subscribe(event => events.push(`${event.loadedRowCount} rows`));
+        await viewer.LoadData();
+        viewer.Provider = recordingProvider(() => ({
+            Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ErrorMessage: 'Page failed', ExecutionTime: 0,
+        })).provider;
+        await viewer.LoadData();
+        viewer.Provider = recordingProvider(() => { throw new Error('Unavailable'); }).provider;
+        await viewer.LoadData();
+        expect(events).toEqual(['start', '0 rows', 'start', 'Page failed', 'start', 'Unavailable']);
+    });
+
     it('shows the server refusal for a view with properties', async () => {
         const refusal = 'View property "Chapter" is set by the server; a client value for it is refused.';
         const { provider } = recordingProvider(() => ({ Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ErrorMessage: refusal } as unknown as RunViewResult));

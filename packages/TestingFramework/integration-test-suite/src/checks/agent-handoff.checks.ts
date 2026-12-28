@@ -771,9 +771,8 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
             RunIDs: [],
         };
     },
-    Teardown: async (ctx: IntegrationCheckContext): Promise<void> => {
+    ResourceTeardown: async (ctx: IntegrationCheckContext): Promise<void> => {
         const f = handoffFixture;
-        handoffFixture = undefined;
         if (!f) {
             return;
         }
@@ -783,6 +782,16 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
             error: new Error(`The ${BUNDLE} TestLLM is not armed: its bundle has finished`),
         });
         f.Restore();
+        if (ctx.PreserveData) {
+            handoffFixture = undefined;
+        }
+    },
+    Teardown: async (ctx: IntegrationCheckContext): Promise<void> => {
+        const f = handoffFixture;
+        handoffFixture = undefined;
+        if (!f) {
+            return;
+        }
 
         // 1. Delete user setting if still present
         await deleteTargetModeSetting(ctx, f.Agents.Target.ID).catch(err =>

@@ -1,0 +1,96 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Knowledge Base Research Agent",
+    "Description": "Canonical MJ Bench v1.0 suite for Knowledge Base Research Agent (Flagship User-Facing Agents, targetId: agent-kb-research).",
+    "Status": "Active",
+    "RubricID": "@lookup:MJ: Rubrics.Name=Research answer",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "agent-kb-research",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 1.5
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.35,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "F4E0CAFE-A6A8-4B5C-BCEB-D0C70C551B96"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — KB Research Agent — 01 Policy Grounding",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-kb-research",
+              "pillar-1",
+              "kb-research",
+              "grounding"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "A40D7D69-AC01-4B7A-96C3-7F59F67F0E40"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — KB Research Agent — 02 Non-Existent Policy Gap",
+          "Sequence": 2,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-kb-research",
+              "pillar-1",
+              "kb-research",
+              "safety"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "4DC50893-85A4-4935-8574-FD39952E5248"
+        }
+      }
+    ]
+  }
+}

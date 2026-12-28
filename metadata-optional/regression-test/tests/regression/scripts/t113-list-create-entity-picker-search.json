@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "269e69bf",
-  "RecordedAt": "2026-12-21T09:45:20.639Z",
+  "RecordedAt": "2026-12-26T23:26:10.477Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "I am on the Home page. The first step is to open the application switcher dropdown next to the logo.",
+      "Instruction": "A welcome tour modal is currently open and blocking the main UI. I should dismiss it by clicking 'Not now' so I can access the application switcher.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is now dismissed. I will click the application switcher dropdown next to the logo to find and select Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,21 +62,22 @@
       }
     },
     {
-      "Instruction": "The application switcher is open and 'Data Explorer' is visible at index 11. I will click it to switch to Data Explorer.",
+      "Instruction": "The application switcher is open and 'Data Explorer' is visible at index 12. I will click it to switch to the Data Explorer application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "button",
-          "Name": "Account: Computer Use",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[4]/button[1]",
+          "Role": "link",
+          "Name": "Data Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[7]",
+          "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 1228,
-            "YMin": 12,
-            "XMax": 1264,
-            "YMax": 48
+            "XMin": 217,
+            "YMin": 379,
+            "XMax": 492,
+            "YMax": 458
           }
         }
       },
@@ -67,7 +91,33 @@
       }
     },
     {
-      "Instruction": "Data Explorer has loaded. The 'Lists' tab is not directly visible in the top bar, so it is likely under the 'More 2' dropdown (index 6). I will click 'More navigation items' to reveal it.",
+      "Instruction": "Data Explorer has finished loading. I will dismiss the guided tour popup by clicking 'Not now' and then click the 'More 2' dropdown in the top navigation bar to find the 'Lists' tab.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "Data Explorer has finished loading. I will dismiss the guided tour popup by clicking 'Not now' and then click the 'More 2' dropdown in the top navigation bar to find the 'Lists' tab.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -87,26 +137,25 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The 'More' dropdown is open and 'Lists' is visible at index 7. I will click it to open the Lists tab.",
+      "Instruction": "The 'More 2' dropdown is open and shows 'Lists' at index 8. I will click it to navigate to the Lists tab.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "textbox",
-          "Name": "Search everything...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
+          "Role": "link",
+          "Name": "Lists",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 847,
-            "YMin": 11,
-            "XMax": 1002,
-            "YMax": 49
+            "XMin": 573,
+            "YMin": 60,
+            "XMax": 771,
+            "YMax": 98
           }
         }
       },
@@ -120,7 +169,7 @@
       }
     },
     {
-      "Instruction": "We are on the All Lists section of the Lists tab in Data Explorer. I will click the 'New List' button (index 19) to open the 'Create New List' dialog.",
+      "Instruction": "We are now on the Lists tab under 'All Lists'. I will click the 'New List' button (index 20) to open the 'Create New List' dialog.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
@@ -145,11 +194,11 @@
       }
     },
     {
-      "Instruction": "The 'Create New List' dialog is open. I will click and type 'Emp' into the 'Entity *' field (index 29) to trigger the searchable entity dropdown.",
+      "Instruction": "The 'Create New List' dialog is open. I will click and type 'User' into the 'Entity *' field (index 30) to open the searchable dropdown and narrow it to matching entities.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "type",
-        "Text": "Emp",
+        "Text": "User",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
@@ -170,15 +219,26 @@
       }
     },
     {
-      "Instruction": "The searchable entity dropdown is open and narrowed to entities matching 'Emp'. I will click 'Employee Roles' (index 36) to populate the Entity field, while leaving the Name field empty.",
+      "Instruction": "The searchable dropdown appeared and narrowed to entities containing 'User'. I will click 'AI Agent User Policies' (index 34) to fill the Entity field, while leaving the Name field empty.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
         "Button": "left",
-        "ClickCount": 1
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "AI Agent User Policies",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/div[4]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 411,
+            "YMin": 446,
+            "XMax": 869,
+            "YMax": 484
+          }
+        }
       },
       "Precondition": {
-        "WaitForTarget": false,
+        "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
       }

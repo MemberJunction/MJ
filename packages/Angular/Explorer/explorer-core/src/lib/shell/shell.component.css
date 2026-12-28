@@ -927,6 +927,27 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
   text-align: center;
 }
 
+/* Compact desktop header below 1400px (e.g. 1280x720) so additional right-cluster
+   utility app icons (such as Inbox) never squeeze mj-app-nav into premature overflow. */
+@media (min-width: 769px) and (max-width: 1400px) {
+  .shell-header {
+    gap: var(--mj-space-3);
+  }
+
+  .header-actions {
+    gap: var(--mj-space-1-5);
+  }
+
+  .nav-bar-apps.left-of-user-menu {
+    margin-right: var(--mj-space-1);
+  }
+
+  .search-btn,
+  .shell-search-bar {
+    width: 196px;
+  }
+}
+
 /* Mobile Responsive Styles */
 @media (max-width: 768px) {
   .hamburger-btn {
@@ -1677,6 +1698,26 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
     font-size: var(--mj-text-xs);
     color: var(--mj-text-secondary);
     cursor: pointer;
+}
+.tours-pref-reset-link {
+    align-self: flex-start;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--mj-text-link);
+    font-size: var(--mj-text-xs);
+    font-weight: var(--mj-font-medium);
+    font-family: inherit;
+    cursor: pointer;
+}
+.tours-pref-reset-link:hover {
+    color: var(--mj-text-link-hover);
+    text-decoration: underline;
+}
+.tours-pref-reset-link:focus-visible {
+    outline: var(--mj-ring-width) solid var(--mj-focus-ring-color);
+    outline-offset: 2px;
+    border-radius: var(--mj-radius-sm);
 }
 .tours-pref-modes {
     display: flex;

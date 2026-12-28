@@ -39,6 +39,7 @@ import { TemplateParamDialogComponent } from "./Templates/template-param-dialog.
 import { TemplateParamsGridComponent } from "./Templates/template-params-grid.component";
 import { TemplateEditorComponent } from "../shared/components/template-editor.component";
 import { MJAIPromptFormComponentExtended } from "./AIPrompts/ai-prompt-form.component";
+import { AIPromptSamplingFieldsComponent } from "./AIPrompts/ai-prompt-sampling-fields.component";
 import { MJAIAgentFormComponentExtended, LoadMJAIAgentFormComponentExtended } from "./AIAgents/ai-agent-form.component";
 import { NewAgentDialogComponent } from "./AIAgents/new-agent-dialog.component";
 import { NewAgentDialogService } from "./AIAgents/new-agent-dialog.service";
@@ -77,11 +78,15 @@ import { FlameCascadeComponent } from "./ai-agent-run/flow/flame-cascade.compone
 import { SubwayLinesComponent } from "./ai-agent-run/flow/subway-lines.component";
 import { ConstellationComponent } from "./ai-agent-run/flow/constellation.component";
 import { FlowchartComponent } from "./ai-agent-run/flow/flowchart.component";
-import { MJQueryFormComponentExtended } from "./Queries/query-form.component";
+import { MJQueryFormComponentExtended, LoadMJQueryFormComponentExtended } from "./Queries/query-form.component";
+import { QueryHeroHeaderPanel, LoadQueryHeroHeaderPanel } from "../panels/queries/query-hero-header.panel";
+import { QueryPreviewStudioPanel, LoadQueryPreviewStudioPanel } from "../panels/queries/query-preview-studio.panel";
+import { QuerySqlStudioPanel, LoadQuerySqlStudioPanel } from "../panels/queries/query-sql-studio.panel";
 import { QueryRunDialogComponent } from "./Queries/query-run-dialog.component";
 import { QueryFieldsGridComponent } from "./Queries/query-fields-grid.component";
 import { QueryParametersGridComponent } from "./Queries/query-parameters-grid.component";
-import { QueryDiagnosticsComponent, QueryRefreshDialogComponent } from "@memberjunction/ng-query-viewer";
+import { QueryDiagnosticsComponent, QueryRefreshDialogComponent, QueryViewerModule } from "@memberjunction/ng-query-viewer";
+import { DisplayConfigPropSheetComponent, MasterDetailPropSheetComponent } from "@memberjunction/ng-data-viewer";
 import { FlowAgentFormSectionComponent } from "./AIAgents/FlowAgentType/flow-agent-form-section.component";
 import { FlowEditorModule } from "@memberjunction/ng-flow-editor";
 import { TaskGraphEditorModule } from "@memberjunction/ng-task-graph-editor";
@@ -165,6 +170,10 @@ import { MJSplitTestFormComponentExtended, LoadMJSplitTestFormComponentExtended 
 
 LoadDiagnosticSenderRegistrationToolbarActions();
 LoadMJAIAgentFormComponentExtended();
+    LoadMJQueryFormComponentExtended();
+    LoadQueryHeroHeaderPanel();
+    LoadQueryPreviewStudioPanel();
+    LoadQuerySqlStudioPanel();
 LoadAIAgentToolbarActions();
 LoadRLSEnforcementBadgePanel();
 LoadAgentRealtimePanel();
@@ -182,6 +191,7 @@ LoadMJSplitTestFormComponentExtended();
         TemplateParamsGridComponent,
         TemplateEditorComponent,
         MJAIPromptFormComponentExtended,
+        AIPromptSamplingFieldsComponent,
         MJAIAgentFormComponentExtended,
         NewAgentDialogComponent,
         AddActionDialogComponent,
@@ -208,6 +218,9 @@ LoadMJSplitTestFormComponentExtended();
         ConstellationComponent,
         FlowchartComponent,
         MJQueryFormComponentExtended,
+        QueryHeroHeaderPanel,
+        QueryPreviewStudioPanel,
+        QuerySqlStudioPanel,
         QueryRunDialogComponent,
         FlowAgentFormSectionComponent,
         MJTestRunFormComponentExtended,
@@ -313,8 +326,9 @@ LoadMJSplitTestFormComponentExtended();
         CodeEditorModule,
         QueryFieldsGridComponent,
         QueryParametersGridComponent,
-        QueryDiagnosticsComponent,
-        QueryRefreshDialogComponent,
+        QueryViewerModule,
+        DisplayConfigPropSheetComponent,
+        MasterDetailPropSheetComponent,
         DeepDiffModule,
         AITestHarnessModule,
         ActionGalleryModule,
@@ -376,6 +390,9 @@ LoadMJSplitTestFormComponentExtended();
         AIAgentRunStepNodeComponent,
         AIAgentRunAnalyticsComponent,
         MJQueryFormComponentExtended,
+        QueryHeroHeaderPanel,
+        QueryPreviewStudioPanel,
+        QuerySqlStudioPanel,
         FlowAgentFormSectionComponent,
         MJTestRunFormComponentExtended,
         MJTestFormComponentExtended,

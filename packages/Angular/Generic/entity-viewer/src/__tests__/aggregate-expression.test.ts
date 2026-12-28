@@ -7,7 +7,9 @@ function allStrings(alphabet: string[], maxLength: number): string[] {
   const all = [''];
   for (let len = 1; len <= maxLength; len++) {
     level = level.flatMap((prefix) => alphabet.map((token) => prefix + token));
-    all.push(...level);
+    for (const item of level) {
+      all.push(item);
+    }
   }
   return all;
 }

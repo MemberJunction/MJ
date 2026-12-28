@@ -23,6 +23,7 @@ const mockNavigationService = {
     SetAgentClientTools: vi.fn(),
     UpdateTabQueryParams: vi.fn(),
     QueryParamChanged$: { pipe: () => ({ subscribe: () => ({ unsubscribe: vi.fn() }) }) },
+    ResourceReattached$: { pipe: () => ({ subscribe: () => ({ unsubscribe: vi.fn() }) }) },
     ObserveTabQueryParams: () => ({ pipe: () => ({ subscribe: () => ({ unsubscribe: vi.fn() }) }) }),
     IsTabShowingResource: vi.fn(() => true),
 };

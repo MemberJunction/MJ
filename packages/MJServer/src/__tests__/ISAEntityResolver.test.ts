@@ -493,4 +493,73 @@ describe('ISAEntityResolver', () => {
         expect(allHidden.ErrorMessage).not.toContain('Members');
         expect(allHidden.ErrorMessage).not.toContain('Donors');
     });
+
+    it('uses EntityByName and handles missing and non-parent entities', async () => {
+        const nonParent = makeEntity({
+            id: PARENT_ID,
+            name: 'NonParent',
+            isParentType: false,
+            canReadRoles: [USER_ROLE_ID],
+        });
+        const provider = new MockISAProvider([nonParent]);
+        const entityByNameSpy = vi.spyOn(provider, 'EntityByName');
+        const user = makeUser([USER_ROLE_ID]);
+        const ctx = makeContext(provider, user);
+
+        expect(await resolver.FindISAChildEntity('Unknown', RECORD_ID, ctx)).toEqual({
+            Success: false,
+            ErrorMessage: "Entity 'Unknown' not found",
+        });
+        expect(await resolver.FindISAChildEntity('NonParent', RECORD_ID, ctx)).toEqual({ Success: true });
+        expect(await resolver.FindISAChildEntities('NonParent', RECORD_ID, ctx)).toEqual({
+            Success: true,
+            ChildEntityNames: [],
+        });
+        expect(entityByNameSpy).toHaveBeenCalledTimes(3);
+        expect(provider.FindSingleSpy).not.toHaveBeenCalled();
+        expect(provider.FindManySpy).not.toHaveBeenCalled();
+    });
+
+    it('returns child entity name(s) using caller context when System user is unavailable and handles unsupported providers', async () => {
+        const parent = makeEntity({ id: PARENT_ID, name: 'Products', isParentType: true, canReadRoles: [USER_ROLE_ID] });
+        const books = makeEntity({ id: CHILD_READABLE_ID, name: 'Books', parentId: PARENT_ID, canReadRoles: [USER_ROLE_ID] });
+        const ebooks = makeEntity({ id: CHILD_RESTRICTED_ID, name: 'Ebooks', parentId: PARENT_ID, canReadRoles: [USER_ROLE_ID] });
+        const provider = new MockISAProvider([parent, books, ebooks]);
+        const user = makeUser([USER_ROLE_ID]);
+        const ctx = makeContext(provider, user);
+
+        const getSystemSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+        try {
+            provider.FindSingleSpy.mockResolvedValueOnce({ ChildEntityName: 'Books' });
+            provider.FindManySpy.mockResolvedValueOnce([{ ChildEntityName: 'Books' }, { ChildEntityName: 'Ebooks' }]);
+
+            expect(await resolver.FindISAChildEntity('Products', RECORD_ID, ctx)).toEqual({
+                Success: true,
+                ChildEntityName: 'Books',
+            });
+            expect(provider.FindSingleSpy).toHaveBeenCalledWith(parent, RECORD_ID, user);
+
+            expect(await resolver.FindISAChildEntities('Products', RECORD_ID, ctx)).toEqual({
+                Success: true,
+                ChildEntityNames: ['Books', 'Ebooks'],
+            });
+            expect(provider.FindManySpy).toHaveBeenCalledWith(parent, RECORD_ID, user);
+        } finally {
+            getSystemSpy.mockRestore();
+        }
+
+        const unsupportedProvider = new MockISAProvider([parent]);
+        Object.defineProperty(unsupportedProvider, 'FindISAChildEntity', { value: undefined, configurable: true });
+        Object.defineProperty(unsupportedProvider, 'FindISAChildEntities', { value: undefined, configurable: true });
+        const unsupportedCtx = makeContext(unsupportedProvider, user);
+
+        expect(await resolver.FindISAChildEntity('Products', RECORD_ID, unsupportedCtx)).toEqual({
+            Success: false,
+            ErrorMessage: 'Provider does not support FindISAChildEntity',
+        });
+        expect(await resolver.FindISAChildEntities('Products', RECORD_ID, unsupportedCtx)).toEqual({
+            Success: false,
+            ErrorMessage: 'Provider does not support FindISAChildEntities',
+        });
+    });
 });

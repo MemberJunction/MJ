@@ -12,6 +12,7 @@ import {
     CardGridUserOverrides,
     WidgetDiscoveryMetadata,
 } from '@memberjunction/ng-dashboard-viewer';
+import { ComputeOverrideBreakdown } from '../../DashboardEditor/dashboard-layer-state';
 import {
     DASHBOARD_USER_STATES_ENTITY_NAME,
     HOME_DASHBOARD_FALLBACK_ID,
@@ -256,15 +257,70 @@ describe('home-layered-layout', () => {
             expect(result.ResolvedLayout.Placements.map(p => p.placementId)).toEqual([
                 'home-pinned-shortcuts',
                 'home-quick-access',
-                'home-notifications-summary',
             ]);
         });
 
-        it('builds a valid DashboardConfig wrapper for card-grid mode', () => {
+        it('builds a valid DashboardConfig wrapper for card-grid mode without Notifications in the default layout while keeping it discoverable for the widget catalog', () => {
             const cfg = BuildDefaultHomeDashboardConfig();
             expect(cfg.layoutMode).toBe('card-grid');
             expect(cfg.layout).toBeNull();
-            expect(cfg.cardGrid?.globalLayout?.placements).toHaveLength(3);
+            expect(cfg.cardGrid?.globalLayout?.placements).toHaveLength(2);
+            expect(cfg.cardGrid?.globalLayout?.placements.map(p => p.placementId)).toEqual([
+                'home-pinned-shortcuts',
+                'home-quick-access',
+            ]);
+
+            const notifDescriptor = ResolveHomeWidgetDescriptor({
+                compiledWidgetClassName: HOME_NOTIFICATIONS_SUMMARY_WIDGET_CLASS,
+            });
+            expect(notifDescriptor?.Exists).toBe(true);
+            expect(notifDescriptor?.CompiledMetadata?.SupportedSurfaces).toContain('home');
+        });
+
+        it('ignores legacy saved home-notifications-summary placement overrides against the 2-widget default and allows re-adding Notifications via the catalog', () => {
+            const defaultConfig = BuildDefaultHomeCardGridConfig();
+            const legacyOverrides: CardGridUserOverrides = {
+                placements: {
+                    'home-notifications-summary': {
+                        placementId: 'home-notifications-summary',
+                        colSpan: 6,
+                        order: 3,
+                    },
+                },
+            };
+
+            const resolved = ResolveValidatedHomeCardGridLayout(defaultConfig, {
+                UserOverrides: legacyOverrides,
+            });
+            expect(resolved.UsedFallback).toBe(false);
+            expect(resolved.ResolvedLayout.Placements.map(p => p.placementId)).toEqual([
+                'home-pinned-shortcuts',
+                'home-quick-access',
+            ]);
+
+            const breakdown = ComputeOverrideBreakdown(defaultConfig, legacyOverrides, undefined, 'home');
+            expect(breakdown.TotalCount).toBe(0);
+            expect(breakdown.HasCustomizations).toBe(false);
+
+            const notifMeta = ResolveHomeWidgetDescriptor({
+                compiledWidgetClassName: HOME_NOTIFICATIONS_SUMMARY_WIDGET_CLASS,
+            })?.CompiledMetadata;
+            expect(notifMeta).toBeDefined();
+
+            const { provider } = setupUserStatesMock();
+            const added = AddHomeCardGridWidget(defaultConfig, legacyOverrides, notifMeta!, {
+                Provider: provider,
+            });
+            expect(added.Applied).toBe(true);
+            expect(added.Placement?.widgetRef.compiledWidgetClassName).toBe(HOME_NOTIFICATIONS_SUMMARY_WIDGET_CLASS);
+
+            const afterAdd = ResolveValidatedHomeCardGridLayout(defaultConfig, {
+                UserOverrides: added.Overrides,
+            });
+            expect(afterAdd.ResolvedLayout.Placements).toHaveLength(3);
+            expect(afterAdd.ResolvedLayout.Placements[2].widgetRef.compiledWidgetClassName).toBe(
+                HOME_NOTIFICATIONS_SUMMARY_WIDGET_CLASS,
+            );
         });
 
         it('resolves compiled Angular widget descriptors and rejects unknown runtime widgets', () => {
@@ -424,7 +480,6 @@ describe('home-layered-layout', () => {
             const defaultConfig = BuildDefaultHomeCardGridConfig();
             const qaStateKey = BuildWidgetPlacementStorageKey('home-quick-access', CORE_HOME_DASHBOARD_SCOPE_ID)!;
             const pinsStateKey = BuildWidgetPlacementStorageKey('home-pinned-shortcuts', CORE_HOME_DASHBOARD_SCOPE_ID)!;
-            const notifsStateKey = BuildWidgetPlacementStorageKey('home-notifications-summary', CORE_HOME_DASHBOARD_SCOPE_ID)!;
 
             const existingOverrides: CardGridUserOverrides = {
                 placements: {
@@ -435,7 +490,6 @@ describe('home-layered-layout', () => {
             const store = createMemoryStore({
                 [qaStateKey]: JSON.stringify({ showRecents: false }),
                 [pinsStateKey]: JSON.stringify({ filterKind: 'dashboards' }),
-                [notifsStateKey]: JSON.stringify({ unreadOnly: true }),
             });
 
             const resetResult = await ResetHomeCardGridToDefault(defaultConfig, {
@@ -454,12 +508,10 @@ describe('home-layered-layout', () => {
             expect(resetResult.ClearedPlacementIds).toEqual([
                 'home-pinned-shortcuts',
                 'home-quick-access',
-                'home-notifications-summary',
             ]);
             expect(store.FlushPendingSettings).toHaveBeenCalled();
             expect(store.DeleteSetting).toHaveBeenCalledWith(qaStateKey);
             expect(store.DeleteSetting).toHaveBeenCalledWith(pinsStateKey);
-            expect(store.DeleteSetting).toHaveBeenCalledWith(notifsStateKey);
             expect(store.Entries.has(qaStateKey)).toBe(false);
 
             const persisted = ReadCachedHomeCardGridUserState(provider);
@@ -597,7 +649,7 @@ describe('home-layered-layout', () => {
             const addedRow = list.find(item => item.PlacementId === addedId);
             expect(addedRow?.IsUserAdded).toBe(true);
             expect(addedRow?.ColSpan).toBe(12);
-            expect(addedRow?.Order).toBe(3);
+            expect(addedRow?.Order).toBe(2);
 
             // Simulate reload via LoadHomeCardGridUserOverlay
             const reloaded = LoadHomeCardGridUserOverlay(provider);

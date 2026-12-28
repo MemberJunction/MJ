@@ -19,7 +19,7 @@ import {
   type HoldoutSplit, type InnerValidation, type IntervalSpec, type PredictionIntervalSpec, type ProperScore, type SecondaryMetric,
 } from './evaluation-protocol';
 import type { Actor, PredictionUnitSpec } from './prediction-unit';
-import type { TaskKind, TaskType } from './task-type';
+import { TaskTypeRules, type TaskKind, type TaskType } from './task-type';
 
 /** The protocol fields `GuardFieldsEditableBy` governs between versions. */
 export type GuardField = 'holdout' | 'promotion' | 'leakageAudit' | 'exclusions' | 'budgets' | 'minMinorityClassRows' | 'search' | 'guardFieldsEditableBy';
@@ -39,6 +39,8 @@ export type ProtocolRefusal =
   | { readonly Kind: 'new-entity-group-key-mismatch'; readonly ReportGroupKey: string; readonly UnitGroupKey: string | null }
   | { readonly Kind: 'primary-score-family-mismatch'; readonly Declared: ProperScore['family']; readonly UnitTask: TaskKind }
   | { readonly Kind: 'calibration-not-applicable-for-probability-task'; readonly UnitTask: TaskKind }
+  | { readonly Kind: 'calibration-task-mismatch'; readonly Method: CalibrationMethod['kind']; readonly UnitTask: TaskKind }
+  | { readonly Kind: 'prediction-intervals-mismatch'; readonly Method: PredictionIntervalSpec['method']; readonly UnitTask: TaskKind }
   | { readonly Kind: 'holdout-kind-mismatch'; readonly Holdout: HoldoutSplit['kind']; readonly UnitTask: TaskKind }
   | { readonly Kind: 'forecast-prediction-intervals'; readonly Method: PredictionIntervalSpec['method'] }
   | { readonly Kind: 'forecast-slices'; readonly OutOfTime: boolean; readonly Subgroups: readonly string[] }
@@ -135,6 +137,7 @@ export class EvaluationProtocolRules {
       ...EvaluationProtocolRules.checkNewEntityGroupKey(p.holdout, unit),
       ...EvaluationProtocolRules.checkFamily(p.primaryScore, unit.label.outcome),
       ...EvaluationProtocolRules.checkCalibration(p.calibration, unit.label.outcome),
+      ...EvaluationProtocolRules.checkPredictionIntervals(p, unit.label.outcome),
       ...EvaluationProtocolRules.checkForecast(p, unit),
       ...EvaluationProtocolRules.checkHeuristicScore(p.baselines, unit),
     ];
@@ -170,8 +173,17 @@ export class EvaluationProtocolRules {
         return `A ${r.UnitTask} unit's probabilities are calibrated and their holdout calibration slope decides whether the model is offered; calibration "not-applicable" is for regression tasks only, so no model trained under this protocol could be offered.`;
       case 'holdout-kind-mismatch':
         return `A ${r.UnitTask} unit cannot use a ${r.Holdout} holdout: forecasts use rolling-origin, units with one fixed decision date use seeded-random, every other unit a date-carved holdout.`;
+      case 'calibration-task-mismatch':
+        if (r.Method === 'cqr' && r.UnitTask === 'quantile') {
+          return 'CQR requires both central quantiles for the requested coverage in the task grid.';
+        }
+        return `The ${r.Method} calibration method cannot calibrate a ${r.UnitTask} task.`;
+      case 'prediction-intervals-mismatch':
+        if (r.Method === 'cqr') return 'CQR intervals must specify the single coverage level used for CQR calibration.';
+        return `The ${r.Method} prediction intervals are incompatible with this ${r.UnitTask} task and its calibration method.`;
       case 'forecast-prediction-intervals':
-        return `Forecast prediction-interval coverage is not available; this protocol declares ${r.Method} prediction intervals.`;
+        if (r.Method === 'conformal-horizon') return 'The requested coverage needs more rolling origins for leave-one-out calibration.';
+        return `Forecast prediction intervals require conformal-horizon. This protocol declares ${r.Method}.`;
       case 'forecast-slices':
         return `Forecast slices are not available; this protocol declares ${EvaluationProtocolRules.declaredSlices(r.OutOfTime, r.Subgroups)}.`;
       case 'forecast-interval-method':
@@ -199,6 +211,7 @@ export class EvaluationProtocolRules {
       case 'continuous': return { family: 'continuous', metric: 'rmse' };
       case 'count': return { family: 'count', metric: 'poisson-deviance' };
       case 'non-negative': return { family: 'non-negative', metric: 'tweedie-deviance' };
+      case 'quantile': return { family: 'quantile', metric: 'pinball-loss' };
       case 'forecast': return { family: 'forecast', metric: 'mase' };
     }
   }
@@ -209,13 +222,14 @@ export class EvaluationProtocolRules {
    * was made for when `Holdout` is the kind that unit takes and, for a rolling-origin holdout, has the unit's horizon;
    * two cases are still refused: a rolling-origin `Holdout` whose horizon differs from the unit's (`horizon-mismatch`),
    * and a forecast unit with a row per grain record per period (`forecast-multiple-series`: forecasts train one series).
-   * A forecast gets block-bootstrap intervals, no prediction
-   * intervals and no slices (the rolling-origin backtest supports none), and a seasonal-naive baseline whose season is
+   * A forecast gets block-bootstrap intervals, optional prediction intervals (off by default),
+   * no slices, and a seasonal-naive baseline whose season is
    * the unit's seasonality, or 1 when the unit declares none (a season of 1 makes it the naive forecast).
    */
   public static DefaultEvaluationProtocolDraft(args: DefaultProtocolArgs): EvaluationProtocolDraft {
     const task = args.Unit.label.outcome;
     const baselines = EvaluationProtocolRules.defaultBaselines(args.Unit);
+    const calibration = EvaluationProtocolRules.defaultCalibration(task);
     const candidates = Math.max(args.Candidates, 1);
     const margin = EvaluationProtocol.ToNonNegative(0);
     return {
@@ -227,7 +241,7 @@ export class EvaluationProtocolRules {
       primaryScore: EvaluationProtocolRules.DefaultPrimaryScore(task),
       secondaryMetrics: EvaluationProtocolRules.defaultSecondaryMetrics(task),
       baselines,
-      calibration: EvaluationProtocolRules.defaultCalibration(task),
+      calibration,
       resampling: { kind: 'none' },
       intervals: EvaluationProtocolRules.defaultIntervals(args.Unit),
       promotion: {
@@ -238,9 +252,7 @@ export class EvaluationProtocolRules {
       leakageAudit: { singleFeatureHeldOutAucMax: 0.95, timeShiftedLabelTest: true, dropColumnTest: true, importanceAggregation: 'per-source-column', highCardinalityIdCheck: true },
       exclusions: { denyFields: [], denySources: [] },
       slices: { outOfTime: args.Holdout.kind === 'date-carved' && task.kind !== 'forecast', subgroups: [] },
-      predictionIntervals: task.kind === 'continuous' || task.kind === 'count' || task.kind === 'non-negative'
-        ? { method: 'split-conformal', nominalCoverage: [0.8, 0.9] }
-        : null,
+      predictionIntervals: EvaluationProtocolRules.defaultPredictionIntervals(task, calibration),
       residualDiagnostics: task.kind === 'forecast' ? { acfLags: 12, ljungBoxAlpha: 0.05 } : null,
       retrainTriggers: [],
       search: { kind: 'random', candidates },
@@ -396,20 +408,41 @@ export class EvaluationProtocolRules {
    * calibration report, so every model trained under it would be held. Refused at binding instead.
    */
   private static checkCalibration(calibration: CalibrationMethod, task: TaskType): ProtocolRefusal[] {
+    if ((calibration.kind === 'cqr' && (task.kind !== 'quantile' ||
+        !TaskTypeRules.HasCentralQuantiles(task.quantiles, calibration.nominalCoverage))) ||
+        (task.kind === 'quantile' && calibration.kind !== 'cqr' && calibration.kind !== 'not-applicable')) {
+      return [{ Kind: 'calibration-task-mismatch', Method: calibration.kind, UnitTask: task.kind }];
+    }
     const probabilityTask = task.kind === 'binary' || task.kind === 'multiclass';
     return probabilityTask && calibration.kind === 'not-applicable' ? [{ Kind: 'calibration-not-applicable-for-probability-task', UnitTask: task.kind }] : [];
   }
 
+  /** Rolling-origin intervals are checked with the other forecast requirements. */
+  private static checkPredictionIntervals(p: EvaluationProtocolSpec, task: TaskType): ProtocolRefusal[] {
+    if (!p.predictionIntervals || task.kind === 'forecast') return [];
+    const { method, nominalCoverage } = p.predictionIntervals;
+    const invalidCqr = method === 'cqr' && (task.kind !== 'quantile' || p.calibration.kind !== 'cqr' ||
+      nominalCoverage.length !== 1 || nominalCoverage[0] !== p.calibration.nominalCoverage);
+    if (method === 'conformal-horizon' || invalidCqr) {
+      return [{ Kind: 'prediction-intervals-mismatch', Method: method, UnitTask: task.kind }];
+    }
+    return [];
+  }
+
   /**
    * What the rolling-origin backtest cannot honour, refused when the protocol is bound rather than when a run fails:
-   * prediction intervals, slices, intervals that do not resample whole origins, no seasonal-naive baseline (its season
+   * prediction intervals other than conformal-horizon, slices, intervals that do not resample whole origins, no seasonal-naive baseline (its season
    * sets the MASE scale and it is a member of the publishing gate), and more than one series (a unit with a row per
    * grain record per period holds one series per grain record).
    */
   private static checkForecast(p: EvaluationProtocolSpec, unit: PredictionUnitSpec): ProtocolRefusal[] {
     if (unit.label.outcome.kind !== 'forecast') return [];
     const out: ProtocolRefusal[] = [];
-    if (p.predictionIntervals !== null) out.push({ Kind: 'forecast-prediction-intervals', Method: p.predictionIntervals.method });
+    const origins = p.holdout.kind === 'rolling-origin' ? p.holdout.origins : null;
+    if (p.predictionIntervals !== null && (p.predictionIntervals.method !== 'conformal-horizon' ||
+        (origins !== null && p.predictionIntervals.nominalCoverage.some(c => c > (origins - 1) / origins)))) {
+      out.push({ Kind: 'forecast-prediction-intervals', Method: p.predictionIntervals.method });
+    }
     if (p.slices.outOfTime || p.slices.subgroups.length > 0) out.push({ Kind: 'forecast-slices', OutOfTime: p.slices.outOfTime, Subgroups: p.slices.subgroups });
     if (p.intervals.method !== 'block-bootstrap') out.push({ Kind: 'forecast-interval-method', Method: p.intervals.method });
     if (!p.baselines.some((b) => b.kind === 'seasonal-naive')) out.push({ Kind: 'forecast-no-seasonal-naive' });
@@ -430,6 +463,9 @@ export class EvaluationProtocolRules {
       // `||`: a null or 0 seasonality falls back to a season of 1.
       return [{ kind: 'dummy', name: 'training-window-mean' }, { kind: 'naive' }, { kind: 'seasonal-naive', season: unit.temporal?.seasonality || 1 }, ...heuristic];
     }
+    if (task.kind === 'quantile') {
+      return [{ kind: 'dummy', name: 'empirical-quantiles' }, { kind: 'glm', family: 'quantile', penalty: 'l2' }, ...heuristic];
+    }
     const classification = task.kind === 'binary' || task.kind === 'multiclass';
     return [
       { kind: 'dummy', name: classification ? 'base-rate' : 'mean' },
@@ -439,7 +475,7 @@ export class EvaluationProtocolRules {
     ];
   }
 
-  private static glmFamily(task: Exclude<TaskType, { readonly kind: 'forecast' }>): Extract<BaselineSpec, { readonly kind: 'glm' }>['family'] {
+  private static glmFamily(task: Exclude<TaskType, { readonly kind: 'forecast' | 'quantile' }>): Extract<BaselineSpec, { readonly kind: 'glm' }>['family'] {
     switch (task.kind) {
       case 'binary': return 'logistic';
       case 'multiclass': return 'multinomial';
@@ -466,14 +502,27 @@ export class EvaluationProtocolRules {
       case 'continuous':
       case 'count':
       case 'non-negative': return ['r2'];
+      case 'quantile': return TaskTypeRules.SpansP10P90(task.quantiles)
+        ? ['p10-p90-coverage', 'quantile-crossing-rate'] : ['quantile-crossing-rate'];
       case 'forecast': return [];
     }
   }
 
   private static defaultCalibration(task: TaskType): CalibrationMethod {
+    const nominalCoverage = 0.8;
+    if (task.kind === 'quantile' && TaskTypeRules.HasCentralQuantiles(task.quantiles, nominalCoverage)) {
+      return { kind: 'cqr', fitOn: 'disjoint-calibration-fold', nominalCoverage };
+    }
     return task.kind === 'binary' || task.kind === 'multiclass'
       ? { kind: 'auto', thresholdRows: 2000, fitOn: 'disjoint-calibration-fold' }
       : { kind: 'not-applicable', reason: 'regression-task' };
+  }
+
+  private static defaultPredictionIntervals(task: TaskType, calibration: CalibrationMethod): PredictionIntervalSpec | null {
+    if (calibration.kind === 'cqr') return { method: 'cqr', nominalCoverage: [calibration.nominalCoverage] };
+    return task.kind === 'continuous' || task.kind === 'count' || task.kind === 'non-negative'
+      ? { method: 'split-conformal', nominalCoverage: [0.8, 0.9] }
+      : null;
   }
 
   private static defaultIntervals(unit: PredictionUnitSpec): IntervalSpec {
