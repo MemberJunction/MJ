@@ -28,6 +28,7 @@
       "default": "./dist/dom/index.js"
     },
     "./diagram-canvas.css": "./styles/diagram-canvas.css",
+    "./standalone.css": "./styles/standalone.css",
     "./styles/*": "./styles/*"
   },
   "scripts": {

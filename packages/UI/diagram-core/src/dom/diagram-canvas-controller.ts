@@ -8,23 +8,35 @@
  * toolbar/interaction modules behind a clean `Before*`/`After*` event API.
  */
 import { ExportDiagramToJson, ExportDiagramToMermaid, ExportDiagramToSvg, type DiagramSvgExportOptions } from '../export.js';
-import { DiagramDocumentStore } from '../history.js';
+import { CloneDiagramValue, DiagramDocumentStore } from '../history.js';
 import { CanonicalDiagramKey, CreateDiagramId, DiagramIdMap, DiagramIdSet } from '../ids.js';
-import { EstimateDiagramEdgeLabelSize } from '../layout.js';
+import {
+    AlignDiagramNodes,
+    AutoLayoutDiagramDocument,
+    DistributeDiagramNodes,
+    EstimateDiagramEdgeLabelSize,
+} from '../layout.js';
 import {
     BuildDiagramObstacleRects,
+    ComputeDiagramRoutes,
     DiagramRouteCache,
     ResolveEdgeEndpointGeometry,
+    ValidateDiagramConnection,
     type DiagramRouteResult,
 } from '../routing.js';
 import {
     AfterDiagramDeleteEventArgs,
     AfterDiagramEdgeCreateEventArgs,
+    AfterDiagramGroupAddEventArgs,
+    AfterDiagramGroupMoveEventArgs,
     AfterDiagramNodeAddEventArgs,
     AfterDiagramNodeMoveEventArgs,
     AfterDiagramSelectionChangeEventArgs,
     BeforeDiagramDeleteEventArgs,
+    BeforeDiagramDocumentMutationEventArgs,
     BeforeDiagramEdgeCreateEventArgs,
+    BeforeDiagramGroupAddEventArgs,
+    BeforeDiagramGroupMoveEventArgs,
     BeforeDiagramNodeAddEventArgs,
     BeforeDiagramNodeMoveEventArgs,
     BeforeDiagramSelectionChangeEventArgs,
@@ -36,6 +48,8 @@ import {
     type DiagramDocument,
     type DiagramEdge,
     type DiagramEdgeRouting,
+    type DiagramGroup,
+    type DiagramGroupMoveDelta,
     type DiagramLayoutDirection,
     type DiagramNode,
     type DiagramNodeMoveDelta,
@@ -48,6 +62,8 @@ import {
     type DiagramViewport,
 } from '../types.js';
 import {
+    ComputeCanvasClickPlacement,
+    ComputeDocumentBounds,
     ComputeFitViewport,
     DEFAULT_MAX_FIT_SCALE,
     DEFAULT_MAX_ZOOM_SCALE,
@@ -79,6 +95,8 @@ const FALLBACK_STAGE_HEIGHT_PX = 600;
 const CLICK_ADD_CASCADE_PX = 36;
 /** Maximum cascade steps before wrapping click-placed stencil coordinates back to center. */
 const CLICK_ADD_CASCADE_WRAP = 6;
+/** Default FitToView viewport padding (px) inside the interactive stage. */
+const STAGE_FIT_PADDING_PX = 56;
 
 /** Typed event map emitted synchronously by `MJDiagramCanvasController`. */
 export interface DiagramCanvasEventMap {
@@ -86,12 +104,17 @@ export interface DiagramCanvasEventMap {
     AfterSelectionChange: AfterDiagramSelectionChangeEventArgs<MJDiagramCanvasController>;
     BeforeNodeMove: BeforeDiagramNodeMoveEventArgs<MJDiagramCanvasController>;
     AfterNodeMove: AfterDiagramNodeMoveEventArgs<MJDiagramCanvasController>;
+    BeforeGroupMove: BeforeDiagramGroupMoveEventArgs<MJDiagramCanvasController>;
+    AfterGroupMove: AfterDiagramGroupMoveEventArgs<MJDiagramCanvasController>;
     BeforeEdgeCreate: BeforeDiagramEdgeCreateEventArgs<MJDiagramCanvasController>;
     AfterEdgeCreate: AfterDiagramEdgeCreateEventArgs<MJDiagramCanvasController>;
     BeforeNodeAdd: BeforeDiagramNodeAddEventArgs<MJDiagramCanvasController>;
     AfterNodeAdd: AfterDiagramNodeAddEventArgs<MJDiagramCanvasController>;
+    BeforeGroupAdd: BeforeDiagramGroupAddEventArgs<MJDiagramCanvasController>;
+    AfterGroupAdd: AfterDiagramGroupAddEventArgs<MJDiagramCanvasController>;
     BeforeDelete: BeforeDiagramDeleteEventArgs<MJDiagramCanvasController>;
     AfterDelete: AfterDiagramDeleteEventArgs<MJDiagramCanvasController>;
+    BeforeDocumentMutation: BeforeDiagramDocumentMutationEventArgs<MJDiagramCanvasController>;
     DocumentChanged: DiagramDocumentChangedEventArgs<MJDiagramCanvasController>;
     ViewportChanged: DiagramViewportChangedEventArgs<MJDiagramCanvasController>;
     ElementActivated: DiagramElementActivatedEventArgs<MJDiagramCanvasController>;
@@ -100,7 +123,7 @@ export interface DiagramCanvasEventMap {
 /** Configuration options for mounting `MJDiagramCanvasController`. */
 export interface DiagramCanvasOptions {
     Document: DiagramDocument;
-    /** When true, host owns document persistence; mutations emit events without replacing internal state silently. */
+    /** When true, host owns document persistence; mutations emit proposed events without mutating internal state. */
     Controlled?: boolean;
     ReadOnly?: boolean;
     ShowToolbar?: boolean;
@@ -119,6 +142,13 @@ export interface DiagramCanvasOptions {
 
 type EventListenerMap = { [K in keyof DiagramCanvasEventMap]: Set<(args: DiagramCanvasEventMap[K]) => void> };
 
+interface ExplicitHostOverrides {
+    GridSize?: number;
+    RoutingStyle?: DiagramEdgeRouting;
+    LayoutDirection?: DiagramLayoutDirection;
+    AriaLabel?: string;
+}
+
 /**
  * Reusable framework-agnostic L1 Lucidchart/Visio diagram canvas controller.
  */
@@ -132,18 +162,40 @@ export class MJDiagramCanvasController {
         AfterSelectionChange: new Set(),
         BeforeNodeMove: new Set(),
         AfterNodeMove: new Set(),
+        BeforeGroupMove: new Set(),
+        AfterGroupMove: new Set(),
         BeforeEdgeCreate: new Set(),
         AfterEdgeCreate: new Set(),
         BeforeNodeAdd: new Set(),
         AfterNodeAdd: new Set(),
+        BeforeGroupAdd: new Set(),
+        AfterGroupAdd: new Set(),
         BeforeDelete: new Set(),
         AfterDelete: new Set(),
+        BeforeDocumentMutation: new Set(),
         DocumentChanged: new Set(),
         ViewportChanged: new Set(),
         ElementActivated: new Set(),
     };
 
-    private options: Required<Pick<DiagramCanvasOptions, 'Controlled' | 'ReadOnly' | 'ShowToolbar' | 'ShowPalette' | 'ShowMinimap' | 'ShowGrid' | 'ShowStatusBar' | 'GridSize' | 'RoutingStyle' | 'LayoutDirection' | 'AutoFitOnMount' | 'AriaLabel'>> & {
+    private hostOverrides: ExplicitHostOverrides;
+    private options: Required<
+        Pick<
+            DiagramCanvasOptions,
+            | 'Controlled'
+            | 'ReadOnly'
+            | 'ShowToolbar'
+            | 'ShowPalette'
+            | 'ShowMinimap'
+            | 'ShowGrid'
+            | 'ShowStatusBar'
+            | 'GridSize'
+            | 'RoutingStyle'
+            | 'LayoutDirection'
+            | 'AutoFitOnMount'
+            | 'AriaLabel'
+        >
+    > & {
         Stencils: readonly DiagramStencilDefinition[];
         RenderCustomNode?: DiagramNodeCustomRenderer;
     };
@@ -171,13 +223,19 @@ export class MJDiagramCanvasController {
     private readonly minimapEl: HTMLElement;
     private readonly statusBarEl: HTMLElement;
     private readonly liveRegionEl: HTMLElement;
-    private readonly interactions: DiagramInteractionManager;
+    private interactions: DiagramInteractionManager | null = null;
     private resizeObserver: ResizeObserver | null = null;
     private readonly onMinimapClickBound = (e: MouseEvent): void => this.handleMinimapClick(e);
 
     public constructor(private readonly hostElement: HTMLElement, options: DiagramCanvasOptions) {
         this.ownerDoc = hostElement.ownerDocument;
         this.store = new DiagramDocumentStore(options.Document);
+        this.hostOverrides = {
+            GridSize: options.GridSize,
+            RoutingStyle: options.RoutingStyle,
+            LayoutDirection: options.LayoutDirection,
+            AriaLabel: options.AriaLabel,
+        };
         this.options = {
             Controlled: options.Controlled ?? false,
             ReadOnly: options.ReadOnly ?? false,
@@ -186,11 +244,11 @@ export class MJDiagramCanvasController {
             ShowMinimap: options.ShowMinimap ?? true,
             ShowGrid: options.ShowGrid ?? true,
             ShowStatusBar: options.ShowStatusBar ?? true,
-            GridSize: options.GridSize ?? options.Document.GridSize ?? DEFAULT_GRID_SIZE_PX,
-            RoutingStyle: options.RoutingStyle ?? options.Document.DefaultRouting ?? 'orthogonal',
-            LayoutDirection: options.LayoutDirection ?? options.Document.Direction ?? 'horizontal',
+            GridSize: this.resolveGridSize(options.Document),
+            RoutingStyle: this.resolveRoutingStyle(options.Document),
+            LayoutDirection: this.resolveLayoutDirection(options.Document),
             AutoFitOnMount: options.AutoFitOnMount ?? true,
-            AriaLabel: options.AriaLabel ?? options.Document.Title ?? 'Interactive diagram canvas',
+            AriaLabel: this.resolveAriaLabel(options.Document),
             Stencils: options.Stencils ?? DEFAULT_DIAGRAM_STENCILS,
             RenderCustomNode: options.RenderCustomNode,
         };
@@ -212,7 +270,7 @@ export class MJDiagramCanvasController {
         this.toolbarEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-toolbar');
         this.worldEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-world');
         this.groupsLayerEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-groups-layer');
-        this.edgesSvgEl = CreateSvgElement(this.ownerDoc, 'svg', { class: 'mj-diagram-edges-svg', 'aria-hidden': 'true' });
+        this.edgesSvgEl = CreateSvgElement(this.ownerDoc, 'svg', { class: 'mj-diagram-edges-svg' });
         this.edgeLabelsEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-edge-labels');
         this.nodesLayerEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-nodes-layer');
         this.marqueeEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-marquee');
@@ -229,14 +287,20 @@ export class MJDiagramCanvasController {
         this.rootEl.append(bodyEl, this.statusBarEl, this.liveRegionEl);
         this.hostElement.replaceChildren(this.rootEl);
 
-        this.minimapEl.addEventListener('click', this.onMinimapClickBound);
-        this.interactions = this.createInteractionManager();
-        this.setupResizeObserver();
-        this.syncRouteObstacles();
-        if (this.options.AutoFitOnMount && this.store.Document.Nodes.length > 0) {
-            this.FitToView(false);
-        } else {
-            this.Render();
+        // Exception-safe mount: if initial render throws (e.g. custom node renderer), clean up all listeners/observers
+        try {
+            this.syncRouteObstacles();
+            if (this.options.AutoFitOnMount && this.store.Document.Nodes.length > 0) {
+                this.FitToView(false);
+            } else {
+                this.Render();
+            }
+            this.minimapEl.addEventListener('click', this.onMinimapClickBound);
+            this.interactions = this.createInteractionManager();
+            this.setupResizeObserver();
+        } catch (err) {
+            this.Destroy();
+            throw err;
         }
     }
 
@@ -275,10 +339,12 @@ export class MJDiagramCanvasController {
         };
     }
 
-    /** Replaces the rendered diagram document, resetting undo history unless `preserveHistory` is set. */
+    /** Replaces the rendered diagram document, aborting any active gesture first. */
     public SetDocument(document: DiagramDocument, options?: { PreserveHistory?: boolean; AutoFit?: boolean }): void {
         if (this.destroyed) return;
+        this.interactions?.AbortActiveGesture(true);
         this.store.ReplaceDocument(document, { PreserveHistory: options?.PreserveHistory });
+        this.refreshDocumentDerivedSettings();
         this.routeCache.InvalidateAll();
         this.syncRouteObstacles();
         if (options?.AutoFit) {
@@ -291,17 +357,41 @@ export class MJDiagramCanvasController {
     /** Updates controller display/mode options without recreating DOM listeners. */
     public UpdateOptions(partial: Partial<Omit<DiagramCanvasOptions, 'Document'>>): void {
         if (this.destroyed) return;
-        const routingChanged = partial.RoutingStyle !== undefined && partial.RoutingStyle !== this.options.RoutingStyle;
+        const modeChanging =
+            (partial.ReadOnly !== undefined && partial.ReadOnly !== this.options.ReadOnly) ||
+            (partial.Controlled !== undefined && partial.Controlled !== this.options.Controlled);
+        if (modeChanging) {
+            this.interactions?.AbortActiveGesture(true);
+        }
+
+        if ('GridSize' in partial) this.hostOverrides.GridSize = partial.GridSize;
+        if ('RoutingStyle' in partial) this.hostOverrides.RoutingStyle = partial.RoutingStyle;
+        if ('LayoutDirection' in partial) this.hostOverrides.LayoutDirection = partial.LayoutDirection;
+        if ('AriaLabel' in partial) this.hostOverrides.AriaLabel = partial.AriaLabel;
+
+        const prevRouting = this.options.RoutingStyle;
+        const doc = this.store.Document;
         this.options = {
             ...this.options,
-            ...partial,
+            Controlled: partial.Controlled ?? this.options.Controlled,
+            ReadOnly: partial.ReadOnly ?? this.options.ReadOnly,
+            ShowToolbar: partial.ShowToolbar ?? this.options.ShowToolbar,
+            ShowPalette: partial.ShowPalette ?? this.options.ShowPalette,
+            ShowMinimap: partial.ShowMinimap ?? this.options.ShowMinimap,
+            ShowGrid: partial.ShowGrid ?? this.options.ShowGrid,
+            ShowStatusBar: partial.ShowStatusBar ?? this.options.ShowStatusBar,
+            AutoFitOnMount: partial.AutoFitOnMount ?? this.options.AutoFitOnMount,
             Stencils: partial.Stencils ?? this.options.Stencils,
+            RenderCustomNode: 'RenderCustomNode' in partial ? partial.RenderCustomNode : this.options.RenderCustomNode,
+            GridSize: this.resolveGridSize(doc),
+            RoutingStyle: this.resolveRoutingStyle(doc),
+            LayoutDirection: this.resolveLayoutDirection(doc),
+            AriaLabel: this.resolveAriaLabel(doc),
         };
-        if (partial.AriaLabel) {
-            this.rootEl.setAttribute('aria-label', partial.AriaLabel);
-            this.stageEl.setAttribute('aria-label', partial.AriaLabel);
+        this.syncAriaLabels();
+        if (this.options.RoutingStyle !== prevRouting) {
+            this.routeCache.InvalidateAll();
         }
-        if (routingChanged) this.routeCache.InvalidateAll();
         this.Render();
     }
 
@@ -331,13 +421,21 @@ export class MJDiagramCanvasController {
     public FitToView(emitEvent: boolean = true): void {
         if (this.destroyed) return;
         const { Width: vw, Height: vh } = this.getStageSize();
-        const rects: DiagramRect[] = [
-            ...this.store.Document.Nodes.map((n) => ({ X: n.Position.X, Y: n.Position.Y, Width: n.Size.Width, Height: n.Size.Height })),
-            ...this.store.Document.Groups.map((g) => ({ X: g.Position.X, Y: g.Position.Y, Width: g.Size.Width, Height: g.Size.Height })),
-        ];
-        const fitted = ComputeFitViewport(rects, vw, vh, { Padding: 56, MaxScale: DEFAULT_MAX_FIT_SCALE });
-        if (fitted) {
-            this.viewport = fitted;
+        const doc = this.store.Document;
+        const routes = this.computeCachedRoutes(doc);
+        const contentBounds = ComputeDocumentBounds(doc, {
+            ExtraBounds: [...routes.Values()].map((r) => r.Bounds),
+        });
+        if (contentBounds) {
+            const fitted = ComputeFitViewport(
+                [{ X: contentBounds.MinX, Y: contentBounds.MinY, Width: contentBounds.Width, Height: contentBounds.Height }],
+                vw,
+                vh,
+                { Padding: STAGE_FIT_PADDING_PX, MaxScale: DEFAULT_MAX_FIT_SCALE },
+            );
+            if (fitted) {
+                this.viewport = fitted;
+            }
         }
         this.Render();
         if (emitEvent) {
@@ -381,7 +479,16 @@ export class MJDiagramCanvasController {
 
     public AutoLayout(direction?: DiagramLayoutDirection): void {
         if (this.destroyed || this.options.ReadOnly) return;
+        this.interactions?.AbortActiveGesture(true);
         const dir = direction ?? this.options.LayoutDirection;
+        const proposed = AutoLayoutDiagramDocument(this.store.Document, { Direction: dir });
+        const before = new BeforeDiagramDocumentMutationEventArgs(this, 'auto-layout', proposed, this.store.Selection);
+        this.emit('BeforeDocumentMutation', before);
+        if (before.Cancel) return;
+
+        if (this.options.Controlled) return;
+
+        this.hostOverrides.LayoutDirection = undefined;
         this.options.LayoutDirection = dir;
         this.store.ApplyAutoLayout({ Direction: dir });
         this.routeCache.InvalidateAll();
@@ -393,22 +500,87 @@ export class MJDiagramCanvasController {
 
     public AlignSelected(alignment: DiagramAlignment): void {
         if (this.destroyed || this.options.ReadOnly) return;
-        this.store.AlignSelected(alignment);
-        this.syncRouteObstacles();
-        this.Render();
-        this.emitDocumentChanged(`align-${alignment}`);
+        this.interactions?.AbortActiveGesture(true);
+        const selSet = new DiagramIdSet(this.store.Selection.NodeIDs);
+        const selectedNodes = this.store.Document.Nodes.filter((n) => selSet.Has(n.ID));
+        const movedMap = AlignDiagramNodes(selectedNodes, alignment);
+        if (movedMap.size === 0) return;
+
+        const moves: DiagramNodeMoveDelta[] = [];
+        for (const node of selectedNodes) {
+            const nextPos = movedMap.get(node.ID);
+            if (nextPos && !node.Locked && (nextPos.X !== node.Position.X || nextPos.Y !== node.Position.Y)) {
+                moves.push({ NodeID: node.ID, From: { ...node.Position }, To: { ...nextPos } });
+            }
+        }
+        if (moves.length === 0) return;
+
+        const before = new BeforeDiagramNodeMoveEventArgs(this, moves);
+        this.emit('BeforeNodeMove', before);
+        if (before.Cancel) return;
+
+        const proposedDoc = this.buildProposedNodeMoveDocument(moves);
+        const beforeDoc = new BeforeDiagramDocumentMutationEventArgs(this, `align-${alignment}`, proposedDoc, this.store.Selection);
+        this.emit('BeforeDocumentMutation', beforeDoc);
+        if (beforeDoc.Cancel) return;
+
+        if (!this.options.Controlled) {
+            this.store.AlignSelected(alignment);
+            this.syncRouteObstacles();
+            this.Render();
+            this.emitDocumentChanged(`align-${alignment}`);
+        }
+        this.emit('AfterNodeMove', new AfterDiagramNodeMoveEventArgs(this, moves));
     }
 
     public DistributeSelected(axis: DiagramDistributionAxis): void {
         if (this.destroyed || this.options.ReadOnly) return;
-        this.store.DistributeSelected(axis);
-        this.syncRouteObstacles();
-        this.Render();
-        this.emitDocumentChanged(`distribute-${axis}`);
+        this.interactions?.AbortActiveGesture(true);
+        const selSet = new DiagramIdSet(this.store.Selection.NodeIDs);
+        const selectedNodes = this.store.Document.Nodes.filter((n) => selSet.Has(n.ID));
+        const movedMap = DistributeDiagramNodes(selectedNodes, axis);
+        if (movedMap.size === 0) return;
+
+        const moves: DiagramNodeMoveDelta[] = [];
+        for (const node of selectedNodes) {
+            const nextPos = movedMap.get(node.ID);
+            if (nextPos && !node.Locked && (nextPos.X !== node.Position.X || nextPos.Y !== node.Position.Y)) {
+                moves.push({ NodeID: node.ID, From: { ...node.Position }, To: { ...nextPos } });
+            }
+        }
+        if (moves.length === 0) return;
+
+        const before = new BeforeDiagramNodeMoveEventArgs(this, moves);
+        this.emit('BeforeNodeMove', before);
+        if (before.Cancel) return;
+
+        const proposedDoc = this.buildProposedNodeMoveDocument(moves);
+        const beforeDoc = new BeforeDiagramDocumentMutationEventArgs(this, `distribute-${axis}`, proposedDoc, this.store.Selection);
+        this.emit('BeforeDocumentMutation', beforeDoc);
+        if (beforeDoc.Cancel) return;
+
+        if (!this.options.Controlled) {
+            this.store.DistributeSelected(axis);
+            this.syncRouteObstacles();
+            this.Render();
+            this.emitDocumentChanged(`distribute-${axis}`);
+        }
+        this.emit('AfterNodeMove', new AfterDiagramNodeMoveEventArgs(this, moves));
     }
 
     public Undo(): boolean {
-        if (this.destroyed || this.options.ReadOnly || !this.store.Undo()) return false;
+        if (this.destroyed || this.options.ReadOnly) return false;
+        this.interactions?.AbortActiveGesture(true);
+        const peeked = this.store.PeekUndoDocument();
+        if (!peeked) return false;
+
+        const before = new BeforeDiagramDocumentMutationEventArgs(this, 'undo', peeked, this.store.Selection);
+        this.emit('BeforeDocumentMutation', before);
+        if (before.Cancel) return false;
+
+        if (this.options.Controlled) return true;
+        if (!this.store.Undo()) return false;
+        this.refreshDocumentDerivedSettings();
         this.routeCache.InvalidateAll();
         this.syncRouteObstacles();
         this.Render();
@@ -418,7 +590,18 @@ export class MJDiagramCanvasController {
     }
 
     public Redo(): boolean {
-        if (this.destroyed || this.options.ReadOnly || !this.store.Redo()) return false;
+        if (this.destroyed || this.options.ReadOnly) return false;
+        this.interactions?.AbortActiveGesture(true);
+        const peeked = this.store.PeekRedoDocument();
+        if (!peeked) return false;
+
+        const before = new BeforeDiagramDocumentMutationEventArgs(this, 'redo', peeked, this.store.Selection);
+        this.emit('BeforeDocumentMutation', before);
+        if (before.Cancel) return false;
+
+        if (this.options.Controlled) return true;
+        if (!this.store.Redo()) return false;
+        this.refreshDocumentDerivedSettings();
         this.routeCache.InvalidateAll();
         this.syncRouteObstacles();
         this.Render();
@@ -429,6 +612,7 @@ export class MJDiagramCanvasController {
 
     public DeleteSelected(): boolean {
         if (this.destroyed || this.options.ReadOnly) return false;
+        this.interactions?.AbortActiveGesture(true);
         const sel = this.store.Selection;
         if (sel.NodeIDs.length === 0 && sel.EdgeIDs.length === 0 && sel.GroupIDs.length === 0) return false;
 
@@ -448,15 +632,30 @@ export class MJDiagramCanvasController {
     }
 
     public ExportSvg(options?: DiagramSvgExportOptions): string {
-        return ExportDiagramToSvg(this.store.Document, options);
+        return ExportDiagramToSvg(this.store.Document, {
+            DefaultRouting: this.options.RoutingStyle,
+            DefaultDirection: this.options.LayoutDirection,
+            ...options,
+        });
     }
 
     public ExportMermaid(): string {
-        return ExportDiagramToMermaid(this.store.Document);
+        return ExportDiagramToMermaid({
+            ...this.store.Document,
+            Direction: this.options.LayoutDirection,
+        });
     }
 
     public ExportJson(pretty: boolean = true): string {
-        return ExportDiagramToJson(this.store.Document, pretty);
+        return ExportDiagramToJson(
+            {
+                ...this.store.Document,
+                Direction: this.options.LayoutDirection,
+                DefaultRouting: this.options.RoutingStyle,
+                GridSize: this.options.GridSize,
+            },
+            pretty,
+        );
     }
 
     /** Full re-render of world layers, edges, and chrome. */
@@ -476,12 +675,14 @@ export class MJDiagramCanvasController {
             SelectedNodeIDs: selectedNodes,
             SelectedGroupIDs: selectedGroups,
             ReadOnly: this.options.ReadOnly,
+            LayoutDirection: this.options.LayoutDirection,
         });
         RenderDiagramNodes(this.ownerDoc, this.nodesLayerEl, doc.Nodes, {
             SelectedNodeIDs: selectedNodes,
             SelectedGroupIDs: selectedGroups,
             ConnectSourceNodeID: this.keyboardConnectSourceID,
             ReadOnly: this.options.ReadOnly,
+            LayoutDirection: this.options.LayoutDirection,
             RenderCustomNode: this.options.RenderCustomNode,
         });
 
@@ -501,7 +702,8 @@ export class MJDiagramCanvasController {
     public Destroy(): void {
         if (this.destroyed) return;
         this.destroyed = true;
-        this.interactions.Destroy();
+        this.interactions?.Destroy();
+        this.interactions = null;
         this.minimapEl.removeEventListener('click', this.onMinimapClickBound);
         this.resizeObserver?.disconnect();
         this.resizeObserver = null;
@@ -521,10 +723,9 @@ export class MJDiagramCanvasController {
             GetGridSize: () => this.options.GridSize,
             GetShowGrid: () => this.options.ShowGrid,
             GetRoutingStyle: () => this.options.RoutingStyle,
+            GetLayoutDirection: () => this.options.LayoutDirection,
             SetViewport: (vp) => this.SetViewport(vp, true),
-            RequestSelect: (next) => {
-                this.Select(next);
-            },
+            RequestSelect: (next) => this.Select(next),
             OnElementActivated: (kind, id) => {
                 this.emit('ElementActivated', new DiagramElementActivatedEventArgs(this, kind, id));
             },
@@ -557,23 +758,34 @@ export class MJDiagramCanvasController {
                 this.emit('AfterNodeMove', new AfterDiagramNodeMoveEventArgs(this, moves));
                 if (!this.options.Controlled) this.emitDocumentChanged('move-nodes');
             },
-            OnCancelNodeDrag: () => {
+            OnCancelGesture: () => {
                 this.snapGuides = [];
-                this.store.CancelTransaction();
+                this.previewPathD = null;
+                this.marqueeRect = null;
+                if (this.store.HasActiveTransaction) {
+                    this.store.CancelTransaction();
+                    this.syncRouteObstacles();
+                }
+                this.Render();
+            },
+            OnLiveGroupDrag: (groupPositions, memberPositions) => {
+                this.store.MoveGroups(groupPositions, memberPositions, false);
                 this.syncRouteObstacles();
                 this.Render();
             },
-            OnLiveGroupDrag: (groupID, position, memberPositions) => {
-                this.store.UpdateGroup(groupID, { Position: position });
-                if (memberPositions.size > 0) this.store.MoveNodes(memberPositions, false);
-                this.syncRouteObstacles();
-                this.Render();
-            },
-            OnCommitGroupDrag: (groupID, position, memberMoves) => {
+            OnCommitGroupDrag: (groupMoves, memberMoves) => {
+                const beforeGroup = new BeforeDiagramGroupMoveEventArgs(this, groupMoves, memberMoves);
+                this.emit('BeforeGroupMove', beforeGroup);
+                if (beforeGroup.Cancel) {
+                    this.store.CancelTransaction();
+                    this.syncRouteObstacles();
+                    this.Render();
+                    return;
+                }
                 if (memberMoves.length > 0) {
-                    const before = new BeforeDiagramNodeMoveEventArgs(this, memberMoves);
-                    this.emit('BeforeNodeMove', before);
-                    if (before.Cancel) {
+                    const beforeNodes = new BeforeDiagramNodeMoveEventArgs(this, memberMoves);
+                    this.emit('BeforeNodeMove', beforeNodes);
+                    if (beforeNodes.Cancel) {
                         this.store.CancelTransaction();
                         this.syncRouteObstacles();
                         this.Render();
@@ -583,12 +795,14 @@ export class MJDiagramCanvasController {
                 if (this.options.Controlled) {
                     this.store.CancelTransaction();
                 } else {
-                    this.store.UpdateGroup(groupID, { Position: position });
                     this.store.CommitTransaction('move-group');
                 }
                 this.syncRouteObstacles();
                 this.Render();
-                if (memberMoves.length > 0) this.emit('AfterNodeMove', new AfterDiagramNodeMoveEventArgs(this, memberMoves));
+                this.emit('AfterGroupMove', new AfterDiagramGroupMoveEventArgs(this, groupMoves, memberMoves));
+                if (memberMoves.length > 0) {
+                    this.emit('AfterNodeMove', new AfterDiagramNodeMoveEventArgs(this, memberMoves));
+                }
                 if (!this.options.Controlled) this.emitDocumentChanged('move-group');
             },
             OnConnectPreview: (pathD) => {
@@ -599,7 +813,8 @@ export class MJDiagramCanvasController {
                 this.createEdgeBetween(srcID, srcPort, srcSide, tgtID, tgtPort, tgtSide);
             },
             OnRequestDropStencil: (kind, canvasPoint) => {
-                const stencil = this.options.Stencils.find((s) => s.Kind === kind) ?? DEFAULT_DIAGRAM_STENCILS[0]!;
+                const stencil = this.options.Stencils.find((s) => s.Kind === kind);
+                if (!stencil) return;
                 this.addNodeFromStencil(stencil, canvasPoint);
             },
             OnKeyboardConnectStateChanged: (sourceID) => {
@@ -627,17 +842,18 @@ export class MJDiagramCanvasController {
                 if (copied) this.announce(`Copied ${copied.Nodes.length} shape(s).`);
             },
             OnRequestPaste: () => {
-                if (this.options.ReadOnly || !this.store.HasClipboard) return;
-                const pasted = this.store.PasteClipboard();
-                this.syncRouteObstacles();
-                this.Render();
-                this.emitDocumentChanged('paste');
-                this.announce(`Pasted ${pasted.NodeIDs.length} shape(s).`);
+                this.pasteClipboard();
             },
             OnRequestSelectAll: () => {
-                this.store.SelectAll();
-                this.Render();
-                this.announce(`Selected all ${this.store.Selection.NodeIDs.length} shapes.`);
+                const doc = this.store.Document;
+                const accepted = this.Select({
+                    NodeIDs: doc.Nodes.map((n) => n.ID),
+                    EdgeIDs: doc.Edges.map((e) => e.ID),
+                    GroupIDs: doc.Groups.map((g) => g.ID),
+                });
+                if (accepted) {
+                    this.announce(`Selected all ${this.store.Selection.NodeIDs.length} shapes.`);
+                }
             },
             OnZoomIn: () => this.ZoomIn(),
             OnZoomOut: () => this.ZoomOut(),
@@ -650,6 +866,22 @@ export class MJDiagramCanvasController {
         });
     }
 
+    private pasteClipboard(): void {
+        if (this.options.ReadOnly || !this.store.HasClipboard) return;
+        const preview = this.store.PreviewPaste();
+        if (!preview) return;
+        const before = new BeforeDiagramDocumentMutationEventArgs(this, 'paste', preview.Document, preview.Selection);
+        this.emit('BeforeDocumentMutation', before);
+        if (before.Cancel) return;
+
+        if (this.options.Controlled) return;
+        const pasted = this.store.PasteClipboard();
+        this.syncRouteObstacles();
+        this.Render();
+        this.emitDocumentChanged('paste');
+        this.announce(`Pasted ${pasted.NodeIDs.length} shape(s).`);
+    }
+
     private createEdgeBetween(
         srcNodeID: string,
         srcPortID: string | undefined,
@@ -658,14 +890,44 @@ export class MJDiagramCanvasController {
         tgtPortID: string | undefined,
         tgtSide: DiagramSide,
     ): void {
+        if (this.options.ReadOnly) return;
+        const doc = this.store.Document;
+        const validation = ValidateDiagramConnection(doc, srcNodeID, srcPortID, tgtNodeID, tgtPortID);
+        if (!validation.Valid) return;
+
+        const srcNode = doc.Nodes.find((n) => CanonicalDiagramKey(n.ID) === CanonicalDiagramKey(srcNodeID));
+        const tgtNode = doc.Nodes.find((n) => CanonicalDiagramKey(n.ID) === CanonicalDiagramKey(tgtNodeID));
+        if (!srcNode || !tgtNode) return;
+
+        const srcRect: DiagramRect = { X: srcNode.Position.X, Y: srcNode.Position.Y, Width: srcNode.Size.Width, Height: srcNode.Size.Height };
+        const tgtRect: DiagramRect = { X: tgtNode.Position.X, Y: tgtNode.Position.Y, Width: tgtNode.Size.Width, Height: tgtNode.Size.Height };
+        const resolvedSrc = ResolveEdgeEndpointGeometry(
+            srcNode,
+            srcRect,
+            validation.SourcePort?.ID ?? srcPortID,
+            srcSide,
+            'output',
+            this.options.LayoutDirection,
+            { OppositeRect: tgtRect },
+        );
+        const resolvedTgt = ResolveEdgeEndpointGeometry(
+            tgtNode,
+            tgtRect,
+            validation.TargetPort?.ID ?? tgtPortID,
+            tgtSide,
+            'input',
+            this.options.LayoutDirection,
+            { OppositeRect: srcRect },
+        );
+
         const edge: DiagramEdge = {
             ID: CreateDiagramId('edge'),
-            SourceNodeID: srcNodeID,
-            SourcePortID: srcPortID,
-            SourceSide: srcSide,
-            TargetNodeID: tgtNodeID,
-            TargetPortID: tgtPortID,
-            TargetSide: tgtSide,
+            SourceNodeID: srcNode.ID,
+            SourcePortID: validation.SourcePort?.ID ?? srcPortID,
+            SourceSide: resolvedSrc.Side,
+            TargetNodeID: tgtNode.ID,
+            TargetPortID: validation.TargetPort?.ID ?? tgtPortID,
+            TargetSide: resolvedTgt.Side,
             Routing: this.options.RoutingStyle,
             EndMarker: 'arrow',
         };
@@ -686,16 +948,24 @@ export class MJDiagramCanvasController {
         if (this.options.ReadOnly) return;
         const pos = explicitCanvasPos ?? this.nextClickPlacementPoint(stencil.DefaultSize.Width, stencil.DefaultSize.Height);
         if (stencil.Kind === 'swimlane' || stencil.Kind === 'group') {
-            this.store.AddGroup({
+            const group: DiagramGroup = {
                 ID: CreateDiagramId('group'),
                 Kind: stencil.Kind === 'swimlane' ? 'swimlane' : 'group',
                 Label: stencil.DefaultLabel,
                 Position: pos,
                 Size: { ...stencil.DefaultSize },
                 AccentColor: stencil.AccentColor,
-            });
-            this.Render();
-            this.emitDocumentChanged('add-group');
+            };
+            const beforeGroup = new BeforeDiagramGroupAddEventArgs(this, group);
+            this.emit('BeforeGroupAdd', beforeGroup);
+            if (beforeGroup.Cancel) return;
+
+            if (!this.options.Controlled) {
+                this.store.AddGroup(group);
+                this.Render();
+                this.emitDocumentChanged('add-group');
+            }
+            this.emit('AfterGroupAdd', new AfterDiagramGroupAddEventArgs(this, group));
             this.announce(`Added ${stencil.Label}.`);
             return;
         }
@@ -723,7 +993,11 @@ export class MJDiagramCanvasController {
         if (!this.options.Controlled) {
             this.store.AddNode(node);
             this.syncRouteObstacles();
-            this.Select({ NodeIDs: [node.ID], EdgeIDs: [], GroupIDs: [] });
+            const selected = this.Select({ NodeIDs: [node.ID], EdgeIDs: [], GroupIDs: [] });
+            // Always render the newly added node even if selection change was vetoed
+            if (!selected) {
+                this.Render();
+            }
             this.emitDocumentChanged('add-node');
         }
         this.emit('AfterNodeAdd', new AfterDiagramNodeAddEventArgs(this, node));
@@ -732,9 +1006,57 @@ export class MJDiagramCanvasController {
 
     private nextClickPlacementPoint(w: number, h: number): DiagramPoint {
         const { Width: vw, Height: vh } = this.getStageSize();
-        const center = ScreenToCanvasPoint({ X: vw / 2, Y: vh / 2 }, this.viewport);
-        const step = (this.clickAddIndex++ % CLICK_ADD_CASCADE_WRAP) * CLICK_ADD_CASCADE_PX;
-        return { X: Math.round(center.X - w / 2 + step), Y: Math.round(center.Y - h / 2 + step) };
+        return ComputeCanvasClickPlacement(
+            this.viewport,
+            vw,
+            vh,
+            w,
+            h,
+            this.clickAddIndex++,
+            CLICK_ADD_CASCADE_PX,
+            CLICK_ADD_CASCADE_WRAP,
+        );
+    }
+
+    private buildProposedNodeMoveDocument(moves: readonly DiagramNodeMoveDelta[]): DiagramDocument {
+        const byID = new DiagramIdMap<DiagramPoint>();
+        for (const m of moves) byID.Set(m.NodeID, m.To);
+        const cloned = CloneDiagramValue(this.store.Document);
+        cloned.Nodes = cloned.Nodes.map((n) => {
+            const pt = byID.Get(n.ID);
+            return pt && !n.Locked ? { ...n, Position: { X: Math.round(pt.X), Y: Math.round(pt.Y) } } : n;
+        });
+        return cloned;
+    }
+
+    private resolveGridSize(doc: DiagramDocument): number {
+        return this.hostOverrides.GridSize ?? doc.GridSize ?? DEFAULT_GRID_SIZE_PX;
+    }
+
+    private resolveRoutingStyle(doc: DiagramDocument): DiagramEdgeRouting {
+        return this.hostOverrides.RoutingStyle ?? doc.DefaultRouting ?? 'orthogonal';
+    }
+
+    private resolveLayoutDirection(doc: DiagramDocument): DiagramLayoutDirection {
+        return this.hostOverrides.LayoutDirection ?? doc.Direction ?? 'horizontal';
+    }
+
+    private resolveAriaLabel(doc: DiagramDocument): string {
+        return this.hostOverrides.AriaLabel ?? doc.Title ?? 'Interactive diagram canvas';
+    }
+
+    private refreshDocumentDerivedSettings(): void {
+        const doc = this.store.Document;
+        this.options.GridSize = this.resolveGridSize(doc);
+        this.options.RoutingStyle = this.resolveRoutingStyle(doc);
+        this.options.LayoutDirection = this.resolveLayoutDirection(doc);
+        this.options.AriaLabel = this.resolveAriaLabel(doc);
+        this.syncAriaLabels();
+    }
+
+    private syncAriaLabels(): void {
+        this.rootEl.setAttribute('aria-label', this.options.AriaLabel);
+        this.stageEl.setAttribute('aria-label', this.options.AriaLabel);
     }
 
     private syncRouteObstacles(): void {
@@ -742,36 +1064,12 @@ export class MJDiagramCanvasController {
     }
 
     private computeCachedRoutes(doc: DiagramDocument): DiagramIdMap<DiagramRouteResult> {
-        const routes = new DiagramIdMap<DiagramRouteResult>();
-        const nodeByID = new DiagramIdMap<DiagramNode>();
-        for (const n of doc.Nodes) nodeByID.Set(n.ID, n);
-        const occupiedLabels: DiagramRect[] = [];
-
-        for (const edge of doc.Edges) {
-            const srcNode = nodeByID.Get(edge.SourceNodeID);
-            const tgtNode = nodeByID.Get(edge.TargetNodeID);
-            if (!srcNode || !tgtNode) continue;
-            const srcRect: DiagramRect = { X: srcNode.Position.X, Y: srcNode.Position.Y, Width: srcNode.Size.Width, Height: srcNode.Size.Height };
-            const tgtRect: DiagramRect = { X: tgtNode.Position.X, Y: tgtNode.Position.Y, Width: tgtNode.Size.Width, Height: tgtNode.Size.Height };
-            const src = ResolveEdgeEndpointGeometry(srcNode, srcRect, edge.SourcePortID, edge.SourceSide, 'output', this.options.LayoutDirection);
-            const tgt = ResolveEdgeEndpointGeometry(tgtNode, tgtRect, edge.TargetPortID, edge.TargetSide, 'input', this.options.LayoutDirection);
-            const labelSize = EstimateDiagramEdgeLabelSize(edge.Label);
-
-            const routed = this.routeCache.GetOrCompute(edge.ID, srcNode.ID, tgtNode.ID, {
-                Source: src.Point,
-                SourceSide: src.Side,
-                Target: tgt.Point,
-                TargetSide: tgt.Side,
-                Routing: edge.Routing ?? this.options.RoutingStyle,
-                LabelWidth: labelSize.Width,
-                LabelHeight: labelSize.Height || undefined,
-                OccupiedLabelRects: occupiedLabels,
-                Waypoints: edge.Waypoints,
-            });
-            routes.Set(edge.ID, routed);
-            if (edge.Label) occupiedLabels.push(routed.LabelRect);
-        }
-        return routes;
+        return ComputeDiagramRoutes(doc, {
+            Cache: this.routeCache,
+            DefaultDirection: this.options.LayoutDirection,
+            DefaultRouting: this.options.RoutingStyle,
+            EstimateLabelSize: EstimateDiagramEdgeLabelSize,
+        });
     }
 
     private renderEdgesOnly(): void {
@@ -882,6 +1180,7 @@ export class MJDiagramCanvasController {
     private cycleRoutingStyle(): void {
         const order: DiagramEdgeRouting[] = ['orthogonal', 'curved', 'straight'];
         const next = order[(order.indexOf(this.options.RoutingStyle) + 1) % order.length]!;
+        this.hostOverrides.RoutingStyle = next;
         this.options.RoutingStyle = next;
         this.routeCache.InvalidateAll();
         this.Render();

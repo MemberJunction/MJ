@@ -97,6 +97,16 @@ export class DiagramHistoryStack<TSnapshot> {
         return CloneDiagramValue(this.redoStack.pop()!);
     }
 
+    /** Returns a deep copy of the snapshot at the top of the undo stack without popping it. */
+    public PeekUndo(): TSnapshot | null {
+        return this.undoStack.length > 0 ? CloneDiagramValue(this.undoStack[this.undoStack.length - 1]!) : null;
+    }
+
+    /** Returns a deep copy of the snapshot at the top of the redo stack without popping it. */
+    public PeekRedo(): TSnapshot | null {
+        return this.redoStack.length > 0 ? CloneDiagramValue(this.redoStack[this.redoStack.length - 1]!) : null;
+    }
+
     public Clear(): void {
         this.undoStack = [];
         this.redoStack = [];
@@ -155,6 +165,7 @@ export class DiagramDocumentStore {
     private clipboard: DiagramClipboardPayload | null = null;
     private readonly listeners = new Set<DiagramStoreListener>();
     private transactionBase: DiagramDocument | null = null;
+    private transactionDirty = false;
 
     public constructor(initialDocument: DiagramDocument, historyLimit: number = DEFAULT_HISTORY_STACK_LIMIT) {
         this.document = normalizeDocument(initialDocument);
@@ -193,24 +204,35 @@ export class DiagramDocumentStore {
         if (!options?.PreserveHistory) {
             this.history.Clear();
             this.transactionBase = null;
+            this.transactionDirty = false;
         }
         this.document = normalizeDocument(nextDocument);
         this.pruneSelection();
         this.notify(options?.Reason ?? 'replace');
     }
 
+    /** True when a multi-step gesture transaction is currently open. */
+    public get HasActiveTransaction(): boolean {
+        return this.transactionBase !== null;
+    }
+
     /** Starts a multi-step gesture transaction so dragging produces a single undo snapshot. */
     public BeginTransaction(): void {
         if (this.transactionBase === null) {
             this.transactionBase = CloneDiagramValue(this.document);
+            this.transactionDirty = false;
         }
     }
 
-    /** Commits an open gesture transaction into undo history if any change occurred. */
+    /** Commits an open gesture transaction into undo history only if a mutation actually occurred. */
     public CommitTransaction(reason: string = 'transaction'): void {
         if (this.transactionBase === null) return;
-        this.history.Push(this.transactionBase);
+        const base = this.transactionBase;
+        const dirty = this.transactionDirty;
         this.transactionBase = null;
+        this.transactionDirty = false;
+        if (!dirty) return;
+        this.history.Push(base);
         this.notify(reason);
     }
 
@@ -219,6 +241,7 @@ export class DiagramDocumentStore {
         if (this.transactionBase === null) return;
         this.document = this.transactionBase;
         this.transactionBase = null;
+        this.transactionDirty = false;
         this.pruneSelection();
         this.notify('cancel-transaction');
     }
@@ -226,6 +249,7 @@ export class DiagramDocumentStore {
     public ResetHistory(): void {
         this.history.Clear();
         this.transactionBase = null;
+        this.transactionDirty = false;
     }
 
     public Select(selection: Partial<DiagramSelection>): void {
@@ -287,8 +311,63 @@ export class DiagramDocumentStore {
         if (recordHistory) {
             this.mutate(updater, 'move-nodes');
         } else {
-            this.document = updater(this.document);
+            const next = updater(this.document);
+            const changed = next.Nodes.some((n, idx) => {
+                const prev = this.document.Nodes[idx];
+                return !prev || prev.Position.X !== n.Position.X || prev.Position.Y !== n.Position.Y;
+            });
+            if (changed && this.transactionBase !== null) {
+                this.transactionDirty = true;
+            }
+            this.document = next;
             this.notify('move-nodes-live');
+        }
+    }
+
+    /** Updates group positions (and optionally descendant member positions) atomically. */
+    public MoveGroups(
+        groupPositions: ReadonlyMap<string, DiagramPoint>,
+        memberPositions?: ReadonlyMap<string, DiagramPoint>,
+        recordHistory: boolean = true,
+    ): void {
+        const gByKey = new DiagramIdMap<DiagramPoint>();
+        for (const [id, pt] of groupPositions.entries()) gByKey.Set(id, pt);
+        const nByKey = new DiagramIdMap<DiagramPoint>();
+        if (memberPositions) {
+            for (const [id, pt] of memberPositions.entries()) nByKey.Set(id, pt);
+        }
+        const updater = (doc: DiagramDocument): DiagramDocument => ({
+            ...doc,
+            Groups: doc.Groups.map((g) => {
+                if (g.Locked) return g;
+                const nextPos = gByKey.Get(g.ID);
+                return nextPos ? { ...g, Position: { X: Math.round(nextPos.X), Y: Math.round(nextPos.Y) } } : g;
+            }),
+            Nodes: nByKey.Size > 0
+                ? doc.Nodes.map((n) => {
+                    if (n.Locked) return n;
+                    const nextPos = nByKey.Get(n.ID);
+                    return nextPos ? { ...n, Position: { X: Math.round(nextPos.X), Y: Math.round(nextPos.Y) } } : n;
+                })
+                : doc.Nodes,
+        });
+        if (recordHistory) {
+            this.mutate(updater, 'move-group');
+        } else {
+            const next = updater(this.document);
+            const groupChanged = next.Groups.some((g, idx) => {
+                const prev = this.document.Groups[idx];
+                return !prev || prev.Position.X !== g.Position.X || prev.Position.Y !== g.Position.Y;
+            });
+            const nodeChanged = next.Nodes.some((n, idx) => {
+                const prev = this.document.Nodes[idx];
+                return !prev || prev.Position.X !== n.Position.X || prev.Position.Y !== n.Position.Y;
+            });
+            if ((groupChanged || nodeChanged) && this.transactionBase !== null) {
+                this.transactionDirty = true;
+            }
+            this.document = next;
+            this.notify('move-group-live');
         }
     }
 
@@ -407,71 +486,116 @@ export class DiagramDocumentStore {
         return CloneDiagramValue(this.clipboard);
     }
 
-    /** Pastes clipboard elements with fresh IDs, remapped ports/edges/groups, and cascade offset. */
-    public PasteClipboard(): DiagramSelection {
-        if (!this.clipboard) return emptySelection();
-        this.clipboard.PasteCount++;
-        const offset = this.clipboard.PasteCount * PASTE_CASCADE_OFFSET_PX;
+    /**
+     * Computes a proposed paste document and selection without mutating the store.
+     * Remaps copied parent groups, strips dangling references to deleted external groups,
+     * scopes port remapping by owning node, and translates internal edge waypoints.
+     */
+    public PreviewPaste(): { Document: DiagramDocument; Selection: DiagramSelection } | null {
+        if (!this.clipboard) return null;
+        const offset = (this.clipboard.PasteCount + 1) * PASTE_CASCADE_OFFSET_PX;
 
+        const existingGroupIDs = new DiagramIdSet(this.document.Groups.map((g) => g.ID));
         const groupIdMap = new DiagramIdMap<string>();
         const nodeIdMap = new DiagramIdMap<string>();
-        const portIdMap = new DiagramIdMap<string>();
+        const portKeyMap = new Map<string, string>();
+        const scopedPortKey = (nodeID: string, portID: string): string =>
+            `${CanonicalDiagramKey(nodeID)}::${CanonicalDiagramKey(portID)}`;
 
         for (const g of this.clipboard.Groups) groupIdMap.Set(g.ID, CreateDiagramId('group'));
         for (const n of this.clipboard.Nodes) {
             const newNodeID = CreateDiagramId('node');
             nodeIdMap.Set(n.ID, newNodeID);
             for (const p of n.Ports) {
-                portIdMap.Set(p.ID, `${newNodeID}-${p.Side}-${p.Direction}-${CreateDiagramId('p').slice(-6)}`);
+                portKeyMap.set(
+                    scopedPortKey(n.ID, p.ID),
+                    `${newNodeID}-${p.Side}-${p.Direction}-${CreateDiagramId('p').slice(-6)}`,
+                );
             }
         }
+
+        const resolveGroupRef = (ref: string | null | undefined): string | null => {
+            if (!ref) return null;
+            const remapped = groupIdMap.Get(ref);
+            if (remapped) return remapped;
+            return existingGroupIDs.Has(ref) ? ref : null;
+        };
 
         const newGroups: DiagramGroup[] = this.clipboard.Groups.map((g) => ({
             ...CloneDiagramValue(g),
             ID: groupIdMap.Get(g.ID)!,
-            ParentGroupID: g.ParentGroupID ? (groupIdMap.Get(g.ParentGroupID) ?? g.ParentGroupID) : null,
+            ParentGroupID: resolveGroupRef(g.ParentGroupID),
             Position: { X: g.Position.X + offset, Y: g.Position.Y + offset },
         }));
 
         const newNodes: DiagramNode[] = this.clipboard.Nodes.map((n) => ({
             ...CloneDiagramValue(n),
             ID: nodeIdMap.Get(n.ID)!,
-            GroupID: n.GroupID ? (groupIdMap.Get(n.GroupID) ?? n.GroupID) : null,
+            GroupID: resolveGroupRef(n.GroupID),
             Position: { X: n.Position.X + offset, Y: n.Position.Y + offset },
-            Ports: n.Ports.map((p) => ({ ...p, ID: portIdMap.Get(p.ID) ?? CreateDiagramId('port') })),
+            Ports: n.Ports.map((p) => ({
+                ...p,
+                ID: portKeyMap.get(scopedPortKey(n.ID, p.ID)) ?? CreateDiagramId('port'),
+            })),
         }));
 
-        const newEdges: DiagramEdge[] = this.clipboard.Edges.map((e) => ({
-            ...CloneDiagramValue(e),
-            ID: CreateDiagramId('edge'),
-            SourceNodeID: nodeIdMap.Get(e.SourceNodeID)!,
-            TargetNodeID: nodeIdMap.Get(e.TargetNodeID)!,
-            SourcePortID: e.SourcePortID ? (portIdMap.Get(e.SourcePortID) ?? e.SourcePortID) : undefined,
-            TargetPortID: e.TargetPortID ? (portIdMap.Get(e.TargetPortID) ?? e.TargetPortID) : undefined,
-        }));
+        const newEdges: DiagramEdge[] = this.clipboard.Edges.map((e) => {
+            const cloned = CloneDiagramValue(e);
+            return {
+                ...cloned,
+                ID: CreateDiagramId('edge'),
+                SourceNodeID: nodeIdMap.Get(e.SourceNodeID)!,
+                TargetNodeID: nodeIdMap.Get(e.TargetNodeID)!,
+                SourcePortID: e.SourcePortID
+                    ? (portKeyMap.get(scopedPortKey(e.SourceNodeID, e.SourcePortID)) ?? e.SourcePortID)
+                    : undefined,
+                TargetPortID: e.TargetPortID
+                    ? (portKeyMap.get(scopedPortKey(e.TargetNodeID, e.TargetPortID)) ?? e.TargetPortID)
+                    : undefined,
+                Waypoints: cloned.Waypoints?.map((wp) => ({ X: wp.X + offset, Y: wp.Y + offset })),
+            };
+        });
 
-        this.mutate(
-            (doc) => ({
-                ...doc,
-                Groups: [...doc.Groups, ...newGroups],
-                Nodes: [...doc.Nodes, ...newNodes],
-                Edges: [...doc.Edges, ...newEdges],
-            }),
-            'paste',
-        );
-
-        const nextSel: DiagramSelection = {
+        const proposedDoc: DiagramDocument = {
+            ...CloneDiagramValue(this.document),
+            Groups: [...CloneDiagramValue(this.document.Groups), ...newGroups],
+            Nodes: [...CloneDiagramValue(this.document.Nodes), ...newNodes],
+            Edges: [...CloneDiagramValue(this.document.Edges), ...newEdges],
+        };
+        const proposedSelection: DiagramSelection = {
             NodeIDs: newNodes.map((n) => n.ID),
             EdgeIDs: newEdges.map((e) => e.ID),
             GroupIDs: newGroups.map((g) => g.ID),
         };
-        this.selection = nextSel;
+        return { Document: proposedDoc, Selection: proposedSelection };
+    }
+
+    /** Pastes clipboard elements with fresh IDs, remapped ports/edges/groups, and cascade offset. */
+    public PasteClipboard(): DiagramSelection {
+        const preview = this.PreviewPaste();
+        if (!preview || !this.clipboard) return emptySelection();
+        this.clipboard.PasteCount++;
+
+        this.mutate(() => preview.Document, 'paste');
+        this.selection = preview.Selection;
         this.notify('select');
-        return nextSel;
+        return preview.Selection;
+    }
+
+    /** Returns the document that Undo would restore without mutating state. */
+    public PeekUndoDocument(): DiagramDocument | null {
+        return this.history.PeekUndo();
+    }
+
+    /** Returns the document that Redo would restore without mutating state. */
+    public PeekRedoDocument(): DiagramDocument | null {
+        return this.history.PeekRedo();
     }
 
     public Undo(): boolean {
-        this.transactionBase = null;
+        if (this.transactionBase !== null) {
+            this.CancelTransaction();
+        }
         const previous = this.history.Undo(this.document);
         if (!previous) return false;
         this.document = previous;
@@ -481,7 +605,9 @@ export class DiagramDocumentStore {
     }
 
     public Redo(): boolean {
-        this.transactionBase = null;
+        if (this.transactionBase !== null) {
+            this.CancelTransaction();
+        }
         const restored = this.history.Redo(this.document);
         if (!restored) return false;
         this.document = restored;
@@ -494,6 +620,8 @@ export class DiagramDocumentStore {
         const next = updater(this.document);
         if (this.transactionBase === null) {
             this.history.Push(this.document);
+        } else {
+            this.transactionDirty = true;
         }
         this.document = next;
         this.notify(reason);

@@ -21,10 +21,12 @@ import {
 } from '../interfaces/flow-types';
 import {
   BuildDiagramObstacleRects,
+  ComputeCanvasClickPlacement,
+  ComputeDiagramRoutes,
   EstimateDiagramEdgeLabelSize,
-  ResolveEdgeEndpointGeometry,
+  NormalizeNodePortsForDirection,
+  type DiagramEdge,
   type DiagramNode,
-  type DiagramRect,
 } from '@memberjunction/diagram-core';
 import { FlowStateService } from '../services/flow-state.service';
 import { FlowLayoutService } from '../services/flow-layout.service';
@@ -363,52 +365,18 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
 
   private recomputeLabelPositions(): void {
     this.labelPositions.clear();
-    if (this.RoutingStyle !== 'orthogonal' || !this.obstacleRegistry || this._connections.length === 0) return;
-    const obstacles = this.obstacleRegistry.GetObstacles();
-    if (obstacles.length === 0) return;
+    if (this.RoutingStyle !== 'orthogonal' || !this.obstacleRegistry) return;
 
-    const routeCache = this.obstacleRegistry.GetRouteCache();
-    const nodeByID = IndexByUUID(this._nodes);
-    const rectByID = new UUIDMap<DiagramRect>();
-    for (const r of obstacles) rectByID.Set(r.ID, r);
-    const occupiedLabels: DiagramRect[] = [];
-
-    for (const conn of this._connections) {
-      if (!conn.Label) continue;
-      const srcNode = nodeByID.Get(conn.SourceNodeID);
-      const tgtNode = nodeByID.Get(conn.TargetNodeID);
-      const srcRect = srcNode ? rectByID.Get(srcNode.ID) : undefined;
-      const tgtRect = tgtNode ? rectByID.Get(tgtNode.ID) : undefined;
-      if (!srcNode || !tgtNode || !srcRect || !tgtRect) continue;
-
-      const srcDiag = this.toDiagramNode(srcNode, srcRect);
-      const tgtDiag = this.toDiagramNode(tgtNode, tgtRect);
-      const src = ResolveEdgeEndpointGeometry(srcDiag, srcRect, conn.SourcePortID, undefined, 'output', this.AutoLayoutDirection);
-      const tgt = ResolveEdgeEndpointGeometry(tgtDiag, tgtRect, conn.TargetPortID, undefined, 'input', this.AutoLayoutDirection);
-      const labelSize = EstimateDiagramEdgeLabelSize(conn.Label);
-
-      const routed = routeCache.GetOrCompute(conn.ID, srcNode.ID, tgtNode.ID, {
-        Source: src.Point,
-        SourceSide: src.Side,
-        Target: tgt.Point,
-        TargetSide: tgt.Side,
-        Routing: 'orthogonal',
-        LabelWidth: labelSize.Width,
-        LabelHeight: labelSize.Height || undefined,
-        OccupiedLabelRects: occupiedLabels,
-      });
-      this.labelPositions.set(conn.ID, routed.LabelPosition);
-      occupiedLabels.push(routed.LabelRect);
-    }
-  }
-
-  private toDiagramNode(node: FlowNode, rect: DiagramRect): DiagramNode {
-    return {
+    const fallbackSize = {
+      Width: FlowEditorComponent.FALLBACK_OBSTACLE_WIDTH,
+      Height: FlowEditorComponent.FALLBACK_OBSTACLE_HEIGHT,
+    };
+    const diagramNodes: DiagramNode[] = this._nodes.map((node) => ({
       ID: node.ID,
       Kind: 'process',
       Label: node.Label,
-      Position: { X: rect.X, Y: rect.Y },
-      Size: { Width: rect.Width, Height: rect.Height },
+      Position: { X: node.Position.X, Y: node.Position.Y },
+      Size: { Width: node.Size?.Width ?? 0, Height: node.Size?.Height ?? 0 },
       Ports: node.Ports.map((p) => ({
         ID: p.ID,
         Direction: p.Direction,
@@ -417,7 +385,43 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
         Disabled: p.Disabled,
         Label: p.Label,
       })),
-    };
+    }));
+    const diagramEdges: DiagramEdge[] = this._connections.map((conn) => ({
+      ID: conn.ID,
+      SourceNodeID: conn.SourceNodeID,
+      SourcePortID: conn.SourcePortID,
+      TargetNodeID: conn.TargetNodeID,
+      TargetPortID: conn.TargetPortID,
+      Label: conn.Label,
+      Routing: 'orthogonal',
+    }));
+
+    const routes = ComputeDiagramRoutes(
+      {
+        Nodes: diagramNodes,
+        Edges: diagramEdges,
+        Direction: this.AutoLayoutDirection,
+        DefaultRouting: 'orthogonal',
+      },
+      {
+        Cache: this.obstacleRegistry.GetRouteCache(),
+        MeasuredSizes: { Get: (id) => this.measuredSizes.get(id) },
+        FallbackNodeSize: fallbackSize,
+        DefaultDirection: this.AutoLayoutDirection,
+        DefaultRouting: 'orthogonal',
+        EstimateLabelSize: EstimateDiagramEdgeLabelSize,
+        // Match FlowNodeComponent's omitted-side defaults (input -> top, output -> bottom)
+        OmittedSideDefaults: { Input: 'top', Output: 'bottom' },
+      },
+    );
+
+    for (const conn of this._connections) {
+      if (!conn.Label) continue;
+      const routed = routes.Get(conn.ID);
+      if (routed) {
+        this.labelPositions.set(conn.ID, routed.LabelPosition);
+      }
+    }
   }
 
   protected getConnectionLabelPosition(conn: FlowConnection): number {
@@ -543,14 +547,9 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
 
   /** Aligns input/output port sides with LR ('left'/'right') or TB ('top'/'bottom') layout direction. */
   private syncPortSidesToDirection(dir: FlowLayoutDirection): void {
-    const inputSide = dir === 'horizontal' ? 'left' : 'top';
-    const outputSide = dir === 'horizontal' ? 'right' : 'bottom';
-    this.Nodes = this.Nodes.map(node => ({
+    this.Nodes = this.Nodes.map((node) => ({
       ...node,
-      Ports: node.Ports.map(port => ({
-        ...port,
-        Side: port.Direction === 'input' ? inputSide : outputSide
-      }))
+      Ports: NormalizeNodePortsForDirection(node.Ports, dir),
     }));
   }
 
@@ -880,12 +879,16 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
    */
   private nextClickDropPosition(): FlowPosition {
     const rect = this.canvasArea?.nativeElement.getBoundingClientRect();
-    const scale = this.canvasScale || 1;
-    const centerX = ((rect?.width ?? 800) / 2 - this.canvasPosition.x) / scale;
-    const centerY = ((rect?.height ?? 600) / 2 - this.canvasPosition.y) / scale;
-
-    const step = (this.clickPlacementIndex++ % FlowEditorComponent.CLICK_CASCADE_STEPS) * FlowEditorComponent.CLICK_CASCADE_OFFSET;
-    return { X: Math.round(centerX + step), Y: Math.round(centerY + step) };
+    return ComputeCanvasClickPlacement(
+      { X: this.canvasPosition.x, Y: this.canvasPosition.y, Scale: this.canvasScale || 1 },
+      rect?.width ?? 800,
+      rect?.height ?? 600,
+      0,
+      0,
+      this.clickPlacementIndex++,
+      FlowEditorComponent.CLICK_CASCADE_OFFSET,
+      FlowEditorComponent.CLICK_CASCADE_STEPS,
+    );
   }
 
   /** Selection changed in Foblex */

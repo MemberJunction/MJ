@@ -99,7 +99,13 @@ export interface DiagramToolbarRenderState {
     OnDistribute: (axis: DiagramDistributionAxis) => void;
 }
 
-/** Renders the accessible floating canvas toolbar into `container`. */
+const toolbarActionHandlers = new WeakMap<HTMLButtonElement, () => void>();
+const paletteStencilMap = new WeakMap<HTMLButtonElement, { Stencil: DiagramStencilDefinition; Handler: (s: DiagramStencilDefinition) => void }>();
+
+/**
+ * Reconciles the accessible floating canvas toolbar into `container` in place by
+ * stable `data-tool-id` so keyboard focus survives clicks and state updates.
+ */
 export function RenderDiagramToolbar(
     doc: Document,
     container: HTMLElement,
@@ -107,70 +113,142 @@ export function RenderDiagramToolbar(
 ): void {
     container.setAttribute('role', 'toolbar');
     container.setAttribute('aria-label', 'Diagram controls');
-    const frag = doc.createDocumentFragment();
 
-    const zoomGroup = createGroup(doc);
-    zoomGroup.append(
-        createToolButton(doc, '−', 'Zoom out', state.OnZoomOut),
-        CreateHtmlElement(doc, 'span', 'mj-diagram-zoom-label', `${state.ZoomPercent}%`),
-        createToolButton(doc, '+', 'Zoom in', state.OnZoomIn),
-        createToolButton(doc, 'Fit', 'Fit diagram to view', state.OnFitToView),
-    );
-    frag.appendChild(zoomGroup);
-    frag.appendChild(createDivider(doc));
-
-    const modeGroup = createGroup(doc);
-    modeGroup.append(
-        createToolButton(doc, 'Select', 'Select and drag shapes', () => state.OnTogglePanMode(false), !state.PanMode),
-        createToolButton(doc, 'Pan', 'Pan canvas', () => state.OnTogglePanMode(true), state.PanMode),
-    );
-    frag.appendChild(modeGroup);
-
-    if (!state.ReadOnly) {
-        frag.appendChild(createDivider(doc));
-        const historyGroup = createGroup(doc);
-        historyGroup.append(
-            createToolButton(doc, 'Undo', 'Undo (Ctrl+Z)', state.OnUndo, false, !state.CanUndo),
-            createToolButton(doc, 'Redo', 'Redo (Ctrl+Shift+Z)', state.OnRedo, false, !state.CanRedo),
-            createToolButton(doc, 'Arrange', 'Auto-arrange diagram', state.OnAutoLayout),
-        );
-        frag.appendChild(historyGroup);
+    const existingTools = new Map<string, HTMLElement>();
+    for (const el of Array.from(container.querySelectorAll<HTMLElement>('[data-tool-id]'))) {
+        const id = el.dataset['toolId'];
+        if (id) existingTools.set(id, el);
     }
 
-    frag.appendChild(createDivider(doc));
-    const viewGroup = createGroup(doc);
     const dirLabel = state.LayoutDirection === 'horizontal' ? 'LR' : 'TB';
     const routeLabel =
         state.RoutingStyle === 'orthogonal' ? 'Ortho' : state.RoutingStyle === 'curved' ? 'Curved' : 'Straight';
-    viewGroup.append(
-        createToolButton(doc, dirLabel, `Layout direction: ${dirLabel} (click to switch)`, state.OnToggleDirection),
-        createToolButton(doc, routeLabel, `Edge routing: ${routeLabel} (click to cycle)`, state.OnCycleRouting, state.RoutingStyle === 'orthogonal'),
-        createToolButton(doc, 'Grid', 'Toggle background grid', state.OnToggleGrid, state.ShowGrid),
-        createToolButton(doc, 'Map', 'Toggle minimap', state.OnToggleMinimap, state.ShowMinimap),
-    );
-    frag.appendChild(viewGroup);
 
-    if (!state.ReadOnly && state.SelectedNodeCount >= 2) {
-        frag.appendChild(createDivider(doc));
-        const alignGroup = createGroup(doc);
-        alignGroup.append(
-            createToolButton(doc, 'Align L', 'Align selected left edges', () => state.OnAlign('left')),
-            createToolButton(doc, 'Center', 'Align selected horizontal centers', () => state.OnAlign('center-x')),
-            createToolButton(doc, 'Align T', 'Align selected top edges', () => state.OnAlign('top')),
-        );
-        if (state.SelectedNodeCount >= 3) {
-            alignGroup.append(
-                createToolButton(doc, 'Dist H', 'Distribute selected horizontally', () => state.OnDistribute('horizontal')),
-                createToolButton(doc, 'Dist V', 'Distribute selected vertically', () => state.OnDistribute('vertical')),
-            );
+    const ensureBtn = (
+        id: string,
+        label: string,
+        ariaLabel: string,
+        onClick: () => void,
+        active: boolean = false,
+        disabled: boolean = false,
+    ): HTMLButtonElement => {
+        let btn = existingTools.get(id) as HTMLButtonElement | undefined;
+        if (!btn) {
+            btn = CreateHtmlElement(doc, 'button', 'mj-diagram-tool-btn');
+            btn.type = 'button';
+            btn.dataset['toolId'] = id;
+            btn.addEventListener('click', () => {
+                toolbarActionHandlers.get(btn!)?.();
+            });
         }
-        frag.appendChild(alignGroup);
+        toolbarActionHandlers.set(btn, onClick);
+        btn.className = `mj-diagram-tool-btn${active ? ' mj-diagram-tool-btn--active' : ''}`;
+        btn.textContent = label;
+        btn.title = ariaLabel;
+        btn.setAttribute('aria-label', ariaLabel);
+        btn.setAttribute('aria-pressed', String(active));
+        btn.disabled = disabled;
+        return btn;
+    };
+
+    const ensureSpan = (id: string, className: string, text: string): HTMLElement => {
+        let span = existingTools.get(id);
+        if (!span) {
+            span = CreateHtmlElement(doc, 'span', className);
+            span.dataset['toolId'] = id;
+        }
+        span.className = className;
+        span.textContent = text;
+        return span;
+    };
+
+    const groups: Array<{ ID: string; Items: HTMLElement[] }> = [
+        {
+            ID: 'zoom',
+            Items: [
+                ensureBtn('zoom-out', '−', 'Zoom out', state.OnZoomOut),
+                ensureSpan('zoom-label', 'mj-diagram-zoom-label', `${state.ZoomPercent}%`),
+                ensureBtn('zoom-in', '+', 'Zoom in', state.OnZoomIn),
+                ensureBtn('fit', 'Fit', 'Fit diagram to view', state.OnFitToView),
+            ],
+        },
+        {
+            ID: 'mode',
+            Items: [
+                ensureBtn('mode-select', 'Select', 'Select and drag shapes', () => state.OnTogglePanMode(false), !state.PanMode),
+                ensureBtn('mode-pan', 'Pan', 'Pan canvas', () => state.OnTogglePanMode(true), state.PanMode),
+            ],
+        },
+    ];
+
+    if (!state.ReadOnly) {
+        groups.push({
+            ID: 'history',
+            Items: [
+                ensureBtn('undo', 'Undo', 'Undo (Ctrl+Z)', state.OnUndo, false, !state.CanUndo),
+                ensureBtn('redo', 'Redo', 'Redo (Ctrl+Shift+Z)', state.OnRedo, false, !state.CanRedo),
+                ensureBtn('arrange', 'Arrange', 'Auto-arrange diagram', state.OnAutoLayout),
+            ],
+        });
     }
 
-    container.replaceChildren(frag);
+    groups.push({
+        ID: 'view',
+        Items: [
+            ensureBtn('direction', dirLabel, `Layout direction: ${dirLabel} (click to switch)`, state.OnToggleDirection),
+            ensureBtn('routing', routeLabel, `Edge routing: ${routeLabel} (click to cycle)`, state.OnCycleRouting, state.RoutingStyle === 'orthogonal'),
+            ensureBtn('grid', 'Grid', 'Toggle background grid', state.OnToggleGrid, state.ShowGrid),
+            ensureBtn('minimap', 'Map', 'Toggle minimap', state.OnToggleMinimap, state.ShowMinimap),
+        ],
+    });
+
+    if (!state.ReadOnly && state.SelectedNodeCount >= 2) {
+        const alignItems: HTMLElement[] = [
+            ensureBtn('align-left', 'Align L', 'Align selected left edges', () => state.OnAlign('left')),
+            ensureBtn('align-center', 'Center', 'Align selected horizontal centers', () => state.OnAlign('center-x')),
+            ensureBtn('align-top', 'Align T', 'Align selected top edges', () => state.OnAlign('top')),
+        ];
+        if (state.SelectedNodeCount >= 3) {
+            alignItems.push(
+                ensureBtn('dist-h', 'Dist H', 'Distribute selected horizontally', () => state.OnDistribute('horizontal')),
+                ensureBtn('dist-v', 'Dist V', 'Distribute selected vertically', () => state.OnDistribute('vertical')),
+            );
+        }
+        groups.push({ ID: 'align', Items: alignItems });
+    }
+
+    const existingGroups = new Map<string, HTMLElement>();
+    for (const child of Array.from(container.children)) {
+        const el = child as HTMLElement;
+        const gid = el.dataset['toolbarGroup'];
+        if (gid) existingGroups.set(gid, el);
+    }
+
+    const orderedTop: HTMLElement[] = [];
+    for (let gi = 0; gi < groups.length; gi++) {
+        const spec = groups[gi]!;
+        if (gi > 0) {
+            const divKey = `div-${gi}`;
+            let div = existingGroups.get(divKey);
+            if (!div) {
+                div = createDivider(doc);
+                div.dataset['toolbarGroup'] = divKey;
+            }
+            orderedTop.push(div);
+        }
+        let groupEl = existingGroups.get(spec.ID);
+        if (!groupEl) {
+            groupEl = createGroup(doc);
+            groupEl.dataset['toolbarGroup'] = spec.ID;
+        }
+        reconcileChildrenOrder(groupEl, spec.Items);
+        orderedTop.push(groupEl);
+    }
+
+    reconcileChildrenOrder(container, orderedTop);
 }
 
-/** Renders the stencil palette sidebar with click-to-add and drag-to-drop affordances. */
+/** Reconciles the stencil palette sidebar in place by `data-stencil-kind`, preserving focus. */
 export function RenderDiagramPalette(
     doc: Document,
     container: HTMLElement,
@@ -179,27 +257,65 @@ export function RenderDiagramPalette(
 ): void {
     container.setAttribute('role', 'region');
     container.setAttribute('aria-label', 'Shape stencils');
-    const frag = doc.createDocumentFragment();
-    frag.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-palette-heading', 'Shapes'));
 
-    for (const stencil of stencils) {
-        const btn = CreateHtmlElement(doc, 'button', 'mj-diagram-palette-item');
-        btn.type = 'button';
-        btn.draggable = true;
-        btn.dataset['stencilKind'] = stencil.Kind;
-        btn.setAttribute('aria-label', `Add ${stencil.Label} shape`);
-        if (stencil.Description) btn.title = stencil.Description;
-
-        btn.append(createStencilGlyph(doc, stencil.Kind), CreateHtmlElement(doc, 'span', '', stencil.Label));
-        btn.addEventListener('click', () => onAddStencil(stencil));
-        btn.addEventListener('dragstart', (ev) => {
-            ev.dataTransfer?.setData('application/x-mj-diagram-stencil', stencil.Kind);
-            ev.dataTransfer?.setData('text/plain', stencil.Kind);
-        });
-        frag.appendChild(btn);
+    let heading = container.querySelector<HTMLElement>(':scope > .mj-diagram-palette-heading');
+    if (!heading) {
+        heading = CreateHtmlElement(doc, 'div', 'mj-diagram-palette-heading', 'Shapes');
     }
 
-    container.replaceChildren(frag);
+    const existingBtns = new Map<string, HTMLButtonElement>();
+    for (const el of Array.from(container.querySelectorAll<HTMLButtonElement>(':scope > button[data-stencil-kind]'))) {
+        const k = el.dataset['stencilKind'];
+        if (k) existingBtns.set(k, el);
+    }
+
+    const ordered: HTMLElement[] = [heading];
+    for (const stencil of stencils) {
+        let btn = existingBtns.get(stencil.Kind);
+        if (!btn) {
+            btn = CreateHtmlElement(doc, 'button', 'mj-diagram-palette-item');
+            btn.type = 'button';
+            btn.draggable = true;
+            btn.dataset['stencilKind'] = stencil.Kind;
+            btn.append(createStencilGlyph(doc, stencil.Kind), CreateHtmlElement(doc, 'span', '', stencil.Label));
+            btn.addEventListener('click', () => {
+                const entry = paletteStencilMap.get(btn!);
+                entry?.Handler(entry.Stencil);
+            });
+            btn.addEventListener('dragstart', (ev) => {
+                const entry = paletteStencilMap.get(btn!);
+                if (entry) {
+                    ev.dataTransfer?.setData('application/x-mj-diagram-stencil', entry.Stencil.Kind);
+                }
+            });
+        }
+        paletteStencilMap.set(btn, { Stencil: stencil, Handler: onAddStencil });
+        btn.setAttribute('aria-label', `Add ${stencil.Label} shape`);
+        if (stencil.Description) btn.title = stencil.Description;
+        const labelSpan = btn.querySelector('span:last-child');
+        if (labelSpan && labelSpan.textContent !== stencil.Label) {
+            labelSpan.textContent = stencil.Label;
+        }
+        ordered.push(btn);
+    }
+
+    reconcileChildrenOrder(container, ordered);
+}
+
+function reconcileChildrenOrder(parent: HTMLElement, desired: readonly HTMLElement[]): void {
+    const desiredSet = new Set(desired);
+    for (const child of Array.from(parent.children)) {
+        if (!desiredSet.has(child as HTMLElement)) {
+            child.remove();
+        }
+    }
+    for (let i = 0; i < desired.length; i++) {
+        const el = desired[i]!;
+        const atIdx = parent.children[i];
+        if (atIdx !== el) {
+            parent.insertBefore(el, atIdx ?? null);
+        }
+    }
 }
 
 /** Status bar summary state. */
@@ -244,24 +360,6 @@ function createGroup(doc: Document): HTMLElement {
 
 function createDivider(doc: Document): HTMLElement {
     return CreateHtmlElement(doc, 'div', 'mj-diagram-toolbar-divider');
-}
-
-function createToolButton(
-    doc: Document,
-    label: string,
-    ariaLabel: string,
-    onClick: () => void,
-    active: boolean = false,
-    disabled: boolean = false,
-): HTMLButtonElement {
-    const btn = CreateHtmlElement(doc, 'button', `mj-diagram-tool-btn${active ? ' mj-diagram-tool-btn--active' : ''}`, label);
-    btn.type = 'button';
-    btn.title = ariaLabel;
-    btn.setAttribute('aria-label', ariaLabel);
-    if (active) btn.setAttribute('aria-pressed', 'true');
-    btn.disabled = disabled;
-    btn.addEventListener('click', onClick);
-    return btn;
 }
 
 function createStencilGlyph(doc: Document, kind: DiagramShapeKind): HTMLElement {

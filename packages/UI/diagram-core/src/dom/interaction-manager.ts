@@ -3,14 +3,21 @@
  * manager for `@memberjunction/diagram-core/dom`.
  *
  * Isolates all interactive DOM event lifecycles from rendering so `Destroy()`
- * releases every listener, pointer capture, and `requestAnimationFrame` cleanly.
+ * and `AbortActiveGesture()` release every listener, pointer capture,
+ * `requestAnimationFrame`, and in-progress transaction cleanly.
  */
 import { CanonicalDiagramKey, DiagramIdSet } from '../ids.js';
 import { ComputeAlignmentGuides, SnapPointToGrid } from '../layout.js';
-import { ComputeDiagramEdgeRoute, ResolveDiagramPortPoint } from '../routing.js';
+import {
+    ComputeDiagramEdgeRoute,
+    ComputeDiagramPortPlacements,
+    ValidateDiagramConnection,
+} from '../routing.js';
 import type {
     DiagramDocument,
     DiagramEdgeRouting,
+    DiagramGroupMoveDelta,
+    DiagramLayoutDirection,
     DiagramNodeMoveDelta,
     DiagramPoint,
     DiagramRect,
@@ -27,6 +34,8 @@ import { IsEditableEventTarget } from './dom-helpers.js';
 const KEYBOARD_NUDGE_SMALL_PX = 4;
 /** Wheel zoom multiplier applied per scroll notch. */
 const WHEEL_ZOOM_STEP_FACTOR = 1.1;
+/** Maximum descendant group hierarchy depth walked during recursive group drag collection. */
+const MAX_GROUP_DESCENDANT_DEPTH = 64;
 
 /** Host callbacks required by `DiagramInteractionManager`. */
 export interface DiagramInteractionHost {
@@ -38,17 +47,25 @@ export interface DiagramInteractionHost {
     GetGridSize: () => number;
     GetShowGrid: () => boolean;
     GetRoutingStyle: () => DiagramEdgeRouting;
+    GetLayoutDirection: () => DiagramLayoutDirection;
     SetViewport: (viewport: DiagramViewport) => void;
-    RequestSelect: (next: DiagramSelection) => void;
+    RequestSelect: (next: DiagramSelection) => boolean;
     OnElementActivated: (kind: 'node' | 'edge' | 'group', id: string) => void;
     OnBeginNodeDrag: () => void;
     OnLiveNodeDrag: (positions: Map<string, DiagramPoint>, guides: DiagramSnapGuide[]) => void;
     OnCommitNodeDrag: (moves: DiagramNodeMoveDelta[]) => void;
-    OnCancelNodeDrag: () => void;
-    OnLiveGroupDrag: (groupID: string, position: DiagramPoint, memberPositions: Map<string, DiagramPoint>) => void;
-    OnCommitGroupDrag: (groupID: string, position: DiagramPoint, memberMoves: DiagramNodeMoveDelta[]) => void;
+    OnCancelGesture: () => void;
+    OnLiveGroupDrag: (groupPositions: Map<string, DiagramPoint>, memberPositions: Map<string, DiagramPoint>) => void;
+    OnCommitGroupDrag: (groupMoves: DiagramGroupMoveDelta[], memberMoves: DiagramNodeMoveDelta[]) => void;
     OnConnectPreview: (pathD: string | null) => void;
-    OnRequestCreateEdge: (sourceNodeID: string, sourcePortID: string | undefined, sourceSide: DiagramSide, targetNodeID: string, targetPortID: string | undefined, targetSide: DiagramSide) => void;
+    OnRequestCreateEdge: (
+        sourceNodeID: string,
+        sourcePortID: string | undefined,
+        sourceSide: DiagramSide,
+        targetNodeID: string,
+        targetPortID: string | undefined,
+        targetSide: DiagramSide,
+    ) => void;
     OnRequestDropStencil: (kind: DiagramShapeKind, canvasPoint: DiagramPoint) => void;
     OnKeyboardConnectStateChanged: (sourceNodeID: string | null) => void;
     OnRequestDeleteSelected: () => void;
@@ -69,6 +86,7 @@ type ActiveGesture =
     | {
           Kind: 'drag-nodes';
           PointerId: number;
+          AnchorNodeID: string;
           StartCanvas: DiagramPoint;
           InitialPositions: Map<string, DiagramPoint>;
           LatestPositions: Map<string, DiagramPoint>;
@@ -79,9 +97,9 @@ type ActiveGesture =
           PointerId: number;
           GroupID: string;
           StartCanvas: DiagramPoint;
-          GroupInitial: DiagramPoint;
+          GroupInitial: Map<string, DiagramPoint>;
           MemberInitial: Map<string, DiagramPoint>;
-          LatestGroupPos: DiagramPoint;
+          LatestGroupPositions: Map<string, DiagramPoint>;
           LatestMemberPositions: Map<string, DiagramPoint>;
           Moved: boolean;
       }
@@ -109,6 +127,8 @@ export class DiagramInteractionManager {
     private readonly onPointerDownBound = (e: PointerEvent): void => this.handlePointerDown(e);
     private readonly onPointerMoveBound = (e: PointerEvent): void => this.handlePointerMove(e);
     private readonly onPointerUpBound = (e: PointerEvent): void => this.handlePointerUp(e);
+    private readonly onPointerCancelBound = (e: PointerEvent): void => this.handlePointerCancel(e);
+    private readonly onLostPointerCaptureBound = (e: PointerEvent): void => this.handlePointerCancel(e);
     private readonly onWheelBound = (e: WheelEvent): void => this.handleWheel(e);
     private readonly onDoubleClickBound = (e: MouseEvent): void => this.handleDoubleClick(e);
     private readonly onKeyDownBound = (e: KeyboardEvent): void => this.handleKeyDown(e);
@@ -122,6 +142,7 @@ export class DiagramInteractionManager {
         private readonly host: DiagramInteractionHost,
     ) {
         this.stage.addEventListener('pointerdown', this.onPointerDownBound);
+        this.stage.addEventListener('lostpointercapture', this.onLostPointerCaptureBound);
         this.stage.addEventListener('wheel', this.onWheelBound, { passive: false });
         this.stage.addEventListener('dblclick', this.onDoubleClickBound);
         this.stage.addEventListener('dragover', this.onDragOverBound);
@@ -132,25 +153,59 @@ export class DiagramInteractionManager {
         const win = this.stage.ownerDocument.defaultView;
         win?.addEventListener('pointermove', this.onPointerMoveBound);
         win?.addEventListener('pointerup', this.onPointerUpBound);
-        win?.addEventListener('pointercancel', this.onPointerUpBound);
+        win?.addEventListener('pointercancel', this.onPointerCancelBound);
     }
 
     public get KeyboardConnectSourceID(): string | null {
         return this.keyboardConnectSourceID;
     }
 
-    public Destroy(): void {
-        if (this.destroyed) return;
-        this.destroyed = true;
-        if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
-            cancelAnimationFrame(this.rafId);
-            this.rafId = null;
-        }
-        this.pendingFrameAction = null;
+    public get HasActiveGesture(): boolean {
+        return this.gesture !== null;
+    }
+
+    /**
+     * Immediately aborts any in-progress pointer gesture, pending frame callback,
+     * preview overlay, or keyboard-connect session, rolling back uncommitted
+     * transactions when `emitCancel` is true.
+     */
+    public AbortActiveGesture(emitCancel: boolean = true): void {
+        this.cancelScheduledFrame();
+        const hadGesture = this.gesture !== null;
+        const hadDrag = this.gesture?.Kind === 'drag-nodes' || this.gesture?.Kind === 'drag-group';
+        const hadConnect = this.gesture?.Kind === 'connect';
+        const hadMarquee = this.gesture?.Kind === 'marquee';
+
         this.releaseActivePointer();
         this.gesture = null;
+        this.stage.classList.remove('mj-diagram-stage--panning', 'mj-diagram-stage--connecting');
+        if (this.spacePanning) {
+            this.spacePanning = false;
+            if (!this.host.IsPanMode()) {
+                this.stage.classList.remove('mj-diagram-stage--pan');
+            }
+        }
+        if (this.keyboardConnectSourceID !== null) {
+            this.setKeyboardConnectSource(null);
+        }
+        if (hadConnect) {
+            this.host.OnConnectPreview(null);
+        }
+        if (hadMarquee) {
+            this.host.OnMarqueeChanged(null);
+        }
+        if (emitCancel && (hadDrag || hadGesture)) {
+            this.host.OnCancelGesture();
+        }
+    }
+
+    public Destroy(): void {
+        if (this.destroyed) return;
+        this.AbortActiveGesture(false);
+        this.destroyed = true;
 
         this.stage.removeEventListener('pointerdown', this.onPointerDownBound);
+        this.stage.removeEventListener('lostpointercapture', this.onLostPointerCaptureBound);
         this.stage.removeEventListener('wheel', this.onWheelBound);
         this.stage.removeEventListener('dblclick', this.onDoubleClickBound);
         this.stage.removeEventListener('dragover', this.onDragOverBound);
@@ -161,7 +216,7 @@ export class DiagramInteractionManager {
         const win = this.stage.ownerDocument.defaultView;
         win?.removeEventListener('pointermove', this.onPointerMoveBound);
         win?.removeEventListener('pointerup', this.onPointerUpBound);
-        win?.removeEventListener('pointercancel', this.onPointerUpBound);
+        win?.removeEventListener('pointercancel', this.onPointerCancelBound);
     }
 
     private stageLocalPoint(clientX: number, clientY: number): DiagramPoint {
@@ -170,9 +225,10 @@ export class DiagramInteractionManager {
     }
 
     private handlePointerDown(event: PointerEvent): void {
-        if (this.destroyed || event.button !== 0) return;
+        if (this.destroyed || event.button !== 0 || this.gesture !== null) return;
         const target = event.target as HTMLElement | null;
         if (!target) return;
+        if (IsEditableEventTarget(target)) return;
         if (target.closest('.mj-diagram-toolbar, .mj-diagram-minimap, .mj-diagram-palette, .mj-diagram-statusbar')) {
             return;
         }
@@ -227,17 +283,31 @@ export class DiagramInteractionManager {
         event.stopPropagation();
         const nodeID = portEl.dataset['nodeId'];
         const portID = portEl.dataset['portId'];
-        const side = (portEl.dataset['portSide'] as DiagramSide | undefined) ?? 'right';
         if (!nodeID || !portID) return;
 
-        const node = this.host.GetDocument().Nodes.find((n) => CanonicalDiagramKey(n.ID) === CanonicalDiagramKey(nodeID));
+        const doc = this.host.GetDocument();
+        const node = doc.Nodes.find((n) => CanonicalDiagramKey(n.ID) === CanonicalDiagramKey(nodeID));
         if (!node) return;
-        const port = node.Ports.find((p) => CanonicalDiagramKey(p.ID) === CanonicalDiagramKey(portID));
-        const srcPt = ResolveDiagramPortPoint(
-            { X: node.Position.X, Y: node.Position.Y, Width: node.Size.Width, Height: node.Size.Height },
-            side,
-            port?.OffsetRatio ?? 0.5,
-        );
+
+        const placements = ComputeDiagramPortPlacements(node, undefined, this.host.GetLayoutDirection());
+        const matched = placements.find((p) => CanonicalDiagramKey(p.Port.ID) === CanonicalDiagramKey(portID));
+        if (matched) {
+            if (matched.Port.Disabled || matched.Port.Direction === 'input') return;
+            if (matched.Port.Multiple === false) {
+                const srcKey = CanonicalDiagramKey(node.ID);
+                const pKey = CanonicalDiagramKey(matched.Port.ID);
+                const used = doc.Edges.some(
+                    (e) => CanonicalDiagramKey(e.SourceNodeID) === srcKey && e.SourcePortID && CanonicalDiagramKey(e.SourcePortID) === pKey,
+                );
+                if (used) return;
+            }
+        }
+
+        const side: DiagramSide = matched?.Side ?? (portEl.dataset['portSide'] as DiagramSide | undefined) ?? 'right';
+        const srcPt: DiagramPoint = matched?.Point ?? {
+            X: node.Position.X + node.Size.Width / 2,
+            Y: node.Position.Y + node.Size.Height / 2,
+        };
 
         this.stage.classList.add('mj-diagram-stage--connecting');
         this.capturePointer(event.pointerId);
@@ -245,7 +315,7 @@ export class DiagramInteractionManager {
             Kind: 'connect',
             PointerId: event.pointerId,
             SourceNodeID: node.ID,
-            SourcePortID: portID,
+            SourcePortID: matched ? matched.Port.ID : portID,
             SourceSide: side,
             SourcePoint: srcPt,
         };
@@ -263,13 +333,14 @@ export class DiagramInteractionManager {
         const currentSel = this.host.GetSelection();
         const selectedSet = new DiagramIdSet(currentSel.NodeIDs);
         if (!selectedSet.Has(nodeID) || event.shiftKey) {
-            this.selectSingleOrToggle('node', nodeID, event.shiftKey);
+            const accepted = this.selectSingleOrToggle('node', nodeID, event.shiftKey);
+            if (!accepted) return;
         }
 
         if (this.host.IsReadOnly()) return;
         const doc = this.host.GetDocument();
         const activeSel = new DiagramIdSet(this.host.GetSelection().NodeIDs);
-        if (!activeSel.Has(nodeID)) activeSel.Add(nodeID);
+        if (!activeSel.Has(nodeID)) return;
 
         const initialPositions = new Map<string, DiagramPoint>();
         for (const node of doc.Nodes) {
@@ -285,6 +356,7 @@ export class DiagramInteractionManager {
         this.gesture = {
             Kind: 'drag-nodes',
             PointerId: event.pointerId,
+            AnchorNodeID: nodeID,
             StartCanvas: startCanvas,
             InitialPositions: initialPositions,
             LatestPositions: new Map(initialPositions),
@@ -295,17 +367,37 @@ export class DiagramInteractionManager {
     private handleGroupPointerDown(event: PointerEvent, handleEl: HTMLElement): void {
         const groupID = handleEl.dataset['groupDragHandle'];
         if (!groupID) return;
-        this.selectSingleOrToggle('group', groupID, event.shiftKey);
+        const accepted = this.selectSingleOrToggle('group', groupID, event.shiftKey);
+        if (!accepted) return;
         if (this.host.IsReadOnly()) return;
 
         const doc = this.host.GetDocument();
-        const groupKey = CanonicalDiagramKey(groupID);
-        const group = doc.Groups.find((g) => CanonicalDiagramKey(g.ID) === groupKey);
-        if (!group || group.Locked) return;
+        const rootKey = CanonicalDiagramKey(groupID);
+        const rootGroup = doc.Groups.find((g) => CanonicalDiagramKey(g.ID) === rootKey);
+        if (!rootGroup || rootGroup.Locked) return;
+
+        // Recursively collect the dragged group and all unlocked nested descendant groups
+        const visitedGroups = new DiagramIdSet([rootGroup.ID]);
+        const groupInitial = new Map<string, DiagramPoint>([[rootGroup.ID, { ...rootGroup.Position }]]);
+        let frontier: string[] = [rootGroup.ID];
+        let depth = 0;
+        while (frontier.length > 0 && depth < MAX_GROUP_DESCENDANT_DEPTH) {
+            const nextFrontier: string[] = [];
+            for (const g of doc.Groups) {
+                if (g.Locked || visitedGroups.Has(g.ID)) continue;
+                if (g.ParentGroupID && frontier.some((fid) => CanonicalDiagramKey(fid) === CanonicalDiagramKey(g.ParentGroupID!))) {
+                    visitedGroups.Add(g.ID);
+                    groupInitial.set(g.ID, { ...g.Position });
+                    nextFrontier.push(g.ID);
+                }
+            }
+            frontier = nextFrontier;
+            depth++;
+        }
 
         const memberInitial = new Map<string, DiagramPoint>();
         for (const node of doc.Nodes) {
-            if (node.GroupID && CanonicalDiagramKey(node.GroupID) === groupKey && !node.Locked) {
+            if (node.GroupID && visitedGroups.Has(node.GroupID) && !node.Locked) {
                 memberInitial.set(node.ID, { ...node.Position });
             }
         }
@@ -316,11 +408,11 @@ export class DiagramInteractionManager {
         this.gesture = {
             Kind: 'drag-group',
             PointerId: event.pointerId,
-            GroupID: group.ID,
+            GroupID: rootGroup.ID,
             StartCanvas: startCanvas,
-            GroupInitial: { ...group.Position },
+            GroupInitial: groupInitial,
             MemberInitial: memberInitial,
-            LatestGroupPos: { ...group.Position },
+            LatestGroupPositions: new Map(groupInitial),
             LatestMemberPositions: new Map(memberInitial),
             Moved: false,
         };
@@ -337,39 +429,61 @@ export class DiagramInteractionManager {
 
     private handlePointerMove(event: PointerEvent): void {
         if (this.destroyed || !this.gesture || event.pointerId !== this.gesture.PointerId) return;
-        const active = this.gesture;
-        this.scheduleFrame(() => {
-            if (this.destroyed || this.gesture !== active) return;
-            if (active.Kind === 'pan') {
-                this.host.SetViewport({
-                    ...active.StartViewport,
-                    X: Math.round(active.StartViewport.X + (event.clientX - active.StartClient.X)),
-                    Y: Math.round(active.StartViewport.Y + (event.clientY - active.StartClient.Y)),
-                });
-            } else if (active.Kind === 'drag-nodes') {
-                this.updateNodeDrag(active, event);
-            } else if (active.Kind === 'drag-group') {
-                this.updateGroupDrag(active, event);
-            } else if (active.Kind === 'connect') {
-                this.updateConnectPreview(active, event);
-            } else if (active.Kind === 'marquee') {
-                active.CurrentScreen = this.stageLocalPoint(event.clientX, event.clientY);
-                const rect = NormalizeRect({
-                    X: active.StartScreen.X,
-                    Y: active.StartScreen.Y,
-                    Width: active.CurrentScreen.X - active.StartScreen.X,
-                    Height: active.CurrentScreen.Y - active.StartScreen.Y,
-                });
-                this.host.OnMarqueeChanged(rect);
-            }
+        const g = this.gesture;
+        const clientX = event.clientX;
+        const clientY = event.clientY;
+
+        if (g.Kind === 'pan') {
+            this.scheduleFrame(() => this.updatePan(g, clientX, clientY));
+            return;
+        }
+        if (g.Kind === 'drag-nodes') {
+            this.scheduleFrame(() => this.updateNodeDrag(g, clientX, clientY));
+            return;
+        }
+        if (g.Kind === 'drag-group') {
+            this.scheduleFrame(() => this.updateGroupDrag(g, clientX, clientY));
+            return;
+        }
+        if (g.Kind === 'connect') {
+            this.scheduleFrame(() => this.updateConnectPreview(g, clientX, clientY));
+            return;
+        }
+        if (g.Kind === 'marquee') {
+            this.updateMarquee(g, clientX, clientY);
+        }
+    }
+
+    private updatePan(gesture: Extract<ActiveGesture, { Kind: 'pan' }>, clientX: number, clientY: number): void {
+        if (this.gesture !== gesture) return;
+        const dx = clientX - gesture.StartClient.X;
+        const dy = clientY - gesture.StartClient.Y;
+        this.host.SetViewport({
+            X: gesture.StartViewport.X + dx,
+            Y: gesture.StartViewport.Y + dy,
+            Scale: gesture.StartViewport.Scale,
         });
     }
 
-    private updateNodeDrag(gesture: Extract<ActiveGesture, { Kind: 'drag-nodes' }>, event: PointerEvent): void {
-        const curCanvas = ScreenToCanvasPoint(this.stageLocalPoint(event.clientX, event.clientY), this.host.GetViewport());
+    private updateMarquee(gesture: Extract<ActiveGesture, { Kind: 'marquee' }>, clientX: number, clientY: number): void {
+        if (this.gesture !== gesture) return;
+        gesture.CurrentScreen = this.stageLocalPoint(clientX, clientY);
+        this.host.OnMarqueeChanged(
+            NormalizeRect({
+                X: gesture.StartScreen.X,
+                Y: gesture.StartScreen.Y,
+                Width: gesture.CurrentScreen.X - gesture.StartScreen.X,
+                Height: gesture.CurrentScreen.Y - gesture.StartScreen.Y,
+            }),
+        );
+    }
+
+    private updateNodeDrag(gesture: Extract<ActiveGesture, { Kind: 'drag-nodes' }>, clientX: number, clientY: number): void {
+        if (this.gesture !== gesture) return;
+        const curCanvas = ScreenToCanvasPoint(this.stageLocalPoint(clientX, clientY), this.host.GetViewport());
         const dx = curCanvas.X - gesture.StartCanvas.X;
         const dy = curCanvas.Y - gesture.StartCanvas.Y;
-        if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+        if (!gesture.Moved && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
         gesture.Moved = true;
 
         const gridSize = this.host.GetShowGrid() ? this.host.GetGridSize() : 0;
@@ -395,8 +509,13 @@ export class DiagramInteractionManager {
                 nextPositions.set(nodeID, rawPt);
             }
         } else {
+            // Compute ONE snapped translation from the anchor node and apply uniformly to preserve relative geometry
+            const anchorStart = gesture.InitialPositions.get(gesture.AnchorNodeID) ?? [...gesture.InitialPositions.values()][0]!;
+            const snappedAnchor = SnapPointToGrid({ X: anchorStart.X + dx, Y: anchorStart.Y + dy }, gridSize);
+            const uniformDx = snappedAnchor.X - anchorStart.X;
+            const uniformDy = snappedAnchor.Y - anchorStart.Y;
             for (const [nodeID, startPos] of gesture.InitialPositions.entries()) {
-                nextPositions.set(nodeID, SnapPointToGrid({ X: startPos.X + dx, Y: startPos.Y + dy }, gridSize));
+                nextPositions.set(nodeID, { X: startPos.X + uniformDx, Y: startPos.Y + uniformDy });
             }
         }
 
@@ -404,29 +523,36 @@ export class DiagramInteractionManager {
         this.host.OnLiveNodeDrag(nextPositions, guides);
     }
 
-    private updateGroupDrag(gesture: Extract<ActiveGesture, { Kind: 'drag-group' }>, event: PointerEvent): void {
-        const curCanvas = ScreenToCanvasPoint(this.stageLocalPoint(event.clientX, event.clientY), this.host.GetViewport());
+    private updateGroupDrag(gesture: Extract<ActiveGesture, { Kind: 'drag-group' }>, clientX: number, clientY: number): void {
+        if (this.gesture !== gesture) return;
+        const curCanvas = ScreenToCanvasPoint(this.stageLocalPoint(clientX, clientY), this.host.GetViewport());
         const dx = curCanvas.X - gesture.StartCanvas.X;
         const dy = curCanvas.Y - gesture.StartCanvas.Y;
-        if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+        if (!gesture.Moved && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
         gesture.Moved = true;
 
         const gridSize = this.host.GetShowGrid() ? this.host.GetGridSize() : 0;
-        const nextGroup = SnapPointToGrid({ X: gesture.GroupInitial.X + dx, Y: gesture.GroupInitial.Y + dy }, gridSize);
-        const snappedDx = nextGroup.X - gesture.GroupInitial.X;
-        const snappedDy = nextGroup.Y - gesture.GroupInitial.Y;
+        const rootInitial = gesture.GroupInitial.get(gesture.GroupID)!;
+        const nextRoot = SnapPointToGrid({ X: rootInitial.X + dx, Y: rootInitial.Y + dy }, gridSize);
+        const snappedDx = nextRoot.X - rootInitial.X;
+        const snappedDy = nextRoot.Y - rootInitial.Y;
 
+        const nextGroups = new Map<string, DiagramPoint>();
+        for (const [id, startPos] of gesture.GroupInitial.entries()) {
+            nextGroups.set(id, { X: startPos.X + snappedDx, Y: startPos.Y + snappedDy });
+        }
         const nextMembers = new Map<string, DiagramPoint>();
         for (const [id, startPos] of gesture.MemberInitial.entries()) {
             nextMembers.set(id, { X: startPos.X + snappedDx, Y: startPos.Y + snappedDy });
         }
-        gesture.LatestGroupPos = nextGroup;
+        gesture.LatestGroupPositions = nextGroups;
         gesture.LatestMemberPositions = nextMembers;
-        this.host.OnLiveGroupDrag(gesture.GroupID, nextGroup, nextMembers);
+        this.host.OnLiveGroupDrag(nextGroups, nextMembers);
     }
 
-    private updateConnectPreview(gesture: Extract<ActiveGesture, { Kind: 'connect' }>, event: PointerEvent): void {
-        const targetCanvas = ScreenToCanvasPoint(this.stageLocalPoint(event.clientX, event.clientY), this.host.GetViewport());
+    private updateConnectPreview(gesture: Extract<ActiveGesture, { Kind: 'connect' }>, clientX: number, clientY: number): void {
+        if (this.gesture !== gesture) return;
+        const targetCanvas = ScreenToCanvasPoint(this.stageLocalPoint(clientX, clientY), this.host.GetViewport());
         const route = ComputeDiagramEdgeRoute({
             Source: gesture.SourcePoint,
             SourceSide: gesture.SourceSide,
@@ -438,9 +564,27 @@ export class DiagramInteractionManager {
         this.host.OnConnectPreview(route.PathD);
     }
 
+    private handlePointerCancel(event: PointerEvent): void {
+        if (this.destroyed || !this.gesture || event.pointerId !== this.gesture.PointerId) return;
+        this.AbortActiveGesture(true);
+    }
+
     private handlePointerUp(event: PointerEvent): void {
         if (this.destroyed || !this.gesture || event.pointerId !== this.gesture.PointerId) return;
+        this.cancelScheduledFrame();
         const finished = this.gesture;
+
+        // Flush final release coordinates synchronously before clearing gesture state
+        if (finished.Kind === 'pan') {
+            this.updatePan(finished, event.clientX, event.clientY);
+        } else if (finished.Kind === 'drag-nodes') {
+            this.updateNodeDrag(finished, event.clientX, event.clientY);
+        } else if (finished.Kind === 'drag-group') {
+            this.updateGroupDrag(finished, event.clientX, event.clientY);
+        } else if (finished.Kind === 'marquee') {
+            this.updateMarquee(finished, event.clientX, event.clientY);
+        }
+
         this.gesture = null;
         this.releasePointer(event.pointerId);
         this.stage.classList.remove('mj-diagram-stage--panning', 'mj-diagram-stage--connecting');
@@ -453,20 +597,29 @@ export class DiagramInteractionManager {
                     if (from.X !== to.X || from.Y !== to.Y) moves.push({ NodeID: nodeID, From: from, To: to });
                 }
                 if (moves.length > 0) this.host.OnCommitNodeDrag(moves);
-                else this.host.OnCancelNodeDrag();
+                else this.host.OnCancelGesture();
             } else {
-                this.host.OnCancelNodeDrag();
+                this.host.OnCancelGesture();
             }
         } else if (finished.Kind === 'drag-group') {
             if (finished.Moved) {
-                const moves: DiagramNodeMoveDelta[] = [];
+                const groupMoves: DiagramGroupMoveDelta[] = [];
+                for (const [groupID, from] of finished.GroupInitial.entries()) {
+                    const to = finished.LatestGroupPositions.get(groupID) ?? from;
+                    if (from.X !== to.X || from.Y !== to.Y) groupMoves.push({ GroupID: groupID, From: from, To: to });
+                }
+                const memberMoves: DiagramNodeMoveDelta[] = [];
                 for (const [nodeID, from] of finished.MemberInitial.entries()) {
                     const to = finished.LatestMemberPositions.get(nodeID) ?? from;
-                    if (from.X !== to.X || from.Y !== to.Y) moves.push({ NodeID: nodeID, From: from, To: to });
+                    if (from.X !== to.X || from.Y !== to.Y) memberMoves.push({ NodeID: nodeID, From: from, To: to });
                 }
-                this.host.OnCommitGroupDrag(finished.GroupID, finished.LatestGroupPos, moves);
+                if (groupMoves.length > 0 || memberMoves.length > 0) {
+                    this.host.OnCommitGroupDrag(groupMoves, memberMoves);
+                } else {
+                    this.host.OnCancelGesture();
+                }
             } else {
-                this.host.OnCancelNodeDrag();
+                this.host.OnCancelGesture();
             }
         } else if (finished.Kind === 'connect') {
             this.host.OnConnectPreview(null);
@@ -479,19 +632,29 @@ export class DiagramInteractionManager {
     private finishPointerConnect(gesture: Extract<ActiveGesture, { Kind: 'connect' }>, event: PointerEvent): void {
         const hit = this.stage.ownerDocument.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null;
         if (!hit) return;
+        // Enforce strict instance isolation: drop target must belong to THIS canvas stage
+        if (hit.closest('.mj-diagram-stage') !== this.stage) return;
+
         const targetPortEl = hit.closest<HTMLElement>('[data-port-id]');
         const targetNodeEl = targetPortEl ?? hit.closest<HTMLElement>('[data-node-id]');
         const targetNodeID = targetNodeEl?.dataset['nodeId'];
         if (!targetNodeID || CanonicalDiagramKey(targetNodeID) === CanonicalDiagramKey(gesture.SourceNodeID)) return;
 
         const targetPortID = targetPortEl?.dataset['portId'];
-        const targetSide = (targetPortEl?.dataset['portSide'] as DiagramSide | undefined) ?? 'auto';
+        const doc = this.host.GetDocument();
+        const validation = ValidateDiagramConnection(doc, gesture.SourceNodeID, gesture.SourcePortID, targetNodeID, targetPortID);
+        if (!validation.Valid) return;
+
+        const targetSide =
+            validation.TargetPort?.Side ??
+            (targetPortEl?.dataset['portSide'] as DiagramSide | undefined) ??
+            'auto';
         this.host.OnRequestCreateEdge(
             gesture.SourceNodeID,
-            gesture.SourcePortID,
+            validation.SourcePort?.ID ?? gesture.SourcePortID,
             gesture.SourceSide,
             targetNodeID,
-            targetPortID,
+            validation.TargetPort?.ID ?? targetPortID,
             targetSide,
         );
     }
@@ -533,7 +696,7 @@ export class DiagramInteractionManager {
 
     private handleDoubleClick(event: MouseEvent): void {
         const target = event.target as HTMLElement | null;
-        if (!target) return;
+        if (!target || IsEditableEventTarget(target)) return;
         const nodeEl = target.closest<HTMLElement>('[data-node-id]');
         if (nodeEl?.dataset['nodeId']) {
             this.host.OnElementActivated('node', nodeEl.dataset['nodeId']);
@@ -553,15 +716,18 @@ export class DiagramInteractionManager {
 
     private handleDragOver(event: DragEvent): void {
         if (this.host.IsReadOnly()) return;
+        if (event.dataTransfer && !Array.from(event.dataTransfer.types).includes('application/x-mj-diagram-stencil')) {
+            return;
+        }
         event.preventDefault();
         if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
     }
 
     private handleDrop(event: DragEvent): void {
         if (this.host.IsReadOnly()) return;
-        event.preventDefault();
-        const kind = event.dataTransfer?.getData('application/x-mj-diagram-stencil') || event.dataTransfer?.getData('text/plain');
+        const kind = event.dataTransfer?.getData('application/x-mj-diagram-stencil');
         if (!kind) return;
+        event.preventDefault();
         const canvasPt = ScreenToCanvasPoint(this.stageLocalPoint(event.clientX, event.clientY), this.host.GetViewport());
         const snapped = this.host.GetShowGrid() ? SnapPointToGrid(canvasPt, this.host.GetGridSize()) : canvasPt;
         this.host.OnRequestDropStencil(kind as DiagramShapeKind, snapped);
@@ -571,15 +737,18 @@ export class DiagramInteractionManager {
         if (this.destroyed || IsEditableEventTarget(event.target)) return;
         const mod = event.metaKey || event.ctrlKey;
         const lower = event.key.toLowerCase();
+        const targetEl = event.target as HTMLElement | SVGElement | null;
+        const focusedNodeEl = targetEl?.closest<HTMLElement>('[data-node-id]') ?? null;
+        const focusedEdgeEl = targetEl?.closest<HTMLElement | SVGElement>('[data-edge-id]') ?? null;
+        const isNativeControl = Boolean(targetEl?.closest('button, a, [role="toolbar"], .mj-diagram-palette'));
 
-        if (event.key === ' ' && !this.spacePanning) {
-            event.preventDefault();
-            this.spacePanning = true;
-            this.stage.classList.add('mj-diagram-stage--pan');
-            return;
-        }
         if (event.key === 'Escape') {
-            if (this.keyboardConnectSourceID) {
+            if (this.gesture !== null) {
+                event.preventDefault();
+                this.AbortActiveGesture(true);
+                this.host.Announce('Canceled active diagram gesture.');
+            } else if (this.keyboardConnectSourceID) {
+                event.preventDefault();
                 this.setKeyboardConnectSource(null);
                 this.host.Announce('Connection mode canceled.');
             } else {
@@ -587,14 +756,38 @@ export class DiagramInteractionManager {
             }
             return;
         }
+
+        if (event.key === ' ') {
+            if (isNativeControl) return;
+            if (focusedNodeEl?.dataset['nodeId']) {
+                event.preventDefault();
+                this.selectSingleOrToggle('node', focusedNodeEl.dataset['nodeId'], event.shiftKey);
+                return;
+            }
+            const edgeID = focusedEdgeEl?.getAttribute('data-edge-id');
+            if (edgeID) {
+                event.preventDefault();
+                this.selectSingleOrToggle('edge', edgeID, event.shiftKey);
+                return;
+            }
+            if (!this.spacePanning) {
+                event.preventDefault();
+                this.spacePanning = true;
+                this.stage.classList.add('mj-diagram-stage--pan');
+            }
+            return;
+        }
+
         if (mod && lower === 'z') {
             event.preventDefault();
+            this.AbortActiveGesture(true);
             if (event.shiftKey) this.host.OnRequestRedo();
             else this.host.OnRequestUndo();
             return;
         }
         if (mod && lower === 'y') {
             event.preventDefault();
+            this.AbortActiveGesture(true);
             this.host.OnRequestRedo();
             return;
         }
@@ -637,13 +830,29 @@ export class DiagramInteractionManager {
             this.handleKeyboardConnectTrigger(event);
             return;
         }
-        if (event.key === 'Enter' && this.keyboardConnectSourceID && !this.host.IsReadOnly()) {
-            const focusedNode = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-node-id]')?.dataset['nodeId'];
-            if (focusedNode) {
-                event.preventDefault();
-                this.completeKeyboardConnect(focusedNode);
+        if (event.key === 'Enter') {
+            if (this.keyboardConnectSourceID && !this.host.IsReadOnly()) {
+                const focusedNode = focusedNodeEl?.dataset['nodeId'];
+                if (focusedNode) {
+                    event.preventDefault();
+                    this.completeKeyboardConnect(focusedNode);
+                }
+                return;
             }
-            return;
+            if (focusedNodeEl?.dataset['nodeId']) {
+                event.preventDefault();
+                const id = focusedNodeEl.dataset['nodeId'];
+                this.selectSingleOrToggle('node', id, event.shiftKey);
+                this.host.OnElementActivated('node', id);
+                return;
+            }
+            const edgeID = focusedEdgeEl?.getAttribute('data-edge-id');
+            if (edgeID) {
+                event.preventDefault();
+                this.selectSingleOrToggle('edge', edgeID, event.shiftKey);
+                this.host.OnElementActivated('edge', edgeID);
+                return;
+            }
         }
         if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key) && !this.host.IsReadOnly()) {
             this.nudgeSelectedNodes(event);
@@ -672,7 +881,17 @@ export class DiagramInteractionManager {
         const sourceID = this.keyboardConnectSourceID;
         this.setKeyboardConnectSource(null);
         if (!sourceID || CanonicalDiagramKey(sourceID) === CanonicalDiagramKey(targetNodeID)) return;
-        this.host.OnRequestCreateEdge(sourceID, undefined, 'auto', targetNodeID, undefined, 'auto');
+        const doc = this.host.GetDocument();
+        const validation = ValidateDiagramConnection(doc, sourceID, undefined, targetNodeID, undefined);
+        if (!validation.Valid) return;
+        this.host.OnRequestCreateEdge(
+            sourceID,
+            validation.SourcePort?.ID,
+            validation.SourcePort?.Side ?? 'auto',
+            targetNodeID,
+            validation.TargetPort?.ID,
+            validation.TargetPort?.Side ?? 'auto',
+        );
     }
 
     private setKeyboardConnectSource(nodeID: string | null): void {
@@ -681,6 +900,7 @@ export class DiagramInteractionManager {
     }
 
     private nudgeSelectedNodes(event: KeyboardEvent): void {
+        if (this.gesture !== null) return;
         const selected = new DiagramIdSet(this.host.GetSelection().NodeIDs);
         if (selected.Size === 0) return;
         event.preventDefault();
@@ -704,7 +924,7 @@ export class DiagramInteractionManager {
         }
     }
 
-    private selectSingleOrToggle(kind: 'node' | 'edge' | 'group', id: string, additive: boolean): void {
+    private selectSingleOrToggle(kind: 'node' | 'edge' | 'group', id: string, additive: boolean): boolean {
         const cur = this.host.GetSelection();
         const key = CanonicalDiagramKey(id);
         const toggleIn = (list: readonly string[]): string[] => {
@@ -712,18 +932,17 @@ export class DiagramInteractionManager {
             return exists ? list.filter((item) => CanonicalDiagramKey(item) !== key) : [...list, id];
         };
         if (additive) {
-            this.host.RequestSelect({
+            return this.host.RequestSelect({
                 NodeIDs: kind === 'node' ? toggleIn(cur.NodeIDs) : [...cur.NodeIDs],
                 EdgeIDs: kind === 'edge' ? toggleIn(cur.EdgeIDs) : [...cur.EdgeIDs],
                 GroupIDs: kind === 'group' ? toggleIn(cur.GroupIDs) : [...cur.GroupIDs],
             });
-        } else {
-            this.host.RequestSelect({
-                NodeIDs: kind === 'node' ? [id] : [],
-                EdgeIDs: kind === 'edge' ? [id] : [],
-                GroupIDs: kind === 'group' ? [id] : [],
-            });
         }
+        return this.host.RequestSelect({
+            NodeIDs: kind === 'node' ? [id] : [],
+            EdgeIDs: kind === 'edge' ? [id] : [],
+            GroupIDs: kind === 'group' ? [id] : [],
+        });
     }
 
     private scheduleFrame(fn: () => void): void {
@@ -740,6 +959,14 @@ export class DiagramInteractionManager {
             this.pendingFrameAction = null;
             action?.();
         });
+    }
+
+    private cancelScheduledFrame(): void {
+        if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(this.rafId);
+        }
+        this.rafId = null;
+        this.pendingFrameAction = null;
     }
 
     private capturePointer(pointerId: number): void {

@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import type { DiagramDocument } from '../../types.js';
-import { MJDiagramCanvasController } from '../index.js';
+import {
+    DiagramDocumentStore,
+    ExportDiagramToJson,
+    ImportDiagramFromJson,
+    type DiagramDocument,
+} from '../../index.js';
+import { MJDiagramCanvasController, MinimapClientPointToCanvasCenter } from '../index.js';
 
 function createFixtureDocument(): DiagramDocument {
     return {
@@ -216,7 +224,240 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
         expect(captured).toBe(false);
         routingBtn.click();
         expect(host.querySelector('.mj-diagram-statusbar')?.textContent).toContain('Routing: curved');
+        // Cycling routing to curved must reflect in ExportSvg() (M16)
+        expect(ctrl.ExportSvg()).toContain(' C ');
 
         ctrl.Destroy();
+    });
+
+    it('pasted nodes after group deletion can be saved and reloaded cleanly (H5)', () => {
+        const store = new DiagramDocumentStore(createFixtureDocument());
+        store.Select({ NodeIDs: ['n1'] });
+        store.CopySelection();
+        store.RemoveElements({ GroupIDs: ['lane-1'] });
+        store.PasteClipboard();
+
+        expect(() => ImportDiagramFromJson(ExportDiagramToJson(store.Document))).not.toThrow();
+    });
+
+    it.each(['replace', 'readonly', 'cancel', 'undo', 'controlled'] as const)(
+        'preserves document integrity during %s (H1-H4)',
+        (mode) => {
+            vi.stubGlobal('requestAnimationFrame', undefined);
+
+            const host = document.createElement('div');
+            const model = createFixtureDocument();
+            const controller = new MJDiagramCanvasController(host, {
+                Document: model,
+                AutoFitOnMount: false,
+                ShowGrid: false,
+                Controlled: mode === 'controlled' || mode === 'replace',
+            });
+
+            try {
+                if (mode === 'controlled') {
+                    host.querySelector<HTMLButtonElement>('[data-stencil-kind="swimlane"]')!.click();
+                    expect(controller.Document.Groups).toHaveLength(1);
+                    controller.AutoLayout('vertical');
+                    expect(controller.Document.Direction).toBe('horizontal');
+                    return;
+                }
+
+                const fire = (element: EventTarget, type: string, clientX: number) =>
+                    element.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX }));
+
+                fire(host.querySelector('.mj-diagram-node')!, 'pointerdown', 0);
+                fire(window, 'pointermove', 80);
+
+                if (mode === 'replace') controller.SetDocument({ ...model, ID: 'other' });
+                if (mode === 'readonly') controller.UpdateOptions({ ReadOnly: true });
+                if (mode === 'undo') controller.Undo();
+
+                fire(window, 'pointermove', 100);
+                fire(window, mode === 'cancel' ? 'pointercancel' : 'pointerup', 100);
+
+                if (mode === 'undo' && controller.CanUndo) controller.Undo();
+
+                expect(controller.Document.Nodes[0]!.Position.X).toBe(60);
+            } finally {
+                controller.Destroy();
+                vi.unstubAllGlobals();
+            }
+        },
+    );
+
+    it('cancels active drag on Escape, respects selection veto, and preserves focus & custom input state (H3, M3, M15, M20, M21)', () => {
+        vi.stubGlobal('requestAnimationFrame', undefined);
+        const host = document.createElement('div');
+        const customDoc = createFixtureDocument();
+        customDoc.Nodes[0]!.Kind = 'custom';
+        const ctrl = new MJDiagramCanvasController(host, {
+            Document: customDoc,
+            AutoFitOnMount: false,
+            ShowGrid: false,
+            RenderCustomNode: (_node, container) => {
+                const input = document.createElement('input');
+                input.className = 'custom-title-input';
+                input.value = 'Draft value';
+                container.appendChild(input);
+            },
+        });
+
+        try {
+            const firstNode = host.querySelector<HTMLElement>('[data-node-id="n1"]')!;
+            expect(firstNode.getAttribute('aria-pressed')).toBe('false');
+            expect(firstNode.hasAttribute('aria-selected')).toBe(false);
+
+            const input = host.querySelector<HTMLInputElement>('.custom-title-input')!;
+            input.value = 'Edited live';
+            input.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+            ctrl.Select({ NodeIDs: ['n2'] });
+            expect(host.querySelector<HTMLInputElement>('.custom-title-input')).toBe(input);
+            expect(input.value).toBe('Edited live');
+
+            const zoomInBtn = host.querySelector<HTMLButtonElement>('[data-tool-id="zoom-in"]')!;
+            zoomInBtn.click();
+            expect(host.querySelector<HTMLButtonElement>('[data-tool-id="zoom-in"]')).toBe(zoomInBtn);
+
+            const root = host.querySelector<HTMLElement>('.mj-diagram-root')!;
+            const n2El = host.querySelector<HTMLElement>('[data-node-id="n2"]')!;
+            const origX = ctrl.Document.Nodes[1]!.Position.X;
+            n2El.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 0 }));
+            window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 120 }));
+            root.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            expect(ctrl.Document.Nodes[1]!.Position.X).toBe(origX);
+
+            const unsub = ctrl.On('BeforeSelectionChange', (args) => {
+                args.Cancel = true;
+            });
+            ctrl.Select({ NodeIDs: ['n1'] });
+            root.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }));
+            expect(ctrl.Selection.NodeIDs).not.toContain('n3');
+            unsub();
+
+            const n1El = host.querySelector<HTMLElement>('[data-node-id="n1"]')!;
+            n1El.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }));
+            ctrl.Select({ NodeIDs: ['n1'] });
+            ctrl.DeleteSelected();
+            const n3El = host.querySelector<HTMLElement>('[data-node-id="n3"]')!;
+            expect(() => n3El.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))).not.toThrow();
+        } finally {
+            ctrl.Destroy();
+            vi.unstubAllGlobals();
+        }
+
+        const addSpy = vi.spyOn(window, 'addEventListener');
+        const hostBad = document.createElement('div');
+        const badDoc = createFixtureDocument();
+        badDoc.Nodes[0]!.Kind = 'custom';
+        expect(
+            () =>
+                new MJDiagramCanvasController(hostBad, {
+                    Document: badDoc,
+                    RenderCustomNode: () => {
+                        throw new Error('boom');
+                    },
+                }),
+        ).toThrow('boom');
+        expect(addSpy).not.toHaveBeenCalledWith('pointermove', expect.any(Function));
+        addSpy.mockRestore();
+    });
+
+    it('preserves multi-node spacing on grid snap, ignores text/plain drops, and maps letterboxed minimap clicks (M4, M22, L2, L3)', () => {
+        vi.stubGlobal('requestAnimationFrame', undefined);
+        const host = document.createElement('div');
+        const doc = createFixtureDocument();
+        doc.Nodes[0]!.Position = { X: 3, Y: 40 };
+        doc.Nodes[1]!.Position = { X: 412, Y: 40 };
+        const ctrl = new MJDiagramCanvasController(host, { Document: doc, AutoFitOnMount: false, ShowGrid: true, GridSize: 20 });
+        try {
+            ctrl.Select({ NodeIDs: ['n1', 'n2'] });
+            const n1El = host.querySelector<HTMLElement>('[data-node-id="n1"]')!;
+            n1El.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 0 }));
+            window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 20 }));
+            window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 20 }));
+            const gap = ctrl.Document.Nodes[1]!.Position.X - ctrl.Document.Nodes[0]!.Position.X;
+            expect(gap).toBe(409);
+
+            const stage = host.querySelector<HTMLElement>('.mj-diagram-stage')!;
+            const dropEv = new Event('drop', { bubbles: true, cancelable: true }) as DragEvent;
+            Object.defineProperty(dropEv, 'dataTransfer', {
+                value: {
+                    types: ['text/plain'],
+                    getData: (mime: string) => (mime === 'text/plain' ? 'Hello world prose' : ''),
+                },
+            });
+            stage.dispatchEvent(dropEv);
+            expect(ctrl.Document.Nodes).toHaveLength(3);
+        } finally {
+            ctrl.Destroy();
+            vi.unstubAllGlobals();
+        }
+
+        const mapped = MinimapClientPointToCanvasCenter(
+            86,
+            50.5,
+            { left: 0, top: 0, width: 172, height: 118, right: 172, bottom: 118, x: 0, y: 0, toJSON: () => ({}) } as DOMRect,
+            { MinX: 0, MinY: 0, Width: 1720, Height: 170 },
+        );
+        expect(Math.abs(mapped.Y - 0)).toBeLessThan(0.5);
+
+        const here = dirname(fileURLToPath(import.meta.url));
+        const css = readFileSync(resolve(here, '..', '..', '..', 'styles', 'diagram-canvas.css'), 'utf8');
+        expect(css).toContain('.mj-diagram-root [hidden]');
+    });
+
+    it('emits BeforeGroupMove/AfterGroupMove for empty Controlled group drags and moves nested descendants (H1, M4)', () => {
+        vi.stubGlobal('requestAnimationFrame', undefined);
+        const host = document.createElement('div');
+        const doc = createFixtureDocument();
+        doc.Groups.push({
+            ID: 'sub-lane',
+            Kind: 'group',
+            Label: 'Nested',
+            ParentGroupID: 'lane-1',
+            Position: { X: 40, Y: 70 },
+            Size: { Width: 240, Height: 120 },
+        });
+        doc.Nodes[0]!.GroupID = 'sub-lane';
+
+        // Uncontrolled: dragging parent group moves nested child group and grandchild node
+        const ctrl = new MJDiagramCanvasController(host, { Document: doc, AutoFitOnMount: false, ShowGrid: false });
+        try {
+            const handle = host.querySelector<HTMLElement>('[data-group-drag-handle="lane-1"]')!;
+            handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 0, clientY: 0 }));
+            window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 50, clientY: 30 }));
+            window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 50, clientY: 30 }));
+
+            expect(ctrl.Document.Groups.find((g) => g.ID === 'lane-1')!.Position).toEqual({ X: 70, Y: 50 });
+            expect(ctrl.Document.Groups.find((g) => g.ID === 'sub-lane')!.Position).toEqual({ X: 90, Y: 100 });
+            expect(ctrl.Document.Nodes[0]!.Position).toEqual({ X: 110, Y: 130 });
+        } finally {
+            ctrl.Destroy();
+        }
+
+        // Controlled empty group drag rolls back internal state AND emits BeforeGroupMove/AfterGroupMove
+        const emptyHost = document.createElement('div');
+        const emptyDoc: DiagramDocument = {
+            ID: 'empty-grp-doc',
+            Nodes: [],
+            Edges: [],
+            Groups: [{ ID: 'g-empty', Kind: 'swimlane', Label: 'Empty Lane', Position: { X: 20, Y: 20 }, Size: { Width: 300, Height: 200 } }],
+        };
+        const ctrlEmpty = new MJDiagramCanvasController(emptyHost, { Document: emptyDoc, Controlled: true, AutoFitOnMount: false, ShowGrid: false });
+        try {
+            const groupMovesSpy = vi.fn();
+            ctrlEmpty.On('AfterGroupMove', (args) => groupMovesSpy(args.GroupMoves));
+            const handle = emptyHost.querySelector<HTMLElement>('[data-group-drag-handle="g-empty"]')!;
+            handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 0, clientY: 0 }));
+            window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 40, clientY: 20 }));
+            window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 40, clientY: 20 }));
+
+            expect(ctrlEmpty.Document.Groups[0]!.Position).toEqual({ X: 20, Y: 20 });
+            expect(groupMovesSpy).toHaveBeenCalledWith([{ GroupID: 'g-empty', From: { X: 20, Y: 20 }, To: { X: 60, Y: 40 } }]);
+        } finally {
+            ctrlEmpty.Destroy();
+            vi.unstubAllGlobals();
+        }
     });
 });

@@ -5,7 +5,8 @@
  * and interactive connection ports.
  */
 import { CanonicalDiagramKey, DiagramIdSet } from '../ids.js';
-import type { DiagramGroup, DiagramNode, DiagramPort } from '../types.js';
+import { ComputeDiagramPortPlacements } from '../routing.js';
+import type { DiagramGroup, DiagramLayoutDirection, DiagramNode, DiagramPort } from '../types.js';
 import { CreateHtmlElement, CreateSvgElement } from './dom-helpers.js';
 
 /** Optional custom content renderer hook for `custom` (or host-decorated) nodes. */
@@ -17,6 +18,7 @@ export interface DiagramStencilRenderOptions {
     SelectedGroupIDs: DiagramIdSet;
     ConnectSourceNodeID?: string | null;
     ReadOnly: boolean;
+    LayoutDirection?: DiagramLayoutDirection;
     RenderCustomNode?: DiagramNodeCustomRenderer;
 }
 
@@ -138,7 +140,7 @@ function updateNodeElement(
     el.dataset['nodeId'] = node.ID;
     el.tabIndex = 0;
     el.setAttribute('role', 'button');
-    el.setAttribute('aria-selected', String(selected));
+    el.setAttribute('aria-pressed', String(selected));
     el.setAttribute('aria-label', `${node.Kind}: ${node.Label}${node.Subtitle ? `, ${node.Subtitle}` : ''}`);
     el.style.left = `${node.Position.X}px`;
     el.style.top = `${node.Position.Y}px`;
@@ -149,10 +151,34 @@ function updateNodeElement(
     if (node.AccentColor) el.style.setProperty('--mj-diagram-accent', node.AccentColor);
     else el.style.removeProperty('--mj-diagram-accent');
 
-    el.replaceChildren(renderNodeStencilBody(doc, node, options.RenderCustomNode));
-    if (!options.ReadOnly) {
-        appendPortHandles(doc, el, node);
+    const bodySig = computeNodeBodySignature(node, Boolean(options.RenderCustomNode));
+    const existingBody = el.querySelector<HTMLElement>(':scope > [data-node-body]');
+    if (!existingBody || el.dataset['bodySig'] !== bodySig) {
+        const body = renderNodeStencilBody(doc, node, options.RenderCustomNode);
+        body.dataset['nodeBody'] = 'true';
+        el.dataset['bodySig'] = bodySig;
+        if (existingBody) {
+            existingBody.replaceWith(body);
+        } else {
+            el.prepend(body);
+        }
     }
+
+    reconcilePortHandles(doc, el, node, options.ReadOnly, options.LayoutDirection ?? 'horizontal');
+}
+
+function computeNodeBodySignature(node: DiagramNode, hasCustomRenderer: boolean): string {
+    if (node.Kind === 'custom' && hasCustomRenderer) {
+        let dataKey = '';
+        try {
+            dataKey = node.Data ? JSON.stringify(node.Data) : '';
+        } catch {
+            dataKey = '';
+        }
+        return `custom|${node.Label}|${node.Subtitle ?? ''}|${node.Status ?? ''}|${dataKey}`;
+    }
+    const badgesKey = node.Badges?.map((b) => `${b.Label}:${b.Value}:${b.Tone ?? ''}`).join(',') ?? '';
+    return `${node.Kind}|${node.Label}|${node.Subtitle ?? ''}|${node.Size.Width}x${node.Size.Height}|${badgesKey}`;
 }
 
 function renderNodeStencilBody(
@@ -255,46 +281,61 @@ function renderSvgBackedStencil(doc: Document, node: DiagramNode): HTMLElement {
     return wrap;
 }
 
-function appendPortHandles(doc: Document, nodeEl: HTMLElement, node: DiagramNode): void {
-    const ports = node.Ports.length > 0 ? node.Ports : defaultInteractivePorts(node.ID);
-    const bySide = new Map<string, DiagramPort[]>();
-    for (const p of ports) {
-        const bucket = bySide.get(p.Side) ?? [];
-        bucket.push(p);
-        bySide.set(p.Side, bucket);
+function reconcilePortHandles(
+    doc: Document,
+    nodeEl: HTMLElement,
+    node: DiagramNode,
+    readOnly: boolean,
+    layoutDirection: DiagramLayoutDirection,
+): void {
+    const existingPorts = Array.from(nodeEl.querySelectorAll<HTMLElement>(':scope > .mj-diagram-port'));
+    if (readOnly) {
+        for (const el of existingPorts) el.remove();
+        return;
     }
 
-    for (const port of ports) {
-        const siblings = bySide.get(port.Side) ?? [port];
-        const idx = siblings.indexOf(port);
-        const ratio = port.OffsetRatio ?? (siblings.length > 1 ? (idx + 1) / (siblings.length + 1) : 0.5);
-        const pct = `${Math.round(ratio * 100)}%`;
+    const effectiveNode: DiagramNode =
+        node.Ports.length > 0 ? node : { ...node, Ports: defaultInteractivePorts(node.ID) };
+    const placements = ComputeDiagramPortPlacements(effectiveNode, undefined, layoutDirection);
+    const existingByKey = new Map<string, HTMLElement>();
+    for (const el of existingPorts) {
+        const pid = el.dataset['portId'];
+        if (pid) existingByKey.set(CanonicalDiagramKey(pid), el);
+        else el.remove();
+    }
 
-        const handle = CreateHtmlElement(
-            doc,
-            'div',
-            `mj-diagram-port${port.Disabled ? ' mj-diagram-port--disabled' : ''}`,
-        );
+    const activeKeys = new Set<string>();
+    for (const placement of placements) {
+        const port = placement.Port;
+        const key = CanonicalDiagramKey(port.ID);
+        activeKeys.add(key);
+        const pct = `${Math.round(placement.Ratio * 10000) / 100}%`;
+        const handle = existingByKey.get(key) ?? CreateHtmlElement(doc, 'div', 'mj-diagram-port');
+        handle.className = `mj-diagram-port${port.Disabled ? ' mj-diagram-port--disabled' : ''}`;
         handle.dataset['portId'] = port.ID;
         handle.dataset['nodeId'] = node.ID;
-        handle.dataset['portSide'] = port.Side;
+        handle.dataset['portSide'] = placement.Side;
         handle.dataset['portDir'] = port.Direction;
-        handle.setAttribute('aria-label', port.Label ?? `${port.Direction} port (${port.Side})`);
+        handle.setAttribute('aria-label', port.Label ?? `${port.Direction} port (${placement.Side})`);
 
-        if (port.Side === 'left') {
+        if (placement.Side === 'left') {
             handle.style.left = '0%';
             handle.style.top = pct;
-        } else if (port.Side === 'right') {
+        } else if (placement.Side === 'right') {
             handle.style.left = '100%';
             handle.style.top = pct;
-        } else if (port.Side === 'top') {
+        } else if (placement.Side === 'top') {
             handle.style.left = pct;
             handle.style.top = '0%';
         } else {
             handle.style.left = pct;
             handle.style.top = '100%';
         }
-        nodeEl.appendChild(handle);
+        if (!handle.parentElement) nodeEl.appendChild(handle);
+    }
+
+    for (const [key, el] of existingByKey.entries()) {
+        if (!activeKeys.has(key)) el.remove();
     }
 }
 

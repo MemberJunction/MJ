@@ -6,7 +6,7 @@
  * - Container / swimlane auto-sizing (`ComputeGroupBoundsForChildren`, `AutoSizeDiagramGroups`)
  */
 import dagre from '@dagrejs/dagre';
-import { CanonicalDiagramKey, DiagramIdMap } from './ids.js';
+import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from './ids.js';
 import type { DiagramNodeSizeLookup } from './routing.js';
 import type {
     DiagramAlignment,
@@ -18,6 +18,7 @@ import type {
     DiagramNode,
     DiagramPoint,
     DiagramRect,
+    DiagramSide,
     DiagramSize,
     DiagramSnapGuide,
 } from './types.js';
@@ -545,26 +546,91 @@ export function AutoSizeDiagramGroups(
 }
 
 /**
+ * Normalizes directional input/output port sides to match a flow layout direction
+ * (`horizontal` -> `left`/`right`; `vertical` -> `top`/`bottom`), leaving
+ * bidirectional ports on their current side.
+ */
+export function NormalizeNodePortsForDirection<T extends { Direction: 'input' | 'output' | 'both'; Side?: DiagramSide }>(
+    ports: readonly T[],
+    direction: DiagramLayoutDirection,
+): T[] {
+    const inputSide: DiagramSide = direction === 'horizontal' ? 'left' : 'top';
+    const outputSide: DiagramSide = direction === 'horizontal' ? 'right' : 'bottom';
+    return ports.map((port) => ({
+        ...port,
+        Side: port.Direction === 'input' ? inputSide : port.Direction === 'output' ? outputSide : port.Side,
+    }));
+}
+
+/**
  * Convenience helper applying hierarchical auto-layout and group auto-sizing to a full document.
+ * Preserves locked node positions and ports intact while positioning movable nodes clear of them.
  */
 export function AutoLayoutDiagramDocument(
     doc: DiagramDocument,
     options?: DiagramHierarchicalLayoutOptions,
 ): DiagramDocument {
     const direction = options?.Direction ?? doc.Direction ?? 'horizontal';
-    const inputSide = direction === 'horizontal' ? 'left' : 'top';
-    const outputSide = direction === 'horizontal' ? 'right' : 'bottom';
-    const laid = ComputeHierarchicalLayout(doc.Nodes, doc.Edges, { ...options, Direction: direction });
+    const movableNodes = doc.Nodes.filter((n) => !n.Locked);
+    const lockedNodes = doc.Nodes.filter((n) => n.Locked);
+
+    const movableIDs = new DiagramIdSet(movableNodes.map((n) => n.ID));
+    const movableEdges = doc.Edges.filter((e) => movableIDs.Has(e.SourceNodeID) && movableIDs.Has(e.TargetNodeID));
+    const laid = ComputeHierarchicalLayout(movableNodes, movableEdges, { ...options, Direction: direction });
+
+    let shiftX = 0;
+    let shiftY = 0;
+    if (lockedNodes.length > 0 && movableNodes.length > 0) {
+        const overlapsAnyLocked = (): boolean => {
+            for (const m of movableNodes) {
+                const pos = laid.Positions.get(m.ID);
+                if (!pos) continue;
+                const mx = pos.X + shiftX;
+                const my = pos.Y + shiftY;
+                const mw = m.Size.Width;
+                const mh = m.Size.Height;
+                for (const l of lockedNodes) {
+                    if (
+                        mx < l.Position.X + l.Size.Width + 24 &&
+                        mx + mw + 24 > l.Position.X &&
+                        my < l.Position.Y + l.Size.Height + 24 &&
+                        my + mh + 24 > l.Position.Y
+                    ) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+        if (overlapsAnyLocked()) {
+            let maxLockedBottom = Number.NEGATIVE_INFINITY;
+            let minMovableTop = Number.POSITIVE_INFINITY;
+            for (const l of lockedNodes) {
+                maxLockedBottom = Math.max(maxLockedBottom, l.Position.Y + l.Size.Height);
+            }
+            for (const m of movableNodes) {
+                const pos = laid.Positions.get(m.ID);
+                if (pos) minMovableTop = Math.min(minMovableTop, pos.Y);
+            }
+            if (Number.isFinite(maxLockedBottom) && Number.isFinite(minMovableTop)) {
+                shiftY = Math.round(maxLockedBottom + DEFAULT_DIAGRAM_NODE_SEPARATION - minMovableTop);
+            }
+        }
+    }
 
     const nextNodes: DiagramNode[] = doc.Nodes.map((node) => {
+        if (node.Locked) {
+            return {
+                ...node,
+                Position: { ...node.Position },
+                Ports: node.Ports.map((p) => ({ ...p })),
+            };
+        }
         const pos = laid.Positions.get(node.ID);
         return {
             ...node,
-            Position: pos ? { ...pos } : { ...node.Position },
-            Ports: node.Ports.map((port) => ({
-                ...port,
-                Side: port.Direction === 'input' ? inputSide : port.Direction === 'output' ? outputSide : port.Side,
-            })),
+            Position: pos ? { X: pos.X + shiftX, Y: pos.Y + shiftY } : { ...node.Position },
+            Ports: NormalizeNodePortsForDirection(node.Ports, direction),
         };
     });
 

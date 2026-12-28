@@ -4,18 +4,33 @@ import {
     BuildRoundedOrthogonalPath,
     ComputeCurvedRoute,
     ComputeDiagramEdgeRoute,
+    ComputeDiagramPortPlacements,
     ComputeDiagramRoutes,
     ComputeOrthogonalRoute,
     ComputeStraightRoute,
+    DiagramIdSet,
     DiagramRouteCache,
     ResolveDiagramPortPoint,
     ResolveEdgeEndpointGeometry,
     SegmentIntersectsRect,
+    ValidateDiagramConnection,
     type DiagramDocument,
+    type DiagramInflatedBox,
     type DiagramNode,
     type DiagramObstacleRect,
     type DiagramPoint,
 } from '../index.js';
+
+function rectBox(r: DiagramObstacleRect): DiagramInflatedBox {
+    return { Left: r.X, Right: r.X + r.Width, Top: r.Y, Bottom: r.Y + r.Height };
+}
+
+function polylineHitsBox(points: readonly DiagramPoint[], box: DiagramInflatedBox): boolean {
+    for (let i = 0; i < points.length - 1; i++) {
+        if (SegmentIntersectsRect(points[i]!, points[i + 1]!, box)) return true;
+    }
+    return false;
+}
 
 function assertOrthogonal(points: readonly DiagramPoint[]): void {
     expect(points.length).toBeGreaterThanOrEqual(2);
@@ -338,5 +353,211 @@ describe('Diagram Edge Routing Engine (L0)', () => {
         // Batch ComputeDiagramRoutes handles all edges cleanly
         const batch = ComputeDiagramRoutes({ Nodes: nodes.slice(0, 12), Edges: docEdges.slice(0, 11), Direction: 'horizontal' });
         expect(batch.Size).toBe(11);
+    });
+
+    it('enforces port direction, disabled state, membership, and Multiple=false via ValidateDiagramConnection', () => {
+        const doc: Pick<DiagramDocument, 'Nodes' | 'Edges'> = {
+            Nodes: [
+                {
+                    ID: 'a',
+                    Kind: 'process',
+                    Label: 'A',
+                    Position: { X: 0, Y: 0 },
+                    Size: { Width: 100, Height: 60 },
+                    Ports: [
+                        { ID: 'a-in', Direction: 'input', Side: 'left', Multiple: false },
+                        { ID: 'a-out', Direction: 'output', Side: 'right', Multiple: false },
+                        { ID: 'a-dis', Direction: 'output', Side: 'bottom', Disabled: true },
+                    ],
+                },
+                {
+                    ID: 'b',
+                    Kind: 'process',
+                    Label: 'B',
+                    Position: { X: 300, Y: 0 },
+                    Size: { Width: 100, Height: 60 },
+                    Ports: [
+                        { ID: 'b-in', Direction: 'input', Side: 'left', Multiple: false },
+                        { ID: 'b-out', Direction: 'output', Side: 'right', Multiple: true },
+                    ],
+                },
+            ],
+            Edges: [{ ID: 'e1', SourceNodeID: 'a', SourcePortID: 'a-out', TargetNodeID: 'b', TargetPortID: 'b-in' }],
+        };
+
+        expect(ValidateDiagramConnection(doc, 'a', 'a-in', 'b', 'b-out').Valid).toBe(false);
+        expect(ValidateDiagramConnection(doc, 'a', 'a-dis', 'b', 'b-in').Valid).toBe(false);
+        expect(ValidateDiagramConnection(doc, 'a', 'a-out', 'b', 'b-in').Valid).toBe(false);
+        expect(ValidateDiagramConnection(doc, 'a', 'missing-port', 'b', 'b-in').Valid).toBe(false);
+        expect(ValidateDiagramConnection(doc, 'a', 'a-out', 'a', 'a-in').Valid).toBe(false);
+    });
+
+    it('resolves auto endpoints onto concrete borders and shares unified port ordering across mixed directions', () => {
+        const nodeA: DiagramNode = {
+            ID: 'nA',
+            Kind: 'process',
+            Label: 'A',
+            Position: { X: 0, Y: 0 },
+            Size: { Width: 100, Height: 100 },
+            Ports: [
+                { ID: 'p-in', Direction: 'input', Side: 'right' },
+                { ID: 'p-out', Direction: 'output', Side: 'right' },
+            ],
+        };
+        const placements = ComputeDiagramPortPlacements(nodeA);
+        expect(placements[0]!.Ratio).toBeCloseTo(1 / 3, 2);
+        expect(placements[1]!.Ratio).toBeCloseTo(2 / 3, 2);
+
+        // Explicit 0 and 1 offsets are preserved without asymmetric clamping
+        const cornerNode: DiagramNode = {
+            ID: 'corner',
+            Kind: 'process',
+            Label: 'Corner',
+            Position: { X: 0, Y: 0 },
+            Size: { Width: 100, Height: 100 },
+            Ports: [
+                { ID: 'c0', Direction: 'output', Side: 'right', OffsetRatio: 0 },
+                { ID: 'c1', Direction: 'output', Side: 'right', OffsetRatio: 1 },
+            ],
+        };
+        const cornerPlacements = ComputeDiagramPortPlacements(cornerNode);
+        expect(cornerPlacements[0]!.Point).toEqual({ X: 100, Y: 0 });
+        expect(cornerPlacements[1]!.Point).toEqual({ X: 100, Y: 100 });
+
+        // 'auto' resolves onto concrete border toward opposite node, never center (50, 50)
+        const bareNode: DiagramNode = {
+            ID: 'nB',
+            Kind: 'process',
+            Label: 'B',
+            Position: { X: 0, Y: 0 },
+            Size: { Width: 100, Height: 100 },
+            Ports: [],
+        };
+        const src = ResolveEdgeEndpointGeometry(
+            bareNode,
+            { X: 0, Y: 0, Width: 100, Height: 100 },
+            undefined,
+            'auto',
+            'output',
+            'horizontal',
+            { OppositeRect: { X: 400, Y: 0, Width: 100, Height: 100 } },
+        );
+        expect(src.Side).toBe('right');
+        expect(src.Point).toEqual({ X: 100, Y: 50 });
+
+        // Omitted port side defaults match host renderer conventions (e.g. Foblex output->bottom)
+        const omittedPortNode: DiagramNode = {
+            ID: 'f1',
+            Kind: 'process',
+            Label: 'F1',
+            Position: { X: 0, Y: 0 },
+            Size: { Width: 232, Height: 96 },
+            Ports: [{ ID: 'f1-out', Direction: 'output', Side: 'auto' }],
+        };
+        const fSrc = ResolveEdgeEndpointGeometry(
+            omittedPortNode,
+            { X: 0, Y: 0, Width: 232, Height: 96 },
+            'f1-out',
+            undefined,
+            'output',
+            'horizontal',
+            { OmittedSideDefaults: { Input: 'top', Output: 'bottom' } },
+        );
+        expect(fSrc.Side).toBe('bottom');
+        expect(fSrc.Point).toEqual({ X: 116, Y: 96 });
+    });
+
+    it('recomputes sibling label placement on cache hit, handles in-place obstacle mutations, and prunes deleted edges', () => {
+        const cache = new DiagramRouteCache();
+        const obs: DiagramObstacleRect[] = [
+            { ID: 'n1', X: 0, Y: 0, Width: 100, Height: 60 },
+            { ID: 'n2', X: 500, Y: 0, Width: 100, Height: 60 },
+        ];
+        const doc: Pick<DiagramDocument, 'Nodes' | 'Edges' | 'Direction' | 'DefaultRouting'> = {
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Nodes: obs.map((o) => ({ ID: o.ID, Kind: 'process', Label: o.ID, Position: { X: o.X, Y: o.Y }, Size: { Width: o.Width, Height: o.Height }, Ports: [] })),
+            Edges: [
+                { ID: 'e1', SourceNodeID: 'n1', TargetNodeID: 'n2', Label: 'Edge One' },
+                { ID: 'e2', SourceNodeID: 'n1', TargetNodeID: 'n2', Label: 'Edge Two' },
+            ],
+        };
+        const both = ComputeDiagramRoutes(doc, { Cache: cache, EstimateLabelSize: () => ({ Width: 120, Height: 28 }) });
+        expect(Math.abs(both.Get('e1')!.LabelPoint.X - both.Get('e2')!.LabelPoint.X)).toBeGreaterThan(20);
+
+        const onlyE2 = ComputeDiagramRoutes(
+            { ...doc, Edges: [doc.Edges[1]!] },
+            { Cache: cache, EstimateLabelSize: () => ({ Width: 120, Height: 28 }) },
+        );
+        expect(cache.Size).toBe(1);
+        expect(Math.abs(onlyE2.Get('e2')!.LabelPoint.X - both.Get('e1')!.LabelPoint.X)).toBeLessThan(2);
+
+        // In-place mutation of caller-owned obstacle rect invalidates cached route
+        const mutableObs: DiagramObstacleRect[] = [{ ID: 'blocker', X: 220, Y: 200, Width: 80, Height: 60 }];
+        const directCache = new DiagramRouteCache();
+        directCache.SetObstacles(mutableObs);
+        const beforeMove = directCache.GetOrCompute('e-direct', 's', 't', {
+            Source: { X: 0, Y: 30 },
+            SourceSide: 'right',
+            Target: { X: 500, Y: 30 },
+            TargetSide: 'left',
+        });
+        expect(beforeMove.Points).toHaveLength(2);
+
+        mutableObs[0]!.Y = 0;
+        directCache.SetObstacles(mutableObs);
+        const afterMove = directCache.GetOrCompute('e-direct', 's', 't', {
+            Source: { X: 0, Y: 30 },
+            SourceSide: 'right',
+            Target: { X: 500, Y: 30 },
+            TargetSide: 'left',
+        });
+        expect(afterMove.Degraded).toBe(false);
+        expect(polylineHitsBox(afterMove.Points, rectBox(mutableObs[0]!))).toBe(false);
+
+        directCache.PruneEdges(new DiagramIdSet([]));
+        expect(directCache.Size).toBe(0);
+    });
+
+    it('catches distant pruned obstacles via full-set retry and routes orthogonal waypoints around cards', () => {
+        const obstacles: DiagramObstacleRect[] = [
+            { ID: 'tall', X: 200, Y: -300, Width: 70, Height: 600 },
+            { ID: 'cap', X: 200, Y: -326, Width: 70, Height: 20 },
+        ];
+        const route = ComputeOrthogonalRoute({
+            Source: { X: 0, Y: 0 },
+            SourceSide: 'right',
+            Target: { X: 500, Y: 0 },
+            TargetSide: 'left',
+            Obstacles: obstacles,
+        });
+        expect(route.Degraded).toBe(false);
+        expect(polylineHitsBox(route.Points, rectBox(obstacles[0]!))).toBe(false);
+        expect(polylineHitsBox(route.Points, rectBox(obstacles[1]!))).toBe(false);
+
+        const wpObstacle: DiagramObstacleRect = { ID: 'mid', X: 200, Y: 0, Width: 100, Height: 100 };
+        const wpRoute = ComputeOrthogonalRoute({
+            Source: { X: 100, Y: 50 },
+            SourceSide: 'right',
+            Target: { X: 400, Y: 50 },
+            TargetSide: 'left',
+            Obstacles: [wpObstacle],
+            Waypoints: [{ X: 320, Y: 200 }],
+        });
+        expect(wpRoute.Degraded).toBe(false);
+        expect(polylineHitsBox(wpRoute.Points, rectBox(wpObstacle))).toBe(false);
+        expect(wpRoute.Points.some((p) => Math.abs(p.X - 320) < 1 && Math.abs(p.Y - 200) < 1)).toBe(true);
+    });
+
+    it('computes exact analytic cubic Bézier extrema in Curved Bounds so arcs are never clipped', () => {
+        const curved = ComputeCurvedRoute({
+            Source: { X: 50, Y: 0 },
+            SourceSide: 'top',
+            Target: { X: 450, Y: 100 },
+            TargetSide: 'bottom',
+            Obstacles: [],
+        });
+        expect(curved.Bounds.MinY).toBeLessThan(-40);
+        expect(curved.Bounds.MaxY).toBeGreaterThan(140);
     });
 });

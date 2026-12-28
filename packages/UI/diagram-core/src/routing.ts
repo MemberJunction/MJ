@@ -9,7 +9,7 @@
  * - Shared geometry resolution (`BuildDiagramObstacleRects`, `ResolveDiagramPortPoint`)
  *   and incremental `DiagramRouteCache` with AABB spatial invalidation.
  */
-import { CanonicalDiagramKey, DiagramIdMap } from './ids.js';
+import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from './ids.js';
 import { RoutingMinHeap } from './routing-heap.js';
 import type {
     DiagramBounds,
@@ -19,10 +19,36 @@ import type {
     DiagramLayoutDirection,
     DiagramNode,
     DiagramPoint,
+    DiagramPort,
     DiagramRect,
     DiagramSide,
     DiagramSize,
 } from './types.js';
+
+/** Non-automatic cardinal attachment side on a node rectangle. */
+export type DiagramConcreteSide = Exclude<DiagramSide, 'auto'>;
+
+/** Optional defaults used when a port omits its concrete `Side` (matching host renderers). */
+export interface DiagramOmittedSideDefaults {
+    Input?: DiagramConcreteSide;
+    Output?: DiagramConcreteSide;
+}
+
+/** Resolved port geometry shared across L0 routing, L1 handles/previews, and SVG export. */
+export interface DiagramResolvedPortPlacement {
+    Port: DiagramPort;
+    Side: DiagramConcreteSide;
+    Ratio: number;
+    Point: DiagramPoint;
+}
+
+/** Validation outcome returned by `ValidateDiagramConnection`. */
+export interface DiagramConnectionValidationResult {
+    Valid: boolean;
+    Reason?: string;
+    SourcePort?: DiagramPort;
+    TargetPort?: DiagramPort;
+}
 
 /** Bounding rectangle of an obstacle node passed to the edge router. */
 export interface DiagramObstacleRect extends DiagramRect {
@@ -50,6 +76,10 @@ export interface DiagramRouteRequest {
     Waypoints?: readonly DiagramPoint[];
     /** Optional shared trunk distance from the source port for fan-out bus routing. */
     FanOutBusOffset?: number;
+    /** Optional canonical obstacle ID of the source node card (avoids proximity mis-identification). */
+    SourceObstacleID?: string;
+    /** Optional canonical obstacle ID of the target node card (avoids proximity mis-identification). */
+    TargetObstacleID?: string;
 }
 
 /** Authoritative routed geometry returned for a single diagram edge. */
@@ -97,8 +127,10 @@ export const DEFAULT_ROUTE_NODE_HEIGHT = 100;
 const MIN_REQUESTED_OFFSET_PX = 12;
 /** Minimum sibling obstacle clearance (px) enforced around cards. */
 const MIN_CLEARANCE_PX = 8;
-/** Endpoint proximity tolerance (px) used to identify the source and target cards among obstacles. */
-const ENDPOINT_TOLERANCE_PX = 8;
+/** Strict border tolerance (px) identifying endpoint cards when explicit SourceObstacleID/TargetObstacleID are omitted. */
+const ENDPOINT_TOLERANCE_PX = 2;
+/** Stroke and arrowhead marker bleed margin (px) included in route bounding boxes for Fit/SVG export. */
+const ROUTE_STROKE_MARKER_MARGIN_PX = 10;
 /** Minimum gap (px) kept between a shortened stub and a real adjacent sibling card border. */
 const REAL_OBSTACLE_STUB_GAP_PX = 2;
 /** Grid coordinate deduplication tolerance (px) for Hanan visibility grid lines. */
@@ -292,7 +324,12 @@ function dedupeSortedCoords(values: readonly number[], limit: number, pinned: re
     return [...kept].sort((a, b) => a - b);
 }
 
-function simplifyPolyline(raw: readonly DiagramPoint[]): DiagramPoint[] {
+function simplifyPolyline(raw: readonly DiagramPoint[], pinnedPoints?: readonly DiagramPoint[]): DiagramPoint[] {
+    const isPinned = (pt: DiagramPoint): boolean => {
+        if (!pinnedPoints || pinnedPoints.length === 0) return false;
+        return pinnedPoints.some((pin) => Math.abs(pin.X - pt.X) < 0.75 && Math.abs(pin.Y - pt.Y) < 0.75);
+    };
+
     const deduped: DiagramPoint[] = [];
     for (const pt of raw) {
         const prev = deduped[deduped.length - 1];
@@ -307,6 +344,10 @@ function simplifyPolyline(raw: readonly DiagramPoint[]): DiagramPoint[] {
         const prev = out[out.length - 1]!;
         const curr = deduped[i]!;
         const next = deduped[i + 1]!;
+        if (isPinned(curr)) {
+            out.push(curr);
+            continue;
+        }
         const sameX = Math.abs(prev.X - curr.X) < 0.5 && Math.abs(curr.X - next.X) < 0.5;
         const sameY = Math.abs(prev.Y - curr.Y) < 0.5 && Math.abs(curr.Y - next.Y) < 0.5;
         if (!sameX && !sameY) {
@@ -315,6 +356,22 @@ function simplifyPolyline(raw: readonly DiagramPoint[]): DiagramPoint[] {
     }
     out.push(deduped[deduped.length - 1]!);
     return out;
+}
+
+function isEndpointObstacle(
+    rect: DiagramObstacleRect,
+    source: DiagramPoint,
+    target: DiagramPoint,
+    sourceObstacleID?: string,
+    targetObstacleID?: string,
+): boolean {
+    if (sourceObstacleID !== undefined || targetObstacleID !== undefined) {
+        const key = CanonicalDiagramKey(rect.ID);
+        if (sourceObstacleID !== undefined && key === CanonicalDiagramKey(sourceObstacleID)) return true;
+        if (targetObstacleID !== undefined && key === CanonicalDiagramKey(targetObstacleID)) return true;
+        return false;
+    }
+    return pointNearRect(source, rect, ENDPOINT_TOLERANCE_PX) || pointNearRect(target, rect, ENDPOINT_TOLERANCE_PX);
 }
 
 function computeFacingGap(
@@ -342,11 +399,13 @@ function shortenStubForRealObstacles(
     obstacles: readonly DiagramObstacleRect[],
     source: DiagramPoint,
     target: DiagramPoint,
+    sourceObstacleID?: string,
+    targetObstacleID?: string,
 ): number {
     let offset = initialOffset;
     for (const rect of obstacles) {
         if (rect.Width <= 0 || rect.Height <= 0) continue;
-        if (pointNearRect(source, rect, ENDPOINT_TOLERANCE_PX) || pointNearRect(target, rect, ENDPOINT_TOLERANCE_PX)) {
+        if (isEndpointObstacle(rect, source, target, sourceObstacleID, targetObstacleID)) {
             continue;
         }
         const gap = forwardGapToRect(port, side, rect);
@@ -384,24 +443,41 @@ function prepareObstacles(
     t1: DiagramPoint,
     clearance: number,
     minEndpointOffset: number,
-): PreparedObstacle[] {
+    sourceObstacleID?: string,
+    targetObstacleID?: string,
+    waypoints?: readonly DiagramPoint[],
+    skipPruning: boolean = false,
+): { Prepared: PreparedObstacle[]; PrunedAny: boolean } {
     const endpointClearance = Math.min(clearance, Math.max(0, minEndpointOffset - 1));
-    const corridorMinX = Math.min(source.X, target.X, s1.X, t1.X) - CORRIDOR_PRUNE_MARGIN_PX;
-    const corridorMaxX = Math.max(source.X, target.X, s1.X, t1.X) + CORRIDOR_PRUNE_MARGIN_PX;
-    const corridorMinY = Math.min(source.Y, target.Y, s1.Y, t1.Y) - CORRIDOR_PRUNE_MARGIN_PX;
-    const corridorMaxY = Math.max(source.Y, target.Y, s1.Y, t1.Y) + CORRIDOR_PRUNE_MARGIN_PX;
+    let corridorMinX = Math.min(source.X, target.X, s1.X, t1.X);
+    let corridorMaxX = Math.max(source.X, target.X, s1.X, t1.X);
+    let corridorMinY = Math.min(source.Y, target.Y, s1.Y, t1.Y);
+    let corridorMaxY = Math.max(source.Y, target.Y, s1.Y, t1.Y);
+    for (const wp of waypoints ?? []) {
+        corridorMinX = Math.min(corridorMinX, wp.X);
+        corridorMaxX = Math.max(corridorMaxX, wp.X);
+        corridorMinY = Math.min(corridorMinY, wp.Y);
+        corridorMaxY = Math.max(corridorMaxY, wp.Y);
+    }
+    corridorMinX -= CORRIDOR_PRUNE_MARGIN_PX;
+    corridorMaxX += CORRIDOR_PRUNE_MARGIN_PX;
+    corridorMinY -= CORRIDOR_PRUNE_MARGIN_PX;
+    corridorMaxY += CORRIDOR_PRUNE_MARGIN_PX;
 
     const prepared: PreparedObstacle[] = [];
+    let prunedAny = false;
     for (const rect of obstacles) {
         if (rect.Width <= 0 || rect.Height <= 0) continue;
-        const isEndpoint = pointNearRect(source, rect, ENDPOINT_TOLERANCE_PX) || pointNearRect(target, rect, ENDPOINT_TOLERANCE_PX);
+        const isEndpoint = isEndpointObstacle(rect, source, target, sourceObstacleID, targetObstacleID);
         if (
+            !skipPruning &&
             !isEndpoint &&
             (rect.X + rect.Width < corridorMinX ||
                 rect.X > corridorMaxX ||
                 rect.Y + rect.Height < corridorMinY ||
                 rect.Y > corridorMaxY)
         ) {
+            prunedAny = true;
             continue;
         }
         const real = rectToBox(rect, 0);
@@ -410,7 +486,7 @@ function prepareObstacles(
         inflated = clampMarginAwayFromPoint(inflated, real, t1);
         prepared.push({ Real: real, Inflated: inflated, IsEndpoint: isEndpoint });
     }
-    return prepared;
+    return { Prepared: prepared, PrunedAny: prunedAny };
 }
 
 function buildHananAxes(
@@ -723,25 +799,59 @@ function rectsOverlap(a: DiagramRect, b: DiagramInflatedBox): boolean {
     return a.X + a.Width > b.Left && a.X < b.Right && a.Y + a.Height > b.Top && a.Y < b.Bottom;
 }
 
-function computePointsBounds(points: readonly DiagramPoint[], labelRect: DiagramRect): DiagramBounds {
-    let minX = labelRect.X;
-    let minY = labelRect.Y;
-    let maxX = labelRect.X + labelRect.Width;
-    let maxY = labelRect.Y + labelRect.Height;
+function computePointsBounds(points: readonly DiagramPoint[], labelRect?: DiagramRect, pad: number = ROUTE_STROKE_MARKER_MARGIN_PX): DiagramBounds {
+    let minX = labelRect ? labelRect.X : Number.POSITIVE_INFINITY;
+    let minY = labelRect ? labelRect.Y : Number.POSITIVE_INFINITY;
+    let maxX = labelRect ? labelRect.X + labelRect.Width : Number.NEGATIVE_INFINITY;
+    let maxY = labelRect ? labelRect.Y + labelRect.Height : Number.NEGATIVE_INFINITY;
     for (const p of points) {
-        minX = Math.min(minX, p.X);
-        minY = Math.min(minY, p.Y);
-        maxX = Math.max(maxX, p.X);
-        maxY = Math.max(maxY, p.Y);
+        minX = Math.min(minX, p.X - pad);
+        minY = Math.min(minY, p.Y - pad);
+        maxX = Math.max(maxX, p.X + pad);
+        maxY = Math.max(maxY, p.Y + pad);
+    }
+    if (!Number.isFinite(minX)) {
+        return { MinX: 0, MinY: 0, MaxX: 1, MaxY: 1, Width: 1, Height: 1 };
     }
     return {
-        MinX: minX,
-        MinY: minY,
-        MaxX: maxX,
-        MaxY: maxY,
-        Width: Math.max(1, maxX - minX),
-        Height: Math.max(1, maxY - minY),
+        MinX: round2(minX),
+        MinY: round2(minY),
+        MaxX: round2(maxX),
+        MaxY: round2(maxY),
+        Width: Math.max(1, round2(maxX - minX)),
+        Height: Math.max(1, round2(maxY - minY)),
     };
+}
+
+function computeCubicBezierExtrema1D(p0: number, p1: number, p2: number, p3: number): { Min: number; Max: number } {
+    const evalB = (t: number): number => {
+        const mt = 1 - t;
+        return mt * mt * mt * p0 + 3 * mt * mt * t * p1 + 3 * mt * t * t * p2 + t * t * t * p3;
+    };
+    let min = Math.min(p0, p3);
+    let max = Math.max(p0, p3);
+    // Derivative: 3(a*t^2 + 2*b*t + c) = 0
+    const a = -p0 + 3 * p1 - 3 * p2 + p3;
+    const b = 2 * (p0 - 2 * p1 + p2);
+    const c = p1 - p0;
+    const candidates: number[] = [];
+    if (Math.abs(a) < 1e-9) {
+        if (Math.abs(b) > 1e-9) candidates.push(-c / b);
+    } else {
+        const disc = b * b - 4 * a * c;
+        if (disc >= 0) {
+            const sqrtD = Math.sqrt(disc);
+            candidates.push((-b + sqrtD) / (2 * a), (-b - sqrtD) / (2 * a));
+        }
+    }
+    for (const t of candidates) {
+        if (t > 0 && t < 1) {
+            const v = evalB(t);
+            min = Math.min(min, v);
+            max = Math.max(max, v);
+        }
+    }
+    return { Min: min, Max: max };
 }
 
 /**
@@ -910,6 +1020,8 @@ export function ComputeOrthogonalRoute(request: DiagramRouteRequest): DiagramRou
         request.Obstacles,
         request.Source,
         request.Target,
+        request.SourceObstacleID,
+        request.TargetObstacleID,
     );
     const tgtOffset = shortenStubForRealObstacles(
         request.Target,
@@ -918,24 +1030,56 @@ export function ComputeOrthogonalRoute(request: DiagramRouteRequest): DiagramRou
         request.Obstacles,
         request.Source,
         request.Target,
+        request.SourceObstacleID,
+        request.TargetObstacleID,
     );
 
     const s1 = stepOut(request.Source, srcSide, srcOffset);
     const t1 = stepOut(request.Target, tgtSide, tgtOffset);
-    const prepared = prepareObstacles(
+    const minEndpointOffset = Math.min(srcOffset, tgtOffset);
+
+    const allRealBoxes: DiagramInflatedBox[] = [];
+    for (const rect of request.Obstacles) {
+        if (rect.Width > 0 && rect.Height > 0) allRealBoxes.push(rectToBox(rect, 0));
+    }
+
+    let prepResult = prepareObstacles(
         request.Obstacles,
         request.Source,
         request.Target,
         s1,
         t1,
         clearance,
-        Math.min(srcOffset, tgtOffset),
+        minEndpointOffset,
+        request.SourceObstacleID,
+        request.TargetObstacleID,
+        request.Waypoints,
+        false,
     );
-    const inflatedBoxes = prepared.map((p) => p.Inflated);
-    const realBoxes = prepared.map((p) => p.Real);
+    let inflatedBoxes = prepResult.Prepared.map((p) => p.Inflated);
+    let rawPoints = routeThroughWaypointsOrGrid(request, s1, t1, srcSide, tgtSide, inflatedBoxes);
+    let points = simplifyPolyline(rawPoints, request.Waypoints);
 
-    const rawPoints = routeThroughWaypointsOrGrid(request, s1, t1, srcSide, tgtSide, inflatedBoxes);
-    const points = simplifyPolyline(rawPoints);
+    // Validate against ALL unpruned real obstacles; retry with full obstacle set if a distant obstacle was hit.
+    if (prepResult.PrunedAny && countRealObstacleCollisions(points, allRealBoxes) > 0) {
+        prepResult = prepareObstacles(
+            request.Obstacles,
+            request.Source,
+            request.Target,
+            s1,
+            t1,
+            clearance,
+            minEndpointOffset,
+            request.SourceObstacleID,
+            request.TargetObstacleID,
+            request.Waypoints,
+            true,
+        );
+        inflatedBoxes = prepResult.Prepared.map((p) => p.Inflated);
+        rawPoints = routeThroughWaypointsOrGrid(request, s1, t1, srcSide, tgtSide, inflatedBoxes);
+        points = simplifyPolyline(rawPoints, request.Waypoints);
+    }
+
     const pathD = BuildRoundedOrthogonalPath(points, radius);
     const label = SelectDiagramLabelAnchor(
         points,
@@ -943,10 +1087,10 @@ export function ComputeOrthogonalRoute(request: DiagramRouteRequest): DiagramRou
         request.LabelWidth ?? 0,
         request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
         request.OccupiedLabelRects ?? [],
-        realBoxes,
+        allRealBoxes,
     );
 
-    const degraded = countRealObstacleCollisions(points, realBoxes) > 0;
+    const degraded = countRealObstacleCollisions(points, allRealBoxes) > 0;
     return {
         PathD: pathD,
         Points: points,
@@ -971,13 +1115,38 @@ function routeThroughWaypointsOrGrid(
     inflatedBoxes: readonly DiagramInflatedBox[],
 ): DiagramPoint[] {
     if (request.Waypoints && request.Waypoints.length > 0) {
+        const stops: DiagramPoint[] = [s1, ...request.Waypoints, t1];
         const pts: DiagramPoint[] = [request.Source, s1];
-        let prev = s1;
-        for (const wp of request.Waypoints) {
-            pts.push({ X: wp.X, Y: prev.Y }, wp);
-            prev = wp;
+        for (let i = 0; i < stops.length - 1; i++) {
+            const legFrom = stops[i]!;
+            const legTo = stops[i + 1]!;
+            const legSrcSide = i === 0 ? srcSide : resolveSide('auto', legFrom, legTo, true);
+            const legTgtSide = i === stops.length - 2 ? tgtSide : resolveSide('auto', legFrom, legTo, false);
+            const legBoxes = inflatedBoxes.map((b) => {
+                // Allow leg to start/end at explicit user waypoints without shrinking past real obstacle interiors
+                let adj = b;
+                if (pointStrictlyInsideBox(legFrom, adj)) adj = clampMarginAwayFromPoint(adj, adj, legFrom);
+                if (pointStrictlyInsideBox(legTo, adj)) adj = clampMarginAwayFromPoint(adj, adj, legTo);
+                return adj;
+            });
+            const legSearched = searchOrthogonalGrid(legFrom, legTo, legSrcSide, legTgtSide, legBoxes);
+            if (legSearched && legSearched.length >= 2) {
+                pts.push(...legSearched.slice(1));
+                const last = legSearched[legSearched.length - 1]!;
+                if (Math.abs(last.X - legTo.X) > 0.25 || Math.abs(last.Y - legTo.Y) > 0.25) {
+                    pts.push(legTo);
+                }
+            } else {
+                const elbowA: DiagramPoint = { X: legTo.X, Y: legFrom.Y };
+                const elbowB: DiagramPoint = { X: legFrom.X, Y: legTo.Y };
+                const pick = countInteriorHits([legFrom, elbowA, legTo], inflatedBoxes) <=
+                    countInteriorHits([legFrom, elbowB, legTo], inflatedBoxes)
+                    ? elbowA
+                    : elbowB;
+                pts.push(pick, legTo);
+            }
         }
-        pts.push({ X: t1.X, Y: prev.Y }, t1, request.Target);
+        pts.push(t1, request.Target);
         return pts;
     }
 
@@ -987,8 +1156,53 @@ function routeThroughWaypointsOrGrid(
         : fallbackOrthogonalRoute(request.Source, s1, t1, request.Target, srcSide, tgtSide, inflatedBoxes);
 }
 
+function selectCurvedLabelAnchor(
+    evalCurve: (t: number) => DiagramPoint,
+    obstacleBoxes: readonly DiagramInflatedBox[],
+    labelWidth: number,
+    labelHeight: number,
+    occupiedLabels: readonly DiagramRect[],
+): { Position: number; Point: DiagramPoint; Rect: DiagramRect; Overlaps: boolean } {
+    const halfW = Math.max(DEFAULT_MIN_HALF_LABEL_WIDTH_PX, labelWidth / 2);
+    const halfH = Math.max(10, labelHeight / 2);
+    const makeRect = (pt: DiagramPoint): DiagramRect => ({
+        X: round2(pt.X - halfW),
+        Y: round2(pt.Y - halfH),
+        Width: round2(halfW * 2),
+        Height: round2(halfH * 2),
+    });
+    const occupiedBoxes = occupiedLabels.map((r) => rectToBox(r, 4));
+    const sampleTs = [0.5, 0.35, 0.65, 0.25, 0.75, 0.18, 0.82];
+
+    let bestT = 0.5;
+    let bestPt = evalCurve(0.5);
+    let bestRect = makeRect(bestPt);
+    let bestOverlaps = true;
+    let bestScore = -1;
+
+    for (const t of sampleTs) {
+        const pt = evalCurve(t);
+        const rect = makeRect(pt);
+        const hitsObstacle = obstacleBoxes.some((b) => rectsOverlap(rect, b));
+        const hitsLabel = occupiedBoxes.some((b) => rectsOverlap(rect, b));
+        const centerBias = 1 - Math.abs(t - 0.5);
+        let score = 100 + centerBias * 10;
+        if (hitsLabel) score *= 0.15;
+        if (hitsObstacle) score *= 0.2;
+        if (score > bestScore) {
+            bestScore = score;
+            bestT = t;
+            bestPt = pt;
+            bestRect = rect;
+            bestOverlaps = hitsObstacle || hitsLabel;
+        }
+    }
+    return { Position: round2(bestT), Point: bestPt, Rect: bestRect, Overlaps: bestOverlaps };
+}
+
 /**
- * Computes a smooth tangent-aligned cubic Bézier connector between two ports.
+ * Computes a smooth tangent-aligned cubic Bézier connector between two ports,
+ * with exact analytic curve extrema bounds so SVG export and Fit never clip arcs.
  */
 export function ComputeCurvedRoute(request: DiagramRouteRequest): DiagramRouteResult {
     const srcSide = resolveSide(request.SourceSide, request.Source, request.Target, true);
@@ -1002,31 +1216,50 @@ export function ComputeCurvedRoute(request: DiagramRouteRequest): DiagramRouteRe
         `M ${round2(request.Source.X)} ${round2(request.Source.Y)} ` +
         `C ${round2(c1.X)} ${round2(c1.Y)}, ${round2(c2.X)} ${round2(c2.Y)}, ${round2(request.Target.X)} ${round2(request.Target.Y)}`;
 
-    const midPoint: DiagramPoint = {
-        X: round2(0.125 * request.Source.X + 0.375 * c1.X + 0.375 * c2.X + 0.125 * request.Target.X),
-        Y: round2(0.125 * request.Source.Y + 0.375 * c1.Y + 0.375 * c2.Y + 0.125 * request.Target.Y),
+    const evalCurve = (t: number): DiagramPoint => {
+        const mt = 1 - t;
+        return {
+            X: round2(mt * mt * mt * request.Source.X + 3 * mt * mt * t * c1.X + 3 * mt * t * t * c2.X + t * t * t * request.Target.X),
+            Y: round2(mt * mt * mt * request.Source.Y + 3 * mt * mt * t * c1.Y + 3 * mt * t * t * c2.Y + t * t * t * request.Target.Y),
+        };
     };
-    const halfW = Math.max(DEFAULT_MIN_HALF_LABEL_WIDTH_PX, (request.LabelWidth ?? 0) / 2);
-    const halfH = Math.max(10, (request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX) / 2);
-    const labelRect: DiagramRect = {
-        X: round2(midPoint.X - halfW),
-        Y: round2(midPoint.Y - halfH),
-        Width: round2(halfW * 2),
-        Height: round2(halfH * 2),
-    };
-    const points = [request.Source, midPoint, request.Target];
+
+    const midPoint = evalCurve(0.5);
+    const obstacleBoxes = request.Obstacles.map((o) => rectToBox(o, 0));
+    const label = selectCurvedLabelAnchor(
+        evalCurve,
+        obstacleBoxes,
+        request.LabelWidth ?? 0,
+        request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
+        request.OccupiedLabelRects ?? [],
+    );
+
+    const xExt = computeCubicBezierExtrema1D(request.Source.X, c1.X, c2.X, request.Target.X);
+    const yExt = computeCubicBezierExtrema1D(request.Source.Y, c1.Y, c2.Y, request.Target.Y);
+    const minX = round2(Math.min(xExt.Min - ROUTE_STROKE_MARKER_MARGIN_PX, label.Rect.X));
+    const minY = round2(Math.min(yExt.Min - ROUTE_STROKE_MARKER_MARGIN_PX, label.Rect.Y));
+    const maxX = round2(Math.max(xExt.Max + ROUTE_STROKE_MARKER_MARGIN_PX, label.Rect.X + label.Rect.Width));
+    const maxY = round2(Math.max(yExt.Max + ROUTE_STROKE_MARKER_MARGIN_PX, label.Rect.Y + label.Rect.Height));
+
     return {
         PathD: pathD,
-        Points: points,
+        Points: [request.Source, midPoint, request.Target],
         SecondPoint: c1,
         PenultimatePoint: c2,
         Candidates: [midPoint],
-        LabelPosition: 0.5,
-        LabelPoint: midPoint,
-        LabelRect: labelRect,
-        LabelOverlapsObstacle: false,
+        LabelPosition: label.Position,
+        LabelPoint: label.Point,
+        LabelRect: label.Rect,
+        LabelOverlapsObstacle: label.Overlaps,
         Degraded: false,
-        Bounds: computePointsBounds([request.Source, c1, c2, request.Target], labelRect),
+        Bounds: {
+            MinX: minX,
+            MinY: minY,
+            MaxX: maxX,
+            MaxY: maxY,
+            Width: Math.max(1, round2(maxX - minX)),
+            Height: Math.max(1, round2(maxY - minY)),
+        },
     };
 }
 
@@ -1072,22 +1305,181 @@ export function ComputeDiagramEdgeRoute(request: DiagramRouteRequest): DiagramRo
 }
 
 /**
- * Resolves a port's exact canvas coordinates along a node's rectangle, respecting
- * multi-port `offsetRatio` in `[0..1]` (default `0.5` center).
+ * Resolves a concrete border point along `rect` for `side` and `offsetRatio` in `[0..1]`.
+ * Never returns the rectangle interior; when `side === 'auto'`, resolves to `'right'` (or
+ * toward `oppositeRect` when provided).
  */
 export function ResolveDiagramPortPoint(
     rect: DiagramRect,
     side: DiagramSide,
     offsetRatio: number = 0.5,
+    oppositeRect?: DiagramRect,
+    isSource: boolean = true,
 ): DiagramPoint {
-    const t = Math.max(0.05, Math.min(0.95, Number.isFinite(offsetRatio) ? offsetRatio : 0.5));
-    switch (side) {
+    const t = Math.max(0, Math.min(1, Number.isFinite(offsetRatio) ? offsetRatio : 0.5));
+    const concreteSide: ConcreteSide = side !== 'auto'
+        ? side
+        : oppositeRect
+          ? resolveSide(
+                'auto',
+                { X: rect.X + rect.Width / 2, Y: rect.Y + rect.Height / 2 },
+                { X: oppositeRect.X + oppositeRect.Width / 2, Y: oppositeRect.Y + oppositeRect.Height / 2 },
+                isSource,
+            )
+          : (isSource ? 'right' : 'left');
+    switch (concreteSide) {
         case 'left': return { X: rect.X, Y: round2(rect.Y + rect.Height * t) };
         case 'right': return { X: rect.X + rect.Width, Y: round2(rect.Y + rect.Height * t) };
         case 'top': return { X: round2(rect.X + rect.Width * t), Y: rect.Y };
         case 'bottom': return { X: round2(rect.X + rect.Width * t), Y: rect.Y + rect.Height };
-        default: return { X: round2(rect.X + rect.Width / 2), Y: round2(rect.Y + rect.Height / 2) };
     }
+}
+
+function resolveDefaultConcreteSide(
+    direction: 'input' | 'output' | 'both',
+    defaultFlowDirection: DiagramLayoutDirection,
+    omittedSideDefaults?: DiagramOmittedSideDefaults,
+): ConcreteSide {
+    if (direction === 'input') {
+        return omittedSideDefaults?.Input ?? (defaultFlowDirection === 'horizontal' ? 'left' : 'top');
+    }
+    return omittedSideDefaults?.Output ?? (defaultFlowDirection === 'horizontal' ? 'right' : 'bottom');
+}
+
+/**
+ * Authoritative L0 port placement calculator shared across DOM handle rendering,
+ * live connect previews, orthogonal/curved routing, and SVG export.
+ * Groups ports strictly by resolved concrete side so handles and wires always match.
+ */
+export function ComputeDiagramPortPlacements(
+    node: Pick<DiagramNode, 'ID' | 'Position' | 'Size' | 'Ports'>,
+    rectOverride?: DiagramRect,
+    defaultFlowDirection: DiagramLayoutDirection = 'horizontal',
+    omittedSideDefaults?: DiagramOmittedSideDefaults,
+): DiagramResolvedPortPlacement[] {
+    const rect: DiagramRect = rectOverride ?? {
+        X: node.Position.X,
+        Y: node.Position.Y,
+        Width: node.Size.Width,
+        Height: node.Size.Height,
+    };
+    const ports = node.Ports ?? [];
+    if (ports.length === 0) return [];
+
+    const resolvedSides = ports.map((port): ConcreteSide => {
+        if (port.Side && port.Side !== 'auto') return port.Side;
+        return resolveDefaultConcreteSide(port.Direction, defaultFlowDirection, omittedSideDefaults);
+    });
+
+    const bySide = new Map<ConcreteSide, number[]>();
+    for (let i = 0; i < ports.length; i++) {
+        const s = resolvedSides[i]!;
+        const bucket = bySide.get(s) ?? [];
+        bucket.push(i);
+        bySide.set(s, bucket);
+    }
+
+    return ports.map((port, i) => {
+        const side = resolvedSides[i]!;
+        const siblings = bySide.get(side) ?? [i];
+        const siblingIdx = siblings.indexOf(i);
+        const rawRatio =
+            port.OffsetRatio !== undefined && Number.isFinite(port.OffsetRatio)
+                ? port.OffsetRatio
+                : siblings.length > 1
+                  ? (siblingIdx + 1) / (siblings.length + 1)
+                  : 0.5;
+        const ratio = Math.max(0, Math.min(1, rawRatio));
+        return {
+            Port: port,
+            Side: side,
+            Ratio: ratio,
+            Point: ResolveDiagramPortPoint(rect, side, ratio),
+        };
+    });
+}
+
+/**
+ * Authoritative L0 connection validator enforcing node existence, non-self-loop,
+ * port membership, enabled state, direction compatibility, and `Multiple === false` capacity.
+ */
+export function ValidateDiagramConnection(
+    doc: Pick<DiagramDocument, 'Nodes' | 'Edges'>,
+    sourceNodeID: string,
+    sourcePortID: string | undefined,
+    targetNodeID: string,
+    targetPortID: string | undefined,
+    options?: { AllowSelfLoop?: boolean },
+): DiagramConnectionValidationResult {
+    const srcKey = CanonicalDiagramKey(sourceNodeID);
+    const tgtKey = CanonicalDiagramKey(targetNodeID);
+    if (!options?.AllowSelfLoop && srcKey === tgtKey) {
+        return { Valid: false, Reason: 'Cannot connect a node to itself.' };
+    }
+    const srcNode = doc.Nodes.find((n) => CanonicalDiagramKey(n.ID) === srcKey);
+    const tgtNode = doc.Nodes.find((n) => CanonicalDiagramKey(n.ID) === tgtKey);
+    if (!srcNode || !tgtNode) {
+        return { Valid: false, Reason: 'Connection references a missing source or target node.' };
+    }
+
+    const findPort = (node: DiagramNode, portID: string | undefined, neededDir: 'output' | 'input'): DiagramPort | undefined | 'missing' => {
+        if (portID) {
+            const pKey = CanonicalDiagramKey(portID);
+            const found = node.Ports.find((p) => CanonicalDiagramKey(p.ID) === pKey);
+            return found ?? 'missing';
+        }
+        if (node.Ports.length === 0) return undefined;
+        return node.Ports.find((p) => !p.Disabled && (p.Direction === neededDir || p.Direction === 'both'));
+    };
+
+    const srcPort = findPort(srcNode, sourcePortID, 'output');
+    if (srcPort === 'missing') {
+        return { Valid: false, Reason: `Source port "${sourcePortID}" does not belong to node "${srcNode.ID}".` };
+    }
+    const tgtPort = findPort(tgtNode, targetPortID, 'input');
+    if (tgtPort === 'missing') {
+        return { Valid: false, Reason: `Target port "${targetPortID}" does not belong to node "${tgtNode.ID}".` };
+    }
+
+    if (srcNode.Ports.length > 0 && !srcPort) {
+        return { Valid: false, Reason: `Source node "${srcNode.ID}" has no enabled output port.` };
+    }
+    if (tgtNode.Ports.length > 0 && !tgtPort) {
+        return { Valid: false, Reason: `Target node "${tgtNode.ID}" has no enabled input port.` };
+    }
+    if (srcPort?.Disabled) {
+        return { Valid: false, Reason: `Source port "${srcPort.ID}" is disabled.` };
+    }
+    if (tgtPort?.Disabled) {
+        return { Valid: false, Reason: `Target port "${tgtPort.ID}" is disabled.` };
+    }
+    if (srcPort && srcPort.Direction === 'input') {
+        return { Valid: false, Reason: `Cannot start a connector from input-only port "${srcPort.ID}".` };
+    }
+    if (tgtPort && tgtPort.Direction === 'output') {
+        return { Valid: false, Reason: `Cannot end a connector on output-only port "${tgtPort.ID}".` };
+    }
+
+    if (srcPort && srcPort.Multiple === false) {
+        const spKey = CanonicalDiagramKey(srcPort.ID);
+        const used = doc.Edges.some(
+            (e) => CanonicalDiagramKey(e.SourceNodeID) === srcKey && e.SourcePortID && CanonicalDiagramKey(e.SourcePortID) === spKey,
+        );
+        if (used) {
+            return { Valid: false, Reason: `Source port "${srcPort.ID}" allows only one outgoing connection.` };
+        }
+    }
+    if (tgtPort && tgtPort.Multiple === false) {
+        const tpKey = CanonicalDiagramKey(tgtPort.ID);
+        const used = doc.Edges.some(
+            (e) => CanonicalDiagramKey(e.TargetNodeID) === tgtKey && e.TargetPortID && CanonicalDiagramKey(e.TargetPortID) === tpKey,
+        );
+        if (used) {
+            return { Valid: false, Reason: `Target port "${tgtPort.ID}" allows only one incoming connection.` };
+        }
+    }
+
+    return { Valid: true, SourcePort: srcPort, TargetPort: tgtPort };
 }
 
 /**
@@ -1121,55 +1513,84 @@ export interface ComputeDiagramRoutesOptions {
     Radius?: number;
     Offset?: number;
     Clearance?: number;
+    /** Optional incremental spatial route cache updated and pruned atomically during this pass. */
+    Cache?: DiagramRouteCache;
+    /** Optional omitted-side defaults for hosts whose ports default differently (e.g. Foblex top/bottom). */
+    OmittedSideDefaults?: DiagramOmittedSideDefaults;
 }
 
 /**
- * Resolves the concrete attachment side and port offset ratio for one endpoint of an edge.
+ * Resolves the concrete attachment side and port offset ratio for one endpoint of an edge,
+ * always returning a concrete border point (never an interior rectangle center).
  */
 export function ResolveEdgeEndpointGeometry(
-    node: DiagramNode,
+    node: Pick<DiagramNode, 'ID' | 'Position' | 'Size' | 'Ports'>,
     rect: DiagramRect,
     portID: string | undefined,
     explicitSide: DiagramSide | undefined,
     direction: 'output' | 'input',
     defaultFlowDirection: DiagramLayoutDirection,
-): { Point: DiagramPoint; Side: DiagramSide } {
-    const ports = node.Ports ?? [];
-    const matchedPort = portID ? ports.find((p) => CanonicalDiagramKey(p.ID) === CanonicalDiagramKey(portID)) : undefined;
-    const sameSidePorts = matchedPort
-        ? ports.filter((p) => p.Direction === matchedPort.Direction && p.Side === matchedPort.Side)
-        : [];
-    const fallbackSide: DiagramSide =
-        defaultFlowDirection === 'horizontal'
-            ? (direction === 'output' ? 'right' : 'left')
-            : (direction === 'output' ? 'bottom' : 'top');
-    const side: DiagramSide = matchedPort?.Side ?? explicitSide ?? fallbackSide;
+    options?: {
+        OppositeRect?: DiagramRect;
+        OmittedSideDefaults?: DiagramOmittedSideDefaults;
+    },
+): { Point: DiagramPoint; Side: DiagramConcreteSide } {
+    const placements = ComputeDiagramPortPlacements(node, rect, defaultFlowDirection, options?.OmittedSideDefaults);
+    const matched = portID
+        ? placements.find((p) => CanonicalDiagramKey(p.Port.ID) === CanonicalDiagramKey(portID))
+        : undefined;
 
-    let offsetRatio = matchedPort?.OffsetRatio;
-    if (offsetRatio === undefined && matchedPort && sameSidePorts.length > 1) {
-        const idx = sameSidePorts.findIndex((p) => CanonicalDiagramKey(p.ID) === CanonicalDiagramKey(matchedPort.ID));
-        offsetRatio = idx >= 0 ? (idx + 1) / (sameSidePorts.length + 1) : 0.5;
+    if (matched) {
+        if (explicitSide && explicitSide !== 'auto' && explicitSide !== matched.Side) {
+            return {
+                Point: ResolveDiagramPortPoint(rect, explicitSide, matched.Ratio),
+                Side: explicitSide,
+            };
+        }
+        return {
+            Point: matched.Point,
+            Side: matched.Side,
+        };
+    }
+
+    let concreteSide: ConcreteSide;
+    if (explicitSide && explicitSide !== 'auto') {
+        concreteSide = explicitSide;
+    } else if (explicitSide === 'auto' && options?.OppositeRect) {
+        concreteSide = resolveSide(
+            'auto',
+            { X: rect.X + rect.Width / 2, Y: rect.Y + rect.Height / 2 },
+            { X: options.OppositeRect.X + options.OppositeRect.Width / 2, Y: options.OppositeRect.Y + options.OppositeRect.Height / 2 },
+            direction === 'output',
+        );
+    } else {
+        concreteSide = resolveDefaultConcreteSide(direction, defaultFlowDirection, options?.OmittedSideDefaults);
     }
 
     return {
-        Point: ResolveDiagramPortPoint(rect, side, offsetRatio ?? 0.5),
-        Side: side,
+        Point: ResolveDiagramPortPoint(rect, concreteSide, 0.5),
+        Side: concreteSide,
     };
 }
 
 /**
  * Routes all edges in a `DiagramDocument` in a single authoritative pass, sharing
- * obstacle geometry and accumulating occupied label pill rects so sibling labels
- * do not stack on top of one another.
+ * obstacle geometry, optional spatial caching, and accumulating occupied label pill rects
+ * so sibling labels do not stack on top of one another.
  */
 export function ComputeDiagramRoutes(
     doc: Pick<DiagramDocument, 'Nodes' | 'Edges' | 'Direction' | 'DefaultRouting'>,
     options?: ComputeDiagramRoutesOptions,
 ): DiagramIdMap<DiagramRouteResult> {
     const routes = new DiagramIdMap<DiagramRouteResult>();
+    const cache = options?.Cache;
+    const obstacles = BuildDiagramObstacleRects(doc.Nodes, options?.MeasuredSizes, options?.FallbackNodeSize);
+    if (cache) {
+        cache.SetObstacles(obstacles);
+        cache.PruneEdges(new DiagramIdSet(doc.Edges.map((e) => e.ID)));
+    }
     if (doc.Edges.length === 0 || doc.Nodes.length === 0) return routes;
 
-    const obstacles = BuildDiagramObstacleRects(doc.Nodes, options?.MeasuredSizes, options?.FallbackNodeSize);
     const nodeByID = new DiagramIdMap<DiagramNode>();
     const rectByID = new DiagramIdMap<DiagramObstacleRect>();
     for (const node of doc.Nodes) nodeByID.Set(node.ID, node);
@@ -1186,16 +1607,23 @@ export function ComputeDiagramRoutes(
         const tgtRect = rectByID.Get(edge.TargetNodeID);
         if (!srcNode || !tgtNode || !srcRect || !tgtRect) continue;
 
-        const src = ResolveEdgeEndpointGeometry(srcNode, srcRect, edge.SourcePortID, edge.SourceSide, 'output', flowDir);
-        const tgt = ResolveEdgeEndpointGeometry(tgtNode, tgtRect, edge.TargetPortID, edge.TargetSide, 'input', flowDir);
-        const labelSize = edge.Label && options?.EstimateLabelSize ? options.EstimateLabelSize(edge.Label) : { Width: 0, Height: DEFAULT_LABEL_PILL_HEIGHT_PX };
+        const src = ResolveEdgeEndpointGeometry(srcNode, srcRect, edge.SourcePortID, edge.SourceSide, 'output', flowDir, {
+            OppositeRect: tgtRect,
+            OmittedSideDefaults: options?.OmittedSideDefaults,
+        });
+        const tgt = ResolveEdgeEndpointGeometry(tgtNode, tgtRect, edge.TargetPortID, edge.TargetSide, 'input', flowDir, {
+            OppositeRect: srcRect,
+            OmittedSideDefaults: options?.OmittedSideDefaults,
+        });
+        const labelSize = edge.Label && options?.EstimateLabelSize
+            ? options.EstimateLabelSize(edge.Label)
+            : { Width: 0, Height: DEFAULT_LABEL_PILL_HEIGHT_PX };
 
-        const routed = ComputeDiagramEdgeRoute({
+        const req: Omit<DiagramRouteRequest, 'Obstacles'> = {
             Source: src.Point,
             SourceSide: src.Side,
             Target: tgt.Point,
             TargetSide: tgt.Side,
-            Obstacles: obstacles,
             Routing: edge.Routing ?? defaultRouting,
             Radius: options?.Radius,
             Offset: options?.Offset,
@@ -1204,7 +1632,13 @@ export function ComputeDiagramRoutes(
             LabelHeight: labelSize.Height || DEFAULT_LABEL_PILL_HEIGHT_PX,
             OccupiedLabelRects: occupiedLabels,
             Waypoints: edge.Waypoints,
-        });
+            SourceObstacleID: srcNode.ID,
+            TargetObstacleID: tgtNode.ID,
+        };
+
+        const routed = cache
+            ? cache.GetOrCompute(edge.ID, srcNode.ID, tgtNode.ID, req)
+            : ComputeDiagramEdgeRoute({ ...req, Obstacles: obstacles });
         routes.Set(edge.ID, routed);
         if (edge.Label) {
             occupiedLabels.push(routed.LabelRect);
@@ -1217,50 +1651,82 @@ interface CachedRouteEntry {
     EdgeID: string;
     SourceNodeKey: string;
     TargetNodeKey: string;
-    Fingerprint: string;
-    Result: DiagramRouteResult;
+    WireFingerprint: string;
+    EffectiveClearance: number;
+    WireResult: DiagramRouteResult;
+    WireBounds: DiagramBounds;
+    Routing: DiagramEdgeRouting;
+    SourcePoint: DiagramPoint;
+    TargetPoint: DiagramPoint;
 }
 
 /**
  * Incremental spatial route cache keeping interactive dragging fast on dense graphs.
- * Only reroutes edges whose endpoints changed OR whose cached bounding box intersects
- * a moved obstacle's previous or updated rectangle.
+ * Caches wire geometry independently of sibling label occupancy, stores immutable
+ * obstacle coordinate snapshots, uses per-entry clearance margins, and supports
+ * pruning deleted edges on every pass.
  */
 export class DiagramRouteCache {
     private readonly entries = new DiagramIdMap<CachedRouteEntry>();
     private obstacles: DiagramObstacleRect[] = [];
     private obstacleByID = new DiagramIdMap<DiagramObstacleRect>();
+    private realObstacleBoxes: DiagramInflatedBox[] = [];
 
     public SetObstacles(rects: readonly DiagramObstacleRect[]): void {
-        const changedBoxes: DiagramInflatedBox[] = [];
+        const changedRects: DiagramRect[] = [];
         const movedNodeKeys = new Set<string>();
+        const nextCloned: DiagramObstacleRect[] = [];
         const nextByID = new DiagramIdMap<DiagramObstacleRect>();
 
         for (const rect of rects) {
-            nextByID.Set(rect.ID, rect);
-            const prev = this.obstacleByID.Get(rect.ID);
-            if (!prev || prev.X !== rect.X || prev.Y !== rect.Y || prev.Width !== rect.Width || prev.Height !== rect.Height) {
-                movedNodeKeys.add(CanonicalDiagramKey(rect.ID));
-                if (prev) changedBoxes.push(rectToBox(prev, DEFAULT_ORTHOGONAL_CLEARANCE + 8));
-                changedBoxes.push(rectToBox(rect, DEFAULT_ORTHOGONAL_CLEARANCE + 8));
+            const snap: DiagramObstacleRect = {
+                ID: rect.ID,
+                X: rect.X,
+                Y: rect.Y,
+                Width: rect.Width,
+                Height: rect.Height,
+            };
+            nextCloned.push(snap);
+            nextByID.Set(snap.ID, snap);
+            const prev = this.obstacleByID.Get(snap.ID);
+            if (!prev || prev.X !== snap.X || prev.Y !== snap.Y || prev.Width !== snap.Width || prev.Height !== snap.Height) {
+                movedNodeKeys.add(CanonicalDiagramKey(snap.ID));
+                if (prev) changedRects.push(prev);
+                changedRects.push(snap);
             }
         }
         for (const prev of this.obstacles) {
             if (!nextByID.Has(prev.ID)) {
                 movedNodeKeys.add(CanonicalDiagramKey(prev.ID));
-                changedBoxes.push(rectToBox(prev, DEFAULT_ORTHOGONAL_CLEARANCE + 8));
+                changedRects.push(prev);
             }
         }
 
-        this.obstacles = [...rects];
+        this.obstacles = nextCloned;
         this.obstacleByID = nextByID;
+        this.realObstacleBoxes = nextCloned
+            .filter((r) => r.Width > 0 && r.Height > 0)
+            .map((r) => rectToBox(r, 0));
         if (movedNodeKeys.size > 0) {
-            this.invalidateAffected(movedNodeKeys, changedBoxes);
+            this.invalidateAffected(movedNodeKeys, changedRects);
         }
     }
 
     public GetObstacles(): readonly DiagramObstacleRect[] {
         return this.obstacles;
+    }
+
+    /** Removes cached entries whose edge IDs are no longer in `activeEdgeIDs`. */
+    public PruneEdges(activeEdgeIDs: DiagramIdSet): void {
+        const stale: string[] = [];
+        for (const entry of this.entries.Values()) {
+            if (!activeEdgeIDs.Has(entry.EdgeID)) {
+                stale.push(entry.EdgeID);
+            }
+        }
+        for (const id of stale) {
+            this.entries.Delete(id);
+        }
     }
 
     public GetOrCompute(
@@ -1269,20 +1735,86 @@ export class DiagramRouteCache {
         targetNodeID: string,
         request: Omit<DiagramRouteRequest, 'Obstacles'>,
     ): DiagramRouteResult {
-        const fingerprint = buildRouteFingerprint(request);
-        const cached = this.entries.Get(edgeID);
-        if (cached && cached.Fingerprint === fingerprint) {
-            return cached.Result;
+        const wireFingerprint = buildWireFingerprint(request);
+        const routing: DiagramEdgeRouting = request.Routing ?? 'orthogonal';
+        const effectiveClearance = Math.max(MIN_CLEARANCE_PX, request.Clearance ?? DEFAULT_ORTHOGONAL_CLEARANCE);
+        let entry = this.entries.Get(edgeID);
+
+        if (!entry || entry.WireFingerprint !== wireFingerprint) {
+            const fullRequest: DiagramRouteRequest = {
+                ...request,
+                Obstacles: this.obstacles,
+                SourceObstacleID: request.SourceObstacleID ?? sourceNodeID,
+                TargetObstacleID: request.TargetObstacleID ?? targetNodeID,
+                OccupiedLabelRects: undefined,
+            };
+            const computed = ComputeDiagramEdgeRoute(fullRequest);
+            entry = {
+                EdgeID: edgeID,
+                SourceNodeKey: CanonicalDiagramKey(sourceNodeID),
+                TargetNodeKey: CanonicalDiagramKey(targetNodeID),
+                WireFingerprint: wireFingerprint,
+                EffectiveClearance: effectiveClearance,
+                WireResult: computed,
+                WireBounds: computed.Bounds,
+                Routing: routing,
+                SourcePoint: { ...request.Source },
+                TargetPoint: { ...request.Target },
+            };
+            this.entries.Set(edgeID, entry);
         }
-        const result = ComputeDiagramEdgeRoute({ ...request, Obstacles: this.obstacles });
-        this.entries.Set(edgeID, {
-            EdgeID: edgeID,
-            SourceNodeKey: CanonicalDiagramKey(sourceNodeID),
-            TargetNodeKey: CanonicalDiagramKey(targetNodeID),
-            Fingerprint: fingerprint,
-            Result: result,
-        });
-        return result;
+
+        // Always compute fresh label placement against current label dimensions and occupied sibling labels
+        const inflatedForLabel = this.obstacles
+            .filter((r) => r.Width > 0 && r.Height > 0)
+            .map((r) => rectToBox(r, effectiveClearance));
+        const label = entry.Routing === 'curved'
+            ? selectCurvedLabelAnchor(
+                (t: number): DiagramPoint => {
+                    const mt = 1 - t;
+                    const p0 = entry!.SourcePoint;
+                    const c1 = entry!.WireResult.SecondPoint;
+                    const c2 = entry!.WireResult.PenultimatePoint;
+                    const p3 = entry!.TargetPoint;
+                    return {
+                        X: round2(mt * mt * mt * p0.X + 3 * mt * mt * t * c1.X + 3 * mt * t * t * c2.X + t * t * t * p3.X),
+                        Y: round2(mt * mt * mt * p0.Y + 3 * mt * mt * t * c1.Y + 3 * mt * t * t * c2.Y + t * t * t * p3.Y),
+                    };
+                },
+                this.realObstacleBoxes,
+                request.LabelWidth ?? 0,
+                request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
+                request.OccupiedLabelRects ?? [],
+            )
+            : SelectDiagramLabelAnchor(
+                entry.WireResult.Points,
+                entry.Routing === 'orthogonal' ? inflatedForLabel : this.realObstacleBoxes,
+                request.LabelWidth ?? 0,
+                request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
+                request.OccupiedLabelRects ?? [],
+                this.realObstacleBoxes,
+            );
+
+        const minX = round2(Math.min(entry.WireBounds.MinX, label.Rect.X));
+        const minY = round2(Math.min(entry.WireBounds.MinY, label.Rect.Y));
+        const maxX = round2(Math.max(entry.WireBounds.MaxX, label.Rect.X + label.Rect.Width));
+        const maxY = round2(Math.max(entry.WireBounds.MaxY, label.Rect.Y + label.Rect.Height));
+
+        return {
+            ...entry.WireResult,
+            LabelPosition: label.Position,
+            LabelPoint: label.Point,
+            LabelRect: label.Rect,
+            LabelOverlapsObstacle: label.Overlaps,
+            Bounds: {
+                MinX: minX,
+                MinY: minY,
+                MaxX: maxX,
+                MaxY: maxY,
+                Width: Math.max(1, round2(maxX - minX)),
+                Height: Math.max(1, round2(maxY - minY)),
+            },
+        };
     }
 
     public InvalidateAll(): void {
@@ -1293,7 +1825,7 @@ export class DiagramRouteCache {
         return this.entries.Size;
     }
 
-    private invalidateAffected(movedNodeKeys: ReadonlySet<string>, changedBoxes: readonly DiagramInflatedBox[]): void {
+    private invalidateAffected(movedNodeKeys: ReadonlySet<string>, changedRects: readonly DiagramRect[]): void {
         const toDelete: string[] = [];
         for (const entry of this.entries.Values()) {
             if (movedNodeKeys.has(entry.SourceNodeKey) || movedNodeKeys.has(entry.TargetNodeKey)) {
@@ -1301,12 +1833,13 @@ export class DiagramRouteCache {
                 continue;
             }
             const routeRect: DiagramRect = {
-                X: entry.Result.Bounds.MinX,
-                Y: entry.Result.Bounds.MinY,
-                Width: entry.Result.Bounds.Width,
-                Height: entry.Result.Bounds.Height,
+                X: entry.WireBounds.MinX,
+                Y: entry.WireBounds.MinY,
+                Width: entry.WireBounds.Width,
+                Height: entry.WireBounds.Height,
             };
-            if (changedBoxes.some((box) => rectsOverlap(routeRect, box))) {
+            const margin = Math.max(entry.EffectiveClearance, DEFAULT_ORTHOGONAL_CLEARANCE) + 8;
+            if (changedRects.some((r) => rectsOverlap(routeRect, rectToBox(r, margin)))) {
                 toDelete.push(entry.EdgeID);
             }
         }
@@ -1316,7 +1849,7 @@ export class DiagramRouteCache {
     }
 }
 
-function buildRouteFingerprint(request: Omit<DiagramRouteRequest, 'Obstacles'>): string {
+function buildWireFingerprint(request: Omit<DiagramRouteRequest, 'Obstacles'>): string {
     const wp = request.Waypoints?.map((p) => `${round2(p.X)},${round2(p.Y)}`).join(';') ?? '';
     return [
         round2(request.Source.X),
@@ -1329,8 +1862,9 @@ function buildRouteFingerprint(request: Omit<DiagramRouteRequest, 'Obstacles'>):
         request.Radius ?? DEFAULT_ORTHOGONAL_RADIUS,
         request.Offset ?? DEFAULT_ORTHOGONAL_OFFSET,
         request.Clearance ?? DEFAULT_ORTHOGONAL_CLEARANCE,
-        round2(request.LabelWidth ?? 0),
         request.FanOutBusOffset ?? '',
+        request.SourceObstacleID ? CanonicalDiagramKey(request.SourceObstacleID) : '',
+        request.TargetObstacleID ? CanonicalDiagramKey(request.TargetObstacleID) : '',
         wp,
     ].join('|');
 }

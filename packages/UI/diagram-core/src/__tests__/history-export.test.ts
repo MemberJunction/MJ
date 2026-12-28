@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
     AutoLayoutDiagramDocument,
@@ -176,30 +179,118 @@ describe('Validation, Versioned JSON, SVG & Mermaid Export (L0)', () => {
         expect(mermaid).toContain('n_check -.->|"Escalate / Review"| n_note');
     });
 
-    it('round-trips a production-shaped UUID workflow graph through layout, JSON, SVG, and undo/redo', () => {
-        const s1 = '8D2F0A1B-1111-4A11-9B11-000000000001';
-        const s2 = '8D2F0A1B-2222-4A22-9B22-000000000002';
-        const s3 = '8D2F0A1B-3333-4A33-9B33-000000000003';
-        const workflowDoc: DiagramDocument = {
-            ID: 'workflow-grant-triage',
-            Title: 'Grant Submissions Triage',
+    it('round-trips a real serialized production workflow JSON fixture through layout, routing, edit, undo/redo, JSON, SVG, and Mermaid', () => {
+        const here = dirname(fileURLToPath(import.meta.url));
+        const rawJson = readFileSync(resolve(here, 'fixtures', 'production-workflow.diagram.json'), 'utf8');
+        const loaded = ImportDiagramFromJson(rawJson);
+        expect(loaded.Nodes).toHaveLength(5);
+        expect(loaded.Edges).toHaveLength(5);
+        expect(loaded.Groups).toHaveLength(2);
+
+        const store = new DiagramDocumentStore(loaded);
+        const origPos = { ...store.Document.Nodes[2]!.Position };
+        store.ApplyAutoLayout({ Direction: 'vertical' });
+        expect(store.Document.Direction).toBe('vertical');
+        expect(store.CanUndo).toBe(true);
+        expect(store.Undo()).toBe(true);
+        expect(store.Document.Direction).toBe('horizontal');
+        expect(store.Document.Nodes[2]!.Position).toEqual(origPos);
+        expect(store.Redo()).toBe(true);
+        expect(store.Document.Direction).toBe('vertical');
+
+        const reparsed = ImportDiagramFromJson(ExportDiagramToJson(store.Document));
+        expect(reparsed.Nodes).toHaveLength(5);
+        expect(ExportDiagramToSvg(reparsed)).toContain('Post Journal Entry');
+        expect(ExportDiagramToMermaid(reparsed)).toContain('flowchart TD');
+    });
+
+    it('strips dangling deleted-group refs on paste, translates waypoints, and preserves redo on empty transactions (H5, L4)', () => {
+        const doc = createSampleDocument();
+        doc.Edges[0]!.Waypoints = [{ X: 180, Y: 140 }];
+        const store = new DiagramDocumentStore(doc);
+
+        // Select two connected nodes inside lane-intake, copy, delete lane-intake, paste
+        store.Select({ NodeIDs: ['n-start', 'n-check'] });
+        store.CopySelection();
+        store.RemoveElements({ GroupIDs: ['lane-intake'] });
+        const pastedSel = store.PasteClipboard();
+        expect(pastedSel.NodeIDs).toHaveLength(2);
+        expect(pastedSel.EdgeIDs).toHaveLength(1);
+
+        // Pasted document MUST round-trip cleanly through ImportDiagramFromJson
+        const reparsed = ImportDiagramFromJson(ExportDiagramToJson(store.Document));
+        const pastedEdge = reparsed.Edges.find((e) => e.ID === pastedSel.EdgeIDs[0])!;
+        expect(pastedEdge.Waypoints?.[0]).toEqual({ X: 216, Y: 176 });
+
+        // Empty transaction must not clear redo stack
+        expect(store.Undo()).toBe(true);
+        expect(store.CanRedo).toBe(true);
+        store.BeginTransaction();
+        store.CommitTransaction('noop');
+        expect(store.CanRedo).toBe(true);
+    });
+
+    it('preserves locked nodes during AutoLayoutDiagramDocument (M5)', () => {
+        const doc = createSampleDocument();
+        doc.Nodes[0]!.Locked = true;
+        doc.Nodes[0]!.Position = { X: 340, Y: 400 };
+        doc.Nodes[0]!.Ports = [{ ID: 'n-start-out', Direction: 'output', Side: 'bottom' }];
+
+        const arranged = AutoLayoutDiagramDocument(doc, { Direction: 'horizontal' });
+        const locked = arranged.Nodes.find((n) => n.ID === 'n-start')!;
+        expect(locked.Position).toEqual({ X: 340, Y: 400 });
+        expect(locked.Ports[0]!.Side).toBe('bottom');
+    });
+
+    it('strictly rejects malformed nested JSON payloads without crashing consumers (M14)', () => {
+        const badPorts = createSampleDocument();
+        const rawBadPorts = JSON.parse(ExportDiagramToJson(badPorts)) as Record<string, unknown>;
+        ((rawBadPorts['Nodes'] as Array<Record<string, unknown>>)[0]!)['Ports'] = [null];
+        expect(() => ImportDiagramFromJson(JSON.stringify(rawBadPorts))).toThrow(/Port\[0\]/);
+
+        const rawBadLabel = JSON.parse(ExportDiagramToJson(createSampleDocument())) as Record<string, unknown>;
+        ((rawBadLabel['Edges'] as Array<Record<string, unknown>>)[0]!)['Label'] = 42;
+        expect(() => ImportDiagramFromJson(JSON.stringify(rawBadLabel))).toThrow(/Label/);
+
+        const rawBadWaypoints = JSON.parse(ExportDiagramToJson(createSampleDocument())) as Record<string, unknown>;
+        ((rawBadWaypoints['Edges'] as Array<Record<string, unknown>>)[0]!)['Waypoints'] = [null];
+        expect(() => ImportDiagramFromJson(JSON.stringify(rawBadWaypoints))).toThrow(/Waypoints\[0\]/);
+    });
+
+    it('encloses exact cubic Bézier curve extrema in ExportDiagramToSvg viewBox (M18)', () => {
+        const doc: DiagramDocument = {
+            ID: 'curve-bounds',
             Direction: 'horizontal',
-            DefaultRouting: 'orthogonal',
+            DefaultRouting: 'curved',
             Groups: [],
             Nodes: [
-                { ID: s1, Kind: 'start-end', Type: 'Action', Label: 'Load Grant Submissions', Position: { X: 0, Y: 0 }, Size: { Width: 240, Height: 100 }, Ports: [{ ID: `${s1}-output`, Direction: 'output', Side: 'right' }] },
-                { ID: s2, Kind: 'decision', Type: 'Decision', Label: 'Score Eligibility', Position: { X: 0, Y: 0 }, Size: { Width: 220, Height: 112 }, Ports: [{ ID: `${s2}-input`, Direction: 'input', Side: 'left' }, { ID: `${s2}-output`, Direction: 'output', Side: 'right' }] },
-                { ID: s3, Kind: 'process', Type: 'Prompt', Label: 'Flag Fast-Track Grant', Position: { X: 0, Y: 0 }, Size: { Width: 240, Height: 100 }, Ports: [{ ID: `${s3}-input`, Direction: 'input', Side: 'left' }] },
+                { ID: 'a', Kind: 'process', Label: 'A', Position: { X: 0, Y: 0 }, Size: { Width: 100, Height: 100 }, Ports: [{ ID: 'a-t', Direction: 'output', Side: 'top' }] },
+                { ID: 'b', Kind: 'process', Label: 'B', Position: { X: 400, Y: 0 }, Size: { Width: 100, Height: 100 }, Ports: [{ ID: 'b-b', Direction: 'input', Side: 'bottom' }] },
             ],
-            Edges: [
-                { ID: 'p1', SourceNodeID: s1.toLowerCase(), SourcePortID: `${s1.toLowerCase()}-output`, TargetNodeID: s2.toLowerCase(), TargetPortID: `${s2.toLowerCase()}-input`, Label: 'All submissions' },
-                { ID: 'p2', SourceNodeID: s2.toLowerCase(), SourcePortID: `${s2.toLowerCase()}-output`, TargetNodeID: s3.toLowerCase(), TargetPortID: `${s3.toLowerCase()}-input`, Label: 'Score >= 80' },
-            ],
+            Edges: [{ ID: 'e1', SourceNodeID: 'a', SourcePortID: 'a-t', TargetNodeID: 'b', TargetPortID: 'b-b', Routing: 'curved' }],
         };
+        const svg = ExportDiagramToSvg(doc, { Padding: 0 });
+        const match = /viewBox="(-?\d+)\s+(-?\d+)\s+(\d+)\s+(\d+)"/.exec(svg);
+        expect(match).not.toBeNull();
+        const minY = Number(match![2]);
+        const maxY = minY + Number(match![4]);
+        expect(minY).toBeLessThan(-40);
+        expect(maxY).toBeGreaterThan(140);
+    });
 
-        const arranged = AutoLayoutDiagramDocument(workflowDoc, { Direction: 'horizontal' });
-        const reparsed = ImportDiagramFromJson(ExportDiagramToJson(arranged));
-        expect(reparsed.Nodes[2]!.Position.X).toBeGreaterThan(reparsed.Nodes[1]!.Position.X);
-        expect(ExportDiagramToSvg(reparsed)).toContain('Flag Fast-Track Grant');
+    it('allocates distinct Mermaid identifiers for opaque IDs that normalize identically (M19)', () => {
+        const doc: DiagramDocument = {
+            ID: 'mermaid-unique',
+            Direction: 'horizontal',
+            Groups: [],
+            Nodes: [
+                { ID: 'A-B', Kind: 'process', Label: 'Hyphen', Position: { X: 0, Y: 0 }, Size: { Width: 100, Height: 60 }, Ports: [] },
+                { ID: 'A_B', Kind: 'process', Label: 'Underscore', Position: { X: 200, Y: 0 }, Size: { Width: 100, Height: 60 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', SourceNodeID: 'A-B', TargetNodeID: 'A_B' }],
+        };
+        const mermaid = ExportDiagramToMermaid(doc);
+        expect(mermaid).toContain('A_B --> A_B_2');
+        expect(mermaid).not.toContain('A_B --> A_B\n');
     });
 });

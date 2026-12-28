@@ -14,11 +14,16 @@ import {
 import type {
   AfterDiagramDeleteEventArgs,
   AfterDiagramEdgeCreateEventArgs,
+  AfterDiagramGroupAddEventArgs,
+  AfterDiagramGroupMoveEventArgs,
   AfterDiagramNodeAddEventArgs,
   AfterDiagramNodeMoveEventArgs,
   AfterDiagramSelectionChangeEventArgs,
   BeforeDiagramDeleteEventArgs,
+  BeforeDiagramDocumentMutationEventArgs,
   BeforeDiagramEdgeCreateEventArgs,
+  BeforeDiagramGroupAddEventArgs,
+  BeforeDiagramGroupMoveEventArgs,
   BeforeDiagramNodeAddEventArgs,
   BeforeDiagramNodeMoveEventArgs,
   BeforeDiagramSelectionChangeEventArgs,
@@ -97,12 +102,19 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   // ── Inputs (getter/setter pattern — zero ngOnChanges) ───────
 
   private _document: DiagramDocument = EMPTY_DIAGRAM_DOCUMENT;
+  private lastEmittedDocument: DiagramDocument | null = null;
   @Input()
   public get Document(): DiagramDocument {
     return this._document;
   }
   public set Document(value: DiagramDocument | null | undefined) {
-    this._document = value ?? EMPTY_DIAGRAM_DOCUMENT;
+    const next = value ?? EMPTY_DIAGRAM_DOCUMENT;
+    if (this.controller && !this.controller.IsDestroyed && (next === this.controller.Document || next === this.lastEmittedDocument)) {
+      this._document = next;
+      return;
+    }
+    this._document = next;
+    this.lastEmittedDocument = null;
     if (this.controller && !this.controller.IsDestroyed) {
       this.controller.SetDocument(this._document, { AutoFit: this._autoFitOnDocumentChange });
     }
@@ -178,33 +190,33 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
     this.syncOptions();
   }
 
-  private _gridSize = 20;
+  private _gridSize: number | undefined;
   @Input()
-  public get GridSize(): number {
+  public get GridSize(): number | undefined {
     return this._gridSize;
   }
-  public set GridSize(value: number) {
-    this._gridSize = Number.isFinite(value) && value > 0 ? value : 20;
+  public set GridSize(value: number | undefined) {
+    this._gridSize = value !== undefined && Number.isFinite(value) && value > 0 ? value : undefined;
     this.syncOptions();
   }
 
-  private _routingStyle: DiagramEdgeRouting = 'orthogonal';
+  private _routingStyle: DiagramEdgeRouting | undefined;
   @Input()
-  public get RoutingStyle(): DiagramEdgeRouting {
+  public get RoutingStyle(): DiagramEdgeRouting | undefined {
     return this._routingStyle;
   }
-  public set RoutingStyle(value: DiagramEdgeRouting) {
-    this._routingStyle = value ?? 'orthogonal';
+  public set RoutingStyle(value: DiagramEdgeRouting | undefined) {
+    this._routingStyle = value;
     this.syncOptions();
   }
 
-  private _layoutDirection: DiagramLayoutDirection = 'horizontal';
+  private _layoutDirection: DiagramLayoutDirection | undefined;
   @Input()
-  public get LayoutDirection(): DiagramLayoutDirection {
+  public get LayoutDirection(): DiagramLayoutDirection | undefined {
     return this._layoutDirection;
   }
-  public set LayoutDirection(value: DiagramLayoutDirection) {
-    this._layoutDirection = value ?? 'horizontal';
+  public set LayoutDirection(value: DiagramLayoutDirection | undefined) {
+    this._layoutDirection = value;
     this.syncOptions();
   }
 
@@ -226,13 +238,13 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
     this._autoFitOnDocumentChange = Boolean(value);
   }
 
-  private _ariaLabel = 'Interactive diagram canvas';
+  private _ariaLabel: string | undefined;
   @Input()
-  public get AriaLabel(): string {
+  public get AriaLabel(): string | undefined {
     return this._ariaLabel;
   }
-  public set AriaLabel(value: string) {
-    this._ariaLabel = value || 'Interactive diagram canvas';
+  public set AriaLabel(value: string | undefined) {
+    this._ariaLabel = value?.trim() || undefined;
     this.syncOptions();
   }
 
@@ -262,12 +274,17 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   @Output() public AfterSelectionChange = new EventEmitter<AfterDiagramSelectionChangeEventArgs<MJDiagramCanvasController>>();
   @Output() public BeforeNodeMove = new EventEmitter<BeforeDiagramNodeMoveEventArgs<MJDiagramCanvasController>>();
   @Output() public AfterNodeMove = new EventEmitter<AfterDiagramNodeMoveEventArgs<MJDiagramCanvasController>>();
+  @Output() public BeforeGroupMove = new EventEmitter<BeforeDiagramGroupMoveEventArgs<MJDiagramCanvasController>>();
+  @Output() public AfterGroupMove = new EventEmitter<AfterDiagramGroupMoveEventArgs<MJDiagramCanvasController>>();
   @Output() public BeforeEdgeCreate = new EventEmitter<BeforeDiagramEdgeCreateEventArgs<MJDiagramCanvasController>>();
   @Output() public AfterEdgeCreate = new EventEmitter<AfterDiagramEdgeCreateEventArgs<MJDiagramCanvasController>>();
   @Output() public BeforeNodeAdd = new EventEmitter<BeforeDiagramNodeAddEventArgs<MJDiagramCanvasController>>();
   @Output() public AfterNodeAdd = new EventEmitter<AfterDiagramNodeAddEventArgs<MJDiagramCanvasController>>();
+  @Output() public BeforeGroupAdd = new EventEmitter<BeforeDiagramGroupAddEventArgs<MJDiagramCanvasController>>();
+  @Output() public AfterGroupAdd = new EventEmitter<AfterDiagramGroupAddEventArgs<MJDiagramCanvasController>>();
   @Output() public BeforeDelete = new EventEmitter<BeforeDiagramDeleteEventArgs<MJDiagramCanvasController>>();
   @Output() public AfterDelete = new EventEmitter<AfterDiagramDeleteEventArgs<MJDiagramCanvasController>>();
+  @Output() public BeforeDocumentMutation = new EventEmitter<BeforeDiagramDocumentMutationEventArgs<MJDiagramCanvasController>>();
   @Output() public DocumentChanged = new EventEmitter<DiagramDocumentChangedEventArgs<MJDiagramCanvasController>>();
   @Output() public ViewportChanged = new EventEmitter<DiagramViewportChangedEventArgs<MJDiagramCanvasController>>();
   @Output() public ElementActivated = new EventEmitter<DiagramElementActivatedEventArgs<MJDiagramCanvasController>>();
@@ -403,6 +420,11 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
       this.AfterNodeMove.emit(args);
       this.cdr.markForCheck();
     });
+    ctrl.On('BeforeGroupMove', (args) => this.BeforeGroupMove.emit(args));
+    ctrl.On('AfterGroupMove', (args) => {
+      this.AfterGroupMove.emit(args);
+      this.cdr.markForCheck();
+    });
     ctrl.On('BeforeEdgeCreate', (args) => this.BeforeEdgeCreate.emit(args));
     ctrl.On('AfterEdgeCreate', (args) => {
       this.AfterEdgeCreate.emit(args);
@@ -413,13 +435,20 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
       this.AfterNodeAdd.emit(args);
       this.cdr.markForCheck();
     });
+    ctrl.On('BeforeGroupAdd', (args) => this.BeforeGroupAdd.emit(args));
+    ctrl.On('AfterGroupAdd', (args) => {
+      this.AfterGroupAdd.emit(args);
+      this.cdr.markForCheck();
+    });
     ctrl.On('BeforeDelete', (args) => this.BeforeDelete.emit(args));
     ctrl.On('AfterDelete', (args) => {
       this.AfterDelete.emit(args);
       this.cdr.markForCheck();
     });
+    ctrl.On('BeforeDocumentMutation', (args) => this.BeforeDocumentMutation.emit(args));
     ctrl.On('DocumentChanged', (args) => {
       this._document = args.Document;
+      this.lastEmittedDocument = args.Document;
       this.DocumentChanged.emit(args);
       this.cdr.markForCheck();
     });

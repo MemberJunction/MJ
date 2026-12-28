@@ -159,6 +159,10 @@ function createEdgeGroup(
     const group = CreateSvgElement(doc, 'g', {
         class: `mj-diagram-edge-group${selected ? ' mj-diagram-edge-group--selected' : ''}`,
         'data-edge-id': edge.ID,
+        role: 'button',
+        tabindex: 0,
+        'aria-pressed': String(selected),
+        'aria-label': `Connector${edge.Label ? `: ${edge.Label}` : ''} (${edge.SourceNodeID} to ${edge.TargetNodeID})`,
     });
     if (edge.Color) group.style.setProperty('--mj-diagram-edge-color', edge.Color);
     if (edge.StrokeWidth) group.style.setProperty('--mj-diagram-edge-width', `${edge.StrokeWidth}px`);
@@ -202,6 +206,10 @@ function createEdgeLabelElement(
         edge.Label ?? '',
     );
     pill.dataset['edgeId'] = edge.ID;
+    pill.tabIndex = 0;
+    pill.setAttribute('role', 'button');
+    pill.setAttribute('aria-pressed', String(selected));
+    pill.setAttribute('aria-label', `Connector label: ${edge.Label ?? edge.ID}`);
     pill.style.left = `${route.LabelPoint.X}px`;
     pill.style.top = `${route.LabelPoint.Y}px`;
     if (edge.LabelDetail) pill.title = edge.LabelDetail;

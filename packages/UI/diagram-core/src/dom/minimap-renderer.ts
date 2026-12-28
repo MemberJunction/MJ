@@ -104,7 +104,8 @@ export function RenderDiagramMinimap(
 }
 
 /**
- * Maps a click inside the minimap box to a target canvas world center point.
+ * Maps a click inside the minimap box to a target canvas world center point,
+ * accounting for SVG `preserveAspectRatio="xMidYMid meet"` uniform scaling and letterboxing.
  */
 export function MinimapClientPointToCanvasCenter(
     clientX: number,
@@ -114,11 +115,16 @@ export function MinimapClientPointToCanvasCenter(
 ): DiagramPoint {
     const safeW = Math.max(1, minimapRect.width);
     const safeH = Math.max(1, minimapRect.height);
-    const ratioX = (clientX - minimapRect.left) / safeW;
-    const ratioY = (clientY - minimapRect.top) / safeH;
+    const vbW = Math.max(1, transform.Width);
+    const vbH = Math.max(1, transform.Height);
+    const scale = Math.min(safeW / vbW, safeH / vbH);
+    const offsetX = (safeW - vbW * scale) / 2;
+    const offsetY = (safeH - vbH * scale) / 2;
+    const localX = clientX - minimapRect.left - offsetX;
+    const localY = clientY - minimapRect.top - offsetY;
     return {
-        X: transform.MinX + ratioX * transform.Width,
-        Y: transform.MinY + ratioY * transform.Height,
+        X: transform.MinX + localX / scale,
+        Y: transform.MinY + localY / scale,
     };
 }
 

@@ -40,6 +40,7 @@ export interface DiagramFitViewportOptions {
 export interface DiagramDocumentBoundsOptions {
     ExtraPoints?: readonly DiagramPoint[];
     ExtraRects?: readonly DiagramRect[];
+    ExtraBounds?: readonly DiagramBounds[];
 }
 
 /**
@@ -73,6 +74,14 @@ export function ComputeDocumentBounds(
     }
     for (const rect of options?.ExtraRects ?? []) {
         expandRect(rect.X, rect.Y, rect.Width, rect.Height);
+    }
+    for (const b of options?.ExtraBounds ?? []) {
+        if (Number.isFinite(b.MinX) && Number.isFinite(b.MinY) && Number.isFinite(b.MaxX) && Number.isFinite(b.MaxY)) {
+            minX = Math.min(minX, b.MinX);
+            minY = Math.min(minY, b.MinY);
+            maxX = Math.max(maxX, b.MaxX);
+            maxY = Math.max(maxY, b.MaxY);
+        }
     }
     for (const pt of options?.ExtraPoints ?? []) {
         if (Number.isFinite(pt.X) && Number.isFinite(pt.Y)) {
@@ -185,6 +194,29 @@ export function ZoomViewportAtPoint(
         X: Math.round(anchorScreenPoint.X - worldBefore.X * clampedScale),
         Y: Math.round(anchorScreenPoint.Y - worldBefore.Y * clampedScale),
         Scale: clampedScale,
+    };
+}
+
+/**
+ * Computes a viewport-centered canvas placement point for click-to-add shapes/nodes,
+ * cascading diagonally across consecutive adds so new elements never stack identically.
+ */
+export function ComputeCanvasClickPlacement(
+    viewport: DiagramViewport,
+    stageWidth: number,
+    stageHeight: number,
+    itemWidth: number,
+    itemHeight: number,
+    cascadeIndex: number = 0,
+    cascadeStepPx: number = 28,
+    cascadeWrap: number = 6,
+): DiagramPoint {
+    const center = ScreenToCanvasPoint({ X: stageWidth / 2, Y: stageHeight / 2 }, viewport);
+    const wrap = Math.max(1, cascadeWrap);
+    const step = (Math.abs(cascadeIndex) % wrap) * cascadeStepPx;
+    return {
+        X: Math.round(center.X - itemWidth / 2 + step),
+        Y: Math.round(center.Y - itemHeight / 2 + step),
     };
 }
 

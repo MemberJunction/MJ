@@ -342,6 +342,71 @@ export class AfterDiagramNodeAddEventArgs<TSource = unknown> extends MJEventArgs
     }
 }
 
+/** Group/swimlane position delta payload used for move events. */
+export interface DiagramGroupMoveDelta {
+    GroupID: string;
+    From: DiagramPoint;
+    To: DiagramPoint;
+}
+
+/** Fired synchronously BEFORE a group/swimlane drag commits; set `Cancel = true` to revert. */
+export class BeforeDiagramGroupMoveEventArgs<TSource = unknown> extends MJCancellableEventArgs<TSource> {
+    public constructor(
+        source: TSource,
+        public readonly GroupMoves: readonly DiagramGroupMoveDelta[],
+        public readonly MemberMoves: readonly DiagramNodeMoveDelta[],
+    ) {
+        super(source);
+    }
+}
+
+/** Fired AFTER a group/swimlane drag commits. */
+export class AfterDiagramGroupMoveEventArgs<TSource = unknown> extends MJEventArgs<TSource> {
+    public constructor(
+        source: TSource,
+        public readonly GroupMoves: readonly DiagramGroupMoveDelta[],
+        public readonly MemberMoves: readonly DiagramNodeMoveDelta[],
+    ) {
+        super(source);
+    }
+}
+
+/** Fired synchronously BEFORE a new group/swimlane is added; set `Cancel = true` to block. */
+export class BeforeDiagramGroupAddEventArgs<TSource = unknown> extends MJCancellableEventArgs<TSource> {
+    public constructor(
+        source: TSource,
+        public readonly Group: DiagramGroup,
+    ) {
+        super(source);
+    }
+}
+
+/** Fired AFTER a new group/swimlane is added. */
+export class AfterDiagramGroupAddEventArgs<TSource = unknown> extends MJEventArgs<TSource> {
+    public constructor(
+        source: TSource,
+        public readonly Group: DiagramGroup,
+    ) {
+        super(source);
+    }
+}
+
+/**
+ * Fired synchronously BEFORE document-wide mutations (paste, auto-layout, align,
+ * distribute, undo, redo) apply. In `Controlled` mode the host receives the complete
+ * `ProposedDocument` and `ProposedSelection` without mutating internal controller state.
+ */
+export class BeforeDiagramDocumentMutationEventArgs<TSource = unknown> extends MJCancellableEventArgs<TSource> {
+    public constructor(
+        source: TSource,
+        public readonly Reason: string,
+        public readonly ProposedDocument: DiagramDocument,
+        public readonly ProposedSelection: DiagramSelection,
+    ) {
+        super(source);
+    }
+}
+
 /** Informational event emitted whenever the diagram document mutates. */
 export class DiagramDocumentChangedEventArgs<TSource = unknown> extends MJEventArgs<TSource> {
     public constructor(

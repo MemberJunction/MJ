@@ -7,11 +7,21 @@ import { EstimateDiagramEdgeLabelSize } from './layout.js';
 import { ComputeDiagramRoutes, type DiagramRouteResult } from './routing.js';
 import {
     DIAGRAM_SCHEMA_VERSION,
+    type DiagramBadge,
+    type DiagramBadgeTone,
     type DiagramDocument,
     type DiagramEdge,
+    type DiagramEdgeLineStyle,
+    type DiagramEdgeRouting,
     type DiagramGroup,
+    type DiagramLayoutDirection,
+    type DiagramMarkerKind,
     type DiagramNode,
+    type DiagramNodeStatus,
+    type DiagramPoint,
+    type DiagramPort,
     type DiagramShapeKind,
+    type DiagramSide,
     type DiagramValidationIssue,
 } from './types.js';
 import { ComputeDocumentBounds } from './viewport.js';
@@ -30,6 +40,30 @@ const VALID_SHAPE_KINDS: ReadonlySet<string> = new Set<DiagramShapeKind>([
     'swimlane',
     'group',
     'custom',
+]);
+
+const VALID_PORT_DIRECTIONS: ReadonlySet<string> = new Set<DiagramPort['Direction']>(['input', 'output', 'both']);
+const VALID_SIDES: ReadonlySet<string> = new Set<DiagramSide>(['left', 'right', 'top', 'bottom', 'auto']);
+const VALID_ROUTINGS: ReadonlySet<string> = new Set<DiagramEdgeRouting>(['orthogonal', 'curved', 'straight']);
+const VALID_LINE_STYLES: ReadonlySet<string> = new Set<DiagramEdgeLineStyle>(['solid', 'dashed', 'dotted']);
+const VALID_MARKERS: ReadonlySet<string> = new Set<DiagramMarkerKind>(['none', 'arrow', 'open-arrow', 'diamond', 'circle']);
+const VALID_NODE_STATUSES: ReadonlySet<string> = new Set<DiagramNodeStatus>([
+    'default',
+    'success',
+    'error',
+    'warning',
+    'running',
+    'disabled',
+    'pending',
+    'skipped',
+]);
+const VALID_BADGE_TONES: ReadonlySet<string> = new Set<DiagramBadgeTone>([
+    'neutral',
+    'brand',
+    'success',
+    'warning',
+    'error',
+    'info',
 ]);
 
 /** Visual palette for standalone SVG export (can use CSS custom properties or concrete theme values). */
@@ -51,6 +85,10 @@ export interface DiagramSvgExportOptions {
     Theme?: Partial<DiagramSvgExportTheme>;
     /** When true (default), references MJ semantic CSS variables with clean light-mode fallbacks. */
     UseSemanticTokens?: boolean;
+    /** Optional effective routing style overriding `doc.DefaultRouting` for edges without per-edge `Routing`. */
+    DefaultRouting?: DiagramEdgeRouting;
+    /** Optional effective flow direction overriding `doc.Direction`. */
+    DefaultDirection?: DiagramLayoutDirection;
 }
 
 const DEFAULT_SVG_TOKEN_THEME: DiagramSvgExportTheme = {
@@ -108,11 +146,25 @@ export function ValidateDiagramDocument(doc: DiagramDocument): DiagramValidation
         }
     }
 
+    const nodeByID = new DiagramIdMap<DiagramNode>();
     for (const node of doc.Nodes) {
         if (nodeIDs.Has(node.ID)) {
             issues.push({ Code: 'duplicate-id', Severity: 'error', ElementID: node.ID, Message: `Duplicate node ID "${node.ID}".` });
         }
         nodeIDs.Add(node.ID);
+        nodeByID.Set(node.ID, node);
+        const portIDs = new DiagramIdSet();
+        for (const port of node.Ports) {
+            if (portIDs.Has(port.ID)) {
+                issues.push({
+                    Code: 'duplicate-id',
+                    Severity: 'error',
+                    ElementID: port.ID,
+                    Message: `Duplicate port ID "${port.ID}" on node "${node.ID}".`,
+                });
+            }
+            portIDs.Add(port.ID);
+        }
         if (!isFiniteSize(node.Position.X, node.Position.Y, node.Size.Width, node.Size.Height)) {
             issues.push({ Code: 'invalid-geometry', Severity: 'error', ElementID: node.ID, Message: `Node "${node.ID}" has non-finite or non-positive geometry.` });
         }
@@ -149,12 +201,31 @@ export function ValidateDiagramDocument(doc: DiagramDocument): DiagramValidation
             issues.push({ Code: 'duplicate-id', Severity: 'error', ElementID: edge.ID, Message: `Duplicate edge ID "${edge.ID}".` });
         }
         edgeIDs.Add(edge.ID);
-        if (!nodeIDs.Has(edge.SourceNodeID) || !nodeIDs.Has(edge.TargetNodeID)) {
+        const srcNode = nodeByID.Get(edge.SourceNodeID);
+        const tgtNode = nodeByID.Get(edge.TargetNodeID);
+        if (!srcNode || !tgtNode) {
             issues.push({
                 Code: 'dangling-edge-endpoint',
                 Severity: 'error',
                 ElementID: edge.ID,
                 Message: `Edge "${edge.ID}" references missing source ("${edge.SourceNodeID}") or target ("${edge.TargetNodeID}").`,
+            });
+            continue;
+        }
+        if (edge.SourcePortID && srcNode.Ports.length > 0 && !srcNode.Ports.some((p) => CanonicalDiagramKey(p.ID) === CanonicalDiagramKey(edge.SourcePortID!))) {
+            issues.push({
+                Code: 'dangling-edge-endpoint',
+                Severity: 'error',
+                ElementID: edge.ID,
+                Message: `Edge "${edge.ID}" references missing source port "${edge.SourcePortID}" on node "${srcNode.ID}".`,
+            });
+        }
+        if (edge.TargetPortID && tgtNode.Ports.length > 0 && !tgtNode.Ports.some((p) => CanonicalDiagramKey(p.ID) === CanonicalDiagramKey(edge.TargetPortID!))) {
+            issues.push({
+                Code: 'dangling-edge-endpoint',
+                Severity: 'error',
+                ElementID: edge.ID,
+                Message: `Edge "${edge.ID}" references missing target port "${edge.TargetPortID}" on node "${tgtNode.ID}".`,
             });
         }
     }
@@ -215,17 +286,42 @@ export function ImportDiagramFromJson(raw: string): DiagramDocument {
         throw new Error('Diagram JSON "Groups" must be an array when provided.');
     }
 
+    const rawSchema = parsed['SchemaVersion'];
+    if (rawSchema !== undefined && (typeof rawSchema !== 'number' || !Number.isInteger(rawSchema))) {
+        throw new Error('Diagram JSON "SchemaVersion" must be an integer when provided.');
+    }
+    const rawDirection = parsed['Direction'];
+    if (rawDirection !== undefined && rawDirection !== 'horizontal' && rawDirection !== 'vertical') {
+        throw new Error(`Invalid diagram Direction "${String(rawDirection)}".`);
+    }
+    const rawDefaultRouting = parsed['DefaultRouting'];
+    if (rawDefaultRouting !== undefined && (typeof rawDefaultRouting !== 'string' || !VALID_ROUTINGS.has(rawDefaultRouting))) {
+        throw new Error(`Invalid diagram DefaultRouting "${String(rawDefaultRouting)}".`);
+    }
+    const rawTitle = parsed['Title'];
+    if (rawTitle !== undefined && typeof rawTitle !== 'string') {
+        throw new Error('Diagram JSON "Title" must be a string when provided.');
+    }
+    const rawGridSize = parsed['GridSize'];
+    if (rawGridSize !== undefined && (typeof rawGridSize !== 'number' || !Number.isFinite(rawGridSize) || rawGridSize <= 0)) {
+        throw new Error('Diagram JSON "GridSize" must be a positive finite number when provided.');
+    }
+    const rawMetadata = parsed['Metadata'];
+    if (rawMetadata !== undefined && !isRecord(rawMetadata)) {
+        throw new Error('Diagram JSON "Metadata" must be an object when provided.');
+    }
+
     const doc: DiagramDocument = {
-        SchemaVersion: typeof parsed['SchemaVersion'] === 'number' ? parsed['SchemaVersion'] : DIAGRAM_SCHEMA_VERSION,
-        ID: parsed['ID'],
-        Title: typeof parsed['Title'] === 'string' ? parsed['Title'] : undefined,
-        Direction: parsed['Direction'] === 'vertical' ? 'vertical' : 'horizontal',
-        DefaultRouting: parseRouting(parsed['DefaultRouting']),
-        GridSize: typeof parsed['GridSize'] === 'number' && parsed['GridSize'] > 0 ? parsed['GridSize'] : undefined,
+        SchemaVersion: rawSchema ?? DIAGRAM_SCHEMA_VERSION,
+        ID: parsed['ID'].trim(),
+        Title: rawTitle,
+        Direction: rawDirection ?? 'horizontal',
+        DefaultRouting: (rawDefaultRouting as DiagramEdgeRouting | undefined) ?? 'orthogonal',
+        GridSize: rawGridSize,
         Nodes: parsed['Nodes'].map(parseNode),
         Edges: parsed['Edges'].map(parseEdge),
         Groups: groupsRaw.map(parseGroup),
-        Metadata: isRecord(parsed['Metadata']) ? parsed['Metadata'] : undefined,
+        Metadata: rawMetadata,
     };
 
     const issues = ValidateDiagramDocument(doc).filter((i) => i.Severity === 'error');
@@ -239,62 +335,284 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function parseRouting(value: unknown): DiagramDocument['DefaultRouting'] {
-    if (value === 'curved' || value === 'straight' || value === 'orthogonal') return value;
-    return 'orthogonal';
+function requireNonEmptyString(value: unknown, field: string, owner: string): string {
+    if (typeof value !== 'string' || !value.trim()) {
+        throw new Error(`${owner} must have a non-empty string "${field}".`);
+    }
+    return value;
 }
 
-function parseNode(raw: unknown): DiagramNode {
-    if (!isRecord(raw) || typeof raw['ID'] !== 'string' || typeof raw['Label'] !== 'string') {
-        throw new Error('Each diagram node must have string "ID" and "Label" fields.');
+function optionalString(value: unknown, field: string, owner: string): string | undefined {
+    if (value === undefined) return undefined;
+    if (typeof value !== 'string') {
+        throw new Error(`${owner} field "${field}" must be a string.`);
     }
-    const pos = raw['Position'];
-    const size = raw['Size'];
-    if (!isRecord(pos) || typeof pos['X'] !== 'number' || typeof pos['Y'] !== 'number') {
-        throw new Error(`Node "${raw['ID']}" is missing numeric Position { X, Y }.`);
+    return value;
+}
+
+function optionalNullableString(value: unknown, field: string, owner: string): string | null | undefined {
+    if (value === undefined || value === null) return value;
+    if (typeof value !== 'string') {
+        throw new Error(`${owner} field "${field}" must be a string or null.`);
     }
-    if (!isRecord(size) || typeof size['Width'] !== 'number' || typeof size['Height'] !== 'number') {
-        throw new Error(`Node "${raw['ID']}" is missing numeric Size { Width, Height }.`);
+    return value;
+}
+
+function optionalBoolean(value: unknown, field: string, owner: string): boolean | undefined {
+    if (value === undefined) return undefined;
+    if (typeof value !== 'boolean') {
+        throw new Error(`${owner} field "${field}" must be a boolean.`);
     }
-    const kind = typeof raw['Kind'] === 'string' && VALID_SHAPE_KINDS.has(raw['Kind']) ? (raw['Kind'] as DiagramShapeKind) : 'process';
+    return value;
+}
+
+function optionalFiniteNumber(value: unknown, field: string, owner: string): number | undefined {
+    if (value === undefined) return undefined;
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        throw new Error(`${owner} field "${field}" must be a finite number.`);
+    }
+    return value;
+}
+
+function parsePoint(raw: unknown, owner: string): DiagramPoint {
+    if (!isRecord(raw) || typeof raw['X'] !== 'number' || typeof raw['Y'] !== 'number' || !Number.isFinite(raw['X']) || !Number.isFinite(raw['Y'])) {
+        throw new Error(`${owner} must have finite numeric { X, Y } coordinates.`);
+    }
+    return { X: raw['X'], Y: raw['Y'] };
+}
+
+function parsePort(raw: unknown, nodeID: string, index: number): DiagramPort {
+    const owner = `Node "${nodeID}" Port[${index}]`;
+    if (!isRecord(raw)) {
+        throw new Error(`${owner} must be an object.`);
+    }
+    const id = requireNonEmptyString(raw['ID'], 'ID', owner);
+    const dir = raw['Direction'];
+    if (typeof dir !== 'string' || !VALID_PORT_DIRECTIONS.has(dir)) {
+        throw new Error(`${owner} has invalid Direction "${String(dir)}".`);
+    }
+    const side = raw['Side'];
+    if (typeof side !== 'string' || !VALID_SIDES.has(side)) {
+        throw new Error(`${owner} has invalid Side "${String(side)}".`);
+    }
+    const offsetRatio = optionalFiniteNumber(raw['OffsetRatio'], 'OffsetRatio', owner);
+    if (offsetRatio !== undefined && (offsetRatio < 0 || offsetRatio > 1)) {
+        throw new Error(`${owner} OffsetRatio must be between 0 and 1.`);
+    }
     return {
-        ...(raw as unknown as DiagramNode),
-        Kind: kind,
-        Position: { X: pos['X'], Y: pos['Y'] },
-        Size: { Width: size['Width'], Height: size['Height'] },
-        Ports: Array.isArray(raw['Ports']) ? (raw['Ports'] as DiagramNode['Ports']) : [],
+        ID: id,
+        Direction: dir as DiagramPort['Direction'],
+        Side: side as DiagramSide,
+        Label: optionalString(raw['Label'], 'Label', owner),
+        Category: optionalString(raw['Category'], 'Category', owner),
+        OffsetRatio: offsetRatio,
+        Multiple: optionalBoolean(raw['Multiple'], 'Multiple', owner),
+        Disabled: optionalBoolean(raw['Disabled'], 'Disabled', owner),
     };
 }
 
-function parseEdge(raw: unknown): DiagramEdge {
-    if (
-        !isRecord(raw) ||
-        typeof raw['ID'] !== 'string' ||
-        typeof raw['SourceNodeID'] !== 'string' ||
-        typeof raw['TargetNodeID'] !== 'string'
-    ) {
-        throw new Error('Each diagram edge must have string "ID", "SourceNodeID", and "TargetNodeID" fields.');
+function parseBadge(raw: unknown, nodeID: string, index: number): DiagramBadge {
+    const owner = `Node "${nodeID}" Badge[${index}]`;
+    if (!isRecord(raw)) {
+        throw new Error(`${owner} must be an object.`);
     }
-    return raw as unknown as DiagramEdge;
-}
-
-function parseGroup(raw: unknown): DiagramGroup {
-    if (!isRecord(raw) || typeof raw['ID'] !== 'string' || typeof raw['Label'] !== 'string') {
-        throw new Error('Each diagram group must have string "ID" and "Label" fields.');
+    const label = requireNonEmptyString(raw['Label'], 'Label', owner);
+    const val = raw['Value'];
+    if (typeof val !== 'string') {
+        throw new Error(`${owner} must have a string "Value".`);
     }
-    const pos = raw['Position'];
-    const size = raw['Size'];
-    if (!isRecord(pos) || typeof pos['X'] !== 'number' || typeof pos['Y'] !== 'number') {
-        throw new Error(`Group "${raw['ID']}" is missing numeric Position { X, Y }.`);
-    }
-    if (!isRecord(size) || typeof size['Width'] !== 'number' || typeof size['Height'] !== 'number') {
-        throw new Error(`Group "${raw['ID']}" is missing numeric Size { Width, Height }.`);
+    const tone = raw['Tone'];
+    if (tone !== undefined && (typeof tone !== 'string' || !VALID_BADGE_TONES.has(tone))) {
+        throw new Error(`${owner} has invalid Tone "${String(tone)}".`);
     }
     return {
-        ...(raw as unknown as DiagramGroup),
-        Kind: raw['Kind'] === 'swimlane' ? 'swimlane' : 'group',
-        Position: { X: pos['X'], Y: pos['Y'] },
+        Label: label,
+        Value: val,
+        Tone: tone as DiagramBadgeTone | undefined,
+        Icon: optionalString(raw['Icon'], 'Icon', owner),
+        Color: optionalString(raw['Color'], 'Color', owner),
+    };
+}
+
+function parseNode(raw: unknown, index: number): DiagramNode {
+    const owner = `Node[${index}]`;
+    if (!isRecord(raw)) {
+        throw new Error(`${owner} must be an object.`);
+    }
+    const id = requireNonEmptyString(raw['ID'], 'ID', owner);
+    const label = raw['Label'];
+    if (typeof label !== 'string') {
+        throw new Error(`Node "${id}" must have a string "Label".`);
+    }
+    const position = parsePoint(raw['Position'], `Node "${id}" Position`);
+    const size = raw['Size'];
+    if (
+        !isRecord(size) ||
+        typeof size['Width'] !== 'number' ||
+        typeof size['Height'] !== 'number' ||
+        !Number.isFinite(size['Width']) ||
+        !Number.isFinite(size['Height']) ||
+        size['Width'] <= 0 ||
+        size['Height'] <= 0
+    ) {
+        throw new Error(`Node "${id}" must have positive finite Size { Width, Height }.`);
+    }
+    const kindRaw = raw['Kind'];
+    if (kindRaw !== undefined && (typeof kindRaw !== 'string' || !VALID_SHAPE_KINDS.has(kindRaw))) {
+        throw new Error(`Node "${id}" has invalid Kind "${String(kindRaw)}".`);
+    }
+    const statusRaw = raw['Status'];
+    if (statusRaw !== undefined && (typeof statusRaw !== 'string' || !VALID_NODE_STATUSES.has(statusRaw))) {
+        throw new Error(`Node "${id}" has invalid Status "${String(statusRaw)}".`);
+    }
+    const portsRaw = raw['Ports'] ?? [];
+    if (!Array.isArray(portsRaw)) {
+        throw new Error(`Node "${id}" "Ports" must be an array.`);
+    }
+    const badgesRaw = raw['Badges'];
+    if (badgesRaw !== undefined && !Array.isArray(badgesRaw)) {
+        throw new Error(`Node "${id}" "Badges" must be an array when provided.`);
+    }
+    const dataRaw = raw['Data'];
+    if (dataRaw !== undefined && !isRecord(dataRaw)) {
+        throw new Error(`Node "${id}" "Data" must be an object when provided.`);
+    }
+    return {
+        ID: id,
+        Kind: (kindRaw as DiagramShapeKind | undefined) ?? 'process',
+        Type: optionalString(raw['Type'], 'Type', `Node "${id}"`),
+        Label: label,
+        Subtitle: optionalString(raw['Subtitle'], 'Subtitle', `Node "${id}"`),
+        Description: optionalString(raw['Description'], 'Description', `Node "${id}"`),
+        Icon: optionalString(raw['Icon'], 'Icon', `Node "${id}"`),
+        AccentColor: optionalString(raw['AccentColor'], 'AccentColor', `Node "${id}"`),
+        Status: statusRaw as DiagramNodeStatus | undefined,
+        StatusMessage: optionalString(raw['StatusMessage'], 'StatusMessage', `Node "${id}"`),
+        Position: position,
         Size: { Width: size['Width'], Height: size['Height'] },
+        Ports: portsRaw.map((p, pi) => parsePort(p, id, pi)),
+        GroupID: optionalNullableString(raw['GroupID'], 'GroupID', `Node "${id}"`),
+        Locked: optionalBoolean(raw['Locked'], 'Locked', `Node "${id}"`),
+        Collapsed: optionalBoolean(raw['Collapsed'], 'Collapsed', `Node "${id}"`),
+        ZIndex: optionalFiniteNumber(raw['ZIndex'], 'ZIndex', `Node "${id}"`),
+        Badges: badgesRaw ? badgesRaw.map((b, bi) => parseBadge(b, id, bi)) : undefined,
+        Data: dataRaw,
+    };
+}
+
+function parseEdge(raw: unknown, index: number): DiagramEdge {
+    const owner = `Edge[${index}]`;
+    if (!isRecord(raw)) {
+        throw new Error(`${owner} must be an object.`);
+    }
+    const id = requireNonEmptyString(raw['ID'], 'ID', owner);
+    const sourceNodeID = requireNonEmptyString(raw['SourceNodeID'], 'SourceNodeID', `Edge "${id}"`);
+    const targetNodeID = requireNonEmptyString(raw['TargetNodeID'], 'TargetNodeID', `Edge "${id}"`);
+
+    const sourceSide = raw['SourceSide'];
+    if (sourceSide !== undefined && (typeof sourceSide !== 'string' || !VALID_SIDES.has(sourceSide))) {
+        throw new Error(`Edge "${id}" has invalid SourceSide "${String(sourceSide)}".`);
+    }
+    const targetSide = raw['TargetSide'];
+    if (targetSide !== undefined && (typeof targetSide !== 'string' || !VALID_SIDES.has(targetSide))) {
+        throw new Error(`Edge "${id}" has invalid TargetSide "${String(targetSide)}".`);
+    }
+    const routing = raw['Routing'];
+    if (routing !== undefined && (typeof routing !== 'string' || !VALID_ROUTINGS.has(routing))) {
+        throw new Error(`Edge "${id}" has invalid Routing "${String(routing)}".`);
+    }
+    const lineStyle = raw['LineStyle'];
+    if (lineStyle !== undefined && (typeof lineStyle !== 'string' || !VALID_LINE_STYLES.has(lineStyle))) {
+        throw new Error(`Edge "${id}" has invalid LineStyle "${String(lineStyle)}".`);
+    }
+    const startMarker = raw['StartMarker'];
+    if (startMarker !== undefined && (typeof startMarker !== 'string' || !VALID_MARKERS.has(startMarker))) {
+        throw new Error(`Edge "${id}" has invalid StartMarker "${String(startMarker)}".`);
+    }
+    const endMarker = raw['EndMarker'];
+    if (endMarker !== undefined && (typeof endMarker !== 'string' || !VALID_MARKERS.has(endMarker))) {
+        throw new Error(`Edge "${id}" has invalid EndMarker "${String(endMarker)}".`);
+    }
+    const waypointsRaw = raw['Waypoints'];
+    if (waypointsRaw !== undefined && !Array.isArray(waypointsRaw)) {
+        throw new Error(`Edge "${id}" "Waypoints" must be an array when provided.`);
+    }
+    const dataRaw = raw['Data'];
+    if (dataRaw !== undefined && !isRecord(dataRaw)) {
+        throw new Error(`Edge "${id}" "Data" must be an object when provided.`);
+    }
+    return {
+        ID: id,
+        SourceNodeID: sourceNodeID,
+        SourcePortID: optionalString(raw['SourcePortID'], 'SourcePortID', `Edge "${id}"`),
+        SourceSide: sourceSide as DiagramSide | undefined,
+        TargetNodeID: targetNodeID,
+        TargetPortID: optionalString(raw['TargetPortID'], 'TargetPortID', `Edge "${id}"`),
+        TargetSide: targetSide as DiagramSide | undefined,
+        Label: optionalString(raw['Label'], 'Label', `Edge "${id}"`),
+        LabelDetail: optionalString(raw['LabelDetail'], 'LabelDetail', `Edge "${id}"`),
+        Routing: routing as DiagramEdgeRouting | undefined,
+        LineStyle: lineStyle as DiagramEdgeLineStyle | undefined,
+        StartMarker: startMarker as DiagramMarkerKind | undefined,
+        EndMarker: endMarker as DiagramMarkerKind | undefined,
+        Animated: optionalBoolean(raw['Animated'], 'Animated', `Edge "${id}"`),
+        Color: optionalString(raw['Color'], 'Color', `Edge "${id}"`),
+        StrokeWidth: optionalFiniteNumber(raw['StrokeWidth'], 'StrokeWidth', `Edge "${id}"`),
+        Waypoints: waypointsRaw ? waypointsRaw.map((wp, wi) => parsePoint(wp, `Edge "${id}" Waypoints[${wi}]`)) : undefined,
+        Data: dataRaw,
+    };
+}
+
+function parseGroup(raw: unknown, index: number): DiagramGroup {
+    const owner = `Group[${index}]`;
+    if (!isRecord(raw)) {
+        throw new Error(`${owner} must be an object.`);
+    }
+    const id = requireNonEmptyString(raw['ID'], 'ID', owner);
+    const label = raw['Label'];
+    if (typeof label !== 'string') {
+        throw new Error(`Group "${id}" must have a string "Label".`);
+    }
+    const position = parsePoint(raw['Position'], `Group "${id}" Position`);
+    const size = raw['Size'];
+    if (
+        !isRecord(size) ||
+        typeof size['Width'] !== 'number' ||
+        typeof size['Height'] !== 'number' ||
+        !Number.isFinite(size['Width']) ||
+        !Number.isFinite(size['Height']) ||
+        size['Width'] <= 0 ||
+        size['Height'] <= 0
+    ) {
+        throw new Error(`Group "${id}" must have positive finite Size { Width, Height }.`);
+    }
+    const kindRaw = raw['Kind'];
+    if (kindRaw !== undefined && kindRaw !== 'swimlane' && kindRaw !== 'group') {
+        throw new Error(`Group "${id}" has invalid Kind "${String(kindRaw)}".`);
+    }
+    const dataRaw = raw['Data'];
+    if (dataRaw !== undefined && !isRecord(dataRaw)) {
+        throw new Error(`Group "${id}" "Data" must be an object when provided.`);
+    }
+    const orientationRaw = raw['Orientation'];
+    if (orientationRaw !== undefined && orientationRaw !== 'horizontal' && orientationRaw !== 'vertical') {
+        throw new Error(`Group "${id}" has invalid Orientation "${String(orientationRaw)}".`);
+    }
+    return {
+        ID: id,
+        Kind: kindRaw === 'swimlane' ? 'swimlane' : 'group',
+        Label: label,
+        Subtitle: optionalString(raw['Subtitle'], 'Subtitle', `Group "${id}"`),
+        AccentColor: optionalString(raw['AccentColor'], 'AccentColor', `Group "${id}"`),
+        Position: position,
+        Size: { Width: size['Width'], Height: size['Height'] },
+        ParentGroupID: optionalNullableString(raw['ParentGroupID'], 'ParentGroupID', `Group "${id}"`),
+        Padding: optionalFiniteNumber(raw['Padding'], 'Padding', `Group "${id}"`),
+        HeaderHeight: optionalFiniteNumber(raw['HeaderHeight'], 'HeaderHeight', `Group "${id}"`),
+        Orientation: orientationRaw as 'horizontal' | 'vertical' | undefined,
+        Collapsed: optionalBoolean(raw['Collapsed'], 'Collapsed', `Group "${id}"`),
+        Locked: optionalBoolean(raw['Locked'], 'Locked', `Group "${id}"`),
+        Data: dataRaw,
     };
 }
 
@@ -320,11 +638,14 @@ function resolveSvgTheme(options?: DiagramSvgExportOptions): DiagramSvgExportThe
 export function ExportDiagramToSvg(doc: DiagramDocument, options?: DiagramSvgExportOptions): string {
     const theme = resolveSvgTheme(options);
     const pad = options?.Padding ?? DEFAULT_SVG_EXPORT_PADDING_PX;
-    const routes = ComputeDiagramRoutes(doc, { EstimateLabelSize: EstimateDiagramEdgeLabelSize });
+    const routes = ComputeDiagramRoutes(doc, {
+        EstimateLabelSize: EstimateDiagramEdgeLabelSize,
+        DefaultRouting: options?.DefaultRouting,
+        DefaultDirection: options?.DefaultDirection,
+    });
 
-    const extraPoints = [...routes.Values()].flatMap((r) => r.Points);
-    const extraRects = [...routes.Values()].map((r) => r.LabelRect);
-    const bounds = ComputeDocumentBounds(doc, { ExtraPoints: extraPoints, ExtraRects: extraRects }) ?? {
+    const routeBounds = [...routes.Values()].map((r) => r.Bounds);
+    const bounds = ComputeDocumentBounds(doc, { ExtraBounds: routeBounds }) ?? {
         MinX: 0,
         MinY: 0,
         MaxX: 640,
@@ -476,9 +797,20 @@ function buildSvgStencilShape(
     }
 }
 
-function toMermaidId(raw: string, fallbackIdx: number): string {
+function allocateMermaidId(raw: string, fallbackPrefix: string, fallbackIdx: number, used: Set<string>): string {
     const cleaned = raw.replace(/[^a-zA-Z0-9_]/g, '_');
-    return /^[a-zA-Z]/.test(cleaned) ? cleaned : `n_${fallbackIdx}_${cleaned}`;
+    const base = /^[a-zA-Z]/.test(cleaned) ? cleaned : `${fallbackPrefix}_${fallbackIdx}_${cleaned}`;
+    if (!used.has(base)) {
+        used.add(base);
+        return base;
+    }
+    let suffix = 2;
+    while (used.has(`${base}_${suffix}`)) {
+        suffix++;
+    }
+    const unique = `${base}_${suffix}`;
+    used.add(unique);
+    return unique;
 }
 
 function escapeMermaidText(text: string): string {
@@ -498,21 +830,29 @@ function formatMermaidNode(id: string, node: DiagramNode): string {
 
 /**
  * Exports a `DiagramDocument` into clean Mermaid `flowchart LR` / `TD` syntax
- * with shape-appropriate node delimiters, subgraphs for groups/swimlanes, and labeled edges.
+ * with collision-free identifiers, shape-appropriate node delimiters, subgraphs
+ * for groups/swimlanes, and labeled edges.
  */
 export function ExportDiagramToMermaid(doc: DiagramDocument): string {
     const dir = doc.Direction === 'vertical' ? 'TD' : 'LR';
     const lines: string[] = [`flowchart ${dir}`];
+    const usedIds = new Set<string>();
     const idMap = new DiagramIdMap<string>();
-    doc.Nodes.forEach((node, idx) => idMap.Set(node.ID, toMermaidId(node.ID, idx)));
+    const groupMermaidIds = new DiagramIdMap<string>();
+
+    doc.Nodes.forEach((node, idx) => {
+        idMap.Set(node.ID, allocateMermaidId(node.ID, 'n', idx, usedIds));
+    });
+    doc.Groups.forEach((group, gi) => {
+        groupMermaidIds.Set(group.ID, allocateMermaidId(group.ID, 'g', gi, usedIds));
+    });
 
     const groupedNodeKeys = new DiagramIdSet();
-    for (let gi = 0; gi < doc.Groups.length; gi++) {
-        const group = doc.Groups[gi]!;
+    for (const group of doc.Groups) {
         const groupKey = CanonicalDiagramKey(group.ID);
         const members = doc.Nodes.filter((n) => n.GroupID && CanonicalDiagramKey(n.GroupID) === groupKey);
         if (members.length === 0) continue;
-        lines.push(`    subgraph ${toMermaidId(group.ID, gi)}["${escapeMermaidText(group.Label)}"]`);
+        lines.push(`    subgraph ${groupMermaidIds.Get(group.ID)!}["${escapeMermaidText(group.Label)}"]`);
         for (const member of members) {
             groupedNodeKeys.Add(member.ID);
             lines.push(`        ${formatMermaidNode(idMap.Get(member.ID)!, member)}`);

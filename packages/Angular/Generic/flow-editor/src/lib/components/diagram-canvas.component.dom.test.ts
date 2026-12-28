@@ -82,4 +82,39 @@ describe('DiagramCanvasComponent (<mj-diagram-canvas>)', () => {
     fixture.destroy();
     expect(ctrl.IsDestroyed).toBe(true);
   });
+
+  it('preserves undo history when host echoes DocumentChanged back into [Document] and honors Document defaults (M16, M17)', () => {
+    TestBed.configureTestingModule({
+      imports: [DiagramCanvasComponent],
+    });
+
+    const fixture = TestBed.createComponent(DiagramCanvasComponent);
+    const cmp = fixture.componentInstance;
+    const verticalCurvedDoc: DiagramDocument = {
+      ...buildTestDocument(),
+      Direction: 'vertical',
+      DefaultRouting: 'curved',
+      GridSize: 24,
+    };
+    cmp.Document = verticalCurvedDoc;
+    // Simulate typical Angular two-way pattern: (DocumentChanged)="doc = $event.Document"
+    cmp.DocumentChanged.subscribe((args) => {
+      cmp.Document = args.Document;
+    });
+    fixture.detectChanges();
+
+    // Unbound inputs must NOT override the document's own Direction / DefaultRouting (M16)
+    expect(cmp.ExportMermaid()).toContain('flowchart TD');
+    expect(cmp.ExportSvg()).toContain(' C ');
+
+    // Perform a local edit via stencil palette -> host echoes Document back -> undo stack stays intact (M17)
+    const addBtn = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-stencil-kind="process"]')!;
+    addBtn.click();
+    expect(cmp.Controller?.Document.Nodes.length).toBe(3);
+    expect(cmp.CanUndo).toBe(true);
+    expect(cmp.Undo()).toBe(true);
+    expect(cmp.Controller?.Document.Nodes.length).toBe(2);
+
+    fixture.destroy();
+  });
 });

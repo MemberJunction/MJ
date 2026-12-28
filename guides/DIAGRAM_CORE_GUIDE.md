@@ -1,6 +1,6 @@
 # Diagram Core (`@memberjunction/diagram-core`) — L0/L1 Diagramming Engine & Canvas Guide
 
-Framework-agnostic Lucidchart/Visio-caliber diagramming engine (`L0`) and interactive Vanilla DOM/SVG canvas controller (`L1`), with thin Angular wrappers (`<mj-diagram-canvas>` and `<mj-flow-editor>`) so every MemberJunction surface — Workflows, AI Agent Editor, Data Explorer ERDs, Architecture Diagrams, Org Charts, Whiteboards, React, Svelte, and Angular apps — shares one routing, layout, viewport, history, and stencil engine with zero duplicated math.
+Framework-agnostic Lucidchart/Visio-caliber diagramming engine (`L0`) and interactive Vanilla DOM/SVG canvas controller (`L1`), with thin Angular L2 wrappers (`<mj-diagram-canvas>` mounting the L1 controller directly, and `<mj-flow-editor>` delegating all routing, layout, viewport, port normalization, and history math to L0 while retaining its Foblex interactive card shell for existing Workflows/Agent consumers).
 
 ---
 
@@ -47,10 +47,13 @@ Framework-agnostic Lucidchart/Visio-caliber diagramming engine (`L0`) and intera
 
 ## 3. L1 Vanilla DOM / React / Svelte Usage (`@memberjunction/diagram-core/dom`)
 
-Import the stylesheet once in your app (`@memberjunction/diagram-core/diagram-canvas.css`) and mount `MJDiagramCanvasController` into any container element:
+Import the standalone stylesheet once in vanilla/React/Svelte hosts (`@memberjunction/diagram-core/standalone.css`, which bundles `@memberjunction/ui-primitives-core/styles/tokens.css` + `diagram-canvas.css`), or import `@memberjunction/diagram-core/diagram-canvas.css` directly in hosts that already load MemberJunction's semantic design tokens:
 
 ```typescript
-import '@memberjunction/diagram-core/diagram-canvas.css';
+// Standalone host (bundles MJ --mj-* semantic design tokens + diagram styles):
+import '@memberjunction/diagram-core/standalone.css';
+// Or in hosts that already import @memberjunction/ui-primitives-core/styles/tokens.css:
+// import '@memberjunction/diagram-core/diagram-canvas.css';
 import type { DiagramDocument } from '@memberjunction/diagram-core';
 import { MJDiagramCanvasController } from '@memberjunction/diagram-core/dom';
 
@@ -116,4 +119,4 @@ controller.Destroy();
 </mj-diagram-canvas>
 ```
 
-`<mj-flow-editor>`, `<mj-flow-agent-editor>`, Workflow Studio, Task Graph Editor, and the Workflows Dashboard all delegate their obstacle-avoiding orthogonal routing (`ObstacleAvoidingOrthogonalConnectionBuilder`), label-aware Dagre layout (`FlowLayoutService` / `ComputeLabelAwareFlowLayout`), viewport fit math (`ComputeCappedFitViewport`), and undo/redo history (`FlowStateService`) directly to `@memberjunction/diagram-core`.
+`<mj-flow-editor>`, `<mj-flow-agent-editor>`, Workflow Studio, Task Graph Editor, and the Workflows Dashboard retain Foblex card rendering for backward compatibility while delegating obstacle-avoiding orthogonal routing (`ObstacleAvoidingOrthogonalConnectionBuilder` + `ComputeDiagramRoutes`), label-aware Dagre layout (`FlowLayoutService` / `ComputeLabelAwareFlowLayout`), directional port normalization (`NormalizeNodePortsForDirection`), viewport fit and click-placement math (`ComputeCappedFitViewport` / `ComputeCanvasClickPlacement`), and deep-cloning undo/redo history (`FlowStateService`) directly to `@memberjunction/diagram-core`.

@@ -130,4 +130,72 @@ describe('FlowEditorComponent ID matching', () => {
             expect(component.Connections.map((c) => c.ID)).toEqual(['ac']);
         });
     });
+
+    describe('routing adapter opaque-ID & omitted-side fidelity (M7, M9)', () => {
+        it('keeps case-sensitive opaque node IDs distinct and honors FlowNodeComponent omitted port side defaults', () => {
+            const registry = (component as unknown as { obstacleRegistry?: { GetRouteCache(): { GetOrCompute: (...args: unknown[]) => unknown } } }).obstacleRegistry;
+            // Attach a real obstacle registry and spy on route cache endpoints
+            const capturedRequests: Array<{ Source: { X: number; Y: number }; SourceSide: string }> = [];
+            const realRegistry = new (class {
+                private obs: Array<{ ID: string; X: number; Y: number; Width: number; Height: number }> = [];
+                SetObstacles(r: typeof this.obs) { this.obs = r; }
+                GetObstacles() { return this.obs; }
+                GetRouteCache() {
+                    return {
+                        SetObstacles: () => undefined,
+                        PruneEdges: () => undefined,
+                        GetOrCompute: (_id: string, _s: string, _t: string, req: { Source: { X: number; Y: number }; SourceSide: string }) => {
+                            capturedRequests.push(req);
+                            return { LabelPosition: 0.5, LabelRect: { X: 0, Y: 0, Width: 40, Height: 20 } };
+                        },
+                    };
+                }
+            })();
+            if (!registry) {
+                (component as unknown as { obstacleRegistry: unknown }).obstacleRegistry = realRegistry;
+            }
+            component.RoutingStyle = 'orthogonal';
+            component.AutoLayoutDirection = 'horizontal';
+            component.Nodes = [
+                {
+                    ID: 'StepA',
+                    Type: 'action',
+                    Label: 'Upper',
+                    Position: { X: 0, Y: 0 },
+                    Ports: [{ ID: 'StepA-out', Direction: 'output' }], // Omitted side -> FlowNodeComponent defaults to bottom
+                },
+                {
+                    ID: 'stepa',
+                    Type: 'action',
+                    Label: 'Lower',
+                    Position: { X: 1000, Y: 0 },
+                    Ports: [{ ID: 'stepa-out', Direction: 'output' }],
+                },
+                {
+                    ID: 'TargetNode',
+                    Type: 'action',
+                    Label: 'Target',
+                    Position: { X: 500, Y: 300 },
+                    Ports: [{ ID: 'TargetNode-in', Direction: 'input' }],
+                },
+            ];
+            component.Connections = [
+                {
+                    ID: 'conn-opaque',
+                    SourceNodeID: 'StepA',
+                    SourcePortID: 'StepA-out',
+                    TargetNodeID: 'TargetNode',
+                    TargetPortID: 'TargetNode-in',
+                    Label: 'Opaque edge',
+                },
+            ];
+
+            expect(capturedRequests.length).toBeGreaterThan(0);
+            const last = capturedRequests[capturedRequests.length - 1]!;
+            // Must originate from StepA (X=0, W=232 -> center X=116), NOT stepa (X=1000 -> 1116),
+            // and omitted output side must default to bottom (Y=96), matching FlowNodeComponent!
+            expect(last.Source).toEqual({ X: 116, Y: 96 });
+            expect(last.SourceSide).toBe('bottom');
+        });
+    });
 });

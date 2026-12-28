@@ -1,0 +1,150 @@
+{
+  "SchemaVersion": 1,
+  "ID": "E8A19D40-6F32-4C9A-9D42-7B5A2C8E1001",
+  "Title": "Invoice Approval & Risk Escalation Workflow",
+  "Direction": "horizontal",
+  "DefaultRouting": "orthogonal",
+  "GridSize": 20,
+  "Groups": [
+    {
+      "ID": "A1000000-0000-4000-8000-000000000001",
+      "Kind": "swimlane",
+      "Label": "Intake & Extraction",
+      "Subtitle": "Automated ERP Pipeline",
+      "Position": { "X": 20, "Y": 20 },
+      "Size": { "Width": 580, "Height": 240 }
+    },
+    {
+      "ID": "A1000000-0000-4000-8000-000000000002",
+      "Kind": "swimlane",
+      "Label": "Decision & Settlement",
+      "Subtitle": "Policy Engine + Ledger",
+      "Position": { "X": 640, "Y": 20 },
+      "Size": { "Width": 620, "Height": 380 }
+    }
+  ],
+  "Nodes": [
+    {
+      "ID": "B2000000-0000-4000-8000-000000000001",
+      "Kind": "start-end",
+      "Type": "Trigger",
+      "Label": "Invoice Webhook",
+      "Subtitle": "ERP Intake",
+      "GroupID": "a1000000-0000-4000-8000-000000000001",
+      "Status": "success",
+      "Position": { "X": 48, "Y": 100 },
+      "Size": { "Width": 180, "Height": 72 },
+      "Ports": [
+        { "ID": "B2000000-0000-4000-8000-000000000001-out", "Direction": "output", "Side": "right", "Multiple": true }
+      ]
+    },
+    {
+      "ID": "B2000000-0000-4000-8000-000000000002",
+      "Kind": "process",
+      "Type": "Prompt",
+      "Label": "Extract & Validate Line Items",
+      "Subtitle": "Vision + Schema Guard",
+      "GroupID": "A1000000-0000-4000-8000-000000000001",
+      "Status": "running",
+      "Badges": [
+        { "Label": "Model", "Value": "Gemini", "Tone": "info" }
+      ],
+      "Position": { "X": 320, "Y": 88 },
+      "Size": { "Width": 240, "Height": 96 },
+      "Ports": [
+        { "ID": "B2000000-0000-4000-8000-000000000002-in", "Direction": "input", "Side": "left", "Multiple": true },
+        { "ID": "B2000000-0000-4000-8000-000000000002-out", "Direction": "output", "Side": "right", "Multiple": true }
+      ]
+    },
+    {
+      "ID": "B2000000-0000-4000-8000-000000000003",
+      "Kind": "decision",
+      "Type": "Condition",
+      "Label": "Amount <= $25k?",
+      "GroupID": "A1000000-0000-4000-8000-000000000002",
+      "Position": { "X": 680, "Y": 120 },
+      "Size": { "Width": 180, "Height": 116 },
+      "Ports": [
+        { "ID": "B2000000-0000-4000-8000-000000000003-in", "Direction": "input", "Side": "left", "Multiple": true },
+        { "ID": "B2000000-0000-4000-8000-000000000003-yes", "Direction": "output", "Side": "right", "OffsetRatio": 0.3, "Multiple": false },
+        { "ID": "B2000000-0000-4000-8000-000000000003-no", "Direction": "output", "Side": "right", "OffsetRatio": 0.7, "Multiple": false }
+      ]
+    },
+    {
+      "ID": "B2000000-0000-4000-8000-000000000004",
+      "Kind": "database",
+      "Type": "Action",
+      "Label": "Post Journal Entry",
+      "Subtitle": "General Ledger DB",
+      "GroupID": "A1000000-0000-4000-8000-000000000002",
+      "Position": { "X": 980, "Y": 64 },
+      "Size": { "Width": 220, "Height": 108 },
+      "Ports": [
+        { "ID": "B2000000-0000-4000-8000-000000000004-in", "Direction": "input", "Side": "left", "Multiple": true }
+      ]
+    },
+    {
+      "ID": "B2000000-0000-4000-8000-000000000005",
+      "Kind": "process",
+      "Type": "Review",
+      "Label": "Controller Escalation",
+      "Subtitle": "Human Approval",
+      "GroupID": "A1000000-0000-4000-8000-000000000002",
+      "Position": { "X": 980, "Y": 240 },
+      "Size": { "Width": 220, "Height": 96 },
+      "Ports": [
+        { "ID": "B2000000-0000-4000-8000-000000000005-in", "Direction": "input", "Side": "left", "Multiple": true },
+        { "ID": "B2000000-0000-4000-8000-000000000005-out", "Direction": "output", "Side": "bottom", "Multiple": true }
+      ]
+    }
+  ],
+  "Edges": [
+    {
+      "ID": "C3000000-0000-4000-8000-000000000001",
+      "SourceNodeID": "b2000000-0000-4000-8000-000000000001",
+      "SourcePortID": "b2000000-0000-4000-8000-000000000001-out",
+      "TargetNodeID": "B2000000-0000-4000-8000-000000000002",
+      "TargetPortID": "B2000000-0000-4000-8000-000000000002-in",
+      "Label": "Valid Payload",
+      "EndMarker": "arrow"
+    },
+    {
+      "ID": "C3000000-0000-4000-8000-000000000002",
+      "SourceNodeID": "B2000000-0000-4000-8000-000000000002",
+      "SourcePortID": "B2000000-0000-4000-8000-000000000002-out",
+      "TargetNodeID": "B2000000-0000-4000-8000-000000000003",
+      "TargetPortID": "B2000000-0000-4000-8000-000000000003-in",
+      "Label": "Verified Schema",
+      "EndMarker": "arrow"
+    },
+    {
+      "ID": "C3000000-0000-4000-8000-000000000003",
+      "SourceNodeID": "B2000000-0000-4000-8000-000000000003",
+      "SourcePortID": "B2000000-0000-4000-8000-000000000003-yes",
+      "TargetNodeID": "B2000000-0000-4000-8000-000000000004",
+      "TargetPortID": "B2000000-0000-4000-8000-000000000004-in",
+      "Label": "Auto-Approve",
+      "EndMarker": "arrow"
+    },
+    {
+      "ID": "C3000000-0000-4000-8000-000000000004",
+      "SourceNodeID": "B2000000-0000-4000-8000-000000000003",
+      "SourcePortID": "B2000000-0000-4000-8000-000000000003-no",
+      "TargetNodeID": "B2000000-0000-4000-8000-000000000005",
+      "TargetPortID": "B2000000-0000-4000-8000-000000000005-in",
+      "Label": "High Value",
+      "LineStyle": "dashed",
+      "EndMarker": "arrow"
+    },
+    {
+      "ID": "C3000000-0000-4000-8000-000000000005",
+      "SourceNodeID": "B2000000-0000-4000-8000-000000000005",
+      "SourcePortID": "B2000000-0000-4000-8000-000000000005-out",
+      "TargetNodeID": "B2000000-0000-4000-8000-000000000002",
+      "TargetPortID": "B2000000-0000-4000-8000-000000000002-in",
+      "Label": "Request Re-Scan",
+      "LineStyle": "dashed",
+      "EndMarker": "arrow"
+    }
+  ]
+}

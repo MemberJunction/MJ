@@ -6,7 +6,6 @@ export default defineConfig({
         environment: 'node',
         pool: 'forks',
         maxWorkers: 2,
-        minWorkers: 1,
         testTimeout: 30000,
         hookTimeout: 30000,
         restoreMocks: true,
