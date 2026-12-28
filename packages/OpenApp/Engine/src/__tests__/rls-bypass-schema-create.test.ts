@@ -132,7 +132,7 @@ describe('PostgreSQL temporary mj_rls_bypass CREATE grant lifecycle', () => {
         expect(calls.length).toBe(0);
     });
 
-    it('creates schema before probing when CreateSchemaIfMissing is true', async () => {
+    it('creates schema and missing mj_rls_bypass role before probing when CreateSchemaIfMissing is true', async () => {
         const { executor, calls } = makeExecutor([[], [{ HasCreate: false }], []]);
 
         const acquired = await AcquirePostgreSQLRlsBypassSchemaCreate('__mj', executor, {
@@ -143,8 +143,68 @@ describe('PostgreSQL temporary mj_rls_bypass CREATE grant lifecycle', () => {
         expect(acquired.CanonicalSchema).toBe('__mj');
         expect(calls.length).toBe(3);
         expect(calls[0]).toContain('CREATE SCHEMA IF NOT EXISTS');
+        expect(calls[0]).toContain('CREATE ROLE mj_rls_bypass NOLOGIN');
+        expect(calls[0]).toContain("pg_catalog.pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER')");
+        expect(calls[0]).toContain('GRANT %I TO %I');
+        expect(calls[0]).toContain('insufficient_privilege');
+        expect(calls[0]).toContain('feature_not_supported');
         expect(calls[1]).toContain("n.nspname = '__mj'");
         expect(calls[2]).toContain('GRANT CREATE ON SCHEMA');
+    });
+
+    it('still succeeds cleanly when CreateSchemaIfMissing is true and mj_rls_bypass cannot be created', async () => {
+        const { executor, calls } = makeExecutor([[], []]);
+
+        const acquired = await AcquirePostgreSQLRlsBypassSchemaCreate('__mj', executor, {
+            CreateSchemaIfMissing: true,
+        });
+
+        expect(acquired.Granted).toBe(false);
+        expect(acquired.Warning).toBeUndefined();
+        expect(calls.length).toBe(2);
+        expect(calls[0]).toContain('CREATE ROLE mj_rls_bypass NOLOGIN');
+        expect(calls[1]).toContain("r.rolname = 'mj_rls_bypass'");
+    });
+
+    it('revokes temporary CREATE and reraises signal when interrupted by SIGINT during WithPostgreSQLAppSchemaRlsBypassCreate', async () => {
+        const { provider, calls } = makeProvider([[{ HasCreate: false }], [], []], 'postgresql');
+        const listeners = new Map<'SIGINT' | 'SIGTERM', () => void>();
+        const reraised: Array<'SIGINT' | 'SIGTERM'> = [];
+        const signalHooks = {
+            On: (sig: 'SIGINT' | 'SIGTERM', fn: () => void) => {
+                listeners.set(sig, fn);
+            },
+            Off: (sig: 'SIGINT' | 'SIGTERM', fn: () => void) => {
+                if (listeners.get(sig) === fn) listeners.delete(sig);
+            },
+            Reraise: (sig: 'SIGINT' | 'SIGTERM') => {
+                reraised.push(sig);
+            },
+        };
+
+        let resolveRun!: () => void;
+        const runPromise = WithPostgreSQLAppSchemaRlsBypassCreate(
+            '__mj_BizAppsCommon',
+            provider,
+            () =>
+                new Promise<string>((resolve) => {
+                    resolveRun = () => resolve('done');
+                }),
+            undefined,
+            { SignalHooks: signalHooks }
+        );
+
+        await vi.waitFor(() => expect(listeners.has('SIGINT')).toBe(true));
+        listeners.get('SIGINT')!();
+        await vi.waitFor(() => expect(reraised).toEqual(['SIGINT']));
+
+        expect(listeners.size).toBe(0);
+        expect(calls.filter((sql) => sql.includes('REVOKE CREATE ON SCHEMA'))).toHaveLength(1);
+
+        // Even if run resolves afterward, REVOKE is not issued a second time
+        resolveRun();
+        await runPromise;
+        expect(calls.filter((sql) => sql.includes('REVOKE CREATE ON SCHEMA'))).toHaveLength(1);
     });
 
     it('warns and continues without throwing if GRANT CREATE fails with insufficient_privilege', async () => {

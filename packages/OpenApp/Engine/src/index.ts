@@ -101,6 +101,7 @@ export {
     DropAppSchema,
     EnsurePostgreSQLAppSchemaPrivileges,
     ReleasePostgreSQLRlsBypassSchemaCreate,
+    RunWithTemporaryGrantSignalCleanup,
     SchemaExists,
     ValidateSchemaName,
     WithPostgreSQLAppSchemaRlsBypassCreate,
@@ -109,12 +110,14 @@ export {
 export type {
     AcquireRlsBypassSchemaCreateResult,
     PostgreSQLSchemaQueryExecutor,
+    ProcessSignalHooks,
     ReleaseRlsBypassSchemaCreateResult,
     SchemaOperationResult,
     SchemaNameValidation,
     SchemaNameRule,
     CreateAppSchemaOptions,
     TemporaryRlsBypassSchemaCreateOptions,
+    WithPostgreSQLAppSchemaRlsBypassCreateOptions,
 } from './install/schema-manager.js';
 
 export { RunAppMigrations } from './install/migration-runner.js';

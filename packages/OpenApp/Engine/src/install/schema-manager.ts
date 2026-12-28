@@ -276,10 +276,90 @@ export interface PostgreSQLSchemaQueryExecutor {
 /** Options for {@link AcquirePostgreSQLRlsBypassSchemaCreate}. */
 export interface TemporaryRlsBypassSchemaCreateOptions {
   /**
-   * When true, ensures the target schema exists (`CREATE SCHEMA IF NOT EXISTS`) before checking
-   * and granting temporary `CREATE` to `mj_rls_bypass`.
+   * When true, ensures the target schema (`CREATE SCHEMA IF NOT EXISTS`) and the `mj_rls_bypass`
+   * role (`CREATE ROLE mj_rls_bypass NOLOGIN` + membership grant to `current_user`, ignoring
+   * `insufficient_privilege`/`feature_not_supported`) exist before checking and granting
+   * temporary `CREATE`.
    */
   CreateSchemaIfMissing?: boolean;
+}
+
+/** Signal subscription and re-raise hooks used to revoke temporary grants on `SIGINT`/`SIGTERM`. */
+export interface ProcessSignalHooks {
+  On(signal: 'SIGINT' | 'SIGTERM', listener: () => void): void;
+  Off(signal: 'SIGINT' | 'SIGTERM', listener: () => void): void;
+  Reraise(signal: 'SIGINT' | 'SIGTERM'): void;
+}
+
+/** Options for {@link WithPostgreSQLAppSchemaRlsBypassCreate}. */
+export interface WithPostgreSQLAppSchemaRlsBypassCreateOptions {
+  SignalHooks?: ProcessSignalHooks;
+}
+
+const SIGNAL_REVOKE_TIMEOUT_MS = 5000; // Cap signal-triggered revoke wait so Ctrl-C never hangs on an unreachable database.
+
+const DEFAULT_PROCESS_SIGNAL_HOOKS: ProcessSignalHooks = {
+  On: (signal, listener) => {
+    process.on(signal, listener);
+  },
+  Off: (signal, listener) => {
+    process.off(signal, listener);
+  },
+  Reraise: (signal) => {
+    process.kill(process.pid, signal);
+  },
+};
+
+/**
+ * Runs `run()` while ensuring `releaseOnce()` executes both on normal/error completion and when
+ * `SIGINT` or `SIGTERM` interrupts the process, detaching signal listeners immediately so a second
+ * interrupt terminates via default OS handling.
+ */
+export async function RunWithTemporaryGrantSignalCleanup<T>(
+  run: () => Promise<T>,
+  releaseOnce: () => Promise<void>,
+  signalHooks: ProcessSignalHooks = DEFAULT_PROCESS_SIGNAL_HOOKS
+): Promise<T> {
+  let detached = false;
+  const detach = (): void => {
+    if (detached) {
+      return;
+    }
+    detached = true;
+    signalHooks.Off('SIGINT', onSigint);
+    signalHooks.Off('SIGTERM', onSigterm);
+  };
+
+  const handleSignal = (signal: 'SIGINT' | 'SIGTERM'): void => {
+    detach();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const boundedRelease = Promise.race([
+      releaseOnce().catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SIGNAL_REVOKE_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+    void boundedRelease.finally(() => {
+      if (timer) {
+        clearTimeout(timer);
+      }
+      signalHooks.Reraise(signal);
+    });
+  };
+
+  const onSigint = (): void => handleSignal('SIGINT');
+  const onSigterm = (): void => handleSignal('SIGTERM');
+
+  signalHooks.On('SIGINT', onSigint);
+  signalHooks.On('SIGTERM', onSigterm);
+
+  try {
+    return await run();
+  } finally {
+    detach();
+    await releaseOnce();
+  }
 }
 
 /** Result returned by {@link AcquirePostgreSQLRlsBypassSchemaCreate}. */
@@ -326,17 +406,32 @@ export async function AcquirePostgreSQLRlsBypassSchemaCreate(
   const delimiter = BuildSafeDollarDelimiter('mj_rls_bypass_create', escapedSchema);
 
   if (options.CreateSchemaIfMissing) {
-    const createSchemaSql = [
+    const bootstrapSql = [
       `DO ${delimiter}`,
       `BEGIN`,
-      `  EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I', '${escapedSchema}');`,
-      `EXCEPTION WHEN insufficient_privilege THEN NULL;`,
+      `  BEGIN`,
+      `    EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I', '${escapedSchema}');`,
+      `  EXCEPTION WHEN insufficient_privilege THEN NULL;`,
+      `  END;`,
+      `  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${PG_RLS_BYPASS_ROLE}') THEN`,
+      `    BEGIN`,
+      `      CREATE ROLE ${PG_RLS_BYPASS_ROLE} NOLOGIN;`,
+      `    EXCEPTION WHEN insufficient_privilege OR duplicate_object THEN NULL;`,
+      `    END;`,
+      `  END IF;`,
+      `  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${PG_RLS_BYPASS_ROLE}')`,
+      `     AND NOT pg_catalog.pg_has_role(current_user, '${PG_RLS_BYPASS_ROLE}', 'MEMBER') THEN`,
+      `    BEGIN`,
+      `      EXECUTE format('GRANT %I TO %I', '${PG_RLS_BYPASS_ROLE}', current_user);`,
+      `    EXCEPTION WHEN insufficient_privilege OR feature_not_supported THEN NULL;`,
+      `    END;`,
+      `  END IF;`,
       `END ${delimiter};`,
     ].join('\n');
     try {
-      await executor.ExecuteSQL(createSchemaSql);
+      await executor.ExecuteSQL(bootstrapSql);
     } catch {
-      // Leave schema creation errors to the migration runner itself.
+      // Leave schema and role creation errors to the migration runner itself.
     }
   }
 
@@ -428,7 +523,8 @@ export async function WithPostgreSQLAppSchemaRlsBypassCreate<T>(
   schemaName: string,
   provider: DatabaseProviderBase,
   run: () => Promise<T>,
-  onWarn?: (message: string) => void
+  onWarn?: (message: string) => void,
+  options: WithPostgreSQLAppSchemaRlsBypassCreateOptions = {}
 ): Promise<T> {
   if (provider.Dialect.PlatformKey !== 'postgresql') {
     return await run();
@@ -449,16 +545,24 @@ export async function WithPostgreSQLAppSchemaRlsBypassCreate<T>(
     onWarn?.(acquired.Warning);
   }
 
-  try {
+  if (!acquired.Granted) {
     return await run();
-  } finally {
-    if (acquired.Granted) {
-      const released = await ReleasePostgreSQLRlsBypassSchemaCreate(acquired.CanonicalSchema, executor);
-      if (released.Warning) {
-        onWarn?.(released.Warning);
-      }
-    }
   }
+
+  let releasePromise: Promise<void> | undefined;
+  const releaseOnce = (): Promise<void> => {
+    if (!releasePromise) {
+      releasePromise = (async () => {
+        const released = await ReleasePostgreSQLRlsBypassSchemaCreate(acquired.CanonicalSchema, executor);
+        if (released.Warning) {
+          onWarn?.(released.Warning);
+        }
+      })();
+    }
+    return releasePromise;
+  };
+
+  return await RunWithTemporaryGrantSignalCleanup(run, releaseOnce, options.SignalHooks);
 }
 
 /**

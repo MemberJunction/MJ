@@ -149,4 +149,63 @@ describe('RunWithPostgreSQLMigrationRlsBypassCreate', () => {
     expect(warnings[0]).toContain('transient connect failure');
     expect(openConn).toHaveBeenCalledTimes(1);
   });
+
+  it('revokes temporary CREATE and reraises on SIGINT or SIGTERM during migration', async () => {
+    const revokeSql: string[] = [];
+    let connCount = 0;
+    const openConn = vi.fn(async () => {
+      const id = ++connCount;
+      return {
+        dialect: 'postgres',
+        database: 'mj_test',
+        query: vi.fn(async (sql: string) => {
+          if (id === 2) revokeSql.push(sql);
+          if (id === 1 && sql.includes('has_schema_privilege')) return [{ HasCreate: false }];
+          return [];
+        }),
+        stream: vi.fn(),
+        close: vi.fn(async () => {}),
+      } as unknown as QueryRunner;
+    });
+
+    const listeners = new Map<'SIGINT' | 'SIGTERM', () => void>();
+    const reraised: Array<'SIGINT' | 'SIGTERM'> = [];
+    const signalHooks = {
+      On: (sig: 'SIGINT' | 'SIGTERM', fn: () => void) => {
+        listeners.set(sig, fn);
+      },
+      Off: (sig: 'SIGINT' | 'SIGTERM', fn: () => void) => {
+        if (listeners.get(sig) === fn) listeners.delete(sig);
+      },
+      Reraise: (sig: 'SIGINT' | 'SIGTERM') => {
+        reraised.push(sig);
+      },
+    };
+
+    let finishMigration!: () => void;
+    const runPromise = RunWithPostgreSQLMigrationRlsBypassCreate(
+      makePgConfig('postgresql'),
+      '__mj',
+      () =>
+        new Promise<string>((resolve) => {
+          finishMigration = () => resolve('done');
+        }),
+      { OpenConnectionFn: openConn, SignalHooks: signalHooks }
+    );
+
+    await vi.waitFor(() => expect(listeners.has('SIGTERM')).toBe(true));
+    expect(listeners.has('SIGINT')).toBe(true);
+    listeners.get('SIGTERM')!();
+    await vi.waitFor(() => expect(reraised).toEqual(['SIGTERM']));
+
+    expect(listeners.size).toBe(0);
+    expect(openConn).toHaveBeenCalledTimes(2);
+    expect(revokeSql).toHaveLength(1);
+    expect(revokeSql[0]).toContain('REVOKE CREATE ON SCHEMA');
+
+    // Settling the migration afterward must not open a third connection or double-revoke
+    finishMigration();
+    await runPromise;
+    expect(openConn).toHaveBeenCalledTimes(2);
+  });
 });

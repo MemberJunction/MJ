@@ -6,7 +6,9 @@
 import {
   AcquirePostgreSQLRlsBypassSchemaCreate,
   ReleasePostgreSQLRlsBypassSchemaCreate,
+  RunWithTemporaryGrantSignalCleanup,
   type PostgreSQLSchemaQueryExecutor,
+  type ProcessSignalHooks,
 } from '@memberjunction/open-app-engine';
 import { OpenConnection, type DbConnectionParams, type QueryRunner } from '../baseline/connection.js';
 import type { MJConfig } from '../config.js';
@@ -14,6 +16,7 @@ import type { MJConfig } from '../config.js';
 export interface MigrationRlsBypassCreateOptions {
   OnWarn?: (message: string) => void;
   OpenConnectionFn?: (params: DbConnectionParams) => Promise<QueryRunner>;
+  SignalHooks?: ProcessSignalHooks;
 }
 
 function buildPgParams(config: MJConfig): DbConnectionParams {
@@ -78,21 +81,29 @@ export async function RunWithPostgreSQLMigrationRlsBypassCreate<T>(
     options.OnWarn?.(`Could not prepare temporary mj_rls_bypass CREATE grant on schema '${schemaName}': ${message}`);
   }
 
-  try {
+  if (!granted) {
     return await run();
-  } finally {
-    if (granted) {
-      try {
-        const released = await withShortLivedExecutor(openFn, params, (executor) =>
-          ReleasePostgreSQLRlsBypassSchemaCreate(canonicalSchema, executor)
-        );
-        if (released.Warning) {
-          options.OnWarn?.(released.Warning);
-        }
-      } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : String(error);
-        options.OnWarn?.(`Could not revoke temporary mj_rls_bypass CREATE grant on schema '${canonicalSchema}': ${message}`);
-      }
-    }
   }
+
+  let releasePromise: Promise<void> | undefined;
+  const releaseOnce = (): Promise<void> => {
+    if (!releasePromise) {
+      releasePromise = (async () => {
+        try {
+          const released = await withShortLivedExecutor(openFn, params, (executor) =>
+            ReleasePostgreSQLRlsBypassSchemaCreate(canonicalSchema, executor)
+          );
+          if (released.Warning) {
+            options.OnWarn?.(released.Warning);
+          }
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : String(error);
+          options.OnWarn?.(`Could not revoke temporary mj_rls_bypass CREATE grant on schema '${canonicalSchema}': ${message}`);
+        }
+      })();
+    }
+    return releasePromise;
+  };
+
+  return await RunWithTemporaryGrantSignalCleanup(run, releaseOnce, options.SignalHooks);
 }
