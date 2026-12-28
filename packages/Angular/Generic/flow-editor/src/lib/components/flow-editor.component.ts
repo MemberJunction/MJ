@@ -19,25 +19,31 @@ import {
   FlowBeforeContextMenuEventArgs, FlowAfterContextMenuActionEventArgs,
   FlowToolbarAlign, FlowToolbarVisibility,
 } from '../interfaces/flow-types';
+import {
+  BuildDiagramObstacleRects,
+  ComputeCanvasClickPlacement,
+  ComputeDiagramRoutes,
+  DEFAULT_DIAGRAM_NODE_SEPARATION,
+  DiagramIdMap,
+  DiagramIdSet,
+  DiagramIdsEqual,
+  EstimateDiagramEdgeLabelSize,
+  NormalizeNodePortsForDirection,
+  type DiagramEdge,
+  type DiagramNode,
+} from '@memberjunction/diagram-core';
 import { FlowStateService } from '../services/flow-state.service';
 import { FlowLayoutService } from '../services/flow-layout.service';
-import { EstimateEdgeLabelSize } from '../services/flow-layout.util';
 import {
   CreateObstacleAvoidingOrthogonalBuilder,
   FLOW_ORTHOGONAL_CONNECTION_TYPE,
   FlowObstacleRegistryService,
 } from '../services/orthogonal-connection-builder.service';
 import {
-  ComputeObstacleAvoidingOrthogonalRoute,
-  type FlowObstacleRect,
-  type OrthogonalSide,
-} from '../services/orthogonal-router.util';
-import {
   ComputeCappedFitViewport,
   FlowViewportStore,
   MAX_FIT_SCALE,
 } from '../services/flow-viewport.util';
-import { UUIDsEqual, UUIDMap, UUIDSet, FilterByUUIDs, ExcludeByUUIDs, IndexByUUID } from '@memberjunction/global';
 
 /**
  * Generic, entity-agnostic visual flow editor component.
@@ -276,18 +282,22 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
     private obstacleRegistry?: FlowObstacleRegistryService
   ) {}
 
+  /** Fallback node footprint (px) used for flow-editor obstacle geometry prior to DOM measurement. */
+  private static readonly FALLBACK_OBSTACLE_WIDTH = 232;
+  /** Fallback node height (px) used for flow-editor obstacle geometry prior to DOM measurement. */
+  private static readonly FALLBACK_OBSTACLE_HEIGHT = 96;
+
   private syncObstacleRects(): void {
     if (!this.obstacleRegistry) return;
-    const rects: FlowObstacleRect[] = this._nodes.map((node) => {
-      const measured = this.measuredSizes.get(node.ID);
-      return {
+    const rects = BuildDiagramObstacleRects(
+      this._nodes.map((node) => ({
         ID: node.ID,
-        X: node.Position.X,
-        Y: node.Position.Y,
-        Width: measured?.Width ?? node.Size?.Width ?? 232,
-        Height: measured?.Height ?? node.Size?.Height ?? 96,
-      };
-    });
+        Position: node.Position,
+        Size: { Width: node.Size?.Width ?? 0, Height: node.Size?.Height ?? 0 },
+      })),
+      { Get: (id) => this.measuredSizes.get(id) },
+      { Width: FlowEditorComponent.FALLBACK_OBSTACLE_WIDTH, Height: FlowEditorComponent.FALLBACK_OBSTACLE_HEIGHT },
+    );
     this.obstacleRegistry.SetObstacles(rects);
     this.recomputeLabelPositions();
   }
@@ -358,57 +368,64 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
 
   private recomputeLabelPositions(): void {
     this.labelPositions.clear();
-    if (this.RoutingStyle !== 'orthogonal' || !this.obstacleRegistry || this._connections.length === 0) return;
-    const obstacles = this.obstacleRegistry.GetObstacles();
-    if (obstacles.length === 0) return;
+    if (this.RoutingStyle !== 'orthogonal' || !this.obstacleRegistry) return;
 
-    const nodeByID = IndexByUUID(this._nodes);
-    const rectByID = new UUIDMap<FlowObstacleRect>();
-    for (const r of obstacles) rectByID.Set(r.ID, r);
+    const labeledConnections = this._connections.filter((conn) => Boolean(conn.Label));
+    if (labeledConnections.length === 0) return;
 
-    const portSideByNode = new UUIDMap<UUIDMap<OrthogonalSide>>();
-    for (const node of this._nodes) {
-      const sideMap = new UUIDMap<OrthogonalSide>();
-      for (const port of node.Ports) {
-        if (port.Side) sideMap.Set(port.ID, port.Side);
+    const fallbackSize = {
+      Width: FlowEditorComponent.FALLBACK_OBSTACLE_WIDTH,
+      Height: FlowEditorComponent.FALLBACK_OBSTACLE_HEIGHT,
+    };
+    const diagramNodes: DiagramNode[] = this._nodes.map((node) => ({
+      ID: node.ID,
+      Kind: 'process',
+      Label: node.Label,
+      Position: { X: node.Position.X, Y: node.Position.Y },
+      Size: { Width: node.Size?.Width ?? 0, Height: node.Size?.Height ?? 0 },
+      Ports: node.Ports.map((p) => ({
+        ID: p.ID,
+        Direction: p.Direction,
+        Side: p.Side ?? 'auto',
+        Multiple: p.Multiple,
+        Disabled: p.Disabled,
+        Label: p.Label,
+      })),
+    }));
+    const diagramEdges: DiagramEdge[] = labeledConnections.map((conn) => ({
+      ID: conn.ID,
+      SourceNodeID: conn.SourceNodeID,
+      SourcePortID: conn.SourcePortID,
+      TargetNodeID: conn.TargetNodeID,
+      TargetPortID: conn.TargetPortID,
+      Label: conn.Label,
+      Routing: 'orthogonal',
+    }));
+
+    const routes = ComputeDiagramRoutes(
+      {
+        Nodes: diagramNodes,
+        Edges: diagramEdges,
+        Direction: this.AutoLayoutDirection,
+        DefaultRouting: 'orthogonal',
+      },
+      {
+        Cache: this.obstacleRegistry.GetRouteCache(),
+        MeasuredSizes: { Get: (id) => this.measuredSizes.get(id) },
+        FallbackNodeSize: fallbackSize,
+        DefaultDirection: this.AutoLayoutDirection,
+        DefaultRouting: 'orthogonal',
+        EstimateLabelSize: EstimateDiagramEdgeLabelSize,
+        // Match FlowNodeComponent's omitted-side defaults (input -> top, output -> bottom)
+        OmittedSideDefaults: { Input: 'top', Output: 'bottom' },
+      },
+    );
+
+    for (const conn of labeledConnections) {
+      const routed = routes.Get(conn.ID);
+      if (routed) {
+        this.labelPositions.set(conn.ID, routed.LabelPosition);
       }
-      portSideByNode.Set(node.ID, sideMap);
-    }
-
-    for (const conn of this._connections) {
-      if (!conn.Label) continue;
-      const srcNode = nodeByID.Get(conn.SourceNodeID);
-      const tgtNode = nodeByID.Get(conn.TargetNodeID);
-      const srcRect = srcNode ? rectByID.Get(srcNode.ID) : undefined;
-      const tgtRect = tgtNode ? rectByID.Get(tgtNode.ID) : undefined;
-      if (!srcNode || !tgtNode || !srcRect || !tgtRect) continue;
-
-      const srcSide: OrthogonalSide = portSideByNode.Get(srcNode.ID)?.Get(conn.SourcePortID)
-        ?? (this.AutoLayoutDirection === 'horizontal' ? 'right' : 'bottom');
-      const tgtSide: OrthogonalSide = portSideByNode.Get(tgtNode.ID)?.Get(conn.TargetPortID)
-        ?? (this.AutoLayoutDirection === 'horizontal' ? 'left' : 'top');
-      const sourcePt = this.portPoint(srcRect, srcSide);
-      const targetPt = this.portPoint(tgtRect, tgtSide);
-
-      const routed = ComputeObstacleAvoidingOrthogonalRoute({
-        Source: sourcePt,
-        SourceSide: srcSide,
-        Target: targetPt,
-        TargetSide: tgtSide,
-        Obstacles: obstacles,
-        LabelWidth: EstimateEdgeLabelSize(conn.Label).Width,
-      });
-      this.labelPositions.set(conn.ID, routed.LabelPosition);
-    }
-  }
-
-  private portPoint(rect: FlowObstacleRect, side: OrthogonalSide): { X: number; Y: number } {
-    switch (side) {
-      case 'left': return { X: rect.X, Y: rect.Y + rect.Height / 2 };
-      case 'right': return { X: rect.X + rect.Width, Y: rect.Y + rect.Height / 2 };
-      case 'top': return { X: rect.X + rect.Width / 2, Y: rect.Y };
-      case 'bottom': return { X: rect.X + rect.Width / 2, Y: rect.Y + rect.Height };
-      default: return { X: rect.X + rect.Width / 2, Y: rect.Y + rect.Height / 2 };
     }
   }
 
@@ -512,19 +529,29 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
     }
   }
 
-  /** Run auto-layout using dagre and align node port sides to the active flow direction. */
+  /** Run auto-layout using dagre and align unlocked node port sides to the active flow direction. */
   AutoArrange(direction?: FlowLayoutDirection): void {
     const dir = direction ?? this.AutoLayoutDirection;
     this.AutoLayoutDirection = dir;
     this.pushUndoState();
     this.syncPortSidesToDirection(dir);
-    const result = this.layoutService.CalculateLayout(this.Nodes, this.Connections, dir, {
+
+    const movableNodes = this.Nodes.filter((node) => !node.Locked);
+    const lockedNodes = this.Nodes.filter((node) => node.Locked);
+    const movableIds = new DiagramIdSet(movableNodes.map((n) => n.ID));
+    const movableConnections = this.Connections.filter(
+      (c) => movableIds.Has(c.SourceNodeID) && movableIds.Has(c.TargetNodeID),
+    );
+    const result = this.layoutService.CalculateLayout(movableNodes, movableConnections, dir, {
       Get: (id) => this.measuredSizes.get(id),
     });
+
+    const shiftY = this.computeLockedNodeClearanceShiftY(movableNodes, lockedNodes, result.Positions);
     for (const node of this.Nodes) {
+      if (node.Locked) continue;
       const newPos = result.Positions.get(node.ID);
       if (newPos) {
-        node.Position = { ...newPos };
+        node.Position = { X: newPos.X, Y: newPos.Y + shiftY };
       }
     }
     this.syncObstacleRects();
@@ -533,17 +560,64 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
     setTimeout(() => this.ZoomToFit(), 100);
   }
 
-  /** Aligns input/output port sides with LR ('left'/'right') or TB ('top'/'bottom') layout direction. */
+  private computeLockedNodeClearanceShiftY(
+    movableNodes: readonly FlowNode[],
+    lockedNodes: readonly FlowNode[],
+    positions: ReadonlyMap<string, FlowPosition>,
+  ): number {
+    if (lockedNodes.length === 0 || movableNodes.length === 0) return 0;
+    const sizeOf = (n: FlowNode): { Width: number; Height: number } => {
+      const m = this.measuredSizes.get(n.ID);
+      return {
+        Width: m?.Width ?? (n.Size?.Width || FlowEditorComponent.FALLBACK_OBSTACLE_WIDTH),
+        Height: m?.Height ?? (n.Size?.Height || FlowEditorComponent.FALLBACK_OBSTACLE_HEIGHT),
+      };
+    };
+    const gap = 12;
+    let overlaps = false;
+    for (const m of movableNodes) {
+      const pos = positions.get(m.ID);
+      if (!pos) continue;
+      const ms = sizeOf(m);
+      for (const l of lockedNodes) {
+        const ls = sizeOf(l);
+        if (
+          pos.X < l.Position.X + ls.Width + gap &&
+          pos.X + ms.Width + gap > l.Position.X &&
+          pos.Y < l.Position.Y + ls.Height + gap &&
+          pos.Y + ms.Height + gap > l.Position.Y
+        ) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (overlaps) break;
+    }
+    if (!overlaps) return 0;
+
+    let maxLockedBottom = Number.NEGATIVE_INFINITY;
+    let minMovableTop = Number.POSITIVE_INFINITY;
+    for (const l of lockedNodes) {
+      maxLockedBottom = Math.max(maxLockedBottom, l.Position.Y + sizeOf(l).Height);
+    }
+    for (const m of movableNodes) {
+      const pos = positions.get(m.ID);
+      if (pos) minMovableTop = Math.min(minMovableTop, pos.Y);
+    }
+    if (!Number.isFinite(maxLockedBottom) || !Number.isFinite(minMovableTop)) return 0;
+    return Math.round(maxLockedBottom + DEFAULT_DIAGRAM_NODE_SEPARATION - minMovableTop);
+  }
+
+  /** Aligns input/output port sides with LR ('left'/'right') or TB ('top'/'bottom') layout direction, preserving locked nodes. */
   private syncPortSidesToDirection(dir: FlowLayoutDirection): void {
-    const inputSide = dir === 'horizontal' ? 'left' : 'top';
-    const outputSide = dir === 'horizontal' ? 'right' : 'bottom';
-    this.Nodes = this.Nodes.map(node => ({
-      ...node,
-      Ports: node.Ports.map(port => ({
-        ...port,
-        Side: port.Direction === 'input' ? inputSide : outputSide
-      }))
-    }));
+    this.Nodes = this.Nodes.map((node) =>
+      node.Locked
+        ? node
+        : {
+            ...node,
+            Ports: NormalizeNodePortsForDirection(node.Ports, dir),
+          },
+    );
   }
 
   /** Center the canvas on a specific node */
@@ -554,7 +628,7 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
   /** Programmatically select a node */
   SelectNode(nodeId: string): void {
     this.fFlow?.select([nodeId], []);
-    const node = this.Nodes.find(n => UUIDsEqual(n.ID, nodeId)) ?? null;
+    const node = this.Nodes.find(n => DiagramIdsEqual(n.ID, nodeId)) ?? null;
     this.NodeSelected.emit(node);
   }
 
@@ -569,7 +643,7 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
 
   /** Update a node's visual status */
   SetNodeStatus(nodeId: string, status: FlowNode['Status'], message?: string): void {
-    const node = this.Nodes.find(n => UUIDsEqual(n.ID, nodeId));
+    const node = this.Nodes.find(n => DiagramIdsEqual(n.ID, nodeId));
     if (node) {
       node.Status = status;
       node.StatusMessage = message;
@@ -580,7 +654,7 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
   /** Update a node's visual properties and push a new object reference so
    *  OnPush child components (FlowNodeComponent) detect the change. */
   UpdateNode(nodeId: string, changes: Partial<Pick<FlowNode, 'Label' | 'Subtitle' | 'Icon' | 'Status' | 'StatusMessage' | 'IsStartNode' | 'Badges' | 'Data'>>): void {
-    const idx = this.Nodes.findIndex(n => UUIDsEqual(n.ID, nodeId));
+    const idx = this.Nodes.findIndex(n => DiagramIdsEqual(n.ID, nodeId));
     if (idx === -1) return;
     // Create a new object reference so the OnPush FlowNodeComponent picks up the change
     this.Nodes[idx] = { ...this.Nodes[idx], ...changes };
@@ -589,7 +663,7 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
 
   /** Update a connection's visual properties in-place (label, color, style, etc.) */
   UpdateConnection(connId: string, changes: Partial<Pick<FlowConnection, 'Label' | 'LabelIcon' | 'LabelIconColor' | 'LabelDetail' | 'Color' | 'StrokeWidth' | 'Style' | 'Animated'>>): void {
-    const conn = this.Connections.find(c => UUIDsEqual(c.ID, connId));
+    const conn = this.Connections.find(c => DiagramIdsEqual(c.ID, connId));
     if (!conn) return;
     Object.assign(conn, changes);
     this.cdr.detectChanges();
@@ -599,7 +673,7 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
   HighlightPath(nodeIds: string[]): void {
     // First index of each ID (same answer as findIndex), built once so the node and connection
     // passes are linear rather than nodes x path and connections x path.
-    const pathIndex = new UUIDMap<number>();
+    const pathIndex = new DiagramIdMap<number>();
     nodeIds.forEach((id, i) => {
       if (!pathIndex.Has(id)) pathIndex.Set(id, i);
     });
@@ -748,7 +822,7 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
 
     // Prevent duplicate connections
     const exists = this.Connections.some(
-      c => UUIDsEqual(c.SourcePortID, sourcePortID) && UUIDsEqual(c.TargetPortID, targetPortID)
+      c => DiagramIdsEqual(c.SourcePortID, sourcePortID) && DiagramIdsEqual(c.TargetPortID, targetPortID)
     );
     if (exists) return;
 
@@ -764,7 +838,7 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
   protected onReassignConnection(event: FReassignConnectionEvent): void {
     if (this.ReadOnly) return;
 
-    const conn = this.Connections.find(c => UUIDsEqual(c.ID, event.connectionId));
+    const conn = this.Connections.find(c => DiagramIdsEqual(c.ID, event.connectionId));
     if (!conn) return;
 
     // If dropped on empty space (no new target/source), discard the reassignment
@@ -795,13 +869,13 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
     }
 
     // Prevent self-connections
-    if (newSourceNodeID === newTargetNodeID) return;
+    if (DiagramIdsEqual(newSourceNodeID, newTargetNodeID)) return;
 
     // Prevent duplicates
     const duplicate = this.Connections.some(
-      c => !UUIDsEqual(c.ID, conn.ID) &&
-           UUIDsEqual(c.SourcePortID, newSourcePortID) &&
-           UUIDsEqual(c.TargetPortID, newTargetPortID)
+      c => !DiagramIdsEqual(c.ID, conn.ID) &&
+           DiagramIdsEqual(c.SourcePortID, newSourcePortID) &&
+           DiagramIdsEqual(c.TargetPortID, newTargetPortID)
     );
     if (duplicate) return;
 
@@ -872,12 +946,16 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
    */
   private nextClickDropPosition(): FlowPosition {
     const rect = this.canvasArea?.nativeElement.getBoundingClientRect();
-    const scale = this.canvasScale || 1;
-    const centerX = ((rect?.width ?? 800) / 2 - this.canvasPosition.x) / scale;
-    const centerY = ((rect?.height ?? 600) / 2 - this.canvasPosition.y) / scale;
-
-    const step = (this.clickPlacementIndex++ % FlowEditorComponent.CLICK_CASCADE_STEPS) * FlowEditorComponent.CLICK_CASCADE_OFFSET;
-    return { X: Math.round(centerX + step), Y: Math.round(centerY + step) };
+    return ComputeCanvasClickPlacement(
+      { X: this.canvasPosition.x, Y: this.canvasPosition.y, Scale: this.canvasScale || 1 },
+      rect?.width ?? 800,
+      rect?.height ?? 600,
+      0,
+      0,
+      this.clickPlacementIndex++,
+      FlowEditorComponent.CLICK_CASCADE_OFFSET,
+      FlowEditorComponent.CLICK_CASCADE_STEPS,
+    );
   }
 
   /** Selection changed in Foblex */
@@ -903,11 +981,11 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
     // that consumers clear their node state before the connection event opens
     // the connection properties panel.
     if (this.selectedNodeIDs.length === 1) {
-      const node = this.Nodes.find(n => UUIDsEqual(n.ID, this.selectedNodeIDs[0]));
+      const node = this.Nodes.find(n => DiagramIdsEqual(n.ID, this.selectedNodeIDs[0]));
       this.ConnectionSelected.emit(null);
       this.NodeSelected.emit(node ?? null);
     } else if (this.selectedConnectionIDs.length === 1) {
-      const conn = this.Connections.find(c => UUIDsEqual(c.ID, this.selectedConnectionIDs[0]));
+      const conn = this.Connections.find(c => DiagramIdsEqual(c.ID, this.selectedConnectionIDs[0]));
       this.NodeSelected.emit(null);
       this.ConnectionSelected.emit(conn ?? null);
     } else if (this.selectedNodeIDs.length === 0 && this.selectedConnectionIDs.length === 0) {
@@ -921,10 +999,13 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
     if (this.ReadOnly || !event.fNodes || event.fNodes.length === 0) return;
     this.pushUndoState();
 
-    const nodesByID = IndexByUUID(this.Nodes);
+    const nodesByID = new DiagramIdMap<FlowNode>();
+    for (const node of this.Nodes) {
+      nodesByID.Set(node.ID, node);
+    }
     for (const moved of event.fNodes) {
       const node = nodesByID.Get(moved.id);
-      if (node) {
+      if (node && !node.Locked) {
         const oldPosition = { ...node.Position };
         node.Position = { X: moved.position.x, Y: moved.position.y };
         this.NodeMoved.emit({
@@ -1077,17 +1158,17 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private removeNodeById(nodeId: string): void {
-    const node = this.Nodes.find(n => UUIDsEqual(n.ID, nodeId));
+    const node = this.Nodes.find(n => DiagramIdsEqual(n.ID, nodeId));
     if (!node) return;
 
-    this.Nodes = this.Nodes.filter(n => !UUIDsEqual(n.ID, nodeId));
+    this.Nodes = this.Nodes.filter(n => !DiagramIdsEqual(n.ID, nodeId));
 
     /* Remove connections attached to this node */
     const orphaned = this.Connections.filter(
-      c => UUIDsEqual(c.SourceNodeID, nodeId) || UUIDsEqual(c.TargetNodeID, nodeId)
+      c => DiagramIdsEqual(c.SourceNodeID, nodeId) || DiagramIdsEqual(c.TargetNodeID, nodeId)
     );
     this.Connections = this.Connections.filter(
-      c => !UUIDsEqual(c.SourceNodeID, nodeId) && !UUIDsEqual(c.TargetNodeID, nodeId)
+      c => !DiagramIdsEqual(c.SourceNodeID, nodeId) && !DiagramIdsEqual(c.TargetNodeID, nodeId)
     );
     for (const conn of orphaned) {
       this.ConnectionRemoved.emit(conn);
@@ -1099,10 +1180,10 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private removeConnectionById(connId: string): void {
-    const conn = this.Connections.find(c => UUIDsEqual(c.ID, connId));
+    const conn = this.Connections.find(c => DiagramIdsEqual(c.ID, connId));
     if (!conn) return;
 
-    this.Connections = this.Connections.filter(c => !UUIDsEqual(c.ID, connId));
+    this.Connections = this.Connections.filter(c => !DiagramIdsEqual(c.ID, connId));
     this.ConnectionRemoved.emit(conn);
     this.ConnectionsChanged.emit(this.Connections);
     this.cdr.detectChanges();
@@ -1200,14 +1281,14 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
   private findNodeByPortId(portId: string): string | null {
     for (const node of this.Nodes) {
       for (const port of node.Ports) {
-        if (UUIDsEqual(port.ID, portId)) {
+        if (DiagramIdsEqual(port.ID, portId)) {
           return node.ID;
         }
       }
     }
     // When fConnectOnNode is enabled, Foblex may send the node ID itself
     // instead of a port ID. Check for a direct node ID match as fallback.
-    const directMatch = this.Nodes.find(n => UUIDsEqual(n.ID, portId));
+    const directMatch = this.Nodes.find(n => DiagramIdsEqual(n.ID, portId));
     if (directMatch) {
       return directMatch.ID;
     }
@@ -1219,11 +1300,11 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
    * This resolves the raw ID to the correct port ID for the given direction.
    */
   private resolvePortId(rawId: string, nodeId: string, direction: 'input' | 'output'): string {
-    const node = this.Nodes.find(n => UUIDsEqual(n.ID, nodeId));
+    const node = this.Nodes.find(n => DiagramIdsEqual(n.ID, nodeId));
     if (!node) return rawId;
 
     // If the rawId already matches a port on this node, use it as-is
-    const exactPort = node.Ports.find(p => UUIDsEqual(p.ID, rawId));
+    const exactPort = node.Ports.find(p => DiagramIdsEqual(p.ID, rawId));
     if (exactPort) return rawId;
 
     // Otherwise, find the first port matching the expected direction
@@ -1256,18 +1337,18 @@ export class FlowEditorComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private removeSelectedItems(): void {
-    // Remove selected connections
-    const selectedConnections = new UUIDSet(this.selectedConnectionIDs);
-    const removedConnections = FilterByUUIDs(this.Connections, selectedConnections);
-    this.Connections = ExcludeByUUIDs(this.Connections, selectedConnections);
+    // Remove selected connections (case-insensitive for RFC-4122 UUIDs, exact for opaque IDs)
+    const selectedConnections = new DiagramIdSet(this.selectedConnectionIDs);
+    const removedConnections = this.Connections.filter(c => selectedConnections.Has(c.ID));
+    this.Connections = this.Connections.filter(c => !selectedConnections.Has(c.ID));
     for (const conn of removedConnections) {
       this.ConnectionRemoved.emit(conn);
     }
 
     // Remove selected nodes and their connections
-    const deletedNodeIDs = new UUIDSet(this.selectedNodeIDs);
-    const removedNodes = FilterByUUIDs(this.Nodes, deletedNodeIDs);
-    this.Nodes = ExcludeByUUIDs(this.Nodes, deletedNodeIDs);
+    const deletedNodeIDs = new DiagramIdSet(this.selectedNodeIDs);
+    const removedNodes = this.Nodes.filter(n => deletedNodeIDs.Has(n.ID));
+    this.Nodes = this.Nodes.filter(n => !deletedNodeIDs.Has(n.ID));
 
     // Also remove connections attached to deleted nodes
     const orphanedConnections = this.Connections.filter(
