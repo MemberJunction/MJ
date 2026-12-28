@@ -97,12 +97,10 @@ export class AgentSubAgentExecutionHelper {
     ): ChatMessage[] {
         let messages: ChatMessage[] = [];
 
-        // A row's MessageMode / MaxMessages apply to every dispatch of the pair, child-style included.
-        // Astra R13-H5: Resolve relationship and effective sub-agent properties strictly from executing provider's catalog.
+        // A row's MessageMode / MaxMessages apply to every dispatch of the pair, child-style included (Astra R13-H5: provider-scoped catalog).
         const effectiveProvider = params.provider ?? ctx.ProviderToUse ?? ctx.ActiveProvider;
         const catalog = GetProviderScopedAIEngine(effectiveProvider, params.contextUser);
         const relationship = FindActiveAgentRelationship(params.agent.ID, subAgent.ID, catalog);
-
         const effectiveSubProps = SafeResolveEffectiveAgentProperties(subAgent, false, effectiveProvider, params.contextUser);
         const messageMode = relationship?.MessageMode || effectiveSubProps?.MessageMode || subAgent.MessageMode || 'None';
         const maxMessages = relationship?.MaxMessages ?? effectiveSubProps?.MaxMessages ?? subAgent.MaxMessages ?? null;
@@ -432,10 +430,7 @@ export class AgentSubAgentExecutionHelper {
         const isDirectChild = subAgent.ParentID != null && UUIDsEqual(subAgent.ParentID, params.agent.ID);
         if (!isDirectChild) {
             const relationship = (catalogEngine.AgentRelationships ?? []).find(
-                (r) =>
-                    UUIDsEqual(r.AgentID, params.agent.ID) &&
-                    UUIDsEqual(r.SubAgentID, subAgent.ID) &&
-                    r.Status === 'Active'
+                (r) => UUIDsEqual(r.AgentID, params.agent.ID) && UUIDsEqual(r.SubAgentID, subAgent.ID) && r.Status === 'Active'
             );
             if (relationship?.ConfigurationPresetID) {
                 const presets = catalogEngine.GetAgentConfigurationPresets?.(subAgent.ID, false) ?? [];
