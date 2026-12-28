@@ -9,7 +9,7 @@
  */
 import { ExportDiagramToJson, ExportDiagramToMermaid, ExportDiagramToSvg, type DiagramSvgExportOptions } from '../export.js';
 import { DiagramDocumentStore } from '../history.js';
-import { CanonicalDiagramKey, CloneDiagramValue, CreateDiagramId, DiagramIdMap, DiagramIdSet } from '../ids.js';
+import { CanonicalDiagramKey, CloneDiagramValue, CreateDiagramId, DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from '../ids.js';
 import {
     AlignDiagramNodes,
     AutoLayoutDiagramDocument,
@@ -1028,7 +1028,7 @@ export class MJDiagramCanvasController {
             OnRequestDropStencil: (stencilKeyOrKind, canvasPoint) => {
                 const stencil =
                     this.options.Stencils.find((s, idx) => GetDiagramStencilKey(s, idx) === stencilKeyOrKind) ??
-                    this.options.Stencils.find((s) => s.ID === stencilKeyOrKind) ??
+                    this.options.Stencils.find((s) => s.ID !== undefined && DiagramIdsEqual(s.ID, stencilKeyOrKind)) ??
                     this.options.Stencils.find((s) => s.Kind === stencilKeyOrKind);
                 if (!stencil) return;
                 this.addNodeFromStencil(stencil, canvasPoint);
