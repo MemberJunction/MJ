@@ -12,6 +12,7 @@ import {
 import {
     ArtifactPermissionEngine,
     MJArtifactEntity,
+    MJArtifactPermissionEntityExtended,
     MJArtifactRenditionEntity,
     MJCollectionArtifactEntity,
     MJCollectionEntity,
@@ -20,6 +21,7 @@ import {
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { UUIDsEqual } from '@memberjunction/global';
 import { MJArtifactEntityServer } from '../custom/MJArtifactEntityServer.server';
+import { MJArtifactPermissionEntityServer } from '../custom/MJArtifactPermissionEntityServer.server';
 import { MJArtifactRenditionEntityServer } from '../custom/MJArtifactRenditionEntityServer.server';
 import { MJCollectionArtifactEntityServer } from '../custom/MJCollectionArtifactEntityServer.server';
 import { MJCollectionEntityServer } from '../custom/MJCollectionEntityServer.server';
@@ -34,11 +36,14 @@ const BOB_READER_ID = '33333333-3333-4333-8333-333333333333';
 const ROLE_HR_ID = '44444444-4444-4444-8444-444444444441';
 const ROLE_PUBLISHER_ID = '44444444-4444-4444-8444-444444444442';
 const ROLE_UI_ID = '44444444-4444-4444-8444-444444444443';
+const ROLE_DEVELOPER_ID = '44444444-4444-4444-8444-444444444444';
 
 const ARTIFACT_SOURCE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
 const ARTIFACT_PUBLISHED_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
+const ARTIFACT_DECOY_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3';
 const VERSION_SOURCE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
 const VERSION_PUBLISHED_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2';
+const VERSION_DECOY_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3';
 const RENDITION_ID = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1';
 const COLLECTION_PARENT_ID = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1';
 const COLLECTION_CHILD_ID = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd2';
@@ -184,7 +189,12 @@ function createRenditionEntity(
         dataPolicyJson?: string | null;
         oldValues?: Partial<
             Record<
-                'ContainsRestrictedData' | 'SourceArtifactVersionID' | 'OutputArtifactVersionID' | 'DataPolicyJSON' | 'FileID',
+                | 'ContainsRestrictedData'
+                | 'SourceArtifactVersionID'
+                | 'OutputArtifactVersionID'
+                | 'DataPolicyJSON'
+                | 'FileID'
+                | 'RequestedByUserID',
                 unknown
             >
         >;
@@ -206,7 +216,8 @@ function createRenditionEntity(
         ['SourceArtifactVersionID', { Name: 'SourceArtifactVersionID', Value: current.SourceArtifactVersionID, OldValue: oldVals.SourceArtifactVersionID }],
         ['OutputArtifactVersionID', { Name: 'OutputArtifactVersionID', Value: current.OutputArtifactVersionID, OldValue: oldVals.OutputArtifactVersionID }],
         ['DataPolicyJSON', { Name: 'DataPolicyJSON', Value: current.DataPolicyJSON, OldValue: oldVals.DataPolicyJSON }],
-        ['FileID', { Name: 'FileID', Value: current.FileID, OldValue: oldVals.FileID }]
+        ['FileID', { Name: 'FileID', Value: current.FileID, OldValue: oldVals.FileID }],
+        ['RequestedByUserID', { Name: 'RequestedByUserID', Value: current.RequestedByUserID, OldValue: oldVals.RequestedByUserID }]
     ]);
 
     Object.defineProperty(entity, '_resultHistory', { value: history, writable: true });
@@ -229,6 +240,38 @@ function createRenditionEntity(
         value: (name: string) => fieldMap.get(name),
         configurable: true
     });
+    return entity;
+}
+
+function createArtifactPermissionEntity(
+    provider: IMetadataProvider,
+    actor: UserInfo,
+    options: {
+        artifactId: string;
+        targetUserId: string;
+        isSaved?: boolean;
+        canRead?: boolean;
+    }
+): MJArtifactPermissionEntityServer {
+    const entity = Object.create(MJArtifactPermissionEntityServer.prototype) as MJArtifactPermissionEntityServer;
+    const history: MJArtifactPermissionEntityServer['ResultHistory'] = [];
+    Object.defineProperty(entity, '_resultHistory', { value: history, writable: true });
+    Object.defineProperty(entity, 'ResultHistory', { get: () => history, configurable: true });
+    Object.defineProperty(entity, 'LatestResult', {
+        get: () => (history.length > 0 ? history[history.length - 1] : null),
+        configurable: true
+    });
+    Object.defineProperty(entity, 'IsSaved', { value: options.isSaved ?? false, writable: true });
+    Object.defineProperty(entity, 'ArtifactID', { value: options.artifactId, writable: true });
+    Object.defineProperty(entity, 'UserID', { value: options.targetUserId, writable: true });
+    Object.defineProperty(entity, 'SharedByUserID', { value: actor.ID, writable: true });
+    Object.defineProperty(entity, 'CanRead', { value: options.canRead ?? true, writable: true });
+    Object.defineProperty(entity, 'CanEdit', { value: false, writable: true });
+    Object.defineProperty(entity, 'CanDelete', { value: false, writable: true });
+    Object.defineProperty(entity, 'CanShare', { value: false, writable: true });
+    Object.defineProperty(entity, 'ContextCurrentUser', { value: actor, writable: true });
+    Object.defineProperty(entity, 'ProviderToUse', { value: provider, configurable: true });
+    Object.defineProperty(entity, 'GetFieldByName', { value: () => null, configurable: true });
     return entity;
 }
 
@@ -571,7 +614,8 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
                     SourceArtifactVersionID: VERSION_SOURCE_ID,
                     OutputArtifactVersionID: null,
                     DataPolicyJSON: SALARY_ONLY_POLICY,
-                    FileID: FILE_ID
+                    FileID: FILE_ID,
+                    RequestedByUserID: restrictedAnalyst.ID
                 }
             });
             expect(await stripAttempt.Save()).toBe(false);
@@ -588,12 +632,422 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
                     SourceArtifactVersionID: VERSION_SOURCE_ID,
                     OutputArtifactVersionID: null,
                     DataPolicyJSON: SALARY_ONLY_POLICY,
-                    FileID: FILE_ID
+                    FileID: FILE_ID,
+                    RequestedByUserID: restrictedAnalyst.ID
                 }
             });
             expect(await statusUpdate.Save()).toBe(true);
             expect(superSaveSpy).toHaveBeenCalledTimes(1);
             expect(runViewSpy).not.toHaveBeenCalled();
+        });
+
+        it('blocks unentitled callers from detaching, re-pointing, or deleting a restricted rendition, keeping follow-up share attempts blocked (F-1)', async () => {
+            const devActor = makeUser(ANALYST_ID, 'dev.owner@icf.example', [
+                { RoleID: ROLE_DEVELOPER_ID, Role: 'Developer' }
+            ]);
+            vi.spyOn(UserCache.Instance, 'UserByID').mockImplementation((id) => {
+                if (UUIDsEqual(id, CLAIRE_HR_ID)) return claireHr;
+                if (UUIDsEqual(id, DIANE_HR_ID)) return dianeHr;
+                if (UUIDsEqual(id, ANALYST_ID)) return devActor;
+                if (UUIDsEqual(id, BOB_READER_ID)) return bobUnentitled;
+                if (UUIDsEqual(id, SYSTEM_USER_ID)) return systemUser;
+                return undefined;
+            });
+
+            interface StoredRendition {
+                ID: string;
+                SourceArtifactVersionID: string;
+                OutputArtifactVersionID: string | null;
+                RequestedByUserID: string;
+                ContainsRestrictedData: boolean;
+                DataPolicyJSON: string | null;
+                FileID: string | null;
+            }
+
+            const makeStatefulHarness = (policyJson: string | null) => {
+                let stored: StoredRendition | null = {
+                    ID: RENDITION_ID,
+                    SourceArtifactVersionID: VERSION_SOURCE_ID,
+                    OutputArtifactVersionID: VERSION_PUBLISHED_ID,
+                    RequestedByUserID: devActor.ID,
+                    ContainsRestrictedData: true,
+                    DataPolicyJSON: policyJson,
+                    FileID: FILE_ID
+                };
+
+                const provider = createMockProvider(async (params) => {
+                    const filter = String(params.ExtraFilter ?? '');
+                    if (params.EntityName === 'MJ: Artifact Versions') {
+                        if (filter.includes(ARTIFACT_SOURCE_ID)) {
+                            return okResult([{ ID: VERSION_SOURCE_ID, ArtifactID: ARTIFACT_SOURCE_ID }]);
+                        }
+                        if (filter.includes(ARTIFACT_PUBLISHED_ID)) {
+                            return okResult([{ ID: VERSION_PUBLISHED_ID, ArtifactID: ARTIFACT_PUBLISHED_ID }]);
+                        }
+                        if (filter.includes(ARTIFACT_DECOY_ID)) {
+                            return okResult([{ ID: VERSION_DECOY_ID, ArtifactID: ARTIFACT_DECOY_ID }]);
+                        }
+                        const matched = [
+                            { ID: VERSION_SOURCE_ID, ArtifactID: ARTIFACT_SOURCE_ID },
+                            { ID: VERSION_PUBLISHED_ID, ArtifactID: ARTIFACT_PUBLISHED_ID },
+                            { ID: VERSION_DECOY_ID, ArtifactID: ARTIFACT_DECOY_ID }
+                        ].filter((v) => filter.includes(v.ID));
+                        return okResult(matched);
+                    }
+                    if (params.EntityName === 'MJ: Artifacts') {
+                        const matched = [
+                            { ID: ARTIFACT_SOURCE_ID, UserID: devActor.ID, DelegateEntityID: null, DelegateRecordID: null },
+                            { ID: ARTIFACT_PUBLISHED_ID, UserID: devActor.ID, DelegateEntityID: null, DelegateRecordID: null },
+                            { ID: ARTIFACT_DECOY_ID, UserID: devActor.ID, DelegateEntityID: null, DelegateRecordID: null }
+                        ].filter((a) => filter.includes(a.ID));
+                        return okResult(matched);
+                    }
+                    if (params.EntityName === 'MJ: Artifact Renditions') {
+                        if (!stored) {
+                            return emptyResult();
+                        }
+                        if (filter.includes(`ID = '${RENDITION_ID}'`)) {
+                            return okResult([stored]);
+                        }
+                        const matchesRestricted = stored.ContainsRestrictedData;
+                        const matchesLink =
+                            filter.includes(stored.SourceArtifactVersionID) ||
+                            (stored.OutputArtifactVersionID !== null && filter.includes(stored.OutputArtifactVersionID));
+                        return matchesRestricted && matchesLink ? okResult([stored]) : emptyResult();
+                    }
+                    return emptyResult();
+                }, allMeta);
+
+                vi.spyOn(MJArtifactRenditionEntity.prototype, 'Save').mockImplementation(async function (this: MJArtifactRenditionEntity) {
+                    stored = {
+                        ID: this.ID,
+                        SourceArtifactVersionID: this.SourceArtifactVersionID,
+                        OutputArtifactVersionID: this.OutputArtifactVersionID,
+                        RequestedByUserID: this.RequestedByUserID,
+                        ContainsRestrictedData: this.ContainsRestrictedData,
+                        DataPolicyJSON: this.DataPolicyJSON,
+                        FileID: this.FileID
+                    };
+                    return true;
+                });
+                vi.spyOn(MJArtifactRenditionEntity.prototype, 'Delete').mockImplementation(async function () {
+                    stored = null;
+                    return true;
+                });
+                vi.spyOn(MJArtifactPermissionEntityExtended.prototype, 'Save').mockResolvedValue(true);
+
+                const loadCurrent = (actor: UserInfo, overrides: Partial<StoredRendition> = {}) => {
+                    if (!stored) {
+                        throw new Error('Expected stored rendition to exist');
+                    }
+                    return createRenditionEntity(provider, actor, {
+                        isSaved: true,
+                        sourceVersionId: overrides.SourceArtifactVersionID ?? stored.SourceArtifactVersionID,
+                        outputVersionId:
+                            'OutputArtifactVersionID' in overrides ? overrides.OutputArtifactVersionID : stored.OutputArtifactVersionID,
+                        fileId: 'FileID' in overrides ? overrides.FileID : stored.FileID,
+                        requestedByUserId: overrides.RequestedByUserID ?? stored.RequestedByUserID,
+                        containsRestrictedData: overrides.ContainsRestrictedData ?? stored.ContainsRestrictedData,
+                        dataPolicyJson: 'DataPolicyJSON' in overrides ? overrides.DataPolicyJSON : stored.DataPolicyJSON,
+                        oldValues: {
+                            ContainsRestrictedData: stored.ContainsRestrictedData,
+                            SourceArtifactVersionID: stored.SourceArtifactVersionID,
+                            OutputArtifactVersionID: stored.OutputArtifactVersionID,
+                            DataPolicyJSON: stored.DataPolicyJSON,
+                            FileID: stored.FileID,
+                            RequestedByUserID: stored.RequestedByUserID
+                        }
+                    });
+                };
+
+                const attemptShare = async (artifactId: string, actor: UserInfo = devActor) => {
+                    const perm = createArtifactPermissionEntity(provider, actor, {
+                        artifactId,
+                        targetUserId: BOB_READER_ID
+                    });
+                    return { allowed: await perm.Save(), message: perm.LatestResult?.Message ?? '' };
+                };
+
+                return { provider, loadCurrent, attemptShare, getStored: () => stored };
+            };
+
+            // 1. Baseline + Detach OutputArtifactVersionID -> null under AllowWidening=false
+            const detachHarness = makeStatefulHarness(FORBID_WIDENING_POLICY);
+            expect((await detachHarness.attemptShare(ARTIFACT_PUBLISHED_ID)).allowed).toBe(false);
+
+            const detachAttempt = detachHarness.loadCurrent(devActor, { OutputArtifactVersionID: null });
+            expect(await detachAttempt.Save()).toBe(false);
+            expect(detachAttempt.LatestResult?.Type).toBe('update');
+            expect(detachAttempt.LatestResult?.Message).toContain('forbids widening');
+            expect(detachHarness.getStored()?.OutputArtifactVersionID).toBe(VERSION_PUBLISHED_ID);
+            expect((await detachHarness.attemptShare(ARTIFACT_PUBLISHED_ID)).allowed).toBe(false);
+
+            // 2. Re-point OutputArtifactVersionID -> decoy AND SourceArtifactVersionID -> decoy under SALARY_ONLY_POLICY
+            const repointHarness = makeStatefulHarness(SALARY_ONLY_POLICY);
+            const repointOutput = repointHarness.loadCurrent(devActor, { OutputArtifactVersionID: VERSION_DECOY_ID });
+            expect(await repointOutput.Save()).toBe(false);
+            expect(repointOutput.LatestResult?.Message).toContain('Salary');
+            expect(repointHarness.getStored()?.OutputArtifactVersionID).toBe(VERSION_PUBLISHED_ID);
+            expect((await repointHarness.attemptShare(ARTIFACT_PUBLISHED_ID)).allowed).toBe(false);
+
+            const repointSource = repointHarness.loadCurrent(devActor, { SourceArtifactVersionID: VERSION_DECOY_ID });
+            expect(await repointSource.Save()).toBe(false);
+            expect(repointSource.LatestResult?.Message).toContain('Salary');
+            expect(repointHarness.getStored()?.SourceArtifactVersionID).toBe(VERSION_SOURCE_ID);
+            expect((await repointHarness.attemptShare(ARTIFACT_SOURCE_ID)).allowed).toBe(false);
+
+            // 3. Delete restricted rendition (loaded, tampered in-memory, and unloaded without OldValue) -> blocked, share remains blocked
+            const deleteHarness = makeStatefulHarness(FORBID_WIDENING_POLICY);
+            const deleteAttempt = deleteHarness.loadCurrent(devActor);
+            expect(await deleteAttempt.Delete()).toBe(false);
+            expect(deleteAttempt.LatestResult?.Type).toBe('delete');
+            expect(deleteAttempt.LatestResult?.Message).toContain('forbids widening');
+            expect(deleteHarness.getStored()).not.toBeNull();
+            expect((await deleteHarness.attemptShare(ARTIFACT_PUBLISHED_ID)).allowed).toBe(false);
+
+            // Tampering in-memory fields prior to Delete() cannot bypass persisted OldValue
+            const tamperedDelete = deleteHarness.loadCurrent(devActor, {
+                ContainsRestrictedData: false,
+                DataPolicyJSON: PUBLISHER_WIDENING_POLICY
+            });
+            expect(await tamperedDelete.Delete()).toBe(false);
+            expect(tamperedDelete.LatestResult?.Type).toBe('delete');
+            expect(deleteHarness.getStored()).not.toBeNull();
+
+            // Calling Delete() without Load() (OldValue unavailable) falls back to DB check as System and still denies
+            const unloadedDelete = createRenditionEntity(deleteHarness.provider, devActor, {
+                isSaved: false,
+                containsRestrictedData: false,
+                dataPolicyJson: null
+            });
+            expect(await unloadedDelete.Delete()).toBe(false);
+            expect(unloadedDelete.LatestResult?.Type).toBe('delete');
+            expect(deleteHarness.getStored()).not.toBeNull();
+            expect((await deleteHarness.attemptShare(ARTIFACT_PUBLISHED_ID)).allowed).toBe(false);
+
+            // Even entitled Claire is blocked from deleting under AllowWidening=false, while System can delete
+            const claireBlockedDelete = deleteHarness.loadCurrent(claireHr);
+            expect(await claireBlockedDelete.Delete()).toBe(false);
+            const systemDelete = deleteHarness.loadCurrent(systemUser);
+            expect(await systemDelete.Delete()).toBe(true);
+            expect(deleteHarness.getStored()).toBeNull();
+
+            // Entitled Claire CAN delete under SALARY_ONLY_POLICY (no AllowWidening=false)
+            const salaryDeleteHarness = makeStatefulHarness(SALARY_ONLY_POLICY);
+            expect(await salaryDeleteHarness.loadCurrent(devActor).Delete()).toBe(false);
+            expect(await salaryDeleteHarness.loadCurrent(claireHr).Delete()).toBe(true);
+            expect(salaryDeleteHarness.getStored()).toBeNull();
+
+            // First-time attach of OutputArtifactVersionID (null -> VERSION_PUBLISHED_ID) on a strictly private artifact succeeds even under AllowWidening=false
+            const attachHarness = makeStatefulHarness(FORBID_WIDENING_POLICY);
+            const firstAttach = createRenditionEntity(attachHarness.provider, devActor, {
+                isSaved: true,
+                sourceVersionId: VERSION_SOURCE_ID,
+                outputVersionId: VERSION_PUBLISHED_ID,
+                requestedByUserId: devActor.ID,
+                containsRestrictedData: true,
+                dataPolicyJson: FORBID_WIDENING_POLICY,
+                oldValues: {
+                    ContainsRestrictedData: true,
+                    SourceArtifactVersionID: VERSION_SOURCE_ID,
+                    OutputArtifactVersionID: null,
+                    DataPolicyJSON: FORBID_WIDENING_POLICY,
+                    FileID: FILE_ID,
+                    RequestedByUserID: devActor.ID
+                }
+            });
+            expect(await firstAttach.Save()).toBe(true);
+
+            // Non-restricted renditions can still be freely deleted by non-system callers
+            const unrestrictedDelete = createRenditionEntity(attachHarness.provider, devActor, {
+                isSaved: true,
+                containsRestrictedData: false,
+                dataPolicyJson: null,
+                oldValues: {
+                    ContainsRestrictedData: false,
+                    SourceArtifactVersionID: VERSION_SOURCE_ID,
+                    OutputArtifactVersionID: VERSION_PUBLISHED_ID,
+                    DataPolicyJSON: null,
+                    FileID: FILE_ID,
+                    RequestedByUserID: devActor.ID
+                }
+            });
+            expect(await unrestrictedDelete.Delete()).toBe(true);
+        });
+
+        it('enforces restricted-data entitlement on RequestedByUserID across both create and update (F-2)', async () => {
+            const superSaveSpy = vi.spyOn(MJArtifactRenditionEntity.prototype, 'Save').mockResolvedValue(true);
+            const devActor = makeUser(ANALYST_ID, 'dev.owner@icf.example', [
+                { RoleID: ROLE_DEVELOPER_ID, Role: 'Developer' }
+            ]);
+            vi.spyOn(UserCache.Instance, 'UserByID').mockImplementation((id) => {
+                if (UUIDsEqual(id, CLAIRE_HR_ID)) return claireHr;
+                if (UUIDsEqual(id, DIANE_HR_ID)) return dianeHr;
+                if (UUIDsEqual(id, ANALYST_ID)) return devActor;
+                if (UUIDsEqual(id, BOB_READER_ID)) return bobUnentitled;
+                if (UUIDsEqual(id, SYSTEM_USER_ID)) return systemUser;
+                return undefined;
+            });
+
+            const makePrivateArtifactProvider = (ownerId: string) =>
+                createMockProvider(async (params) => {
+                    if (params.EntityName === 'MJ: Artifact Versions') {
+                        return okResult([{ ID: VERSION_SOURCE_ID, ArtifactID: ARTIFACT_SOURCE_ID }]);
+                    }
+                    if (params.EntityName === 'MJ: Artifacts') {
+                        return okResult([
+                            { ID: ARTIFACT_SOURCE_ID, UserID: ownerId, DelegateEntityID: null, DelegateRecordID: null }
+                        ]);
+                    }
+                    return emptyResult();
+                }, allMeta);
+
+            const devOwnedProvider = makePrivateArtifactProvider(devActor.ID);
+            const claireOwnedProvider = makePrivateArtifactProvider(claireHr.ID);
+
+            // --- CREATE PATHS ---
+            // Unentitled Developer creating a restricted rendition naming unentitled Bob as RequestedByUserID
+            for (const policy of [FORBID_WIDENING_POLICY, SALARY_ONLY_POLICY, PUBLISHER_WIDENING_POLICY, null]) {
+                const blockedCreate = createRenditionEntity(devOwnedProvider, devActor, {
+                    isSaved: false,
+                    requestedByUserId: BOB_READER_ID,
+                    containsRestrictedData: true,
+                    dataPolicyJson: policy
+                });
+                expect(await blockedCreate.Save()).toBe(false);
+                expect(blockedCreate.LatestResult?.Type).toBe('create');
+            }
+
+            // Entitled Claire creating a restricted rendition naming unentitled Bob fails unless explicit PublisherPolicy allows widening
+            for (const policy of [FORBID_WIDENING_POLICY, SALARY_ONLY_POLICY, REQUIRE_GRANTEE_POLICY, null]) {
+                const blockedClaireCreate = createRenditionEntity(claireOwnedProvider, claireHr, {
+                    isSaved: false,
+                    requestedByUserId: BOB_READER_ID,
+                    containsRestrictedData: true,
+                    dataPolicyJson: policy
+                });
+                expect(await blockedClaireCreate.Save()).toBe(false);
+            }
+
+            // Invalid/empty RequestedByUserID fails closed on create
+            const invalidRequesterCreate = createRenditionEntity(claireOwnedProvider, claireHr, {
+                isSaved: false,
+                requestedByUserId: 'not-a-uuid',
+                containsRestrictedData: true,
+                dataPolicyJson: SALARY_ONLY_POLICY
+            });
+            expect(await invalidRequesterCreate.Save()).toBe(false);
+            expect(superSaveSpy).not.toHaveBeenCalled();
+
+            // Entitled Claire creating a restricted rendition naming entitled Diane succeeds under SALARY_ONLY_POLICY & REQUIRE_GRANTEE_POLICY
+            const allowedEntitledRequester = createRenditionEntity(claireOwnedProvider, claireHr, {
+                isSaved: false,
+                requestedByUserId: DIANE_HR_ID,
+                containsRestrictedData: true,
+                dataPolicyJson: REQUIRE_GRANTEE_POLICY
+            });
+            expect(await allowedEntitledRequester.Save()).toBe(true);
+
+            // Authorized Publisher Claire naming Bob under explicit PublisherPolicy.AllowWidening=true (without RequireGranteeEntitlement) succeeds
+            const allowedPublisherWidening = createRenditionEntity(claireOwnedProvider, claireHr, {
+                isSaved: false,
+                requestedByUserId: BOB_READER_ID,
+                containsRestrictedData: true,
+                dataPolicyJson: PUBLISHER_WIDENING_POLICY
+            });
+            expect(await allowedPublisherWidening.Save()).toBe(true);
+            expect(superSaveSpy).toHaveBeenCalledTimes(2);
+
+            // --- UPDATE PATHS ---
+            // Exact reviewer repro: unentitled actor re-pointing RequestedByUserID to another user on a restricted rendition with AllowWidening=false
+            const repointRequesterForbid = createRenditionEntity(devOwnedProvider, devActor, {
+                isSaved: true,
+                requestedByUserId: BOB_READER_ID,
+                containsRestrictedData: true,
+                dataPolicyJson: FORBID_WIDENING_POLICY,
+                oldValues: {
+                    ContainsRestrictedData: true,
+                    SourceArtifactVersionID: VERSION_SOURCE_ID,
+                    OutputArtifactVersionID: null,
+                    DataPolicyJSON: FORBID_WIDENING_POLICY,
+                    FileID: FILE_ID,
+                    RequestedByUserID: devActor.ID
+                }
+            });
+            expect(await repointRequesterForbid.Save()).toBe(false);
+            expect(repointRequesterForbid.LatestResult?.Message).toContain('forbids widening');
+
+            // Unentitled Developer attempting to reassign RequestedByUserID from Claire to THEMSELVES on an existing restricted rendition
+            const selfAssignAttempt = createRenditionEntity(devOwnedProvider, devActor, {
+                isSaved: true,
+                requestedByUserId: devActor.ID,
+                containsRestrictedData: true,
+                dataPolicyJson: SALARY_ONLY_POLICY,
+                oldValues: {
+                    ContainsRestrictedData: true,
+                    SourceArtifactVersionID: VERSION_SOURCE_ID,
+                    OutputArtifactVersionID: null,
+                    DataPolicyJSON: SALARY_ONLY_POLICY,
+                    FileID: FILE_ID,
+                    RequestedByUserID: CLAIRE_HR_ID
+                }
+            });
+            expect(await selfAssignAttempt.Save()).toBe(false);
+            expect(selfAssignAttempt.LatestResult?.Message).toContain('Salary');
+
+            // Entitled Claire re-pointing RequestedByUserID to unentitled Bob under SALARY_ONLY_POLICY is blocked (even though Claire passes prior-policy check!)
+            const claireToBobUpdate = createRenditionEntity(claireOwnedProvider, claireHr, {
+                isSaved: true,
+                requestedByUserId: BOB_READER_ID,
+                containsRestrictedData: true,
+                dataPolicyJson: SALARY_ONLY_POLICY,
+                oldValues: {
+                    ContainsRestrictedData: true,
+                    SourceArtifactVersionID: VERSION_SOURCE_ID,
+                    OutputArtifactVersionID: null,
+                    DataPolicyJSON: SALARY_ONLY_POLICY,
+                    FileID: FILE_ID,
+                    RequestedByUserID: CLAIRE_HR_ID
+                }
+            });
+            expect(await claireToBobUpdate.Save()).toBe(false);
+            expect(claireToBobUpdate.LatestResult?.Message).toContain('bob.reader@icf.example');
+
+            // Flipping an existing unrestricted rendition whose RequestedByUserID is already Bob to ContainsRestrictedData=true is blocked
+            const upgradeToRestricted = createRenditionEntity(claireOwnedProvider, claireHr, {
+                isSaved: true,
+                requestedByUserId: BOB_READER_ID,
+                containsRestrictedData: true,
+                dataPolicyJson: SALARY_ONLY_POLICY,
+                oldValues: {
+                    ContainsRestrictedData: false,
+                    SourceArtifactVersionID: VERSION_SOURCE_ID,
+                    OutputArtifactVersionID: null,
+                    DataPolicyJSON: null,
+                    FileID: FILE_ID,
+                    RequestedByUserID: BOB_READER_ID
+                }
+            });
+            expect(await upgradeToRestricted.Save()).toBe(false);
+            expect(upgradeToRestricted.LatestResult?.Message).toContain('bob.reader@icf.example');
+
+            // Entitled Claire re-pointing RequestedByUserID to entitled Diane under SALARY_ONLY_POLICY succeeds
+            const claireToDianeUpdate = createRenditionEntity(claireOwnedProvider, claireHr, {
+                isSaved: true,
+                requestedByUserId: DIANE_HR_ID,
+                containsRestrictedData: true,
+                dataPolicyJson: SALARY_ONLY_POLICY,
+                oldValues: {
+                    ContainsRestrictedData: true,
+                    SourceArtifactVersionID: VERSION_SOURCE_ID,
+                    OutputArtifactVersionID: null,
+                    DataPolicyJSON: SALARY_ONLY_POLICY,
+                    FileID: FILE_ID,
+                    RequestedByUserID: CLAIRE_HR_ID
+                }
+            });
+            expect(await claireToDianeUpdate.Save()).toBe(true);
+            expect(superSaveSpy).toHaveBeenCalledTimes(3);
         });
     });
 

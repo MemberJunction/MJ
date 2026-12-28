@@ -207,14 +207,16 @@ export async function CheckRestrictedRenditionsWideningForBroadAudience(
 /**
  * Checks whether saving a restricted `MJ: Artifact Renditions` row (`ContainsRestrictedData = true`)
  * pointing at `sourceArtifactVersionId` / `outputArtifactVersionId` is permitted given the
- * existing readers of the owning artifact(s).
+ * existing readers of the owning artifact(s) and any additional direct readers granted by the
+ * rendition row itself (such as a non-actor `RequestedByUserID`).
  */
 export async function CheckRestrictedRenditionAgainstExistingArtifactReaders(
     provider: IMetadataProvider,
     sourceArtifactVersionId: string,
     outputArtifactVersionId: string | null | undefined,
     policyJson: string | null | undefined,
-    effectiveActor: UserInfo | null
+    effectiveActor: UserInfo | null,
+    additionalReaderUserIds?: readonly string[]
 ): Promise<RestrictedDataEntitlementResult> {
     const systemUser = UserCache.Instance.GetSystemUser();
     if (!systemUser) {
@@ -243,6 +245,19 @@ export async function CheckRestrictedRenditionAgainstExistingArtifactReaders(
         versionIds.push(outputArtifactVersionId.trim());
     }
 
+    const validAdditionalReaders: string[] = [];
+    if (Array.isArray(additionalReaderUserIds) && additionalReaderUserIds.length > 0) {
+        for (const candidateId of additionalReaderUserIds) {
+            if (!candidateId || !IsValidUUID(candidateId)) {
+                return {
+                    Allowed: false,
+                    Reason: 'Cannot verify restricted-data entitlement for an invalid rendition requester/reader user ID.'
+                };
+            }
+            validAdditionalReaders.push(candidateId.trim());
+        }
+    }
+
     const artifactIds = await LoadArtifactIdsForVersionIds(provider, versionIds, systemUser);
     if (artifactIds === null || artifactIds.length === 0) {
         return {
@@ -266,6 +281,14 @@ export async function CheckRestrictedRenditionAgainstExistingArtifactReaders(
             };
         }
         audienceSnapshots.push(snap);
+    }
+
+    if (validAdditionalReaders.length > 0) {
+        audienceSnapshots.push({
+            ReaderUserIDs: validAdditionalReaders,
+            HasBroadOrDynamicAudience: false,
+            BroadAudienceReasons: []
+        });
     }
 
     const combinedAudience = MergeAudienceSnapshots(audienceSnapshots, effectiveActor?.ID ?? null);

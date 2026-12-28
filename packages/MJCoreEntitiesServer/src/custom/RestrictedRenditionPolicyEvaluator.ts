@@ -760,7 +760,7 @@ export function RecordRestrictedEntitlementDenial(
     logPrefix: string,
     actor: UserInfo | null | undefined,
     reason: string,
-    action: 'create' | 'update'
+    action: 'create' | 'update' | 'delete'
 ): false {
     const actorLabel = actor ? `${actor.ID} (${actor.Email ?? actor.Name ?? 'unspecified'})` : 'unknown';
     LogError(`${logPrefix}: user ${actorLabel} blocked by restricted-data entitlement guard — ${reason}`);

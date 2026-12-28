@@ -1,12 +1,15 @@
 import {
     BaseEntity,
+    EntityDeleteOptions,
     EntitySaveOptions,
     IMetadataProvider,
+    RunView,
+    RunViewParams,
     UserInfo
 } from '@memberjunction/core';
-import { MJArtifactRenditionEntity } from '@memberjunction/core-entities';
+import { ArtifactPermissionEngine, MJArtifactRenditionEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { IsServerSystemUser, ResolveMetadataProvider } from './ArtifactSecurityHookHelpers';
 import {
     CheckRestrictedRenditionAgainstExistingArtifactReaders,
@@ -14,6 +17,8 @@ import {
     RecordRestrictedEntitlementDenial,
     type ResolvedAudienceSnapshot
 } from './RestrictedRenditionEntitlementGuard';
+
+const ARTIFACT_RENDITIONS_ENTITY_NAME = 'MJ: Artifact Renditions';
 
 const EMPTY_AUDIENCE: ResolvedAudienceSnapshot = {
     ReaderUserIDs: [],
@@ -26,13 +31,36 @@ const SENSITIVE_RENDITION_FIELDS = [
     'SourceArtifactVersionID',
     'OutputArtifactVersionID',
     'DataPolicyJSON',
-    'FileID'
+    'FileID',
+    'RequestedByUserID'
 ] as const;
+
+type SensitiveRenditionFieldName = (typeof SENSITIVE_RENDITION_FIELDS)[number];
+
+interface FieldOldValueState {
+    HasOldValue: boolean;
+    OldValue: unknown;
+    CurrentValue: unknown;
+    Dirty: boolean;
+}
+
+interface PersistedRestrictionState {
+    Ok: boolean;
+    WasRestricted: boolean;
+    OldPolicyJson: string | null;
+    Error?: string;
+}
+
+interface PersistedRenditionPolicyProjection {
+    ID?: string;
+    ContainsRestrictedData?: boolean;
+    DataPolicyJSON?: string | null;
+}
 
 function readFieldOldValue(
     entity: MJArtifactRenditionEntity,
-    fieldName: (typeof SENSITIVE_RENDITION_FIELDS)[number]
-): { HasOldValue: boolean; OldValue: unknown; CurrentValue: unknown; Dirty: boolean } {
+    fieldName: SensitiveRenditionFieldName
+): FieldOldValueState {
     const field = typeof entity.GetFieldByName === 'function' ? entity.GetFieldByName(fieldName) : null;
     if (!field || field.OldValue === undefined) {
         return {
@@ -52,7 +80,12 @@ function readFieldOldValue(
             Dirty: Boolean(oldVal) !== Boolean(curVal)
         };
     }
-    if (fieldName === 'SourceArtifactVersionID' || fieldName === 'OutputArtifactVersionID' || fieldName === 'FileID') {
+    if (
+        fieldName === 'SourceArtifactVersionID' ||
+        fieldName === 'OutputArtifactVersionID' ||
+        fieldName === 'FileID' ||
+        fieldName === 'RequestedByUserID'
+    ) {
         const oldStr = typeof oldVal === 'string' && oldVal.trim().length > 0 ? oldVal.trim() : null;
         const curStr = typeof curVal === 'string' && curVal.trim().length > 0 ? curVal.trim() : null;
         const same =
@@ -73,6 +106,19 @@ function readFieldOldValue(
         CurrentValue: curJson,
         Dirty: oldJson !== curJson
     };
+}
+
+function isUuidLinkDetachedOrRepointed(fieldState: FieldOldValueState): boolean {
+    if (!fieldState.Dirty) {
+        return false;
+    }
+    if (!fieldState.HasOldValue) {
+        return true; // Fail closed when prior link value cannot be verified
+    }
+    const oldStr = typeof fieldState.OldValue === 'string' && fieldState.OldValue.trim().length > 0
+        ? fieldState.OldValue.trim()
+        : null;
+    return oldStr !== null;
 }
 
 function resolveEffectiveRenditionActor(
@@ -114,13 +160,17 @@ function resolveEffectiveRenditionActor(
  *
  * Enforces restricted-data audience governance whenever a rendition carries
  * `ContainsRestrictedData = true`:
- * 1. Prevents non-system callers from clearing `ContainsRestrictedData` or replacing `DataPolicyJSON`
- *    on an existing restricted rendition without satisfying the prior policy.
+ * 1. Prevents non-system callers from clearing `ContainsRestrictedData`, altering `DataPolicyJSON`,
+ *    detaching or re-pointing `SourceArtifactVersionID` / `OutputArtifactVersionID` away from a
+ *    non-null link, changing `RequestedByUserID`, or deleting an existing restricted rendition
+ *    without satisfying the prior `DataPolicyJSON`.
  * 2. When creating a restricted rendition or attaching/updating `ContainsRestrictedData`,
- *    `SourceArtifactVersionID`, `OutputArtifactVersionID`, `DataPolicyJSON`, or `FileID`
- *    (including background `System` saves acting on behalf of `RequestedByUserID`), verifies all
- *    existing readers of the source and output artifacts so restricted renditions cannot silently
- *    reach pre-existing unentitled artifact readers, collection members, delegates, or guest links.
+ *    `SourceArtifactVersionID`, `OutputArtifactVersionID`, `DataPolicyJSON`, `FileID`, or
+ *    `RequestedByUserID` (including background `System` saves acting on behalf of `RequestedByUserID`),
+ *    verifies all existing readers of the source and output artifacts plus any non-actor
+ *    `RequestedByUserID` (which receives direct RLS read access to the rendition and its `FileID`)
+ *    so restricted renditions cannot silently reach unentitled readers, requesters, collection
+ *    members, delegates, or guest links.
  */
 @RegisterClass(BaseEntity, 'MJ: Artifact Renditions')
 export class MJArtifactRenditionEntityServer extends MJArtifactRenditionEntity {
@@ -134,88 +184,273 @@ export class MJArtifactRenditionEntityServer extends MJArtifactRenditionEntity {
             return super.Save(options);
         }
 
-        const restrictedField = isNew ? null : readFieldOldValue(this, 'ContainsRestrictedData');
-        const wasRestricted = Boolean(restrictedField?.HasOldValue ? restrictedField.OldValue : false);
         const isRestricted = Boolean(this.ContainsRestrictedData);
 
-        // 1. Prevent non-system callers from stripping ContainsRestrictedData or altering DataPolicyJSON
-        // on an already-restricted rendition without satisfying the existing policy.
-        if (!isNew && wasRestricted && !IsServerSystemUser(actor)) {
-            const policyField = readFieldOldValue(this, 'DataPolicyJSON');
-            if (!isRestricted || policyField.Dirty) {
-                if (!actor) {
-                    return RecordRestrictedEntitlementDenial(
-                        this,
-                        'MJArtifactRenditionEntityServer',
-                        actor,
-                        'Authenticated user context is required to modify restriction metadata on an existing restricted rendition.',
-                        action
-                    );
-                }
-                const oldPolicyJson =
-                    policyField.HasOldValue && typeof policyField.OldValue === 'string'
-                        ? policyField.OldValue
-                        : null;
-                const downgradeDecision = EvaluateRestrictedRenditionWideningForAudience(
-                    oldPolicyJson,
-                    actor,
-                    provider,
-                    EMPTY_AUDIENCE,
-                    'modifying restricted rendition policy'
-                );
-                if (!downgradeDecision.Allowed) {
-                    return RecordRestrictedEntitlementDenial(
-                        this,
-                        'MJArtifactRenditionEntityServer',
-                        actor,
-                        downgradeDecision.Reason ??
-                            'Caller is not entitled to clear or weaken restricted-data governance on this rendition.',
-                        action
-                    );
-                }
+        if (!isNew && !IsServerSystemUser(actor)) {
+            const priorAllowed = await this.enforcePriorPolicyOnUpdate(provider, actor, isRestricted);
+            if (!priorAllowed) {
+                return false;
             }
         }
 
-        // 2. When saving a restricted rendition (new row, or sensitive links/flags/policy changed),
-        // verify all existing readers of SourceArtifactVersionID and OutputArtifactVersionID.
         if (isRestricted) {
             const needsExistingAudienceCheck =
                 isNew ||
                 SENSITIVE_RENDITION_FIELDS.some((fieldName) => readFieldOldValue(this, fieldName).Dirty);
 
             if (needsExistingAudienceCheck) {
-                const resolvedActor = resolveEffectiveRenditionActor(actor, this.RequestedByUserID);
-                if (!resolvedActor.Ok) {
-                    return RecordRestrictedEntitlementDenial(
-                        this,
-                        'MJArtifactRenditionEntityServer',
-                        actor,
-                        resolvedActor.Error ?? 'Unable to resolve requesting user for restricted rendition.',
-                        action
-                    );
-                }
-
-                const guardResult = await CheckRestrictedRenditionAgainstExistingArtifactReaders(
-                    provider as IMetadataProvider,
-                    this.SourceArtifactVersionID,
-                    this.OutputArtifactVersionID,
-                    this.DataPolicyJSON,
-                    resolvedActor.EffectiveActor
-                );
-                if (!guardResult.Allowed) {
-                    return RecordRestrictedEntitlementDenial(
-                        this,
-                        'MJArtifactRenditionEntityServer',
-                        resolvedActor.EffectiveActor ?? actor,
-                        guardResult.Reason ??
-                            'Cannot attach a restricted rendition to an artifact that already has unentitled readers.',
-                        action
-                    );
+                const audienceAllowed = await this.enforceRestrictedRenditionAudience(provider, actor, action);
+                if (!audienceAllowed) {
+                    return false;
                 }
             }
         }
 
         return super.Save(options);
+    }
+
+    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        const actor = this.ContextCurrentUser;
+        const provider = ResolveMetadataProvider(this.ProviderToUse, actor);
+
+        if (provider?.ProviderType !== 'Database' || IsServerSystemUser(actor)) {
+            return super.Delete(options);
+        }
+
+        const priorState = await this.resolvePersistedRestrictionState(provider);
+        if (!priorState.Ok) {
+            return RecordRestrictedEntitlementDenial(
+                this,
+                'MJArtifactRenditionEntityServer',
+                actor,
+                priorState.Error ?? 'Unable to verify restricted-data governance state before deleting rendition.',
+                'delete'
+            );
+        }
+
+        if (priorState.WasRestricted) {
+            const allowed = this.enforcePriorPolicy(
+                provider,
+                actor,
+                priorState.OldPolicyJson,
+                'delete',
+                'deleting a restricted rendition',
+                'Caller is not entitled to delete a restricted rendition.'
+            );
+            if (!allowed) {
+                return false;
+            }
+        }
+
+        return super.Delete(options);
+    }
+
+    private async enforcePriorPolicyOnUpdate(
+        provider: IMetadataProvider,
+        actor: UserInfo | null | undefined,
+        isRestricted: boolean
+    ): Promise<boolean> {
+        const priorState = await this.resolvePersistedRestrictionState(provider);
+        if (!priorState.Ok) {
+            return RecordRestrictedEntitlementDenial(
+                this,
+                'MJArtifactRenditionEntityServer',
+                actor,
+                priorState.Error ?? 'Unable to verify prior restricted-data governance state for this rendition.',
+                'update'
+            );
+        }
+        if (!priorState.WasRestricted) {
+            return true;
+        }
+
+        const policyField = readFieldOldValue(this, 'DataPolicyJSON');
+        const sourceVersionField = readFieldOldValue(this, 'SourceArtifactVersionID');
+        const outputVersionField = readFieldOldValue(this, 'OutputArtifactVersionID');
+        const requestedByField = readFieldOldValue(this, 'RequestedByUserID');
+
+        const requiresPriorPolicy =
+            !isRestricted ||
+            policyField.Dirty ||
+            isUuidLinkDetachedOrRepointed(sourceVersionField) ||
+            isUuidLinkDetachedOrRepointed(outputVersionField) ||
+            requestedByField.Dirty;
+
+        if (!requiresPriorPolicy) {
+            return true;
+        }
+
+        return this.enforcePriorPolicy(
+            provider,
+            actor,
+            priorState.OldPolicyJson,
+            'update',
+            'modifying restricted rendition governance or links',
+            'Caller is not entitled to clear, weaken, detach, or redirect restricted-data governance on this rendition.'
+        );
+    }
+
+    private enforcePriorPolicy(
+        provider: IMetadataProvider,
+        actor: UserInfo | null | undefined,
+        oldPolicyJson: string | null,
+        action: 'update' | 'delete',
+        operationDescription: string,
+        defaultDenialReason: string
+    ): boolean {
+        if (!actor) {
+            return RecordRestrictedEntitlementDenial(
+                this,
+                'MJArtifactRenditionEntityServer',
+                actor,
+                `Authenticated user context is required when ${operationDescription}.`,
+                action
+            );
+        }
+
+        const decision = EvaluateRestrictedRenditionWideningForAudience(
+            oldPolicyJson,
+            actor,
+            provider,
+            EMPTY_AUDIENCE,
+            operationDescription
+        );
+        if (!decision.Allowed) {
+            return RecordRestrictedEntitlementDenial(
+                this,
+                'MJArtifactRenditionEntityServer',
+                actor,
+                decision.Reason ?? defaultDenialReason,
+                action
+            );
+        }
+        return true;
+    }
+
+    private async enforceRestrictedRenditionAudience(
+        provider: IMetadataProvider,
+        actor: UserInfo | null | undefined,
+        action: 'create' | 'update'
+    ): Promise<boolean> {
+        const resolvedActor = resolveEffectiveRenditionActor(actor, this.RequestedByUserID);
+        if (!resolvedActor.Ok) {
+            return RecordRestrictedEntitlementDenial(
+                this,
+                'MJArtifactRenditionEntityServer',
+                actor,
+                resolvedActor.Error ?? 'Unable to resolve requesting user for restricted rendition.',
+                action
+            );
+        }
+
+        const additionalReaderUserIds: string[] = [];
+        if (!IsServerSystemUser(actor)) {
+            const requestedBy = typeof this.RequestedByUserID === 'string' ? this.RequestedByUserID.trim() : '';
+            if (!requestedBy || !IsValidUUID(requestedBy)) {
+                return RecordRestrictedEntitlementDenial(
+                    this,
+                    'MJArtifactRenditionEntityServer',
+                    actor,
+                    'RequestedByUserID must be a valid UUID when saving a restricted rendition.',
+                    action
+                );
+            }
+            if (actor && !UUIDsEqual(requestedBy, actor.ID)) {
+                additionalReaderUserIds.push(requestedBy);
+            }
+        }
+
+        const guardResult = await CheckRestrictedRenditionAgainstExistingArtifactReaders(
+            provider,
+            this.SourceArtifactVersionID,
+            this.OutputArtifactVersionID,
+            this.DataPolicyJSON,
+            resolvedActor.EffectiveActor,
+            additionalReaderUserIds
+        );
+        if (!guardResult.Allowed) {
+            return RecordRestrictedEntitlementDenial(
+                this,
+                'MJArtifactRenditionEntityServer',
+                resolvedActor.EffectiveActor ?? actor,
+                guardResult.Reason ??
+                    'Cannot attach a restricted rendition to an artifact that already has unentitled readers.',
+                action
+            );
+        }
+        return true;
+    }
+
+    private async resolvePersistedRestrictionState(
+        provider: IMetadataProvider
+    ): Promise<PersistedRestrictionState> {
+        const restrictedField = readFieldOldValue(this, 'ContainsRestrictedData');
+        const policyField = readFieldOldValue(this, 'DataPolicyJSON');
+
+        if (restrictedField.HasOldValue) {
+            const wasRestricted = Boolean(restrictedField.OldValue);
+            if (!wasRestricted || policyField.HasOldValue) {
+                return {
+                    Ok: true,
+                    WasRestricted: wasRestricted,
+                    OldPolicyJson: typeof policyField.OldValue === 'string' ? policyField.OldValue : null
+                };
+            }
+        }
+
+        if (this.ID && IsValidUUID(this.ID)) {
+            const systemUser = UserCache.Instance.GetSystemUser();
+            if (!systemUser) {
+                return {
+                    Ok: false,
+                    WasRestricted: true,
+                    OldPolicyJson: null,
+                    Error: 'Cannot verify prior restricted-data rendition state because the system user is unavailable.'
+                };
+            }
+            const lookupParams: RunViewParams = {
+                EntityName: ARTIFACT_RENDITIONS_ENTITY_NAME,
+                ExtraFilter: `ID = '${EscapeSQLString(this.ID.trim())}'`,
+                Fields: ['ID', 'ContainsRestrictedData', 'DataPolicyJSON'],
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple'
+            };
+            ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(lookupParams);
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<PersistedRenditionPolicyProjection>(lookupParams, systemUser);
+            if (!res.Success) {
+                return {
+                    Ok: false,
+                    WasRestricted: true,
+                    OldPolicyJson: null,
+                    Error: `Cannot verify prior restricted-data rendition state: ${res.ErrorMessage ?? 'query failed'}.`
+                };
+            }
+            const persisted = res.Results?.[0];
+            if (persisted) {
+                return {
+                    Ok: true,
+                    WasRestricted: Boolean(persisted.ContainsRestrictedData),
+                    OldPolicyJson: typeof persisted.DataPolicyJSON === 'string' ? persisted.DataPolicyJSON : null
+                };
+            }
+        }
+
+        const wasRestrictedFallback = restrictedField.HasOldValue
+            ? Boolean(restrictedField.OldValue)
+            : Boolean(this.ContainsRestrictedData);
+        const oldPolicyFallback = policyField.HasOldValue
+            ? (typeof policyField.OldValue === 'string' ? policyField.OldValue : null)
+            : restrictedField.HasOldValue && wasRestrictedFallback
+                ? null
+                : (typeof this.DataPolicyJSON === 'string' ? this.DataPolicyJSON : null);
+
+        return {
+            Ok: true,
+            WasRestricted: wasRestrictedFallback,
+            OldPolicyJson: oldPolicyFallback
+        };
     }
 }
 
