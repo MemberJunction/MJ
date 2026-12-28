@@ -2191,7 +2191,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (252 classes)
+// @memberjunction/core-actions (257 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -2436,6 +2436,11 @@ import {
     UpdateRecordAction,
     UpdateSavedQueryAction,
     UpdateUserViewAction,
+    UsersEvaluateOnboardingPolicyAction,
+    UsersFinalizeOnboardingAction,
+    UsersLinkOnboardingProfileAction,
+    UsersRunOnboardingWorkflowAction,
+    UsersSendWelcomeNoticeAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
@@ -4561,6 +4566,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     UpdateRecordAction,
     UpdateSavedQueryAction,
     UpdateUserViewAction,
+    UsersEvaluateOnboardingPolicyAction,
+    UsersFinalizeOnboardingAction,
+    UsersLinkOnboardingProfileAction,
+    UsersRunOnboardingWorkflowAction,
+    UsersSendWelcomeNoticeAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
@@ -4681,15 +4691,15 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CommsBlockEndpointServerOperation,
     CommsCreateSendingDomainServerOperation,
     CommsDeleteSendingDomainServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     CommsDispatchWorkHandler,
     CommsEraseEndpointPIIServerOperation,
     CommsGetLogAggregatesServerOperation,
     CommsInboundWorkHandler,
     CommsInspectJurisdictionServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     CommsReinstateSendingDomainServerOperation,
     CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
@@ -4761,7 +4771,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2050;
+export const CLASS_REGISTRATIONS_COUNT = 2055;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

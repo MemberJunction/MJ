@@ -1722,7 +1722,7 @@ import {
     WorkSurfaceDisconnectPreferenceServerOperation,
 } from '@memberjunction/core-entities-server';
 
-// @memberjunction/core-actions (252 classes)
+// @memberjunction/core-actions (257 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -1967,6 +1967,11 @@ import {
     UpdateRecordAction,
     UpdateSavedQueryAction,
     UpdateUserViewAction,
+    UsersEvaluateOnboardingPolicyAction,
+    UsersFinalizeOnboardingAction,
+    UsersLinkOnboardingProfileAction,
+    UsersRunOnboardingWorkflowAction,
+    UsersSendWelcomeNoticeAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
@@ -3762,6 +3767,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     UpdateRecordAction,
     UpdateSavedQueryAction,
     UpdateUserViewAction,
+    UsersEvaluateOnboardingPolicyAction,
+    UsersFinalizeOnboardingAction,
+    UsersLinkOnboardingProfileAction,
+    UsersRunOnboardingWorkflowAction,
+    UsersSendWelcomeNoticeAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
@@ -3883,7 +3893,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1720;
+export const CLASS_REGISTRATIONS_COUNT = 1725;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -233,5 +233,8 @@ export * from './custom/views';
 // Saved Query Actions
 export * from './custom/queries';
 
+// User Onboarding Workflow Actions (C4)
+export * from './custom/user-management/user-onboarding-workflow.actions';
+
 
 
