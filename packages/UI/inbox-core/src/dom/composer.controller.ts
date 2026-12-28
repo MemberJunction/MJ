@@ -1577,7 +1577,11 @@ export class MJInboxComposerController {
         doc,
         'span',
         undefined,
-        externalCount === 1 ? 'External recipient' : `${externalCount} external recipients`,
+        externalCount === 0
+          ? 'External recipient detected — confirm audience before sending'
+          : externalCount === 1
+            ? 'External recipient'
+            : `${externalCount} external recipients`,
       ),
     );
 
@@ -1917,6 +1921,7 @@ export class MJInboxComposerController {
         BodyHTML: null,
         Attachments: [],
         ExternalAcknowledged: false,
+        ServerRequiresExternalConfirmation: false,
       };
       this.statusNotice = null;
       this.saveActiveDraft();
@@ -2070,23 +2075,22 @@ export class MJInboxComposerController {
   }
 
   /**
-   * Re-reconcile a restored active draft against the latest thread state by restoring the
-   * pre-send `draftSourceKey` first — so even if `Update()` advanced the source key on the
-   * blank optimistically cleared chat draft while a send was in flight, any participant/recipient
-   * change is detected and surfaces the stale-recipients warning banner.
+   * Re-reconcile a restored draft against the latest thread state by ALWAYS restoring the
+   * pre-send `draftSourceKey` first (even when the user switched to another thread mid-send),
+   * so returning to the thread immediately detects participant/recipient changes.
    */
   private reconcileRestoredChatDraftIfActive(
     targetThreadId: string,
     capturedSourceKey: string | null,
   ): void {
-    if (!this.isThreadActive(targetThreadId) || !this.options.Thread || !this.draft) {
-      return;
-    }
     const targetKey = targetThreadId.toLowerCase();
     if (capturedSourceKey !== null) {
       this.draftSourceKeyByThread.set(targetKey, capturedSourceKey);
     } else {
       this.draftSourceKeyByThread.delete(targetKey);
+    }
+    if (!this.isThreadActive(targetThreadId) || !this.options.Thread || !this.draft) {
+      return;
     }
     const reconciled = this.reconcileDraftWithThread(this.options.Thread, this.draft);
     if (reconciled.Changed) {
@@ -2285,14 +2289,15 @@ export class MJInboxComposerController {
       const baseDraft = stillActive
         ? (this.draft ?? capturedDraft)
         : (this.draftsByThread.get(targetKey) ?? capturedDraft);
-      // Refresh recipients from the latest active thread when the server demands external confirmation
-      // so the external guardrail checkbox always appears for any newly joined external participant.
+      // Only refresh recipients from the thread for chat replies (whose audience is the channel's
+      // participant list). NEVER overwrite manually edited email Reply / Reply All To/CC/BCC fields!
       let refreshedRecipients: Pick<InboxComposerDraftState, 'To' | 'CC' | 'BCC'> = {
         To: baseDraft.To,
         CC: baseDraft.CC,
         BCC: baseDraft.BCC,
       };
       if (
+        isChat &&
         stillActive &&
         this.options.Thread &&
         (baseDraft.Mode === 'reply' || baseDraft.Mode === 'replyAll')
@@ -2310,12 +2315,13 @@ export class MJInboxComposerController {
         ...refreshedRecipients,
         ServerAudienceHash: result.AudienceHash ?? null,
         ExternalAcknowledged: false,
+        ServerRequiresExternalConfirmation: true,
       };
       this.draftsByThread.set(targetKey, updatedDraft);
       if (stillActive) {
         this.draft = updatedDraft;
         this.staleRecipientsByThread.delete(targetKey);
-        if (this.options.Thread) {
+        if (isChat && this.options.Thread) {
           this.draftSourceKeyByThread.set(
             targetKey,
             computeThreadReplySourceKey(
@@ -2334,6 +2340,10 @@ export class MJInboxComposerController {
         ) {
           void this.refreshAudiencePreview();
         }
+      } else if (capturedSourceKey !== null) {
+        // Thread is inactive while external refusal arrived: restore pre-send source key so
+        // switching back reconciles against the latest participants and displays the warning.
+        this.draftSourceKeyByThread.set(targetKey, capturedSourceKey);
       }
       return;
     }

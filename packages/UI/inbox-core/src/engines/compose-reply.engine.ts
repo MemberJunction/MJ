@@ -57,6 +57,8 @@ export interface InboxComposerDraftState {
   BodyHTML?: string | null;
   Attachments: InboxAttachmentModel[];
   ExternalAcknowledged: boolean;
+  /** Set when the server refuses a send demanding explicit external-audience confirmation (fail-closed even before local recipients refresh). */
+  ServerRequiresExternalConfirmation?: boolean;
   IsDraftingAI: boolean;
   ServerAudienceHash: string | null;
   /** True when replying inside a chat/conversation channel (Teams, Slack, MJ Collaboration). */
@@ -562,11 +564,12 @@ export function ValidateComposerDraft(
     }
     return Boolean(r.IsExternal);
   });
-  const hasExternal = externalRecipients.length > 0;
+  const serverDemandsExternalConfirm = Boolean(draft.ServerRequiresExternalConfirmation);
+  const hasExternal = externalRecipients.length > 0 || serverDemandsExternalConfirm;
   const requireExternalConfirm =
     Boolean(governance.EffectivePolicy.RequireExternalSendConfirm) ||
     Boolean(options?.RequireExternalConfirmation);
-  const requiresExternalAck = hasExternal && requireExternalConfirm;
+  const requiresExternalAck = serverDemandsExternalConfirm || (hasExternal && requireExternalConfirm);
   const effectiveAudienceHash =
     draft.ServerAudienceHash && draft.ServerAudienceHash.trim().length > 0
       ? draft.ServerAudienceHash.trim()

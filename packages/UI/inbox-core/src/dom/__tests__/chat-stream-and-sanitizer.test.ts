@@ -1280,6 +1280,149 @@ describe('Adversarial Security, Layout & UX Regressions (DOM Clobbering, Scroll,
     ctrl.Destroy();
   });
 
+  it('preserves manually edited email Reply recipients on external refusal, restores stale key across inactive thread switch, and forces external checkbox even when local recipients are still internal (R6 H1, M1, M2)', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    // 1. R6-H1: Email Reply with manually added external recipient + BCC MUST keep edited recipients after server refusal
+    const emailThread: InboxThreadModel = {
+      ...makeTeamsThread({
+        ID: 'thr-email-edit',
+        AccountID: 'acct-outlook',
+        ChannelTypeID: 'ch-outlook',
+        ChannelDisplayName: 'Outlook',
+        ChannelDriverClass: 'OutlookGraph',
+        ChannelShape: 'Mail',
+        SourceChannelKind: 'Email',
+        IsExternalAudience: false,
+      }),
+      Messages: [
+        makeTeamsMessage({
+          ID: 'emsg-1',
+          ThreadID: 'thr-email-edit',
+          SourceChannelKind: 'Email',
+          SenderName: 'Marcus Chen',
+          SenderAddress: 'marcus@cheese-federation.org',
+          IsExternalAudience: false,
+        }),
+      ],
+    };
+    const emailSend = vi.fn(async () => ({
+      Success: false,
+      OutboxState: 'None' as const,
+      ErrorMessage: 'Audience changed — external recipients detected',
+      AudienceHash: 'hmac-email-ext-1',
+    }));
+    const emailCtrl = new MJInboxComposerController({
+      Thread: emailThread,
+      Governance: makeGovernance(),
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      OnSendReply: emailSend,
+    });
+    emailCtrl.Mount(host);
+
+    const baseEmailDraft = emailCtrl.GetDraftSnapshot()!;
+    emailCtrl.RestoreDraft(
+      {
+        ...baseEmailDraft,
+        To: [
+          { Name: 'External Vendor', Address: 'vendor@outside.example', Role: 'To', IsExternal: true },
+        ],
+        BCC: [
+          { Name: 'Audit Archive', Address: 'audit@cheese-federation.org', Role: 'BCC', IsExternal: false },
+        ],
+        BodyPlainText: 'Please review attached invoice.',
+      },
+      { Force: true },
+    );
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+
+    const afterRefusal = emailCtrl.GetDraftSnapshot()!;
+    // Manually edited To & BCC MUST survive untouched (NOT reset back to Marcus Chen!)
+    expect(afterRefusal.To.map((r) => r.Address)).toEqual(['vendor@outside.example']);
+    expect(afterRefusal.BCC.map((r) => r.Address)).toEqual(['audit@cheese-federation.org']);
+    expect(host.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')?.checked).toBe(false);
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.disabled).toBe(true);
+    emailCtrl.Destroy();
+
+    // 2. R6-M2: Server refuses chat send for external audience BEFORE local thread updates (preview fails)
+    // -> checkbox MUST STILL appear unchecked and Send MUST be disabled!
+    const chatLocalInternal = makeTeamsThread({ ID: 'thr-r6-m2', IsExternalAudience: false });
+    const m2Send = vi.fn(async () => ({
+      Success: false,
+      OutboxState: 'None' as const,
+      ErrorMessage: 'External recipients detected — confirm audience',
+      AudienceHash: 'hmac-server-only-vendor',
+    }));
+    const m2Ctrl = new MJInboxComposerController({
+      Thread: chatLocalInternal,
+      Governance: makeGovernance(),
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      OnSendReply: m2Send,
+      OnPreviewAudience: async () => ({ Success: false, Recipients: [], AudienceHash: '' }),
+    });
+    m2Ctrl.Mount(host);
+    m2Ctrl.SetDraftBody('Sensitive schedule', 'Sensitive schedule');
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    expect(host.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')?.checked).toBe(false);
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.disabled).toBe(true);
+    m2Ctrl.Destroy();
+
+    // 3. R6-M1: Vendor joins mid-send while user switches away to Thread B -> send fails -> user returns
+    // -> stale-recipients warning banner MUST appear!
+    let resolveInactiveFail!: (res: { Success: boolean; OutboxState: 'None'; ErrorMessage: string }) => void;
+    const m1Send = vi.fn(
+      () =>
+        new Promise<{ Success: boolean; OutboxState: 'None'; ErrorMessage: string }>((r) => {
+          resolveInactiveFail = r;
+        }),
+    );
+    const thrA = makeTeamsThread({ ID: 'thr-r6-a', IsExternalAudience: false });
+    const thrB = makeTeamsThread({ ID: 'thr-r6-b', Subject: 'Other Chat' });
+    const m1Ctrl = new MJInboxComposerController({
+      Thread: thrA,
+      Governance: makeGovernance(),
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      OnSendReply: m1Send,
+    });
+    m1Ctrl.Mount(host);
+    m1Ctrl.SetDraftBody('Internal pricing', 'Internal pricing');
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+
+    // Vendor joins thrA while blank, THEN user switches away to thrB BEFORE send fails
+    const thrAWithVendor = makeTeamsThread({
+      ID: 'thr-r6-a',
+      IsExternalAudience: true,
+      Participants: [
+        ...thrA.Participants,
+        { Name: 'Outside Vendor', Address: 'vendor@outside.example', IsExternal: true },
+      ],
+      Messages: [
+        ...thrA.Messages,
+        makeTeamsMessage({
+          ID: 'msg-r6-vendor',
+          ThreadID: 'thr-r6-a',
+          SenderName: 'Outside Vendor',
+          SenderAddress: 'vendor@outside.example',
+          IsExternalAudience: true,
+          BodyPlainText: 'Hi team',
+        }),
+      ],
+    });
+    m1Ctrl.Update({ Thread: thrAWithVendor });
+    m1Ctrl.Update({ Thread: thrB });
+
+    resolveInactiveFail({ Success: false, OutboxState: 'None', ErrorMessage: 'Temporary failure' });
+    await flushMicrotasks();
+
+    // Switch back to thrA (with vendor) -> MUST show stale-recipients banner!
+    m1Ctrl.Update({ Thread: thrAWithVendor });
+    expect(host.querySelector('[data-testid="inbox-composer-recipients-changed"]')).not.toBeNull();
+    m1Ctrl.Destroy();
+  });
+
   it('refocuses chat editor on Send button click before disabling Send, clears attachment chip, merges original+follow-up on failure, preserves follow-up across thread switch, and syncs external checkbox (R3 H1, H2, M3, M4, L8)', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
