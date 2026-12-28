@@ -1255,38 +1255,6 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         return [];
     }
 
-    /**
-     * Builds dialect-appropriate SQL to acquire an exclusive row lock on an IS-A parent row
-     * inside an active transaction.
-     */
-    protected BuildLockISAParentRowSQL(parentEntityInfo: EntityInfo, recordPKValue: string): string {
-        if (!parentEntityInfo.BaseTable || parentEntityInfo.PrimaryKeys.length === 0) {
-            return '';
-        }
-        const schema = parentEntityInfo.SchemaName || this.MJCoreSchemaName || '__mj';
-        const tableRef = this.QuoteSchemaAndView(schema, parentEntityInfo.BaseTable);
-        const pkRef = this.QuoteIdentifier(parentEntityInfo.FirstPrimaryKey.Name); // first-pk-ok: IS-A parents share a single key
-        const escapedPK = `'${EscapeSQLString(String(recordPKValue))}'`;
-        if (this.PlatformKey === 'postgresql') {
-            return `SELECT ${pkRef} FROM ${tableRef} WHERE ${pkRef} = ${escapedPK} FOR UPDATE`;
-        }
-        return `SELECT ${pkRef} FROM ${tableRef} WITH (UPDLOCK, HOLDLOCK) WHERE ${pkRef} = ${escapedPK}`;
-    }
-
-    /**
-     * Acquires an exclusive row lock on an IS-A parent row inside the active transaction so
-     * concurrent overlapping subtype deletes serialize before checking remaining sibling rows.
-     */
-    public async LockISAParentRow(
-        parentEntityInfo: EntityInfo,
-        recordPKValue: string,
-        contextUser?: UserInfo
-    ): Promise<void> {
-        const sql = this.BuildLockISAParentRowSQL(parentEntityInfo, recordPKValue);
-        if (!sql) return;
-        await this.ExecuteSQL(sql, undefined, undefined, contextUser);
-    }
-
     private static readonly DEFAULT_ISA_DISCOVERY_BATCH_CHUNK_SIZE = 500;
 
     /**

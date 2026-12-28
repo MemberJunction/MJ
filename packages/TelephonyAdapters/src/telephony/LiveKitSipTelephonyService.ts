@@ -505,12 +505,13 @@ export class LiveKitSipTelephonyService {
         if (!ended) {
             this.roomByBridge.set(started.SessionBridgeID, roomName);
         }
-        if (!this.isClaimCurrent(key, claimEpoch)) {
+        if (!this.isClaimCurrent(key, claimEpoch) || ended) {
             this.roomByBridge.delete(started.SessionBridgeID);
             this.tracker.Release(trackerKey);
             if (!ended) {
                 await this.coordinator.StopAgentRoomSession(started.SessionBridgeID, 'HostEnded', contextUser, provider);
             }
+            await this.releaseClaimIfCurrent(roomName, claimEpoch, contextUser, provider);
             throw new Error('The call ended before dialing could begin.');
         }
         try {
@@ -531,12 +532,14 @@ export class LiveKitSipTelephonyService {
             await this.releaseClaimIfCurrent(roomName, claimEpoch, contextUser, provider);
             throw new Error('The call was not answered or could not be connected.');
         }
-        if (!this.isClaimCurrent(key, claimEpoch)) {
+        if (!this.isClaimCurrent(key, claimEpoch) || ended) {
             this.roomByBridge.delete(started.SessionBridgeID);
             this.tracker.Release(trackerKey);
             if (!ended) {
                 await this.coordinator.StopAgentRoomSession(started.SessionBridgeID, 'HostEnded', contextUser, provider);
             }
+            await this.hangUpPhoneLegs(roomName);
+            await this.releaseClaimIfCurrent(roomName, claimEpoch, contextUser, provider);
             throw new Error('The call ended while connecting.');
         }
         await this.tracker.Attach(trackerKey, { SessionBridgeID: started.SessionBridgeID, ContextUser: contextUser, Provider: provider });

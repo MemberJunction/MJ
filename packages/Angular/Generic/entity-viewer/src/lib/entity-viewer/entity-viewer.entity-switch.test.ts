@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChangeDetectorRef, ElementRef, NgZone } from '@angular/core';
 import { EntityInfo, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { UserInfoEngine, type MJViewTypeEntity } from '@memberjunction/core-entities';
+import { DataViewerKanbanMoveEventArgs, DataViewerQuickCreateEventArgs } from '@memberjunction/ng-data-viewer';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import * as mutationBridge from './entity-viewer-mutation.bridge';
 import { EntityViewerComponent } from './entity-viewer.component';
 import { GridViewType } from '../view-types/descriptors/grid-view-type';
@@ -89,12 +91,9 @@ describe('EntityViewerComponent — entity switch isolation during in-flight mut
     internals._records = [{ ID: 'shared-pk', Name: 'Entity A Record', Status: 'Backlog' }];
     internals._filteredRecords = [...internals._records];
 
-    const movePromise = viewer.OnDataViewerCardMove({
-      CardID: 'shared-pk',
-      GroupByField: 'Status',
-      FromColumn: 'Backlog',
-      ToColumn: 'Done',
-    });
+    const movePromise = viewer.OnDataViewerCardMove(
+      new DataViewerKanbanMoveEventArgs(viewer, 'shared-pk', 'Status', 'Backlog', 'Done'),
+    );
 
     // Switch to Entity B which shares the same primary key
     viewer.Entity = entityB;
@@ -118,6 +117,7 @@ describe('EntityViewerComponent — entity switch isolation during in-flight mut
     vi.spyOn(mutationBridge, 'PersistEntityViewerQuickCreate').mockReturnValue(createDeferredOutcome.promise);
 
     const viewer = createViewer(entityA);
+    const refreshSpy = vi.spyOn(viewer, 'Refresh').mockImplementation(() => undefined);
     const internals = viewer as unknown as {
       _records: Record<string, unknown>[];
       _filteredRecords: Record<string, unknown>[];
@@ -125,10 +125,9 @@ describe('EntityViewerComponent — entity switch isolation during in-flight mut
     internals._records = [{ ID: 'a-1', Name: 'A Row', Status: 'Backlog' }];
     internals._filteredRecords = [...internals._records];
 
-    const quickCreatePromise = viewer.OnDataViewerQuickCreate({
-      Title: 'Created In A',
-      ColumnValue: 'Backlog',
-    });
+    const quickCreatePromise = viewer.OnDataViewerQuickCreate(
+      new DataViewerQuickCreateEventArgs(viewer, 'kanban', 'Created In A', {}, 'Backlog'),
+    );
 
     viewer.Entity = entityB;
     internals._records = [{ ID: 'b-1', Name: 'B Row', Status: 'Backlog' }];
@@ -141,5 +140,73 @@ describe('EntityViewerComponent — entity switch isolation during in-flight mut
     await quickCreatePromise;
 
     expect(internals._records.map((r) => r['ID'])).toEqual(['b-1']);
+    expect(refreshSpy).not.toHaveBeenCalled();
+  });
+
+  it('surfaces error notification without mutating the new entity when a card-move save fails after switching entities', async () => {
+    const entityA = buildEntity('E0000001-0000-0000-0000-000000000001', 'EntityA');
+    const entityB = buildEntity('E0000002-0000-0000-0000-000000000002', 'EntityB');
+    const patchDeferred = createDeferred<mutationBridge.EntityViewerMutationOutcome>();
+
+    vi.spyOn(mutationBridge, 'PersistEntityViewerPatch').mockReturnValue(patchDeferred.promise);
+    const createNotification = vi.fn();
+    vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({
+      CreateSimpleNotification: createNotification,
+    } as unknown as MJNotificationService);
+
+    const viewer = createViewer(entityA);
+    const internals = viewer as unknown as {
+      _records: Record<string, unknown>[];
+      _filteredRecords: Record<string, unknown>[];
+    };
+    internals._records = [{ ID: 'shared-pk', Name: 'Entity A Record', Status: 'Backlog' }];
+    internals._filteredRecords = [...internals._records];
+
+    const movePromise = viewer.OnDataViewerCardMove(
+      new DataViewerKanbanMoveEventArgs(viewer, 'shared-pk', 'Status', 'Backlog', 'Done'),
+    );
+
+    viewer.Entity = entityB;
+    internals._records = [{ ID: 'shared-pk', Name: 'Entity B Record', Status: 'Backlog' }];
+    internals._filteredRecords = [...internals._records];
+
+    patchDeferred.resolve({
+      Success: false,
+      ErrorMessage: 'Save failed on EntityA',
+    });
+    await movePromise;
+
+    expect(createNotification).toHaveBeenCalledWith('Save failed on EntityA', 'error', 5000);
+    expect(internals._records).toEqual([{ ID: 'shared-pk', Name: 'Entity B Record', Status: 'Backlog' }]);
+  });
+
+  it('surfaces error notification without refreshing when a quick-create save fails after switching entities', async () => {
+    const entityA = buildEntity('E0000001-0000-0000-0000-000000000001', 'EntityA');
+    const entityB = buildEntity('E0000002-0000-0000-0000-000000000002', 'EntityB');
+    const createDeferredOutcome = createDeferred<mutationBridge.EntityViewerMutationOutcome>();
+
+    vi.spyOn(mutationBridge, 'PersistEntityViewerQuickCreate').mockReturnValue(createDeferredOutcome.promise);
+    const createNotification = vi.fn();
+    vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({
+      CreateSimpleNotification: createNotification,
+    } as unknown as MJNotificationService);
+
+    const viewer = createViewer(entityA);
+    const refreshSpy = vi.spyOn(viewer, 'Refresh').mockImplementation(() => undefined);
+
+    const quickCreatePromise = viewer.OnDataViewerQuickCreate(
+      new DataViewerQuickCreateEventArgs(viewer, 'kanban', 'Created In A', {}, 'Backlog'),
+    );
+
+    viewer.Entity = entityB;
+
+    createDeferredOutcome.resolve({
+      Success: false,
+      ErrorMessage: 'Create failed on EntityA',
+    });
+    await quickCreatePromise;
+
+    expect(createNotification).toHaveBeenCalledWith('Create failed on EntityA', 'error', 5000);
+    expect(refreshSpy).not.toHaveBeenCalled();
   });
 });

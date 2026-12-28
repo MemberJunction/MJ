@@ -3731,7 +3731,12 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
   /** Builds the normalized `UserInfoEngine` setting key for per-entity Master-Detail row height. */
   public BuildDetailRowHeightSettingKey(entityName: string): string {
-    const normalized = entityName.trim().replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '');
+    const replaced = entityName.trim().replace(/[^a-zA-Z0-9._-]+/g, '_');
+    let start = 0;
+    let end = replaced.length;
+    while (start < end && replaced.charCodeAt(start) === 95) start++;
+    while (end > start && replaced.charCodeAt(end - 1) === 95) end--;
+    const normalized = replaced.slice(start, end);
     return `${EntityViewerComponent.DETAIL_ROW_HEIGHT_SETTING_PREFIX}${normalized || 'Default'}`;
   }
 
@@ -4224,7 +4229,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       Provider: provider,
       ContextUser: provider.CurrentUser,
     });
-    if (this.isDestroyed || epoch !== this.entityEpoch) return;
+    if (this.isDestroyed) return;
     if (!outcome.Success) {
       MJNotificationService.Instance.CreateSimpleNotification(
         outcome.ErrorMessage ?? `Failed to create ${entity.Name} record.`,
@@ -4233,6 +4238,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       );
       return;
     }
+    if (epoch !== this.entityEpoch) return;
     this.Refresh();
   }
 
@@ -4286,8 +4292,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       Provider: provider,
       ContextUser: provider.CurrentUser,
     });
-    if (this.isDestroyed || epoch !== this.entityEpoch) return;
-    const isLatestForRow = this.rowMutationSeq.get(rowSeqKey) === mutationSeq;
+    if (this.isDestroyed) return;
+    const isCurrentEntity = epoch === this.entityEpoch;
+    const isLatestForRow = isCurrentEntity && this.rowMutationSeq.get(rowSeqKey) === mutationSeq;
 
     if (!outcome.Success) {
       if (isLatestForRow) {
@@ -4299,10 +4306,13 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         'error',
         5000,
       );
-      this.cdr.markForCheck();
+      if (isCurrentEntity) {
+        this.cdr.markForCheck();
+      }
       return;
     }
 
+    if (!isCurrentEntity) return;
     if (outcome.UpdatedRecord && isLatestForRow) {
       this.replaceRecordInInternalList(entity, rowKey, outcome.UpdatedRecord);
       this.cdr.markForCheck();

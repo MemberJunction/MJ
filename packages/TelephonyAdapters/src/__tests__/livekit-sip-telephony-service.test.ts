@@ -587,6 +587,34 @@ describe('race conditions and roomByBridge cleanup', () => {
         await expect(h.service.PlaceOutboundCall('ident-1', '+14155550123', USER, provider)).rejects.toThrow(/not answered/);
         expect(roomByBridge.has('SB-OUT')).toBe(false);
     });
+
+    it('hangs up and releases the claim when an outbound agent session ends while DialIntoRoom is ringing', async () => {
+        const fakeRegistry = {
+            TryClaimSipRoom: vi.fn(async () => ({ Acquired: true, Record: null })),
+            ReleaseSipClaim: vi.fn(async () => undefined),
+            RenewSipLease: vi.fn(async () => true),
+        };
+        const h = harness(CONFIG, { registry: fakeRegistry as never });
+        const provider = dbProvider();
+        let capturedOnEnded: (() => void) | undefined;
+        let dialedRoom = '';
+        h.starter.Start.mockImplementationOnce(async (args: { OnEnded?: () => void }) => {
+            capturedOnEnded = args.OnEnded;
+            return { SessionBridgeID: 'SB-OUT-RACE', AgentSessionID: 'AS-RACE', ConversationID: 'CONV-RACE' };
+        });
+        h.sip.DialIntoRoom.mockImplementationOnce(async (args: { RoomName: string }) => {
+            dialedRoom = args.RoomName;
+            capturedOnEnded?.();
+        });
+
+        await expect(h.service.PlaceOutboundCall('ident-1', '+14155550123', USER, provider)).rejects.toThrow(/ended while connecting/i);
+
+        expect(h.sip.RemoveParticipant).toHaveBeenCalledWith(dialedRoom, 'sip_+14155550123');
+        expect(h.sip.RemoveParticipant).not.toHaveBeenCalledWith(dialedRoom, 'user-9');
+        const roomByBridge = (h.service as unknown as { roomByBridge: Map<string, string> }).roomByBridge;
+        expect(roomByBridge.has('SB-OUT-RACE')).toBe(false);
+        expect(fakeRegistry.ReleaseSipClaim).toHaveBeenCalledTimes(1);
+    });
 });
 
 

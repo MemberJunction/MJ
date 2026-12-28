@@ -9071,7 +9071,7 @@ export class SlideDeckArtifactViewerComponent
     const id = slideId + ':' + region.RegionID + ':' + block.BlockID;
     const revision = this.sourceRevision(block);
     const generation = ++this.requestGeneration;
-    this.cancelPending.get(id)?.();
+    this.cancelPending.get(id)?.abort();
     this.loadedBlockSpecs.set(id, { revision, generation, slideId });
     this.blockResultsByBlockId.delete(id);
     this.blockTasks.delete(id);
@@ -9079,7 +9079,11 @@ export class SlideDeckArtifactViewerComponent
     const stale = () => this.isComponentDestroyed || !this.CanDisplay ||
       this.loadedBlockSpecs.get(id)?.generation !== generation || this.sourceRevision(block) !== revision;
     // The live engine has no AbortSignal. Release all waiting consumers now and ignore late transport replies.
-    const cancelled = new Promise<void>(resolve => this.cancelPending.set(id, resolve));
+    const abortController = new AbortController();
+    this.cancelPending.set(id, abortController);
+    const cancelled = new Promise<void>(resolve => {
+      abortController.signal.addEventListener('abort', () => resolve(), { once: true });
+    });
     try {
       await Promise.race([this.executeBlock(region, block, slideId, id, stale), cancelled]);
     } catch (error) {
@@ -11921,7 +11925,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   private readonly blockTasks = new Map<string, Promise<void>>();
-  private readonly cancelPending = new Map<string, () => void>();
+  private readonly cancelPending = new Map<string, AbortController>();
   private requestGeneration = 0;
   private readonly loadedBlockSpecs = new Map<string, { revision: string; generation: number; slideId: string }>();
 
@@ -11943,7 +11947,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   private clearExecutions(): void {
-    this.cancelPending.forEach(cancel => cancel());
+    this.cancelPending.forEach(controller => controller.abort());
     this.cancelPending.clear();
     this.blockTasks.clear();
     this.loadedBlockSpecs.clear();
@@ -11963,7 +11967,7 @@ export class SlideDeckArtifactViewerComponent
     }
     for (const [id, entry] of this.loadedBlockSpecs) {
       if (current.has(id)) continue;
-      this.cancelPending.get(id)?.();
+      this.cancelPending.get(id)?.abort();
       this.cancelPending.delete(id);
       this.loadedBlockSpecs.delete(id);
       this.blockTasks.delete(id);

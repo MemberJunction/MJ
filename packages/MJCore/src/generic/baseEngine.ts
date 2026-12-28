@@ -3147,6 +3147,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         if (config.AddToObject === false) {
             return;
         }
+        if (config.PropertyName === '__proto__' || config.PropertyName === 'constructor' || config.PropertyName === 'prototype') {
+            return;
+        }
         if (config.Type === 'dataset') {
             const loadedCodes = this._loadedDatasetItemCodes.get(config.PropertyName);
             if (config.DatasetResultHandling === 'single_property') {
@@ -3158,6 +3161,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 } else {
                     const record = existing as Record<string, unknown>;
                     for (const key of Object.keys(record)) {
+                        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+                            continue;
+                        }
                         if (Array.isArray(record[key])) {
                             record[key] = [];
                         }
@@ -3165,7 +3171,11 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 }
             } else if (loadedCodes) {
                 for (const code of loadedCodes) {
-                    (this as Record<string, unknown>)[`${config.PropertyName}_${code}`] = [];
+                    const propKey = `${config.PropertyName}_${code}`;
+                    if (propKey === '__proto__' || propKey === 'constructor' || propKey === 'prototype') {
+                        continue;
+                    }
+                    (this as Record<string, unknown>)[propKey] = [];
                 }
             }
             this._loadedDatasetItemCodes.delete(config.PropertyName);

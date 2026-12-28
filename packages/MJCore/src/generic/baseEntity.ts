@@ -3622,7 +3622,8 @@ export abstract class BaseEntity<T = unknown> {
         fieldData: Record<string, string | number | boolean | Date | object | null | undefined>,
         syncParentChain: boolean = true,
         preserveResultHistory: boolean = false,
-        preSaveFieldSnapshot: InFlightSaveBaseline | null = null
+        preSaveFieldSnapshot: InFlightSaveBaseline | null = null,
+        preserveDirtyParentFields: boolean = false
     ): void {
         this._finalizeGeneration++;
         this._compositeKey = null;
@@ -3704,7 +3705,7 @@ export abstract class BaseEntity<T = unknown> {
         }
 
         if (sharedParentMirrors && this._parentEntity) {
-            this._parentEntity.syncHydratedFieldsFromChild(sharedParentMirrors);
+            this._parentEntity.syncHydratedFieldsFromChild(sharedParentMirrors, preserveDirtyParentFields);
         }
 
         this.updateSavedStateFromPrimaryKeys();
@@ -3742,7 +3743,8 @@ export abstract class BaseEntity<T = unknown> {
      * leaving ancestor-only columns absent from `fields` untouched.
      */
     private syncHydratedFieldsFromChild(
-        fields: Record<string, string | number | boolean | Date | object | null | undefined>
+        fields: Record<string, string | number | boolean | Date | object | null | undefined>,
+        preserveDirtyFields: boolean = false
     ): void {
         const narrowed = this.narrowHydrationSource(fields);
         if (!narrowed || typeof narrowed !== 'object' || Array.isArray(narrowed)) {
@@ -3756,28 +3758,38 @@ export abstract class BaseEntity<T = unknown> {
         let ancestorMirrors: Record<string, string | number | boolean | Date | object | null | undefined> | null = null;
         const parentFieldNames = this._parentEntity ? this._parentEntityFieldNames : null;
 
-        for (const key of Object.keys(narrowed)) {
-            const val = narrowed[key];
-            if (val === undefined) {
-                continue;
-            }
-            const field = this.GetFieldByName(key) ?? this.GetFieldByCodeName(key);
-            if (field) {
-                field.ResetForInPlaceHydration();
-                this.setFieldValue(field, val);
-                field.ResetOldValue();
-                appliedAny = true;
-                if (field.IsPrimaryKey) {
-                    pkUpdated = true;
+        this._applyingSaveResult = true;
+        try {
+            for (const key of Object.keys(narrowed)) {
+                const val = narrowed[key];
+                if (val === undefined) {
+                    continue;
+                }
+                const field = this.GetFieldByName(key) ?? this.GetFieldByCodeName(key);
+                if (field) {
+                    const preserveEdit = preserveDirtyFields && field.Dirty && !field.ReadOnly;
+                    const concurrentValue = preserveEdit ? field.Value : undefined;
+                    field.ResetForInPlaceHydration();
+                    this.setFieldValue(field, val);
+                    field.ResetOldValue();
+                    if (preserveEdit) {
+                        this.setFieldValue(field, concurrentValue);
+                    }
+                    appliedAny = true;
+                    if (field.IsPrimaryKey) {
+                        pkUpdated = true;
+                    }
+                }
+                if (parentFieldNames) {
+                    if (parentFieldNames.has(key)) {
+                        (ancestorMirrors ??= {})[key] = val;
+                    } else if (field && parentFieldNames.has(field.Name)) {
+                        (ancestorMirrors ??= {})[field.Name] = val;
+                    }
                 }
             }
-            if (parentFieldNames) {
-                if (parentFieldNames.has(key)) {
-                    (ancestorMirrors ??= {})[key] = val;
-                } else if (field && parentFieldNames.has(field.Name)) {
-                    (ancestorMirrors ??= {})[field.Name] = val;
-                }
-            }
+        } finally {
+            this._applyingSaveResult = false;
         }
 
         if (appliedAny) {
@@ -3788,7 +3800,7 @@ export abstract class BaseEntity<T = unknown> {
         }
 
         if (ancestorMirrors && this._parentEntity) {
-            this._parentEntity.syncHydratedFieldsFromChild(ancestorMirrors);
+            this._parentEntity.syncHydratedFieldsFromChild(ancestorMirrors, preserveDirtyFields);
         }
 
         this.updateSavedStateFromPrimaryKeys();
@@ -7843,7 +7855,8 @@ export abstract class BaseEntity<T = unknown> {
                 fieldData as Record<string, string | number | boolean | Date | object | null | undefined>,
                 true,
                 true,
-                concurrentFieldSnapshot
+                concurrentFieldSnapshot,
+                true
             );
             this._everSaved = true; // Mark as saved after successful save
             const result = this.LatestResult;

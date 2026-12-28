@@ -418,7 +418,6 @@ class InMemoryISAProvider extends TestMetadataProvider {
     public ObservedDisjointLookups: Array<{ entity: string; pk: string }> = [];
     public ObservedSavedPKs = new Map<string, unknown[]>();
     public DeleteCalls: Array<{ entity: string; id: string }> = [];
-    public LockedParents: Array<{ entity: string; pk: string }> = [];
     public OnBeforeSaveHook: ((entity: BaseEntity) => Promise<void>) | null = null;
     public OnBeforeFindChildHook: (() => Promise<void>) | null = null;
     public DisableFindISAChildEntities = false;
@@ -556,7 +555,10 @@ class InMemoryISAProvider extends TestMetadataProvider {
             ancestors.unshift(p);
             p = p.ISAParent;
         }
-        for (const anc of ancestors) Object.assign(merged, anc.GetAll());
+        for (const anc of ancestors) {
+            const persistedAnc = this.Rows.get(anc.EntityInfo.Name.toLowerCase())?.get(String(pkVal).toLowerCase());
+            Object.assign(merged, persistedAnc ?? anc.GetAll());
+        }
         Object.assign(merged, ownData);
         return merged;
     }
@@ -605,10 +607,6 @@ class InMemoryISAProvider extends TestMetadataProvider {
             }
             return found;
         };
-
-    public async LockISAParentRow(parentEntityInfo: EntityInfo, recordPKValue: string): Promise<void> {
-        this.LockedParents.push({ entity: parentEntityInfo.Name, pk: String(recordPKValue) });
-    }
 }
 
 async function setupProvider(opts: { productCascadeDeletes?: boolean; onSubtypeChange?: 'Refuse' | 'Replace'; supportsTx?: boolean } = {}) {
@@ -1167,5 +1165,86 @@ describe('BaseEntity IS-A hierarchy fixes (PR B)', () => {
 
         expect(await product.Save()).toBe(true);
         expect(provider.HasRow('FixMeetings', id)).toBe(true);
+    });
+
+    it('preserves concurrent in-flight edits to inherited parent fields when a child Save() finalizes', async () => {
+        const provider = await setupProvider();
+        const id = '99999999-9999-4999-8999-999999999994';
+        provider.SeedRow('FixProducts', id, { ID: id, Name: 'Initial', ProductTypeID: TYPE_MEETING_ID });
+        provider.SeedRow('FixMeetings', id, { ID: id, Venue: 'Hall A' });
+
+        const product = await provider.GetEntityObject<BaseEntity>('FixProducts', user);
+        expect(await product.InnerLoad(CompositeKey.FromID(id))).toBe(true);
+        const meeting = product.ISAChild!;
+
+        let enteredChildSave!: () => void;
+        const childSaveEntered = new Promise<void>(r => { enteredChildSave = r; });
+        let releaseChildSave!: () => void;
+        const childSaveGate = new Promise<void>(r => { releaseChildSave = r; });
+        provider.OnBeforeSaveHook = async (entity) => {
+            if (entity === meeting) {
+                enteredChildSave();
+                await childSaveGate;
+            }
+        };
+
+        meeting.Set('Venue', 'Hall B');
+        const firstSave = meeting.Save();
+        await childSaveEntered;
+
+        // Mutate an inherited parent field through the child while the child save is in flight
+        meeting.Set('Name', 'Edited In Flight');
+
+        releaseChildSave();
+        expect(await firstSave).toBe(true);
+
+        expect(meeting.Get('Name')).toBe('Edited In Flight');
+        expect(product.Get('Name')).toBe('Edited In Flight');
+        expect(product.Dirty).toBe(true);
+        expect(meeting.Dirty).toBe(true);
+
+        provider.OnBeforeSaveHook = null;
+        expect(await meeting.Save()).toBe(true);
+        expect(provider.Rows.get('fixproducts')!.get(id)!.Name).toBe('Edited In Flight');
+    });
+
+    it('preserves concurrent direct parent edits while a child Save() is in flight', async () => {
+        const provider = await setupProvider();
+        const id = '99999999-9999-4999-8999-999999999995';
+        provider.SeedRow('FixProducts', id, { ID: id, Name: 'Initial', ProductTypeID: TYPE_MEETING_ID });
+        provider.SeedRow('FixMeetings', id, { ID: id, Venue: 'Hall A' });
+
+        const product = await provider.GetEntityObject<BaseEntity>('FixProducts', user);
+        expect(await product.InnerLoad(CompositeKey.FromID(id))).toBe(true);
+        const meeting = product.ISAChild!;
+
+        let enteredChildSave!: () => void;
+        const childSaveEntered = new Promise<void>(r => { enteredChildSave = r; });
+        let releaseChildSave!: () => void;
+        const childSaveGate = new Promise<void>(r => { releaseChildSave = r; });
+        provider.OnBeforeSaveHook = async (entity) => {
+            if (entity === meeting) {
+                enteredChildSave();
+                await childSaveGate;
+            }
+        };
+
+        meeting.Set('Venue', 'Hall B');
+        const firstSave = meeting.Save();
+        await childSaveEntered;
+
+        // Mutate the parent directly while the child save is in flight
+        product.Set('Name', 'Parent Direct Edit');
+
+        releaseChildSave();
+        expect(await firstSave).toBe(true);
+
+        expect(product.Get('Name')).toBe('Parent Direct Edit');
+        expect(meeting.Get('Name')).toBe('Parent Direct Edit');
+        expect(product.Dirty).toBe(true);
+
+        provider.OnBeforeSaveHook = null;
+        expect(await meeting.Save()).toBe(true);
+        expect(provider.Rows.get('fixproducts')!.get(id)!.Name).toBe('Parent Direct Edit');
     });
 });

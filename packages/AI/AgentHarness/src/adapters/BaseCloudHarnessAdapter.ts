@@ -522,8 +522,13 @@ export abstract class BaseCloudHarnessAdapter extends BaseHarnessAdapter {
                 }
             } catch (error) {
                 if (this.sessionEnded || signal.aborted) {
-                    if (this.sessionId && this.lastExecutionState === 'running' && !this.isDetachedForWake) {
+                    if (
+                        this.sessionId &&
+                        (!this.sessionEnded || this.lastExecutionState !== 'cancelled') &&
+                        !this.isDetachedForWake
+                    ) {
                         this.lastExecutionState = 'cancelled';
+                        CloudDetachedSessionRegistry.Instance.ClearDetached(this.sessionId);
                         await this.safeCancelRemote(this.sessionId);
                     }
                     if (!this.sessionEnded) {
