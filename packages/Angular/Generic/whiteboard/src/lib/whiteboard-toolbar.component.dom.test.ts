@@ -528,5 +528,29 @@ describe('RealtimeWhiteboardToolbarComponent (DOM)', () => {
       expect(textFixture.nativeElement.querySelector('.text-flyout')).toBeNull();
       expect(document.activeElement).toBe(textFixture.nativeElement.querySelector('button.tool[data-tool="text"]'));
     });
+
+    it('OpenFlyout reopens a dismissed flyout only for the currently active flyout tool', () => {
+      const f = mount({ ActiveTool: 'text' });
+      const textBtn = f.nativeElement.querySelector('button.tool[data-tool="text"]') as HTMLButtonElement;
+      const sizeBtn = f.nativeElement.querySelector('.text-flyout .txt-s') as HTMLButtonElement;
+
+      sizeBtn.focus();
+      dispatchKey(f, sizeBtn, 'Escape');
+      expect(f.nativeElement.querySelector('.text-flyout')).toBeNull();
+      expect(textBtn.getAttribute('aria-expanded')).toBe('false');
+
+      // Calling OpenFlyout for a different tool or a non-flyout tool must not reopen Text's flyout.
+      f.componentInstance.OpenFlyout('pen');
+      f.componentInstance.OpenFlyout('select');
+      f.detectChanges();
+      expect(f.nativeElement.querySelector('.text-flyout')).toBeNull();
+      expect(textBtn.getAttribute('aria-expanded')).toBe('false');
+
+      // Calling OpenFlyout for the active tool reopens it.
+      f.componentInstance.OpenFlyout('text');
+      f.detectChanges();
+      expect(f.nativeElement.querySelector('.text-flyout')).not.toBeNull();
+      expect(textBtn.getAttribute('aria-expanded')).toBe('true');
+    });
   });
 });

@@ -1,4 +1,4 @@
-import { Component, ElementRef, EventEmitter, Input, Output, inject } from '@angular/core';
+import { ChangeDetectorRef, Component, ElementRef, EventEmitter, Input, Output, inject } from '@angular/core';
 import { IsWhiteboardHexColor, WHITEBOARD_FONT_SIZES, WHITEBOARD_PEN_COLORS, WhiteboardFontFamily, WhiteboardShapeKind } from './whiteboard-state';
 // WhiteboardTool is imported, never re-exported: public-api.ts `export *`s this file and the
 // roster module, and two modules exporting the same name that way is a TS2308 ambiguity.
@@ -85,6 +85,7 @@ export class RealtimeWhiteboardToolbarComponent {
   };
 
   private readonly hostRef: ElementRef<HTMLElement> = inject(ElementRef);
+  private readonly cdr: ChangeDetectorRef = inject(ChangeDetectorRef);
   private _activeTool: WhiteboardTool = 'select';
   private flyoutDismissed = false;
 
@@ -219,6 +220,22 @@ export class RealtimeWhiteboardToolbarComponent {
 
   public IsFlyoutOpen(tool: WhiteboardTool): boolean {
     return this.HasFlyout(tool) && this._activeTool === tool && !this.flyoutDismissed;
+  }
+
+  /**
+   * Reopen the flyout for `tool` when it is currently active and was dismissed
+   * (e.g. via Escape or clicking the active trigger button). Hosts call this on
+   * explicit tool requests such as "Restyle…" or tool shortcuts targeting the
+   * already-active tool, where the `[ActiveTool]` input value does not change.
+   */
+  public OpenFlyout(tool: WhiteboardTool): void {
+    if (!this.HasFlyout(tool) || tool !== this._activeTool) {
+      return;
+    }
+    if (this.flyoutDismissed) {
+      this.flyoutDismissed = false;
+      this.cdr.markForCheck();
+    }
   }
 
   public IsPenColorSelected(color: string): boolean {

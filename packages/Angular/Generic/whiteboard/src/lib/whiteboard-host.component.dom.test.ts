@@ -657,5 +657,121 @@ describe('RealtimeWhiteboardHostComponent (DOM)', () => {
         externalBtn.remove();
       }
     });
+
+    it('reopens a dismissed Text flyout when Restyle is invoked on a sticky or text item and applies a style pick', () => {
+      const state = new WhiteboardState();
+      const sticky = state.AddItem({ Kind: 'sticky', X: 10, Y: 20, Text: 'Sticky note' }, 'user')!;
+      const label = state.AddItem({ Kind: 'text', X: 220, Y: 20, Text: 'Heading label' }, 'user')!;
+      const f = renderComponentFixture(RealtimeWhiteboardHostComponent, {
+        inputs: { State: state },
+        setup: (c) => { c.Tool = 'text'; },
+      });
+
+      const textBtn = f.nativeElement.querySelector('button.tool[data-tool="text"]') as HTMLButtonElement;
+      const invokeRestyle = (selector: string): void => {
+        rightClick(f, selector);
+        const restyleBtn = (
+          Array.from(f.nativeElement.querySelectorAll('.wb-context-menu__item')) as HTMLButtonElement[]
+        ).find((b) => (b.textContent ?? '').includes('Restyle'));
+        expect(restyleBtn).toBeDefined();
+        restyleBtn!.click();
+        f.detectChanges();
+      };
+
+      // 1. Dismiss Text flyout via Escape from a flyout control while Text is active.
+      const sizeBtn = f.nativeElement.querySelector('.text-flyout .txt-s') as HTMLButtonElement;
+      expect(sizeBtn).not.toBeNull();
+      sizeBtn.focus();
+      sizeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+      expect(f.componentInstance.Tool).toBe('text');
+      expect(f.nativeElement.querySelector('.text-flyout')).toBeNull();
+      expect(textBtn.getAttribute('aria-expanded')).toBe('false');
+
+      // Right-click sticky -> Restyle… must reopen the Text flyout and let a style pick update it.
+      invokeRestyle('.bi.sticky');
+      expect(f.componentInstance.Tool).toBe('text');
+      expect(f.nativeElement.querySelector('.text-flyout')).not.toBeNull();
+      expect(textBtn.getAttribute('aria-expanded')).toBe('true');
+
+      const size24Btn = f.nativeElement.querySelector('.text-flyout button[aria-label="Font size: 24 px"]') as HTMLButtonElement;
+      expect(size24Btn).not.toBeNull();
+      size24Btn.click();
+      f.detectChanges();
+      const updatedSticky = state.GetItem(sticky.ID);
+      expect(updatedSticky?.Kind).toBe('sticky');
+      expect(updatedSticky && updatedSticky.Kind === 'sticky' ? updatedSticky.FontSize : undefined).toBe(24);
+
+      // 2. Dismiss Text flyout by clicking the active Text trigger button again.
+      textBtn.click();
+      f.detectChanges();
+      expect(f.componentInstance.Tool).toBe('text');
+      expect(f.nativeElement.querySelector('.text-flyout')).toBeNull();
+
+      // Right-click text label -> Restyle… must reopen the Text flyout and let a color pick update it.
+      invokeRestyle('.bi.tlabel');
+      expect(f.nativeElement.querySelector('.text-flyout')).not.toBeNull();
+      const skyColorBtn = f.nativeElement.querySelector('.text-flyout .txt-colors button[aria-label="Color: Sky blue"]') as HTMLButtonElement;
+      expect(skyColorBtn).not.toBeNull();
+      skyColorBtn.click();
+      f.detectChanges();
+      const updatedLabel = state.GetItem(label.ID);
+      expect(updatedLabel?.Kind).toBe('text');
+      expect(updatedLabel && updatedLabel.Kind === 'text' ? updatedLabel.Color : undefined).toBe('#5cc0ed');
+    });
+
+    it('reopens a dismissed flyout when its p/t/r tool shortcut is pressed while keeping click-to-toggle and roster gating', () => {
+      const f = render();
+      focusHost(f);
+
+      const cases: ReadonlyArray<{ Key: string; Tool: WhiteboardTool; FlyoutSelector: string }> = [
+        { Key: 'p', Tool: 'pen', FlyoutSelector: '.pen-flyout:not(.text-flyout):not(.shape-flyout)' },
+        { Key: 't', Tool: 'text', FlyoutSelector: '.text-flyout' },
+        { Key: 'r', Tool: 'shape', FlyoutSelector: '.shape-flyout' },
+      ];
+
+      for (const entry of cases) {
+        pressKey(f, entry.Key);
+        expect(f.componentInstance.Tool).toBe(entry.Tool);
+        expect(f.nativeElement.querySelector(entry.FlyoutSelector)).not.toBeNull();
+
+        // Click active trigger button to toggle flyout closed.
+        const trigger = f.nativeElement.querySelector(`button.tool[data-tool="${entry.Tool}"]`) as HTMLButtonElement;
+        trigger.click();
+        f.detectChanges();
+        expect(f.componentInstance.Tool).toBe(entry.Tool);
+        expect(f.nativeElement.querySelector(entry.FlyoutSelector)).toBeNull();
+
+        // Pressing the shortcut for the already-active tool reopens its flyout.
+        trigger.focus();
+        pressKey(f, entry.Key);
+        expect(f.nativeElement.querySelector(entry.FlyoutSelector)).not.toBeNull();
+
+        // Dismiss via Escape from a flyout control, then reopen again via shortcut.
+        const control = f.nativeElement.querySelector(`${entry.FlyoutSelector} button`) as HTMLButtonElement;
+        control.focus();
+        control.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        f.detectChanges();
+        expect(f.nativeElement.querySelector(entry.FlyoutSelector)).toBeNull();
+        expect(document.activeElement).toBe(trigger);
+
+        pressKey(f, entry.Key);
+        expect(f.nativeElement.querySelector(entry.FlyoutSelector)).not.toBeNull();
+      }
+
+      // Narrow roster: pressing a disallowed tool shortcut must NOT reopen a different tool's dismissed flyout.
+      const narrow = render(['select', 'pen']);
+      focusHost(narrow);
+      pressKey(narrow, 'p');
+      const penBtn = narrow.nativeElement.querySelector('button.tool[data-tool="pen"]') as HTMLButtonElement;
+      penBtn.click();
+      narrow.detectChanges();
+      expect(narrow.nativeElement.querySelector('.pen-flyout')).toBeNull();
+
+      penBtn.focus();
+      pressKey(narrow, 't');
+      expect(narrow.componentInstance.Tool).toBe('pen');
+      expect(narrow.nativeElement.querySelector('.pen-flyout')).toBeNull();
+    });
   });
 });
