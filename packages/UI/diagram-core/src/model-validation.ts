@@ -78,7 +78,7 @@ export function ParseDiagramJson(raw: string, maxTokens?: number): DiagramDocume
 }
 
 type Fields = Record<string, unknown>;
-type Report = (path: string, message?: string, code?: DiagramValidationIssue['Code']) => void;
+type Report = (path: string, message?: string, code?: DiagramValidationIssue['Code'], severity?: DiagramValidationIssue['Severity']) => void;
 type Context = { legacy: boolean; report: Report };
 type Check = (value: unknown, path: string, context?: Context) => void;
 function record(value: unknown): value is Fields {
@@ -109,6 +109,7 @@ function shape(required: Record<string, Check>, optional: Record<string, Check> 
                 continue;
             }
             if (context?.legacy && legacyRecord.test(path) && omitLegacyValue(key, value[key], check)) {
+                if (check === CheckDiagramColor && value[key] !== '') context.report(field, 'unsupported legacy color dropped', 'invalid-property', 'warning');
                 delete value[key];
                 continue;
             }
@@ -174,6 +175,36 @@ const finite: Check = (v, p) => {
 const positive: Check = (v, p) => {
     if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) fail(p, 'expected positive number', 'invalid-geometry');
 };
+function splitColor(body: string, components = false): string[] | null {
+    const parts: string[] = [];
+    let nesting = 0, start = components ? -1 : 0, sep = false;
+    for (let i = 0; i < body.length; i++) {
+        const ch = body[i]!;
+        if (ch === '(') { if (components && start < 0) return null; nesting++; }
+        else if (ch === ')' && --nesting < 0) return null;
+        else if (!nesting && (ch === ',' || (components && (ch === ' ' || ch === '/')))) {
+            if (start >= 0) { parts.push(body.slice(start, i).trim()); start = components ? -1 : i + 1; }
+            if (components && ch !== ' ') { if (sep || !parts.length) return null; sep = true; }
+        } else if (components && start < 0) { start = i; sep = false; }
+    }
+    return nesting || sep ? null : start >= 0 ? [...parts, body.slice(start).trim()] : parts;
+}
+function safeColorComponents(body: string, depth: number, partial: boolean, hasSpace = false): boolean {
+    if (depth > 12) return false;
+    const tokens = splitColor(body, true);
+    if (!tokens || (hasSpace && !/^(?:--|[a-z])[\w-]*$/i.test(tokens.shift() ?? ''))) return false;
+    let hasVar = false;
+    for (const token of tokens) {
+        if (/^(?:none|[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(?:%|deg|grad|rad|turn)?)$/i.test(token)) continue;
+        const inner = /^var\((.+)\)$/i.exec(token)?.[1]?.trim();
+        const comma = inner ? inner.indexOf(',') : -1;
+        if (!inner || !/^--[\w-]+$/.test((comma < 0 ? inner : inner.slice(0, comma)).trim()) ||
+            (comma >= 0 && !safeColorComponents(inner.slice(comma + 1).trim(), depth + 1, true))) return false;
+        hasVar = true;
+    }
+    return tokens.length > 0 && tokens.length <= 4 && (partial || hasVar || tokens.length >= 3);
+}
+
 // Only CSS color functions and inert component tokens. Limit recursion and
 // input length so nested custom-property fallbacks have bounded parsing cost.
 function safeColor(input: string, depth = 0): boolean {
@@ -182,39 +213,16 @@ function safeColor(input: string, depth = 0): boolean {
     if (/^(?:#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})|[a-z]+)$/i.test(color)) return true;
     const call = /^([a-z-]+)\(([\w#.,% +\/()-]+)\)$/i.exec(color);
     if (!call) return false;
-    const name = call[1]!.toLowerCase();
-    const body = call[2]!.trim();
-    if (name === 'var') {
-        const comma = body.indexOf(',');
-        const property = comma < 0 ? body : body.slice(0, comma).trim();
-        return /^--[\w-]+$/.test(property) && (comma < 0 || safeColor(body.slice(comma + 1), depth + 1));
+    const name = call[1]!.toLowerCase(), body = call[2]!.trim();
+    if (name === 'var' || name === 'light-dark' || name === 'color-mix') {
+        const parts = splitColor(body);
+        if (!parts) return false;
+        if (name === 'var') return parts.length <= 2 && /^--[\w-]+$/.test(parts[0]!) && (parts.length === 1 || safeColor(parts[1]!, depth + 1));
+        if (name === 'light-dark') return parts.length === 2 && parts.every((p) => safeColor(p, depth + 1));
+        return parts.length === 3 && /^in +[\w-]+(?: +\w+ +hue)?$/i.test(parts[0]!) &&
+            parts.slice(1).every((p) => safeColor(p.replace(/^(?:\d+\.?\d*|\.\d+)% +|(?<! ) +(?:\d+\.?\d*|\.\d+)%$/, ''), depth + 1));
     }
-    if (name === 'color-mix') {
-        const parts: string[] = [];
-        let nesting = 0,
-            start = 0;
-        for (let i = 0; i < body.length; i++) {
-            if (body[i] === '(') nesting++;
-            if (body[i] === ')' && --nesting < 0) return false;
-            if (!nesting && body[i] === ',') {
-                parts.push(body.slice(start, i).trim());
-                start = i + 1;
-            }
-        }
-        return (
-            !nesting &&
-            parts.length === 2 &&
-            /^in +[\w-]+(?: +\w+ +hue)?$/i.test(parts[0]!) &&
-            [parts[1]!, body.slice(start)].every((part) => safeColor(part.trim().replace(/ +[\d.]+%$/, ''), depth + 1))
-        );
-    }
-    if (!/^(?:rgba?|hsla?|hwb|oklch|oklab|lab|lch|color)$/.test(name)) return false;
-    const components = body.split(/[ ,/]+/);
-    if (name === 'color' && !/^[\w-]+$/.test(components.shift() ?? '')) return false;
-    return (
-        (components.length === 3 || components.length === 4) &&
-        components.every((c) => /^(?:none|[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(?:%|deg|grad|rad|turn)?)$/i.test(c))
-    );
+    return /^(?:rgba?|hsla?|hwb|oklch|oklab|lab|lch|color)$/.test(name) && safeColorComponents(body, depth, false, name === 'color');
 }
 
 export const CheckDiagramColor: Check = (v, p) => {
@@ -733,14 +741,14 @@ function prepareDocument(input: unknown, { wire, issues, edit, maxTokens }: Norm
     const doc = copy as DiagramDocument;
     const legacy = doc.SchemaVersion === undefined || doc.SchemaVersion === 1;
     const report: Report = issues
-        ? (path, message, code) => {
+        ? (path, message, code, severity = 'error') => {
               const match = /^\$\.(Nodes|Edges|Groups|Annotations|Pages|Layers)\[(\d+)\]/.exec(path);
               const collection = match?.[1] as 'Nodes' | 'Edges' | 'Groups' | 'Annotations' | 'Pages' | 'Layers';
               const ElementID = match ? doc[collection]?.[Number(match[2])]?.ID : undefined;
               const error = new DiagramModelError(path, message ?? 'invalid value', code);
-              issues.push({ Severity: 'error', Code: error.Code, Path: path, ElementID, Message: error.message });
+              issues.push({ Severity: severity, Code: error.Code, Path: path, ElementID, Message: error.message });
           }
-        : fail;
+        : (path, message, code, severity = 'error') => { if (severity === 'error') fail(path, message, code); };
     documentShape(copy, '$', { legacy, report });
     doc.ID = doc.ID.trim();
     doc.Groups ??= [];

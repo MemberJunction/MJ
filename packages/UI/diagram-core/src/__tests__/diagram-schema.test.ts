@@ -546,21 +546,89 @@ describe('legacy upgrade and graph regressions', () => {
         'hsl(210deg 50% 50%)',
         'oklch(0.7 0.1 200)',
         'color(display-p3 1 0 0)',
+        'rgba(var(--x), 0.5)',
+        'rgb(var(--r) var(--g) var(--b) / var(--a, 0.5))',
+        'rgba(var(--rgb, 0, 118, 182), 0.5)',
+        'hsl(var(--h, 210deg), 50%, 50%)',
+        'color(display-p3 var(--rgb) / 0.5)',
+        'light-dark(#fff,#000)',
+        'light-dark(rgba(var(--x), 0.5), color-mix(in srgb, 40% red, blue))',
+        'color-mix(in srgb, 40% red, blue)',
+        'color-mix(in oklch longer hue, 40% var(--a, #fff), var(--b) 60%)',
         '',
     ])('upgrades CSS color %s', (AccentColor) => {
-        const store = new DiagramDocumentStore({ ...base, SchemaVersion: 1, Nodes: [{ ...node, AccentColor }] });
+        const legacy = { ...base, SchemaVersion: 1, Nodes: [{ ...node, AccentColor }] };
+        const unversioned = { ...base, Nodes: [{ ...node, AccentColor }] };
+        const store = new DiagramDocumentStore(legacy);
         expect(read(store.Document).Nodes[0]?.AccentColor).toBe(AccentColor || undefined);
-        expect(() => ExportDiagramToSvg(store.Document)).not.toThrow();
+        expect(read(unversioned).Nodes[0]?.AccentColor).toBe(AccentColor || undefined);
+        expect(ValidateDiagramDocument(unversioned)).toEqual([]);
+        if (AccentColor) {
+            const v2 = read({ ...base, SchemaVersion: 2, Nodes: [{ ...node, AccentColor }] });
+            expect(ImportDiagramFromJson(ExportDiagramToJson(v2)).Nodes[0]?.AccentColor).toBe(AccentColor);
+            expect(ExportDiagramToSvg(store.Document)).toContain(AccentColor);
+        } else {
+            expect(() => ExportDiagramToSvg(store.Document)).not.toThrow();
+        }
     });
 
-    it.each(['url(x)', 'var(--a, url(x))', 'red;stroke:black', 'red{}', 'var(--a))', 'rgb(1 2 3'])(
-        'drops unsupported legacy colors while rejecting %s in v2',
+    it.each([
+        'url(x)',
+        'var(--a, url(x))',
+        'red;stroke:black',
+        'red{}',
+        'var(--a))',
+        'rgb(1 2 3',
+        'rgba(var(--x, url(x)), 0.5)',
+        'rgba(var(--x), )',
+        'rgba(var(--x)var(--y), 0.5)',
+        'rgba(1, 2)',
+        'rgba(1, 2, 3, 4, 5)',
+        'rgba(var(--x), 1, 2, 3, 4)',
+        'light-dark(#fff)',
+        'light-dark(#fff, url(x))',
+        'light-dark(#fff, #000) + light-dark(#fff, #000)',
+        'color-mix(in srgb, 40% red 60%, blue)',
+        'color-mix(in srgb, 40%, blue)',
+        'color-mix(in srgb, 40% url(x), blue)',
+        'var(--a, #fff) + var(--b)',
+        'color(display-p3 1 0)',
+        'color(1 0 0 0)',
+    ])(
+        'drops unsupported legacy colors with a warning while rejecting %s in v2',
         (AccentColor) => {
             const input = { ...base, Nodes: [{ ...node, AccentColor }] };
             expect(read(input).Nodes[0]?.AccentColor).toBeUndefined();
+            expect(ValidateDiagramDocument(input)).toMatchObject([
+                { Severity: 'warning', Code: 'invalid-property', Path: '$.Nodes[0].AccentColor', ElementID: node.ID },
+            ]);
             expect(() => read({ ...input, SchemaVersion: 2 })).toThrow(/color/);
         },
     );
+
+    it('reports warning paths for dropped legacy colors across nodes, badges, edges and groups', () => {
+        const legacy = {
+            ...legacyGraph,
+            Nodes: [
+                { ...legacyGraph.Nodes[0]!, AccentColor: 'url(a)', Badges: [{ Label: 'Risk', Value: 'High', Color: 'url(b)' }] },
+                legacyGraph.Nodes[1]!,
+            ],
+            Groups: [{ ...legacyGraph.Groups[0]!, AccentColor: 'url(c)' }],
+            Edges: [{ ...legacyGraph.Edges[0]!, Color: 'url(d)' }],
+        };
+        const issues = ValidateDiagramDocument(legacy);
+        expect(issues).toMatchObject([
+            { Severity: 'warning', Code: 'invalid-property', Path: '$.Nodes[0].AccentColor', ElementID: 'b' },
+            { Severity: 'warning', Code: 'invalid-property', Path: '$.Nodes[0].Badges[0].Color', ElementID: 'b' },
+            { Severity: 'warning', Code: 'invalid-property', Path: '$.Groups[0].AccentColor', ElementID: 'zone' },
+            { Severity: 'warning', Code: 'invalid-property', Path: '$.Edges[0].Color', ElementID: 'a' },
+        ]);
+        const upgraded = read(legacy);
+        expect(upgraded.Nodes[0]?.AccentColor).toBeUndefined();
+        expect(upgraded.Nodes[0]?.Badges?.[0]?.Color).toBeUndefined();
+        expect(upgraded.Edges[0]?.Color).toBeUndefined();
+        expect(upgraded.Groups[0]?.AccentColor).toBeUndefined();
+    });
 
     it.each([1, undefined])('repairs cross-kind IDs and ignores extra legacy fields in version %s', (SchemaVersion) => {
         const input = {
