@@ -1447,6 +1447,21 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
             cDate.SetDocument(tsOrig, { PreserveHistory: true });
             expect(cDate.CanRedo).toBe(true);
 
+            // Proxy-backed Nodes array + custom toJSON() metadata keeps identical clone path and preserves Redo
+            const tsProxiedOrig: DiagramDocument = {
+                ...tsOrig,
+                Nodes: new Proxy(tsOrig.Nodes, {}),
+            };
+            const tsProxiedEdited: DiagramDocument = {
+                ...tsProxiedOrig,
+                Title: 'Edited Proxied',
+            };
+            cDate.SetDocument(tsProxiedOrig, { PreserveHistory: false });
+            cDate.SetDocument(tsProxiedEdited, { PreserveHistory: true });
+            expect(cDate.Undo()).toBe(true);
+            cDate.SetDocument(tsProxiedOrig, { PreserveHistory: true });
+            expect(cDate.CanRedo).toBe(true);
+
             // Same-ID document with Direction:'horizontal' but different node layout does NOT accept pending explicit AutoLayout('horizontal')
             cDate.AutoLayout('horizontal');
             const sameIdDifferentLayout: DiagramDocument = {

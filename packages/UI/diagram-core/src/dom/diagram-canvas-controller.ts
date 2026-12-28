@@ -1630,26 +1630,32 @@ function canonicalizeJsonValue(value: unknown): unknown {
 
 function serializeDiagramDocumentForHistory(doc: DiagramDocument): string {
     try {
-        const normalized = {
+        // Clone with the exact same pipeline as DiagramDocumentStore.normalizeDocument first
+        // so Proxy wrappers on Nodes/Edges/Groups select the identical CloneDiagramValue path.
+        const cloned = CloneDiagramValue({
             ...doc,
-            ID: doc.ID.trim(),
-            SchemaVersion: doc.SchemaVersion ?? DIAGRAM_SCHEMA_VERSION,
-            Direction: doc.Direction ?? 'horizontal',
-            DefaultRouting: doc.DefaultRouting ?? 'orthogonal',
-            Nodes: (doc.Nodes ?? []).map((n) => ({
+            Nodes: doc.Nodes ?? [],
+            Edges: doc.Edges ?? [],
+            Groups: doc.Groups ?? [],
+        });
+        const normalized = {
+            ...cloned,
+            ID: cloned.ID.trim(),
+            SchemaVersion: cloned.SchemaVersion ?? DIAGRAM_SCHEMA_VERSION,
+            Direction: cloned.Direction ?? 'horizontal',
+            DefaultRouting: cloned.DefaultRouting ?? 'orthogonal',
+            Nodes: cloned.Nodes.map((n) => ({
                 ...n,
                 Kind: n.Kind ?? 'process',
                 Ports: n.Ports ?? [],
             })),
-            Edges: doc.Edges ?? [],
-            Groups: (doc.Groups ?? []).map((g) => ({
+            Edges: cloned.Edges,
+            Groups: cloned.Groups.map((g) => ({
                 ...g,
                 Kind: g.Kind === 'swimlane' ? 'swimlane' : 'group',
             })),
         };
-        // Clone via the same pipeline as DiagramDocumentStore before JSON normalization
-        // so custom prototype methods (e.g. class toJSON()) and Date values match stored snapshots identically.
-        const jsonNormalized: unknown = JSON.parse(JSON.stringify(CloneDiagramValue(normalized)));
+        const jsonNormalized: unknown = JSON.parse(JSON.stringify(normalized));
         return JSON.stringify(canonicalizeJsonValue(jsonNormalized));
     } catch {
         return '';
