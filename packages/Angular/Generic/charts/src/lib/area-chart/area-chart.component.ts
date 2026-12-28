@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from '@angular/core';
-import type { ChartViewConfigSpec, DisplayRecord } from '@memberjunction/display-core';
+import type { ChartViewConfigSpec } from '@memberjunction/display-core';
 import type { ChartVariant } from '@memberjunction/display-core/dom';
 import { AreaCurve, AreaStackMode, ChartPointEvent, ChartSeries } from '../chart.types';
 import { L1_CHART_HOST_STYLES, L1_CHART_HOST_TEMPLATE, MJBaseChartComponent } from '../internal/base-chart.component';
@@ -88,18 +88,8 @@ export class MJAreaChartComponent extends MJBaseChartComponent {
         return this._fillOpacity <= LINE_MODE_OPACITY_THRESHOLD ? 'line' : 'area';
     }
 
-    protected BuildL1Records(): DisplayRecord[] {
-        const records: DisplayRecord[] = [];
-        for (let ci = 0; ci < this._categories.length; ci++) {
-            const category = this._categories[ci];
-            for (const s of this._series) {
-                const val = s.Values[ci];
-                if (typeof val === 'number' && Number.isFinite(val)) {
-                    records.push({ Category: category, Series: s.Name, Value: val });
-                }
-            }
-        }
-        return records;
+    protected BuildL1Data() {
+        return this.BuildOrderedData(this._categories, this._series);
     }
 
     protected BuildL1Config(): ChartViewConfigSpec {
@@ -107,20 +97,22 @@ export class MJAreaChartComponent extends MJBaseChartComponent {
             chartType: this.ResolveChartVariant() === 'line' ? 'line' : 'area',
             categoryField: 'Category',
             valueField: 'Value',
-            seriesField: 'Series',
-            op: 'sum',
             stacked: this._stackMode !== 'none',
         };
+    }
+
+    protected override GetPrimarySeries(): readonly ChartSeries[] {
+        return this._series;
     }
 
     protected ResolveSeriesNames(): string[] {
         return this._series.map((s) => s.Name);
     }
 
-    protected ResolvePointIndices(category: string, seriesName: string): { SeriesIndex: number; PointIndex: number } {
+    protected ResolvePointIndices(category: string, seriesName: string, categoryIndex?: number): { SeriesIndex: number; PointIndex: number } {
         return {
             SeriesIndex: Math.max(0, this._series.findIndex((s) => s.Name === seriesName)),
-            PointIndex: Math.max(0, this._categories.indexOf(category)),
+            PointIndex: categoryIndex ?? Math.max(0, this._categories.indexOf(category)),
         };
     }
 
@@ -131,8 +123,7 @@ export class MJAreaChartComponent extends MJBaseChartComponent {
         return { Category: cat, SeriesName: firstSeries.Name, Value: firstSeries.Values[index] ?? null };
     }
 
-    protected EmitDomainPoint(category: string, seriesName: string, value: number | null): void {
-        const categoryIndex = Math.max(0, this._categories.indexOf(category));
+    protected EmitDomainPoint(category: string, seriesName: string, value: number | null, categoryIndex: number): void {
         const seriesIndex = Math.max(0, this._series.findIndex((s) => s.Name === seriesName));
         const raw = this._series[seriesIndex]?.Values[categoryIndex] ?? value;
         let percent: number | null = null;

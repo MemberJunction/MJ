@@ -184,6 +184,16 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
     this.controller.Mount(host);
   }
 
+  /** Invalidate cached right-rail record previews (e.g., on Refresh or SpaceGrantRevoked). */
+  public InvalidatePreviewCache(recordKey?: string): void {
+    this.controller?.InvalidatePreviewCache(recordKey);
+  }
+
+  /** Open the Advanced custom `MJ: User Views` manager modal. */
+  public OpenAdvancedViewsModal(): void {
+    this.controller?.OpenAdvancedViewsModal();
+  }
+
   public ngOnDestroy(): void {
     this.controller?.Destroy();
     this.controller = null;

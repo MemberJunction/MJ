@@ -622,7 +622,7 @@ describe('GetBusinessCentralGeneralLedgerEntriesAction', () => {
     expect(params.find((p) => p.Name === 'TotalCount')?.Value).toBe(2);
   });
 
-  // #4950: Deduplicate and batch account name lookups against BC API v2.0 `accounts`.
+  // #4950 & #5020: Deduplicate and batch account name lookups against BC API v2.0 `accounts` (never `generalLedgerAccounts`).
   it('should batch account name lookups once for 20 entries sharing 2 distinct accountIds', async () => {
     const acct1 = '11111111-1111-4111-8111-111111111111';
     const acct2 = '22222222-2222-4222-8222-222222222222';
@@ -946,14 +946,414 @@ describe('GetBusinessCentralGLAccountsAction', () => {
     expect(result.Message).toBe('Context user is required for Business Central API calls');
   });
 
-  it('should GET the accounts resource', async () => {
+  // #5020: BC API v2.0 exposes G/L accounts under `accounts`, never `generalLedgerAccounts`.
+  it('should GET the accounts resource with only valid BC API v2.0 account fields', async () => {
     const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({ value: [] } as never);
 
     const result = await run(action, inputs({ CompanyID: 'comp-1' }));
 
-    expect(String(spy.mock.calls[0][0])).toContain('generalLedgerAccounts');
+    const endpoint = String(spy.mock.calls[0][0]);
+    expect(endpoint).toMatch(/^accounts\?/);
+    expect(endpoint).not.toContain('generalLedgerAccounts');
+    const select = endpoint.match(/\$select=([^&]*)/)?.[1].split(',') ?? [];
+    expect(select).toEqual([
+      'id',
+      'number',
+      'displayName',
+      'category',
+      'subCategory',
+      'accountType',
+      'directPosting',
+      'blocked',
+      'netChange',
+      'lastModifiedDateTime',
+    ]);
+    expect(select).not.toContain('balance');
+    expect(select).not.toContain('debitAmount');
+    expect(select).not.toContain('creditAmount');
+    expect(select).not.toContain('indentation');
     expect(result.Success).toBe(true);
     expect(result.Message).toBe('Successfully retrieved 0 GL accounts from Business Central');
+  });
+
+  it('should map BC API v2.0 accounts payload fields into GLAccounts, Accounts, and Summary', async () => {
+    vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({
+      value: [
+        {
+          id: 'acct-1',
+          number: '10100',
+          displayName: 'Checking Account',
+          category: 'Assets',
+          subCategory: 'Cash',
+          accountType: 'Posting',
+          directPosting: true,
+          blocked: false,
+          netChange: 4250.75,
+          lastModifiedDateTime: '2026-04-15T14:32:18Z',
+        },
+        {
+          id: 'acct-2',
+          number: '40000',
+          displayName: 'Product Revenue',
+          category: 'Income',
+          subCategory: '',
+          accountType: 'Posting',
+          directPosting: false,
+          blocked: true,
+          netChange: -1000,
+          lastModifiedDateTime: '2026-04-15T14:32:18Z',
+        },
+      ],
+    } as never);
+    const params = inputs({ CompanyID: 'comp-1', IncludeBlocked: true });
+
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    const glAccounts = params.find((p) => p.Name === 'GLAccounts')?.Value as Array<{
+      id: string;
+      number: string;
+      displayName: string;
+      balance: number;
+      netChange: number;
+      debitAmount: number;
+      creditAmount: number;
+      indentation: number;
+      directPosting: boolean;
+      blocked: boolean;
+    }>;
+    expect(glAccounts).toHaveLength(2);
+    expect(glAccounts[0]).toMatchObject({
+      id: 'acct-1',
+      number: '10100',
+      displayName: 'Checking Account',
+      balance: 4250.75,
+      netChange: 4250.75,
+      debitAmount: 0,
+      creditAmount: 0,
+      indentation: 0,
+      directPosting: true,
+      blocked: false,
+    });
+    expect(glAccounts[1]).toMatchObject({
+      id: 'acct-2',
+      number: '40000',
+      balance: -1000,
+      netChange: -1000,
+      debitAmount: 0,
+      creditAmount: 0,
+      indentation: 0,
+      blocked: true,
+    });
+
+    const chart = params.find((p) => p.Name === 'Accounts')?.Value as Array<{
+      id: string;
+      code: string;
+      name: string;
+      accountType: string;
+      isActive: boolean;
+    }>;
+    expect(chart).toEqual([
+      { id: 'acct-1', code: '10100', name: 'Checking Account', accountType: 'Posting', isActive: true },
+      { id: 'acct-2', code: '40000', name: 'Product Revenue', accountType: 'Posting', isActive: false },
+    ]);
+    expect(params.find((p) => p.Name === 'TotalCount')?.Value).toBe(2);
+    const summary = params.find((p) => p.Name === 'Summary')?.Value as {
+      netBalance: number;
+      totalDebit: number;
+      totalCredit: number;
+      activeAccounts: number;
+      blockedAccounts: number;
+    };
+    expect(summary.netBalance).toBeCloseTo(3250.75);
+    expect(summary.totalDebit).toBe(0);
+    expect(summary.totalCredit).toBe(0);
+    expect(summary.activeAccounts).toBe(1);
+    expect(summary.blockedAccounts).toBe(1);
+  });
+
+  it('should decode OData-encoded category and accountType enum values in GLAccounts, Accounts, and Summary', async () => {
+    vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({
+      value: [
+        {
+          id: 'acct-cogs',
+          number: '50100',
+          displayName: 'Cost of Retail Goods',
+          category: 'Cost_x0020_of_x0020_Goods_x0020_Sold',
+          subCategory: 'Direct Costs',
+          accountType: 'Posting',
+          directPosting: true,
+          blocked: false,
+          netChange: 1200,
+          lastModifiedDateTime: '2026-04-15T14:32:18Z',
+        },
+        {
+          id: 'acct-begin',
+          number: '50000',
+          displayName: 'COGS Section',
+          category: '_x0020_',
+          subCategory: '',
+          accountType: 'Begin_x002D_Total',
+          directPosting: false,
+          blocked: false,
+          netChange: 0,
+          lastModifiedDateTime: '2026-04-15T14:32:18Z',
+        },
+        {
+          id: 'acct-end',
+          number: '50999',
+          displayName: 'Total COGS',
+          category: 'Cost of Goods Sold',
+          subCategory: '',
+          accountType: 'End_x0020_Total',
+          directPosting: false,
+          blocked: false,
+          netChange: 1200,
+          lastModifiedDateTime: '2026-04-15T14:32:18Z',
+        },
+      ],
+    } as never);
+    const params = inputs({ CompanyID: 'comp-1' });
+
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    const glAccounts = params.find((p) => p.Name === 'GLAccounts')?.Value as Array<{
+      id: string;
+      category: string;
+      accountType: string;
+    }>;
+    expect(glAccounts.map((a) => [a.id, a.category, a.accountType])).toEqual([
+      ['acct-cogs', 'Cost of Goods Sold', 'Posting'],
+      ['acct-begin', '', 'Begin-Total'],
+      ['acct-end', 'Cost of Goods Sold', 'End Total'],
+    ]);
+    const chart = params.find((p) => p.Name === 'Accounts')?.Value as Array<{ id: string; accountType: string }>;
+    expect(chart.map((a) => [a.id, a.accountType])).toEqual([
+      ['acct-cogs', 'Posting'],
+      ['acct-begin', 'Begin-Total'],
+      ['acct-end', 'End Total'],
+    ]);
+    const summary = params.find((p) => p.Name === 'Summary')?.Value as {
+      accountsByCategory: Record<string, number>;
+      accountsByType: Record<string, number>;
+    };
+    expect(summary.accountsByCategory).toEqual({ 'Cost of Goods Sold': 2, '': 1 });
+    expect(summary.accountsByType).toEqual({ Posting: 1, 'Begin-Total': 1, 'End Total': 1 });
+  });
+
+  it('should filter MinBalance and MaxBalance post-read without sending balance filters to OData', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({
+      value: [
+        { id: 'a1', number: '1000', displayName: 'Low', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 50, lastModifiedDateTime: '2026-01-01T00:00:00Z' },
+        { id: 'a2', number: '1100', displayName: 'Mid', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 100, lastModifiedDateTime: '2026-01-01T00:00:00Z' },
+        { id: 'a3', number: '1200', displayName: 'High', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 500, lastModifiedDateTime: '2026-01-01T00:00:00Z' },
+      ],
+    } as never);
+    const params = inputs({ CompanyID: 'comp-1', MinBalance: 100, MaxBalance: 250 });
+
+    const result = await run(action, params);
+
+    const endpoint = String(spy.mock.calls[0][0]);
+    expect(endpoint).not.toMatch(/\bbalance (ge|le)\b/);
+    expect(result.Success).toBe(true);
+    const glAccounts = params.find((p) => p.Name === 'GLAccounts')?.Value as Array<{ id: string }>;
+    expect(glAccounts.map((a) => a.id)).toEqual(['a2']);
+    expect(params.find((p) => p.Name === 'TotalCount')?.Value).toBe(1);
+  });
+
+  it('should ignore null, blank, or non-numeric MinBalance and MaxBalance', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({
+      value: [
+        { id: 'a1', number: '1000', displayName: 'Cash', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 10, lastModifiedDateTime: '2026-01-01T00:00:00Z' },
+      ],
+    } as never);
+    const params = inputs({ CompanyID: 'comp-1', MinBalance: null, MaxBalance: '' });
+
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    expect(String(spy.mock.calls[0][0])).not.toContain('balance');
+    expect(params.find((p) => p.Name === 'TotalCount')?.Value).toBe(1);
+  });
+
+  it('should filter AccountTypes and Categories with encoded enum and escaped OData literals', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({ value: [] } as never);
+
+    await run(action, inputs({ CompanyID: 'comp-1', AccountTypes: 'Posting, Total', Categories: "Assets, Owner's Equity" }));
+
+    const endpoint = String(spy.mock.calls[0][0]);
+    expect(endpoint).toMatch(/^accounts\?/);
+    expect(endpoint).toContain("(accountType eq 'Posting' or accountType eq 'Total')");
+    expect(endpoint).toContain("(category eq 'Assets' or category eq 'Owner''s_x0020_Equity')");
+  });
+
+  it('should OData-encode Cost of Goods Sold and Begin/End total filters without double-encoding', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({ value: [] } as never);
+
+    await run(action, inputs({ CompanyID: 'comp-1', Categories: 'Cost of Goods Sold', AccountTypes: 'Begin-Total, End-Total' }));
+    await run(action, inputs({ CompanyID: 'comp-1', Categories: 'Cost_x0020_of_x0020_Goods_x0020_Sold', AccountTypes: 'Begin Total, End Total' }));
+    await run(action, inputs({ CompanyID: 'comp-1', Categories: 'Assets, Cost of Goods Sold', AccountTypes: 'Begin_x002D_Total, End_x0020_Total' }));
+
+    const endpoints = spy.mock.calls.map((c) => String(c[0]));
+    expect(endpoints[0]).toContain("(category eq 'Cost_x0020_of_x0020_Goods_x0020_Sold')");
+    expect(endpoints[0]).toContain("(accountType eq 'Begin_x002D_Total' or accountType eq 'End_x002D_Total')");
+    expect(endpoints[1]).toContain("(category eq 'Cost_x0020_of_x0020_Goods_x0020_Sold')");
+    expect(endpoints[1]).toContain("(accountType eq 'Begin_x002D_Total' or accountType eq 'End_x002D_Total')");
+    expect(endpoints[2]).toContain("(category eq 'Assets' or category eq 'Cost_x0020_of_x0020_Goods_x0020_Sold')");
+    expect(endpoints[2]).toContain("(accountType eq 'Begin_x002D_Total' or accountType eq 'End_x002D_Total')");
+  });
+
+  it('should round-trip decoded category and accountType output back into OData-encoded filters', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({
+      value: [
+        {
+          id: 'acct-cogs-begin',
+          number: '50000',
+          displayName: 'COGS Begin',
+          category: 'Cost_x0020_of_x0020_Goods_x0020_Sold',
+          subCategory: '',
+          accountType: 'Begin_x002D_Total',
+          directPosting: false,
+          blocked: false,
+          netChange: 0,
+          lastModifiedDateTime: '2026-04-15T14:32:18Z',
+        },
+      ],
+    } as never);
+
+    const readParams = inputs({ CompanyID: 'comp-1' });
+    await run(action, readParams);
+    const [firstAccount] = readParams.find((p) => p.Name === 'GLAccounts')?.Value as Array<{
+      category: string;
+      accountType: string;
+    }>;
+    expect(firstAccount.category).toBe('Cost of Goods Sold');
+    expect(firstAccount.accountType).toBe('Begin-Total');
+
+    await run(action, inputs({
+      CompanyID: 'comp-1',
+      Categories: firstAccount.category,
+      AccountTypes: firstAccount.accountType,
+    }));
+
+    const filterEndpoint = String(spy.mock.calls[1][0]);
+    expect(filterEndpoint).toContain("(category eq 'Cost_x0020_of_x0020_Goods_x0020_Sold')");
+    expect(filterEndpoint).toContain("(accountType eq 'Begin_x002D_Total')");
+  });
+
+  it('should scan past MaxResults before applying MinBalance and cap matches at MaxResults', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({
+      value: [
+        { id: 'a1', number: '1000', displayName: 'Low 1', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 10 },
+        { id: 'a2', number: '1010', displayName: 'Low 2', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 20 },
+        { id: 'a3', number: '1020', displayName: 'Low 3', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 30 },
+        { id: 'a4', number: '2000', displayName: 'High 1', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 150000 },
+        { id: 'a5', number: '2010', displayName: 'High 2', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 200000 },
+        { id: 'a6', number: '2020', displayName: 'High 3', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 300000 },
+      ],
+    } as never);
+    const params = inputs({ CompanyID: 'comp-1', MinBalance: 100000, MaxResults: 2 });
+
+    const result = await run(action, params);
+
+    const endpoint = String(spy.mock.calls[0][0]);
+    expect(endpoint).toContain('$top=1000');
+    expect(endpoint).not.toContain('$top=2&');
+    expect(endpoint).not.toMatch(/\$top=2$/);
+    expect(result.Success).toBe(true);
+    const glAccounts = params.find((p) => p.Name === 'GLAccounts')?.Value as Array<{ id: string }>;
+    expect(glAccounts.map((a) => a.id)).toEqual(['a4', 'a5']);
+    expect(params.find((p) => p.Name === 'TotalCount')?.Value).toBe(2);
+    const summary = params.find((p) => p.Name === 'Summary')?.Value as { totalAccounts: number; netBalance: number };
+    expect(summary.totalAccounts).toBe(2);
+    expect(summary.netBalance).toBe(350000);
+  });
+
+  it('should follow @odata.nextLink pages when scanning accounts for MinBalance/MaxBalance', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockImplementation((async (endpoint: string) => {
+      if (endpoint.includes('$skiptoken=2')) {
+        return {
+          value: [
+            { id: 'a3', number: '2000', displayName: 'Match 1', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 120000 },
+            { id: 'a4', number: '2010', displayName: 'Match 2', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 180000 },
+            { id: 'a5', number: '2020', displayName: 'Match 3', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 250000 },
+          ],
+        };
+      }
+      return {
+        '@odata.nextLink': 'https://api.businesscentral.dynamics.com/v2.0/t/prod/api/v2.0/companies(c1)/accounts?$orderby=number&$skiptoken=2',
+        value: [
+          { id: 'a1', number: '1000', displayName: 'Low 1', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 50 },
+          { id: 'a2', number: '1010', displayName: 'Low 2', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 75 },
+        ],
+      };
+    }) as never);
+    const params = inputs({ CompanyID: 'comp-1', MinBalance: 100000, MaxResults: 2 });
+
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    expect(spy.mock.calls.map((c) => String(c[0]))).toEqual([
+      expect.stringMatching(/^accounts\?/),
+      'accounts?$orderby=number&$skiptoken=2',
+    ]);
+    expect(spy.mock.calls.every((c) => !String(c[0]).includes('generalLedgerAccounts'))).toBe(true);
+    const glAccounts = params.find((p) => p.Name === 'GLAccounts')?.Value as Array<{ id: string }>;
+    expect(glAccounts.map((a) => a.id)).toEqual(['a3', 'a4']);
+  });
+
+  it('should page with $skip when a full page returns no @odata.nextLink and balance bounds need more matches', async () => {
+    const fullLowPage = Array.from({ length: 1000 }, (_, i) => ({
+      id: `low-${i}`,
+      number: String(10000 + i),
+      displayName: `Low ${i}`,
+      category: 'Assets',
+      accountType: 'Posting',
+      blocked: false,
+      netChange: 10,
+    }));
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockImplementation((async (endpoint: string) => {
+      if (endpoint.includes('$skip=1000')) {
+        return {
+          value: [
+            { id: 'high-1', number: '90001', displayName: 'High 1', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 150000 },
+            { id: 'high-2', number: '90002', displayName: 'High 2', category: 'Assets', accountType: 'Posting', blocked: false, netChange: 250000 },
+          ],
+        };
+      }
+      return { value: fullLowPage };
+    }) as never);
+    const params = inputs({ CompanyID: 'comp-1', MinBalance: 100000, MaxResults: 2 });
+
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(String(spy.mock.calls[0][0])).not.toContain('$skip=');
+    expect(String(spy.mock.calls[1][0])).toContain('$skip=1000');
+    const glAccounts = params.find((p) => p.Name === 'GLAccounts')?.Value as Array<{ id: string }>;
+    expect(glAccounts.map((a) => a.id)).toEqual(['high-1', 'high-2']);
+  });
+
+  it('should stop paging if a server repeats previously seen accounts', async () => {
+    const repeatedFullPage = Array.from({ length: 1000 }, (_, i) => ({
+      id: `dup-${i}`,
+      number: String(10000 + i),
+      displayName: `Low ${i}`,
+      category: 'Assets',
+      accountType: 'Posting',
+      blocked: false,
+      netChange: 1,
+    }));
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({ value: repeatedFullPage } as never);
+    const params = inputs({ CompanyID: 'comp-1', MinBalance: 100000, MaxResults: 5 });
+
+    const result = await run(action, params);
+
+    expect(result.Success).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(params.find((p) => p.Name === 'TotalCount')?.Value).toBe(0);
   });
 });
 
@@ -1400,14 +1800,151 @@ describe('GetBusinessCentralAccountBalancesAction', () => {
     action = new GetBusinessCentralAccountBalancesAction();
   });
 
-  it('should map account number to accountCode', async () => {
+  // #5020: BC API v2.0 exposes G/L accounts under `accounts` with `netChange`, never `generalLedgerAccounts` or `balance`.
+  it('should GET the accounts resource selecting netChange and never generalLedgerAccounts or balance', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({
+      value: [
+        {
+          id: 'a-1',
+          number: '1010',
+          displayName: 'Cash',
+          netChange: 250,
+          category: 'Assets',
+          accountType: 'Posting',
+          blocked: false,
+        },
+        {
+          id: 'a-2',
+          number: '1020',
+          displayName: 'Petty Cash',
+          netChange: 0,
+          category: 'Assets',
+          accountType: 'Posting',
+          blocked: false,
+        },
+      ],
+    } as never);
+
+    const result = await run(action, inputs({ CompanyID: 'comp-1', IncludeZeroBalances: false }));
+
+    const endpoint = String(spy.mock.calls[0][0]);
+    expect(endpoint).toMatch(/^accounts\?/);
+    expect(endpoint).not.toContain('generalLedgerAccounts');
+    const select = endpoint.match(/\$select=([^&]*)/)?.[1].split(',') ?? [];
+    expect(select).toEqual(['id', 'number', 'displayName', 'netChange', 'category', 'accountType', 'blocked']);
+    expect(select).not.toContain('balance');
+    expect(result.Success).toBe(true);
+    expect(result.AIDirectives).toBeUndefined();
+    expect(result.Message).not.toContain('Warning:');
+    const balances = outParam(result, 'AccountBalances') as Array<{
+      accountId: string;
+      accountCode: string;
+      accountName: string;
+      accountType: string;
+      currentBalance: number;
+      isActive: boolean;
+    }>;
+    expect(balances).toHaveLength(1);
+    expect(balances[0]).toMatchObject({
+      accountId: 'a-1',
+      accountCode: '1010',
+      accountName: 'Cash',
+      accountType: 'Asset',
+      currentBalance: 250,
+      isActive: true,
+    });
+  });
+
+  it('should warn and stamp current date when a non-current AsOfDate is requested', async () => {
     vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({
       value: [
         {
           id: 'a-1',
           number: '1010',
           displayName: 'Cash',
-          balance: 250,
+          netChange: 250,
+          category: 'Assets',
+          accountType: 'Posting',
+          blocked: false,
+        },
+      ],
+    } as never);
+    const todayIso = new Date().toISOString().slice(0, 10);
+
+    const result = await run(action, inputs({ CompanyID: 'comp-1', AsOfDate: '2024-06-15' }));
+
+    expect(result.Success).toBe(true);
+    expect(result.Message).toContain('Warning:');
+    expect(result.Message).toContain('current balances');
+    expect(result.Message).toContain('2024-06-15');
+    expect(result.AIDirectives).toEqual([
+      expect.objectContaining({
+        Type: 'context',
+        Priority: 'high',
+        Message: expect.stringContaining('2024-06-15'),
+      }),
+    ]);
+    const balances = outParam(result, 'AccountBalances') as Array<{ asOfDate: Date }>;
+    expect(balances[0].asOfDate.toISOString().slice(0, 10)).toBe(todayIso);
+  });
+
+  it('should not emit a historical date warning when AsOfDate is today', async () => {
+    vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({ value: [] } as never);
+    const todayIso = new Date().toISOString().slice(0, 10);
+
+    const result = await run(action, inputs({ CompanyID: 'comp-1', AsOfDate: todayIso }));
+
+    expect(result.Success).toBe(true);
+    expect(result.Message).not.toContain('Warning:');
+    expect(result.AIDirectives).toBeUndefined();
+  });
+
+  it('should return VALIDATION_ERROR when AsOfDate is not a valid date', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest');
+
+    const result = await run(action, inputs({ CompanyID: 'comp-1', AsOfDate: 'not-a-date' }));
+
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('VALIDATION_ERROR');
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('should page through accounts before applying MaxResults when IncludeZeroBalances is false', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockImplementation((async (endpoint: string) => {
+      if (endpoint.includes('$skiptoken=2')) {
+        return {
+          value: [
+            { id: 'a-3', number: '1030', displayName: 'Savings', netChange: 500, category: 'Assets', accountType: 'Posting', blocked: false },
+            { id: 'a-4', number: '1040', displayName: 'Reserve', netChange: 900, category: 'Assets', accountType: 'Posting', blocked: false },
+            { id: 'a-5', number: '1050', displayName: 'Extra', netChange: 1200, category: 'Assets', accountType: 'Posting', blocked: false },
+          ],
+        };
+      }
+      return {
+        '@odata.nextLink': 'https://api.businesscentral.dynamics.com/v2.0/t/prod/api/v2.0/companies(c1)/accounts?$orderby=number&$skiptoken=2',
+        value: [
+          { id: 'a-1', number: '1010', displayName: 'Zero 1', netChange: 0, category: 'Assets', accountType: 'Posting', blocked: false },
+          { id: 'a-2', number: '1020', displayName: 'Zero 2', netChange: 0, category: 'Assets', accountType: 'Posting', blocked: false },
+        ],
+      };
+    }) as never);
+
+    const result = await run(action, inputs({ CompanyID: 'comp-1', IncludeZeroBalances: false, MaxResults: 2 }));
+
+    expect(result.Success).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(2);
+    const balances = outParam(result, 'AccountBalances') as Array<{ accountId: string }>;
+    expect(balances.map((b) => b.accountId)).toEqual(['a-3', 'a-4']);
+  });
+
+  it('should map account number to accountCode', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({
+      value: [
+        {
+          id: 'a-1',
+          number: '1010',
+          displayName: 'Cash',
+          netChange: 250,
           category: 'Assets',
           accountType: 'Posting',
           blocked: false,
@@ -1417,11 +1954,82 @@ describe('GetBusinessCentralAccountBalancesAction', () => {
 
     const result = await run(action, inputs({ CompanyID: 'comp-1', AsOfDate: '2024-06-15' }));
 
+    expect(String(spy.mock.calls[0][0])).toMatch(/^accounts\?/);
     expect(result.Success).toBe(true);
-    const balances = outParam(result, 'AccountBalances') as Array<{ accountCode: string; accountName: string }>;
+    const balances = outParam(result, 'AccountBalances') as Array<{ accountCode: string; accountName: string; currentBalance: number }>;
     expect(balances).toHaveLength(1);
     expect(balances[0].accountCode).toBe('1010');
     expect(balances[0].accountName).toBe('Cash');
+    expect(balances[0].currentBalance).toBe(250);
+  });
+
+  it('should encode spaces and escape OData single quotes in AccountTypes category filters', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({ value: [] } as never);
+
+    await run(action, inputs({ CompanyID: 'comp-1', AccountTypes: "Assets, Owner's Equity" }));
+
+    const endpoint = String(spy.mock.calls[0][0]);
+    expect(endpoint).toContain("(category eq 'Assets' or category eq 'Owner''s_x0020_Equity')");
+  });
+
+  it('should OData-encode plain and already-encoded Cost of Goods Sold category filters', async () => {
+    const spy = vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({ value: [] } as never);
+
+    await run(action, inputs({ CompanyID: 'comp-1', AccountTypes: 'Cost of Goods Sold' }));
+    await run(action, inputs({ CompanyID: 'comp-1', AccountTypes: 'Cost_x0020_of_x0020_Goods_x0020_Sold' }));
+    await run(action, inputs({ CompanyID: 'comp-1', AccountTypes: 'Assets, Cost of Goods Sold' }));
+
+    const endpoints = spy.mock.calls.map((c) => String(c[0]));
+    expect(endpoints[0]).toContain("(category eq 'Cost_x0020_of_x0020_Goods_x0020_Sold')");
+    expect(endpoints[1]).toContain("(category eq 'Cost_x0020_of_x0020_Goods_x0020_Sold')");
+    expect(endpoints[2]).toContain("(category eq 'Assets' or category eq 'Cost_x0020_of_x0020_Goods_x0020_Sold')");
+  });
+
+  it('should map OData-encoded and plain Cost of Goods Sold categories to Expense', async () => {
+    vi.spyOn(action as never, 'makeBCRequest').mockResolvedValue({
+      value: [
+        {
+          id: 'a-cogs-encoded',
+          number: '50100',
+          displayName: 'COGS Encoded',
+          netChange: 450,
+          category: 'Cost_x0020_of_x0020_Goods_x0020_Sold',
+          accountType: 'Posting',
+          blocked: false,
+        },
+        {
+          id: 'a-cogs-plain',
+          number: '50200',
+          displayName: 'COGS Plain',
+          netChange: 300,
+          category: 'Cost of Goods Sold',
+          accountType: 'Posting',
+          blocked: false,
+        },
+        {
+          id: 'a-blank-encoded',
+          number: '99999',
+          displayName: 'Unclassified',
+          netChange: 10,
+          category: '_x0020_',
+          accountType: 'Posting',
+          blocked: false,
+        },
+      ],
+    } as never);
+
+    const result = await run(action, inputs({ CompanyID: 'comp-1' }));
+
+    expect(result.Success).toBe(true);
+    const balances = outParam(result, 'AccountBalances') as Array<{
+      accountId: string;
+      accountType: string;
+    }>;
+    expect(balances.map((b) => [b.accountId, b.accountType])).toEqual([
+      ['a-cogs-encoded', 'Expense'],
+      ['a-cogs-plain', 'Expense'],
+      ['a-blank-encoded', 'Other'],
+    ]);
   });
 });
 
@@ -1493,6 +2101,78 @@ class TestBusinessCentralAction extends BusinessCentralBaseAction {
     return { Success: true, ResultCode: 'SUCCESS', Params: params.Params };
   }
 }
+
+describe('BusinessCentralBaseAction enum encoding, decoding, and mapping', () => {
+  let action: TestBusinessCentralAction;
+
+  beforeEach(() => {
+    action = new TestBusinessCentralAction();
+  });
+
+  it('should decode OData hex-escaped enum tokens while preserving plain text', () => {
+    expect(action['DecodeBCODataEnumValue']('Cost_x0020_of_x0020_Goods_x0020_Sold')).toBe('Cost of Goods Sold');
+    expect(action['DecodeBCODataEnumValue']('Begin_x002D_Total')).toBe('Begin-Total');
+    expect(action['DecodeBCODataEnumValue']('End_x002d_Total')).toBe('End-Total');
+    expect(action['DecodeBCODataEnumValue']('_x0020_')).toBe(' ');
+    expect(action['DecodeBCODataEnumValue']('Assets')).toBe('Assets');
+    expect(action['DecodeBCODataEnumValue']('Cost of Goods Sold')).toBe('Cost of Goods Sold');
+  });
+
+  it('should encode spaces and hyphens to OData enum tokens without double-encoding', () => {
+    expect(action['EncodeBCODataEnumValue']('Cost of Goods Sold')).toBe('Cost_x0020_of_x0020_Goods_x0020_Sold');
+    expect(action['EncodeBCODataEnumValue']('Cost_x0020_of_x0020_Goods_x0020_Sold')).toBe('Cost_x0020_of_x0020_Goods_x0020_Sold');
+    expect(action['EncodeBCODataEnumValue']('Begin-Total')).toBe('Begin_x002D_Total');
+    expect(action['EncodeBCODataEnumValue']('Begin_x002D_Total')).toBe('Begin_x002D_Total');
+    expect(action['EncodeBCODataEnumValue']('End_x002d_Total')).toBe('End_x002D_Total');
+    expect(action['EncodeBCODataEnumValue']('Begin Total')).toBe('Begin_x0020_Total');
+    expect(action['EncodeBCODataEnumValue'](' ')).toBe('_x0020_');
+    expect(action['EncodeBCODataEnumValue']('_x0020_')).toBe('_x0020_');
+    expect(action['EncodeBCODataEnumValue']('Assets')).toBe('Assets');
+    expect(action['EncodeBCODataEnumValue']('G_x002F_L Account')).toBe('G_x002F_L_x0020_Account');
+  });
+
+  it('should normalize both hyphenated and spaced Begin/End Total accountType filter values', () => {
+    expect(action['EncodeBCAccountTypeEnumValue']('Posting')).toBe('Posting');
+    expect(action['EncodeBCAccountTypeEnumValue']('Heading')).toBe('Heading');
+    expect(action['EncodeBCAccountTypeEnumValue']('Total')).toBe('Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('Begin-Total')).toBe('Begin_x002D_Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('Begin Total')).toBe('Begin_x002D_Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('Begin_x002D_Total')).toBe('Begin_x002D_Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('Begin_x0020_Total')).toBe('Begin_x002D_Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('End-Total')).toBe('End_x002D_Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('End Total')).toBe('End_x002D_Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('End_x002D_Total')).toBe('End_x002D_Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('End_x002d_Total')).toBe('End_x002D_Total');
+    expect(action['EncodeBCAccountTypeEnumValue']('End_x0020_Total')).toBe('End_x002D_Total');
+  });
+
+  it('should map both plain and OData-encoded account categories', () => {
+    expect(action['mapAccountCategory']('Assets')).toBe('Asset');
+    expect(action['mapAccountCategory']('Liabilities')).toBe('Liability');
+    expect(action['mapAccountCategory']('Equity')).toBe('Equity');
+    expect(action['mapAccountCategory']('Income')).toBe('Revenue');
+    expect(action['mapAccountCategory']('Expense')).toBe('Expense');
+    expect(action['mapAccountCategory']('Cost of Goods Sold')).toBe('Expense');
+    expect(action['mapAccountCategory']('Cost_x0020_of_x0020_Goods_x0020_Sold')).toBe('Expense');
+    expect(action['mapAccountCategory']('_x0020_')).toBe('Other');
+    expect(action['mapAccountCategory']('')).toBe('Other');
+  });
+
+  it('should map both plain and OData-encoded account types', () => {
+    expect(action['mapAccountType']('Posting')).toBe('Posting');
+    expect(action['mapAccountType']('Heading')).toBe('Header');
+    expect(action['mapAccountType']('Total')).toBe('Total');
+    expect(action['mapAccountType']('Begin-Total')).toBe('Subtotal');
+    expect(action['mapAccountType']('Begin Total')).toBe('Subtotal');
+    expect(action['mapAccountType']('Begin_x002D_Total')).toBe('Subtotal');
+    expect(action['mapAccountType']('Begin_x0020_Total')).toBe('Subtotal');
+    expect(action['mapAccountType']('End-Total')).toBe('Subtotal');
+    expect(action['mapAccountType']('End Total')).toBe('Subtotal');
+    expect(action['mapAccountType']('End_x002D_Total')).toBe('Subtotal');
+    expect(action['mapAccountType']('End_x0020_Total')).toBe('Subtotal');
+    expect(action['mapAccountType']('_x0020_')).toBe('Other');
+  });
+});
 
 const CONNECTOR_COLUMNS = {
   ID: CI_UAT,

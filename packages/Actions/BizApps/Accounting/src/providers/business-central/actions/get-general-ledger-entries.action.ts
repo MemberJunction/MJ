@@ -127,8 +127,8 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
 
             // Business Central's generalLedgerEntry has no `amount` property, so MinAmount / MaxAmount
             // are applied after the read to the computed amount (debitAmount - creditAmount).
-            const minAmount = this.getOptionalNumberParam(params.Params, 'MinAmount');
-            const maxAmount = this.getOptionalNumberParam(params.Params, 'MaxAmount');
+            const minAmount = this.GetOptionalNumberParam(params.Params, 'MinAmount');
+            const maxAmount = this.GetOptionalNumberParam(params.Params, 'MaxAmount');
             // Code-only opt-out for programmatic callers (forwarded unchanged by GetGLEntriesAction);
             // declaring ResolveAccountNames in metadata/actions/.bizapps-actions.json is tracked as a follow-up.
             const resolveAccountNames = this.getOptionalBooleanParam(params.Params, 'ResolveAccountNames', true);
@@ -144,6 +144,7 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
                 this.mapBCEntryToGLEntry(entry, accountNamesById, resolveAccountNames)
             );
 
+            // Calculate summary
             const summary = this.calculateEntrySummary(glEntries);
             this.writeOutputParams(params.Params, glEntries, summary);
 
@@ -172,10 +173,7 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
     ): Promise<BCRawGeneralLedgerEntry[]> {
         const filters = this.buildEntryFilters(params);
         const includeDimensions = this.getOptionalBooleanParam(params, 'IncludeDimensions', false);
-        const rawMaxResults = this.getOptionalNumberParam(params, 'MaxResults');
-        const maxResults = rawMaxResults && rawMaxResults > 0
-            ? rawMaxResults
-            : GetBusinessCentralGeneralLedgerEntriesAction.DEFAULT_MAX_RESULTS;
+        const maxResults = this.ResolveMaxResults(params, GetBusinessCentralGeneralLedgerEntriesAction.DEFAULT_MAX_RESULTS);
 
         const response = await this.queryBC<{ value?: BCRawGeneralLedgerEntry[] }>(
             'generalLedgerEntries',
@@ -429,18 +427,6 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
         }
         const text = String(param.Value).trim();
         return text.length > 0 ? new Date(text) : undefined;
-    }
-
-    /**
-     * A param's value as a finite number, or `undefined` when it is absent, blank or not numeric.
-     */
-    private getOptionalNumberParam(params: ActionParam[], name: string): number | undefined {
-        const text = this.getOptionalStringParam(params, name);
-        if (text === undefined) {
-            return undefined;
-        }
-        const value = Number(text);
-        return Number.isFinite(value) ? value : undefined;
     }
 
     /**

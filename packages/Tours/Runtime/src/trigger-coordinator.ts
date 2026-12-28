@@ -14,13 +14,14 @@ import { BaseTourTrigger } from './plugins/base-trigger';
 import type { TourEntityEventPayload } from './plugins/plugin-types';
 import { RegisterStandardTourPlugins } from './plugins/register-standard-plugins';
 import { TourEligibilityEvaluator } from './plugins/standard-eligibility-policies';
-import type {
-    TourDefinition,
-    TourPreferences,
-    TourRunRecord,
-    TourRunStatus,
-    TourTriggerDefinition,
-    TourTriggerDelivery,
+import {
+    NormalizeDismissedTourKeys,
+    type TourDefinition,
+    type TourPreferences,
+    type TourRunRecord,
+    type TourRunStatus,
+    type TourTriggerDefinition,
+    type TourTriggerDelivery,
 } from './types';
 
 RegisterStandardTourPlugins();
@@ -97,8 +98,18 @@ export class TourTriggerCoordinator {
             Now: now,
         });
 
+        const persistedDismissedKeys = new Set<string>(
+            NormalizeDismissedTourKeys(args.Preferences.DismissedTourKeys).map((k) =>
+                this.normalizeTourKey(k),
+            ),
+        );
+
         for (const { Tour: tour } of ranked) {
-            if (this._dismissedTourKeys.has(tour.TourKey)) {
+            const normalizedTourKey = this.normalizeTourKey(tour.TourKey);
+            if (
+                this._dismissedTourKeys.has(normalizedTourKey) ||
+                persistedDismissedKeys.has(normalizedTourKey)
+            ) {
                 continue;
             }
 
@@ -146,7 +157,7 @@ export class TourTriggerCoordinator {
                 }
 
                 if (match.Delivery === 'Beacon') {
-                    if (!args.Preferences.ShowBeacons || this._shownBeaconTourKeys.has(tour.TourKey)) {
+                    if (!args.Preferences.ShowBeacons || this._shownBeaconTourKeys.has(normalizedTourKey)) {
                         continue;
                     }
                 }
@@ -183,7 +194,10 @@ export class TourTriggerCoordinator {
 
     public RecordOfferShown(tourKey: string, now?: Date, delivery?: TourTriggerDelivery): void {
         if (delivery === 'Beacon') {
-            this._shownBeaconTourKeys.add(tourKey);
+            const normalized = this.normalizeTourKey(tourKey);
+            if (normalized.length > 0) {
+                this._shownBeaconTourKeys.add(normalized);
+            }
             return;
         }
         this._offersShownCount++;
@@ -191,7 +205,15 @@ export class TourTriggerCoordinator {
     }
 
     public DismissOffer(tourKey: string): void {
-        this._dismissedTourKeys.add(tourKey);
+        const normalized = this.normalizeTourKey(tourKey);
+        if (normalized.length > 0) {
+            this._dismissedTourKeys.add(normalized);
+        }
+    }
+
+    /** Clears in-memory dismissed tour keys without resetting session offer budget or shown beacons. */
+    public ClearDismissedOffers(): void {
+        this._dismissedTourKeys.clear();
     }
 
     public ResetSessionBudget(): void {
@@ -199,5 +221,9 @@ export class TourTriggerCoordinator {
         this._lastOfferShownAtMs = null;
         this._dismissedTourKeys.clear();
         this._shownBeaconTourKeys.clear();
+    }
+
+    private normalizeTourKey(tourKey: string): string {
+        return tourKey.trim().toLowerCase();
     }
 }

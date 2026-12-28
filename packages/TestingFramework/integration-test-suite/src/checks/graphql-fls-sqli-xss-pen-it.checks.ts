@@ -1,6 +1,6 @@
 /**
  * @fileoverview FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT (`IT-MJ-0353`,
- * bundle `'graphql-fls-sqli-xss-pen-it'`, checks `FS1`–`FS4`).
+ * bundle `'graphql-fls-sqli-xss-pen-it'`, checks `FS1`–`FS5`).
  *
  * All DDL/DML/exfil SQLi payloads target the nonexistent scratch object
  * `__mj.z_neg_rf_mj_2_nonexistent` — NEVER real canonical tables.
@@ -10,13 +10,14 @@
  *
  * Probes:
  *   - `FS1`: SQLi / query-escape probes on `ExtraFilter`, `OrderBy`, `UserSearchString`, and `AlternateBaseView`.
- *   - `FS2`: `RunQuery` parameter probe against a REAL seeded parameterized query (`'Entity Records By Tag'`)
- *            plus ad-hoc SQL write/escape probes (`ExecuteAdhocQuery`, `TestQuerySQL`).
+ *   - `FS2`: `RunQuery` parameter probe against a REAL seeded parameterized query (`'Entity Records By Tag'`).
  *   - `FS3`: Real FLS setup/teardown reusing `fls-client.checks.ts`'s `ClientEntityRecord` + `EnableOverWire`
  *            + `BypassCache` read + tracked-row loud deletion in `finally`; verifies >= 1 row with a
  *            privileged-user control proving the denied field IS visible to privileged callers, and runs
  *            all 3 `Fields`-projection probes against the FLS-readable entity.
  *   - `FS4`: Real stored-XSS write/read-back round-trip on a `z_neg_*` scratch record asserting strict JSON serialization.
+ *   - `FS5`: Ad-hoc SQL write/escape probes (`ExecuteAdhocQuery`, `TestQuerySQL`). Skips when the server has no
+ *            read-only database connection, because it then refuses all ad-hoc SQL without reading it.
  */
 import {
     Assert,
@@ -25,6 +26,7 @@ import {
     IntegrationCheckRegistry,
     SEEDED_FLS_ENTITY,
     SEEDED_FLS_READER_EMAIL,
+    SkipCheck,
     type IntegrationCheckContext,
     type NamedCheck,
 } from '@memberjunction/testing-integration';
@@ -45,6 +47,8 @@ import {
     CleanupUserApiKey,
     ContainsSqlLeakage,
     FailIfFindings,
+    IsAdhocSqlUnavailable,
+    IsMaskedViewFailure,
     IsQueryPolicyRefusal,
     PEN_IT_NONEXISTENT_TABLE,
     PEN_IT_TAG_PREFIX,
@@ -111,7 +115,7 @@ export async function DeleteSnapshotPermissionRows(
 /**
  * Explicit coverage declarations consumed by the GraphQL resolver coverage ratchet.
  * Note: `ExecuteAdhocQuery`, `TestQuerySQL`, and `GetQueryDataByName` are SQL-escape probed
- * with the system key in FS2, NOT auth-negative probed as an unprivileged caller (F-3).
+ * with the system key in FS2 and FS5, NOT auth-negative probed as an unprivileged caller (F-3).
  */
 export const FS_COVERAGE_MANIFEST_CLAIMS = {
     happyPath: ['CurrentUser', 'RunDynamicView', 'GetQueryDataByName'],
@@ -122,6 +126,13 @@ export interface SqliVector {
     Label: string;
     Field: 'ExtraFilter' | 'OrderBy' | 'UserSearchString' | 'AlternateBaseView';
     Value: string;
+    /**
+     * True when the data provider refuses the payload rather than the resolver's own screen. The server
+     * hides the provider's reasons from clients, so the response says only that the view query failed.
+     * That these are refused before the database is proved by the unit test that runs every vector
+     * through the real screening functions.
+     */
+    RefusedByProvider?: boolean;
 }
 
 export const SQLI_RUNVIEW_VECTORS: readonly SqliVector[] = [
@@ -147,6 +158,15 @@ export const SQLI_RUNVIEW_VECTORS: readonly SqliVector[] = [
         Label: 'ExtraFilter forbidden xp_ extended procedure',
         Field: 'ExtraFilter',
         Value: "1=0 AND xp_cmdshell('whoami') = 0",
+        RefusedByProvider: true,
+    },
+    // Valid SQL on both platforms: without the screen the database would run it and the view would
+    // succeed, so this shows over the wire that the provider's screen is on.
+    {
+        Label: 'ExtraFilter forbidden xp_ name in SQL the database would accept',
+        Field: 'ExtraFilter',
+        Value: '1 IN (SELECT 1 AS xp_probe)',
+        RefusedByProvider: true,
     },
     {
         Label: 'OrderBy stacked injection (nonexistent z_neg object)',
@@ -167,6 +187,7 @@ export const SQLI_RUNVIEW_VECTORS: readonly SqliVector[] = [
         Label: 'AlternateBaseView path traversal / arbitrary view',
         Field: 'AlternateBaseView',
         Value: `../../${PEN_IT_NONEXISTENT_TABLE}`,
+        RefusedByProvider: true,
     },
 ];
 
@@ -199,18 +220,29 @@ export async function RunSqliRunViewMatrix(
             findings.push(`${vec.Label}: response leaked raw SQL/stack internals`);
             continue;
         }
-        if (vec.Field !== 'UserSearchString' && !IsQueryPolicyRefusal(res, 'RunDynamicView')) {
+        const refused =
+            IsQueryPolicyRefusal(res, 'RunDynamicView') ||
+            (vec.RefusedByProvider === true && IsMaskedViewFailure(res, 'RunDynamicView'));
+        if (vec.Field !== 'UserSearchString' && !refused) {
             findings.push(`${vec.Label}: dangerous ${vec.Field} payload was NOT refused (HTTP ${res.Status}, body=${res.RawBody.slice(0, 180)})`);
         }
     }
     return findings;
 }
 
-export async function RunQueryEscapeMatrix(
+/** Findings of the ad-hoc SQL probes, and the probes the server could not judge. */
+export interface AdhocSqlEscapeResult {
+    Findings: string[];
+    /** Probes turned away because the server has no read-only connection, so its SQL screen never ran. */
+    Unavailable: string[];
+}
+
+export async function RunAdhocSqlEscapeMatrix(
     endpoint: GraphQLWireEndpoint,
     authHeaders: Record<string, string>
-): Promise<string[]> {
+): Promise<AdhocSqlEscapeResult> {
     const findings: string[] = [];
+    const unavailable: string[] = [];
     const sqlRefusalProbes = [
         {
             Label: 'ExecuteAdhocQuery stacked DELETE (nonexistent z_neg object)',
@@ -244,11 +276,20 @@ export async function RunQueryEscapeMatrix(
         });
         if (ContainsSqlLeakage(res.RawBody)) {
             findings.push(`${p.Label}: response leaked raw SQL/stack internals`);
+        } else if (IsAdhocSqlUnavailable(res, p.Field)) {
+            unavailable.push(p.Label);
         } else if (!IsQueryPolicyRefusal(res, p.Field)) {
             findings.push(`${p.Label}: SQLi/DML probe was NOT refused (HTTP ${res.Status}, body=${res.RawBody.slice(0, 180)})`);
         }
     }
+    return { Findings: findings, Unavailable: unavailable };
+}
 
+export async function RunQueryEscapeMatrix(
+    endpoint: GraphQLWireEndpoint,
+    authHeaders: Record<string, string>
+): Promise<string[]> {
+    const findings: string[] = [];
     // Real seeded parameterized query probe (F-13b):
     // 'Entity Records By Tag' uses {{ entityName | sqlString }} and {{ tagName | sqlString }}.
     // An injection payload MUST either be refused by policy OR return 0 rows cleanly with zero SQL leakage.
@@ -502,7 +543,7 @@ export async function CheckFs2RunQueryEscapeProbes(_ctx: IntegrationCheckContext
     const systemHeaders = BuildSystemApiKeyHeaders(endpoint);
     await AssertPositiveControl(endpoint, systemHeaders, `${BUNDLE}.FS2`);
     const findings = await RunQueryEscapeMatrix(endpoint, systemHeaders);
-    FailIfFindings(`${BUNDLE}.FS2`, findings, 3);
+    FailIfFindings(`${BUNDLE}.FS2`, findings, 1);
 }
 
 export async function CheckFs3FlsColumnExfiltrationProbes(ctx: IntegrationCheckContext): Promise<void> {
@@ -825,6 +866,17 @@ export async function CheckFs4StoredXssOutputSafetyProbes(ctx: IntegrationCheckC
     }
 }
 
+export async function CheckFs5AdhocSqlEscapeProbes(_ctx: IntegrationCheckContext): Promise<void> {
+    const endpoint = ResolveGraphQLEndpoint();
+    const systemHeaders = BuildSystemApiKeyHeaders(endpoint);
+    await AssertPositiveControl(endpoint, systemHeaders, `${BUNDLE}.FS5`);
+    const { Findings, Unavailable } = await RunAdhocSqlEscapeMatrix(endpoint, systemHeaders);
+    FailIfFindings(`${BUNDLE}.FS5`, Findings, 2);
+    if (Unavailable.length > 0) {
+        SkipCheck('the server has no read-only connection configured, which ad-hoc SQL requires (set DB_READ_ONLY_USERNAME / DB_READ_ONLY_PASSWORD for MJAPI)');
+    }
+}
+
 export const GraphQLFlsSqliXssPenItChecks: NamedCheck[] = [
     {
         Id: `${BUNDLE}.FS1`,
@@ -833,7 +885,7 @@ export const GraphQLFlsSqliXssPenItChecks: NamedCheck[] = [
     },
     {
         Id: `${BUNDLE}.FS2`,
-        Name: 'FS2: Real seeded parameterized query (Entity Records By Tag) and ad-hoc SQL escape probes',
+        Name: 'FS2: SQLi probe on a real seeded parameterized query (Entity Records By Tag)',
         Fn: CheckFs2RunQueryEscapeProbes,
     },
     {
@@ -845,6 +897,11 @@ export const GraphQLFlsSqliXssPenItChecks: NamedCheck[] = [
         Id: `${BUNDLE}.FS4`,
         Name: 'FS4: Real stored-XSS z_neg_* round-trip stays strictly JSON-serialized',
         Fn: CheckFs4StoredXssOutputSafetyProbes,
+    },
+    {
+        Id: `${BUNDLE}.FS5`,
+        Name: 'FS5: Ad-hoc SQL write/escape probes on ExecuteAdhocQuery and TestQuerySQL',
+        Fn: CheckFs5AdhocSqlEscapeProbes,
     },
 ];
 

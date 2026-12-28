@@ -13,7 +13,13 @@
 **Purpose**: Provides actual entity names, field names, primary keys, data types, and relationships from the database schema
 **What it returns**: Entity schema information (field names, types, primary keys) written to the payload's `findings` array — read the results from the sub-agent result message in your conversation history
 **Why critical**: NEVER guess entity or field names - they must come from Database Research Agent. CRUD actions require exact entity names and field names to work correctly.
-**What to do**: Call Database Research Agent with specific questions like "Is there an entity called [NAME] or related to [CONCEPT]? Give me all fields." Review the results and use ONLY those exact entity/field names in your CRUD action designs.{% else %}## Research Requirements Not Met
+**What to do**: Call Database Research Agent with specific questions like "Is there an entity called [NAME] or related to [CONCEPT]? Give me all fields." Review the results and use ONLY those exact entity/field names in your CRUD action designs.{% elif section == "inboxBindingGuard" %}❌ SECURITY VIOLATION: Raw CRUD action proposed for personal Inbox entities
+
+**Why critical**: MemberJunction enforces the `#8324` Entity-Layer Agent Inbox Binding Guard fail-closed on `MJ: Inbox Threads`, `MJ: Inbox Messages`, `MJ: Inbox Entity Links`, `MJ: Inbox Accounts`, and `MJ: Inbox Rules`. Attaching raw `Get Record` or `Run Ad-hoc Query` violates least privilege and fails closed for unbound agents.
+**What to do**: Remove `Get Record` / `Run Ad-hoc Query` for Inbox access. Discover dedicated user-scoped Inbox or Communication actions via "Find Candidate Actions" and document the required per-user Connected Account binding + minimal scopes.{% elif section == "connectedAccounts" %}❌ MISSING: Connected Accounts & Least-Privilege Policy section
+
+**Why critical**: Your design accesses personal Connected Accounts / Inbox / Messaging / Calendar capabilities, but does not specify Connected Account binding and minimal-privilege scope requirements.
+**What to do**: Add a `## Connected Accounts & Security Policy` section naming the provider(s) from `CONNECTED_ACCOUNT_TYPES`, mapping the narrowest recommended bundle to individual scopes in the Connect Account wizard (**Read Only**, **Draft & Organize**, or **Full Send & Act** with confirmation), and setting `AgentTypePromptParams: { "enableBindingRequests": true }` on interactive Loop agents for `#8305` Universal Binding Request Cards.{% else %}## Research Requirements Not Met
 
 You must conduct thorough research before finalizing your design:
 

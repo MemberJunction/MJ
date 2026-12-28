@@ -53,22 +53,14 @@ export type WorkflowEntityEventTrigger = {
     /**
      * Optional predicate narrowing which changes fire the trigger.
      *
-     * A **JavaScript boolean expression** evaluated against the change, reconciled onto an
-     * `ActionFilter` row bound to the trigger's own binding. The names in scope are the ones an
-     * Action Filter always has, plus the change contract:
+     * A restricted predicate over the change. Combine conditions with `&&`, `||`, `!` and parentheses.
      *
      * - `DidFieldChange('Status')` — the field's value actually differs across this save
      * - `DidFieldChangeToValue('Status', 'Approved')` — *and* its new value is that one
-     * - `OldValues` / `NewValues` — both sides, by field name
-     * - `ActionFilterContext` — the full context, for anything the shorthands do not cover
+     * - `OldValues.Amount <= 100 && NewValues.Amount > 100` — compare fields and literals
      *
-     * Write the transition, not the state: `Status === 'Approved'` is true on every subsequent save
-     * too, whereas `DidFieldChangeToValue('Status','Approved')` fires once, when it becomes that.
-     *
-     * Evaluation is **fail-closed** — a predicate that throws prevents the run rather than allowing
-     * it, because a workflow runs an agent and over-firing costs real money. The expression is
-     * syntax-checked at validation time so that failure surfaces while authoring, not as a trigger
-     * that silently never fires.
+     * Workflow Studio drafts can retain these triggers for inspection. Publishing requires
+     * removing them until event dispatch can run as the owner.
      */
     filter?: string;
     /** Narrow to one entity's records. */

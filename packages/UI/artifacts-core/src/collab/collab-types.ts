@@ -5,6 +5,7 @@
  * Zero framework, zero DOM, and zero MemberJunction runtime dependencies.
  */
 
+import type { DocumentCodeFence } from '../docs/document-tokenizer.js';
 import type { DocumentBlockKind, DocumentBlockSpec } from '../docs/document-blocks.js';
 
 /** Maximum WebSocket reconnect backoff attempts before marking live sync unavailable. */
@@ -51,8 +52,13 @@ export interface CollaborationMergeConflictEvent {
 /**
  * Structural coordinate for live agent presence across Docs, Slides, Sheets, and Whiteboards.
  */
+export type ArtifactPresenceDomain = 'spreadsheet' | 'document' | 'slides' | 'whiteboard' | 'workflow' | 'generic';
+
 export interface CollaboratorAgentLocation {
-  Domain: 'spreadsheet' | 'document' | 'slides' | 'whiteboard' | 'generic';
+  Domain: ArtifactPresenceDomain;
+  StepID?: string;
+  PathID?: string;
+  Field?: string;
   SheetID?: string;
   SheetName?: string;
   Range?: string;
@@ -108,8 +114,9 @@ export interface DocumentOutlineItem {
  */
 export interface DocumentRenderSegment {
   SegmentID: string;
-  Kind: 'markdown' | 'mj-block';
-  BlockKind: 'heading' | 'paragraph' | 'callout' | 'code' | 'table' | 'list' | 'mj-block';
+  Kind: 'markdown' | 'mj-block' | 'comment';
+  Fence?: DocumentCodeFence;
+  BlockKind: 'heading' | 'paragraph' | 'callout' | 'code' | 'table' | 'list' | 'mj-block' | 'comment';
   StartLine: number;
   EndLine: number;
   RawMarkdown: string;

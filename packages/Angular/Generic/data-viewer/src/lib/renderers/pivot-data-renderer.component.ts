@@ -22,6 +22,8 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [ColumnFields]="ResolvedColumnFields"
       [Values]="MappedValues"
       [BlankLabel]="EffectiveConfig.blankLabel ?? '(Blank)'"
+      [HideEmptyRows]="EffectiveConfig.hideEmptyRows ?? false"
+      [HideToolbarTitle]="EffectiveConfig.hideToolbarTitle ?? false"
       [ShowSubtotals]="EffectiveConfig.showSubtotals ?? true"
       [ShowGrandTotals]="EffectiveConfig.showGrandTotals ?? true"
       [CellVisualization]="ResolvedCellVisualization"

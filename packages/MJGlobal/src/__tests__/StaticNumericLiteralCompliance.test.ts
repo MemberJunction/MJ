@@ -295,8 +295,6 @@ const UNDOCUMENTED_STATIC_NUMERIC_BASELINE: Record<string, number> = {
     'Angular/Generic/conversations/src/lib/components/realtime/identity-verification/identity-verification-model.ts': 2,
     'Angular/Generic/conversations/src/lib/components/realtime/remote-browser/remote-browser-channel.ts': 3,
     'Angular/Generic/diagnostics/src/lib/breadcrumbs.ts': 2,
-    'Angular/Generic/flow-editor/src/lib/services/flow-layout.service.ts': 4,
-    'Angular/Generic/flow-editor/src/lib/services/flow-viewport.util.ts': 1,
     'Angular/Generic/media-player/src/lib/storage-media-player/storage-media-player.component.ts': 1,
     'Angular/Generic/task-graph-editor/src/lib/debug-variables.ts': 2,
     'Angular/Generic/task-graph-editor/src/lib/pane-split.ts': 1,

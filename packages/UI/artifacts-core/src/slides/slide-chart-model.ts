@@ -1,3 +1,4 @@
+import { ParseChartNumericValue } from '../common/chart-number.js';
 import { UuidsEqual } from '../common/uuid.js';
 import { DocumentBlockColumnLabel, ResolveDocumentBlockTitle } from '../docs/document-blocks.js';
 import type { BlockDataValue, BlockRecord, DocumentBlockColumn, DocumentBlockSpec, FrozenBlockSnapshot } from '../docs/document-blocks.js';
@@ -50,7 +51,7 @@ function signedConfig(snapshot: FrozenBlockSnapshot): BlockRecord {
 /** A declared chart with no visible measurements must not fall back to a table of hidden series. */
 export function HasSlideChartConfiguration(block: DocumentBlockSpec): boolean {
     const snapshot = block.FrozenSnapshot;
-    if (block.DisplayMode === 'chart' || block.ChartType || block.SheetChartID || block.XColumn || block.YColumns?.length) return true;
+    if (block.DisplayMode === 'chart' || block.ChartType || block.SheetChartID || block.XColumn || block.CategoryField || block.YColumns?.length || block.ValueFields?.length) return true;
     if (!snapshot || block.DisplayMode) return false;
     const view = snapshot.ViewTypeOverride || snapshot.ViewTypeName;
     if (view) return /^chart$/i.test(view);
@@ -59,21 +60,14 @@ export function HasSlideChartConfiguration(block: DocumentBlockSpec): boolean {
         (!!field(config.valueField) || !!fields(config.seriesFields).length || config.op === 'count'));
 }
 
-function numericValue(value: BlockDataValue): number | null {
-    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-    if (typeof value !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) return null;
-    const number = Number(value);
-    return Number.isFinite(number) ? number : null;
-}
-
 function chartRoles(block: DocumentBlockSpec, snap: FrozenBlockSnapshot, config: BlockRecord) {
-    const explicit = fields(block.YColumns);
+    const explicit = fields(block.YColumns?.length ? block.YColumns : block.ValueFields);
     const measures = explicit.length ? explicit : fields(config.seriesFields);
     if (!measures.length && config.valueField) measures.push(...fields([config.valueField]));
     const secondaryField = field(config.secondaryValueField);
     const numeric = snap.Columns.filter(col => /^(number|numeric|int|integer|decimal|float|currency|money|double)$/i.test(col.Type || '') ||
-        snap.Rows.some(row => Number.isFinite(row[col.Name])));
-    const category = field(block.XColumn) || field(config.categoryField) || field(config.groupByField);
+        snap.Rows.some(row => ParseChartNumericValue(row[col.Name]) != null));
+    const category = field(block.XColumn) || field(block.CategoryField) || field(config.categoryField) || field(config.groupByField);
     const lookup = (name: string) => snap.Columns.find(col => col.Name === name);
     const label = category ? lookup(category) : snap.Columns.find(col =>
         !numeric.includes(col) && !measures.includes(col.Name) && snap.Rows.some(row => row[col.Name] != null)) ??
@@ -96,7 +90,7 @@ function chartRoles(block: DocumentBlockSpec, snap: FrozenBlockSnapshot, config:
 
 function aggregate(rows: BlockRecord[], key: string, op: string): number | null {
     if (op === 'count') return rows.length || null;
-    const values = rows.map(row => numericValue(row[key])).filter(value => value != null);
+    const values = rows.map(row => ParseChartNumericValue(row[key])).filter(value => value != null);
     if (!values.length) return null;
     if (op === 'min') return values.reduce((a, b) => Math.min(a, b));
     if (op === 'max') return values.reduce((a, b) => Math.max(a, b));
@@ -175,7 +169,7 @@ function projectSeries(
     const { series, pivot, hidden, secondary, secondaryOp, implicitCount } = roles;
     if (!secondary && !implicitCount && !config.op && !pivot && !config.valueField && !config.dateBucket && !config.sortBy && !config.topN && !config.maxCategories) {
         return { Categories: categories, Series: series.map(col => ({
-            Name: DocumentBlockColumnLabel(col), Values: rows.map(row => numericValue(row[col.Name]))
+            Name: DocumentBlockColumnLabel(col), Values: rows.map(row => ParseChartNumericValue(row[col.Name]))
         })) };
     }
     const op = field(config.op) || (config.chartType === 'combo' || !series.length ? 'count' : 'sum');

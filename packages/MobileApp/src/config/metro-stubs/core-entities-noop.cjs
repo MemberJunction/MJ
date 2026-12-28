@@ -21,6 +21,7 @@ module.exports = {
   // while keeping graph/policies/AIAccessHelpers.js unstubbed for agent/skill RBAC evaluation.
   IsCanonStateAdmitted: () => true,
   LoadForeignKeyEdgeProvider: noop,
+  LoadInboxEntityLinkEdgeProvider: noop,
   LoadJoinEntityEdgeProvider: noop,
   LoadQueryEdgeProvider: noop,
   LoadRecordLinkEdgeProvider: noop,

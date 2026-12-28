@@ -11,6 +11,7 @@ import {
     BytesToBase64Isomorphic,
     DetectOfficeFileFormat,
     DocxOpenXmlAdapter,
+    DocumentLiveBlockEngine,
     EncodeUtf8,
     DecodeUtf8,
     GetArtifactTypeNameForFormat,
@@ -71,6 +72,8 @@ export interface SingleArtifactImportResult {
 
 /** Input for single-artifact Office/ODF/text export. */
 export interface SingleArtifactExportRequest {
+    Strict?: boolean;
+    AllowSampledData?: boolean;
     ArtifactID: string;
     VersionNumber?: number | null;
     TargetFormat?: OfficeFileFormat | null;
@@ -99,6 +102,8 @@ interface StoredSuggestionShape {
     CreatedAt?: string;
     DeletedText?: string;
     InsertedText?: string;
+    OriginalMarkdown?: string;
+    ProposedMarkdown?: string;
     OriginalText?: string;
     ProposedText?: string;
     AnchorKey?: string;
@@ -254,7 +259,9 @@ export class OfficeArchiveRoundTripEngine extends BaseSingleton<OfficeArchiveRou
         const fileStem = this.sanitizeFileStem(artifact.Name || 'artifact');
         const outputFileName = `${fileStem}.${targetFormat}`;
 
-        const output = this.generateExportBytes({
+        const output = await this.generateExportBytes({
+            Strict: request.Strict,
+            AllowSampledData: request.AllowSampledData,
             TypeName: typeName,
             TargetFormat: targetFormat,
             FileName: outputFileName,
@@ -448,7 +455,9 @@ export class OfficeArchiveRoundTripEngine extends BaseSingleton<OfficeArchiveRou
         }
     }
 
-    private generateExportBytes(params: {
+    private async generateExportBytes(params: {
+        Strict?: boolean;
+        AllowSampledData?: boolean;
         TypeName: string;
         TargetFormat: OfficeFileFormat;
         FileName: string;
@@ -463,11 +472,30 @@ export class OfficeArchiveRoundTripEngine extends BaseSingleton<OfficeArchiveRou
         ContextUser: UserInfo;
         Provider: IMetadataProvider;
         HostArtifactID: string;
-    }): { Bytes: Uint8Array; Report: OfficeFidelityReport } {
+    }): Promise<{ Bytes: Uint8Array; Report: OfficeFidelityReport }> {
         const { TargetFormat, FileName, ExportMode, OriginalBytes, Comments, Suggestions, Title, Author } = params;
 
+        const { Content, ContextUser, Provider, HostArtifactID, Strict, AllowSampledData } = params;
+        if (TargetFormat === 'docx' || TargetFormat === 'odt') {
+            // Each adapter inspects the whole source archive and projects the body and every review field.
+            const options = {
+                ...DocumentLiveBlockEngine.Instance.DocumentExportOptionsForViewer(ContextUser, Provider, HostArtifactID),
+                FileName, Title, Author, ExportMode, Comments, Suggestions, Strict, AllowSampledData,
+            };
+            const patch = OriginalBytes && !Content.includes('FrozenSnapshot') ? OriginalBytes : null;
+            if (TargetFormat === 'docx') {
+                return patch ? DocxOpenXmlAdapter.Instance.PatchDocxBytes(patch, Content, options)
+                    : DocxOpenXmlAdapter.Instance.ExportToDocxBytes(Content, options);
+            }
+            return patch ? OdfOpenDocumentAdapter.Instance.PatchOdtBytes(patch, Content, options)
+                : OdfOpenDocumentAdapter.Instance.ExportToOdtBytes(Content, options);
+        }
+
         if (TargetFormat === 'md') {
-            const bytes = EncodeUtf8(params.Content);
+            const document = DocumentLiveBlockEngine.Instance.ProjectMarkdownForExport(
+                Content, ContextUser, Provider, HostArtifactID, { Strict, AllowSampledData }
+            );
+            const bytes = EncodeUtf8(document);
             return {
                 Bytes: bytes,
                 Report: {
@@ -475,7 +503,7 @@ export class OfficeArchiveRoundTripEngine extends BaseSingleton<OfficeArchiveRou
                     FileName,
                     UsedLosslessPatch: false,
                     PreservedPassThroughParts: [],
-                    HeadingsCount: (params.Content.match(/^#{1,6}\s+/gm) ?? []).length,
+                    HeadingsCount: (document.match(/^#{1,6}\s+/gm) ?? []).length,
                     TablesCount: 0,
                     ItemCount: 1,
                     TrackedChangesCount: 0,
@@ -488,50 +516,12 @@ export class OfficeArchiveRoundTripEngine extends BaseSingleton<OfficeArchiveRou
             };
         }
 
-        if (TargetFormat === 'docx') {
-            return OriginalBytes
-                ? DocxOpenXmlAdapter.Instance.PatchDocxBytes(OriginalBytes, params.Content, {
-                      FileName,
-                      Title,
-                      Author,
-                      ExportMode,
-                      Comments,
-                      Suggestions,
-                  })
-                : DocxOpenXmlAdapter.Instance.ExportToDocxBytes(params.Content, {
-                      FileName,
-                      Title,
-                      Author,
-                      ExportMode,
-                      Comments,
-                      Suggestions,
-                  });
-        }
-
-        if (TargetFormat === 'odt') {
-            return OriginalBytes
-                ? OdfOpenDocumentAdapter.Instance.PatchOdtBytes(OriginalBytes, params.Content, {
-                      FileName,
-                      Title,
-                      Author,
-                      ExportMode,
-                      Comments,
-                      Suggestions,
-                  })
-                : OdfOpenDocumentAdapter.Instance.ExportToOdtBytes(params.Content, {
-                      FileName,
-                      Title,
-                      Author,
-                      ExportMode,
-                      Comments,
-                      Suggestions,
-                  });
-        }
-
         if (TargetFormat === 'xlsx' || TargetFormat === 'ods' || TargetFormat === 'csv') {
             const wb = this.parseWorkbookJson(params.Content, Title);
             if (TargetFormat === 'csv') {
-                const csv = this.workbookToCsv(wb);
+                const engine = SpreadsheetEngine.Instance;
+                await engine.EvaluateWorkbookIsolated(wb);
+                const csv = engine.ExportToCsv(wb, undefined, { SkipEvaluate: true });
                 return {
                     Bytes: EncodeUtf8(csv),
                     Report: {
@@ -568,7 +558,14 @@ export class OfficeArchiveRoundTripEngine extends BaseSingleton<OfficeArchiveRou
                           Comments,
                       });
             }
+            // The synchronous XLSX writer uses SkipEvaluate. Resolve chart formula dependencies
+            // in the worker so cached workbook values cannot mask an edit to a precedent.
+            await SpreadsheetEngine.Instance.EvaluateWorkbookIsolated(wb);
+            const warnings: OfficeFidelityReport['Warnings'] = [];
             const xlsxOptions = {
+                OnRegenerated: (reason: string) => warnings.push({
+                    Severity: 'warning', Code: 'xlsx_regenerated', Count: 1, Message: reason,
+                }),
                 SkipEvaluate: true,
                 ContextUser: params.ContextUser,
                 Provider: params.Provider,
@@ -586,7 +583,7 @@ export class OfficeArchiveRoundTripEngine extends BaseSingleton<OfficeArchiveRou
                 Report: {
                     Format: 'xlsx',
                     FileName,
-                    UsedLosslessPatch: Boolean(OriginalBytes),
+                    UsedLosslessPatch: Boolean(OriginalBytes) && !warnings.length,
                     PreservedPassThroughParts: [],
                     HeadingsCount: 0,
                     TablesCount: wb.Worksheets.length,
@@ -595,8 +592,8 @@ export class OfficeArchiveRoundTripEngine extends BaseSingleton<OfficeArchiveRou
                     CommentsCount: ExportMode === 'markup' ? Comments.length : 0,
                     RestoredMjBlocksCount: 0,
                     RestoredDesignPresetID: null,
-                    Warnings: [],
-                    SummaryText: `${OriginalBytes ? 'Losslessly patched' : 'Exported'} ${FileName} (${wb.Worksheets.length} sheet(s)).`,
+                    Warnings: warnings,
+                    SummaryText: `${OriginalBytes && !warnings.length ? 'Losslessly patched' : 'Exported'} ${FileName} (${wb.Worksheets.length} sheet(s)).`,
                 },
             };
         }
@@ -971,10 +968,10 @@ export class OfficeArchiveRoundTripEngine extends BaseSingleton<OfficeArchiveRou
                 SuggestionID: entry.SuggestionID,
                 Author: entry.Author || 'MemberJunction',
                 Date: entry.CreatedAt || new Date().toISOString(),
-                DeletedText: entry.DeletedText ?? '',
-                InsertedText: entry.InsertedText ?? '',
-                OriginalText: entry.OriginalText,
-                ProposedText: entry.ProposedText,
+                DeletedText: entry.OriginalMarkdown ?? entry.DeletedText ?? '',
+                InsertedText: entry.ProposedMarkdown ?? entry.InsertedText ?? '',
+                OriginalText: entry.OriginalMarkdown ?? entry.OriginalText,
+                ProposedText: entry.ProposedMarkdown ?? entry.ProposedText,
                 AnchorKey: entry.AnchorKey,
                 Rationale: entry.Rationale,
             });
@@ -1019,31 +1016,16 @@ export class OfficeArchiveRoundTripEngine extends BaseSingleton<OfficeArchiveRou
     }
 
     private parseWorkbookJson(content: string, title: string): WorkbookSpec {
+        let parsed: Partial<WorkbookSpec>;
         try {
-            const parsed = JSON.parse(content) as WorkbookSpec;
-            if (parsed && Array.isArray(parsed.Worksheets)) {
-                return parsed;
-            }
+            parsed = JSON.parse(content);
         } catch {
-            // fallback empty workbook
+            throw new Error('Invalid workbook JSON. The spreadsheet could not be exported.');
         }
-        const now = new Date().toISOString();
-        return {
-            WorkbookID: `wb-${Date.now()}`,
-            Title: title,
-            ActiveSheetID: 'sheet-1',
-            Worksheets: [{
-                SheetID: 'sheet-1', Name: 'Sheet 1',
-                Rows: [{ RowID: 'r1', Index: 1 }],
-                Columns: [{ ColumnID: 'c1', Index: 1, Letter: 'A' }],
-                Cells: {},
-                FrozenRows: 0, FrozenColumns: 0, FilterSpecs: [], ValidationRules: [], ConditionalFormats: [],
-                LiveTables: [], Charts: [], EmbeddedArtifacts: [],
-            }],
-            NamedRanges: [],
-            CreatedAt: now,
-            UpdatedAt: now,
-        };
+        const engine = SpreadsheetEngine.Instance;
+        const workbook = engine.NormalizeWorkbook(parsed, { RequireNativeWorkbook: true });
+        if (!parsed.Title) workbook.Title = title;
+        return workbook;
     }
 
     private parseDeckJson(content: string, title: string): SlideDeckSpec {
@@ -1111,36 +1093,6 @@ export class OfficeArchiveRoundTripEngine extends BaseSingleton<OfficeArchiveRou
             CreatedAt: now,
             UpdatedAt: now,
         };
-    }
-
-    private workbookToCsv(wb: WorkbookSpec): string {
-        const ws = wb.Worksheets[0];
-        if (!ws) return '';
-        const coords = Object.values(ws.Cells).map((c) => c.Address);
-        let maxRow = 1;
-        let maxCol = 1;
-        const parsed = new Map<string, string>();
-        for (const cell of Object.values(ws.Cells)) {
-            const m = /^([A-Za-z]+)(\d+)$/.exec(cell.Address);
-            if (!m) continue;
-            const r = Number.parseInt(m[2], 10);
-            let c = 0;
-            for (const ch of m[1].toUpperCase()) c = c * 26 + (ch.charCodeAt(0) - 64);
-            if (r > maxRow) maxRow = r;
-            if (c > maxCol) maxCol = c;
-            parsed.set(`${r}:${c}`, String(cell.RawValue ?? ''));
-        }
-        void coords;
-        const rows: string[] = [];
-        for (let r = 1; r <= maxRow; r++) {
-            const cols: string[] = [];
-            for (let c = 1; c <= maxCol; c++) {
-                const v = parsed.get(`${r}:${c}`) ?? '';
-                cols.push(v.includes(',') || v.includes('"') ? `"${v.replace(/"/g, '""')}"` : v);
-            }
-            rows.push(cols.join(','));
-        }
-        return rows.join('\n');
     }
 
     private isBinaryOfficeOrOdf(format: OfficeFileFormat): boolean {

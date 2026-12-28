@@ -10,12 +10,14 @@ describe('MJBarChartComponent (L1A pure containment over MJChartController)', ()
                 AriaLabel: 'Quarterly Revenue',
                 Categories: ['Q1', 'Q2', 'Q3'],
                 Series: [
-                    { Name: 'North', Values: [100, 150, 200] },
+                    { Name: 'North', Values: [100, 150, 200], Color: 'var(--brand-bars)' },
                     { Name: 'South', Values: [80, 120, 140] },
                 ],
             },
         });
         const comp = fixture.componentInstance;
+        const mark = fixture.nativeElement.querySelector('.mj-chart-bar[data-series="North"]') as SVGElement;
+        expect(mark.getAttribute('fill')).toBe('var(--brand-bars)');
         expect(comp.Controller).not.toBeNull();
         expect(comp.Controller!.IsMounted).toBe(true);
         expect(comp.Controller!.ChartVariant).toBe('bar');
@@ -74,5 +76,60 @@ describe('MJBarChartComponent (L1A pure containment over MJChartController)', ()
         expect(comp.ToggleSeries('Partner')).toBe(true);
         expect(toggled).toEqual(['Partner:false']);
         expect(comp.HiddenSeries).toContain('Partner');
+    });
+
+    it('preserves signed values and worksheet point order', () => {
+        const categories = ['Mar', 'Feb', 'Jan', 'Feb'];
+        const f = RenderComponentFixture(MJBarChartComponent, {
+            inputs: {
+                Categories: categories,
+                Series: [{ Name: 'Sales', Values: [-50, 15, 22, 20] }],
+                Orientation: 'horizontal',
+            },
+        });
+        const root = f.nativeElement as HTMLElement;
+        const bars = Array.from(root.querySelectorAll('.mj-chart-bar'));
+        expect.soft(bars.map(b => b.getAttribute('data-category'))).toEqual(categories);
+        const march = bars.find(b => b.getAttribute('data-category') === 'Mar')!;
+        expect(Number(march.getAttribute('width'))).toBeGreaterThan(0);
+
+        const zero = Number(root.querySelector('.mj-chart-zero-line')!.getAttribute('x1'));
+        expect(Number(march.getAttribute('x')) + Number(march.getAttribute('width'))).toBeCloseTo(zero);
+        expect(march.getAttribute('data-bar-direction')).toBe('left');
+        expect(Number(bars[1].getAttribute('x'))).toBeCloseTo(zero);
+        expect(new Set(bars.map(b => b.getAttribute('y'))).size).toBe(4);
+
+        const clicks: ChartPointEvent[] = [];
+        f.componentInstance.SegmentClick.subscribe(e => clicks.push(e));
+        bars[3].dispatchEvent(new MouseEvent('click'));
+        expect(clicks[0]).toMatchObject({ CategoryIndex: 3, Category: 'Feb', Value: 20 });
+        f.componentInstance.Orientation = 'vertical';
+        const vertical = root.querySelector('.mj-chart-bar')!;
+        expect(Number(vertical.getAttribute('height'))).toBeGreaterThan(0);
+        expect(vertical.getAttribute('data-bar-direction')).toBe('down');
+        expect(vertical.getAttribute('y')).toBe(root.querySelector('.mj-chart-zero-line')!.getAttribute('y1'));
+        expect(Array.from(root.querySelectorAll('.mj-chart-axis-x text'), el => el.textContent)).toEqual(categories);
+    });
+
+    it('shows real mixed-unit value labels for both orientations only when requested', () => {
+        const f = RenderComponentFixture(MJBarChartComponent, {
+            inputs: {
+                Categories: ['Feb'],
+                Series: [
+                    { Name: 'Revenue', Values: [-50], ValueFormatter: (v: number) => `USD ${v}` },
+                    { Name: 'TicketsClosed', Values: [42] },
+                ],
+                ShowDataLabels: true,
+            },
+        });
+        const root: HTMLElement = f.nativeElement;
+        const labels = () => Array.from(root.querySelectorAll('svg text.mj-chart-data-label'), el => el.textContent);
+        expect(labels()).toEqual(['USD -50', '42']);
+        f.componentInstance.Orientation = 'horizontal';
+        expect(labels()).toEqual(['USD -50', '42']);
+        f.componentInstance.ShowDataLabels = false;
+        expect(labels()).toEqual([]);
+        f.componentInstance.Orientation = 'vertical';
+        expect(labels()).toEqual([]);
     });
 });

@@ -910,3 +910,15 @@ export function AttachLazyAvatarPhoto(
       // Keep deterministic initials fallback silently.
     });
 }
+
+/** Format a compact singular/plural label for cross-system discrepancy counts in the thread header pill. */
+export function FormatDiscrepancyConflictCountLabel(count: number): string {
+  const safeCount = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+  return `${safeCount} cross-system ${safeCount === 1 ? 'conflict' : 'conflicts'}`;
+}
+
+/** Format a compact singular/plural label for the collapsible discrepancy disclosure in the Connected Records rail. */
+export function FormatDiscrepancyFieldNoteLabel(count: number): string {
+  const safeCount = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+  return `${safeCount} field ${safeCount === 1 ? 'note' : 'notes'}`;
+}

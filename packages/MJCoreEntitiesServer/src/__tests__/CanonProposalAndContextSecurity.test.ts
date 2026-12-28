@@ -281,6 +281,9 @@ function makeProvider(
         },
         RunView: async (params: RunViewParams): Promise<RunViewResult> => {
             const filter = String(params.ExtraFilter ?? '');
+            if (params.EntityName === 'MJ: Graphs') {
+                return ok([{ ID: GRAPH_1, ScopeEntityID: null, ScopeRecordID: null, LoadMode: 'OnDemand' }]);
+            }
             if (params.EntityName === LEARNING_CYCLE_PROPOSALS_ENTITY) {
                 let rows = [...proposalRows];
                 const idMatch = /(?:\[ID\]|"ID") = '([^']+)'/.exec(filter);
@@ -2208,6 +2211,9 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
                 return [];
             },
             RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName === 'MJ: Graphs') {
+                    return { Success: true, Results: [{ ID: GRAPH_1, ScopeEntityID: null, ScopeRecordID: null, LoadMode: 'OnDemand' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
                 if (params.EntityName === LEARNING_CYCLE_PROPOSALS_ENTITY) {
                     return { Success: true, Results: [{ ...storedProposalDb }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }
@@ -2525,6 +2531,9 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
             EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
             EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
             RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName === 'MJ: Graphs') {
+                    return { Success: true, Results: [{ ID: GRAPH_1, ScopeEntityID: null, ScopeRecordID: null, LoadMode: 'OnDemand' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
                 if (params.EntityName === LEARNING_CYCLE_PROPOSALS_ENTITY) {
                     return { Success: true, Results: [{ ...contradictionProposalRow }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }

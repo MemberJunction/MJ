@@ -15,7 +15,7 @@ import { RecordSentPrefixFingerprint, ReplayedReasoningPrefixFingerprint, Withou
 import { ValidationAttempt, AIPromptRunResult, AIModelSelectionInfo, PickPromptExecutionScope, type StrippedMediaAttachment } from '@memberjunction/ai-core-plus';
 import { LogError, LogStatus, IsVerboseLoggingEnabled, Metadata, UserInfo, TelemetryManager, type IMetadataProvider } from '@memberjunction/core';
 import { CleanJSON, RepairJSONEscaping, MJGlobal, JSONValidator, ValidationResult, ValidationErrorInfo, ValidationErrorType, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
-import { MJAIConfigurationEntity, MJAIVendorEntity, MJTemplateEntityExtended } from '@memberjunction/core-entities';
+import { MJAIConfigurationEntity, MJAIVendorEntity, MJTemplateEntityExtended, type MJTemplateContentEntity } from '@memberjunction/core-entities';
 import { MJAIModelEntityExtended, MJAIPromptEntityExtended, MJAIPromptRunEntityExtended } from "@memberjunction/ai-core-plus";
 import { TemplateEngineServer, type ReferencedVariablesResult } from '@memberjunction/templates';
 import { TemplateRenderResult, type TemplateRenderOptions } from '@memberjunction/templates-base-types';
@@ -280,6 +280,9 @@ interface ResolvedScalarInferenceParams {
   includeLogProbs?: boolean;
   topLogProbs?: number;
 }
+
+/** A restricted runner declined a template before the engine could evaluate it. */
+export class AIPromptTemplateBlockedError extends Error {}
 
 export class AIPromptRunner extends BaseModelRunner {
   /** The render options a prompt asks for: the prompt caller as the render user, and a raw render when `templateAutoescape` is false. */
@@ -1699,6 +1702,8 @@ export class AIPromptRunner extends BaseModelRunner {
         };
 
       } catch (error) {
+        // Preserve the policy refusal across nested child renders without logging template details.
+        if (error instanceof AIPromptTemplateBlockedError) throw error;
         this.logError(error, {
           category: 'ChildTemplateRendering',
           metadata: {
@@ -1824,7 +1829,7 @@ export class AIPromptRunner extends BaseModelRunner {
       // We already have system placeholders resolved, so we'll render directly.
       const renderedPrompt = await this._templateEngine.RenderTemplate(
         template,
-        template.GetHighestPriorityContent()!,
+        this.contentForRender(template),
         mergedData,
         undefined,
         undefined,
@@ -1838,6 +1843,7 @@ export class AIPromptRunner extends BaseModelRunner {
       return renderedPrompt.Output;
 
     } catch (error) {
+      if (error instanceof AIPromptTemplateBlockedError) throw error;
       this.logError(error, {
         category: 'PromptWithChildTemplatesRendering',
         prompt: prompt,
@@ -2172,6 +2178,19 @@ export class AIPromptRunner extends BaseModelRunner {
     );
   }
 
+  /** Subclasses may reject a template, including its selected content, before evaluation. */
+  protected CanRenderTemplate(_template: MJTemplateEntityExtended, _content: MJTemplateContentEntity): boolean {
+    return true;
+  }
+
+  /** Select and check the same row after all asynchronous data resolution, immediately before rendering. */
+  private contentForRender(template: MJTemplateEntityExtended): MJTemplateContentEntity {
+    const content = template.GetHighestPriorityContent();
+    if (!content) throw new Error(`No content found for template ${template.Name}`);
+    if (!this.CanRenderTemplate(template, content)) throw new AIPromptTemplateBlockedError('Template blocked by the prompt runner.');
+    return content;
+  }
+
   /**
    * Renders the prompt template with provided data
    */
@@ -2180,12 +2199,6 @@ export class AIPromptRunner extends BaseModelRunner {
     params: AIPromptParams
   ): Promise<TemplateRenderResult> {
     try {
-      // Get the highest priority content for the template
-      const templateContent = template.GetHighestPriorityContent();
-      if (!templateContent) {
-        throw new Error(`No content found for template ${template.Name}`);
-      }
-
       // Resolve system placeholders with full params context
       const systemPlaceholders = await SystemPlaceholderManager.resolveAllPlaceholders(params);
 
@@ -2214,8 +2227,9 @@ export class AIPromptRunner extends BaseModelRunner {
       // almost always what the author meant. If real param validation is
       // needed (e.g., catching typos at template-author time), it should
       // live in the authoring tools, not in the runtime render path.
-      return await this._templateEngine.RenderTemplate(template, templateContent, mergedData, true, false, AIPromptRunner.RenderOptions(params));
+      return await this._templateEngine.RenderTemplate(template, this.contentForRender(template), mergedData, true, false, AIPromptRunner.RenderOptions(params));
     } catch (error) {
+      if (error instanceof AIPromptTemplateBlockedError) throw error;
       this.logError(error, {
         category: 'TemplateRendering',
         metadata: {

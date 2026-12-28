@@ -3,7 +3,7 @@
  *
  * Lifted from production `PivotViewRendererComponent`:
  * - Wraps L0 `PivotAggregatorEngine` with multi-level collapsible row hierarchies,
- *   bold parent subtotals, sticky left row-label columns, sticky right Row Total column,
+ *   bold parent subtotals, sticky left row-label columns, sticky single-metric Row Total column,
  *   and sticky bottom Grand Total footer row.
  * - Full production toolbar: summary stats pill (`N rows × M cols · Total`),
  *   Visualization Mode Segmented Switcher (`Plain` | `Heatmap` | `Data Bars`),
@@ -66,8 +66,8 @@ export interface PivotEventMap extends BaseDisplayEventMap<PivotControllerState>
   AfterPivotCellSelect: AfterPivotCellSelectEventArgs;
 }
 
-const HEATMAP_MIN_ALPHA_PCT = 8; // Subtle floor so lowest non-zero heatmap cell stays visually distinct
-const HEATMAP_MAX_ALPHA_PCT = 34; // Upper bound preserving WCAG text contrast across light & dark themes
+const HEATMAP_MIN_ALPHA_PCT = 5; // Keep the faintest tint distinct from an empty cell.
+const HEATMAP_MAX_ALPHA_PCT = 16; // Preserve contrast for negative figures on the darkest light-mode tints.
 const HEATMAP_INTENSITY_DIVISOR = 100; // Normalizes 0..100 intensity percentage to 0..1 scalar
 const HIERARCHY_BASE_INDENT_PX = 12; // Base left padding for depth-0 hierarchical row headers
 const HIERARCHY_STEP_INDENT_PX = 20; // Per-level indentation increment for nested row hierarchy groups
@@ -91,6 +91,7 @@ export class MJPivotController extends BaseDisplayController<
   private collapsedRowKeys: Set<string>;
   private lastProjection: PivotTableProjection | null = null;
   private selectedCellKey: string | null = null;
+  private headerObserver?: ResizeObserver;
 
   constructor(options: BaseDisplayControllerOptions<PivotViewConfigSpec> = {}) {
     super(DEFAULT_PIVOT_CONFIG, options);
@@ -108,6 +109,14 @@ export class MJPivotController extends BaseDisplayController<
 
   public get CompactCardMode(): boolean {
     return Boolean(this.config.compactCardMode);
+  }
+
+  /** Filters empty leaf rows while preserving the full source dataset and aggregation. */
+  public SetHideEmptyRows(hide: boolean): void {
+    if (this.destroyed) return;
+    this.config = { ...this.config, hideEmptyRows: hide };
+    if (this.IsMounted) this.Refresh();
+    this.Announce(hide ? 'Empty pivot rows hidden.' : 'Empty pivot rows shown.');
   }
 
   /** Switches conditional cell visualization (`none` | `heatmap` | `databars`). */
@@ -459,6 +468,7 @@ export class MJPivotController extends BaseDisplayController<
             'aria-selected': String(isSelected),
             ...(fmt && cellViz !== 'none' ? { 'data-mj-pivot-tone': fmt.CellTone } : {}),
           });
+          this.styleMetric(td, mIdx, val);
 
           if (fmt?.AriaLabel) {
             td.title = `${formatted} · ${fmt.AriaLabel}`;
@@ -547,16 +557,17 @@ export class MJPivotController extends BaseDisplayController<
         });
       }
 
-      // Sticky right Row Total column(s)
+      // Multi-metric total groups scroll together to avoid stacking at right: 0.
       projection.MetricLabels.forEach((_, mIdx) => {
         const totalVal = row.DisplayRowTotalValues[mIdx] ?? null;
         const formatted = PivotAggregatorEngine.FormatValue(totalVal, projection.MetricConfigs[mIdx]);
         const totalTd = CreateHtmlElement(doc, 'td', {
-          class: `mj-pivot-row-total mj-pivot-sticky-right${row.IsSubtotal ? ' mj-pivot-cell--subtotal' : ''}`,
+          class: `mj-pivot-row-total${row.IsSubtotal ? ' mj-pivot-cell--subtotal' : ''}`,
           role: 'gridcell',
           'data-pivot-row-total': 'true',
           'aria-label': `${row.IsSubtotal ? 'Subtotal' : 'Row total'} for ${row.RowLabels.join(' / ') || row.Key}: ${formatted}`,
         });
+        this.styleMetric(totalTd, mIdx, totalVal, metricCount);
         totalTd.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-pivot-cell-value' }, formatted));
         tr.appendChild(totalTd);
       });
@@ -601,6 +612,37 @@ export class MJPivotController extends BaseDisplayController<
     scrollWrap.appendChild(table);
     shell.appendChild(scrollWrap);
     content.appendChild(shell);
+    if (metricCount > 1) this.observeHeader(table);
+  }
+
+  protected override CleanupBeforeRender(): void {
+    this.headerObserver?.disconnect();
+    this.headerObserver = undefined;
+  }
+
+  /** Keep the second sticky header aligned after font loading, zoom, and container changes. */
+  private observeHeader(table: HTMLTableElement): void {
+    const firstRow = table.tHead?.rows[0];
+    if (!firstRow) return;
+    const measure = (): void => {
+      const height = firstRow.getBoundingClientRect().height;
+      if (height > 0) table.style.setProperty('--mj-pivot-head-row1-h', `${height}px`);
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      this.headerObserver = new ResizeObserver(measure);
+      this.headerObserver.observe(firstRow);
+    }
+  }
+
+  /** Apply the same group boundary and sign treatment to header, body and footer. */
+  private styleMetric(cell: HTMLTableCellElement, index: number, value: number | null, totalMetricCount?: number): void {
+    if (index === 0) {
+      cell.classList.add('mj-pivot-group-start');
+      if (totalMetricCount) cell.classList.add('mj-pivot-total-group-start');
+      if (totalMetricCount === 1) cell.classList.add('mj-pivot-sticky-right');
+    }
+    if (value !== null && value < 0) cell.classList.add('mj-pivot-cell--negative');
   }
 
   private renderToolbar(
@@ -618,7 +660,9 @@ export class MJPivotController extends BaseDisplayController<
     });
 
     const left = CreateHtmlElement(doc, 'div', { class: 'mj-pivot-toolbar-left' });
-    left.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-pivot-title' }, this.ariaLabel));
+    if (!this.config.hideToolbarTitle) {
+      left.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-pivot-title' }, this.ariaLabel));
+    }
     const leafRows = projection.Rows.filter((r) => !r.IsSubtotal).length;
     const grandVal = projection.DisplayGrandTotalValues[0];
     const grandLabel =
@@ -657,13 +701,14 @@ export class MJPivotController extends BaseDisplayController<
       vizGroup.appendChild(btn);
     }
     right.appendChild(vizGroup);
+    if (projection.HasEmptyRows) right.appendChild(this.renderEmptyRowsToggle(doc));
 
     const reorderBtn = CreateHtmlElement(
       doc,
       'button',
       {
         type: 'button',
-        class: 'mj-a11y-action-btn',
+        class: 'mj-pivot-action-btn',
         'aria-label': 'Reorder pivot fields between rows, columns, and values',
         'data-mj-pivot-reorder': 'true',
       },
@@ -722,6 +767,22 @@ export class MJPivotController extends BaseDisplayController<
     return toolbar;
   }
 
+  private renderEmptyRowsToggle(doc: Document): HTMLButtonElement {
+    const hidden = Boolean(this.config.hideEmptyRows);
+    const button = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-pivot-action-btn',
+      'data-mj-pivot-empty-toggle': 'true',
+      title: hidden ? 'Show empty rows' : 'Hide empty rows',
+    }, hidden ? 'Show empty' : 'Hide empty');
+    this.Listen(button, 'click', () => {
+      this.SetHideEmptyRows(!hidden);
+      const replacement = this.contentElement?.querySelector<HTMLButtonElement>('[data-mj-pivot-empty-toggle]');
+      if (replacement) FocusElementWithClearance(replacement);
+    });
+    return button;
+  }
+
   private renderHead(doc: Document, projection: PivotTableProjection, useHierarchy: boolean): HTMLTableSectionElement {
     const thead = doc.createElement('thead');
     const metricCount = Math.max(1, projection.MetricLabels.length);
@@ -763,6 +824,10 @@ export class MJPivotController extends BaseDisplayController<
       );
     }
 
+    if (hasMultiMetrics) {
+      for (const label of Array.from(tr.cells)) label.rowSpan = 2;
+    }
+
     for (let c = 0; c < projection.ColumnKeys.length; c++) {
       const colKey = projection.ColumnKeys[c] ?? 'Total';
       const colLabel = (projection.ColumnHeaders[c] ?? [colKey]).join(' / ');
@@ -776,7 +841,7 @@ export class MJPivotController extends BaseDisplayController<
         Config: this.config,
       });
       const th = CreateHtmlElement(doc, 'th', {
-        class: 'mj-pivot-col-header',
+        class: 'mj-pivot-col-header mj-pivot-group-start',
         role: 'columnheader',
         scope: 'col',
         ...(hasMultiMetrics ? { colspan: String(metricCount) } : {}),
@@ -793,45 +858,28 @@ export class MJPivotController extends BaseDisplayController<
       tr.appendChild(th);
     }
 
-    tr.appendChild(
-      CreateHtmlElement(
-        doc,
-        'th',
-        {
-          class: 'mj-pivot-col-header mj-pivot-total-header mj-pivot-sticky-right',
-          role: 'columnheader',
-          scope: 'col',
-          ...(hasMultiMetrics ? { colspan: String(metricCount) } : {}),
-        },
-        'Total',
-      ),
-    );
+    const totalHeader = CreateHtmlElement(doc, 'th', {
+      class: 'mj-pivot-col-header mj-pivot-total-header',
+      role: 'columnheader',
+      scope: 'col',
+      ...(hasMultiMetrics ? { colspan: String(metricCount) } : {}),
+    }, 'Total');
+    this.styleMetric(totalHeader, 0, null, metricCount);
+    tr.appendChild(totalHeader);
     thead.appendChild(tr);
 
     if (hasMultiMetrics) {
       const subTr = CreateHtmlElement(doc, 'tr', { role: 'row' });
-      const leftCols = useHierarchy ? 1 : Math.max(1, projection.RowFields.length);
-      for (let i = 0; i < leftCols; i++) {
-        subTr.appendChild(
-          CreateHtmlElement(doc, 'th', {
-            class: `mj-pivot-metric-sub${i === 0 ? ' mj-pivot-sticky-left mj-pivot-sticky-corner' : ''}`,
-          }),
-        );
-      }
-      for (let c = 0; c < projection.ColumnKeys.length; c++) {
-        for (const mLabel of projection.MetricLabels) {
-          subTr.appendChild(CreateHtmlElement(doc, 'th', { class: 'mj-pivot-metric-sub', scope: 'col' }, mLabel));
-        }
-      }
-      for (const mLabel of projection.MetricLabels) {
-        subTr.appendChild(
-          CreateHtmlElement(
-            doc,
-            'th',
-            { class: 'mj-pivot-metric-sub mj-pivot-total-header mj-pivot-sticky-right', scope: 'col' },
-            mLabel,
-          ),
-        );
+      for (let c = 0; c <= projection.ColumnKeys.length; c++) {
+        const total = c === projection.ColumnKeys.length;
+        projection.MetricLabels.forEach((label, index) => {
+          const th = CreateHtmlElement(doc, 'th', {
+            class: `mj-pivot-metric-sub${total ? ' mj-pivot-total-header' : ''}`,
+            scope: 'col',
+          }, label);
+          this.styleMetric(th, index, null, total ? metricCount : undefined);
+          subTr.appendChild(th);
+        });
       }
       thead.appendChild(subTr);
     }
@@ -864,16 +912,18 @@ export class MJPivotController extends BaseDisplayController<
       projection.MetricLabels.forEach((_, mIdx) => {
         const val = colTotals[mIdx] ?? null;
         const formatted = PivotAggregatorEngine.FormatValue(val, projection.MetricConfigs[mIdx]);
-        tr.appendChild(CreateHtmlElement(doc, 'td', { class: 'mj-pivot-col-total', role: 'gridcell' }, formatted));
+        const td = CreateHtmlElement(doc, 'td', { class: 'mj-pivot-col-total', role: 'gridcell' }, formatted);
+        this.styleMetric(td, mIdx, val);
+        tr.appendChild(td);
       });
     }
 
     projection.MetricLabels.forEach((_, mIdx) => {
       const val = projection.DisplayGrandTotalValues[mIdx] ?? null;
       const formatted = PivotAggregatorEngine.FormatValue(val, projection.MetricConfigs[mIdx]);
-      tr.appendChild(
-        CreateHtmlElement(doc, 'td', { class: 'mj-pivot-grand-total-cell mj-pivot-sticky-right', role: 'gridcell' }, formatted),
-      );
+      const td = CreateHtmlElement(doc, 'td', { class: 'mj-pivot-grand-total-cell', role: 'gridcell' }, formatted);
+      this.styleMetric(td, mIdx, val, projection.MetricLabels.length);
+      tr.appendChild(td);
     });
 
     tfoot.appendChild(tr);
@@ -918,6 +968,7 @@ export class MJPivotController extends BaseDisplayController<
         })),
         BlankLabel: this.config.blankLabel,
         ShowSubtotals: this.config.showSubtotals,
+        HideEmptyRows: this.config.hideEmptyRows,
         CollapsedRowKeys: Array.from(this.collapsedRowKeys),
         DateBuckets: this.config.dateBuckets,
         SortDirection: this.config.sortDirection,

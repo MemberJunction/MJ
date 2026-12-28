@@ -38,6 +38,8 @@ export interface DerivedVerb {
     Verb: RealtimeChannelVerb;
     /** How the channel runs it. */
     Binding: VerbBinding;
+    /** When `true`, this verb only inspects component state without mutating it or changing what the user sees. */
+    ReadsOnly?: boolean;
 }
 
 /** A method the contract could not expose, and why (kept so a spec problem is visible rather than silently dropped). */
@@ -201,23 +203,31 @@ function deriveStandardVerbs(spec: ComponentSpec): DerivedVerb[] {
         key: keyof typeof STANDARD_VERBS,
         description: string,
         schema: RealtimeChannelSchema = noParameters(),
-        returnsChannelData?: 'state'
+        returnsChannelData?: 'state',
+        readsOnly?: boolean
     ): DerivedVerb => ({
-        Verb: { Name: STANDARD_VERBS[key], Description: description, ParametersSchema: schema, InvokableBy: 'both', ...(returnsChannelData ? { ReturnsChannelData: returnsChannelData } : {}) },
+        Verb: {
+            Name: STANDARD_VERBS[key],
+            Description: description,
+            ParametersSchema: schema,
+            InvokableBy: 'both',
+            ...(returnsChannelData ? { ReturnsChannelData: returnsChannelData } : {}),
+        },
         Binding: { Kind: 'standard', Standard: key },
+        ...(readsOnly ? { ReadsOnly: true } : {}),
     });
     const verbs: DerivedVerb[] = [];
     if (supported.refresh) {
         verbs.push(standard('Refresh', 'Reloads the component\'s data.'));
     }
     if (supported.getCurrentDataState) {
-        verbs.push(standard('GetDataState', 'Reads what the component is showing right now (its data state: tables, rows, filters). Use it when you need detail the state notes do not carry.', noParameters(), 'state'));
+        verbs.push(standard('GetDataState', 'Reads what the component is showing right now (its data state: tables, rows, filters). Use it when you need detail the state notes do not carry.', noParameters(), 'state', true));
     }
     if (supported.validate) {
-        verbs.push(standard('Validate', 'Checks whether what the user entered is valid; reports the problems.', noParameters(), 'state'));
+        verbs.push(standard('Validate', 'Checks whether what the user entered is valid; reports the problems.', noParameters(), 'state', true));
     }
     if (supported.isDirty) {
-        verbs.push(standard('IsDirty', 'Reports whether the user has unsaved changes in the component.', noParameters(), 'state'));
+        verbs.push(standard('IsDirty', 'Reports whether the user has unsaved changes in the component.', noParameters(), 'state', true));
     }
     if (supported.reset) {
         verbs.push(standard('Reset', 'Discards the user\'s changes and returns the component to its initial state.'));

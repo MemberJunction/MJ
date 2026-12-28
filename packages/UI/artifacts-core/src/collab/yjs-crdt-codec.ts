@@ -16,6 +16,7 @@ import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import {
   GetDefaultSpreadsheetEngine,
+  StripViewerExecutionStateFromLiveTable,
   type SpreadsheetCellSpec,
   type SpreadsheetEngine,
   type SpreadsheetNamedRangeSpec,
@@ -150,10 +151,11 @@ export function EncodeControlSaveVersionFrame(thumbnailDataUrl?: string | null):
   return encoding.toUint8Array(encoder);
 }
 
-/** Returns `true` when `doc` carries any text, slide-deck, or spreadsheet CRDT content. */
+/** Returns `true` when `doc` carries text, workflow, slide-deck, or spreadsheet CRDT content. */
 export function HasYDocStructuredContent(doc: Y.Doc): boolean {
   return (
     doc.getText('content').length > 0 ||
+    doc.getMap('workflowDraft').size > 0 ||
     HasStructuredSlideDeck(doc) ||
     doc.getArray<string>('slideOrder').length > 0 ||
     doc.getMap<string>('worksheetsById').size > 0
@@ -685,19 +687,31 @@ export function UpdateDeckMetaInYDoc(
   }, 'local');
 }
 
+/** Strip viewer results before inserting a workbook seed into Y.Text or a shared map. */
+export function SanitizeSpreadsheetContent(rawContent: string): string {
+  const book = readSharedWorkbook(rawContent);
+  return book ? JSON.stringify(book, null, 2) : rawContent;
+}
+
+function readSharedWorkbook(raw: string): WorkbookSpec | null {
+  if (!raw?.trimStart().startsWith('{') || !raw.includes('"Worksheets"')) return null;
+  const parsed = safeJsonParse<Partial<WorkbookSpec>>(raw);
+  if (!Array.isArray(parsed?.Worksheets) || !parsed.Worksheets.length) return null;
+  const engine = GetDefaultSpreadsheetEngine();
+  return engine.CloneWorkbookWithoutViewerScopedData(engine.NormalizeWorkbook(parsed));
+}
+
 /**
  * Populates `workbookMeta`, `sheetOrder`, `worksheetsById`, and `sheetCellsByCoord` CRDT
  * structures inside `doc` when `rawContent` is a valid serialized `WorkbookSpec` JSON document.
  */
 export function PopulateSpreadsheetCrdt(doc: Y.Doc, rawContent: string): void {
-  const trimmed = (rawContent ?? '').trim();
-  if (!trimmed.startsWith('{') || !trimmed.includes('"Worksheets"')) {
-    return;
-  }
-  const parsed = safeJsonParse<Partial<WorkbookSpec>>(trimmed);
-  if (!parsed || !Array.isArray(parsed.Worksheets) || parsed.Worksheets.length === 0) {
-    return;
-  }
+  const parsed = readSharedWorkbook(rawContent);
+  if (!parsed) return;
+  populateWorkbookMaps(doc, parsed);
+}
+
+function populateWorkbookMaps(doc: Y.Doc, parsed: WorkbookSpec): void {
   const workbookMeta = doc.getMap<string>('workbookMeta');
   const sheetOrder = doc.getArray<string>('sheetOrder');
   const worksheetsById = doc.getMap<string>('worksheetsById');
@@ -730,6 +744,7 @@ export function PopulateSpreadsheetCrdt(doc: Y.Doc, rawContent: string): void {
     nextSheetIds.push(ws.SheetID);
     const wsWithoutCells: WorksheetSpec = {
       ...ws,
+      LiveTables: ws.LiveTables.map(StripViewerExecutionStateFromLiveTable),
       Cells: {},
     };
     worksheetsById.set(ws.SheetID, JSON.stringify(wsWithoutCells));
@@ -778,6 +793,17 @@ export function ReconstructWorkbookJsonFromCrdt(
   doc: Y.Doc,
   spreadsheetEngine: SpreadsheetEngine = GetDefaultSpreadsheetEngine(),
 ): string | null {
+  const wb = readWorkbookMaps(doc);
+  if (!wb) return null;
+  spreadsheetEngine.EvaluateWorkbook(wb);
+  for (const ws of wb.Worksheets) {
+    spreadsheetEngine.ReindexWorksheetAndResolveFormulas(ws);
+  }
+  spreadsheetEngine.EvaluateWorkbook(wb);
+  return spreadsheetEngine.SerializeWorkbook(wb, { preserveTimestamps: true });
+}
+
+function readWorkbookMaps(doc: Y.Doc): WorkbookSpec | null {
   const workbookMeta = doc.getMap<string>('workbookMeta');
   const sheetOrder = doc.getArray<string>('sheetOrder');
   const worksheetsById = doc.getMap<string>('worksheetsById');
@@ -884,12 +910,7 @@ export function ReconstructWorkbookJsonFromCrdt(
     UpdatedAt: nowIso,
   };
 
-  spreadsheetEngine.EvaluateWorkbook(wb);
-  for (const ws of wb.Worksheets) {
-    spreadsheetEngine.ReindexWorksheetAndResolveFormulas(ws);
-  }
-  spreadsheetEngine.EvaluateWorkbook(wb);
-  return spreadsheetEngine.SerializeWorkbook(wb, { preserveTimestamps: true });
+  return wb;
 }
 
 /** Synchronizes `Y.Text('content')` from the reconstructed spreadsheet CRDT JSON. */
@@ -919,16 +940,7 @@ export function UpdateSpreadsheetCellInYDoc(
   fullWorkbookFallback?: WorkbookSpec,
   syncContentText = false,
 ): void {
-  doc.transact(() => {
-    if (doc.getMap<string>('worksheetsById').size === 0 && fullWorkbookFallback) {
-      PopulateSpreadsheetCrdt(doc, GetDefaultSpreadsheetEngine().SerializeWorkbook(fullWorkbookFallback));
-    }
-    const sheetCellsByCoord = doc.getMap<string>('sheetCellsByCoord');
-    sheetCellsByCoord.set(`${sheetId}::${cell.RowID}::${cell.ColumnID}`, JSON.stringify(cell));
-    if (syncContentText) {
-      SyncContentTextFromSpreadsheetCrdt(doc);
-    }
-  }, 'local');
+  BatchUpdateSpreadsheetCellsInYDoc(doc, sheetId, [cell], [], fullWorkbookFallback, syncContentText);
 }
 
 /** Deletes a single cell from `sheetCellsByCoord` inside a `'local'` Yjs transaction. */
@@ -942,7 +954,7 @@ export function DeleteSpreadsheetCellInYDoc(
 ): void {
   doc.transact(() => {
     if (doc.getMap<string>('worksheetsById').size === 0 && fullWorkbookFallback) {
-      PopulateSpreadsheetCrdt(doc, GetDefaultSpreadsheetEngine().SerializeWorkbook(fullWorkbookFallback));
+      populateWorkbookMaps(doc, GetDefaultSpreadsheetEngine().CloneWorkbookWithoutViewerScopedData(fullWorkbookFallback));
     }
     const sheetCellsByCoord = doc.getMap<string>('sheetCellsByCoord');
     sheetCellsByCoord.delete(`${sheetId}::${rowId}::${colId}`);
@@ -966,11 +978,24 @@ export function BatchUpdateSpreadsheetCellsInYDoc(
   }
   doc.transact(() => {
     if (doc.getMap<string>('worksheetsById').size === 0 && fullWorkbookFallback) {
-      PopulateSpreadsheetCrdt(doc, GetDefaultSpreadsheetEngine().SerializeWorkbook(fullWorkbookFallback));
+      populateWorkbookMaps(doc, GetDefaultSpreadsheetEngine().CloneWorkbookWithoutViewerScopedData(fullWorkbookFallback));
     }
     const sheetCellsByCoord = doc.getMap<string>('sheetCellsByCoord');
-    for (const cell of updates) {
-      sheetCellsByCoord.set(`${sheetId}::${cell.RowID}::${cell.ColumnID}`, JSON.stringify(cell));
+    const source = fullWorkbookFallback ?? readWorkbookMaps(doc);
+    if (source && updates.length) {
+      const projected = GetDefaultSpreadsheetEngine().SanitizeCellsForCollaborativeSync(
+        source, sheetId, updates, Boolean(fullWorkbookFallback),
+      );
+      for (const cell of updates) {
+        const key = `${sheetId}::${cell.RowID}::${cell.ColumnID}`;
+        const safe = projected[cell.Address];
+        if (!safe) {
+          sheetCellsByCoord.delete(key);
+          continue;
+        }
+        const json = JSON.stringify(safe);
+        if (sheetCellsByCoord.get(key) !== json) sheetCellsByCoord.set(key, json);
+      }
     }
     for (const del of deletes) {
       sheetCellsByCoord.delete(`${sheetId}::${del.rowId}::${del.colId}`);
@@ -990,12 +1015,13 @@ export function UpdateWorksheetStructureInYDoc(
 ): void {
   doc.transact(() => {
     if (doc.getMap<string>('worksheetsById').size === 0 && fullWorkbookFallback) {
-      PopulateSpreadsheetCrdt(doc, GetDefaultSpreadsheetEngine().SerializeWorkbook(fullWorkbookFallback));
+      populateWorkbookMaps(doc, GetDefaultSpreadsheetEngine().CloneWorkbookWithoutViewerScopedData(fullWorkbookFallback));
     }
     const worksheetsById = doc.getMap<string>('worksheetsById');
     const sheetOrder = doc.getArray<string>('sheetOrder');
     const wsWithoutCells: WorksheetSpec = {
       ...sheet,
+      LiveTables: sheet.LiveTables.map(StripViewerExecutionStateFromLiveTable),
       Cells: {},
     };
     worksheetsById.set(sheet.SheetID, JSON.stringify(wsWithoutCells));
@@ -1016,7 +1042,7 @@ export function UpdateWorkbookMetadataInYDoc(
   syncContentText = false,
 ): void {
   doc.transact(() => {
-    PopulateSpreadsheetCrdt(doc, GetDefaultSpreadsheetEngine().SerializeWorkbook(workbook));
+    populateWorkbookMaps(doc, GetDefaultSpreadsheetEngine().CloneWorkbookWithoutViewerScopedData(workbook));
     if (syncContentText) {
       SyncContentTextFromSpreadsheetCrdt(doc);
     }
