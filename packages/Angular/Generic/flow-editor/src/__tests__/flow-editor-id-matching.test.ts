@@ -198,4 +198,49 @@ describe('FlowEditorComponent ID matching', () => {
             expect(last.SourceSide).toBe('bottom');
         });
     });
+
+    describe('opaque-ID editing safety & locked-node AutoArrange (H4, M4)', () => {
+        it('deletes and moves only the exact opaque-ID node when StepA and stepa coexist (H4)', () => {
+            component.Nodes = [node('StepA'), node('stepa')];
+            component.Connections = [connection('c-lower', 'stepa', 'StepA')];
+            (component as unknown as { onNodesMoved(e: unknown): void }).onNodesMoved({
+                fNodes: [{ id: 'stepa', position: { x: 240, y: 120 } }],
+            });
+            expect(component.Nodes.find((n) => n.ID === 'StepA')!.Position).toEqual({ X: 0, Y: 0 });
+            expect(component.Nodes.find((n) => n.ID === 'stepa')!.Position).toEqual({ X: 240, Y: 120 });
+
+            (component as unknown as SelectionDriver).selectedNodeIDs = ['StepA'];
+            component.DeleteSelected();
+            expect(component.Nodes.map((n) => n.ID)).toEqual(['stepa']);
+        });
+
+        it('preserves locked node position and port sides during AutoArrange (M4)', () => {
+            const lockedNode: FlowNode = {
+                ID: 'locked-1',
+                Type: 'Action',
+                Label: 'Pinned',
+                Status: 'default',
+                Locked: true,
+                Position: { X: 500, Y: 300 },
+                Ports: [{ ID: 'locked-1-out', Direction: 'output', Side: 'right' }],
+            };
+            const freeNode: FlowNode = {
+                ID: 'free-1',
+                Type: 'Action',
+                Label: 'Free',
+                Status: 'default',
+                Position: { X: 800, Y: 800 },
+                Ports: [{ ID: 'free-1-in', Direction: 'input', Side: 'left' }],
+            };
+            component.Nodes = [lockedNode, freeNode];
+            component.Connections = [];
+            component.AutoArrange('vertical');
+
+            const afterLocked = component.Nodes.find((n) => n.ID === 'locked-1')!;
+            const afterFree = component.Nodes.find((n) => n.ID === 'free-1')!;
+            expect(afterLocked.Position).toEqual({ X: 500, Y: 300 });
+            expect(afterLocked.Ports[0]!.Side).toBe('right');
+            expect(afterFree.Ports[0]!.Side).toBe('top');
+        });
+    });
 });

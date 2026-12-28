@@ -460,4 +460,298 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('supports Controlled undo/redo transitions and multi-step history after switching to Controlled mode (H1)', () => {
+        const host = document.createElement('div');
+        const c = new MJDiagramCanvasController(host, {
+            Document: createFixtureDocument(),
+            Controlled: true,
+            AutoFitOnMount: false,
+        });
+        try {
+            c.On('BeforeDocumentMutation', (e) => {
+                c.SetDocument(e.ProposedDocument, { PreserveHistory: true });
+            });
+            c.AutoLayout('vertical');
+            expect(c.Document.Direction).toBe('vertical');
+            expect(c.CanUndo).toBe(true);
+
+            expect(c.Undo()).toBe(true);
+            expect(c.Document.Direction).toBe('horizontal');
+            expect(c.CanRedo).toBe(true);
+
+            expect(c.Redo()).toBe(true);
+            expect(c.Document.Direction).toBe('vertical');
+        } finally {
+            c.Destroy();
+        }
+
+        // Switching from uncontrolled with existing history -> Controlled: two sequential Undos propose distinct snapshots + Redo works
+        const host2 = document.createElement('div');
+        const c2 = new MJDiagramCanvasController(host2, {
+            Document: createFixtureDocument(),
+            AutoFitOnMount: false,
+        });
+        try {
+            const paletteBtns = host2.querySelectorAll<HTMLButtonElement>('.mj-diagram-palette-item');
+            paletteBtns[0]!.click(); // 4 nodes
+            paletteBtns[0]!.click(); // 5 nodes
+            expect(c2.Document.Nodes).toHaveLength(5);
+
+            c2.UpdateOptions({ Controlled: true });
+            const proposedCounts: number[] = [];
+            c2.On('BeforeDocumentMutation', (e) => {
+                proposedCounts.push(e.ProposedDocument.Nodes.length);
+                c2.SetDocument(e.ProposedDocument, { PreserveHistory: true });
+            });
+
+            expect(c2.Undo()).toBe(true);
+            expect(c2.Undo()).toBe(true);
+            expect(proposedCounts).toEqual([4, 3]);
+            expect(c2.Document.Nodes).toHaveLength(3);
+            expect(c2.CanRedo).toBe(true);
+
+            expect(c2.Redo()).toBe(true);
+            expect(c2.Document.Nodes).toHaveLength(4);
+        } finally {
+            c2.Destroy();
+        }
+    });
+
+    it('aborts active drags before paste, aligns paste proposal/committed IDs, honors selection veto, and cascades controlled pastes (H2, M3)', () => {
+        vi.stubGlobal('requestAnimationFrame', undefined);
+        const host = document.createElement('div');
+        const c = new MJDiagramCanvasController(host, {
+            Document: createFixtureDocument(),
+            AutoFitOnMount: false,
+            ShowGrid: false,
+        });
+        try {
+            const n = host.querySelector<HTMLElement>('.mj-diagram-node')!;
+            const key = (k: string) =>
+                n.dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: k !== 'Escape', bubbles: true }));
+            let publishedCount = c.Document.Nodes.length;
+            let proposedNodeIds: string[] = [];
+            c.On('BeforeDocumentMutation', (e) => {
+                if (e.Reason === 'paste') proposedNodeIds = e.ProposedDocument.Nodes.map((node) => node.ID);
+            });
+            c.On('DocumentChanged', (e) => {
+                publishedCount = e.Document.Nodes.length;
+            });
+
+            c.Select({ NodeIDs: ['n1'] });
+            key('c');
+            n.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 0 }));
+            window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 80 }));
+            key('v');
+            key('Escape');
+
+            expect(c.Document.Nodes).toHaveLength(publishedCount);
+            expect(c.Document.Nodes).toHaveLength(4);
+            expect(c.Document.Nodes.map((node) => node.ID)).toEqual(proposedNodeIds);
+            expect(c.Document.Nodes[0]!.Position.X).toBe(60);
+            expect(c.CanUndo).toBe(true);
+
+            // Selection veto prevents selection change while still committing and rendering the paste
+            c.Select({ NodeIDs: ['n1'] });
+            c.On('BeforeSelectionChange', (e) => {
+                e.Cancel = true;
+            });
+            key('v');
+            expect(c.Document.Nodes).toHaveLength(5);
+            expect(c.Selection.NodeIDs).toEqual(['n1']);
+        } finally {
+            c.Destroy();
+        }
+
+        // Controlled repeated pastes advance cascade offsets cleanly
+        const ctrlHost = document.createElement('div');
+        const cc = new MJDiagramCanvasController(ctrlHost, {
+            Document: createFixtureDocument(),
+            Controlled: true,
+            AutoFitOnMount: false,
+        });
+        try {
+            const pastedX: number[] = [];
+            cc.On('BeforeDocumentMutation', (e) => {
+                if (e.Reason === 'paste') {
+                    const last = e.ProposedDocument.Nodes[e.ProposedDocument.Nodes.length - 1]!;
+                    pastedX.push(last.Position.X);
+                    cc.SetDocument(e.ProposedDocument, { PreserveHistory: true });
+                }
+            });
+            cc.Select({ NodeIDs: ['n1'] });
+            const nEl = ctrlHost.querySelector<HTMLElement>('.mj-diagram-node')!;
+            nEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }));
+            nEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true }));
+            nEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true }));
+            expect(pastedX).toEqual([96, 132]);
+        } finally {
+            cc.Destroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('connects generated cardinal handles on bare nodes and keeps wires attached after direction switches (H3, M7)', () => {
+        const doc = createFixtureDocument();
+        doc.Edges = [];
+        for (const n of doc.Nodes) n.Ports = [];
+        const host = document.createElement('div');
+        const c = new MJDiagramCanvasController(host, { Document: doc, AutoFitOnMount: false });
+        const oldEfp = document.elementFromPoint;
+        try {
+            document.elementFromPoint = () => host.querySelector('[data-port-id="n2-left"]');
+            host.querySelector('[data-port-id="n1-right"]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+            window.dispatchEvent(new MouseEvent('pointerup'));
+            expect(c.Document.Edges).toHaveLength(1);
+            expect(c.Document.Edges[0]!.SourcePortID).toBe('n1-right');
+            expect(c.Document.Edges[0]!.TargetPortID).toBe('n2-left');
+        } finally {
+            document.elementFromPoint = oldEfp;
+            c.Destroy();
+        }
+
+        // M7: Nodes with declared ports keep wire start aligned with normalized vertical handles after AutoLayout('vertical')
+        const host2 = document.createElement('div');
+        const doc2 = createFixtureDocument();
+        doc2.Edges = [];
+        const c2 = new MJDiagramCanvasController(host2, { Document: doc2, AutoFitOnMount: false });
+        try {
+            document.elementFromPoint = () => host2.querySelector('[data-port-id="n2-in"]');
+            host2.querySelector('[data-port-id="n1-out"]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+            window.dispatchEvent(new MouseEvent('pointerup'));
+            expect(c2.Document.Edges).toHaveLength(1);
+
+            c2.AutoLayout('vertical');
+            const n1 = c2.Document.Nodes.find((n) => n.ID === 'n1')!;
+            const expectedBottomStartX = Math.round(n1.Position.X + n1.Size.Width / 2);
+            const expectedBottomStartY = Math.round(n1.Position.Y + n1.Size.Height);
+            const pathD = host2.querySelector<SVGPathElement>('.mj-diagram-edge-path')!.getAttribute('d') ?? '';
+            const m = /^M\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/.exec(pathD);
+            expect(m).not.toBeNull();
+            expect(Math.abs(Number(m![1]) - expectedBottomStartX)).toBeLessThan(2);
+            expect(Math.abs(Number(m![2]) - expectedBottomStartY)).toBeLessThan(2);
+        } finally {
+            document.elementFromPoint = oldEfp;
+            c2.Destroy();
+        }
+    });
+
+    it('preserves synchronous SetDocument inside BeforeNodeMove and rolls back active drag transactions on Destroy (M1)', () => {
+        vi.stubGlobal('requestAnimationFrame', undefined);
+        const host = document.createElement('div');
+        const c = new MJDiagramCanvasController(host, {
+            Document: createFixtureDocument(),
+            Controlled: true,
+            AutoFitOnMount: false,
+            ShowGrid: false,
+        });
+        try {
+            c.On('BeforeNodeMove', (e) => {
+                const next = JSON.parse(c.ExportJson(false)) as DiagramDocument;
+                for (const m of e.Moves) {
+                    const node = next.Nodes.find((n) => n.ID === m.NodeID);
+                    if (node) node.Position = { ...m.To };
+                }
+                c.SetDocument(next, { PreserveHistory: true });
+            });
+            const n1 = host.querySelector<HTMLElement>('[data-node-id="n1"]')!;
+            n1.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 0, clientY: 0 }));
+            window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 90, clientY: 0 }));
+            window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 90, clientY: 0 }));
+            expect(c.Document.Nodes[0]!.Position.X).toBe(150);
+            expect(c.CanUndo).toBe(true);
+        } finally {
+            c.Destroy();
+        }
+
+        // Destroy() mid-drag rolls back tentative coordinates in controller.Document
+        const host2 = document.createElement('div');
+        const c2 = new MJDiagramCanvasController(host2, {
+            Document: createFixtureDocument(),
+            AutoFitOnMount: false,
+            ShowGrid: false,
+        });
+        const n1b = host2.querySelector<HTMLElement>('[data-node-id="n1"]')!;
+        n1b.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 0, clientY: 0 }));
+        window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 100, clientY: 0 }));
+        expect(c2.Document.Nodes[0]!.Position.X).toBe(160);
+        c2.Destroy();
+        expect(c2.Document.Nodes[0]!.Position.X).toBe(60);
+        vi.unstubAllGlobals();
+    });
+
+    it('preserves explicit LayoutDirection overrides across AutoLayout, Undo, and SetDocument (M11)', () => {
+        const host = document.createElement('div');
+        const c = new MJDiagramCanvasController(host, {
+            Document: createFixtureDocument(), // Direction: 'horizontal'
+            LayoutDirection: 'vertical',
+            AutoFitOnMount: false,
+        });
+        try {
+            expect(c.ExportMermaid()).toContain('flowchart TD');
+            c.AutoLayout();
+            expect(c.ExportMermaid()).toContain('flowchart TD');
+            c.Undo();
+            expect(c.ExportMermaid()).toContain('flowchart TD');
+            c.SetDocument(createFixtureDocument());
+            expect(c.ExportMermaid()).toContain('flowchart TD');
+        } finally {
+            c.Destroy();
+        }
+    });
+
+    it('preserves keyboard focus across edge Space selection -> Delete, respects native button Enter, and re-renders swapped RenderCustomNode (M13, M14, M15)', () => {
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const doc = createFixtureDocument();
+        doc.Nodes[0]!.Kind = 'custom';
+        const c = new MJDiagramCanvasController(host, {
+            Document: doc,
+            AutoFitOnMount: false,
+            RenderCustomNode: (_node, container) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'custom-inner-btn';
+                btn.textContent = 'Renderer One';
+                container.appendChild(btn);
+            },
+        });
+        try {
+            // M13: Focus edge -> Space selects without losing focus -> Delete removes the edge
+            const edgeGroup = host.querySelector<SVGGElement>('.mj-diagram-edge-group[data-edge-id="e1"]')!;
+            edgeGroup.focus();
+            expect(document.activeElement).toBe(edgeGroup);
+            edgeGroup.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+            expect(c.Selection.EdgeIDs).toEqual(['e1']);
+            expect(document.activeElement).toBe(edgeGroup);
+            edgeGroup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+            expect(c.Document.Edges.some((e) => e.ID === 'e1')).toBe(false);
+
+            // M14: Enter on native button inside custom node is NOT prevented and does not activate the diagram node
+            const activated = vi.fn();
+            c.On('ElementActivated', activated);
+            const innerBtn = host.querySelector<HTMLButtonElement>('.custom-inner-btn')!;
+            const enterEv = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+            innerBtn.dispatchEvent(enterEv);
+            expect(enterEv.defaultPrevented).toBe(false);
+            expect(activated).not.toHaveBeenCalled();
+
+            // M15: Swapping RenderCustomNode via UpdateOptions immediately updates rendered custom node DOM
+            expect(host.querySelector('.custom-inner-btn')?.textContent).toBe('Renderer One');
+            c.UpdateOptions({
+                RenderCustomNode: (_node, container) => {
+                    const span = document.createElement('span');
+                    span.className = 'custom-inner-two';
+                    span.textContent = 'Renderer Two';
+                    container.appendChild(span);
+                },
+            });
+            expect(host.querySelector('.custom-inner-two')?.textContent).toBe('Renderer Two');
+            expect(host.querySelector('.custom-inner-btn')).toBeNull();
+        } finally {
+            c.Destroy();
+            host.remove();
+        }
+    });
 });

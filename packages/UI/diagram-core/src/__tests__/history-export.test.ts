@@ -293,4 +293,39 @@ describe('Validation, Versioned JSON, SVG & Mermaid Export (L0)', () => {
         expect(mermaid).toContain('A_B --> A_B_2');
         expect(mermaid).not.toContain('A_B --> A_B\n');
     });
+
+    it('clones edges/groups in AutoLayoutDiagramDocument so mutating a proposal never mutates live data (M2)', () => {
+        const doc = createSampleDocument();
+        const originalLabel = doc.Edges[0]!.Label;
+        const originalGroupLabel = doc.Groups[0]!.Label;
+        const proposed = AutoLayoutDiagramDocument(doc, { Direction: 'vertical' });
+        proposed.Edges[0]!.Label = 'MUTATED_PROPOSAL';
+        proposed.Groups[0]!.Label = 'MUTATED_GROUP';
+
+        expect(doc.Edges[0]!.Label).toBe(originalLabel);
+        expect(doc.Groups[0]!.Label).toBe(originalGroupLabel);
+    });
+
+    it('prefixes Mermaid reserved keywords like end and graph and accepts generated cardinal port IDs on JSON import (M12, H3)', () => {
+        const doc: DiagramDocument = {
+            ID: 'mermaid-reserved',
+            Direction: 'horizontal',
+            Groups: [],
+            Nodes: [
+                { ID: 'graph', Kind: 'process', Label: 'Start', Position: { X: 0, Y: 0 }, Size: { Width: 100, Height: 60 }, Ports: [] },
+                { ID: 'end', Kind: 'start-end', Label: 'Finish', Position: { X: 220, Y: 0 }, Size: { Width: 100, Height: 60 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', SourceNodeID: 'graph', SourcePortID: 'graph-right', TargetNodeID: 'end', TargetPortID: 'end-left' }],
+        };
+        const mermaid = ExportDiagramToMermaid(doc);
+        expect(mermaid).toContain('n_graph["Start"]');
+        expect(mermaid).toContain('n_end(["Finish"])');
+        expect(mermaid).toContain('n_graph --> n_end');
+        expect(mermaid).not.toMatch(/^\s*(end|graph)\b/m);
+
+        // Generated cardinal handle IDs on Ports: [] nodes must round-trip cleanly through JSON import
+        const reimported = ImportDiagramFromJson(ExportDiagramToJson(doc));
+        expect(reimported.Edges[0]!.SourcePortID).toBe('graph-right');
+        expect(reimported.Edges[0]!.TargetPortID).toBe('end-left');
+    });
 });

@@ -6,8 +6,22 @@
  */
 import { CanonicalDiagramKey, DiagramIdSet } from '../ids.js';
 import { ComputeDiagramPortPlacements } from '../routing.js';
-import type { DiagramGroup, DiagramLayoutDirection, DiagramNode, DiagramPort } from '../types.js';
+import type { DiagramGroup, DiagramLayoutDirection, DiagramNode } from '../types.js';
 import { CreateHtmlElement, CreateSvgElement } from './dom-helpers.js';
+
+/** Stable identity tracker for custom node renderer callbacks so replacing a renderer invalidates cached DOM bodies. */
+const customRendererIds = new WeakMap<DiagramNodeCustomRenderer, number>();
+let nextCustomRendererId = 1;
+
+function getCustomRendererSignature(renderer: DiagramNodeCustomRenderer | undefined): string {
+    if (!renderer) return 'none';
+    let id = customRendererIds.get(renderer);
+    if (id === undefined) {
+        id = nextCustomRendererId++;
+        customRendererIds.set(renderer, id);
+    }
+    return String(id);
+}
 
 /** Optional custom content renderer hook for `custom` (or host-decorated) nodes. */
 export type DiagramNodeCustomRenderer = (node: DiagramNode, container: HTMLElement) => void;
@@ -151,7 +165,7 @@ function updateNodeElement(
     if (node.AccentColor) el.style.setProperty('--mj-diagram-accent', node.AccentColor);
     else el.style.removeProperty('--mj-diagram-accent');
 
-    const bodySig = computeNodeBodySignature(node, Boolean(options.RenderCustomNode));
+    const bodySig = computeNodeBodySignature(node, options.RenderCustomNode);
     const existingBody = el.querySelector<HTMLElement>(':scope > [data-node-body]');
     if (!existingBody || el.dataset['bodySig'] !== bodySig) {
         const body = renderNodeStencilBody(doc, node, options.RenderCustomNode);
@@ -167,15 +181,15 @@ function updateNodeElement(
     reconcilePortHandles(doc, el, node, options.ReadOnly, options.LayoutDirection ?? 'horizontal');
 }
 
-function computeNodeBodySignature(node: DiagramNode, hasCustomRenderer: boolean): string {
-    if (node.Kind === 'custom' && hasCustomRenderer) {
+function computeNodeBodySignature(node: DiagramNode, customRenderer?: DiagramNodeCustomRenderer): string {
+    if (node.Kind === 'custom' && customRenderer) {
         let dataKey = '';
         try {
             dataKey = node.Data ? JSON.stringify(node.Data) : '';
         } catch {
             dataKey = '';
         }
-        return `custom|${node.Label}|${node.Subtitle ?? ''}|${node.Status ?? ''}|${dataKey}`;
+        return `custom:${getCustomRendererSignature(customRenderer)}|${node.Label}|${node.Subtitle ?? ''}|${node.Status ?? ''}|${dataKey}`;
     }
     const badgesKey = node.Badges?.map((b) => `${b.Label}:${b.Value}:${b.Tone ?? ''}`).join(',') ?? '';
     return `${node.Kind}|${node.Label}|${node.Subtitle ?? ''}|${node.Size.Width}x${node.Size.Height}|${badgesKey}`;
@@ -294,9 +308,7 @@ function reconcilePortHandles(
         return;
     }
 
-    const effectiveNode: DiagramNode =
-        node.Ports.length > 0 ? node : { ...node, Ports: defaultInteractivePorts(node.ID) };
-    const placements = ComputeDiagramPortPlacements(effectiveNode, undefined, layoutDirection);
+    const placements = ComputeDiagramPortPlacements(node, undefined, layoutDirection);
     const existingByKey = new Map<string, HTMLElement>();
     for (const el of existingPorts) {
         const pid = el.dataset['portId'];
@@ -337,13 +349,4 @@ function reconcilePortHandles(
     for (const [key, el] of existingByKey.entries()) {
         if (!activeKeys.has(key)) el.remove();
     }
-}
-
-function defaultInteractivePorts(nodeID: string): DiagramPort[] {
-    return [
-        { ID: `${nodeID}-left`, Direction: 'both', Side: 'left' },
-        { ID: `${nodeID}-right`, Direction: 'both', Side: 'right' },
-        { ID: `${nodeID}-top`, Direction: 'both', Side: 'top' },
-        { ID: `${nodeID}-bottom`, Direction: 'both', Side: 'bottom' },
-    ];
 }

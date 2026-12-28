@@ -4,7 +4,7 @@
  */
 import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from './ids.js';
 import { EstimateDiagramEdgeLabelSize } from './layout.js';
-import { ComputeDiagramRoutes, type DiagramRouteResult } from './routing.js';
+import { ComputeDiagramRoutes, GetEffectiveNodePorts, type DiagramRouteResult } from './routing.js';
 import {
     DIAGRAM_SCHEMA_VERSION,
     type DiagramBadge,
@@ -212,7 +212,7 @@ export function ValidateDiagramDocument(doc: DiagramDocument): DiagramValidation
             });
             continue;
         }
-        if (edge.SourcePortID && srcNode.Ports.length > 0 && !srcNode.Ports.some((p) => CanonicalDiagramKey(p.ID) === CanonicalDiagramKey(edge.SourcePortID!))) {
+        if (edge.SourcePortID && !GetEffectiveNodePorts(srcNode).some((p) => CanonicalDiagramKey(p.ID) === CanonicalDiagramKey(edge.SourcePortID!))) {
             issues.push({
                 Code: 'dangling-edge-endpoint',
                 Severity: 'error',
@@ -220,7 +220,7 @@ export function ValidateDiagramDocument(doc: DiagramDocument): DiagramValidation
                 Message: `Edge "${edge.ID}" references missing source port "${edge.SourcePortID}" on node "${srcNode.ID}".`,
             });
         }
-        if (edge.TargetPortID && tgtNode.Ports.length > 0 && !tgtNode.Ports.some((p) => CanonicalDiagramKey(p.ID) === CanonicalDiagramKey(edge.TargetPortID!))) {
+        if (edge.TargetPortID && !GetEffectiveNodePorts(tgtNode).some((p) => CanonicalDiagramKey(p.ID) === CanonicalDiagramKey(edge.TargetPortID!))) {
             issues.push({
                 Code: 'dangling-edge-endpoint',
                 Severity: 'error',
@@ -797,9 +797,29 @@ function buildSvgStencilShape(
     }
 }
 
+const MERMAID_RESERVED_KEYWORDS: ReadonlySet<string> = new Set<string>([
+    'end',
+    'graph',
+    'subgraph',
+    'flowchart',
+    'direction',
+    'style',
+    'class',
+    'classdef',
+    'click',
+    'linkstyle',
+    'default',
+    'call',
+    'href',
+    'acctitle',
+    'accdescr',
+]);
+
 function allocateMermaidId(raw: string, fallbackPrefix: string, fallbackIdx: number, used: Set<string>): string {
     const cleaned = raw.replace(/[^a-zA-Z0-9_]/g, '_');
-    const base = /^[a-zA-Z]/.test(cleaned) ? cleaned : `${fallbackPrefix}_${fallbackIdx}_${cleaned}`;
+    const startsAlpha = /^[a-zA-Z]/.test(cleaned);
+    const isReserved = MERMAID_RESERVED_KEYWORDS.has(cleaned.toLowerCase());
+    const base = startsAlpha && !isReserved ? cleaned : `${fallbackPrefix}_${isReserved ? cleaned : `${fallbackIdx}_${cleaned}`}`;
     if (!used.has(base)) {
         used.add(base);
         return base;

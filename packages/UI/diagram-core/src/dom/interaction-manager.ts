@@ -201,7 +201,7 @@ export class DiagramInteractionManager {
 
     public Destroy(): void {
         if (this.destroyed) return;
-        this.AbortActiveGesture(false);
+        this.AbortActiveGesture(true);
         this.destroyed = true;
 
         this.stage.removeEventListener('pointerdown', this.onPointerDownBound);
@@ -831,6 +831,7 @@ export class DiagramInteractionManager {
             return;
         }
         if (event.key === 'Enter') {
+            if (isNativeControl) return;
             if (this.keyboardConnectSourceID && !this.host.IsReadOnly()) {
                 const focusedNode = focusedNodeEl?.dataset['nodeId'];
                 if (focusedNode) {

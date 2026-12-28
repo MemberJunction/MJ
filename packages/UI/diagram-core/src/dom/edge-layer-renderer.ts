@@ -3,7 +3,7 @@
  * `@memberjunction/diagram-core/dom`. Uses per-controller SVG marker prefixes so
  * multiple diagram instances on one page never collide on `<marker id="...">`.
  */
-import { DiagramIdMap, DiagramIdSet } from '../ids.js';
+import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
 import type { DiagramRouteResult } from '../routing.js';
 import type { DiagramEdge, DiagramMarkerKind, DiagramSnapGuide } from '../types.js';
 import { CreateHtmlElement, CreateSvgElement } from './dom-helpers.js';
@@ -17,7 +17,9 @@ export interface DiagramEdgeRenderOptions {
 }
 
 /**
- * Renders all routed edges into `svgLayer` and their label pills into `labelLayer`.
+ * Reconciles all routed edges into `svgLayer` and their label pills into `labelLayer`
+ * in place by canonical edge ID so keyboard focus on edges and labels survives
+ * selection, routing, and chrome re-renders.
  */
 export function RenderDiagramEdges(
     doc: Document,
@@ -27,41 +29,143 @@ export function RenderDiagramEdges(
     routes: DiagramIdMap<DiagramRouteResult>,
     options: DiagramEdgeRenderOptions,
 ): void {
-    const defs = ensureMarkerDefs(doc, options.MarkerPrefix);
-    const svgFrag = doc.createDocumentFragment();
-    const labelFrag = doc.createDocumentFragment();
-    svgFrag.appendChild(defs);
+    const defs = reconcileMarkerDefs(doc, svgLayer, options.MarkerPrefix);
+
+    const existingGroupsByKey = new Map<string, SVGGElement>();
+    let existingPreview: SVGPathElement | null = null;
+    const existingSnapLines: SVGLineElement[] = [];
+
+    for (const child of Array.from(svgLayer.children)) {
+        if (child === defs) continue;
+        if (child.tagName.toLowerCase() === 'g' && child.classList.contains('mj-diagram-edge-group')) {
+            const edgeId = child.getAttribute('data-edge-id');
+            if (edgeId) {
+                existingGroupsByKey.set(CanonicalDiagramKey(edgeId), child as SVGGElement);
+                continue;
+            }
+        }
+        if (!existingPreview && child.tagName.toLowerCase() === 'path' && child.classList.contains('mj-diagram-edge-preview')) {
+            existingPreview = child as SVGPathElement;
+            continue;
+        }
+        if (child.tagName.toLowerCase() === 'line' && child.classList.contains('mj-diagram-snap-guide')) {
+            existingSnapLines.push(child as SVGLineElement);
+            continue;
+        }
+        child.remove();
+    }
+
+    const existingLabelsByKey = new Map<string, HTMLElement>();
+    for (const child of Array.from(labelLayer.children)) {
+        const el = child as HTMLElement;
+        const edgeId = el.dataset['edgeId'];
+        if (edgeId) {
+            existingLabelsByKey.set(CanonicalDiagramKey(edgeId), el);
+        } else {
+            el.remove();
+        }
+    }
+
+    const activeEdgeKeys = new Set<string>();
+    const activeLabelKeys = new Set<string>();
+    const orderedSvgChildren: Element[] = [defs];
+    const orderedLabels: HTMLElement[] = [];
 
     for (const edge of edges) {
         const route = routes.Get(edge.ID);
         if (!route) continue;
+        const key = CanonicalDiagramKey(edge.ID);
+        activeEdgeKeys.add(key);
         const selected = options.SelectedEdgeIDs.Has(edge.ID);
-        svgFrag.appendChild(createEdgeGroup(doc, edge, route, selected, options.MarkerPrefix));
+
+        const existingGroup = existingGroupsByKey.get(key);
+        if (existingGroup) {
+            updateEdgeGroup(doc, existingGroup, edge, route, selected, options.MarkerPrefix);
+            orderedSvgChildren.push(existingGroup);
+        } else {
+            orderedSvgChildren.push(createEdgeGroup(doc, edge, route, selected, options.MarkerPrefix));
+        }
+
         if (edge.Label) {
-            labelFrag.appendChild(createEdgeLabelElement(doc, edge, route, selected));
+            activeLabelKeys.add(key);
+            const existingLabel = existingLabelsByKey.get(key);
+            if (existingLabel) {
+                updateEdgeLabelElement(existingLabel, edge, route, selected);
+                orderedLabels.push(existingLabel);
+            } else {
+                orderedLabels.push(createEdgeLabelElement(doc, edge, route, selected));
+            }
         }
     }
 
+    for (const [key, group] of existingGroupsByKey.entries()) {
+        if (!activeEdgeKeys.has(key)) group.remove();
+    }
+    for (const [key, label] of existingLabelsByKey.entries()) {
+        if (!activeLabelKeys.has(key)) label.remove();
+    }
+
     if (options.PreviewPathD) {
-        svgFrag.appendChild(
+        const previewEl =
+            existingPreview ??
             CreateSvgElement(doc, 'path', {
                 class: 'mj-diagram-edge-preview',
-                d: options.PreviewPathD,
-                'marker-end': `url(#${options.MarkerPrefix}-arrow-selected)`,
-            }),
-        );
+            });
+        previewEl.setAttribute('d', options.PreviewPathD);
+        previewEl.setAttribute('marker-end', `url(#${options.MarkerPrefix}-arrow-selected)`);
+        orderedSvgChildren.push(previewEl);
+    } else if (existingPreview) {
+        existingPreview.remove();
     }
 
-    for (const guide of options.SnapGuides ?? []) {
-        const attrs =
-            guide.Axis === 'vertical'
-                ? { x1: guide.Coordinate, y1: guide.Start, x2: guide.Coordinate, y2: guide.End }
-                : { x1: guide.Start, y1: guide.Coordinate, x2: guide.End, y2: guide.Coordinate };
-        svgFrag.appendChild(CreateSvgElement(doc, 'line', { class: 'mj-diagram-snap-guide', ...attrs }));
+    const guides = options.SnapGuides ?? [];
+    for (let i = 0; i < guides.length; i++) {
+        const guide = guides[i]!;
+        const line =
+            existingSnapLines[i] ??
+            CreateSvgElement(doc, 'line', {
+                class: 'mj-diagram-snap-guide',
+            });
+        if (guide.Axis === 'vertical') {
+            line.setAttribute('x1', String(guide.Coordinate));
+            line.setAttribute('y1', String(guide.Start));
+            line.setAttribute('x2', String(guide.Coordinate));
+            line.setAttribute('y2', String(guide.End));
+        } else {
+            line.setAttribute('x1', String(guide.Start));
+            line.setAttribute('y1', String(guide.Coordinate));
+            line.setAttribute('x2', String(guide.End));
+            line.setAttribute('y2', String(guide.Coordinate));
+        }
+        orderedSvgChildren.push(line);
+    }
+    for (let i = guides.length; i < existingSnapLines.length; i++) {
+        existingSnapLines[i]!.remove();
     }
 
-    svgLayer.replaceChildren(svgFrag);
-    labelLayer.replaceChildren(labelFrag);
+    reconcileChildOrder(svgLayer, orderedSvgChildren);
+    reconcileChildOrder(labelLayer, orderedLabels);
+}
+
+function reconcileChildOrder(parent: Element, ordered: readonly Element[]): void {
+    for (let i = 0; i < ordered.length; i++) {
+        const target = ordered[i]!;
+        const currentAtIdx = parent.children[i];
+        if (currentAtIdx !== target) {
+            parent.insertBefore(target, currentAtIdx ?? null);
+        }
+    }
+}
+
+function reconcileMarkerDefs(doc: Document, svgLayer: SVGSVGElement, prefix: string): SVGDefsElement {
+    const existing = svgLayer.querySelector<SVGDefsElement>(':scope > defs[data-mj-marker-prefix]');
+    if (existing && existing.getAttribute('data-mj-marker-prefix') === prefix) {
+        return existing;
+    }
+    existing?.remove();
+    const defs = ensureMarkerDefs(doc, prefix);
+    defs.setAttribute('data-mj-marker-prefix', prefix);
+    return defs;
 }
 
 function ensureMarkerDefs(doc: Document, prefix: string): SVGDefsElement {
@@ -157,21 +261,51 @@ function createEdgeGroup(
     markerPrefix: string,
 ): SVGGElement {
     const group = CreateSvgElement(doc, 'g', {
-        class: `mj-diagram-edge-group${selected ? ' mj-diagram-edge-group--selected' : ''}`,
-        'data-edge-id': edge.ID,
         role: 'button',
         tabindex: 0,
-        'aria-pressed': String(selected),
-        'aria-label': `Connector${edge.Label ? `: ${edge.Label}` : ''} (${edge.SourceNodeID} to ${edge.TargetNodeID})`,
     });
-    if (edge.Color) group.style.setProperty('--mj-diagram-edge-color', edge.Color);
-    if (edge.StrokeWidth) group.style.setProperty('--mj-diagram-edge-width', `${edge.StrokeWidth}px`);
+    const hitPath = CreateSvgElement(doc, 'path', { class: 'mj-diagram-edge-hit' });
+    const visiblePath = CreateSvgElement(doc, 'path', { class: 'mj-diagram-edge-path' });
+    group.append(hitPath, visiblePath);
+    updateEdgeGroup(doc, group, edge, route, selected, markerPrefix);
+    return group;
+}
 
-    const hitPath = CreateSvgElement(doc, 'path', {
-        class: 'mj-diagram-edge-hit',
-        d: route.PathD,
-        'data-edge-id': edge.ID,
-    });
+function updateEdgeGroup(
+    doc: Document,
+    group: SVGGElement,
+    edge: DiagramEdge,
+    route: DiagramRouteResult,
+    selected: boolean,
+    markerPrefix: string,
+): void {
+    group.setAttribute('class', `mj-diagram-edge-group${selected ? ' mj-diagram-edge-group--selected' : ''}`);
+    group.setAttribute('data-edge-id', edge.ID);
+    group.setAttribute('role', 'button');
+    group.setAttribute('tabindex', '0');
+    group.setAttribute('aria-pressed', String(selected));
+    group.setAttribute(
+        'aria-label',
+        `Connector${edge.Label ? `: ${edge.Label}` : ''} (${edge.SourceNodeID} to ${edge.TargetNodeID})`,
+    );
+    if (edge.Color) group.style.setProperty('--mj-diagram-edge-color', edge.Color);
+    else group.style.removeProperty('--mj-diagram-edge-color');
+    if (edge.StrokeWidth) group.style.setProperty('--mj-diagram-edge-width', `${edge.StrokeWidth}px`);
+    else group.style.removeProperty('--mj-diagram-edge-width');
+
+    let hitPath = group.querySelector<SVGPathElement>(':scope > path.mj-diagram-edge-hit');
+    if (!hitPath) {
+        hitPath = CreateSvgElement(doc, 'path', { class: 'mj-diagram-edge-hit' });
+        group.prepend(hitPath);
+    }
+    hitPath.setAttribute('d', route.PathD);
+    hitPath.setAttribute('data-edge-id', edge.ID);
+
+    let visiblePath = group.querySelector<SVGPathElement>(':scope > path.mj-diagram-edge-path');
+    if (!visiblePath) {
+        visiblePath = CreateSvgElement(doc, 'path', { class: 'mj-diagram-edge-path' });
+        group.appendChild(visiblePath);
+    }
 
     const lineStyleClass =
         edge.LineStyle === 'dashed'
@@ -180,17 +314,15 @@ function createEdgeGroup(
               ? ' mj-diagram-edge-path--dotted'
               : '';
     const animClass = edge.Animated ? ' mj-diagram-edge-path--animated' : '';
-    const visibleAttrs: Record<string, string | number> = {
-        class: `mj-diagram-edge-path${lineStyleClass}${animClass}`,
-        d: route.PathD,
-    };
+    visiblePath.setAttribute('class', `mj-diagram-edge-path${lineStyleClass}${animClass}`);
+    visiblePath.setAttribute('d', route.PathD);
+
     const startMarker = resolveMarkerAttr(markerPrefix, edge.StartMarker, false, selected);
     const endMarker = resolveMarkerAttr(markerPrefix, edge.EndMarker, true, selected);
-    if (startMarker) visibleAttrs['marker-start'] = startMarker;
-    if (endMarker) visibleAttrs['marker-end'] = endMarker;
-
-    group.append(hitPath, CreateSvgElement(doc, 'path', visibleAttrs));
-    return group;
+    if (startMarker) visiblePath.setAttribute('marker-start', startMarker);
+    else visiblePath.removeAttribute('marker-start');
+    if (endMarker) visiblePath.setAttribute('marker-end', endMarker);
+    else visiblePath.removeAttribute('marker-end');
 }
 
 function createEdgeLabelElement(
@@ -199,12 +331,19 @@ function createEdgeLabelElement(
     route: DiagramRouteResult,
     selected: boolean,
 ): HTMLElement {
-    const pill = CreateHtmlElement(
-        doc,
-        'div',
-        `mj-diagram-edge-label${selected ? ' mj-diagram-edge-label--selected' : ''}`,
-        edge.Label ?? '',
-    );
+    const pill = CreateHtmlElement(doc, 'div', 'mj-diagram-edge-label');
+    updateEdgeLabelElement(pill, edge, route, selected);
+    return pill;
+}
+
+function updateEdgeLabelElement(
+    pill: HTMLElement,
+    edge: DiagramEdge,
+    route: DiagramRouteResult,
+    selected: boolean,
+): void {
+    pill.className = `mj-diagram-edge-label${selected ? ' mj-diagram-edge-label--selected' : ''}`;
+    pill.textContent = edge.Label ?? '';
     pill.dataset['edgeId'] = edge.ID;
     pill.tabIndex = 0;
     pill.setAttribute('role', 'button');
@@ -213,5 +352,5 @@ function createEdgeLabelElement(
     pill.style.left = `${route.LabelPoint.X}px`;
     pill.style.top = `${route.LabelPoint.Y}px`;
     if (edge.LabelDetail) pill.title = edge.LabelDetail;
-    return pill;
+    else pill.removeAttribute('title');
 }

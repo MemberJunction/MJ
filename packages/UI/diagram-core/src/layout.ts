@@ -6,7 +6,7 @@
  * - Container / swimlane auto-sizing (`ComputeGroupBoundsForChildren`, `AutoSizeDiagramGroups`)
  */
 import dagre from '@dagrejs/dagre';
-import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from './ids.js';
+import { CanonicalDiagramKey, CloneDiagramValue, DiagramIdMap, DiagramIdSet } from './ids.js';
 import type { DiagramNodeSizeLookup } from './routing.js';
 import type {
     DiagramAlignment,
@@ -619,26 +619,50 @@ export function AutoLayoutDiagramDocument(
     }
 
     const nextNodes: DiagramNode[] = doc.Nodes.map((node) => {
-        if (node.Locked) {
-            return {
-                ...node,
-                Position: { ...node.Position },
-                Ports: node.Ports.map((p) => ({ ...p })),
-            };
+        const clonedNode = CloneDiagramValue(node);
+        if (clonedNode.Locked) {
+            return clonedNode;
         }
         const pos = laid.Positions.get(node.ID);
         return {
-            ...node,
-            Position: pos ? { X: pos.X + shiftX, Y: pos.Y + shiftY } : { ...node.Position },
-            Ports: NormalizeNodePortsForDirection(node.Ports, direction),
+            ...clonedNode,
+            Position: pos ? { X: pos.X + shiftX, Y: pos.Y + shiftY } : clonedNode.Position,
+            Ports: NormalizeNodePortsForDirection(clonedNode.Ports, direction),
         };
     });
 
-    const nextGroups = AutoSizeDiagramGroups({ Nodes: nextNodes, Groups: doc.Groups });
+    const nodeByID = new DiagramIdMap<DiagramNode>();
+    for (const n of nextNodes) nodeByID.Set(n.ID, n);
+    const defaultSrcSide: DiagramSide = direction === 'horizontal' ? 'right' : 'bottom';
+    const defaultTgtSide: DiagramSide = direction === 'horizontal' ? 'left' : 'top';
+
+    const nextEdges: DiagramEdge[] = doc.Edges.map((edge) => {
+        const clonedEdge = CloneDiagramValue(edge);
+        const srcNode = nodeByID.Get(clonedEdge.SourceNodeID);
+        const tgtNode = nodeByID.Get(clonedEdge.TargetNodeID);
+        if (srcNode && !srcNode.Locked) {
+            if (clonedEdge.SourcePortID) {
+                if (srcNode.Ports.length > 0) clonedEdge.SourceSide = undefined;
+            } else if (clonedEdge.SourceSide && clonedEdge.SourceSide !== 'auto') {
+                clonedEdge.SourceSide = defaultSrcSide;
+            }
+        }
+        if (tgtNode && !tgtNode.Locked) {
+            if (clonedEdge.TargetPortID) {
+                if (tgtNode.Ports.length > 0) clonedEdge.TargetSide = undefined;
+            } else if (clonedEdge.TargetSide && clonedEdge.TargetSide !== 'auto') {
+                clonedEdge.TargetSide = defaultTgtSide;
+            }
+        }
+        return clonedEdge;
+    });
+
+    const nextGroups = AutoSizeDiagramGroups({ Nodes: nextNodes, Groups: CloneDiagramValue(doc.Groups) });
     return {
-        ...doc,
+        ...CloneDiagramValue(doc),
         Direction: direction,
         Nodes: nextNodes,
+        Edges: nextEdges,
         Groups: nextGroups,
     };
 }

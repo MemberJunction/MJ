@@ -560,4 +560,164 @@ describe('Diagram Edge Routing Engine (L0)', () => {
         expect(curved.Bounds.MinY).toBeLessThan(-40);
         expect(curved.Bounds.MaxY).toBeGreaterThan(140);
     });
+
+    it('selects an available spare port when earlier Multiple:false ports are occupied (M5)', () => {
+        const doc: Pick<DiagramDocument, 'Nodes' | 'Edges'> = {
+            Nodes: [
+                {
+                    ID: 'src',
+                    Kind: 'process',
+                    Label: 'Source',
+                    Position: { X: 0, Y: 0 },
+                    Size: { Width: 160, Height: 80 },
+                    Ports: [
+                        { ID: 'out-1', Direction: 'output', Side: 'right', Multiple: false },
+                        { ID: 'out-2', Direction: 'output', Side: 'right', Multiple: false },
+                    ],
+                },
+                {
+                    ID: 't1',
+                    Kind: 'process',
+                    Label: 'T1',
+                    Position: { X: 300, Y: 0 },
+                    Size: { Width: 160, Height: 80 },
+                    Ports: [{ ID: 't1-in', Direction: 'input', Side: 'left', Multiple: false }],
+                },
+                {
+                    ID: 't2',
+                    Kind: 'process',
+                    Label: 'T2',
+                    Position: { X: 300, Y: 140 },
+                    Size: { Width: 160, Height: 80 },
+                    Ports: [
+                        { ID: 't2-in-1', Direction: 'input', Side: 'left', Multiple: false },
+                        { ID: 't2-in-2', Direction: 'input', Side: 'left', Multiple: false },
+                    ],
+                },
+            ],
+            Edges: [
+                { ID: 'e1', SourceNodeID: 'src', SourcePortID: 'out-1', TargetNodeID: 't1', TargetPortID: 't1-in' },
+                { ID: 'e2', SourceNodeID: 't1', TargetNodeID: 't2', TargetPortID: 't2-in-1' },
+            ],
+        };
+        const res = ValidateDiagramConnection(doc, 'src', undefined, 't2', undefined);
+        expect(res.Valid).toBe(true);
+        expect(res.SourcePort?.ID).toBe('out-2');
+        expect(res.TargetPort?.ID).toBe('t2-in-2');
+    });
+
+    it('resolves opposite auto target sides facing the source and prioritizes live port sides over stale edge sides (M6, M7)', () => {
+        const leftNode: DiagramNode = {
+            ID: 'left-bare',
+            Kind: 'process',
+            Label: 'Left',
+            Position: { X: 0, Y: 0 },
+            Size: { Width: 100, Height: 80 },
+            Ports: [],
+        };
+        const rightNode: DiagramNode = {
+            ID: 'right-bare',
+            Kind: 'process',
+            Label: 'Right',
+            Position: { X: 400, Y: 0 },
+            Size: { Width: 100, Height: 80 },
+            Ports: [],
+        };
+        const src = ResolveEdgeEndpointGeometry(
+            leftNode,
+            { X: 0, Y: 0, Width: 100, Height: 80 },
+            undefined,
+            'auto',
+            'output',
+            'horizontal',
+            { OppositeRect: { X: 400, Y: 0, Width: 100, Height: 80 } },
+        );
+        const tgt = ResolveEdgeEndpointGeometry(
+            rightNode,
+            { X: 400, Y: 0, Width: 100, Height: 80 },
+            undefined,
+            'auto',
+            'input',
+            'horizontal',
+            { OppositeRect: { X: 0, Y: 0, Width: 100, Height: 80 } },
+        );
+        expect(src.Side).toBe('right');
+        expect(tgt.Side).toBe('left');
+        expect(tgt.Point).toEqual({ X: 400, Y: 40 });
+
+        // Live declared concrete port side ('bottom') overrides stale stored SourceSide ('right')
+        const vertNode: DiagramNode = {
+            ID: 'v1',
+            Kind: 'process',
+            Label: 'Vert',
+            Position: { X: 100, Y: 100 },
+            Size: { Width: 160, Height: 80 },
+            Ports: [{ ID: 'v1-out', Direction: 'output', Side: 'bottom' }],
+        };
+        const resolved = ResolveEdgeEndpointGeometry(
+            vertNode,
+            { X: 100, Y: 100, Width: 160, Height: 80 },
+            'v1-out',
+            'right',
+            'output',
+            'vertical',
+        );
+        expect(resolved.Side).toBe('bottom');
+        expect(resolved.Point).toEqual({ X: 180, Y: 180 });
+    });
+
+    it('shrinks cached route Bounds when a long label is shortened (M8)', () => {
+        const cache = new DiagramRouteCache();
+        const baseDoc: Pick<DiagramDocument, 'Nodes' | 'Edges' | 'Direction' | 'DefaultRouting'> = {
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Nodes: [
+                { ID: 'n1', Kind: 'process', Label: 'N1', Position: { X: 0, Y: 0 }, Size: { Width: 100, Height: 60 }, Ports: [] },
+                { ID: 'n2', Kind: 'process', Label: 'N2', Position: { X: 200, Y: 0 }, Size: { Width: 100, Height: 60 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', SourceNodeID: 'n1', TargetNodeID: 'n2', Label: 'L' }],
+        };
+        const wide = ComputeDiagramRoutes(baseDoc, {
+            Cache: cache,
+            EstimateLabelSize: () => ({ Width: 300, Height: 28 }),
+        });
+        expect(wide.Get('e1')!.Bounds.Width).toBeGreaterThanOrEqual(299);
+
+        const narrow = ComputeDiagramRoutes(
+            { ...baseDoc, Edges: [{ ID: 'e1', SourceNodeID: 'n1', TargetNodeID: 'n2', Label: 'OK' }] },
+            {
+                Cache: cache,
+                EstimateLabelSize: () => ({ Width: 36, Height: 24 }),
+            },
+        );
+        expect(narrow.Get('e1')!.Bounds.Width).toBeLessThan(150);
+    });
+
+    it('avoids tightly adjacent sibling cards without endpoint IDs and routes clearance-margin waypoints cleanly (M9, M10)', () => {
+        // M9: Source=(100,50) facing right with tightly adjacent sibling x=102..202 (no SourceObstacleID supplied)
+        const sibling: DiagramObstacleRect = { ID: 'sib', X: 102, Y: 0, Width: 100, Height: 100 };
+        const sibRoute = ComputeOrthogonalRoute({
+            Source: { X: 100, Y: 50 },
+            SourceSide: 'right',
+            Target: { X: 500, Y: 50 },
+            TargetSide: 'left',
+            Obstacles: [sibling],
+        });
+        expect(sibRoute.Degraded).toBe(false);
+        expect(polylineHitsBox(sibRoute.Points, rectBox(sibling))).toBe(false);
+
+        // M10: Waypoint (190,50) lies inside the 16px clearance margin of obstacle (200,0,100,100) but outside the real card
+        const obs: DiagramObstacleRect = { ID: 'mid', X: 200, Y: 0, Width: 100, Height: 100 };
+        const wpRoute = ComputeOrthogonalRoute({
+            Source: { X: 0, Y: 50 },
+            SourceSide: 'right',
+            Target: { X: 500, Y: 50 },
+            TargetSide: 'left',
+            Obstacles: [obs],
+            Waypoints: [{ X: 190, Y: 50 }],
+        });
+        expect(wpRoute.Degraded).toBe(false);
+        expect(polylineHitsBox(wpRoute.Points, rectBox(obs))).toBe(false);
+        expect(wpRoute.Points.some((p) => Math.abs(p.X - 190) < 1 && Math.abs(p.Y - 50) < 1)).toBe(true);
+    });
 });

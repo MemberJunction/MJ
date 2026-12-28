@@ -116,7 +116,10 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
     this._document = next;
     this.lastEmittedDocument = null;
     if (this.controller && !this.controller.IsDestroyed) {
-      this.controller.SetDocument(this._document, { AutoFit: this._autoFitOnDocumentChange });
+      this.controller.SetDocument(this._document, {
+        PreserveHistory: this._controlled,
+        AutoFit: this._autoFitOnDocumentChange,
+      });
     }
   }
 

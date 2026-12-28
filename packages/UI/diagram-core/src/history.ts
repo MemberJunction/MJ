@@ -6,7 +6,7 @@
  * (store manages document mutations, gesture transactions, undo/redo, selection,
  * and copy/paste with canonical ID remapping) architectures.
  */
-import { CanonicalDiagramKey, CreateDiagramId, DiagramIdMap, DiagramIdSet } from './ids.js';
+import { CanonicalDiagramKey, CloneDiagramValue, CreateDiagramId, DiagramIdMap, DiagramIdSet } from './ids.js';
 import {
     AlignDiagramNodes,
     AutoLayoutDiagramDocument,
@@ -31,22 +31,6 @@ export const DEFAULT_HISTORY_STACK_LIMIT = 100;
 const PASTE_CASCADE_OFFSET_PX = 36;
 /** Maximum group ancestry traversal depth guarding against malformed circular group graphs. */
 const MAX_GROUP_ANCESTRY_DEPTH = 32;
-
-interface GlobalWithStructuredClone {
-    structuredClone?: <T>(value: T) => T;
-}
-
-/**
- * Deeply clones a plain serializable diagram value using native `structuredClone`
- * when available, falling back to JSON round-trip in restricted environments.
- */
-export function CloneDiagramValue<T>(value: T): T {
-    const cloneFn = (globalThis as GlobalWithStructuredClone).structuredClone;
-    if (typeof cloneFn === 'function') {
-        return cloneFn(value);
-    }
-    return JSON.parse(JSON.stringify(value)) as T;
-}
 
 /**
  * Generic deep-cloning undo/redo stack usable by both `DiagramDocumentStore`
@@ -200,15 +184,48 @@ export class DiagramDocumentStore {
     }
 
     /** Replaces the document (e.g., from an external controlled input), resetting history by default. */
-    public ReplaceDocument(nextDocument: DiagramDocument, options?: { PreserveHistory?: boolean; Reason?: string }): void {
+    public ReplaceDocument(
+        nextDocument: DiagramDocument,
+        options?: { PreserveHistory?: boolean; RecordInHistory?: boolean; Reason?: string },
+    ): void {
+        const preEditSnapshot = this.transactionBase ?? this.document;
+        this.transactionBase = null;
+        this.transactionDirty = false;
         if (!options?.PreserveHistory) {
             this.history.Clear();
-            this.transactionBase = null;
-            this.transactionDirty = false;
+        } else if (options.RecordInHistory) {
+            this.history.Push(preEditSnapshot);
         }
         this.document = normalizeDocument(nextDocument);
         this.pruneSelection();
         this.notify(options?.Reason ?? 'replace');
+    }
+
+    /** Applies an accepted controlled undo/redo transition while advancing the internal history stacks cleanly. */
+    public ApplyControlledHistoryTransition(kind: 'undo' | 'redo', acceptedDocument: DiagramDocument): void {
+        if (this.transactionBase !== null) {
+            this.CancelTransaction();
+        }
+        if (kind === 'undo') {
+            this.history.Undo(this.document);
+        } else {
+            this.history.Redo(this.document);
+        }
+        this.document = normalizeDocument(acceptedDocument);
+        this.pruneSelection();
+        this.notify(kind);
+    }
+
+    /** Commits a pre-computed next document snapshot (such as an already-proposed paste) into history. */
+    public ApplyPreparedDocument(nextDocument: DiagramDocument, reason: string): void {
+        this.mutate(() => normalizeDocument(nextDocument), reason);
+    }
+
+    /** Increments the clipboard paste cascade counter (used by both controlled and uncontrolled paste flows). */
+    public AdvancePasteCount(): void {
+        if (this.clipboard) {
+            this.clipboard.PasteCount++;
+        }
     }
 
     /** True when a multi-step gesture transaction is currently open. */

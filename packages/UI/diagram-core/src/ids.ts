@@ -141,6 +141,22 @@ interface GlobalWithCrypto {
     crypto?: { randomUUID?: () => string };
 }
 
+interface GlobalWithStructuredClone {
+    structuredClone?: <T>(value: T) => T;
+}
+
+/**
+ * Deeply clones a plain serializable diagram value using native `structuredClone`
+ * when available, falling back to JSON round-trip in restricted environments.
+ */
+export function CloneDiagramValue<T>(value: T): T {
+    const cloneFn = (globalThis as GlobalWithStructuredClone).structuredClone;
+    if (typeof cloneFn === 'function') {
+        return cloneFn(value);
+    }
+    return JSON.parse(JSON.stringify(value)) as T;
+}
+
 /**
  * Generates a unique local diagram element identifier without Node-only imports.
  */
