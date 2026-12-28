@@ -52,6 +52,14 @@ const cliRefItems = existsSync(path.join(CONTENT_DIR, 'packages/MJCLI/index.md')
 const cosShowcaseItems = existsSync(path.join(REPO_ROOT, 'guides/CHIEF_OF_STAFF_GUIDE.md'))
   ? [{ label: 'Chief of Staff Showcase ↗', link: '/chief-of-staff/' }]
   : [];
+const capabilityItems = [
+  { label: 'Docs, Sheets & Slides', slug: 'capabilities/docs-sheets-slides', src: 'guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md' },
+  { label: 'Workflow Studio & Agent Manager', slug: 'capabilities/workflows-and-agent-manager', src: 'guides/WORKFLOWS_FOR_BUSINESS_USERS.md' },
+  { label: 'Diagramming Core', slug: 'capabilities/diagram-core', src: 'guides/DIAGRAM_CORE_GUIDE.md' },
+  { label: 'Unified Inbox & Connected Accounts', slug: 'capabilities/unified-inbox', src: 'guides/UNIFIED_INBOX_GUIDE.md' },
+]
+  .filter((doc) => existsSync(path.join(REPO_ROOT, doc.src)))
+  .map(({ label, slug }) => ({ label, slug }));
 
 /**
  * Build the Guides sidebar entry so nested guide folders (e.g.
@@ -147,6 +155,7 @@ export default defineConfig({
         { label: 'Architecture', slug: 'architecture' },
         { label: 'Building Apps on MJ', slug: 'custom-apps' },
         ...bizAppsItems,
+        ...(capabilityItems.length > 0 ? [{ label: 'Platform Capabilities', items: capabilityItems }] : []),
         buildGuideSidebar(),
         {
           label: 'AI & Agents',
