@@ -3233,7 +3233,8 @@ export abstract class BaseModelRunner {
     ) {
       return true;
     }
-    const code = errorInfo.providerErrorCode?.toLowerCase();
+    // Drivers can supply their own errorInfo without going through ErrorAnalyzer.
+    const code = errorInfo.providerErrorCode != null ? String(errorInfo.providerErrorCode).toLowerCase() : "";
     return code === 'insufficient_quota' || code === 'quota_exceeded';
   }
 

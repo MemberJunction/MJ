@@ -8,7 +8,7 @@
   "files": [
     "/dist"
   ],
-  "mjUILayer": "runtime",
+  "mjUILayer": "L0",
   "scripts": {
     "build": "tsc && tsc-alias -f",
     "test": "vitest run",

@@ -181,6 +181,35 @@ describe('MJTestSuiteFormComponentExtended persistence & parity fixes', () => {
 });
 
 describe('MJTestFormComponentExtended rubric publish & prefs fixes', () => {
+  it('preserves comma-separated metadata tags when adding and removing tags as JSON', () => {
+    const form = createStub(MJTestFormComponentExtended.prototype, {
+      cdr,
+      record: { Tags: ' P1, regression, ,navigation, explorer,auth ' },
+      TagDraft: 'auth, smoke',
+      ActiveJsonView: 'tags',
+    });
+    expect(form.tags).toEqual(['P1', 'regression', 'navigation', 'explorer', 'auth']);
+    expect(form.GetJsonData()).toBe(JSON.stringify(form.tags, null, 2));
+    form.AddTagFromDraft();
+    expect(form.tags).toEqual(['P1', 'regression', 'navigation', 'explorer', 'auth', 'smoke']);
+    form.RemoveTag('navigation');
+    expect(form.record.Tags).toBe(JSON.stringify(['P1', 'regression', 'explorer', 'auth', 'smoke']));
+    expect(form.tags).toEqual(['P1', 'regression', 'explorer', 'auth', 'smoke']);
+    expect(form.GetJsonData()).toBe(JSON.stringify(form.tags, null, 2));
+  });
+
+  it('accepts JSON tags containing commas and safely ignores malformed arrays', () => {
+    const form = createStub(MJTestFormComponentExtended.prototype, {
+      cdr,
+      record: { Tags: '  ["a,b", {"value":"smoke"}, null, " "]' },
+    });
+    expect(form.tags).toEqual(['a,b', 'smoke']);
+    form.record.Tags = '[broken';
+    expect(form.tags).toEqual([]);
+    form.RemoveTag('missing');
+    expect(form.record.Tags).toBe('[]');
+  });
+
   const notifySpy = vi.fn();
   const getSettingSpy = vi.fn<() => string | undefined>(() => undefined);
 

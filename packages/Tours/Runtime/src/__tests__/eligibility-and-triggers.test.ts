@@ -5,6 +5,7 @@ import {
     FindUnresolvedTemplateVariables,
     InterpolateAnchorTemplate,
     MergeTourOverrides,
+    NormalizeDismissedTourKeys,
     RegisterStandardTourPlugins,
     TourEligibilityEvaluator,
     TourTriggerCoordinator,
@@ -638,5 +639,160 @@ describe('Eligibility Policies & Triggers', () => {
         });
         expect(offerMatch?.Tour.TourKey).toBe('core.welcome');
         expect(offerMatch?.Delivery).toBe('Offer');
+    });
+
+    it('TourTriggerCoordinator suppresses persisted Preferences.DismissedTourKeys case-insensitively and separates OffersEnabled from ShowBeacons', () => {
+        const host = new MockTourHost({ InitialLocation: { ApplicationName: 'Home' } });
+        const offerTour = makeOfferableTour({
+            TourKey: 'Core.Welcome',
+            Priority: 100,
+            Triggers: [
+                {
+                    TriggerType: 'FirstVisit',
+                    Delivery: 'Offer',
+                    Status: 'Active',
+                    Configuration: { Application: 'Home' },
+                },
+            ],
+        });
+        const beaconTour = makeOfferableTour({
+            TourKey: 'Core.HomeBeacon',
+            Priority: 110,
+            Triggers: [
+                {
+                    TriggerType: 'FirstVisit',
+                    Delivery: 'Beacon',
+                    Status: 'Active',
+                    Configuration: { Application: 'Home' },
+                },
+            ],
+        });
+
+        expect(
+            NormalizeDismissedTourKeys(['  Core.Welcome  ', 'core.welcome', '', '   ', 42, null, 'Core.HomeBeacon']),
+        ).toEqual(['Core.Welcome', 'Core.HomeBeacon']);
+
+        const coordinator = new TourTriggerCoordinator({ MaxOffersPerSession: 2 });
+
+        // Persisted DismissedTourKeys suppresses matching tour case-insensitively while allowing others
+        const afterPersistedDismiss = coordinator.EvaluateForContext({
+            Tours: [offerTour, beaconTour],
+            Host: host,
+            Location: { ApplicationName: 'Home' },
+            Principal: host.Principal,
+            Runs: [],
+            Preferences: {
+                OffersEnabled: true,
+                PreferredGuideMode: 'Visual',
+                ShowBeacons: true,
+                DismissedTourKeys: ['  core.homebeacon  '],
+            },
+        });
+        expect(afterPersistedDismiss?.Tour.TourKey).toBe('Core.Welcome');
+        expect(afterPersistedDismiss?.Delivery).toBe('Offer');
+
+        // OffersEnabled: false suppresses Offer triggers while still allowing Beacon triggers when ShowBeacons: true
+        const beaconOnly = coordinator.EvaluateForContext({
+            Tours: [offerTour, beaconTour],
+            Host: host,
+            Location: { ApplicationName: 'Home' },
+            Principal: host.Principal,
+            Runs: [],
+            Preferences: {
+                OffersEnabled: false,
+                PreferredGuideMode: 'Visual',
+                ShowBeacons: true,
+            },
+        });
+        expect(beaconOnly?.Tour.TourKey).toBe('Core.HomeBeacon');
+        expect(beaconOnly?.Delivery).toBe('Beacon');
+
+        // ShowBeacons: false suppresses Beacon triggers (even when beacon has higher priority) while still allowing Offer triggers
+        expect(
+            coordinator.EvaluateForContext({
+                Tours: [beaconTour],
+                Host: host,
+                Location: { ApplicationName: 'Home' },
+                Principal: host.Principal,
+                Runs: [],
+                Preferences: {
+                    OffersEnabled: true,
+                    PreferredGuideMode: 'Visual',
+                    ShowBeacons: false,
+                },
+            }),
+        ).toBeNull();
+        const offerOnly = coordinator.EvaluateForContext({
+            Tours: [beaconTour, offerTour],
+            Host: host,
+            Location: { ApplicationName: 'Home' },
+            Principal: host.Principal,
+            Runs: [],
+            Preferences: {
+                OffersEnabled: true,
+                PreferredGuideMode: 'Visual',
+                ShowBeacons: false,
+            },
+        });
+        expect(offerOnly?.Tour.TourKey).toBe('Core.Welcome');
+        expect(offerOnly?.Delivery).toBe('Offer');
+
+        // Case-insensitive dismissal blocks offer without an active cooldown, and ClearDismissedOffers restores it
+        coordinator.DismissOffer('CORE.WELCOME');
+        expect(
+            coordinator.EvaluateForContext({
+                Tours: [offerTour],
+                Host: host,
+                Location: { ApplicationName: 'Home' },
+                Principal: host.Principal,
+                Runs: [],
+                Preferences: {
+                    OffersEnabled: true,
+                    PreferredGuideMode: 'Visual',
+                    ShowBeacons: true,
+                },
+            }),
+        ).toBeNull();
+
+        coordinator.ClearDismissedOffers();
+        const restored = coordinator.EvaluateForContext({
+            Tours: [offerTour],
+            Host: host,
+            Location: { ApplicationName: 'Home' },
+            Principal: host.Principal,
+            Runs: [],
+            Preferences: {
+                OffersEnabled: true,
+                PreferredGuideMode: 'Visual',
+                ShowBeacons: true,
+            },
+        });
+        expect(restored?.Tour.TourKey).toBe('Core.Welcome');
+
+        // Exhausting MaxOffersPerSession remains enforced after ClearDismissedOffers() even past cooldown
+        const budgetCoordinator = new TourTriggerCoordinator({
+            MaxOffersPerSession: 1,
+            MinOfferIntervalMs: 120_000,
+        });
+        const t0 = new Date('2026-12-01T10:00:00Z');
+        budgetCoordinator.RecordOfferShown('other.tour', t0, 'Offer');
+        budgetCoordinator.DismissOffer('core.welcome');
+        budgetCoordinator.ClearDismissedOffers();
+
+        expect(
+            budgetCoordinator.EvaluateForContext({
+                Tours: [offerTour],
+                Host: host,
+                Location: { ApplicationName: 'Home' },
+                Principal: host.Principal,
+                Runs: [],
+                Preferences: {
+                    OffersEnabled: true,
+                    PreferredGuideMode: 'Visual',
+                    ShowBeacons: true,
+                },
+                Now: new Date(t0.getTime() + 180_000),
+            }),
+        ).toBeNull();
     });
 });

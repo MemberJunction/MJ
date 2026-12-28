@@ -34,6 +34,16 @@ const ALLOWED_UPDATE_URL_PROTOCOLS = new Set(['https:']);
 const MAX_DISPLAY_NAME_LENGTH = 120; // Bounds public display names rendered in desktop titlebar and connect screen
 const MAX_POLICY_MESSAGE_LENGTH = 500; // Bounds update modal message length
 
+/** Decision D1: OS desktop control is strictly disabled by default unless explicitly opted in. */
+export const DEFAULT_DESKTOP_CONTROL_ENABLED = false;
+
+/** Evaluates whether OS desktop control is explicitly enabled (`=== true`) in a runtime capability object. */
+export function IsDesktopControlEnabled(
+    capabilities: { readonly desktopControlEnabled?: boolean } | null | undefined
+): boolean {
+    return capabilities?.desktopControlEnabled === true;
+}
+
 /** Pure browser-safe SemVer 2.0.0 check returning `true` iff `currentVersion < minSupportedVersion`. */
 export function IsDesktopPolicyVersionBelowMinimum(
     currentVersion: string,

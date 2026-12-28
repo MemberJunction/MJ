@@ -140,8 +140,13 @@ describe('ng-flow-editor spatial-first hybrid upgrades', () => {
     panel.OnSagaCompensationActionChange('act-2');
     panel.OnSagaFailurePolicyChange('EscalateToHumanTask');
     const cfg = JSON.parse(step.Configuration!);
-    expect(cfg.compensationActionId).toBe('act-2');
-    expect(cfg.compensationFailurePolicy).toBe('EscalateToHumanTask');
+    expect(cfg).toEqual({
+      compensation: { compensationActionId: 'act-2', onCompensationFailure: 'EscalateToHumanTask' },
+      failurePolicy: 'CompensateCompleted',
+    });
+    expect(panel.Compensation).toEqual(cfg.compensation);
+    panel.OnSagaCompensationActionChange('');
+    expect(JSON.parse(step.Configuration!)).toEqual({});
   });
 
   it('caps fit-to-screen zoom at MAX_FIT_SCALE (0.95) for small workflows and centers them', () => {

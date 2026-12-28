@@ -1,10 +1,18 @@
 import { ChangeDetectorRef, Component, EventEmitter, inject, Input, Output, ViewEncapsulation } from '@angular/core';
 import { EntityFieldInfo, EntityFieldTSType, EntityInfo } from '@memberjunction/core';
 import { TimeSegmentGrouping, TimelineSortOrder } from '@memberjunction/ng-timeline';
-import { TimelineZoomLevel } from '@memberjunction/viewing-core';
+import { TimelineViewConfigSpec, TimelineZoomLevel } from '@memberjunction/viewing-core';
 import { TimelineOrientation } from '../../types';
 import { IViewPropSheet } from '../view-type.contracts';
-import { TimelineViewConfig } from './timeline-view-renderer.component';
+
+/**
+ * The persisted configuration shape for the Timeline view type (Chronological Feed + Gantt Swimlanes).
+ */
+export interface TimelineViewConfig extends TimelineViewConfigSpec {
+  orientation?: TimelineOrientation;
+  sortOrder?: TimelineSortOrder;
+  segmentGrouping?: TimeSegmentGrouping;
+}
 
 interface TimelinePropDropdownOption {
   Value: string;

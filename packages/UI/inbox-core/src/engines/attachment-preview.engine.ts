@@ -1,0 +1,553 @@
+/**
+ * Pure L0 Attachment Preview Engine (zero DOM, zero framework, zero external dependencies).
+ * Classifies attachments safely by ContentType/extension, decodes base64/UTF-8 text & JSON,
+ * builds XSS-safe image data URLs, and performs bounded zero-dependency DOCX paragraph extraction.
+ */
+
+/** High-level safe preview renderer category for an attachment. */
+export type InboxAttachmentPreviewKind = 'image' | 'pdf' | 'text' | 'docx' | 'unsupported';
+
+/** Metadata & renderer routing decision produced by {@link ClassifyAttachmentForPreview}. */
+export interface InboxAttachmentPreviewDescriptor {
+  Kind: InboxAttachmentPreviewKind;
+  NormalizedContentType: string;
+  FileExtension: string;
+  IconClass: string;
+  KindLabel: string;
+  CanPrint: boolean;
+  IsJson: boolean;
+}
+
+/** Decoded UTF-8 text preview result with deterministic truncation tracking. */
+export interface InboxDecodedTextPreview {
+  Text: string;
+  Truncated: boolean;
+  TotalChars: number;
+}
+
+/** Extracted plain-text paragraphs from a DOCX archive (`word/document.xml`). */
+export interface InboxDocxPreviewResult {
+  Paragraphs: string[];
+  Truncated: boolean;
+}
+
+/** Maximum text characters rendered into an inline `<pre>` preview block. */
+export const DEFAULT_MAX_PREVIEW_TEXT_CHARS = 200_000; // prevents multi-megabyte log files from freezing browser layout while keeping full download available
+
+/** Maximum inflated byte size accepted for `word/document.xml` during DOCX preview extraction. */
+const MAX_DOCX_DOCUMENT_XML_BYTES = 2 * 1024 * 1024; // 2 MiB ZIP-bomb safety ceiling for client-side XML extraction
+
+/** Maximum paragraphs rendered into an inline DOCX preview card. */
+const MAX_DOCX_PREVIEW_PARAGRAPHS = 500; // bounds DOM node count for huge Word documents while keeping full download 1-click away
+
+/** ZIP end-of-central-directory signature (`PK\x05\x06`). */
+const ZIP_EOCD_SIGNATURE = 0x06054b50; // standard PKWARE ZIP EOCD magic number
+
+/** ZIP central-directory header signature (`PK\x01\x02`). */
+const ZIP_CEN_SIGNATURE = 0x02014b50; // standard PKWARE ZIP central directory record magic number
+
+/** ZIP local-file header signature (`PK\x03\x04`). */
+const ZIP_LOC_SIGNATURE = 0x04034b50; // standard PKWARE ZIP local file header magic number
+
+/** Maximum trailing search window for ZIP EOCD record (22-byte header + 64 KiB max comment). */
+const ZIP_MAX_EOCD_SEARCH_BYTES = 65_557; // PKWARE APPNOTE maximum EOCD comment length (65535) + 22 bytes
+
+const SAFE_IMAGE_MIME_SET = new Set<string>([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/svg+xml',
+  'image/bmp',
+  'image/avif',
+]);
+
+const IMAGE_EXT_TO_MIME: Readonly<Record<string, string>> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  bmp: 'image/bmp',
+  avif: 'image/avif',
+};
+
+const TEXT_EXTENSIONS = new Set<string>([
+  'txt',
+  'csv',
+  'tsv',
+  'json',
+  'md',
+  'markdown',
+  'log',
+  'xml',
+  'yaml',
+  'yml',
+  'ts',
+  'tsx',
+  'js',
+  'jsx',
+  'mjs',
+  'cjs',
+  'css',
+  'scss',
+  'less',
+  'sql',
+  'py',
+  'sh',
+  'bash',
+  'zsh',
+  'ini',
+  'toml',
+  'env',
+  'html',
+  'htm',
+  'graphql',
+  'gql',
+  'ics',
+  'vcf',
+]);
+
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+const BASE64_CLEAN_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/** Extract lowercase file extension (without leading dot) from a filename. */
+export function ExtractFileExtension(fileName: string): string {
+  const cleaned = fileName.trim();
+  const lastSlash = Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf('\\'));
+  const base = lastSlash >= 0 ? cleaned.slice(lastSlash + 1) : cleaned;
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0 || dot === base.length - 1) return '';
+  return base.slice(dot + 1).toLowerCase();
+}
+
+/** Normalize a MIME type header by stripping parameters (`; charset=...`) and lowercasing. */
+export function NormalizeAttachmentContentType(contentType?: string | null): string {
+  if (!contentType) return 'application/octet-stream';
+  const base = contentType.split(';')[0]?.trim().toLowerCase() ?? '';
+  if (base === 'image/jpg') return 'image/jpeg';
+  return base || 'application/octet-stream';
+}
+
+/**
+ * Classify an attachment into a safe preview renderer kind (`image`, `pdf`, `text`, `docx`, `unsupported`).
+ * HTML attachments (`text/html`, `.html`) intentionally route to `'text'` so untrusted HTML is displayed
+ * strictly as plain source text inside `<pre>` with zero script execution.
+ */
+export function ClassifyAttachmentForPreview(
+  fileName: string,
+  contentType?: string | null,
+): InboxAttachmentPreviewDescriptor {
+  const ext = ExtractFileExtension(fileName);
+  const rawMime = NormalizeAttachmentContentType(contentType);
+
+  if (SAFE_IMAGE_MIME_SET.has(rawMime) || ext in IMAGE_EXT_TO_MIME) {
+    const resolvedMime = SAFE_IMAGE_MIME_SET.has(rawMime)
+      ? rawMime
+      : (IMAGE_EXT_TO_MIME[ext] ?? 'image/png');
+    return {
+      Kind: 'image',
+      NormalizedContentType: resolvedMime,
+      FileExtension: ext,
+      IconClass: 'fa-regular fa-file-image',
+      KindLabel: resolvedMime === 'image/svg+xml' ? 'SVG Image' : 'Image',
+      CanPrint: true,
+      IsJson: false,
+    };
+  }
+
+  if (rawMime === 'application/pdf' || ext === 'pdf') {
+    return {
+      Kind: 'pdf',
+      NormalizedContentType: 'application/pdf',
+      FileExtension: ext || 'pdf',
+      IconClass: 'fa-regular fa-file-pdf',
+      KindLabel: 'PDF Document',
+      CanPrint: true,
+      IsJson: false,
+    };
+  }
+
+  if (rawMime === DOCX_MIME || ext === 'docx') {
+    return {
+      Kind: 'docx',
+      NormalizedContentType: DOCX_MIME,
+      FileExtension: ext || 'docx',
+      IconClass: 'fa-regular fa-file-word',
+      KindLabel: 'Word Document',
+      CanPrint: true,
+      IsJson: false,
+    };
+  }
+
+  const isJson = rawMime === 'application/json' || rawMime.endsWith('+json') || ext === 'json';
+  const isTextMime =
+    rawMime.startsWith('text/') ||
+    isJson ||
+    rawMime === 'application/xml' ||
+    rawMime.endsWith('+xml') ||
+    rawMime === 'application/javascript' ||
+    rawMime === 'application/x-yaml';
+  if (isTextMime || TEXT_EXTENSIONS.has(ext)) {
+    return {
+      Kind: 'text',
+      NormalizedContentType: rawMime === 'application/octet-stream' ? inferTextMime(ext) : rawMime,
+      FileExtension: ext,
+      IconClass: resolveTextIconClass(ext, isJson),
+      KindLabel: resolveTextKindLabel(ext, isJson, rawMime),
+      CanPrint: true,
+      IsJson: isJson,
+    };
+  }
+
+  return {
+    Kind: 'unsupported',
+    NormalizedContentType: rawMime,
+    FileExtension: ext,
+    IconClass: resolveBinaryIconClass(rawMime, ext),
+    KindLabel: resolveBinaryKindLabel(rawMime, ext),
+    CanPrint: false,
+    IsJson: false,
+  };
+}
+
+/** Decode a Base64 string into raw bytes cleanly across browser, jsdom, and Node runtimes. */
+export function DecodeBase64ToBytes(base64: string): Uint8Array {
+  const cleaned = base64.replace(/\s+/g, '');
+  if (!cleaned) return new Uint8Array(0);
+  if (typeof atob === 'function') {
+    try {
+      const binary = atob(cleaned);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return bytes;
+    } catch {
+      return new Uint8Array(0);
+    }
+  }
+  if (typeof Buffer !== 'undefined') {
+    try {
+      const buf = Buffer.from(cleaned, 'base64');
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    } catch {
+      return new Uint8Array(0);
+    }
+  }
+  return new Uint8Array(0);
+}
+
+/**
+ * Build a strictly validated `data:image/...;base64,...` URL for `<img src>`,
+ * ensuring even `image/svg+xml` renders exclusively inside `<img>` (never inline SVG DOM).
+ */
+export function BuildSafeImageDataUrl(base64: string, contentType: string): string | null {
+  const safeMime = NormalizeAttachmentContentType(contentType);
+  if (!SAFE_IMAGE_MIME_SET.has(safeMime)) {
+    return null;
+  }
+  const cleaned = base64.replace(/\s+/g, '');
+  if (!cleaned || !BASE64_CLEAN_RE.test(cleaned)) {
+    return null;
+  }
+  return `data:${safeMime};base64,${cleaned}`;
+}
+
+/**
+ * Decode raw attachment bytes via `TextDecoder` (UTF-8), optionally pretty-printing valid JSON,
+ * and capping rendered characters so multi-megabyte text files stay responsive.
+ */
+export function DecodeAttachmentText(
+  bytes: Uint8Array,
+  isJson: boolean,
+  maxDisplayChars: number = DEFAULT_MAX_PREVIEW_TEXT_CHARS,
+): InboxDecodedTextPreview {
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let text = decoder.decode(bytes);
+  if (isJson && text.length <= maxDisplayChars) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      text = JSON.stringify(parsed, null, 2);
+    } catch {
+      // Keep original text when JSON is malformed or comments are present.
+    }
+  }
+  const totalChars = text.length;
+  if (totalChars > maxDisplayChars) {
+    return {
+      Text: text.slice(0, maxDisplayChars),
+      Truncated: true,
+      TotalChars: totalChars,
+    };
+  }
+  return { Text: text, Truncated: false, TotalChars: totalChars };
+}
+
+/**
+ * Extract plain-text paragraphs from a `.docx` ZIP archive (`word/document.xml`) with zero
+ * external dependencies, using native `DecompressionStream('deflate-raw')` for deflated entries
+ * and strict size ceilings against ZIP bombs. Returns `null` when extraction is unsupported or empty.
+ */
+export async function ExtractDocxParagraphs(bytes: Uint8Array): Promise<InboxDocxPreviewResult | null> {
+  const entry = findZipEntry(bytes, 'word/document.xml');
+  if (!entry) return null;
+  if (entry.UncompressedSize > MAX_DOCX_DOCUMENT_XML_BYTES) return null;
+
+  const xmlBytes = await readZipEntryBytes(bytes, entry);
+  if (!xmlBytes || xmlBytes.byteLength === 0) return null;
+
+  const xml = new TextDecoder('utf-8', { fatal: false }).decode(xmlBytes);
+  return parseWordDocumentXmlParagraphs(xml);
+}
+
+interface ZipEntryLocation {
+  CompressionMethod: number;
+  CompressedSize: number;
+  UncompressedSize: number;
+  LocalHeaderOffset: number;
+}
+
+function findZipEntry(bytes: Uint8Array, targetPath: string): ZipEntryLocation | null {
+  if (bytes.byteLength < 22) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const minOffset = Math.max(0, bytes.byteLength - ZIP_MAX_EOCD_SEARCH_BYTES);
+  let eocdOffset = -1;
+  for (let i = bytes.byteLength - 22; i >= minOffset; i--) {
+    if (view.getUint32(i, true) === ZIP_EOCD_SIGNATURE) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) return null;
+
+  const entryCount = view.getUint16(eocdOffset + 10, true);
+  const centralDirOffset = view.getUint32(eocdOffset + 16, true);
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let cursor = centralDirOffset;
+  const needle = targetPath.toLowerCase();
+
+  for (let i = 0; i < entryCount && cursor + 46 <= bytes.byteLength; i++) {
+    if (view.getUint32(cursor, true) !== ZIP_CEN_SIGNATURE) break;
+    const compressionMethod = view.getUint16(cursor + 10, true);
+    const compressedSize = view.getUint32(cursor + 20, true);
+    const uncompressedSize = view.getUint32(cursor + 24, true);
+    const nameLen = view.getUint16(cursor + 28, true);
+    const extraLen = view.getUint16(cursor + 30, true);
+    const commentLen = view.getUint16(cursor + 32, true);
+    const localHeaderOffset = view.getUint32(cursor + 42, true);
+    const nameEnd = cursor + 46 + nameLen;
+    if (nameEnd > bytes.byteLength) break;
+
+    const entryName = decoder.decode(bytes.subarray(cursor + 46, nameEnd)).toLowerCase();
+    if (entryName === needle) {
+      return {
+        CompressionMethod: compressionMethod,
+        CompressedSize: compressedSize,
+        UncompressedSize: uncompressedSize,
+        LocalHeaderOffset: localHeaderOffset,
+      };
+    }
+    cursor = nameEnd + extraLen + commentLen;
+  }
+  return null;
+}
+
+async function readZipEntryBytes(
+  bytes: Uint8Array,
+  entry: ZipEntryLocation,
+): Promise<Uint8Array | null> {
+  const offset = entry.LocalHeaderOffset;
+  if (offset + 30 > bytes.byteLength) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(offset, true) !== ZIP_LOC_SIGNATURE) return null;
+
+  const nameLen = view.getUint16(offset + 26, true);
+  const extraLen = view.getUint16(offset + 28, true);
+  const dataStart = offset + 30 + nameLen + extraLen;
+  const dataEnd = dataStart + entry.CompressedSize;
+  if (dataEnd > bytes.byteLength) return null;
+
+  const payload = bytes.subarray(dataStart, dataEnd);
+  if (entry.CompressionMethod === 0) {
+    return payload.byteLength <= MAX_DOCX_DOCUMENT_XML_BYTES ? payload : null;
+  }
+  if (entry.CompressionMethod === 8 && typeof DecompressionStream === 'function') {
+    return inflateRawBounded(payload, MAX_DOCX_DOCUMENT_XML_BYTES);
+  }
+  return null;
+}
+
+async function inflateRawBounded(compressed: Uint8Array, maxBytes: number): Promise<Uint8Array | null> {
+  try {
+    const stream = new DecompressionStream('deflate-raw');
+    const writer = stream.writable.getWriter();
+    const copy = new Uint8Array(compressed.byteLength);
+    copy.set(compressed);
+    const writePromise = writer.write(copy).then(() => writer.close());
+    const reader = stream.readable.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel();
+          return null;
+        }
+        chunks.push(value);
+      }
+    }
+    await writePromise;
+    const out = new Uint8Array(total);
+    let pos = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, pos);
+      pos += chunk.byteLength;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function parseWordDocumentXmlParagraphs(xml: string): InboxDocxPreviewResult | null {
+  const paragraphs: string[] = [];
+  let truncated = false;
+  const paragraphRe = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/gi;
+  let pMatch: RegExpExecArray | null = paragraphRe.exec(xml);
+
+  while (pMatch !== null) {
+    const inner = pMatch[1] ?? '';
+    const line = extractWordParagraphText(inner).trim();
+    if (line.length > 0) {
+      if (paragraphs.length >= MAX_DOCX_PREVIEW_PARAGRAPHS) {
+        truncated = true;
+        break;
+      }
+      paragraphs.push(line);
+    }
+    pMatch = paragraphRe.exec(xml);
+  }
+  return paragraphs.length > 0 ? { Paragraphs: paragraphs, Truncated: truncated } : null;
+}
+
+function extractWordParagraphText(paragraphXml: string): string {
+  const parts: string[] = [];
+  const tokenRe = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<w:(tab|br)\b[^>]*\/>/gi;
+  let match: RegExpExecArray | null = tokenRe.exec(paragraphXml);
+  while (match !== null) {
+    if (match[1] !== undefined) {
+      parts.push(decodeBasicXmlEntities(match[1]));
+    } else if (match[2]?.toLowerCase() === 'tab') {
+      parts.push('\t');
+    } else if (match[2]?.toLowerCase() === 'br') {
+      parts.push('\n');
+    }
+    match = tokenRe.exec(paragraphXml);
+  }
+  return parts.join('');
+}
+
+function decodeBasicXmlEntities(text: string): string {
+  return text.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|(amp|lt|gt|quot|apos));/g, (full, hex, dec, named) => {
+    if (hex) {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : full;
+    }
+    if (dec) {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : full;
+    }
+    switch (named) {
+      case 'amp':
+        return '&';
+      case 'lt':
+        return '<';
+      case 'gt':
+        return '>';
+      case 'quot':
+        return '"';
+      case 'apos':
+        return "'";
+      default:
+        return full;
+    }
+  });
+}
+
+function inferTextMime(ext: string): string {
+  switch (ext) {
+    case 'json':
+      return 'application/json';
+    case 'csv':
+      return 'text/csv';
+    case 'md':
+    case 'markdown':
+      return 'text/markdown';
+    case 'html':
+    case 'htm':
+      return 'text/html';
+    case 'xml':
+      return 'application/xml';
+    default:
+      return 'text/plain';
+  }
+}
+
+function resolveTextIconClass(ext: string, isJson: boolean): string {
+  if (ext === 'csv' || ext === 'tsv') return 'fa-regular fa-file-excel';
+  if (isJson || ['ts', 'tsx', 'js', 'jsx', 'css', 'scss', 'sql', 'py', 'sh', 'xml', 'yaml', 'yml', 'html', 'htm'].includes(ext)) {
+    return 'fa-regular fa-file-code';
+  }
+  return 'fa-regular fa-file-lines';
+}
+
+function resolveTextKindLabel(ext: string, isJson: boolean, mime: string): string {
+  if (isJson) return 'JSON';
+  if (ext === 'csv' || mime === 'text/csv') return 'CSV';
+  if (ext === 'md' || ext === 'markdown' || mime === 'text/markdown') return 'Markdown';
+  if (ext === 'html' || ext === 'htm' || mime === 'text/html') return 'HTML Source';
+  if (ext === 'xml' || mime === 'application/xml') return 'XML';
+  if (['ts', 'tsx', 'js', 'jsx', 'css', 'scss', 'sql', 'py', 'sh', 'yaml', 'yml'].includes(ext)) {
+    return ext.toUpperCase();
+  }
+  return 'Plain Text';
+}
+
+function resolveBinaryIconClass(mime: string, ext: string): string {
+  if (mime.includes('spreadsheet') || mime.includes('excel') || ext === 'xlsx' || ext === 'xls') {
+    return 'fa-regular fa-file-excel';
+  }
+  if (mime.includes('presentation') || mime.includes('powerpoint') || ext === 'pptx' || ext === 'ppt') {
+    return 'fa-regular fa-file-powerpoint';
+  }
+  if (mime.includes('msword') || ext === 'doc') {
+    return 'fa-regular fa-file-word';
+  }
+  if (mime.includes('zip') || mime.includes('compressed') || ext === 'zip' || ext === 'gz' || ext === 'tar') {
+    return 'fa-regular fa-file-zipper';
+  }
+  return 'fa-solid fa-paperclip';
+}
+
+function resolveBinaryKindLabel(mime: string, ext: string): string {
+  if (mime.includes('spreadsheet') || mime.includes('excel') || ext === 'xlsx' || ext === 'xls') {
+    return 'Spreadsheet';
+  }
+  if (mime.includes('presentation') || mime.includes('powerpoint') || ext === 'pptx' || ext === 'ppt') {
+    return 'Presentation';
+  }
+  if (mime.includes('msword') || ext === 'doc') {
+    return 'Word Document';
+  }
+  if (ext) {
+    return `${ext.toUpperCase()} File`;
+  }
+  return 'Attachment';
+}

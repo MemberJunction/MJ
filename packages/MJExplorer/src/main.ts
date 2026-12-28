@@ -1,6 +1,12 @@
+import { isDevMode } from '@angular/core';
+import { InstallLayerXRay } from '@memberjunction/display-core/dom';
 import { StartExplorer } from '@memberjunction/ng-explorer-app/bootstrap';
 import { environment } from './environments/environment';
 import { PUBLIC_PAGES } from './app/generated/public-pages.generated';
+
+if (isDevMode()) {
+  InstallLayerXRay();
+}
 
 StartExplorer({
   Environment: environment,

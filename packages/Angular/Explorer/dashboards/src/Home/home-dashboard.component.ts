@@ -4016,7 +4016,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     const cachedDashboards = DashboardEngine.Instance.IsPermissionConstrained
       ? []
       : DashboardEngine.Instance.Dashboards
-          .filter(d => d.Type === 'Config')
+          .filter(d => CanShowInHome(d))
           .sort((a, b) => a.Name.localeCompare(b.Name));
 
     const cachedViews = UserViewEngine.Instance.IsPermissionConstrained

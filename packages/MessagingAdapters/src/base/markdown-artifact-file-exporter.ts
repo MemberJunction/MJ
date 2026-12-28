@@ -59,6 +59,7 @@ export class MarkdownArtifactFileExporter extends BaseArtifactFileExporter {
                 LiveBlockNote: LIVE_BLOCK_NOTE,
                 ContextUser: contextUser,
                 Provider: provider,
+                HostArtifactID: source.Latest.Artifact.ID,
             });
             return { FileName: `${baseName}.docx`, Data: data, Description: 'The document in Word format.' };
         }
@@ -66,6 +67,7 @@ export class MarkdownArtifactFileExporter extends BaseArtifactFileExporter {
             const data = new TextEncoder().encode(CleanMarkdownForExport(markdown, {
                 ContextUser: contextUser,
                 Provider: provider,
+                HostArtifactID: source.Latest.Artifact.ID,
             }));
             return { FileName: `${baseName}.md`, Data: data, Description: 'The document in Markdown format.' };
         }
@@ -75,6 +77,7 @@ export class MarkdownArtifactFileExporter extends BaseArtifactFileExporter {
                 Orientation: 'portrait',
                 ContextUser: contextUser,
                 Provider: provider,
+                HostArtifactID: source.Latest.Artifact.ID,
             });
             const data = await HeadlessPdfPrinter.Instance.PrintHtml(html);
             return data ? { FileName: `${baseName}.pdf`, Data: data, Description: 'The document as a PDF.' } : null;

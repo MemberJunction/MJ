@@ -64,3 +64,41 @@ export {
     ArtifactCreateGuestShareLinkOperation as CreateGuestShareLinkOperation,
     ArtifactRevokeGuestShareLinkOperation as RevokeGuestShareLinkOperation,
 } from '../../generated/remote_operations.js';
+
+export interface GuestSnapshotDecision {
+  Verified: boolean;
+  FrozenByUserName?: string;
+  FrozenAt?: string;
+}
+
+/**
+ * Converts server-verified `FrozenProvenance` records into the flat lookup map
+ * expected by `[PreVerifiedFrozenSnapshots]` on `<mj-artifact-type-plugin-viewer>`.
+ */
+export function MapGuestSnapshotDecisions(
+  items?: ReadonlyArray<GuestFrozenProvenanceItem> | null,
+): Record<string, GuestSnapshotDecision> | null {
+  if (!items || items.length === 0) {
+    return null;
+  }
+  const map: Record<string, GuestSnapshotDecision> = Object.create(null);
+  for (const item of items) {
+    // An occurrence decision is not a grant or a denial for its siblings.
+    const occurrence = item.SlideID && item.RegionID && item.BlockID
+      ? [item.SlideID, item.RegionID, item.BlockID].join(':') : undefined;
+    const keys = occurrence ? [occurrence] : [
+      item.TargetID, item.BlockID, item.LiveTableID, item.RegionID, item.SlideID,
+      item.SlideID && item.RegionID ? `${item.SlideID}:${item.RegionID}` : undefined,
+    ];
+    for (const raw of keys) {
+      const key = raw?.trim();
+      if (!key) continue;
+      map[key] = {
+        Verified: item.SnapshotVerified === true && map[key]?.Verified !== false,
+        FrozenByUserName: item.FrozenByUserName || undefined,
+        FrozenAt: item.FrozenAt || undefined,
+      };
+    }
+  }
+  return Object.keys(map).length ? map : null;
+}

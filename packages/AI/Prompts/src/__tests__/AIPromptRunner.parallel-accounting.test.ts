@@ -680,6 +680,7 @@ describe('Prompt-run nesting depth (vwAIUsageFacts resolves self, parent, grandp
   });
 
   it("runs a JSON repair under the repaired prompt's configuration and credentials", async () => {
+    h.state.configurations.push({ ID: 'config-1', Name: 'Repair scope', ParentID: null });
     // It forwarded contextUser alone, so inside a customer's run the repair spent the platform's keys.
     h.state.prompts = [{ ID: 'repair-json', Name: 'Repair JSON', Category: 'MJ: System', Status: 'Active', OutputType: 'object' }];
     const runner = new AIPromptRunner();

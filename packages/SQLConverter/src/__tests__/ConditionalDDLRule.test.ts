@@ -78,7 +78,9 @@ BEGIN
     ALTER TABLE [__mj].[Task] DROP CONSTRAINT [CK_Task_Assignment];
 END`;
       const result = convert(sql);
-      expect(result).toContain('ALTER TABLE __mj."Task" DROP CONSTRAINT IF EXISTS "CK_Task_Assignment";');
+      expect(result).toContain(
+        'ALTER TABLE __mj."Task" DROP CONSTRAINT IF EXISTS "CK_Task_Assignment", DROP CONSTRAINT IF EXISTS ck_task_assignment;'
+      );
       // the redundant T-SQL catalog guard must not survive
       expect(result).not.toMatch(/sys\./i);
       expect(result).not.toMatch(/\bIF\s+EXISTS\s*\(/i);
@@ -598,5 +600,104 @@ describe('ConditionalDDLRule — guarded DROP INDEX (issue #3166)', () => {
   it('converts every drop in a multi-statement body', () => {
     const sql = "IF EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_A')\nBEGIN\n  DROP INDEX [IX_A] ON [__mj].[Foo];\n  DROP INDEX [IX_B] ON [__mj].[Foo];\nEND";
     expect(convert(sql).trim()).toBe('DROP INDEX IF EXISTS __mj."IX_A";\nDROP INDEX IF EXISTS __mj."IX_B";');
+  });
+});
+
+describe('ConditionalDDLRule — string literal type preservation (#5567 item 3)', () => {
+  it('preserves SQL Server type names inside string literals while converting code types', () => {
+    const sql = `IF NOT EXISTS (SELECT 1 FROM [__mj].[EntityField] WHERE [ID] = 'aaaa')
+BEGIN
+    INSERT INTO [__mj].[EntityField] ([ID], [Type], [Notes])
+    VALUES ('aaaa', 'nvarchar', 'nvarchar(max) bit uniqueidentifier datetime');
+END`;
+    const result = convert(sql);
+    expect(result).toContain("'nvarchar'");
+    expect(result).toContain("'nvarchar(max) bit uniqueidentifier datetime'");
+  });
+});
+
+describe('ConditionalDDLRule — CodeGen special date columns & sys.default_constraints (#5567 item 2)', () => {
+  it('converts IF COL_LENGTH special date column ADD and quotes __mj_CreatedAt', () => {
+    const sql = `IF COL_LENGTH('__mj.MyTable', '__mj_CreatedAt') IS NULL
+ALTER TABLE [__mj].[MyTable] ADD __mj_CreatedAt DATETIMEOFFSET NOT NULL DEFAULT GETUTCDATE();`;
+    const result = convert(sql);
+    expect(result).not.toContain('-- SKIPPED');
+    expect(result).not.toContain('COL_LENGTH');
+    expect(result).toContain(`to_regclass('__mj."MyTable"')`);
+    expect(result).toContain(`attname = '__mj_CreatedAt'`);
+    expect(result).toContain('ALTER TABLE __mj."MyTable" ADD "__mj_CreatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW();');
+  });
+
+  it('converts IF NOT EXISTS (sys.default_constraints) ADD CONSTRAINT DEFAULT FOR to idempotent SET DEFAULT', () => {
+    const sql = `IF NOT EXISTS (SELECT 1 FROM sys.default_constraints WHERE name = 'DF_MyTable___mj_CreatedAt' AND parent_object_id = OBJECT_ID('__mj.MyTable'))
+ALTER TABLE [__mj].[MyTable] ADD CONSTRAINT DF_MyTable___mj_CreatedAt DEFAULT GETUTCDATE() FOR __mj_CreatedAt;`;
+    const result = convert(sql);
+    expect(result).not.toContain('-- SKIPPED');
+    expect(result).not.toContain('sys.default_constraints');
+    expect(result.trim()).toBe('ALTER TABLE __mj."MyTable" ALTER COLUMN "__mj_CreatedAt" SET DEFAULT NOW();');
+  });
+
+  it('converts BEGIN/END-wrapped sys.default_constraints ADD CONSTRAINT DEFAULT (GETUTCDATE()) FOR [__mj_UpdatedAt]', () => {
+    const sql = `IF NOT EXISTS (SELECT 1 FROM sys.default_constraints WHERE name = 'DF_MyTable___mj_UpdatedAt')
+BEGIN
+    ALTER TABLE __mj.MyTable ADD CONSTRAINT [DF_MyTable___mj_UpdatedAt] DEFAULT (GETUTCDATE()) FOR [__mj_UpdatedAt];
+END
+-- trailing comment`;
+    const result = convert(sql);
+    expect(result).not.toContain('-- SKIPPED');
+    expect(result).not.toContain('sys.default_constraints');
+    expect(result.trim()).toBe('ALTER TABLE __mj."MyTable" ALTER COLUMN "__mj_UpdatedAt" SET DEFAULT NOW();');
+  });
+});
+
+describe('ConditionalDDLRule — mixed-case schema registration & dual-case constraint drops (#5567 item 6, #6252 item 4)', () => {
+  it('folds mixed-case Open App schema literals in guarded SchemaInfo INSERT and its IF guard', () => {
+    const sql = `IF NOT EXISTS (SELECT 1 FROM [__mj].[SchemaInfo] WHERE [Name] = '__mj_BizAppsCommon')
+BEGIN
+    INSERT INTO [__mj].[SchemaInfo] ([ID], [Name]) VALUES ('1111', '__mj_BizAppsCommon');
+END`;
+    const result = convert(sql);
+    expect(result).toContain(`WHERE "Name" = '__mj_bizappscommon'`);
+    expect(result).toContain(`VALUES ('1111', '__mj_bizappscommon')`);
+  });
+
+  it('preserves __mj_UDT in guarded SchemaInfo INSERT', () => {
+    const sql = `IF NOT EXISTS (SELECT 1 FROM [__mj].[SchemaInfo] WHERE [Name] = '__mj_UDT')
+BEGIN
+    INSERT INTO [__mj].[SchemaInfo] ([ID], [Name]) VALUES ('1111', '__mj_UDT');
+END`;
+    const result = convert(sql);
+    expect(result).toContain(`'__mj_UDT'`);
+  });
+
+  it('strips trailing comments on guarded DROP CONSTRAINT and emits dual-case drop for mixed-case names', () => {
+    const sql = `IF EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = 'CK_Foo_Bar')
+BEGIN
+    ALTER TABLE __mj.Foo DROP CONSTRAINT CK_Foo_Bar;
+END
+-- Next section`;
+    const result = convert(sql);
+    expect(result.trim()).toBe(
+      'ALTER TABLE __mj."Foo" DROP CONSTRAINT IF EXISTS "CK_Foo_Bar", DROP CONSTRAINT IF EXISTS ck_foo_bar;'
+    );
+  });
+
+  it('emits single DROP CONSTRAINT IF EXISTS for already-lowercase constraint names', () => {
+    const sql = `IF EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = 'ck_foo_bar')
+BEGIN
+    ALTER TABLE [__mj].[Foo] DROP CONSTRAINT ck_foo_bar;
+END`;
+    const result = convert(sql);
+    expect(result.trim()).toBe('ALTER TABLE __mj."Foo" DROP CONSTRAINT IF EXISTS ck_foo_bar;');
+  });
+
+  it('uses LOWER(conname) = LOWER(...) when converting sys.check_constraints guards to pg_constraint', () => {
+    const sql = `IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = 'CK_Foo_Status' AND parent_object_id = OBJECT_ID('__mj.Foo'))
+BEGIN
+    ALTER TABLE [__mj].[Foo] ADD CONSTRAINT [CK_Foo_Status] CHECK ([Status] IN ('A', 'B'));
+END`;
+    const result = convert(sql);
+    expect(result).toContain("LOWER(conname) = LOWER('CK_Foo_Status')");
+    expect(result).toContain(`conrelid = to_regclass('__mj."Foo"')`);
   });
 });

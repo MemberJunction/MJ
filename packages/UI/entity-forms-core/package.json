@@ -1,0 +1,52 @@
+{
+  "name": "@memberjunction/entity-forms-core",
+  "version": "6.3.0-edge.7",
+  "description": "Framework-agnostic L2 MemberJunction entity forms runtime built on @memberjunction/forms-core: MJFormSchemaAdapter (zero-codegen metadata-to-form schema for all 562+ entities), MJFormController, MJFieldController (with FK lookup), MJFormChromeController (with UNION ALL count prefetch), and MJFormContributionEngine.",
+  "type": "module",
+  "mjUILayer": "L2",
+  "sideEffects": false,
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "/dist",
+    "README.md"
+  ],
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "pnpm run clean && tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc --noEmit"
+  },
+  "keywords": [
+    "MemberJunction",
+    "Forms",
+    "EntityForms",
+    "Headless",
+    "L2"
+  ],
+  "author": "MemberJunction.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {
+    "@memberjunction/core": "6.3.0-edge.7",
+    "@memberjunction/core-entities": "6.3.0-edge.7",
+    "@memberjunction/forms-core": "6.3.0-edge.7",
+    "@memberjunction/global": "6.3.0-edge.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.11",
+    "rimraf": "^5.0.10",
+    "typescript": "5.9.3",
+    "vitest": "^4.0.18"
+  }
+}

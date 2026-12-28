@@ -3,19 +3,42 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "cbb0da31",
-  "RecordedAt": "2026-12-02T08:15:46.104Z",
+  "RecordedAt": "2026-12-26T23:34:59.815Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "Click the application switcher dropdown next to the logo to find and open the Integrations application.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "There is a 'Welcome to MemberJunction' tour modal on screen. I will click 'Not now' to dismiss it so I can access the application switcher dropdown.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Next, I will click the application switcher dropdown button next to the Home icon to find and open the Integrations application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -35,14 +58,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher is open and 'Integrations' is visible under RECENT (element [4]). I will click it to open the Integrations application.",
+      "Instruction": "The application switcher modal is open, and 'Integrations' is in the interactive elements list at index 38. I will click it to open the Integrations application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +71,13 @@
         "Target": {
           "Role": "link",
           "Name": "Integrations",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
-          "Scope": "group:Recent applications",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[33]",
+          "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 217,
-            "YMin": 186,
-            "XMax": 492,
-            "YMax": 265
+            "XMin": 788,
+            "YMin": 1091,
+            "XMax": 1063,
+            "YMax": 1170
           }
         }
       },
@@ -71,7 +91,7 @@
       }
     },
     {
-      "Instruction": "We are in the Integrations application on the Overview tab. 'Schedules' is likely under the 'More navigation items' menu (element [5]). I will click it.",
+      "Instruction": "I am on the Integrations Overview page. I will click the 'More navigation items' ('... More 2') button in the top bar to reveal the 'Schedules' section.",
       "UrlBefore": "http://localhost:4200/app/integrations/Overview",
       "Action": {
         "Method": "click",
@@ -96,7 +116,7 @@
       }
     },
     {
-      "Instruction": "The More navigation menu is open and 'Schedules' is visible as element [7]. I will click it to navigate to the Schedules section.",
+      "Instruction": "The 'More' dropdown is open and shows 'Schedules' at index 8. I will click it to open the Schedules section of the Integrations application.",
       "UrlBefore": "http://localhost:4200/app/integrations/Overview",
       "Action": {
         "Method": "click",
@@ -120,105 +140,6 @@
         "UrlPattern": "http://localhost:4200/app/integrations/Overview"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/integrations/Schedules"
-      }
-    },
-    {
-      "Instruction": "We are on the Integration Schedules page and see the 'File Feed' schedule card with the 'Auto-sync' toggle currently off. I will click the Auto-sync switch (element [12]) to turn it on and reveal the ",
-      "UrlBefore": "http://localhost:4200/app/integrations/Schedules",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "switch",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-schedules[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/div[1]/label[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 403,
-            "YMin": 214,
-            "XMax": 443,
-            "YMax": 236
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/integrations/Schedules"
-      }
-    },
-    {
-      "Instruction": "Auto-sync is now enabled and the schedule type pills (Manual, Interval, Cron) are visible. I will click the 'Interval' pill (element [14]) to verify the interval presets and custom-minutes input appea",
-      "UrlBefore": "http://localhost:4200/app/integrations/Schedules",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Interval",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-schedules[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/div[2]/div[1]/button[2]",
-          "BoundingBox": {
-            "XMin": 400,
-            "YMin": 251,
-            "XMax": 468,
-            "YMax": 275
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/integrations/Schedules"
-      }
-    },
-    {
-      "Instruction": "The Interval pill is selected and the interval preset buttons (5m, 15m, 30m, 1h, 6h, 12h, 24h) plus the 'Custom min' input are visible. Next, I will click the 'Cron' pill (element [15]) to reveal the ",
-      "UrlBefore": "http://localhost:4200/app/integrations/Schedules",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Cron",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-schedules[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/div[2]/div[1]/button[3]",
-          "BoundingBox": {
-            "XMin": 472,
-            "YMin": 251,
-            "XMax": 526,
-            "YMax": 275
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/integrations/Schedules"
-      }
-    },
-    {
-      "Instruction": "The Cron pill is selected and the cron presets ('Every hour', 'Every 6 hours', 'Daily midnight', 'Weekdays 9am') and cron expression input are visible. I will now click the 'Every hour' preset button ",
-      "UrlBefore": "http://localhost:4200/app/integrations/Schedules",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Every hour",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-schedules[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/div[3]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 326,
-            "YMin": 290,
-            "XMax": 410,
-            "YMax": 314
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/integrations/Schedules"
       }
     }

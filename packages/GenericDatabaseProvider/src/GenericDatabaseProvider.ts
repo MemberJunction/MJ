@@ -114,6 +114,7 @@ import {
     ValidateUserViewProperties,
     ResolveViewPropertyValues,
     BuildViewPropertyFilter,
+    AgentExecutionContext,
     ServerOperationScopeManager,
     NormalizeRunViewParameters,
     CollectListFilterIds,
@@ -212,6 +213,7 @@ import {
 } from './recordChangeSnapshot.js';
 import { NodeAsyncServerOperationScopeTracker } from './NodeAsyncServerOperationScopeTracker.js';
 import { NodeAsyncRLSIdentityTracker } from './NodeAsyncRLSIdentityTracker.js';
+import { NodeAsyncAgentExecutionContextTracker } from './NodeAsyncAgentExecutionContextTracker.js';
 import {
     ExecuteWithTransactionLocalRLSStampForProvider,
     PrepareSameBatchRLSStampForProvider,
@@ -238,6 +240,8 @@ import {
 ServerOperationScopeManager.Instance.SetTracker(new NodeAsyncServerOperationScopeTracker());
 // Install Node AsyncLocalStorage-backed request identity tracker for per-statement native RLS stamping.
 RLSSessionContext.Instance.SetTracker(new NodeAsyncRLSIdentityTracker());
+// Install Node AsyncLocalStorage-backed ambient agent execution tracker for entity-layer security guards.
+AgentExecutionContext.Instance.SetTracker(new NodeAsyncAgentExecutionContextTracker());
 import { EncryptionEngine, IsEncryptionKeyUnavailable, ReportEncryptionKeyUnavailable } from '@memberjunction/encryption';
 import { GeoCodeSyncService, GeocodeResult } from '@memberjunction/geo-core';
 

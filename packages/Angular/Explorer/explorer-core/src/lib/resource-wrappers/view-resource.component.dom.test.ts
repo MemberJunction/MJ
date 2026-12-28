@@ -26,6 +26,7 @@ class ViewWorkspaceStubComponent {
   @Input() Entity: unknown;
   @Input() SelectedView: unknown;
   @Input() AlternateBaseView: unknown;
+  @Input() ExtraFilter: unknown;
   @Input() AutoSaveView = false;
   @Input() ShowSaveAsListButton = false;
   @Input() ShowNewInStandardFormButton = false;
@@ -82,6 +83,7 @@ function createNavStub() {
     OpenNewEntityRecord: vi.fn(),
     QueryParamsChanged$: new Subject<Record<string, string>>(),
     QueryParamChanged$: new Subject<{ TabId: string; Params: Record<string, string>; Force?: boolean }>(),
+    ResourceReattached$: new Subject<never>(),
     IsTabShowingResource: vi.fn(() => false),
     UpdateTabQueryParams: vi.fn(),
     GetQueryParams: vi.fn(() => ({})),

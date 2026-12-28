@@ -3,6 +3,7 @@ import { BehaviorSubject, Observable, Subject } from 'rxjs';
 import {
   MemoryProgressStore,
   TourSession,
+  TourTriggerCoordinator,
   type ITourAnchorDomBridge,
   type TourDefinition,
   type TourResolvedAnchorInfo,
@@ -91,9 +92,14 @@ const mocks = vi.hoisted(() => {
   };
 
   const mockUserInfoEngine = {
-    GetSetting: vi.fn(() => undefined),
+    Loaded: true,
+    Config: vi.fn<(...args: unknown[]) => Promise<void>>(async () => undefined),
+    GetSetting: vi.fn<(key: string) => string | undefined>(() => undefined),
+    SetSetting: vi.fn<(key: string, value: string, contextUser?: unknown) => Promise<boolean>>(async () => true),
     SetSettingDebounced: vi.fn(),
   };
+
+  const logError = vi.fn();
 
   const createSimpleNotification = vi.fn();
 
@@ -117,6 +123,7 @@ const mocks = vi.hoisted(() => {
     switchToApp,
     mockTourEngine,
     mockUserInfoEngine,
+    logError,
     createSimpleNotification,
     tokenServices,
   };
@@ -149,7 +156,7 @@ vi.mock('@memberjunction/core', () => ({
       ToURLSegment: () => segment,
     }),
   },
-  LogError: vi.fn(),
+  LogError: mocks.logError,
   LogStatus: vi.fn(),
 }));
 
@@ -199,6 +206,7 @@ vi.mock('@memberjunction/ng-conversations', () => ({
   RealtimeSessionService: class {},
 }));
 
+import { Metadata, type IMetadataProvider } from '@memberjunction/core';
 import { ApplicationManager, WorkspaceStateManager } from '@memberjunction/ng-base-application';
 import { NavigationService } from '@memberjunction/ng-shared';
 import { ConversationBridgeService, RealtimeSessionService } from '@memberjunction/ng-conversations';
@@ -233,6 +241,14 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
     mocks.mockTourEngine.GetTours.mockResolvedValue([]);
     mocks.mockTourEngine.GetTourByKey.mockResolvedValue(null);
     mocks.mockTourEngine.GetRuns.mockResolvedValue([]);
+    mocks.mockUserInfoEngine.Loaded = true;
+    mocks.mockUserInfoEngine.Config.mockReset();
+    mocks.mockUserInfoEngine.Config.mockResolvedValue(undefined);
+    mocks.mockUserInfoEngine.GetSetting.mockReset();
+    mocks.mockUserInfoEngine.GetSetting.mockReturnValue(undefined);
+    mocks.mockUserInfoEngine.SetSetting.mockReset();
+    mocks.mockUserInfoEngine.SetSetting.mockResolvedValue(true);
+    mocks.mockUserInfoEngine.SetSettingDebounced.mockReset();
     mocks.realtimeSession.LastStartError = null;
     active$.next(false);
     mocks.agents.splice(0, mocks.agents.length,
@@ -1314,5 +1330,645 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
     );
 
     host.ngOnDestroy();
+  });
+
+  describe('Opt-out & dismissal persistence', () => {
+    function makeOfferTour(tourKey: string, delivery: 'Offer' | 'Beacon' = 'Offer'): TourDefinition {
+      return {
+        ID: `tour-${tourKey}`,
+        TourKey: tourKey,
+        Name: `Tour ${tourKey}`,
+        Status: 'Active',
+        Priority: 100,
+        Steps: [{ StepKey: 's1', Sequence: 1, StepType: 'Modal', Title: 'Step 1' }],
+        Paths: [],
+        Triggers: [
+          {
+            TriggerType: 'FirstVisit',
+            Delivery: delivery,
+            Status: 'Active',
+            Configuration: { Application: 'Home' },
+          },
+        ],
+      };
+    }
+
+    function attachStubHost(host: ExplorerTourHost): void {
+      const stubHostComponent: Pick<MJTourHostComponent, 'Start' | 'ActiveSession' | 'ActiveDirectorToken'> = {
+        Start: vi.fn(async () => true),
+        ActiveSession: null,
+        ActiveDirectorToken: null,
+      };
+      host.AttachTourHostComponent(stubHostComponent as MJTourHostComponent);
+    }
+
+    it('Bug 1: awaits UserInfoEngine.Config on cold load and fails closed when UserInfoEngine fails or is not loaded', async () => {
+      const offerTour = makeOfferTour('core.welcome', 'Offer');
+      mocks.mockTourEngine.GetTours.mockResolvedValue([offerTour]);
+      mocks.mockTourEngine.GetRuns.mockResolvedValue([]);
+
+      // Cold start: UserInfoEngine is not yet loaded, then finishes loading with OffersEnabled: false
+      let persistedRaw: string | undefined = undefined;
+      mocks.mockUserInfoEngine.Loaded = false;
+      mocks.mockUserInfoEngine.GetSetting.mockImplementation(() => persistedRaw);
+      let resolveConfig!: () => void;
+      mocks.mockUserInfoEngine.Config.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveConfig = () => {
+              persistedRaw = JSON.stringify({
+                OffersEnabled: false,
+                PreferredGuideMode: 'Visual',
+                ShowBeacons: true,
+              });
+              mocks.mockUserInfoEngine.Loaded = true;
+              resolve();
+            };
+          }),
+      );
+
+      const host = new ExplorerTourHost();
+      const observedOffers: Array<TourPendingOffer | null> = [];
+      const sub = host.PendingOffer$.subscribe((offer) => observedOffers.push(offer));
+      attachStubHost(host);
+
+      // Attach triggers EvaluateProactiveTriggers which must wait for UserInfoEngine.Config
+      expect(mocks.mockUserInfoEngine.Config).toHaveBeenCalledTimes(1);
+      expect(observedOffers.every((o) => o === null)).toBe(true);
+
+      resolveConfig();
+      await vi.waitFor(() => {
+        expect(mocks.mockTourEngine.GetTours).toHaveBeenCalledTimes(1);
+      });
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(observedOffers.every((o) => o === null)).toBe(true);
+      expect(host.GetPreferences().OffersEnabled).toBe(false);
+      sub.unsubscribe();
+      host.ngOnDestroy();
+
+      // Fail-closed when UserInfoEngine.Config rejects (isolated settlement + verifies GetTours never reached)
+      mocks.mockTourEngine.GetTours.mockClear();
+      mocks.mockUserInfoEngine.Loaded = false;
+      mocks.mockUserInfoEngine.GetSetting.mockReturnValue(undefined);
+      let rejectConfig!: (err: Error) => void;
+      mocks.mockUserInfoEngine.Config.mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectConfig = reject;
+          }),
+      );
+      const hostReject = new ExplorerTourHost();
+      const rejectState: { offer: TourPendingOffer | null } = { offer: null };
+      const rejectSub = hostReject.PendingOffer$.subscribe((o) => (rejectState.offer = o));
+      attachStubHost(hostReject);
+      rejectConfig(new Error('Network down'));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(mocks.mockTourEngine.GetTours).not.toHaveBeenCalled();
+      expect(rejectState.offer).toBeNull();
+      rejectSub.unsubscribe();
+      hostReject.ngOnDestroy();
+
+      // Fail-closed when Config resolves but engine.Loaded remains false
+      mocks.mockTourEngine.GetTours.mockClear();
+      mocks.mockUserInfoEngine.Loaded = false;
+      mocks.mockUserInfoEngine.Config.mockResolvedValue(undefined);
+      const hostUnloaded = new ExplorerTourHost();
+      const unloadedState: { offer: TourPendingOffer | null } = { offer: null };
+      const unloadedSub = hostUnloaded.PendingOffer$.subscribe((o) => (unloadedState.offer = o));
+      attachStubHost(hostUnloaded);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(mocks.mockTourEngine.GetTours).not.toHaveBeenCalled();
+      expect(unloadedState.offer).toBeNull();
+      unloadedSub.unsubscribe();
+      hostUnloaded.ngOnDestroy();
+
+      // EnsurePreferencesLoaded hydrates and emits loaded preferences
+      mocks.mockUserInfoEngine.Loaded = true;
+      mocks.mockUserInfoEngine.GetSetting.mockReturnValue(
+        JSON.stringify({ OffersEnabled: false, PreferredGuideMode: 'Chat', ShowBeacons: false }),
+      );
+      const hostHydrate = new ExplorerTourHost();
+      const loaded = await hostHydrate.EnsurePreferencesLoaded();
+      expect(loaded).toEqual({
+        OffersEnabled: false,
+        PreferredGuideMode: 'Chat',
+        ShowBeacons: false,
+      });
+
+      hostHydrate.ngOnDestroy();
+    });
+
+    it('Bug 2: DismissPendingOffer persists DismissedTourKeys across fresh ExplorerTourHost instances and ResetDismissedOffers restores them', async () => {
+      const offerTour = makeOfferTour('core.welcome', 'Offer');
+      mocks.mockTourEngine.GetTours.mockResolvedValue([offerTour]);
+      mocks.mockTourEngine.GetRuns.mockResolvedValue([]);
+
+      let storedJson: string | undefined = undefined;
+      mocks.mockUserInfoEngine.GetSetting.mockImplementation(() => storedJson);
+      mocks.mockUserInfoEngine.SetSetting.mockImplementation(async (_key: string, value: string) => {
+        storedJson = value;
+        return true;
+      });
+
+      const host1 = new ExplorerTourHost();
+      let latestOffer1: TourPendingOffer | null = null;
+      const sub1 = host1.PendingOffer$.subscribe((o) => (latestOffer1 = o));
+      attachStubHost(host1);
+      await vi.waitFor(() => {
+        expect(latestOffer1?.TourKey).toBe('core.welcome');
+      });
+
+      host1.DismissPendingOffer();
+      expect(latestOffer1).toBeNull();
+      expect(host1.GetPreferences().DismissedTourKeys).toEqual(['core.welcome']);
+      await vi.waitFor(() => {
+        expect(storedJson).toBeDefined();
+      });
+      expect(JSON.parse(storedJson!).DismissedTourKeys).toEqual(['core.welcome']);
+
+      // Simulate page reload with a brand-new ExplorerTourHost instance reading persisted settings
+      mocks.mockTourEngine.GetTours.mockClear();
+      const host2 = new ExplorerTourHost();
+      let latestOffer2: TourPendingOffer | null = null;
+      const sub2 = host2.PendingOffer$.subscribe((o) => (latestOffer2 = o));
+      attachStubHost(host2);
+      await vi.waitFor(() => {
+        expect(mocks.mockTourEngine.GetTours).toHaveBeenCalledTimes(1);
+      });
+      // Let evaluation settle and confirm dismissed tour stays suppressed
+      await Promise.resolve();
+      expect(latestOffer2).toBeNull();
+      expect(host2.GetPreferences().DismissedTourKeys).toEqual(['core.welcome']);
+
+      // ResetDismissedOffers clears both in-memory suppression and persisted DismissedTourKeys
+      host2.ResetDismissedOffers();
+      expect(host2.GetPreferences().DismissedTourKeys).toBeUndefined();
+      await vi.waitFor(() => {
+        expect(JSON.parse(storedJson!).DismissedTourKeys).toBeUndefined();
+      });
+
+      await host2.EvaluateProactiveTriggers();
+      await vi.waitFor(() => {
+        expect(latestOffer2?.TourKey).toBe('core.welcome');
+      });
+
+      sub1.unsubscribe();
+      sub2.unsubscribe();
+      host1.ngOnDestroy();
+      host2.ngOnDestroy();
+    });
+
+    it('Bug 3: SavePreferences persists immediately via SetSetting, caches against stale reads while in flight, and rolls back cache on save failure', async () => {
+      let storedJson: string | undefined = JSON.stringify({
+        OffersEnabled: true,
+        PreferredGuideMode: 'Visual',
+        ShowBeacons: true,
+      });
+      mocks.mockUserInfoEngine.GetSetting.mockImplementation(() => storedJson);
+
+      const pendingResolvers: Array<() => void> = [];
+      const savedPayloads: string[] = [];
+      mocks.mockUserInfoEngine.SetSetting.mockImplementation(
+        (_key: string, value: string) =>
+          new Promise<boolean>((resolve) => {
+            pendingResolvers.push(() => {
+              savedPayloads.push(value);
+              storedJson = value;
+              resolve(true);
+            });
+          }),
+      );
+
+      const host = new ExplorerTourHost();
+      host.SavePreferences({
+        OffersEnabled: false,
+        PreferredGuideMode: 'Visual',
+        ShowBeacons: true,
+      });
+
+      // Immediate SetSetting used instead of SetSettingDebounced
+      expect(mocks.mockUserInfoEngine.SetSettingDebounced).not.toHaveBeenCalled();
+      expect(mocks.mockUserInfoEngine.SetSetting).toHaveBeenCalledTimes(1);
+
+      // Immediate read 1ms later while SetSetting is still in flight returns newly saved value
+      expect(host.GetPreferences().OffersEnabled).toBe(false);
+
+      // Second rapid toggle queues cleanly behind the first write
+      host.SavePreferences({
+        OffersEnabled: false,
+        PreferredGuideMode: 'Visual',
+        ShowBeacons: false,
+      });
+      expect(host.GetPreferences().ShowBeacons).toBe(false);
+
+      // Complete both writes in order
+      await vi.waitFor(() => expect(pendingResolvers.length).toBe(1));
+      pendingResolvers[0]();
+      await vi.waitFor(() => expect(pendingResolvers.length).toBe(2));
+      pendingResolvers[1]();
+      await vi.waitFor(() => expect(savedPayloads.length).toBe(2));
+
+      expect(JSON.parse(savedPayloads[0]).ShowBeacons).toBe(true);
+      expect(JSON.parse(savedPayloads[1]).ShowBeacons).toBe(false);
+
+      // Failed SetSetting logs error and rolls back stale override cache
+      mocks.logError.mockClear();
+      mocks.mockUserInfoEngine.SetSetting.mockResolvedValueOnce(false);
+      host.SavePreferences({
+        OffersEnabled: true,
+        PreferredGuideMode: 'Visual',
+        ShowBeacons: true,
+      });
+      await vi.waitFor(() => expect(mocks.logError).toHaveBeenCalled());
+      expect(host.GetPreferences().OffersEnabled).toBe(false);
+      expect(host.GetPreferences().ShowBeacons).toBe(false);
+
+      host.ngOnDestroy();
+    });
+
+    it('Bug 4: ShowBeacons: false clears an active Beacon offer and OffersEnabled: false clears an active Offer independently', async () => {
+      const beaconTour = makeOfferTour('core.beacon', 'Beacon');
+      const offerTour = makeOfferTour('core.offer', 'Offer');
+
+      let storedJson: string | undefined = undefined;
+      mocks.mockUserInfoEngine.GetSetting.mockImplementation(() => storedJson);
+      mocks.mockUserInfoEngine.SetSetting.mockImplementation(async (_key: string, value: string) => {
+        storedJson = value;
+        return true;
+      });
+
+      // 1. Active Beacon offer: OffersEnabled: false leaves it; ShowBeacons: false clears it
+      mocks.mockTourEngine.GetTours.mockResolvedValue([beaconTour]);
+      mocks.mockTourEngine.GetRuns.mockResolvedValue([]);
+
+      const beaconHost = new ExplorerTourHost();
+      const beaconState: { offer: TourPendingOffer | null } = { offer: null };
+      const bSub = beaconHost.PendingOffer$.subscribe((o) => (beaconState.offer = o));
+      attachStubHost(beaconHost);
+      await vi.waitFor(() => {
+        expect(beaconState.offer?.Delivery).toBe('Beacon');
+      });
+
+      beaconHost.SavePreferences({
+        OffersEnabled: false,
+        PreferredGuideMode: 'Visual',
+        ShowBeacons: true,
+      });
+      expect(beaconState.offer?.Delivery).toBe('Beacon');
+
+      beaconHost.SavePreferences({
+        OffersEnabled: false,
+        PreferredGuideMode: 'Visual',
+        ShowBeacons: false,
+      });
+      expect(beaconState.offer).toBeNull();
+      await vi.waitFor(() => {
+        expect(storedJson).toBeDefined();
+        expect(JSON.parse(storedJson!).ShowBeacons).toBe(false);
+      });
+
+      // 2. Active Offer: ShowBeacons: false leaves it; OffersEnabled: false clears it
+      storedJson = undefined;
+      mocks.mockTourEngine.GetTours.mockResolvedValue([offerTour]);
+
+      const offerHost = new ExplorerTourHost();
+      const offerState: { offer: TourPendingOffer | null } = { offer: null };
+      const oSub = offerHost.PendingOffer$.subscribe((o) => (offerState.offer = o));
+      attachStubHost(offerHost);
+      await vi.waitFor(() => {
+        expect(offerState.offer?.Delivery).toBe('Offer');
+      });
+
+      offerHost.SavePreferences({
+        OffersEnabled: true,
+        PreferredGuideMode: 'Visual',
+        ShowBeacons: false,
+      });
+      expect(offerState.offer?.Delivery).toBe('Offer');
+
+      offerHost.SavePreferences({
+        OffersEnabled: false,
+        PreferredGuideMode: 'Visual',
+        ShowBeacons: false,
+      });
+      expect(offerState.offer).toBeNull();
+
+      bSub.unsubscribe();
+      oSub.unsubscribe();
+      beaconHost.ngOnDestroy();
+      offerHost.ngOnDestroy();
+    });
+
+    it('preserves previously persisted opt-outs and dismissals when an edit occurs during cold boot before hydration', async () => {
+      let storedJson: string | undefined = undefined;
+      mocks.mockUserInfoEngine.Loaded = false;
+      mocks.mockUserInfoEngine.GetSetting.mockImplementation(() => storedJson);
+      mocks.mockUserInfoEngine.Config.mockImplementationOnce(async () => {
+        mocks.mockUserInfoEngine.Loaded = true;
+        storedJson = JSON.stringify({
+          OffersEnabled: false,
+          PreferredGuideMode: 'Chat',
+          ShowBeacons: true,
+          DismissedTourKeys: ['core.welcome'],
+        });
+      });
+      mocks.mockUserInfoEngine.SetSetting.mockImplementation(async (_key: string, value: string) => {
+        storedJson = value;
+        return true;
+      });
+
+      const host = new ExplorerTourHost();
+      host.SavePreferences({ ...host.GetPreferences(), ShowBeacons: false });
+      host.SavePreferences({ ...host.GetPreferences(), PreferredGuideMode: 'Voice' });
+
+      await vi.waitFor(() => {
+        expect(mocks.mockUserInfoEngine.SetSetting).toHaveBeenCalledTimes(2);
+      });
+      expect(JSON.parse(storedJson!)).toMatchObject({
+        OffersEnabled: false,
+        PreferredGuideMode: 'Voice',
+        ShowBeacons: false,
+        DismissedTourKeys: ['core.welcome'],
+      });
+      expect(host.GetPreferences()).toMatchObject({
+        OffersEnabled: false,
+        PreferredGuideMode: 'Voice',
+        ShowBeacons: false,
+        DismissedTourKeys: ['core.welcome'],
+      });
+
+      host.ngOnDestroy();
+    });
+
+    it('rejects stale dismissals and refreshes Preferences$ on synchronous user change, and fails closed if readiness drops during GetTours', async () => {
+      const md = Metadata.Provider;
+      const originalUser = md.CurrentUser;
+      const offerTour = makeOfferTour('core.welcome', 'Offer');
+      mocks.mockTourEngine.GetTours.mockResolvedValue([offerTour]);
+      mocks.mockTourEngine.GetRuns.mockResolvedValue([]);
+
+      const host = new ExplorerTourHost();
+      const offerState: { offer: TourPendingOffer | null } = { offer: null };
+      const sub = host.PendingOffer$.subscribe((o) => (offerState.offer = o));
+
+      try {
+        mocks.mockUserInfoEngine.GetSetting.mockReturnValue(
+          JSON.stringify({ OffersEnabled: true, PreferredGuideMode: 'Visual', ShowBeacons: true }),
+        );
+        attachStubHost(host);
+        await vi.waitFor(() => {
+          expect(offerState.offer?.TourKey).toBe('core.welcome');
+        });
+        const oldKey = offerState.offer!.TourKey;
+
+        // Switching CurrentUser on the same provider rejects stale dismissal for old user
+        Object.assign(md, { CurrentUser: { ID: 'user-2', UserRoles: [] } });
+        mocks.mockUserInfoEngine.GetSetting.mockReturnValue(
+          JSON.stringify({ OffersEnabled: false, PreferredGuideMode: 'Chat', ShowBeacons: false }),
+        );
+        host.DismissPendingOffer(oldKey);
+        expect(mocks.mockUserInfoEngine.SetSetting).not.toHaveBeenCalled();
+
+        // Synchronous GetPreferences() after another user switch also refreshes Preferences$
+        Object.assign(md, { CurrentUser: { ID: 'user-3', UserRoles: [] } });
+        mocks.mockUserInfoEngine.GetSetting.mockReturnValue(
+          JSON.stringify({ OffersEnabled: true, PreferredGuideMode: 'Voice', ShowBeacons: true }),
+        );
+        expect(host.GetPreferences().PreferredGuideMode).toBe('Voice');
+        let latestEmittedMode: string | undefined;
+        host.Preferences$.subscribe((p) => (latestEmittedMode = p.PreferredGuideMode)).unsubscribe();
+        expect(latestEmittedMode).toBe('Voice');
+
+        // Proactive evaluation fails closed if UserInfoEngine becomes unloaded during GetTours()
+        const hostUnloadMidEval = new ExplorerTourHost();
+        const midState: { offer: TourPendingOffer | null } = { offer: null };
+        const midSub = hostUnloadMidEval.PendingOffer$.subscribe((o) => (midState.offer = o));
+        mocks.mockUserInfoEngine.Loaded = true;
+        mocks.mockTourEngine.GetTours.mockImplementationOnce(async () => {
+          mocks.mockUserInfoEngine.Loaded = false;
+          return [offerTour];
+        });
+        attachStubHost(hostUnloadMidEval);
+        await new Promise((r) => setTimeout(r, 20));
+        expect(midState.offer).toBeNull();
+        midSub.unsubscribe();
+        hostUnloadMidEval.ngOnDestroy();
+      } finally {
+        Object.assign(md, { CurrentUser: originalUser });
+        sub.unsubscribe();
+        host.ngOnDestroy();
+      }
+    });
+
+    it('resets pending offers and coordinator state on same-provider CurrentUser change and ignores stale user writes', async () => {
+      const md = Metadata.Provider;
+      const originalUser = md.CurrentUser;
+      const offerTour = makeOfferTour('core.welcome', 'Offer');
+      mocks.mockTourEngine.GetTours.mockResolvedValue([offerTour]);
+      mocks.mockTourEngine.GetRuns.mockResolvedValue([]);
+
+      let resolveSlowSave!: () => void;
+      mocks.mockUserInfoEngine.SetSetting.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveSlowSave = () => resolve(true);
+          }),
+      );
+
+      const host = new ExplorerTourHost();
+      const offerState: { offer: TourPendingOffer | null } = { offer: null };
+      const sub = host.PendingOffer$.subscribe((o) => (offerState.offer = o));
+
+      try {
+        host.SetProvider(md);
+        attachStubHost(host);
+        await vi.waitFor(() => {
+          expect(offerState.offer?.TourKey).toBe('core.welcome');
+        });
+
+        // Switch CurrentUser on the SAME provider instance to a user who opted out
+        Object.assign(md, { CurrentUser: { ID: 'user-2', UserRoles: [] } });
+        mocks.mockUserInfoEngine.GetSetting.mockReturnValue(
+          JSON.stringify({ OffersEnabled: false, PreferredGuideMode: 'Visual', ShowBeacons: true }),
+        );
+        host.SetProvider(md);
+        await host.EnsurePreferencesLoaded();
+
+        expect(offerState.offer).toBeNull();
+        expect(host.GetPreferences().OffersEnabled).toBe(false);
+
+        // Queue a write for user-2 while a previous write is in flight, then switch user before queued write runs
+        host.SavePreferences({ OffersEnabled: false, PreferredGuideMode: 'Visual', ShowBeacons: false });
+        host.SavePreferences({ OffersEnabled: true, PreferredGuideMode: 'Visual', ShowBeacons: true });
+        Object.assign(md, { CurrentUser: { ID: 'user-3', UserRoles: [] } });
+        resolveSlowSave();
+        await new Promise((r) => setTimeout(r, 20));
+        // Only the first in-flight SetSetting was dispatched; the queued second write saw user changed and aborted
+        expect(mocks.mockUserInfoEngine.SetSetting).toHaveBeenCalledTimes(1);
+      } finally {
+        Object.assign(md, { CurrentUser: originalUser });
+        sub.unsubscribe();
+        host.ngOnDestroy();
+      }
+    });
+
+    it('preserves in-flight optimistic preferences across A -> B -> A provider switches and retires cache after write settles', async () => {
+      const makeProvider = (userId: string): IMetadataProvider => {
+        const user = Object.assign(Object.create(Metadata.Provider.CurrentUser), {
+          ID: userId,
+          UserRoles: [],
+        });
+        return Object.assign(Object.create(Metadata.Provider), { CurrentUser: user });
+      };
+      const providerA = makeProvider('user-a');
+      const providerB = makeProvider('user-b');
+
+      let providerASetting: string | undefined = JSON.stringify({
+        OffersEnabled: true,
+        PreferredGuideMode: 'Visual',
+        ShowBeacons: true,
+      });
+      mocks.mockUserInfoEngine.GetSetting.mockImplementation(() => providerASetting);
+
+      let finishSaveA!: () => void;
+      mocks.mockUserInfoEngine.SetSetting.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finishSaveA = () => resolve(true);
+          }),
+      );
+
+      const host = new ExplorerTourHost();
+      host.SetProvider(providerA);
+      host.SavePreferences({
+        OffersEnabled: false,
+        PreferredGuideMode: 'Visual',
+        ShowBeacons: true,
+      });
+
+      // Switch to B and back to A before A's write completes: A keeps its optimistic opt-out without leaking to B
+      host.SetProvider(providerB);
+      expect(host.GetPreferences().OffersEnabled).toBe(true);
+      host.SetProvider(providerA);
+      expect(host.GetPreferences().OffersEnabled).toBe(false);
+
+      // Once A's write settles, optimistic cache retires so subsequent persisted updates are observed
+      finishSaveA();
+      await new Promise((r) => setTimeout(r, 20));
+      providerASetting = JSON.stringify({
+        OffersEnabled: false,
+        PreferredGuideMode: 'Voice',
+        ShowBeacons: false,
+      });
+      const refreshed = await host.EnsurePreferencesLoaded();
+      expect(refreshed.PreferredGuideMode).toBe('Voice');
+      expect(refreshed.ShowBeacons).toBe(false);
+
+      host.ngOnDestroy();
+    });
+
+    it('guards unhydrated cache from proactive eval, preserves re-entrant write order, and rejects stale reset after user switch', async () => {
+      const md = Metadata.Provider;
+      const originalUser = md.CurrentUser;
+      const host = new ExplorerTourHost();
+
+      try {
+        // 1. Re-entrant synchronous Preferences$ subscriber serializes strictly AFTER the triggering write
+        const savedOrder: boolean[] = [];
+        mocks.mockUserInfoEngine.Loaded = true;
+        mocks.mockUserInfoEngine.SetSetting.mockImplementation(async (_k: string, val: string) => {
+          savedOrder.push(Boolean(JSON.parse(val).OffersEnabled));
+          return true;
+        });
+        let triggered = false;
+        const sub = host.Preferences$.subscribe((p) => {
+          if (!triggered && p.OffersEnabled === false) {
+            triggered = true;
+            host.SavePreferences({ ...p, OffersEnabled: true });
+          }
+        });
+        host.SavePreferences({ OffersEnabled: false, PreferredGuideMode: 'Visual', ShowBeacons: true });
+        await vi.waitFor(() => expect(savedOrder.length).toBe(2));
+        expect(savedOrder).toEqual([false, true]);
+        sub.unsubscribe();
+
+        // 2. Stale ResetDismissedOffers() after same-provider user change does not clear new user's dismissals
+        mocks.mockUserInfoEngine.SetSetting.mockClear();
+        Object.assign(md, { CurrentUser: { ID: 'user-2', UserRoles: [] } });
+        mocks.mockUserInfoEngine.GetSetting.mockReturnValue(
+          JSON.stringify({ OffersEnabled: true, PreferredGuideMode: 'Visual', ShowBeacons: true, DismissedTourKeys: ['b.tour'] }),
+        );
+        host.ResetDismissedOffers();
+        expect(mocks.mockUserInfoEngine.SetSetting).not.toHaveBeenCalled();
+
+        // 3. Unhydrated pending cold cache reports IsPreferencesLoaded() === false until merge completes
+        let resolveColdConfig!: () => void;
+        mocks.mockUserInfoEngine.Loaded = false;
+        mocks.mockUserInfoEngine.Config.mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveColdConfig = () => {
+                mocks.mockUserInfoEngine.Loaded = true;
+                resolve();
+              };
+            }),
+        );
+        host.SavePreferences({ ...host.GetPreferences(), ShowBeacons: false });
+        mocks.mockUserInfoEngine.Loaded = true;
+        expect(host.IsPreferencesLoaded()).toBe(false);
+        resolveColdConfig();
+        await vi.waitFor(() => expect(host.IsPreferencesLoaded()).toBe(true));
+
+        // 4. Silent CurrentUser switch during active eval drops queued signal for previous user
+        const evalSpy = vi.spyOn(TourTriggerCoordinator.prototype, 'EvaluateForContext');
+        const hostSignal = new ExplorerTourHost();
+        try {
+          mocks.mockTourEngine.GetTours.mockResolvedValue([makeOfferTour('sig.tour', 'Offer')]);
+          mocks.mockUserInfoEngine.Loaded = true;
+          mocks.mockUserInfoEngine.GetSetting.mockReturnValue(
+            JSON.stringify({ OffersEnabled: true, PreferredGuideMode: 'Visual', ShowBeacons: true }),
+          );
+          attachStubHost(hostSignal);
+          void hostSignal.EvaluateProactiveTriggers({ SignalKey: 'userA.only' });
+          Object.assign(md, { CurrentUser: { ID: 'user-3', UserRoles: [] } });
+          await new Promise((r) => setTimeout(r, 20));
+          expect(evalSpy.mock.calls.map(([args]) => args.SignalKey)).not.toContain('userA.only');
+        } finally {
+          evalSpy.mockRestore();
+          hostSignal.ngOnDestroy();
+        }
+
+        // 5. Failed beacon opt-in rollback clears any pending beacon shown during in-flight write
+        const hostRollback = new ExplorerTourHost();
+        const rbState: { offer: TourPendingOffer | null } = { offer: null };
+        const rbSub = hostRollback.PendingOffer$.subscribe((o) => (rbState.offer = o));
+        try {
+          mocks.mockTourEngine.GetTours.mockResolvedValue([makeOfferTour('hint.tour', 'Beacon')]);
+          mocks.mockUserInfoEngine.Loaded = true;
+          mocks.mockUserInfoEngine.GetSetting.mockReturnValue(
+            JSON.stringify({ OffersEnabled: true, PreferredGuideMode: 'Visual', ShowBeacons: false }),
+          );
+          let failBeaconOptIn!: () => void;
+          mocks.mockUserInfoEngine.SetSetting.mockImplementationOnce(
+            () =>
+              new Promise<boolean>((resolve) => {
+                failBeaconOptIn = () => resolve(false);
+              }),
+          );
+          hostRollback.SavePreferences({ OffersEnabled: true, PreferredGuideMode: 'Visual', ShowBeacons: true });
+          attachStubHost(hostRollback);
+          await vi.waitFor(() => expect(rbState.offer?.Delivery).toBe('Beacon'));
+          failBeaconOptIn();
+          await vi.waitFor(() => expect(rbState.offer).toBeNull());
+        } finally {
+          rbSub.unsubscribe();
+          hostRollback.ngOnDestroy();
+        }
+      } finally {
+        Object.assign(md, { CurrentUser: originalUser });
+        host.ngOnDestroy();
+      }
+    });
   });
 });

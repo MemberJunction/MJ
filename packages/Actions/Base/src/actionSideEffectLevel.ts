@@ -3,7 +3,7 @@
  *
  * Used by `ToolPolicy: 'read-only'` gates across direct realtime actions, delegated agent runs,
  * and sub-agent propagation. Resolution precedence:
- * 1. Explicit `ConfigObject.sideEffectLevel` (`'read' | 'write-recoverable' | 'irreversible'`) wins.
+ * 1. Explicit side effects win unless a sensitive action also declares itself read-only.
  * 2. If `disallowWhenTainted === true`, fail closed to `'irreversible'`.
  * 3. Integration action read `Verb` (`Get`, `List`, `Search`, `Find`, `Query`) with `disallowWhenTainted !== true` -> `'read'`.
  * 4. Fail-closed default for every unannotated/unknown action -> `'write-recoverable'`.
@@ -90,7 +90,7 @@ function readActionConfigObject(
  * Resolves the authoritative side-effect level of an action entity using fail-closed semantics.
  *
  * Precedence:
- * 1. Explicit `ConfigObject.sideEffectLevel` (`'read' | 'write-recoverable' | 'irreversible'`) wins.
+ * 1. Explicit levels win except for `read` on an action that disallows tainted input.
  * 2. Explicit `disallowWhenTainted === true` fails closed to `'irreversible'`.
  * 3. Integration `Verb` in `{Get, List, Search, Find, Query}` (case-insensitive) -> `'read'`.
  * 4. All other / unannotated / missing actions fail closed to `'write-recoverable'`.
@@ -104,7 +104,8 @@ export function ResolveActionSideEffectLevel(
     }
 
     const explicit = config['sideEffectLevel'];
-    if (IsActionSideEffectLevel(explicit)) {
+    // Even a read can disclose protected data (for example, by reversing a pseudonym).
+    if (IsActionSideEffectLevel(explicit) && !(explicit === 'read' && config['disallowWhenTainted'] === true)) {
         return explicit;
     }
 

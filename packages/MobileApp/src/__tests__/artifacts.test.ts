@@ -24,8 +24,10 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     };
     class Metadata {
         CurrentUser = { ID: 'user-1' };
-        async GetEntityObject(): Promise<unknown> {
-            return state.entityObject;
+        async GetEntityObject(entityName: string): Promise<unknown> {
+            return typeof state.entityObject === 'function'
+                ? (state.entityObject as (name: string) => unknown)(entityName)
+                : state.entityObject;
         }
     }
     class RunView {
@@ -39,7 +41,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     return { ...actual, Metadata, RunView };
 });
 
-import { LoadArtifact, LoadConversationArtifacts } from '@/data/services/artifacts';
+import { LoadArtifact, LoadConversationArtifacts, LoadRecentArtifacts } from '@/data/services/artifacts';
 import { ArtifactLinkQueries, BuildArtifactLinks, type ArtifactLinkRow } from '@/data/services/artifact-scope';
 import { ConversationEngine } from '@memberjunction/core-entities';
 import type { RunViewResult as CoreRunViewResult } from '@memberjunction/core';
@@ -382,5 +384,364 @@ describe('artifact-scope — message-link reads', () => {
     it('reports an unknown error when the failed read has no message', () => {
         expect(() => BuildArtifactLinks(linkResult(true, 'stale'), linkResult(false, '')))
             .toThrow('Failed to load artifact links: unknown error');
+    });
+});
+
+describe('LoadRecentArtifacts & standalone MJ: Artifacts fallback', () => {
+    it('merges MJ: Artifacts and MJ: Conversation Artifacts, scoping both queries to the signed-in user, deduplicating case-insensitive UUIDs, and sorting newest first', async () => {
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Conversations') {
+                return { Success: true, Results: [{ ID: CONV }] };
+            }
+            if (params.EntityName === 'MJ: Artifacts') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'C10F0001-1CF0-4D0C-A001-000000000001',
+                            Name: 'Raw-Milk Study',
+                            Description: 'Cohort report',
+                            Type: 'Markdown',
+                            __mj_UpdatedAt: '2026-12-25T05:00:00Z',
+                        },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: Conversation Artifacts') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'c10f0001-1cf0-4d0c-a001-000000000001',
+                            Name: 'Duplicate lowercase ID',
+                            Description: 'Should be deduplicated',
+                            ArtifactType: 'Markdown',
+                            __mj_UpdatedAt: '2026-12-25T04:00:00Z',
+                        },
+                        {
+                            ID: 'A1111111-1111-1111-1111-111111111111',
+                            Name: 'Conversation Chart',
+                            Description: 'Created in chat',
+                            ArtifactType: 'Chart',
+                            __mj_UpdatedAt: '2026-12-25T06:00:00Z',
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const rows = await LoadRecentArtifacts(20);
+        expect(rows.map((r) => r.ID)).toEqual([
+            'A1111111-1111-1111-1111-111111111111',
+            'C10F0001-1CF0-4D0C-A001-000000000001',
+        ]);
+        expect(rows[0].ArtifactType).toBe('Chart');
+        expect(rows[1].ArtifactType).toBe('Markdown');
+
+        const standaloneCall = state.calls.find((c) => c.EntityName === 'MJ: Artifacts');
+        const conversationCall = state.calls.find((c) => c.EntityName === 'MJ: Conversation Artifacts');
+        expect(standaloneCall?.ExtraFilter).toBe(
+            "(UserID='user-1') AND (Visibility IS NULL OR Visibility='Always')",
+        );
+        expect(conversationCall?.ExtraFilter).toBe(`ConversationID IN ('${CONV}')`);
+    });
+
+    it('includes explicitly shared and collection-shared MJ: Artifacts while honoring explicit CanRead=false denials and scopes Conversation Artifacts to owned, shared, and directly granted items', async () => {
+        const sharedConvId = '22222222-2222-2222-2222-222222222222';
+        const expiredConvId = '33333333-3333-3333-3333-333333333333';
+        const directConvArtifactId = '44444444-4444-4444-4444-444444444444';
+        const allowedGrantArtifactId = '55555555-5555-5555-5555-555555555555';
+        const deniedGrantArtifactId = '66666666-6666-6666-6666-666666666666';
+        const collectionArtifactId = '77777777-7777-7777-7777-777777777777';
+
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Permissions') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ArtifactID: allowedGrantArtifactId, CanRead: true },
+                        { ArtifactID: deniedGrantArtifactId, CanRead: false },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: Collection Permissions') {
+                return { Success: true, Results: [{ CollectionID: 'col-1' }] };
+            }
+            if (params.EntityName === 'MJ: Collection Artifacts') {
+                return {
+                    Success: true,
+                    Results: [{ ArtifactVersionID: 'ver-col-1' }, { ArtifactVersionID: 'ver-col-denied' }],
+                };
+            }
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ArtifactID: collectionArtifactId },
+                        // Explicit CanRead=false grant must override collection membership
+                        { ArtifactID: deniedGrantArtifactId.toUpperCase() },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: Conversations') {
+                return { Success: true, Results: [{ ID: CONV }] };
+            }
+            if (params.EntityName === 'MJ: Resource Permissions') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ResourceRecordID: `ID|${sharedConvId}`, StartSharingAt: null, EndSharingAt: null },
+                        { ResourceRecordID: expiredConvId, EndSharingAt: '2020-01-01T00:00:00Z' },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: Conversation Artifact Permissions') {
+                return { Success: true, Results: [{ ConversationArtifactID: directConvArtifactId }] };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        await LoadRecentArtifacts(20);
+
+        const standaloneCall = state.calls.find((c) => c.EntityName === 'MJ: Artifacts');
+        const conversationCall = state.calls.find((c) => c.EntityName === 'MJ: Conversation Artifacts');
+        expect(standaloneCall?.ExtraFilter).toContain("UserID='user-1'");
+        expect(standaloneCall?.ExtraFilter).toContain(allowedGrantArtifactId);
+        expect(standaloneCall?.ExtraFilter).toContain(collectionArtifactId);
+        expect(standaloneCall?.ExtraFilter).not.toContain(deniedGrantArtifactId);
+        expect(standaloneCall?.ExtraFilter).toContain("(Visibility IS NULL OR Visibility='Always')");
+
+        expect(conversationCall?.ExtraFilter).toContain(`ConversationID IN ('${CONV}','${sharedConvId}')`);
+        expect(conversationCall?.ExtraFilter).not.toContain(expiredConvId);
+        expect(conversationCall?.ExtraFilter).toContain(`ID IN ('${directConvArtifactId}')`);
+    });
+
+    it('fails closed: omits MJ: Conversation Artifacts query when the user has no accessible conversations or grants, and ignores collection grants when Artifact Permissions fails', async () => {
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Permissions') {
+                return { Success: false, Results: [] };
+            }
+            if (params.EntityName === 'MJ: Collection Permissions') {
+                return { Success: true, Results: [{ CollectionID: 'col-1' }] };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const rows = await LoadRecentArtifacts(20);
+        expect(rows).toEqual([]);
+
+        const standaloneCall = state.calls.find((c) => c.EntityName === 'MJ: Artifacts');
+        const conversationCall = state.calls.find((c) => c.EntityName === 'MJ: Conversation Artifacts');
+        expect(standaloneCall?.ExtraFilter).toBe(
+            "(UserID='user-1') AND (Visibility IS NULL OR Visibility='Always')",
+        );
+        expect(conversationCall).toBeUndefined();
+    });
+
+    it('fails closed and returns empty list when no current user ID is available', async () => {
+        const rows = await LoadRecentArtifacts(20, { ID: '' } as never);
+        expect(rows).toEqual([]);
+        expect(state.calls).toHaveLength(0);
+    });
+
+    it('LoadArtifact falls back to MJ: Artifacts and MJ: Artifact Versions when not in MJ: Conversation Artifacts', async () => {
+        state.entityObject = (entityName: string) => {
+            if (entityName === 'MJ: Conversation Artifacts') {
+                return { Load: async () => false };
+            }
+            if (entityName === 'MJ: Artifacts') {
+                return {
+                    ID: 'C10F0001-1CF0-4D0C-A001-000000000001',
+                    Name: '2026 Keynote',
+                    Description: 'Artisan cheese keynote',
+                    Type: 'Markdown',
+                    Load: async () => true,
+                };
+            }
+            return { Load: async () => false };
+        };
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'ver-2',
+                            VersionNumber: 2,
+                            Name: '2026 Keynote (Final)',
+                            Description: 'Updated keynote slides',
+                            Content: '# Future of Artisan Cheese\n\nKey takeaways.',
+                            MimeType: 'text/markdown',
+                        },
+                        {
+                            ID: 'ver-1',
+                            VersionNumber: 1,
+                            Content: '# Draft',
+                            MimeType: 'text/markdown',
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const loaded = await LoadArtifact('C10F0001-1CF0-4D0C-A001-000000000001');
+        expect(loaded).not.toBeNull();
+        expect(loaded?.name).toBe('2026 Keynote (Final)');
+        expect(loaded?.TypeName).toBe('Markdown');
+        expect(loaded?.ContentType).toBe('text/markdown');
+        expect(loaded?.Version).toBe(2);
+        expect(loaded?.VersionCount).toBe(2);
+        expect(loaded?.kind).toBe('markdown');
+        expect(loaded?.content).toContain('Future of Artisan Cheese');
+    });
+
+    it('LoadArtifact with sourceHint="artifact" loads MJ: Artifacts directly without probing MJ: Conversation Artifacts', async () => {
+        const requestedEntities: string[] = [];
+        state.entityObject = (entityName: string) => {
+            requestedEntities.push(entityName);
+            if (entityName === 'MJ: Artifacts') {
+                return {
+                    ID: 'C10F0001-1CF0-4D0C-A006-000000000006',
+                    Name: 'Succession Study',
+                    Description: 'Longitudinal study',
+                    Type: 'Markdown Document',
+                    Load: async () => true,
+                };
+            }
+            return { Load: async () => false };
+        };
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'ver-1',
+                            VersionNumber: 1,
+                            Content: '# Creamery Succession',
+                            MimeType: 'text/markdown',
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const loaded = await LoadArtifact('C10F0001-1CF0-4D0C-A006-000000000006', undefined, 'artifact');
+        expect(loaded?.name).toBe('Succession Study');
+        expect(loaded?.TypeName).toBe('Markdown Document');
+        expect(requestedEntities).toEqual(['MJ: Artifacts']);
+    });
+
+    it('LoadArtifact returns desktop-fallback state for file-backed MJ: Artifact Versions (ContentMode="File") instead of a blank body (Cycle 4 F-2)', async () => {
+        state.entityObject = (entityName: string) => {
+            if (entityName === 'MJ: Artifacts') {
+                return {
+                    ID: 'F11E0001-1CF0-4D0C-A001-000000000001',
+                    Name: 'Annual Report PDF',
+                    Description: 'Audited financials',
+                    Type: 'PDF',
+                    Load: async () => true,
+                };
+            }
+            return { Load: async () => false };
+        };
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'ver-file-1',
+                            VersionNumber: 1,
+                            ContentMode: 'File',
+                            Content: null,
+                            FileID: 'FILE-9999',
+                            FileName: 'annual-report-2026.pdf',
+                            MimeType: 'application/pdf',
+                            ContentSizeBytes: 245760,
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const loaded = await LoadArtifact('F11E0001-1CF0-4D0C-A001-000000000001', undefined, 'artifact');
+        expect(loaded).not.toBeNull();
+        expect(loaded?.kind).toBe('desktop-fallback');
+        expect(loaded?.ContentMode).toBe('File');
+        expect(loaded?.FileName).toBe('annual-report-2026.pdf');
+        expect(loaded?.FileID).toBe('FILE-9999');
+        expect(loaded?.ContentType).toBe('application/pdf');
+        expect(loaded?.FallbackReason).toContain('annual-report-2026.pdf');
+        expect(loaded?.FallbackReason).toContain('application/pdf');
+    });
+
+    it('LoadArtifact returns desktop-fallback state when a standalone artifact version has no inline Content (Cycle 4 F-2)', async () => {
+        state.entityObject = (entityName: string) => {
+            if (entityName === 'MJ: Artifacts') {
+                return {
+                    ID: 'E0000001-1CF0-4D0C-A001-000000000002',
+                    Name: 'Empty Version Artifact',
+                    Description: 'No inline payload',
+                    Type: 'Markdown',
+                    Load: async () => true,
+                };
+            }
+            return { Load: async () => false };
+        };
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'ver-empty-1',
+                            VersionNumber: 1,
+                            ContentMode: 'Text',
+                            Content: '   ',
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const loaded = await LoadArtifact('E0000001-1CF0-4D0C-A001-000000000002', undefined, 'artifact');
+        expect(loaded).not.toBeNull();
+        expect(loaded?.kind).toBe('desktop-fallback');
+        expect(loaded?.FallbackReason).toContain('no inline text content');
+    });
+
+    it('LoadArtifact throws when MJ: Artifact Versions RunView fails so the detail screen renders its error state (Cycle 4 F-2)', async () => {
+        state.entityObject = (entityName: string) => {
+            if (entityName === 'MJ: Artifacts') {
+                return {
+                    ID: 'ERR00001-1CF0-4D0C-A001-000000000003',
+                    Name: 'Restricted Report',
+                    Description: null,
+                    Type: 'Markdown',
+                    Load: async () => true,
+                };
+            }
+            return { Load: async () => false };
+        };
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: false,
+                    Results: [],
+                    ErrorMessage: 'Permission denied reading MJ: Artifact Versions',
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        await expect(
+            LoadArtifact('ERR00001-1CF0-4D0C-A001-000000000003', undefined, 'artifact'),
+        ).rejects.toThrow('Permission denied reading MJ: Artifact Versions');
     });
 });

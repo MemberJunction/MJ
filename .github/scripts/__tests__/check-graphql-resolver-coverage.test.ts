@@ -87,28 +87,28 @@ afterEach(() => {
 });
 
 describe('check-graphql-resolver-coverage CLI (v2)', () => {
-    it('passes against the live MemberJunction repository (84/84 resolver files across resolvers/ + generic/)', () => {
+    it('passes against the live MemberJunction repository (85/85 resolver files across resolvers/ + generic/)', () => {
         const result = checkResolverCoverage({ rootDir: REPO_ROOT });
         expect(result.ok).toBe(true);
-        expect(result.resolverFileCount).toBe(84);
-        expect(result.coveredResolverFileCount).toBe(84);
+        expect(result.resolverFileCount).toBe(85);
+        expect(result.coveredResolverFileCount).toBe(85);
         expect(result.inventory).toBeDefined();
         expect(result.inventory!.generatedCrudCount).toBe(0);
         expect(result.inventory!.generatedBaseExtensionCount).toBe(7);
-        expect(result.inventory!.handWrittenCount).toBe(77);
+        expect(result.inventory!.handWrittenCount).toBe(78);
         expect(
             result.inventory!.generatedCrudCount +
                 result.inventory!.generatedBaseExtensionCount +
                 result.inventory!.handWrittenCount
-        ).toBe(84);
+        ).toBe(85);
         expect(result.violations).toEqual([]);
 
         const stdout = execFileSync(process.execPath, [SCRIPT_PATH], {
             cwd: REPO_ROOT,
             encoding: 'utf8',
         });
-        expect(stdout).toContain('84/84 resolver file(s)');
-        expect(stdout).toContain('inventory: 0 generated CRUD, 7 generated-base extension(s), 77 hand-written');
+        expect(stdout).toContain('85/85 resolver file(s)');
+        expect(stdout).toContain('inventory: 0 generated CRUD, 7 generated-base extension(s), 78 hand-written');
     });
 
     it('fails closed when a new operation is added without a manifest entry', () => {

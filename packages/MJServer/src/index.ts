@@ -115,6 +115,7 @@ import { resolve } from 'node:path';
 import { DataSourceInfo, raiseEvent } from './types.js';
 
 import { ExternalChangeDetectorEngine } from '@memberjunction/external-change-detection';
+import { InboxOutboxDispatcher, InboxService, INBOX_HMAC_SECRET_ENV } from '@memberjunction/inbox-server';
 import { ScheduledJobsService } from './services/ScheduledJobsService.js';
 import { IntegrationSyncWorkerService } from './services/IntegrationSyncWorkerService.js';
 import { InMemoryLocalStorageProvider, LocalCacheManager, StartupManager, TelemetryManager, TelemetryLevel, LogStatus, LogError, SetVerboseLogging } from '@memberjunction/core';
@@ -412,6 +413,19 @@ export {
     LoadGetBenchmarkLeaderboardOperation,
 } from './operations/GetBenchmarkLeaderboardOperation.js';
 export {
+    EntityBulkUpdateFieldServerOperation,
+    LoadEntityBulkUpdateFieldOperation,
+} from './operations/EntityBulkUpdateFieldOperation.js';
+export {
+    EntityBulkExecuteFieldRulesServerOperation,
+    LoadEntityBulkExecuteFieldRulesOperation,
+} from './operations/EntityBulkExecuteFieldRulesOperation.js';
+export {
+    BulkEditSuggestRulesServerOperation,
+    LoadBulkEditSuggestRulesOperation,
+    SetBulkEditSuggestRulesRunnerForTest,
+} from './operations/BulkEditSuggestRulesOperation.js';
+export {
     AI_EXPERIMENT_ENQUEUE_SCORE_OP,
     AI_EXPERIMENT_CLAIM_SCORE_OP,
     AI_EXPERIMENT_RECORD_SCORE_OP,
@@ -457,6 +471,7 @@ export * from './resolvers/FeedbackResolver.js';
 export * from './resolvers/EntityResolver.js';
 export * from './resolvers/ISAEntityResolver.js';
 export * from './resolvers/ArtifactFileResolver.js';
+export * from './resolvers/AttachmentUploadResolver.js';
 export * from './resolvers/DocumentCollaborationResolver.js';
 export * from './resolvers/CommentAgentResolver.js';
 export * from './resolvers/PublicGuestShareResolver.js';
@@ -554,6 +569,9 @@ import { LoadMessagingAppOperations } from './operations/MessagingAppOperations.
 import { LoadCanaryOperations } from './operations/CanaryOperations.js';
 import { LoadGetCanaryReportOperation } from './operations/GetCanaryReportOperation.js';
 import { LoadGetBenchmarkLeaderboardOperation } from './operations/GetBenchmarkLeaderboardOperation.js';
+import { LoadEntityBulkUpdateFieldOperation } from './operations/EntityBulkUpdateFieldOperation.js';
+import { LoadEntityBulkExecuteFieldRulesOperation } from './operations/EntityBulkExecuteFieldRulesOperation.js';
+import { LoadBulkEditSuggestRulesOperation } from './operations/BulkEditSuggestRulesOperation.js';
 import { LoadAIExperimentScoring, StartAIExperimentScoreReconciler } from './services/AIExperimentScoringService.js';
 import { InstallAIExperimentRuntime } from './experiments/AIExperimentInterceptor.js';
 import { MessagingAppServerContext } from './operations/messaging-app-server-context.js';
@@ -575,6 +593,9 @@ LoadMessagingAppOperations();
 LoadCanaryOperations();
 LoadGetCanaryReportOperation();
 LoadGetBenchmarkLeaderboardOperation();
+LoadEntityBulkUpdateFieldOperation();
+LoadEntityBulkExecuteFieldRulesOperation();
+LoadBulkEditSuggestRulesOperation();
 LoadAIExperimentScoring();
 InstallAIExperimentRuntime();
 MessagingAppServerContext.Instance.Configure({
@@ -2562,6 +2583,16 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       // opens it. Runs at boot (closes restart orphans) and, unless `conversationDetailReconciler.enabled`
       // is false, on a timer (closes mid-life orphans), mirroring the watchdog's own two-phase shape.
       StartOrphanedConversationDetailReconciler(sweepProvider, sweepUser, configInfo.conversationDetailReconciler);
+
+      // Start the Unified Inbox Server Undo Outbox & approval dispatcher when INBOX_HMAC_SECRET is configured (F-1).
+      if (process.env[INBOX_HMAC_SECRET_ENV]?.trim()) {
+        const inboxService = new InboxService();
+        InboxOutboxDispatcher.Instance.Start(sweepProvider, sweepUser, () => inboxService);
+        ShutdownRegistry.Instance.Register({
+          ShutdownName: 'InboxOutboxDispatcher',
+          Shutdown: () => InboxOutboxDispatcher.Instance.Stop(),
+        });
+      }
     }
 
     // Launch the AI Agent Session janitor: run own-host orphan recovery once at boot, then a periodic tick

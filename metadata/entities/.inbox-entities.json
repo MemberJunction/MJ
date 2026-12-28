@@ -1,0 +1,86 @@
+[
+  {
+    "_comments": [
+      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching so owner RLS and live sync state are always evaluated fresh."
+    ],
+    "fields": {
+      "Name": "MJ: Inbox Accounts",
+      "TrackRecordChanges": false,
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Accounts"
+    }
+  },
+  {
+    "_comments": [
+      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching for principal-scoped thread headers."
+    ],
+    "fields": {
+      "Name": "MJ: Inbox Threads",
+      "TrackRecordChanges": false,
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Threads"
+    }
+  },
+  {
+    "_comments": [
+      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching for message bodies, drafts, outbox, and governance audit fields."
+    ],
+    "fields": {
+      "Name": "MJ: Inbox Messages",
+      "TrackRecordChanges": false,
+      "AllowCaching": false,
+      "TrustServerCacheCompletely": false,
+      "AllowDirectSQLUpdate": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Messages"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:38:32.856Z",
+      "checksum": "ea3aafadeb7547d22e0b43eb69dd9b6c0ab0b75f8009c2083bb63203ea9301bb"
+    }
+  },
+  {
+    "_comments": [
+      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching for principal-bound entity links and promoted snapshots."
+    ],
+    "fields": {
+      "Name": "MJ: Inbox Entity Links",
+      "TrackRecordChanges": false,
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Entity Links"
+    }
+  },
+  {
+    "_comments": [
+      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching for deterministic inbox rules."
+    ],
+    "fields": {
+      "Name": "MJ: Inbox Rules",
+      "TrackRecordChanges": false,
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Rules"
+    }
+  },
+  {
+    "_comments": [
+      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching so 3-tier monotonic governance policy resolution always reads authoritative live rows."
+    ],
+    "fields": {
+      "Name": "MJ: Inbox Governance Policies",
+      "TrackRecordChanges": false,
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Governance Policies"
+    }
+  }
+]

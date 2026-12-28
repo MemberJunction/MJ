@@ -5,7 +5,9 @@
  */
 
 import { IRecordProcessor, RecordProcessorBuildContext, RecordProcessorRegistry } from '@memberjunction/record-set-processor-base';
+import type { MJRecordProcessEntity } from '@memberjunction/core-entities';
 import { SafeJSONParse } from '@memberjunction/global';
+import { ApplyRecordProcessRedactionModeID } from './ExtractPIIOptionsResolver.js';
 import { DefaultStorageFactories, PipelineProcessor, ProgressReporter } from './PipelineProcessor.js';
 import { PipelineProcessRunTracker } from './PipelineProcessRunTracker.js';
 
@@ -38,11 +40,13 @@ export function BuildPipelineProcessor(context: RecordProcessorBuildContext, pro
                 `non-empty "Stages" array, e.g. {"Stages":["Extract"]}.`,
         );
     }
+    const recordProcess = context.RecordProcess as Partial<Pick<MJRecordProcessEntity, 'RedactionModeID'>> | undefined;
+    const stageOptions = ApplyRecordProcessRedactionModeID(parsed.Options, recordProcess?.RedactionModeID);
     return new PipelineProcessor(
         {
             Stages: parsed.Stages,
             IsTest: parsed.IsTest === true || context.DryRun === true,
-            Configuration: parsed.Options ?? {},
+            Configuration: stageOptions,
             StageBudgetMs: parsed.StageBudgetMs,
         },
         DefaultStorageFactories,

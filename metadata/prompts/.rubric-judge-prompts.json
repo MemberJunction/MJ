@@ -304,5 +304,19 @@
       "lastModified": "2026-11-01T22:53:49.071Z",
       "checksum": "6bca67d33eafbb9a6843827720d81363ca07a877a7ed174f98822a0308d57c62"
     }
+  },
+  {
+    "fields": {
+      "Name": "Rubric Judge - Agent Manager",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/rubrics/judges/agent-manager.template.md",
+      "ResponseFormat": "Any",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "Status": "Active",
+      "Description": "A rubric judge written for Agent Manager runs: scores grounding (no hallucinated IDs/actions), Connected Account least-privilege & #8324/#8305 binding compliance, workflow/confirmation discipline, and conversational clarity."
+    },
+    "primaryKey": {
+      "ID": "77431A99-6BF7-4B94-96B3-56C3BBB7516C"
+    }
   }
 ]

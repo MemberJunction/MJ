@@ -112,6 +112,11 @@ export abstract class BaseBrowserAdapter {
         return '';
     }
 
+    /** Current data-request activity, or undefined when only document load state is available. */
+    public get IsNetworkQuiet(): boolean | undefined {
+        return undefined;
+    }
+
     /**
      * Wait until the page reaches a given load state.
      *

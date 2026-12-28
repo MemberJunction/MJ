@@ -10,7 +10,7 @@ All features from the [tab-ux-implementation-plan.md](./tab-ux-implementation-pl
 
 ### 1. Start the Application
 ```bash
-cd /Users/amith/Dropbox/develop/Mac/MJ
+cd <repo-root>
 npm run start:api      # Terminal 1
 npm run start:explorer # Terminal 2
 ```

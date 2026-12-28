@@ -545,6 +545,43 @@ describe('ClassifyTargetIdentity', () => {
         expect(ClassifyTargetIdentity(recorded('row', a), [live('row', b)])).toBe('different');
     });
 
+    it.each([
+        ['12/26/2026, 11:30:00 PM', '12/27/2026, 12:30:00 AM'],
+        ['12/26/2026, 11:30 PM', '12/27/2026, 12:30 AM'],
+        ['12/26/2026', '1/1/2027'],
+        ['2026-12-26T23:30:00.100Z', '2026-12-27T00:30:00-06:00'],
+        ['5 min ago', '1 hour ago'],
+    ])('confirms a stable process row across clock changes from %s to %s', (before, after) => {
+        const suffix = '\nFeature Pipeline Version Steward\nMJ: Record Processes\nSchedule\nCompleted\n2 ok';
+        expect(ClassifyTargetIdentity(recorded('row', before + suffix), [live('row', after + suffix)])).toBe('confirmed');
+    });
+
+    it('keeps different dates alone and changed control intent distinct', () => {
+        expect(ClassifyTargetIdentity(recorded('button', '12/26/2026'), [live('button', '1/1/2027')])).not.toBe('confirmed');
+        expect(ClassifyTargetIdentity(recorded('button', 'Save 5 min ago'), [live('button', 'Delete 1 hr ago')])).toBe('different');
+        expect(ClassifyTargetIdentity(recorded('row', '5 min ago Alice'), [live('row', '2 hours ago Bob')])).toBe('different');
+    });
+
+    it.each(['Approved', 'Select a label...\nApproved\nPending\nRejected\nOther'])(
+        'accepts option-derived select text %s when the recorded placeholder is still present', name => {
+            const select = live('combobox', name);
+            select.Options = ['Select a label...', 'Approved', 'Pending', 'Rejected', 'Other'];
+            select.Value = 'Approved';
+            expect(ClassifyTargetIdentity(recorded('combobox', 'Select a label...'), [select])).toBe('confirmed');
+        });
+
+    it('rejects mismatched select options, explicit labels and unrelated comboboxes', () => {
+        const target = recorded('combobox', 'Select a label...');
+        const select = live('combobox', 'Approved');
+        expect(ClassifyTargetIdentity(target, [select])).toBe('different');
+        select.Value = 'Approved';
+        select.Options = ['Select a status...', 'Approved'];
+        expect(ClassifyTargetIdentity(target, [select])).toBe('different');
+        select.Options = ['Select a label...', 'Approved'];
+        select.Name = 'Billing country';
+        expect(ClassifyTargetIdentity(target, [select])).toBe('different');
+    });
+
     it('is similar when only the date and the time of day in the name changed', () => {
         const a = 'MJFormField\n· 11/20/26, 11:34\u202fPM';
         const b = 'MJFormField\n· 11/22/26, 5:12\u202fAM';
@@ -561,6 +598,51 @@ describe('ClassifyTargetIdentity', () => {
     it('is unknown when there is nothing to compare', () => {
         expect(ClassifyTargetIdentity(recorded('button', 'Save'), [])).toBe('unknown');
         expect(ClassifyTargetIdentity(Object.assign(new TraceTarget(), { Selector: '#t' }), [live('button', 'Save')])).toBe('unknown');
+    });
+});
+
+describe('EntryUrlMatches app-root ancestor path (SPA default-tab redirect)', () => {
+    function namedClickStep(urlPattern: string): TraceStep {
+        const s = withTarget({ Method: 'click' }, '#not-now');
+        s.Action.Target!.Role = 'button';
+        s.Action.Target!.Name = 'Not now';
+        s.Precondition.UrlPattern = urlPattern;
+        return s;
+    }
+
+    it('accepts an app-root ancestor path when the step names its target element', () => {
+        const s = namedClickStep('http://localhost:4200/app/rubrics/Catalog');
+        expect(EntryUrlMatches(s, 'http://localhost:4200/app/rubrics')).toBe(true);
+        expect(EntryUrlMatches(s, 'http://localhost:4200/app/rubrics/')).toBe(true);
+    });
+
+    it('rejects partial segment prefix collisions and sibling routes', () => {
+        const s = namedClickStep('http://localhost:4200/app/rubrics-v2/Catalog');
+        expect(EntryUrlMatches(s, 'http://localhost:4200/app/rubrics')).toBe(false);
+        const s2 = namedClickStep('http://localhost:4200/app/data/Records');
+        expect(EntryUrlMatches(s2, 'http://localhost:4200/app/home')).toBe(false);
+    });
+
+    it('rejects single-segment shell roots (/app) and multi-segment deep descendants', () => {
+        const deepFromShell = namedClickStep('http://localhost:4200/app/data/Records');
+        expect(EntryUrlMatches(deepFromShell, 'http://localhost:4200/app')).toBe(false);
+        const childFromShell = namedClickStep('http://localhost:4200/app/home');
+        expect(EntryUrlMatches(childFromShell, 'http://localhost:4200/app')).toBe(false);
+        const multiSegmentChild = namedClickStep('http://localhost:4200/app/rubrics/Catalog/Edit/123');
+        expect(EntryUrlMatches(multiSegmentChild, 'http://localhost:4200/app/rubrics')).toBe(false);
+    });
+
+    it('rejects auth/error detour prefixes even with >=2 segments and single child segment', () => {
+        const s = namedClickStep('http://localhost:4200/auth/realms/callback');
+        expect(EntryUrlMatches(s, 'http://localhost:4200/auth/realms')).toBe(false);
+        const s2 = namedClickStep('http://localhost:4200/login/sso/sso/sso/callback');
+        expect(EntryUrlMatches(s2, 'http://localhost:4200/login')).toBe(false);
+    });
+
+    it('rejects ancestor path when the target does not name a role and name', () => {
+        const s = withTarget({ Method: 'click' }, '#raw-selector');
+        s.Precondition.UrlPattern = 'http://localhost:4200/app/rubrics/Catalog';
+        expect(EntryUrlMatches(s, 'http://localhost:4200/app/rubrics')).toBe(false);
     });
 });
 

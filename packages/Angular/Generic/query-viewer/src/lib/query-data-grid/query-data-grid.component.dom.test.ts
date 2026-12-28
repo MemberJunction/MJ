@@ -17,13 +17,20 @@ import type { MJQueryEntityExtended, MJQueryFieldEntity } from '@memberjunction/
  * row-detail children are stubbed.
  */
 
-@Component({ standalone: true, selector: 'ag-grid-angular', template: '' })
-class AgGridStub {
-  @Input() theme: unknown; @Input() rowData: unknown; @Input() columnDefs: unknown; @Input() defaultColDef: unknown;
-  @Input() gridOptions: unknown; @Input() rowSelection: unknown; @Input() getRowId: unknown;
-  @Output() gridReady = new EventEmitter<unknown>(); @Output() rowClicked = new EventEmitter<unknown>();
-  @Output() rowDoubleClicked = new EventEmitter<unknown>(); @Output() selectionChanged = new EventEmitter<unknown>();
-  @Output() sortChanged = new EventEmitter<unknown>(); @Output() columnResized = new EventEmitter<unknown>(); @Output() columnMoved = new EventEmitter<unknown>();
+@Component({ standalone: true, selector: 'mj-data-grid', template: '' })
+class DataGridStub {
+  @Input() Rows: unknown; @Input() Columns: unknown; @Input() RowKeyField = 'ID';
+  @Input() SelectionMode = 'single'; @Input() Density = 'comfortable'; @Input() RowHeight: number | null = null;
+  @Input() ShowToolbar = false; @Input() SortState: unknown; @Input() ReadOnly = true;
+  @Input() Loading = false; @Input() AriaLabel = ''; @Input() CellTemplate: unknown = null;
+  @Output() AfterRowClick = new EventEmitter<unknown>();
+  @Output() AfterRowDoubleClick = new EventEmitter<unknown>();
+  @Output() SelectionChanged = new EventEmitter<string[]>();
+  @Output() AfterSortChange = new EventEmitter<unknown>();
+  @Output() StateChanged = new EventEmitter<unknown>();
+  public ClearSelection = vi.fn();
+  public SelectRows = vi.fn();
+  public ScrollToRow = vi.fn();
 }
 @Component({ standalone: true, selector: 'mj-pagination', template: '<div class="pagination-stub"></div>' })
 class PaginationStub { @Input() TotalRowCount = 0; @Input() PageNumber = 1; @Input() PageSize = 100; @Input() IsLoading = false;
@@ -37,7 +44,7 @@ class RowDetailStub {
   @Output() Close = new EventEmitter<void>(); @Output() EntityLinkClick = new EventEmitter<unknown>(); @Output() NavigateRow = new EventEmitter<unknown>();
 }
 
-const CHILDREN = [AgGridStub, PaginationStub, ExportDialogStub, RowDetailStub, StubEmptyStateComponent, StubLoadingComponent];
+const CHILDREN = [DataGridStub, PaginationStub, ExportDialogStub, RowDetailStub, StubEmptyStateComponent, StubLoadingComponent];
 const ROWS = (n: number) => Array.from({ length: n }, (_, i) => ({ ID: String(i), Name: `Row ${i}` }));
 
 const render = (inputs: Record<string, unknown> = {}) =>
@@ -109,6 +116,31 @@ describe('QueryDataGridComponent (DOM)', () => {
       const fx = render();
       fx.componentInstance.Columns = [dateCol];
       expect(internals(fx).getExportColumns()).toEqual([{ name: 'PaymentDate', displayName: 'Payment Date', dataType: 'dateonly' }]);
+    });
+  });
+
+  describe('an entity link that shows a name', () => {
+    const nameCol: QueryGridColumnConfig = {
+      field: 'ContactName', title: 'Contact', sqlBaseType: 'nvarchar', sqlFullType: 'nvarchar', visible: true, sortable: true,
+      resizable: true, reorderable: true, order: 0, isEntityLink: true, targetEntityName: 'Contacts', linkKeyField: 'ContactID',
+    };
+
+    it('resolves the record key from linkKeyField and emits EntityLinkClick with that key', () => {
+      const fx = render();
+      const out = capture(fx.componentInstance.EntityLinkClick);
+      const row = { ContactID: 'c-1', ContactName: 'Sample Person' };
+      expect(fx.componentInstance.GetEntityLinkRecordKey(nameCol, row, 'Sample Person')).toBe('c-1');
+      fx.componentInstance.OnEntityLinkCellClick(nameCol, 'Sample Person', row, new MouseEvent('click'));
+      expect(out.map(e => [e.entityName, e.recordId])).toEqual([['Contacts', 'c-1']]);
+    });
+
+    it('returns null key and does not emit EntityLinkClick when the row has no key', () => {
+      const fx = render();
+      const out = capture(fx.componentInstance.EntityLinkClick);
+      const row = { ContactID: null, ContactName: 'Sample Person' };
+      expect(fx.componentInstance.GetEntityLinkRecordKey(nameCol, row, 'Sample Person')).toBeNull();
+      fx.componentInstance.OnEntityLinkCellClick(nameCol, 'Sample Person', row, new MouseEvent('click'));
+      expect(out).toEqual([]);
     });
   });
 

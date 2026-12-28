@@ -79,8 +79,8 @@ Task(
   prompt: "You are executing Phase 1 of the QueryGen package implementation.
 
 REQUIRED READING (in order):
-1. /Users/jordanfanapour/Documents/GitHub/MJ/packages/QueryGen/IMPLEMENTATION_PLAN.md - Read the full Phase 1 section
-2. /Users/jordanfanapour/Documents/GitHub/MJ/packages/QueryGen/COORDINATOR.md - Read Phase 1 section for execution context
+1. packages/QueryGen/IMPLEMENTATION_PLAN.md - Read the full Phase 1 section
+2. packages/QueryGen/COORDINATOR.md - Read Phase 1 section for execution context
 
 The IMPLEMENTATION_PLAN.md contains:
 - Complete package structure
@@ -113,8 +113,8 @@ Task(
   prompt: "You are a validation agent for Phase 1 completion.
 
 REQUIRED READING:
-1. /Users/jordanfanapour/Documents/GitHub/MJ/packages/QueryGen/COORDINATOR.md - Read the 'Validator Agent Instructions' section
-2. /Users/jordanfanapour/Documents/GitHub/MJ/packages/QueryGen/IMPLEMENTATION_PLAN.md - Read Phase 1 expected outcomes
+1. packages/QueryGen/COORDINATOR.md - Read the 'Validator Agent Instructions' section
+2. packages/QueryGen/IMPLEMENTATION_PLAN.md - Read Phase 1 expected outcomes
 
 Your validation checklist for Phase 1:
 
@@ -700,7 +700,7 @@ Since there's no automated test harness, user will manually test:
 
 ```bash
 # Build verification
-cd /Users/jordanfanapour/Documents/GitHub/MJ/packages/QueryGen
+cd <repo-root>/packages/QueryGen
 npm run build  # Must succeed with 0 errors
 
 # Install package globally for testing

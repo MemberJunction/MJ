@@ -45,6 +45,7 @@ const VERSIONS: Partial<MJPageVersionEntity>[] = [
 function createNavigationStub() {
     return {
         QueryParamChanged$: EMPTY,
+        ResourceReattached$: EMPTY,
         ObserveTabQueryParams: vi.fn(() => EMPTY),
         IsTabShowingResource: vi.fn(() => true),
         UpdateTabQueryParams: vi.fn(),

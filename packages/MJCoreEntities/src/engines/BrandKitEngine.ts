@@ -9,6 +9,13 @@ import {
     UserInfo,
 } from '@memberjunction/core';
 import { EscapeSQLString, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import {
+    CloneDefaultBrandGenerationPolicy as CoreCloneDefaultBrandGenerationPolicy,
+    DEFAULT_BRAND_GENERATION_POLICY as CORE_DEFAULT_BRAND_GENERATION_POLICY,
+    EvaluateBrandGenerationPolicy as CoreEvaluateBrandGenerationPolicy,
+    FailClosedBrandGenerationPolicy as CoreFailClosedBrandGenerationPolicy,
+    type EffectiveBrandGenerationPolicy as CoreEffectiveBrandGenerationPolicy,
+} from '@memberjunction/artifacts-core';
 import { ThemeEngine } from '@memberjunction/theme-engine';
 import type { Observable } from 'rxjs';
 import {
@@ -54,26 +61,14 @@ export type IBrandKitExtraConfiguration = MJBrandKitEntity_IBrandKitExtraConfigu
  * Resolved media-generation permissions and guardrails for a brand kit, with
  * defaults applied and malformed or non-boolean values failing closed.
  */
-export interface EffectiveBrandGenerationPolicy {
-    AllowGeneratedImages: boolean;
-    AllowGeneratedVideo: boolean;
-    AllowSyntheticPeople: boolean;
-    AvoidSubjects: string[];
-    StylePrompt?: string;
-    MaxGenerationCostPerRun?: number;
-}
+export type EffectiveBrandGenerationPolicy = CoreEffectiveBrandGenerationPolicy;
 
 /**
  * Default media-generation policy when no brand kit is selected or `GenerationPolicy` is NULL:
  * generated images and video are allowed, synthetic people are disallowed (§3.4 + D20),
  * and no subjects, style prompt, or spend cap are set.
  */
-export const DEFAULT_BRAND_GENERATION_POLICY: Readonly<EffectiveBrandGenerationPolicy> = Object.freeze({
-    AllowGeneratedImages: true,
-    AllowGeneratedVideo: true,
-    AllowSyntheticPeople: false,
-    AvoidSubjects: [],
-});
+export const DEFAULT_BRAND_GENERATION_POLICY: Readonly<EffectiveBrandGenerationPolicy> = CORE_DEFAULT_BRAND_GENERATION_POLICY;
 
 /**
  * Options for resolving a Brand Kit snapshot via {@link BrandKitEngine.ResolveBrandKit}.
@@ -1640,86 +1635,15 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
     }
 
     private static evaluateGenerationPolicyValue(raw: unknown, label: string): EffectiveBrandGenerationPolicy {
-        if (raw === null || raw === undefined) {
-            return BrandKitEngine.cloneDefaultPolicy();
-        }
-
-        if (typeof raw !== 'object' || Array.isArray(raw)) {
-            LogError(
-                `[BrandKitEngine] GenerationPolicy for brand kit "${label}" is not a JSON object; failing closed.`
-            );
-            return BrandKitEngine.failClosedPolicy();
-        }
-
-        const allowImagesVal: unknown = Reflect.get(raw, 'AllowGeneratedImages');
-        const allowVideoVal: unknown = Reflect.get(raw, 'AllowGeneratedVideo');
-        const allowPeopleVal: unknown = Reflect.get(raw, 'AllowSyntheticPeople');
-        const avoidSubjectsVal: unknown = Reflect.get(raw, 'AvoidSubjects');
-        const stylePromptVal: unknown = Reflect.get(raw, 'StylePrompt');
-        const maxCostVal: unknown = Reflect.get(raw, 'MaxGenerationCostPerRun');
-
-        const effective: EffectiveBrandGenerationPolicy = {
-            AllowGeneratedImages: BrandKitEngine.resolveBooleanValue(
-                allowImagesVal,
-                'AllowGeneratedImages' in raw,
-                DEFAULT_BRAND_GENERATION_POLICY.AllowGeneratedImages
-            ),
-            AllowGeneratedVideo: BrandKitEngine.resolveBooleanValue(
-                allowVideoVal,
-                'AllowGeneratedVideo' in raw,
-                DEFAULT_BRAND_GENERATION_POLICY.AllowGeneratedVideo
-            ),
-            AllowSyntheticPeople: BrandKitEngine.resolveBooleanValue(
-                allowPeopleVal,
-                'AllowSyntheticPeople' in raw,
-                DEFAULT_BRAND_GENERATION_POLICY.AllowSyntheticPeople
-            ),
-            AvoidSubjects: Array.isArray(avoidSubjectsVal)
-                ? avoidSubjectsVal.filter((item): item is string => typeof item === 'string')
-                : [],
-        };
-
-        if (typeof stylePromptVal === 'string') {
-            effective.StylePrompt = stylePromptVal;
-        }
-        if (
-            typeof maxCostVal === 'number' &&
-            Number.isFinite(maxCostVal) &&
-            maxCostVal >= 0
-        ) {
-            effective.MaxGenerationCostPerRun = maxCostVal;
-        }
-
-        return effective;
-    }
-
-    private static resolveBooleanValue(
-        val: unknown,
-        hasKey: boolean,
-        defaultValue: boolean
-    ): boolean {
-        if (!hasKey || val === undefined) {
-            return defaultValue;
-        }
-        return typeof val === 'boolean' ? val : false;
+        return CoreEvaluateBrandGenerationPolicy(raw, (msg) => LogError(msg), label);
     }
 
     private static cloneDefaultPolicy(): EffectiveBrandGenerationPolicy {
-        return {
-            AllowGeneratedImages: DEFAULT_BRAND_GENERATION_POLICY.AllowGeneratedImages,
-            AllowGeneratedVideo: DEFAULT_BRAND_GENERATION_POLICY.AllowGeneratedVideo,
-            AllowSyntheticPeople: DEFAULT_BRAND_GENERATION_POLICY.AllowSyntheticPeople,
-            AvoidSubjects: [],
-        };
+        return CoreCloneDefaultBrandGenerationPolicy();
     }
 
     private static failClosedPolicy(): EffectiveBrandGenerationPolicy {
-        return {
-            AllowGeneratedImages: false,
-            AllowGeneratedVideo: false,
-            AllowSyntheticPeople: false,
-            AvoidSubjects: [],
-        };
+        return CoreFailClosedBrandGenerationPolicy();
     }
 }
 

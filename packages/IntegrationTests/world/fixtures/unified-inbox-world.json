@@ -1,0 +1,288 @@
+{
+  "Mailbox": "inbox.exec@meridian.example",
+  "SeededAt": "2026-12-25T08:00:00.000Z",
+  "Folders": ["Inbox", "Sent", "Drafts", "Archive", "Trash"],
+  "Messages": [
+    {
+      "ID": "uibx-em-001",
+      "ThreadID": "thr-uibx-em-renewal",
+      "Folder": "Inbox",
+      "Direction": "Inbound",
+      "From": "elena.vance@northstar-partner.example",
+      "FromName": "Elena Vance",
+      "To": "inbox.exec@meridian.example",
+      "ToRecipients": ["inbox.exec@meridian.example"],
+      "CCRecipients": ["marcus.hale@meridian.example"],
+      "BCCRecipients": [],
+      "Subject": "Meridian Apex Holdings — Q1 Enterprise Renewal Terms",
+      "Body": "Hi Claire,\n\nPlease confirm the executive sign-off for Meridian Apex Holdings (account code MER-APEX-2026) before Thursday afternoon. Marcus Hale reviewed the commercial schedule and flagged two deliverables for Q1.\n\nBest,\nElena Vance",
+      "HTMLBody": "<p>Hi Claire,</p><p>Please confirm the executive sign-off for <strong>Meridian Apex Holdings</strong> (account code MER-APEX-2026) before Thursday afternoon. Marcus Hale reviewed the commercial schedule and flagged two deliverables for Q1.</p><p>Best,<br/>Elena Vance</p>",
+      "Attachments": [
+        {
+          "ID": "uibx-att-001",
+          "FileName": "meridian-apex-q1-renewal.pdf",
+          "ContentType": "application/pdf",
+          "SizeBytes": 48210
+        }
+      ],
+      "IsRead": false,
+      "IsArchived": false,
+      "IsStarred": false,
+      "InternetMessageID": "<uibx-em-001@northstar-partner.example>",
+      "CreatedAt": "2026-12-25T08:05:00.000Z",
+      "ReceivedAt": "2026-12-25T08:05:00.000Z"
+    },
+    {
+      "ID": "uibx-em-002",
+      "ThreadID": "thr-uibx-em-promotion",
+      "Folder": "Inbox",
+      "Direction": "Inbound",
+      "From": "counsel@northstar-partner.example",
+      "FromName": "Partner Legal Counsel",
+      "To": "inbox.exec@meridian.example",
+      "ToRecipients": ["inbox.exec@meridian.example"],
+      "CCRecipients": [],
+      "BCCRecipients": [],
+      "Subject": "Strictly Confidential — Meridian Apex Holdings Verification Packet",
+      "Body": "This note is strictly confidential. Tax verification reference 123-45-6789 must be redacted before sharing with the broader team. Meridian Apex Holdings approved the final MSA addendum.",
+      "HTMLBody": "<p>This note is strictly confidential. Tax verification reference 123-45-6789 must be redacted before sharing with the broader team. Meridian Apex Holdings approved the final MSA addendum.</p>",
+      "Attachments": [],
+      "IsRead": false,
+      "IsArchived": false,
+      "IsStarred": false,
+      "InternetMessageID": "<uibx-em-002@northstar-partner.example>",
+      "CreatedAt": "2026-12-25T08:15:00.000Z",
+      "ReceivedAt": "2026-12-25T08:15:00.000Z"
+    },
+    {
+      "ID": "uibx-em-003",
+      "ThreadID": "thr-uibx-em-rules",
+      "Folder": "Inbox",
+      "Direction": "Inbound",
+      "From": "alerts@vendor-monitor.example",
+      "FromName": "Vendor Security Monitor",
+      "To": "inbox.exec@meridian.example",
+      "ToRecipients": ["inbox.exec@meridian.example"],
+      "CCRecipients": [],
+      "BCCRecipients": [],
+      "Subject": "[P0 Security] TLS Certificate Rotation Schedule",
+      "Body": "Automated reminder: edge TLS certificate rotation completes at 02:00 UTC with zero downtime expected.",
+      "HTMLBody": "<p>Automated reminder: edge TLS certificate rotation completes at 02:00 UTC with zero downtime expected.</p>",
+      "Attachments": [],
+      "IsRead": false,
+      "IsArchived": false,
+      "IsStarred": false,
+      "InternetMessageID": "<uibx-em-003@vendor-monitor.example>",
+      "CreatedAt": "2026-12-25T08:25:00.000Z",
+      "ReceivedAt": "2026-12-25T08:25:00.000Z"
+    }
+  ],
+  "Events": [
+    {
+      "ID": "uibx-cal-001",
+      "SeriesID": null,
+      "ICalUID": "ical-uibx-cal-001@meridian.example",
+      "Subject": "Q4 Executive Board Package Review",
+      "Body": "Final review of Q4 ARR metrics and board slides with Marcus Hale.",
+      "StartTime": "2026-12-26T14:00:00.000Z",
+      "EndTime": "2026-12-26T15:00:00.000Z",
+      "TimeZone": "UTC",
+      "IsAllDay": false,
+      "Location": "Boardroom North",
+      "Organizer": "marcus.hale@meridian.example",
+      "Attendees": [
+        {
+          "Email": "inbox.exec@meridian.example",
+          "Name": "Claire Sterling",
+          "Required": true,
+          "Response": "Accepted"
+        },
+        {
+          "Email": "marcus.hale@meridian.example",
+          "Name": "Marcus Hale",
+          "Required": true,
+          "Response": "Accepted"
+        }
+      ],
+      "IsCancelled": false,
+      "OnlineMeetingUrl": "https://meet.meridian.example/board-review",
+      "ShowAs": "Busy",
+      "LastModified": "2026-12-25T08:30:00.000Z",
+      "ConflictsWithEventIDs": ["uibx-cal-002"],
+      "IsRead": false
+    },
+    {
+      "ID": "uibx-cal-002",
+      "SeriesID": null,
+      "ICalUID": "ical-uibx-cal-002@northstar-partner.example",
+      "Subject": "Northstar Partner Renewal Call (2:15 PM Conflict)",
+      "Body": "Overlaps Q4 Executive Board Package Review — confirm whether to reschedule.",
+      "StartTime": "2026-12-26T14:15:00.000Z",
+      "EndTime": "2026-12-26T14:45:00.000Z",
+      "TimeZone": "UTC",
+      "IsAllDay": false,
+      "Location": "Virtual Room B",
+      "Organizer": "elena.vance@northstar-partner.example",
+      "Attendees": [
+        {
+          "Email": "inbox.exec@meridian.example",
+          "Name": "Claire Sterling",
+          "Required": true,
+          "Response": "Tentative"
+        },
+        {
+          "Email": "elena.vance@northstar-partner.example",
+          "Name": "Elena Vance",
+          "Required": true,
+          "Response": "Accepted"
+        }
+      ],
+      "IsCancelled": false,
+      "OnlineMeetingUrl": "https://meet.northstar-partner.example/renewal",
+      "ShowAs": "Busy",
+      "LastModified": "2026-12-25T08:35:00.000Z",
+      "ConflictsWithEventIDs": ["uibx-cal-001"],
+      "IsRead": false
+    }
+  ],
+  "SlackChannels": [
+    {
+      "ID": "uibx-sl-busy",
+      "Name": "eng-firehose",
+      "Kind": "Channel",
+      "IsPrivate": false,
+      "IsBusy": true,
+      "Participants": [
+        { "Email": "inbox.exec@meridian.example", "Name": "Claire Sterling", "Handle": "@claire" },
+        { "Email": "marcus.hale@meridian.example", "Name": "Marcus Hale", "Handle": "@marcus" },
+        { "Email": "buildbot@meridian.example", "Name": "CI Build Bot", "Handle": "@buildbot" }
+      ],
+      "LastReadTs": null
+    },
+    {
+      "ID": "uibx-sl-exec",
+      "Name": "exec-alignment",
+      "Kind": "Channel",
+      "IsPrivate": true,
+      "IsBusy": false,
+      "Participants": [
+        { "Email": "inbox.exec@meridian.example", "Name": "Claire Sterling", "Handle": "@claire" },
+        { "Email": "marcus.hale@meridian.example", "Name": "Marcus Hale", "Handle": "@marcus" }
+      ],
+      "LastReadTs": null
+    }
+  ],
+  "SlackMessages": [
+    {
+      "ID": "uibx-sl-msg-001",
+      "ChannelID": "uibx-sl-busy",
+      "ThreadTs": null,
+      "Ts": "1766652000.000100",
+      "SenderEmail": "buildbot@meridian.example",
+      "SenderName": "CI Build Bot",
+      "SenderHandle": "@buildbot",
+      "Body": "Deploy wave 1 green on staging-east.",
+      "Reactions": [{ "Name": "rocket", "Users": ["marcus.hale@meridian.example"] }],
+      "CreatedAt": "2026-12-25T08:40:00.000Z",
+      "IsRead": false
+    },
+    {
+      "ID": "uibx-sl-msg-002",
+      "ChannelID": "uibx-sl-busy",
+      "ThreadTs": null,
+      "Ts": "1766652060.000200",
+      "SenderEmail": "buildbot@meridian.example",
+      "SenderName": "CI Build Bot",
+      "SenderHandle": "@buildbot",
+      "Body": "Deploy wave 2 green on staging-west.",
+      "CreatedAt": "2026-12-25T08:41:00.000Z",
+      "IsRead": false
+    },
+    {
+      "ID": "uibx-sl-msg-003",
+      "ChannelID": "uibx-sl-busy",
+      "ThreadTs": null,
+      "Ts": "1766652120.000300",
+      "SenderEmail": "buildbot@meridian.example",
+      "SenderName": "CI Build Bot",
+      "SenderHandle": "@buildbot",
+      "Body": "Smoke checks passed (42/42).",
+      "CreatedAt": "2026-12-25T08:42:00.000Z",
+      "IsRead": false
+    },
+    {
+      "ID": "uibx-sl-msg-004",
+      "ChannelID": "uibx-sl-busy",
+      "ThreadTs": null,
+      "Ts": "1766652180.000400",
+      "SenderEmail": "buildbot@meridian.example",
+      "SenderName": "CI Build Bot",
+      "SenderHandle": "@buildbot",
+      "Body": "Latency p99 steady at 38ms.",
+      "CreatedAt": "2026-12-25T08:43:00.000Z",
+      "IsRead": false
+    },
+    {
+      "ID": "uibx-sl-msg-005",
+      "ChannelID": "uibx-sl-busy",
+      "ThreadTs": null,
+      "Ts": "1766652240.000500",
+      "SenderEmail": "buildbot@meridian.example",
+      "SenderName": "CI Build Bot",
+      "SenderHandle": "@buildbot",
+      "Body": "Cache hit ratio 98.4%.",
+      "CreatedAt": "2026-12-25T08:44:00.000Z",
+      "IsRead": false
+    },
+    {
+      "ID": "uibx-sl-msg-006",
+      "ChannelID": "uibx-sl-busy",
+      "ThreadTs": null,
+      "Ts": "1766652300.000600",
+      "SenderEmail": "buildbot@meridian.example",
+      "SenderName": "CI Build Bot",
+      "SenderHandle": "@buildbot",
+      "Body": "Zero error budget burn across all regions.",
+      "CreatedAt": "2026-12-25T08:45:00.000Z",
+      "IsRead": false
+    },
+    {
+      "ID": "uibx-sl-msg-007",
+      "ChannelID": "uibx-sl-exec",
+      "ThreadTs": "1766652600.000700",
+      "Ts": "1766652600.000700",
+      "SenderEmail": "marcus.hale@meridian.example",
+      "SenderName": "Marcus Hale",
+      "SenderHandle": "@marcus",
+      "Body": "Ready to lock the Meridian Apex Holdings deck slides once you review.",
+      "Reactions": [{ "Name": "eyes", "Users": ["inbox.exec@meridian.example"] }],
+      "CreatedAt": "2026-12-25T08:50:00.000Z",
+      "IsRead": false
+    }
+  ],
+  "TeamsChats": [
+    {
+      "ID": "uibx-tm-1on1",
+      "Topic": "Claire & Marcus 1:1",
+      "ChatType": "OneOnOne",
+      "Participants": [
+        { "Email": "inbox.exec@meridian.example", "Name": "Claire Sterling" },
+        { "Email": "marcus.hale@meridian.example", "Name": "Marcus Hale" }
+      ],
+      "LastReadAt": null
+    }
+  ],
+  "TeamsMessages": [
+    {
+      "ID": "uibx-tm-msg-001",
+      "ChatID": "uibx-tm-1on1",
+      "ReplyToMessageID": null,
+      "SenderEmail": "marcus.hale@meridian.example",
+      "SenderName": "Marcus Hale",
+      "Body": "Quick 1:1 check-in: shall we move the 2:15 PM Northstar conflict to 3:30 PM?",
+      "BodyHTML": "<p>Quick 1:1 check-in: shall we move the 2:15 PM Northstar conflict to 3:30 PM?</p>",
+      "CreatedAt": "2026-12-25T08:55:00.000Z",
+      "IsRead": false
+    }
+  ]
+}

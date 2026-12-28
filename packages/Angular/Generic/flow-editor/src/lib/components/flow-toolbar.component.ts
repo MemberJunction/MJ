@@ -1,5 +1,5 @@
 import { Component, Input, Output, EventEmitter, ViewEncapsulation, ChangeDetectionStrategy } from '@angular/core';
-import { FlowLayoutDirection } from '../interfaces/flow-types';
+import { FlowLayoutDirection, FlowRoutingStyle } from '../interfaces/flow-types';
 
 /**
  * Internal toolbar for the generic flow editor canvas controls.
@@ -59,6 +59,14 @@ import { FlowLayoutDirection } from '../interfaces/flow-types';
           (click)="LayoutDirectionToggled.emit(LayoutDirection === 'horizontal' ? 'vertical' : 'horizontal')"
           [title]="LayoutDirection === 'horizontal' ? 'Switch layout to Top-to-Bottom (TB)' : 'Switch layout to Left-to-Right (LR)'">
           <i class="fa-solid" [class.fa-arrows-left-right]="LayoutDirection === 'horizontal'" [class.fa-arrows-up-down]="LayoutDirection !== 'horizontal'"></i>
+        </button>
+        <button class="mj-flow-toolbar-btn"
+          [class.mj-flow-toolbar-btn--active]="RoutingStyle === 'orthogonal'"
+          [attr.aria-pressed]="RoutingStyle === 'orthogonal'"
+          [attr.aria-label]="RoutingStyle === 'orthogonal' ? 'Switch to curved arrows' : 'Switch to orthogonal arrows'"
+          (click)="RoutingStyleToggled.emit(RoutingStyle === 'orthogonal' ? 'curved' : 'orthogonal')"
+          [title]="RoutingStyle === 'orthogonal' ? 'Arrows: Orthogonal (click for Curved)' : 'Arrows: Curved (click for Orthogonal)'">
+          <i class="fa-solid" [class.fa-code-branch]="RoutingStyle === 'orthogonal'" [class.fa-bezier-curve]="RoutingStyle !== 'orthogonal'"></i>
         </button>
         <button class="mj-flow-toolbar-btn"
           [class.mj-flow-toolbar-btn--active]="ShowGrid"
@@ -171,12 +179,14 @@ export class FlowToolbarComponent {
   @Input() ReadOnly = false;
   @Input() PanMode = false;
   @Input() LayoutDirection: FlowLayoutDirection = 'vertical';
+  @Input() RoutingStyle: FlowRoutingStyle = 'orthogonal';
 
   @Output() ZoomInClicked = new EventEmitter<void>();
   @Output() ZoomOutClicked = new EventEmitter<void>();
   @Output() FitToScreenClicked = new EventEmitter<void>();
   @Output() AutoLayoutClicked = new EventEmitter<void>();
   @Output() LayoutDirectionToggled = new EventEmitter<FlowLayoutDirection>();
+  @Output() RoutingStyleToggled = new EventEmitter<FlowRoutingStyle>();
   @Output() GridToggled = new EventEmitter<boolean>();
   @Output() MinimapToggled = new EventEmitter<boolean>();
   @Output() LegendToggled = new EventEmitter<boolean>();

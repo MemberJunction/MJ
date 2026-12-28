@@ -37,6 +37,7 @@ import {
         relatedEntity: 'MJ: AI Agent Prompts',
         relatedJoinField: 'AgentID',
         inclusion: 'Primary',
+        detailEligible: false,
     },
 })
 @Component({

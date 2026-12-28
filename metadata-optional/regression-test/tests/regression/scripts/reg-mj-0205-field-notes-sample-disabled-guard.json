@@ -1,0 +1,98 @@
+{
+  "TestId": "8E39091B-B075-47ED-B98A-C9F0B917A613",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "10f27c37",
+  "RecordedAt": "2026-12-27T00:19:12.477Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "A welcome tour modal is currently open over the Home page. I will click 'Not now' to dismiss it so I can interact with the application switcher dropdown.",
+      "UrlBefore": "http://localhost:4200/app/home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed and the Home page is loaded cleanly. I will click the application switcher dropdown button (index 2) to view all available applications and verify whether 'Field Notes (",
+      "UrlBefore": "http://localhost:4200/app/home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home"
+      }
+    },
+    {
+      "Instruction": "The application switcher is now open and all 42 listed applications are visible in the DOM. 'Field Notes (Sample)' does not appear among them. I will type 'Field Notes' into the 'Find an app...' searc",
+      "UrlBefore": "http://localhost:4200/app/home",
+      "Action": {
+        "Method": "type",
+        "Text": "Field Notes",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Find an app",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[1]/div[1]/input[1]",
+          "Scope": "dialog:Application launcher",
+          "BoundingBox": {
+            "XMin": 256,
+            "YMin": 114,
+            "XMax": 1000,
+            "YMax": 135
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/home",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

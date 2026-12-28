@@ -103,6 +103,7 @@ export * from "./generic/JSONType-interfaces/IEntitySubtypeSelectorConfig";
 export * from "./generic/JSONType-interfaces/IQueryConfiguration";
 export * from "./generic/limitsConfig";
 export * from "./generic/rlsSessionIdentity";
+export * from "./generic/agentExecutionContext";
 export * from "./generic/postMigrationTask";
 export * from "./generic/metadataOverridePolicyRegistry";
 
@@ -112,4 +113,4 @@ export function SetProvider(provider) {
     RunView.Provider = provider;
     RunQuery.Provider = provider;
 }
-
+export * from './generic/bulkEditRequirements';

@@ -138,6 +138,8 @@ type ArtifactVersionRow = Pick<MJArtifactVersionEntity, 'ArtifactID' | 'VersionN
                             #editor
                             [Provider]="Provider"
                             [DashboardId]="ConfigDashboardId"
+                            [BoundRecordKey]="BoundRecordKey"
+                            (BoundRecordKeyChange)="OnBoundRecordKeyChange($event)"
                             (Loaded)="OnEditorLoaded($event)"
                             (LoadFailed)="OnEditorLoadFailed($event)"
                             (EditingChange)="OnEditorEditingChange()"
@@ -493,6 +495,9 @@ export class DashboardResource extends BaseResourceComponent {
     /** The Config dashboard the editor shows. Null for a Code dashboard, the Data Explorer, or none. */
     public ConfigDashboardId: string | null = null;
 
+    /** Optional bound record key (single PK or compact CompositeKey segment) synced with `?recordKey=...`. */
+    public BoundRecordKey: string | null = null;
+
     /** The Config dashboard the editor shows, or null (a Code dashboard, the Data Explorer, or none). */
     public get ConfigDashboard(): MJDashboardEntity | null {
         return this.editor?.Dashboard ?? null;
@@ -689,9 +694,22 @@ export class DashboardResource extends BaseResourceComponent {
 
     override set Data(value: ResourceData) {
         const previousRecordId = super.Data?.ResourceRecordID;
+        const newRecordId = value?.ResourceRecordID;
+        const isDashboardSwitch = this.dataLoaded && newRecordId !== previousRecordId;
         super.Data = value;
 
-        const newRecordId = value?.ResourceRecordID;
+        if (isDashboardSwitch) {
+            const hadStaleKey = this.BoundRecordKey !== null
+                || Boolean((this.GetQueryParams?.()?.['recordKey'] ?? '').trim());
+            this.BoundRecordKey = null;
+            const incomingCfgKey = typeof value?.Configuration?.['recordKey'] === 'string'
+                ? (value.Configuration['recordKey'] as string).trim()
+                : '';
+            if (!incomingCfgKey && hadStaleKey) {
+                this.UpdateQueryParams?.({ recordKey: null });
+            }
+        }
+        this.syncBoundRecordKeyFromData(value, isDashboardSwitch);
 
         // Load on first set, or when the dashboard has changed
         if (!this.dataLoaded || newRecordId !== previousRecordId) {
@@ -716,10 +734,65 @@ export class DashboardResource extends BaseResourceComponent {
 
     override ngOnInit(): void {
         super.ngOnInit();
+        this.syncBoundRecordKeyFromData(this.Data);
         this.watchAppContext();
         this.navigationService.ResourceReattached$?.pipe(takeUntil(this.destroy$)).subscribe(resource => {
             if (resource === this) this.refreshDashboardTools();
         });
+        this.navigationService.DashboardRecordKeyRequested$?.pipe(takeUntil(this.destroy$)).subscribe(req => {
+            const tabId = this.getTabId();
+            if (!tabId || req.TabId !== tabId) return;
+            const matchesDash = this.ConfigDashboardId !== null && UUIDsEqual(req.DashboardId, this.ConfigDashboardId);
+            if (matchesDash && req.RecordKey !== this.BoundRecordKey) {
+                this.BoundRecordKey = req.RecordKey;
+                this.syncLocalDataConfigRecordKey(req.RecordKey);
+                SafeDetectChanges(this.cdr);
+            }
+        });
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const nextKey = (params['recordKey'] ?? '').trim() || null;
+        if (nextKey !== this.BoundRecordKey) {
+            this.BoundRecordKey = nextKey;
+            this.syncLocalDataConfigRecordKey(nextKey);
+            this.navigationService.UpdateDashboardTabRecordKey?.(this.getTabId(), nextKey);
+            SafeDetectChanges(this.cdr);
+        }
+    }
+
+    /** Syncs user selection from the viewer's generic Entity Record Picker into `?recordKey=...` and tab configuration. */
+    public OnBoundRecordKeyChange(key: string | null): void {
+        const normalized = key && key.trim().length > 0 ? key.trim() : null;
+        if (normalized === this.BoundRecordKey) return;
+        this.BoundRecordKey = normalized;
+        this.syncLocalDataConfigRecordKey(normalized);
+        this.navigationService.UpdateDashboardTabRecordKey?.(this.getTabId(), normalized);
+        this.UpdateQueryParams({ recordKey: normalized });
+    }
+
+    private syncLocalDataConfigRecordKey(recordKey: string | null): void {
+        const cfg = this.Data?.Configuration;
+        if (!cfg || typeof cfg !== 'object') return;
+        if (recordKey) {
+            cfg['recordKey'] = recordKey;
+        } else {
+            delete cfg['recordKey'];
+        }
+    }
+
+    private syncBoundRecordKeyFromData(data: ResourceData | null | undefined, ignoreUrlQueryParams = false): void {
+        const cfgKey = typeof data?.Configuration?.['recordKey'] === 'string'
+            ? (data.Configuration['recordKey'] as string).trim()
+            : '';
+        // When switching dashboards inside a reused tab, ignore stale URL queryParams from the previous dashboard
+        const qpKey = ignoreUrlQueryParams
+            ? ''
+            : (typeof this.GetQueryParams()['recordKey'] === 'string' ? this.GetQueryParams()['recordKey'].trim() : '');
+        const resolved = cfgKey || qpKey || null;
+        if (resolved !== this.BoundRecordKey) {
+            this.BoundRecordKey = resolved;
+        }
     }
 
     ngOnDestroy(): void {

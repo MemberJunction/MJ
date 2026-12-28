@@ -577,7 +577,8 @@ describe('NW-1, NW-3 & NW-6 Viewer Contracts (Docs, Sheets, Slides)', () => {
       const slideSelections: ArtifactSelectionAnchor[] = [];
       slidesViewer.SelectionChanged.subscribe((a) => slideSelections.push(a));
       slidesViewer.SyncViewMode = 'present';
-      expect(slidesViewer.WorkspaceMode).toBe('present');
+      // Host navigation must finish the offscreen live block freeze before displaying the deck.
+      await vi.waitFor(() => expect(slidesViewer.WorkspaceMode).toBe('present'));
       slidesViewer.SyncViewMode = 'edit';
       expect(slidesViewer.WorkspaceMode).toBe('edit');
 
@@ -586,16 +587,24 @@ describe('NW-1, NW-3 & NW-6 Viewer Contracts (Docs, Sheets, Slides)', () => {
       expect(slidesViewer.FocusedRegionID).toBe(reg2Id);
       expect(slideSelections.some((a) => a.domain === 'slides' && a.slideId === slide2.SlideID)).toBe(true);
 
-      // PreVerifiedFrozenSnapshots for Slides block: compound `${slideId}:${regionId}` resolves cleanly & false fails closed
+      // A guest grant is valid for one actual occurrence and never authorizes a host-bound snapshot.
       const slideBlock = stubObj<DocumentBlockSpec>({
         BlockID: 'blk-slide-frozen',
         Mode: 'Frozen',
-        Kind: 'EntityView',
+        Kind: 'SavedQuery',
+        FrozenSnapshot: { Columns: [], Rows: [], TotalRowCount: 0, SecurityWarningAcknowledged: true,
+          FrozenAt: '2026-01-01', FrozenByUserID: ownerId, FrozenByUserName: 'Verified Slide Author' },
       });
+      slidesViewer.ActiveSlide.Regions[0].BlockSpec = slideBlock;
       expect(slidesViewer.IsSnapshotVerified(slideBlock, reg2Id, slide2.SlideID)).toBe(false);
       slidesViewer.PreVerifiedFrozenSnapshots = {
         [`${slide2.SlideID}:${reg2Id}`]: { Verified: true, FrozenByUserName: 'Verified Slide Author' },
       };
+      expect(slidesViewer.IsSnapshotVerified(slideBlock, reg2Id, slide2.SlideID)).toBe(false);
+      slidesViewer.artifactVersion = stubObj<MJArtifactVersionEntity>({
+        ID: 'guest', ArtifactID: '', Content: SlideDeckEngine.Instance.SerializeDeckSpec(slidesViewer.Deck),
+      });
+      slidesViewer.SelectSlide(slide2.SlideID);
       expect(slidesViewer.IsSnapshotVerified(slideBlock, reg2Id, slide2.SlideID)).toBe(true);
       expect(
         slidesViewer.GetBlockPreVerifiedSnapshot(slideBlock, reg2Id, slide2.SlideID)?.FrozenByUserName,
