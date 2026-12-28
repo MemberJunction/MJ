@@ -160,6 +160,7 @@ export * from './custom/rubrics/scaleFreeze';
 export * from './custom/MJInteractionEventEntityServer.server';
 export * from './custom/MJFileEntityServer.server';
 export * from './custom/MJFileEntityRecordLinkEntityServer.server';
+export * from './custom/MJAIAgentRunMediaEntityServer.server';
 export * from './custom/MJMLPredictionUnitEntityServer.server';
 export * from './custom/MJMLEvaluationProtocolEntityServer.server';
 export * from './custom/MJSplitTestAIGuards.server';

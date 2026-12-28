@@ -26,9 +26,10 @@ import {
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { UUIDsEqual } from '@memberjunction/global';
 import { MJArtifactEntityServer } from '../custom/MJArtifactEntityServer.server';
+import { MJAIAgentRunMediaEntityServer } from '../custom/MJAIAgentRunMediaEntityServer.server';
 import { MJConversationDetailAttachmentEntityServer } from '../custom/MJConversationDetailAttachmentEntityServer.server';
 import { MJConversationEntityServer } from '../custom/MJConversationEntityServer.server';
-import { MJConversationDetailAttachmentEntity, MJConversationEntity } from '@memberjunction/core-entities';
+import { MJAIAgentRunMediaEntity, MJConversationDetailAttachmentEntity, MJConversationEntity } from '@memberjunction/core-entities';
 import { MJArtifactPermissionEntityServer } from '../custom/MJArtifactPermissionEntityServer.server';
 import { MJArtifactRenditionEntityServer } from '../custom/MJArtifactRenditionEntityServer.server';
 import { MJArtifactVersionEntityServer } from '../custom/MJArtifactVersionEntityServer.server';
@@ -2847,6 +2848,135 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
             expect(await conv.Save()).toBe(false);
             expect(convHistory[0]?.Success).toBe(false);
             expect(convSaveSpy).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('MJAIAgentRunMediaEntityServer (restricted FileID guard)', () => {
+        it('blocks binding a restricted rendition direct or sidecar FileID on create or update for non-system callers while allowing unrestricted, unchanged, inline, and system saves', async () => {
+            const mediaSaveSpy = vi.spyOn(MJAIAgentRunMediaEntity.prototype, 'Save').mockResolvedValue(true);
+            const restrictedFileId = '88888888-8888-4888-8888-8888888888a1';
+            const sidecarFileId = '88888888-8888-4888-8888-8888888888a2';
+            const unrestrictedFileId = '88888888-8888-4888-8888-8888888888a3';
+            const otherFileId = '88888888-8888-4888-8888-8888888888a4';
+            const agentRunId = '99999999-9999-4999-8999-999999999921';
+            const mediaRowId = '99999999-9999-4999-8999-999999999922';
+
+            const mediaSuiteMeta = [
+                ...allMeta,
+                makeMockEntityInfo({ ID: ARTIFACT_RENDITIONS_ENTITY_ID, Name: 'MJ: Artifact Renditions' }),
+                makeMockEntityInfo({ ID: FILE_LINKS_ENTITY_ID, Name: 'MJ: File Entity Record Links' }),
+            ];
+
+            const provider = createMockProvider(async (params) => {
+                const filter = `${String(params.ExtraFilter ?? '')} ${JSON.stringify(params.Parameters ?? {})}`;
+                if (params.EntityName === 'MJ: Artifact Renditions') {
+                    if (
+                        filter.includes(restrictedFileId) ||
+                        filter.includes(RENDITION_ID)
+                    ) {
+                        return okResult([
+                            {
+                                ID: RENDITION_ID,
+                                SourceArtifactVersionID: VERSION_SOURCE_ID,
+                                OutputArtifactVersionID: null,
+                                FileID: restrictedFileId,
+                                ContainsRestrictedData: true,
+                                DataPolicyJSON: REQUIRE_GRANTEE_POLICY,
+                            },
+                        ]);
+                    }
+                    return emptyResult();
+                }
+                if (params.EntityName === 'MJ: File Entity Record Links' && filter.includes(sidecarFileId)) {
+                    return okResult([
+                        {
+                            ID: '99999999-9999-4999-8999-999999999923',
+                            FileID: sidecarFileId,
+                            EntityID: ARTIFACT_RENDITIONS_ENTITY_ID,
+                            RecordID: RENDITION_ID,
+                            RecordUUID: RENDITION_ID,
+                        },
+                    ]);
+                }
+                return emptyResult();
+            }, mediaSuiteMeta);
+
+            const makeRunMedia = (
+                actor: UserInfo | null,
+                fileId: string | null,
+                isSaved: boolean,
+                oldFileId: string | null | undefined = null,
+            ) => {
+                const media = Object.create(MJAIAgentRunMediaEntityServer.prototype) as MJAIAgentRunMediaEntityServer;
+                const history: MJAIAgentRunMediaEntityServer['ResultHistory'] = [];
+                Object.defineProperty(media, '_resultHistory', { value: history, writable: true });
+                Object.defineProperty(media, 'ResultHistory', { get: () => history, configurable: true });
+                Object.defineProperty(media, 'IsSaved', { value: isSaved, writable: true });
+                Object.defineProperty(media, 'ID', { value: mediaRowId, writable: true });
+                Object.defineProperty(media, 'AgentRunID', { value: agentRunId, writable: true });
+                Object.defineProperty(media, 'FileID', { value: fileId, writable: true });
+                Object.defineProperty(media, 'ContextCurrentUser', { value: actor, writable: true });
+                Object.defineProperty(media, 'ProviderToUse', { value: provider, configurable: true });
+                const fields = [{ Name: 'FileID', OldValue: oldFileId }];
+                Object.defineProperty(media, 'Fields', { value: fields, configurable: true });
+                Object.defineProperty(media, 'GetFieldByName', {
+                    value: (name: string) => fields.find((f) => f.Name === name),
+                    configurable: true,
+                });
+                return { media, history };
+            };
+
+            // 1. Entitled non-system caller creating run media with restricted rendition FileID is blocked
+            const entitledCreate = makeRunMedia(claireHr, restrictedFileId, false);
+            expect(await entitledCreate.media.Save()).toBe(false);
+            expect(entitledCreate.history[0]?.Success).toBe(false);
+            expect(entitledCreate.history[0]?.Type).toBe('create');
+            expect(mediaSaveSpy).not.toHaveBeenCalled();
+
+            // 2. Unentitled caller creating run media with restricted rendition FileID is blocked
+            const unentitledCreate = makeRunMedia(bobUnentitled, restrictedFileId, false);
+            expect(await unentitledCreate.media.Save()).toBe(false);
+            expect(unentitledCreate.history[0]?.Success).toBe(false);
+            expect(mediaSaveSpy).not.toHaveBeenCalled();
+
+            // 3. Updating an existing run media row to a restricted rendition FileID is blocked
+            const restrictedUpdate = makeRunMedia(claireHr, restrictedFileId, true, otherFileId);
+            expect(await restrictedUpdate.media.Save()).toBe(false);
+            expect(restrictedUpdate.history[0]?.Success).toBe(false);
+            expect(restrictedUpdate.history[0]?.Type).toBe('update');
+            expect(mediaSaveSpy).not.toHaveBeenCalled();
+
+            // 4. Binding a restricted rendition sidecar FileID (via FileEntityRecordLink) is blocked
+            const sidecarCreate = makeRunMedia(claireHr, sidecarFileId, false);
+            expect(await sidecarCreate.media.Save()).toBe(false);
+            expect(sidecarCreate.history[0]?.Success).toBe(false);
+            expect(mediaSaveSpy).not.toHaveBeenCalled();
+
+            // 5. Missing caller context with a restricted FileID fails closed
+            const anonymousCreate = makeRunMedia(null, restrictedFileId, false);
+            expect(await anonymousCreate.media.Save()).toBe(false);
+            expect(anonymousCreate.history[0]?.Success).toBe(false);
+            expect(mediaSaveSpy).not.toHaveBeenCalled();
+
+            // 6. Unrestricted file succeeds on create
+            const unrestrictedCreate = makeRunMedia(bobUnentitled, unrestrictedFileId, false);
+            expect(await unrestrictedCreate.media.Save()).toBe(true);
+            expect(mediaSaveSpy).toHaveBeenCalledTimes(1);
+
+            // 7. Unrelated metadata update with unchanged FileID succeeds without re-blocking
+            const unchangedUpdate = makeRunMedia(claireHr, restrictedFileId.toUpperCase(), true, restrictedFileId);
+            expect(await unchangedUpdate.media.Save()).toBe(true);
+            expect(mediaSaveSpy).toHaveBeenCalledTimes(2);
+
+            // 8. Inline media (null FileID) succeeds
+            const inlineCreate = makeRunMedia(bobUnentitled, null, false);
+            expect(await inlineCreate.media.Save()).toBe(true);
+            expect(mediaSaveSpy).toHaveBeenCalledTimes(3);
+
+            // 9. Trusted system user succeeds
+            const systemCreate = makeRunMedia(systemUser, restrictedFileId, false);
+            expect(await systemCreate.media.Save()).toBe(true);
+            expect(mediaSaveSpy).toHaveBeenCalledTimes(4);
         });
     });
 
