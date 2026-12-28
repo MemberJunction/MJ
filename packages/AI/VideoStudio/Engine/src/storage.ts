@@ -20,6 +20,7 @@ import { randomUUID } from 'node:crypto';
 import {
     CompositeKey,
     EntityInfo,
+    EntityPermissionType,
     IMetadataProvider,
     IRunViewProvider,
     LogError,
@@ -31,10 +32,16 @@ import {
 import {
     ArtifactPermissionEngine,
     MJArtifactRenditionEntity,
+    MJFileEntity,
     MJFileEntityRecordLinkEntity,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
-import { FileStorageEngine, StorageAccessEvaluator, StorageFileLocation } from '@memberjunction/storage';
+import {
+    FileStorageEngine,
+    StorageAccessEvaluator,
+    StorageFileLocation,
+    UploadFileResult,
+} from '@memberjunction/storage';
 
 /**
  * Prefix applied to ephemeral in-process file identifiers minted when no
@@ -271,6 +278,51 @@ async function tryResolveEditableArtifactFromVersion(
     return perms.CanEdit;
 }
 
+interface RowFilterRewritingProvider {
+    RewriteRowFilterForTargetRelation?: (
+        clause: string,
+        entityInfo: EntityInfo,
+        targetRelationName: string,
+        targetSchemaName?: string,
+        contextUser?: UserInfo,
+    ) => string;
+}
+
+function isRowFilterRewritingProvider(
+    provider: IMetadataProvider,
+): provider is IMetadataProvider & Required<RowFilterRewritingProvider> {
+    return (
+        'RewriteRowFilterForTargetRelation' in provider &&
+        typeof (provider as IMetadataProvider & RowFilterRewritingProvider).RewriteRowFilterForTargetRelation ===
+            'function'
+    );
+}
+
+function resolveEffectiveUpdateFilter(
+    entityInfo: EntityInfo,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): string {
+    const rawClause = entityInfo
+        .GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Update, '')
+        .trim();
+    if (!rawClause || rawClause === '(1=0)') {
+        return rawClause;
+    }
+    if (isRowFilterRewritingProvider(provider) && entityInfo.BaseView) {
+        return provider
+            .RewriteRowFilterForTargetRelation(
+                rawClause,
+                entityInfo,
+                entityInfo.BaseView,
+                entityInfo.SchemaName,
+                contextUser,
+            )
+            .trim();
+    }
+    return rawClause;
+}
+
 async function assertCallerCanLinkRendition(
     renditionId: string,
     entityInfo: EntityInfo,
@@ -302,7 +354,26 @@ async function assertCallerCanLinkRendition(
         return;
     }
     if (entityInfo.GetUserPermisions(contextUser).CanUpdate) {
-        return;
+        const updateFilter = resolveEffectiveUpdateFilter(entityInfo, contextUser, provider);
+        if (!updateFilter) {
+            return;
+        }
+        if (updateFilter !== '(1=0)') {
+            const updateCheck = await rv.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: Artifact Renditions',
+                    ExtraFilter: `(ID = '${EscapeSQLString(renditionId)}') AND (${updateFilter})`,
+                    Fields: ['ID'],
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                },
+                contextUser,
+            );
+            if (updateCheck.Success && updateCheck.Results.length > 0) {
+                return;
+            }
+        }
     }
     if (await tryResolveEditableArtifactFromVersion(rendition.SourceArtifactVersionID, contextUser, provider)) {
         return;
@@ -315,6 +386,41 @@ async function assertCallerCanLinkRendition(
         return;
     }
     throw new Error(`Caller is not authorized to attach files to MJ: Artifact Renditions record '${renditionId}'.`);
+}
+
+async function assertCallerCanUpdateGenericRecord(
+    entityInfo: EntityInfo,
+    recordKey: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    const entityPerms = entityInfo.GetUserPermisions(contextUser);
+    if (!entityPerms.CanRead || !entityPerms.CanUpdate) {
+        throw new Error(`Caller lacks read/update permissions on '${entityInfo.Name}'.`);
+    }
+    const updateFilter = resolveEffectiveUpdateFilter(entityInfo, contextUser, provider);
+    if (updateFilter === '(1=0)') {
+        throw new Error(`Caller is denied update access to target record '${recordKey}' on '${entityInfo.Name}'.`);
+    }
+    const key = CompositeKey.FromURLSegment(entityInfo, recordKey);
+    const pkWhereClause = key.ToWhereClause();
+    const extraFilter = updateFilter ? `(${pkWhereClause}) AND (${updateFilter})` : pkWhereClause;
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const checkRes = await rv.RunView<Record<string, unknown>>(
+        {
+            EntityName: entityInfo.Name,
+            ExtraFilter: extraFilter,
+            Fields: entityInfo.PrimaryKeys.map((pk) => pk.Name),
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        },
+        contextUser,
+    );
+    if (!checkRes.Success || checkRes.Results.length === 0) {
+        throw new Error(`Caller cannot update target record '${recordKey}' on '${entityInfo.Name}'.`);
+    }
 }
 
 async function assertCallerAuthorizedForOwningRecord(
@@ -336,25 +442,107 @@ async function assertCallerAuthorizedForOwningRecord(
         return;
     }
 
-    const entityPerms = entityInfo.GetUserPermisions(contextUser);
-    if (!entityPerms.CanRead || !entityPerms.CanUpdate) {
-        throw new Error(`Caller lacks read/update permissions on '${entityInfo.Name}'.`);
+    await assertCallerCanUpdateGenericRecord(entityInfo, recordKey, contextUser, provider);
+}
+
+function assertCallerCanCreateFileRecordLink(
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): void {
+    const linkEntityInfo = provider.EntityByName('MJ: File Entity Record Links');
+    if (!linkEntityInfo) {
+        throw new Error("Entity 'MJ: File Entity Record Links' not found in metadata.");
     }
-    const key = CompositeKey.FromURLSegment(entityInfo, recordKey);
-    const rv = RunView.FromMetadataProvider(provider);
-    const checkRes = await rv.RunView<Record<string, unknown>>(
-        {
-            EntityName: entityInfo.Name,
-            ExtraFilter: key.ToWhereClause(),
-            Fields: entityInfo.PrimaryKeys.map((pk) => pk.Name),
-            MaxRows: 1,
-            SkipTotalRowCount: true,
-            ResultType: 'simple',
-        },
-        contextUser,
-    );
-    if (!checkRes.Success || checkRes.Results.length === 0) {
-        throw new Error(`Caller cannot access target record '${recordKey}' on '${entityInfo.Name}'.`);
+    if (!linkEntityInfo.GetUserPermisions(contextUser).CanCreate) {
+        throw new Error("Caller does not have create permission on 'MJ: File Entity Record Links'.");
+    }
+    const createFilter = linkEntityInfo
+        .GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Create, '')
+        .trim();
+    if (createFilter === '(1=0)') {
+        throw new Error("Caller is denied create access on 'MJ: File Entity Record Links'.");
+    }
+}
+
+async function tryDeleteStorageObjectAsUser(
+    accountId: string,
+    storagePath: string,
+    execUser: UserInfo,
+): Promise<boolean> {
+    try {
+        const driver = await FileStorageEngine.Instance.GetDriver(accountId, execUser);
+        return await driver.DeleteObject(storagePath);
+    } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        LogError(`VideoStudio StoreFile rollback: failed deleting storage object '${storagePath}': ${msg}`);
+        return false;
+    }
+}
+
+async function tryDeleteFileEntityRecord(
+    fileId: string,
+    execUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    try {
+        const fileEntity = await provider.GetEntityObject<MJFileEntity>('MJ: Files', execUser);
+        if (!(await fileEntity.Load(fileId))) {
+            return false;
+        }
+        const deleted = await fileEntity.Delete();
+        if (!deleted) {
+            LogError(
+                `VideoStudio StoreFile rollback: failed deleting MJ: Files row '${fileId}': ${
+                    fileEntity.LatestResult?.CompleteMessage ?? 'unknown delete error'
+                }`,
+            );
+            return false;
+        }
+        return true;
+    } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        LogError(`VideoStudio StoreFile rollback: error deleting MJ: Files row '${fileId}': ${msg}`);
+        return false;
+    }
+}
+
+async function cleanupUploadedFileAfterLinkFailure(
+    uploadResult: UploadFileResult,
+    primaryUser: UserInfo,
+    provider: IMetadataProvider,
+    fallbackStorageAccountId?: string,
+): Promise<void> {
+    const accountId =
+        uploadResult.Account?.ID ??
+        fallbackStorageAccountId ??
+        FileStorageEngine.Instance.ResolveStorageAccount()?.account.ID;
+    const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+    const hasDistinctSystemUser = Boolean(systemUser && !UUIDsEqual(systemUser.ID, primaryUser.ID));
+
+    if (accountId && uploadResult.StoragePath) {
+        const deletedObj = await tryDeleteStorageObjectAsUser(accountId, uploadResult.StoragePath, primaryUser);
+        if (!deletedObj && hasDistinctSystemUser && systemUser) {
+            const deletedObjAsSystem = await tryDeleteStorageObjectAsUser(
+                accountId,
+                uploadResult.StoragePath,
+                systemUser,
+            );
+            if (!deletedObjAsSystem) {
+                LogError(
+                    `VideoStudio StoreFile rollback: storage object '${uploadResult.StoragePath}' (FileID='${uploadResult.FileID}') could not be deleted.`,
+                );
+            }
+        }
+    }
+
+    const deletedRow = await tryDeleteFileEntityRecord(uploadResult.FileID, primaryUser, provider);
+    if (!deletedRow && hasDistinctSystemUser && systemUser) {
+        const deletedRowAsSystem = await tryDeleteFileEntityRecord(uploadResult.FileID, systemUser, provider);
+        if (!deletedRowAsSystem) {
+            LogError(
+                `VideoStudio StoreFile rollback: orphaned MJ: Files row '${uploadResult.FileID}' could not be deleted.`,
+            );
+        }
     }
 }
 
@@ -561,17 +749,22 @@ async function uploadWithTrustedSystemUser(
         provider,
     });
 
-    await linkFileToEntityRecordInternal(
-        {
-            FileID: result.FileID,
-            EntityName: entityInfo.Name,
-            RecordID: recordKey,
-            ContextUser: input.ContextUser,
-            Provider: provider,
-            UseTrustedSystemUser: true,
-        },
-        true,
-    );
+    try {
+        await linkFileToEntityRecordInternal(
+            {
+                FileID: result.FileID,
+                EntityName: entityInfo.Name,
+                RecordID: recordKey,
+                ContextUser: input.ContextUser,
+                Provider: provider,
+                UseTrustedSystemUser: true,
+            },
+            true,
+        );
+    } catch (linkError) {
+        await cleanupUploadedFileAfterLinkFailure(result, systemUser, provider, resolvedAccount.account.ID);
+        throw linkError;
+    }
 
     return result.FileID;
 }
@@ -584,7 +777,11 @@ async function uploadWithTrustedSystemUser(
  * `UI`-only users can store >2 MiB media without hitting inline base64 limits.
  *
  * When `OwningEntityName` and `OwningRecordID` are supplied without `UseTrustedSystemUpload`,
- * uploads as `ContextUser` and links the stored file via {@link LinkStoredFileToEntityRecord}.
+ * verifies owning-record authorization and `CanCreate` on `MJ: File Entity Record Links` before
+ * uploading as `ContextUser`, then links the stored file via {@link LinkStoredFileToEntityRecord}.
+ *
+ * If linking fails after upload succeeds on either path, deletes both the uploaded storage object
+ * and the `MJ: Files` row so no orphaned upload is left behind before returning `undefined`.
  *
  * Returns `undefined` when no storage accounts are configured or when upload/authorization fails.
  * Never throws so callers can fall back cleanly or emit structured warnings.
@@ -617,6 +814,7 @@ export async function StoreFile(input: StoreFileInput): Promise<string | undefin
                 input.ContextUser,
                 provider,
             );
+            assertCallerCanCreateFileRecordLink(input.ContextUser, provider);
         }
 
         await FileStorageEngine.Instance.Config(false, input.ContextUser, input.Provider);
@@ -634,17 +832,27 @@ export async function StoreFile(input: StoreFileInput): Promise<string | undefin
         });
 
         if (validatedOwner) {
-            await linkFileToEntityRecordInternal(
-                {
-                    FileID: result.FileID,
-                    EntityName: validatedOwner.EntityInfo.Name,
-                    RecordID: validatedOwner.RecordKey,
-                    ContextUser: input.ContextUser,
-                    Provider: provider,
-                    UseTrustedSystemUser: false,
-                },
-                true,
-            );
+            try {
+                await linkFileToEntityRecordInternal(
+                    {
+                        FileID: result.FileID,
+                        EntityName: validatedOwner.EntityInfo.Name,
+                        RecordID: validatedOwner.RecordKey,
+                        ContextUser: input.ContextUser,
+                        Provider: provider,
+                        UseTrustedSystemUser: false,
+                    },
+                    true,
+                );
+            } catch (linkError) {
+                await cleanupUploadedFileAfterLinkFailure(
+                    result,
+                    input.ContextUser,
+                    provider,
+                    input.StorageAccountID,
+                );
+                throw linkError;
+            }
         }
         return result.FileID;
     } catch (error) {
