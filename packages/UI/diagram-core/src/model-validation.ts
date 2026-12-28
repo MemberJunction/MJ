@@ -536,35 +536,40 @@ export function DiagramPaintComparator(layers: NonNullable<DiagramDocument['Laye
 }
 
 type PaintEntry = { item: Item; rank: number; z: number; appended: boolean };
+type PaintContext = { previous: DiagramDocument; replacement?: boolean };
 
 // Compute paint order before encoding it. Legacy ties follow the array, current
 // ties follow canonical IDs, and implicit additions follow their existing peers.
-function preservePaintOrder(doc: DiagramDocument, previous?: DiagramDocument): void {
+function preservePaintOrder(doc: DiagramDocument, edit?: PaintContext): void {
     const categories = ['Groups', 'Edges', 'Nodes', 'Annotations'] as const;
     const layers = new DiagramIdMap<PaintEntry[]>();
     const floors = new DiagramIdMap<number>();
     for (const [rank, key] of categories.entries()) {
-        const existing = previous && new DiagramIdSet(previous[key]?.map(item => item.ID));
+        const existing = new DiagramIdMap<Item>();
+        for (const item of edit?.previous[key] ?? []) existing.Set(item.ID, item);
         const peers = doc[key] ?? [];
         // An addition can precede a retained peer or replace a removed one in the same edit.
         for (const item of peers) {
             const layer = item.LayerID!;
+            // A controlled host may still own the unranked intent it first accepted.
+            const prior = edit?.replacement && item.ZIndex === undefined ? existing.Get(item.ID) : undefined;
+            if (prior?.ZIndex !== undefined && DiagramIdsEqual(layer, prior.LayerID)) item.ZIndex = prior.ZIndex;
             floors.Set(layer, Math.max(floors.Get(layer) ?? 0, item.ZIndex ?? 0));
         }
         for (const item of peers) {
             const layer = item.LayerID!;
             const entries = layers.Get(layer) ?? [];
-            const appended = !!existing && !existing.Has(item.ID) && item.ZIndex === undefined;
+            const appended = !!edit && !existing.Has(item.ID) && item.ZIndex === undefined;
             const z = appended ? floors.Get(layer)! : item.ZIndex ?? 0;
             entries.push({ item, rank, z, appended });
             layers.Set(layer, entries);
         }
     }
     for (const entries of layers.Values()) {
-        if (previous && !entries.some(entry => entry.appended)) continue;
+        if (edit && !entries.some(entry => entry.appended)) continue;
         // Legacy groups, edges and nodes occupied separate canvas layers.
         // A negative node z-index only ranked it against other nodes.
-        if (!previous) entries.sort((a, b) => a.rank - b.rank || a.z - b.z);
+        if (!edit) entries.sort((a, b) => a.rank - b.rank || a.z - b.z);
         else entries.sort((a, b) => a.z - b.z || a.rank - b.rank || Number(a.appended) - Number(b.appended) ||
             (!a.appended ? CompareDiagramOrder(a.item, b.item) : 0));
         encodePaintOrder(entries);
@@ -713,7 +718,7 @@ export function NormalizeDiagramDocument(
     input: unknown,
     wire = false,
     issues?: DiagramValidationIssue[],
-    previous?: DiagramDocument,
+    edit?: PaintContext,
 ): DiagramDocument {
     if (!record(input)) fail('$', 'expected diagram object');
     const copy = CopyDiagramData(input, true);
@@ -740,7 +745,7 @@ export function NormalizeDiagramDocument(
     doc.SchemaVersion = DIAGRAM_SCHEMA_VERSION;
     validateGraph(doc, report);
     if (legacy) preservePaintOrder(doc);
-    else if (previous && DiagramIdsEqual(doc.ID, previous.ID)) preservePaintOrder(doc, previous);
+    else if (edit && DiagramIdsEqual(doc.ID, edit.previous.ID)) preservePaintOrder(doc, edit);
     // Defaults and synthesized placement can push a previously small input over
     // the wire budget. Check the default pretty export before accepting edits.
     if (!wire)

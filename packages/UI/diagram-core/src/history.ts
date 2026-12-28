@@ -185,12 +185,16 @@ export class DiagramDocumentStore {
         };
     }
 
-    /** Replaces the document (e.g., from an external controlled input), resetting history by default. */
+    /**
+     * Replaces the document, resetting history by default. For the same v2 document and layer,
+     * omitted ZIndex keeps the current rank. Send zero to reset it. Persist the normalized
+     * Document after acceptance so new ranks survive a reload of the host's data.
+     */
     public ReplaceDocument(
         nextDocument: DiagramDocument,
         options?: { PreserveHistory?: boolean; RecordInHistory?: boolean; Reason?: string },
     ): void {
-        const normalized = NormalizeDiagramDocument(nextDocument, false, undefined, this.document);
+        const normalized = NormalizeDiagramDocument(nextDocument, false, undefined, { previous: this.document, replacement: true });
         const preEditSnapshot = this.transactionBase ?? this.document;
         this.transactionBase = null;
         this.transactionDirty = false;
@@ -293,14 +297,7 @@ export class DiagramDocumentStore {
     }
 
     public UpdateNode(nodeID: string, patch: Partial<Omit<DiagramNode, 'ID'>>): void {
-        const key = CanonicalDiagramKey(nodeID);
-        this.mutate(
-            (doc) => ({
-                ...doc,
-                Nodes: doc.Nodes.map((n) => (CanonicalDiagramKey(n.ID) === key ? patchElement(n, patch) : n)),
-            }),
-            'update-node',
-        );
+        this.mutate(doc => ({ ...doc, Nodes: patchElements(doc.Nodes, nodeID, patch) }), 'update-node');
     }
 
     public MoveNodes(positions: ReadonlyMap<string, DiagramPoint>, recordHistory: boolean = true): void {
@@ -361,14 +358,7 @@ export class DiagramDocumentStore {
     }
 
     public UpdateEdge(edgeID: string, patch: Partial<Omit<DiagramEdge, 'ID'>>): void {
-        const key = CanonicalDiagramKey(edgeID);
-        this.mutate(
-            (doc) => ({
-                ...doc,
-                Edges: doc.Edges.map((e) => (CanonicalDiagramKey(e.ID) === key ? patchElement(e, patch) : e)),
-            }),
-            'update-edge',
-        );
+        this.mutate(doc => ({ ...doc, Edges: patchElements(doc.Edges, edgeID, patch) }), 'update-edge');
     }
 
     public AddGroup(group: DiagramGroup): DiagramGroup {
@@ -388,14 +378,7 @@ export class DiagramDocumentStore {
         if ('ParentGroupID' in patch && wouldCreateGroupCycle(this.document.Groups, groupID, patch.ParentGroupID)) {
             throw new Error(`Updating group "${groupID}" would create a cyclic group hierarchy.`);
         }
-        const key = CanonicalDiagramKey(groupID);
-        this.mutate(
-            (doc) => ({
-                ...doc,
-                Groups: doc.Groups.map((g) => (CanonicalDiagramKey(g.ID) === key ? patchElement(g, patch) : g)),
-            }),
-            'update-group',
-        );
+        this.mutate(doc => ({ ...doc, Groups: patchElements(doc.Groups, groupID, patch) }), 'update-group');
     }
 
     /** Keep targets of protected anchors and endpoints of protected edges intact during cascade deletion. */
@@ -548,7 +531,7 @@ export class DiagramDocumentStore {
             GroupIDs: newGroups.map((g) => g.ID),
             AnnotationIDs: notes.map(a => a.ID),
         };
-        return { Document: NormalizeDiagramDocument(proposedDoc, false, undefined, this.document), Selection: proposedSelection };
+        return { Document: NormalizeDiagramDocument(proposedDoc, false, undefined, { previous: this.document }), Selection: proposedSelection };
     }
 
     /** Pastes clipboard elements with fresh IDs, remapped ports/edges/groups, and cascade offset. */
@@ -600,7 +583,7 @@ export class DiagramDocumentStore {
     }
 
     private prepareMutation(candidate: DiagramDocument): DiagramDocument {
-        const next = NormalizeDiagramDocument(candidate, false, undefined, this.document);
+        const next = NormalizeDiagramDocument(candidate, false, undefined, { previous: this.document });
         checkLockedLayers(this.document, next);
         return next;
     }
@@ -812,10 +795,14 @@ function copyElement<T extends DiagramNode | DiagramGroup | DiagramEdge>(item: T
     return (CopyDiagramData({ item }) as { item: T }).item;
 }
 
-function patchElement<T extends DiagramNode | DiagramGroup | DiagramEdge>(item: T, patch: Partial<Omit<T, 'ID'>>): T {
-    const next = { ...item, ...patch, ID: item.ID };
-    if (patch.PageID && !DiagramIdsEqual(item.PageID, patch.PageID) && !patch.LayerID) delete next.LayerID;
-    return copyElement(next);
+function patchElements<T extends DiagramNode | DiagramGroup | DiagramEdge>(items: T[], id: string, patch: Partial<Omit<T, 'ID'>>): T[] {
+    const key = CanonicalDiagramKey(id);
+    return items.map(item => {
+        if (CanonicalDiagramKey(item.ID) !== key) return item;
+        const next = { ...item, ...patch, ID: item.ID };
+        if (patch.PageID && !DiagramIdsEqual(item.PageID, patch.PageID) && !patch.LayerID) delete next.LayerID;
+        return copyElement(next);
+    });
 }
 
 function checkLockedLayers(previous: DiagramDocument, next: DiagramDocument): void {
@@ -835,11 +822,16 @@ function checkLockedLayers(previous: DiagramDocument, next: DiagramDocument): vo
 function layoutPages(doc: DiagramDocument, options?: DiagramHierarchicalLayoutOptions): DiagramDocument {
     const pages = new DiagramIdMap<DiagramDocument>();
     const editable = EditableDiagramLayers(doc);
+    const obstacles = new DiagramIdSet(doc.Layers?.filter(l => l.Visible && l.Locked).map(l => l.ID));
     // The layout engine clones its input. Keep document-wide metadata out of each page's graph.
     for (const p of doc.Pages ?? []) {
         pages.Set(p.ID, { ID: doc.ID, SchemaVersion: doc.SchemaVersion, Direction: doc.Direction, Nodes: [], Edges: [], Groups: [] });
     }
-    for (const n of doc.Nodes) if (editable.Has(n.LayerID)) pages.Get(n.PageID)!.Nodes.push(n);
+    for (const n of doc.Nodes) {
+        const page = pages.Get(n.PageID)!;
+        if (editable.Has(n.LayerID)) page.Nodes.push(n);
+        else if (obstacles.Has(n.LayerID)) page.Nodes.push({ ...n, Locked: true });
+    }
     for (const g of doc.Groups) if (editable.Has(g.LayerID)) pages.Get(g.PageID)!.Groups.push(g);
     for (const e of doc.Edges) if (editable.Has(e.LayerID)) pages.Get(e.PageID)!.Edges.push(e);
     const nodes = new DiagramIdMap<DiagramNode>();
@@ -847,7 +839,7 @@ function layoutPages(doc: DiagramDocument, options?: DiagramHierarchicalLayoutOp
     const groups = new DiagramIdMap<DiagramGroup>();
     for (const page of pages.Values()) {
         const layout = AutoLayoutDiagramDocument(page, options);
-        for (const n of layout.Nodes) nodes.Set(n.ID, n);
+        for (const n of layout.Nodes) if (editable.Has(n.LayerID)) nodes.Set(n.ID, n);
         for (const e of layout.Edges) edges.Set(e.ID, e);
         for (const g of layout.Groups) groups.Set(g.ID, g);
     }

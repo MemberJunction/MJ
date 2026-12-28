@@ -1663,6 +1663,49 @@ describe('controlled paint order and JSON history', () => {
         }
     });
 
+    it('keeps a palette addition on top when the host echoes its own unranked copy', () => {
+        const root = document.createElement('div');
+        const template = createFixtureDocument().Nodes[0]!;
+        let host = ImportDiagramFromJson(JSON.stringify({
+            ID: 'legacy', Nodes: ['z', 'a'].map(ID => ({ ...template, ID, GroupID: null, Ports: [] })), Edges: [], Groups: [],
+        }));
+        const ctrl = new MJDiagramCanvasController(root, { Document: host, Controlled: true });
+        const accept = (doc: DiagramDocument) => {
+            host = doc;
+            ctrl.SetDocument(host, { PreserveHistory: true });
+        };
+        ctrl.On('BeforeNodeAdd', e => accept({ ...host, Nodes: [...host.Nodes, e.Node] }));
+        ctrl.On('BeforeDocumentMutation', e => accept(ImportDiagramFromJson(ExportDiagramToJson(e.ProposedDocument))));
+        try {
+            root.querySelector<HTMLButtonElement>('[data-stencil-kind="process"]')!.click();
+            const order = ['z', 'a', host.Nodes[2]!.ID];
+            const rank = ctrl.Document.Nodes[2]!.ZIndex;
+            expect(rank).toBeGreaterThanOrEqual(ctrl.Document.Nodes[1]!.ZIndex!);
+            const checkOrder = () => {
+                expect(ctrl.Document.Nodes.map(n => n.ID)).toEqual(order);
+                const rendered = root.querySelectorAll<HTMLElement>('.mj-diagram-node');
+                expect(Array.from(rendered, n => n.dataset.nodeId)).toEqual(order);
+                expect(rendered[2]!.style.zIndex).toBe(String(rank));
+                expect(Array.from(ctrl.ExportSvg().matchAll(/data-node-id="([^"]+)"/g), m => m[1])).toEqual(order);
+                expect(ImportDiagramFromJson(ctrl.ExportJson()).Nodes.map(n => n.ID)).toEqual(order);
+            };
+            checkOrder();
+            accept({ ...host, Title: 'Renamed' });
+            checkOrder();
+            expect(ctrl.Undo()).toBe(true);
+            checkOrder();
+            expect(ctrl.Undo()).toBe(true);
+            expect(ctrl.Document.Nodes.map(n => n.ID)).toEqual(['z', 'a']);
+            expect(ctrl.Redo()).toBe(true);
+            checkOrder();
+            expect(ctrl.Redo()).toBe(true);
+            expect(ctrl.Document.Title).toBe('Renamed');
+            checkOrder();
+        } finally {
+            ctrl.Destroy();
+        }
+    });
+
     it('undoes a rename and an addition through JSON acknowledgements without looping', () => {
         const controller = controlled();
         try {

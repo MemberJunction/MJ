@@ -193,17 +193,47 @@ describe('extended graph', () => {
         expect(store.Document.Nodes.find((n) => n.ID === 'a')).toEqual(extended.Nodes[2]);
     });
 
+    it.each([true, false])('uses locked layers as layout obstacles only when visible (visible=%s)', Visible => {
+        const fixed = { ...node, ID: 'bg', LayerID: 'fixed', Position: { X: 48, Y: 48 }, Locked: false };
+        const store = new DiagramDocumentStore({
+            ...base, Pages: extended.Pages,
+            Layers: [extended.Layers![0]!, { ...extended.Layers![0]!, ID: 'fixed', Locked: true, Visible },
+                { ...extended.Layers![1]!, Visible: true, Locked: false }],
+            Nodes: [fixed, { ...node, ID: 'a' }, { ...node, ID: 'b' },
+                { ...node, ID: 'c', LayerID: 'back' }, { ...node, ID: 'd', LayerID: 'back' }],
+            Edges: [{ ID: 'link', SourceNodeID: 'a', TargetNodeID: 'b' }, { ID: 'other-link', SourceNodeID: 'c', TargetNodeID: 'd' }],
+        });
+        const original = CloneDiagramValue(store.Document);
+        const preview = store.PreviewAutoLayout({ Direction: 'horizontal' });
+        expect(preview.Nodes[0]).toStrictEqual(original.Nodes[0]);
+        expect(preview.Nodes[3]!.Position).toEqual(fixed.Position);
+        if (Visible) {
+            for (const n of preview.Nodes.slice(1, 3)) {
+                expect(n.Position.Y).toBeGreaterThanOrEqual(fixed.Position.Y + fixed.Size.Height);
+            }
+        } else {
+            expect(preview.Nodes[1]!.Position).toEqual(fixed.Position);
+        }
+        store.ApplyAutoLayout({ Direction: 'horizontal' });
+        expect(store.Document).toStrictEqual(preview);
+        expect(store.Undo()).toBe(true);
+        expect(store.Document).toStrictEqual(original);
+    });
+
     it('previews the same independent page layouts as a commit without sharing state or recording history', () => {
+        // Give both pages the same obstacle as well as the same editable graph.
         const store = new DiagramDocumentStore({
             ...extended,
             Layers: [
                 ...extended.Layers!.map(layer => ({ ...layer, Locked: false })),
                 { ...extended.Layers![0]!, ID: 'fixed', Locked: true },
                 { ...extended.Layers![0]!, ID: 'second', PageID: 'other' },
+                { ...extended.Layers![0]!, ID: 'second-fixed', PageID: 'other', Locked: true },
             ],
             Nodes: [
                 ...extended.Nodes,
                 { ...node, ID: 'locked', LayerID: 'fixed' },
+                { ...node, ID: 'second-locked', LayerID: 'second-fixed' },
                 { ...node, ID: 'copy', LayerID: 'second' },
                 { ...node, ID: 'peer', LayerID: 'second' },
             ],
@@ -215,6 +245,8 @@ describe('extended graph', () => {
         const proposed = store.PreviewAutoLayout({ Direction: 'horizontal' });
         const byID = (id: string) => proposed.Nodes.find(n => n.ID === id)!;
         expect(byID('locked').Position).toEqual(box.Position);
+        expect(byID('second-locked').Position).toEqual(box.Position);
+        expect(byID('A').Position.Y).toBeGreaterThanOrEqual(box.Size.Height);
         expect(byID('a').Position).toEqual(box.Position);
         expect(byID('A').Position).not.toEqual(extended.Nodes[1]!.Position);
         expect(byID('copy').Position).toEqual(byID('A').Position);
@@ -714,6 +746,52 @@ describe('authored stacking', () => {
     const graph = { ...base, Nodes: [a, b], Groups: [{ ...group, ID: 'group-z' }] };
     const painted = (doc: DiagramDocument) =>
         Array.from(ExportDiagramToSvg(read(doc)).matchAll(/data-\w+-id="([^"]+)"/g), match => match[1]);
+
+    it('retains synthesized stacking across host replacements, history and explicit resets', () => {
+        const host = read({ ...base, SchemaVersion: 2, Nodes: [{ ...a, ZIndex: 5 }, { ...b, ZIndex: 7 }] });
+        const store = new DiagramDocumentStore(host);
+        const replace = () => store.ReplaceDocument(host, { PreserveHistory: true, RecordInHistory: true });
+        const order = ['a', 'b', 'added'];
+        host.Nodes.push({ ...node, ID: 'added' });
+        replace();
+        expect(store.Document.Nodes.map(n => n.ZIndex)).toEqual([5, 7, 8]);
+        host.Nodes[0]!.Position.X++;
+        replace();
+        replace();
+        expect(host.Nodes[2]!.ZIndex).toBeUndefined();
+        expect(store.Document.Nodes.map(n => n.ZIndex)).toEqual([5, 7, 8]);
+        expect(painted(store.Document)).toEqual(order);
+        expect(read(store.Document).Nodes.map(n => n.ID)).toEqual(order);
+        expect(store.Undo()).toBe(true);
+        expect(store.Document.Nodes[0]!.Position.X).toBe(0);
+        expect(painted(store.Document)).toEqual(order);
+        expect(store.Redo()).toBe(true);
+        expect(painted(store.Document)).toEqual(order);
+        host.Nodes[2]!.ZIndex = 0;
+        replace();
+        expect(painted(store.Document)).toEqual(['added', 'a', 'b']);
+        store.UpdateNode('b', { ZIndex: undefined });
+        expect(store.Document.Nodes[1]!.ZIndex).toBeUndefined();
+    });
+
+    it('limits retained ranks to the same document, layer and element, including on undo', () => {
+        const uuid = 'aabbccdd-0000-1111-2222-333344445555';
+        const doc = read({ ...base, SchemaVersion: 2, Pages: extended.Pages, Layers: extended.Layers,
+            Nodes: [{ ...node, ID: uuid, ...placement }] });
+        const store = new DiagramDocumentStore(doc);
+        store.UpdateNode(uuid, { ZIndex: 9 });
+        store.ReplaceDocument({ ...doc, Nodes: [{ ...doc.Nodes[0]!, ID: uuid.toUpperCase() }] }, { PreserveHistory: true });
+        expect(store.Document.Nodes[0]!.ZIndex).toBe(9);
+        store.ApplyControlledHistoryTransition('undo', doc);
+        expect(store.Document.Nodes[0]!.ZIndex).toBeUndefined();
+        store.ApplyControlledHistoryTransition('redo', store.PeekRedoDocument()!);
+        expect(store.Document.Nodes[0]!.ZIndex).toBe(9);
+        store.ReplaceDocument({ ...doc, Nodes: [{ ...doc.Nodes[0]!, PageID: 'other', LayerID: 'back' }] });
+        expect(store.Document.Nodes[0]!.ZIndex).toBeUndefined();
+        store.ReplaceDocument({ ...doc, Nodes: [{ ...doc.Nodes[0]!, ZIndex: 7 }] });
+        store.ReplaceDocument({ ...doc, ID: 'another' });
+        expect(store.Document.Nodes[0]!.ZIndex).toBeUndefined();
+    });
 
     it.each([['a', 5], ['b', -1]] as const)('keeps %s at z=%i in order across a group insertion', (ID, ZIndex) => {
         const store = new DiagramDocumentStore(graph);
