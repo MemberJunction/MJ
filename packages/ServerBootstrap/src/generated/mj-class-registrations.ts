@@ -2458,7 +2458,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (75 classes)
+// @memberjunction/inbox-server (76 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2533,6 +2533,7 @@ import {
     SendInboxMessageAction,
     SharedMailboxInboxProvider,
     SimulateInboxTriagePlanAction,
+    SlackInboxProvider,
     SnoozeOrArchiveInboxThreadAction,
     TeamsDelegatedChatInboxProvider,
 } from '@memberjunction/inbox-server';
@@ -4648,6 +4649,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     SendInboxMessageAction,
     SharedMailboxInboxProvider,
     SimulateInboxTriagePlanAction,
+    SlackInboxProvider,
     SnoozeOrArchiveInboxThreadAction,
     TeamsDelegatedChatInboxProvider,
     DatabaseTransportDriverFactory,

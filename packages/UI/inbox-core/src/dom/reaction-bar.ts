@@ -1,0 +1,288 @@
+/**
+ * Reusable L1 DOM builder for provider-capability-driven message emoji reaction bars,
+ * restricted/unrestricted pickers, and inline rollback error notices.
+ * Shared across both classic Email cards (`thread-detail.controller.ts`) and Chat Stream bubbles.
+ */
+
+import {
+  DeriveCanonicalReactionType,
+  GetReactionEmojiLabel,
+  ReactionEmojisEqual,
+  ResolveReactionPickerEmojis,
+  UNRESTRICTED_PICKER_EXTRA_EMOJIS,
+} from '../engines/reactions.engine.js';
+import type {
+  InboxMessageModel,
+  InboxMessageReactionModel,
+  InboxReactionCapabilities,
+} from '../types/inbox-models.js';
+import { CreateEl, type InboxDomListenerBag } from './dom-helpers.js';
+
+/** Options passed to {@link BuildMessageReactionsBar} and {@link BuildProviderQuickReactionButtons}. */
+export interface MessageReactionsBarOptions {
+  Document: Document;
+  Listeners: InboxDomListenerBag;
+  Message: InboxMessageModel;
+  Capabilities: InboxReactionCapabilities;
+  Reactions: ReadonlyArray<InboxMessageReactionModel>;
+  /** True when the "+ more" unrestricted emoji popover is open for this message. */
+  IsMorePickerOpen: boolean;
+  /** Inline error message shown directly beneath the reaction bar on provider rollback. */
+  InlineErrorMessage?: string | null;
+  /** Optional extra CSS class appended to the root reactions bar element. */
+  BarClassName?: string;
+  /** When false, renders existing reaction pills + error notice only (used when quick picker lives in a hover toolbar). */
+  ShowQuickPicker?: boolean;
+  OnToggleReaction: (
+    message: InboxMessageModel,
+    reactionType: string,
+    emoji: string,
+    action: 'add' | 'remove',
+  ) => void;
+  OnToggleMorePicker: (messageID: string) => void;
+  OnDismissError: (messageID: string) => void;
+}
+
+/**
+ * Resolve the reaction type token to send for a clicked picker emoji, matching any existing
+ * persisted bucket so pill test IDs and server reconciliation stay consistent.
+ */
+function resolveReactionTypeForEmoji(
+  emoji: string,
+  existing: InboxMessageReactionModel | undefined,
+): string {
+  if (existing?.ReactionType?.trim()) {
+    return existing.ReactionType.trim();
+  }
+  return DeriveCanonicalReactionType(emoji) || emoji;
+}
+
+/**
+ * Append provider-scoped quick reaction buttons (and optional unrestricted "+" popover)
+ * to a target container element. Renders ONLY `Capabilities.AllowedEmojis` when restricted.
+ */
+export function AppendProviderQuickReactionButtons(
+  container: HTMLElement,
+  options: {
+    Document: Document;
+    Listeners: InboxDomListenerBag;
+    Message: InboxMessageModel;
+    Capabilities: InboxReactionCapabilities;
+    Reactions: ReadonlyArray<InboxMessageReactionModel>;
+    IsMorePickerOpen: boolean;
+    ButtonClassName: string;
+    OnToggleReaction: MessageReactionsBarOptions['OnToggleReaction'];
+    OnToggleMorePicker: (messageID: string) => void;
+  },
+): void {
+  const { Document: doc, Message: message, Capabilities: caps, Reactions: reactions } = options;
+  if (!caps.Supported || message.IsDraft) {
+    return;
+  }
+
+  const pickerEmojis = ResolveReactionPickerEmojis(caps);
+  const canRemove = caps.SupportsRemove !== false;
+
+  for (const emoji of pickerEmojis) {
+    const existing = reactions.find((r) => ReactionEmojisEqual(r.Emoji, emoji));
+    const reactionType = resolveReactionTypeForEmoji(emoji, existing);
+    const label = GetReactionEmojiLabel(emoji);
+    const alreadyMine = Boolean(existing?.ReactedByMe);
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.className = options.ButtonClassName;
+    btn.textContent = emoji;
+    btn.dataset['emoji'] = emoji;
+    btn.dataset['reacted'] = String(alreadyMine);
+    btn.dataset['testid'] = `inbox-quick-react-${message.ID}-${reactionType}`;
+    btn.setAttribute('aria-pressed', String(alreadyMine));
+
+    if (alreadyMine && !canRemove) {
+      btn.disabled = true;
+      btn.title = `${label} (cannot remove on this provider)`;
+      btn.setAttribute('aria-label', btn.title);
+    } else {
+      const hint = caps.MaxPerMessagePerUser === 1 && !alreadyMine ? ' (replaces current reaction)' : '';
+      btn.title = alreadyMine ? `Remove ${label}` : `React with ${label}${hint}`;
+      btn.setAttribute('aria-label', btn.title);
+      options.Listeners.Add(btn, 'click', (evt) => {
+        evt.stopPropagation();
+        options.OnToggleReaction(message, reactionType, emoji, alreadyMine ? 'remove' : 'add');
+      });
+    }
+    container.appendChild(btn);
+  }
+
+  // Unrestricted providers (AllowedEmojis === null, e.g. Slack / MJ Collaboration) get an expanded standard emoji popover.
+  // Restricted providers (e.g. M365 Outlook Email's 6 emojis or Teams's 6 emojis) NEVER render extra dead emojis.
+  if (caps.AllowedEmojis === null) {
+    const moreWrap = CreateEl(doc, 'div', 'mj-inbox-reaction-more-wrap');
+    const moreBtn = doc.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = `${options.ButtonClassName} mj-inbox-reaction-more-btn`;
+    moreBtn.title = 'More reactions';
+    moreBtn.setAttribute('aria-label', 'More reactions');
+    moreBtn.setAttribute('aria-expanded', String(options.IsMorePickerOpen));
+    moreBtn.setAttribute('aria-haspopup', 'true');
+    moreBtn.dataset['testid'] = `inbox-reaction-more-btn-${message.ID}`;
+    const icon = CreateEl(doc, 'i', 'fa-regular fa-face-smile');
+    icon.setAttribute('aria-hidden', 'true');
+    moreBtn.appendChild(icon);
+    options.Listeners.Add(moreBtn, 'click', (evt) => {
+      evt.stopPropagation();
+      options.OnToggleMorePicker(message.ID);
+    });
+    moreWrap.appendChild(moreBtn);
+
+    if (options.IsMorePickerOpen) {
+      const popover = CreateEl(doc, 'div', 'mj-inbox-reaction-more-popover');
+      popover.setAttribute('role', 'group');
+      popover.setAttribute('aria-label', 'More emoji reactions');
+      popover.dataset['testid'] = `inbox-reaction-more-popover-${message.ID}`;
+      for (const extraEmoji of UNRESTRICTED_PICKER_EXTRA_EMOJIS) {
+        const existing = reactions.find((r) => ReactionEmojisEqual(r.Emoji, extraEmoji));
+        const reactionType = resolveReactionTypeForEmoji(extraEmoji, existing);
+        const label = GetReactionEmojiLabel(extraEmoji);
+        const alreadyMine = Boolean(existing?.ReactedByMe);
+        const eBtn = doc.createElement('button');
+        eBtn.type = 'button';
+        eBtn.className = 'mj-inbox-quick-react-btn';
+        eBtn.textContent = extraEmoji;
+        eBtn.dataset['emoji'] = extraEmoji;
+        eBtn.dataset['reacted'] = String(alreadyMine);
+        eBtn.dataset['testid'] = `inbox-more-react-${message.ID}-${reactionType}`;
+        eBtn.title = alreadyMine ? `Remove ${label}` : `React with ${label}`;
+        eBtn.setAttribute('aria-label', eBtn.title);
+        options.Listeners.Add(eBtn, 'click', (evt) => {
+          evt.stopPropagation();
+          options.OnToggleReaction(message, reactionType, extraEmoji, alreadyMine ? 'remove' : 'add');
+        });
+        popover.appendChild(eBtn);
+      }
+      moreWrap.appendChild(popover);
+      options.Listeners.Add(doc, 'click', (evt) => {
+        const target = evt.target as Node | null;
+        if (target && !moreWrap.contains(target)) {
+          options.OnToggleMorePicker(message.ID);
+        }
+      });
+      options.Listeners.Add(doc, 'keydown', (evt) => {
+        if ((evt as KeyboardEvent).key === 'Escape') {
+          options.OnToggleMorePicker(message.ID);
+        }
+      });
+    }
+    container.appendChild(moreWrap);
+  }
+}
+
+/**
+ * Build the complete message reactions footer (existing reaction pills, provider-scoped quick
+ * reaction picker when `ShowQuickPicker !== false`, and inline dismissible error notice on failure).
+ * Returns `null` when reactions are unsupported and no historic reactions or error exist.
+ */
+export function BuildMessageReactionsBar(options: MessageReactionsBarOptions): HTMLElement | null {
+  const { Document: doc, Message: message, Capabilities: caps } = options;
+  const canReact = Boolean(caps.Supported) && !message.IsDraft;
+  const canRemove = caps.SupportsRemove !== false;
+  const reactions = options.Reactions.filter((r) => r.Count > 0);
+  const showQuickPicker = options.ShowQuickPicker !== false && canReact;
+  const errorText = options.InlineErrorMessage?.trim() || null;
+
+  if (!showQuickPicker && reactions.length === 0 && !errorText) {
+    return null;
+  }
+
+  const wrapper = CreateEl(
+    doc,
+    'div',
+    options.BarClassName ? `mj-inbox-reactions-wrap ${options.BarClassName}` : 'mj-inbox-reactions-wrap',
+  );
+
+  if (showQuickPicker || reactions.length > 0) {
+    const bar = CreateEl(doc, 'div', 'mj-inbox-reactions-bar');
+    bar.dataset['testid'] = `inbox-msg-reactions-${message.ID}`;
+    if (options.IsMorePickerOpen) {
+      bar.dataset['pickerOpen'] = 'true';
+    }
+
+    for (const r of reactions) {
+      const pill = doc.createElement('button');
+      pill.type = 'button';
+      pill.className = 'mj-inbox-reaction-pill';
+      pill.dataset['reacted'] = String(Boolean(r.ReactedByMe));
+      pill.dataset['reactionType'] = r.ReactionType;
+      pill.dataset['emoji'] = r.Emoji;
+      pill.dataset['testid'] = `inbox-reaction-pill-${message.ID}-${r.ReactionType}`;
+      pill.setAttribute('aria-pressed', String(Boolean(r.ReactedByMe)));
+      const names = r.Users.map((u) => u.Name).filter(Boolean);
+      const tooltipBase = names.length > 0 ? names.join(', ') : GetReactionEmojiLabel(r.Emoji);
+      const blockedRemove = Boolean(r.ReactedByMe) && !canRemove;
+      pill.title = blockedRemove ? `${tooltipBase} (cannot remove on this provider)` : tooltipBase;
+      pill.append(
+        CreateEl(doc, 'span', 'mj-inbox-reaction-emoji', r.Emoji),
+        CreateEl(doc, 'span', 'mj-inbox-reaction-count', String(r.Count)),
+      );
+      if (canReact && !blockedRemove) {
+        options.Listeners.Add(pill, 'click', (evt) => {
+          evt.stopPropagation();
+          options.OnToggleReaction(message, r.ReactionType, r.Emoji, r.ReactedByMe ? 'remove' : 'add');
+        });
+      } else {
+        pill.disabled = true;
+      }
+      bar.appendChild(pill);
+    }
+
+    if (showQuickPicker) {
+      const picker = CreateEl(doc, 'div', 'mj-inbox-quick-react-picker');
+      picker.dataset['testid'] = `inbox-msg-quick-react-${message.ID}`;
+      picker.dataset['restricted'] = String(caps.AllowedEmojis !== null);
+      if (options.IsMorePickerOpen) {
+        picker.dataset['open'] = 'true';
+      }
+      picker.setAttribute('role', 'group');
+      picker.setAttribute('aria-label', 'Quick reactions');
+
+      AppendProviderQuickReactionButtons(picker, {
+        Document: doc,
+        Listeners: options.Listeners,
+        Message: message,
+        Capabilities: caps,
+        Reactions: reactions,
+        IsMorePickerOpen: options.IsMorePickerOpen,
+        ButtonClassName: 'mj-inbox-quick-react-btn',
+        OnToggleReaction: options.OnToggleReaction,
+        OnToggleMorePicker: options.OnToggleMorePicker,
+      });
+      bar.appendChild(picker);
+    }
+
+    wrapper.appendChild(bar);
+  }
+
+  if (errorText) {
+    const notice = CreateEl(doc, 'div', 'mj-inbox-reaction-error');
+    notice.setAttribute('role', 'alert');
+    notice.dataset['testid'] = `inbox-reaction-error-${message.ID}`;
+    const icon = CreateEl(doc, 'i', 'fa-solid fa-circle-exclamation');
+    icon.setAttribute('aria-hidden', 'true');
+    const textSpan = CreateEl(doc, 'span', 'mj-inbox-reaction-error-text', errorText);
+    const dismissBtn = doc.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'mj-inbox-reaction-error-dismiss';
+    dismissBtn.setAttribute('aria-label', 'Dismiss reaction error');
+    dismissBtn.dataset['testid'] = `inbox-reaction-error-dismiss-${message.ID}`;
+    const closeIcon = CreateEl(doc, 'i', 'fa-solid fa-xmark');
+    closeIcon.setAttribute('aria-hidden', 'true');
+    dismissBtn.appendChild(closeIcon);
+    options.Listeners.Add(dismissBtn, 'click', (evt) => {
+      evt.stopPropagation();
+      options.OnDismissError(message.ID);
+    });
+    notice.append(icon, textSpan, dismissBtn);
+    wrapper.appendChild(notice);
+  }
+
+  return wrapper;
+}

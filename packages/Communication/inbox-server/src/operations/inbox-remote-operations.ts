@@ -158,10 +158,31 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxListChannelsOutput> {
-    const data = await getSharedInboxService().ListChannels(provider, user, Boolean(input.IncludeInactive));
-    return {
+    const service = getSharedInboxService();
+    const data = await service.ListChannels(provider, user, Boolean(input.IncludeInactive));
+    const enrichedChannelTypes = data.ChannelTypes.map((c) => {
       // fls-guard: loaded as the caller; width follows its user
-      ChannelTypesJSON: JSON.stringify(data.ChannelTypes.map((c) => c.GetAll())),
+      const row = { ...c.GetAll() };
+      const liveReactionCaps = service.ResolveChannelTypeReactionCapabilities(c);
+      let parsedCaps: Record<string, unknown> = {};
+      if (typeof row['CapabilitiesJSON'] === 'string' && row['CapabilitiesJSON'].trim()) {
+        try {
+          const parsed: unknown = JSON.parse(row['CapabilitiesJSON']);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            parsedCaps = { ...(parsed as Record<string, unknown>) };
+          }
+        } catch {
+          parsedCaps = {};
+        }
+      }
+      parsedCaps['SupportsReactions'] = liveReactionCaps.Default.Supported;
+      parsedCaps['ReactionCapabilities'] = liveReactionCaps.Default;
+      parsedCaps['ReactionCapabilitiesByChannel'] = liveReactionCaps.ByChannel;
+      row['CapabilitiesJSON'] = JSON.stringify(parsedCaps);
+      return row;
+    });
+    return {
+      ChannelTypesJSON: JSON.stringify(enrichedChannelTypes),
       // fls-guard: loaded as the caller; width follows its user
       AccountsJSON: JSON.stringify(data.Accounts.map((a) => a.GetAll())),
       // fls-guard: loaded as the caller; width follows its user
@@ -208,7 +229,7 @@ export class InboxGetThreadServerOperation extends InboxGetThreadOperation {
     input: InboxGetThreadInput,
     provider: IMetadataProvider,
     user: UserInfo,
-  ): Promise<InboxGetThreadOutput & { FrontDoorContextJSON?: string }> {
+  ): Promise<InboxGetThreadOutput & { FrontDoorContextJSON?: string; ReactionCapabilitiesJSON?: string }> {
     // Return deterministic FrontDoorContext alongside the primary thread payload in one roundtrip (R2-L1).
     const res = await getSharedInboxService().GetThread(provider, user, input.ThreadID, undefined, { IncludeFrontDoorContext: true });
     if (!res.Thread) return { Found: false };
@@ -235,6 +256,9 @@ export class InboxGetThreadServerOperation extends InboxGetThreadOperation {
       ReanchoredLinksJSON: JSON.stringify(res.ReanchoredLinks),
       TagsJSON: JSON.stringify(res.Tags),
       AudienceHash: res.AudienceHash ?? undefined,
+      ...(res.ReactionCapabilities
+        ? { ReactionCapabilitiesJSON: JSON.stringify(res.ReactionCapabilities) }
+        : {}),
       ...(res.FrontDoorContext ? { FrontDoorContextJSON: JSON.stringify(res.FrontDoorContext) } : {}),
     };
   }

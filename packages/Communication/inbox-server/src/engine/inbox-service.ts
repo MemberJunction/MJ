@@ -31,7 +31,16 @@ import {
   type IMetadataProvider,
 } from '@memberjunction/core';
 import { CompareSlackTs } from '@memberjunction/communication-engine';
-import { RenderInboxMarkdownToSafeHtml } from '@memberjunction/inbox-core';
+import {
+  DeriveCanonicalReactionType,
+  NormalizeReactionEmoji,
+  ReactionEmojisEqual,
+  RenderInboxMarkdownToSafeHtml,
+  UNSUPPORTED_REACTION_CAPABILITIES,
+  ValidateReactionAgainstCapabilities,
+  type InboxChannelType,
+  type InboxReactionCapabilities,
+} from '@memberjunction/inbox-core';
 import {
   BOUND_APPROVAL_REQUEST_CONSUME_OPERATION,
   BOUND_APPROVAL_REQUEST_CREATE_OPERATION,
@@ -99,6 +108,7 @@ import {
   ClassifyProviderFailureKind,
   ClassifyRecipientsServerSide,
   ComputeMergedSourceTags,
+  DeriveSourceChannelKind,
   InboxChannelError,
   InboxChannelRegistry,
   IsUuidIdentifier,
@@ -446,6 +456,7 @@ export interface InboxThreadSummary {
   ChannelCategory?: MJInboxChannelTypeEntity['Category'];
   ChannelShape?: 'Mail' | 'Conversation' | 'Ticket';
   SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
+  ReactionCapabilities?: InboxReactionCapabilities;
 }
 
 /**
@@ -955,12 +966,14 @@ export function ApplyMessageReactionToggle(
   reactionTypeOrEmoji: string,
   action: 'add' | 'remove',
   actor: { UserID?: string | null; Name: string },
+  options?: { MaxPerMessagePerUser?: number },
 ): InboxMessageReaction[] {
-  const normalizedType = NormalizeReactionTypeForTeams(reactionTypeOrEmoji);
-  const emoji = MapTeamsReactionTypeToEmoji(normalizedType);
-  const typeLower = normalizedType.toLowerCase();
+  const emoji = NormalizeReactionEmoji(reactionTypeOrEmoji) || MapTeamsReactionTypeToEmoji(reactionTypeOrEmoji);
+  const canonicalType = DeriveCanonicalReactionType(emoji) || NormalizeReactionTypeForTeams(reactionTypeOrEmoji);
+  const typeLower = canonicalType.toLowerCase();
   const actorIdLower = (actor.UserID ?? '').trim().toLowerCase();
   const actorNameLower = actor.Name.trim().toLowerCase();
+  const singlePerUser = options?.MaxPerMessagePerUser === 1;
 
   const matchesActor = (u: { ID?: string; Name: string }): boolean =>
     (actorIdLower.length > 0 && (u.ID ?? '').trim().toLowerCase() === actorIdLower) ||
@@ -971,9 +984,21 @@ export function ApplyMessageReactionToggle(
 
   for (const item of existing) {
     const isTarget =
-      item.ReactionType.trim().toLowerCase() === typeLower || item.Emoji.trim() === emoji;
+      item.ReactionType.trim().toLowerCase() === typeLower || ReactionEmojisEqual(item.Emoji, emoji);
     if (!isTarget) {
-      next.push({ ...item, Users: item.Users.map((u) => ({ ...u })) });
+      if (action === 'add' && singlePerUser) {
+        const remainingUsers = item.Users.filter((u) => !matchesActor(u)).map((u) => ({ ...u }));
+        if (remainingUsers.length > 0) {
+          next.push({
+            ...item,
+            Count: remainingUsers.length,
+            Users: remainingUsers,
+            ReactedByMe: false,
+          });
+        }
+      } else {
+        next.push({ ...item, Users: item.Users.map((u) => ({ ...u })) });
+      }
       continue;
     }
     foundBucket = true;
@@ -985,7 +1010,7 @@ export function ApplyMessageReactionToggle(
       });
       next.push({
         Emoji: item.Emoji || emoji,
-        ReactionType: item.ReactionType || normalizedType,
+        ReactionType: item.ReactionType || canonicalType,
         Count: filteredUsers.length,
         Users: filteredUsers,
         ReactedByMe: true,
@@ -993,7 +1018,7 @@ export function ApplyMessageReactionToggle(
     } else if (filteredUsers.length > 0) {
       next.push({
         Emoji: item.Emoji || emoji,
-        ReactionType: item.ReactionType || normalizedType,
+        ReactionType: item.ReactionType || canonicalType,
         Count: filteredUsers.length,
         Users: filteredUsers,
         ReactedByMe: false,
@@ -1004,7 +1029,7 @@ export function ApplyMessageReactionToggle(
   if (!foundBucket && action === 'add') {
     next.push({
       Emoji: emoji,
-      ReactionType: normalizedType,
+      ReactionType: canonicalType,
       Count: 1,
       Users: [{ ...(actor.UserID ? { ID: actor.UserID } : {}), Name: actor.Name || 'You' }],
       ReactedByMe: true,
@@ -1379,9 +1404,57 @@ export class InboxService {
   }
 
   /**
+   * Resolve live reaction capabilities for a channel driver and channel type from the registered
+   * {@link BaseInboxChannelProvider}, failing closed if the driver is unregistered.
+   */
+  public ResolveReactionCapabilitiesForDriver(
+    driverClass: string | null | undefined,
+    channelType: InboxChannelType,
+  ): InboxReactionCapabilities {
+    if (!driverClass?.trim()) {
+      return { ...UNSUPPORTED_REACTION_CAPABILITIES };
+    }
+    try {
+      const driver = this.ChannelRegistry.ResolveDriver(driverClass);
+      return driver.GetReactionCapabilities(channelType);
+    } catch {
+      return { ...UNSUPPORTED_REACTION_CAPABILITIES };
+    }
+  }
+
+  /**
+   * Resolve a per-channel reaction capabilities map for a channel type row so multi-source
+   * drivers expose accurate capabilities for every virtual channel without UI guessing.
+   */
+  public ResolveChannelTypeReactionCapabilities(
+    channelType: Pick<MJInboxChannelTypeEntity, 'DriverClass' | 'Name'>,
+  ): {
+    Default: InboxReactionCapabilities;
+    ByChannel: Partial<Record<InboxChannelType, InboxReactionCapabilities>>;
+  } {
+    const defaultChannel = DeriveSourceChannelKind(channelType);
+    const defaultCaps = this.ResolveReactionCapabilitiesForDriver(channelType.DriverClass, defaultChannel);
+    const probeChannels: ReadonlyArray<InboxChannelType> = [
+      'Email',
+      'Shared Mailbox',
+      'Teams',
+      'Slack',
+      'Collaboration',
+      'Calendar',
+    ];
+    const byChannel: Partial<Record<InboxChannelType, InboxReactionCapabilities>> = {};
+    for (const kind of probeChannels) {
+      byChannel[kind] = this.ResolveReactionCapabilitiesForDriver(channelType.DriverClass, kind);
+    }
+    return { Default: defaultCaps, ByChannel: byChannel };
+  }
+
+  /**
    * Add or remove an emoji reaction on a persisted Inbox message (principal-scoped).
-   * Propagates to Microsoft Teams via Graph `setReaction` / `unsetReaction` for Teams accounts,
-   * and updates `MJ: Inbox Messages.MetadataJSON` cleanly with zero DB migration.
+   * Enforces account/thread ownership, validates the emoji server-side against the channel
+   * provider's `GetReactionCapabilities(channelType)` (failing closed for unsupported providers
+   * or disallowed emojis), propagates via the channel provider, and persists cleanly on
+   * `MJ: Inbox Messages.MetadataJSON`.
    */
   public async ToggleMessageReaction(
     provider: IMetadataProvider,
@@ -1446,6 +1519,22 @@ export class InboxService {
         ErrorMessage: 'Message thread is not accessible to caller.',
       };
     }
+    if (!UUIDsEqual(msg.AccountID, access.Thread.AccountID)) {
+      return {
+        Success: false,
+        MessageID: messageId,
+        Reactions: [],
+        ErrorMessage: 'Message account mismatch with accessible thread.',
+      };
+    }
+    if (msg.IsDraft) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        Reactions: parseReactionsFromMetadataJson(msg.MetadataJSON),
+        ErrorMessage: 'Cannot react to an unsent draft message.',
+      };
+    }
 
     const account = await this.loadAccount(provider, user, msg.AccountID);
     if (!account || !account.IsActive) {
@@ -1458,6 +1547,25 @@ export class InboxService {
 
     const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
     const driver = this.ChannelRegistry.ResolveDriver(channelType);
+    const resolvedChannelKind = ResolveSourceChannelKind({
+      MessageSourceChannelKind: msg.SourceChannelKind,
+      ThreadProviderID: access.Thread.ProviderThreadID,
+      ChannelType: channelType,
+    });
+
+    // Server-side fail-closed capability validation: reject unsupported providers, disallowed
+    // removals, and disallowed emojis BEFORE invoking the provider or mutating persisted metadata.
+    const reactionCaps = driver.GetReactionCapabilities(resolvedChannelKind);
+    const validation = ValidateReactionAgainstCapabilities(reactionCaps, reactionType, action);
+    if (validation.Valid === false) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        Reactions: parseReactionsFromMetadataJson(msg.MetadataJSON),
+        ErrorMessage: validation.ErrorMessage,
+      };
+    }
+
     const channelCtx = this.buildChannelContext(
       provider,
       user,
@@ -1469,8 +1577,9 @@ export class InboxService {
     const providerRes = await driver.ToggleReaction(channelCtx, {
       ThreadProviderID: access.Thread.ProviderThreadID,
       ProviderMessageID: msg.ProviderMessageID,
-      ReactionType: reactionType,
+      ReactionType: validation.CanonicalEmoji,
       Action: action,
+      ChannelType: resolvedChannelKind,
       MetadataJSON: msg.MetadataJSON,
     });
     if (!providerRes.Success) {
@@ -1483,10 +1592,16 @@ export class InboxService {
     }
 
     const currentReactions = parseReactionsFromMetadataJson(msg.MetadataJSON);
-    const updatedReactions = ApplyMessageReactionToggle(currentReactions, reactionType, action, {
-      UserID: user.ID,
-      Name: (user.Name ?? user.Email ?? 'You').trim(),
-    });
+    const updatedReactions = ApplyMessageReactionToggle(
+      currentReactions,
+      validation.CanonicalEmoji,
+      action,
+      {
+        UserID: user.ID,
+        Name: (user.Name ?? user.Email ?? 'You').trim(),
+      },
+      { MaxPerMessagePerUser: reactionCaps.MaxPerMessagePerUser },
+    );
     msg.MetadataJSON = MergeInboxMetadataJson(msg.MetadataJSON, { reactions: updatedReactions });
     const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
     if (!saved) {
@@ -4299,6 +4414,7 @@ export class InboxService {
     ReanchoredLinks: ReanchoredInboxLink[];
     Tags: string[];
     AudienceHash: string | null;
+    ReactionCapabilities?: InboxReactionCapabilities;
     FrontDoorContext?: InboxDeterministicFrontDoorContext | null;
     ErrorCode?: string;
     ErrorMessage?: string;
@@ -4516,6 +4632,16 @@ export class InboxService {
       preProjectionAnchoredLinkIds,
     );
 
+    const channelType = account ? await this.loadChannelType(provider, user, account.ChannelTypeID) : null;
+    const resolvedChannelKind = ResolveSourceChannelKind({
+      ThreadMessages: rawMessages,
+      ThreadProviderID: rawThread.ProviderThreadID,
+      ChannelType: channelType,
+    });
+    const reactionCapabilities = channelType
+      ? this.ResolveReactionCapabilitiesForDriver(channelType.DriverClass, resolvedChannelKind)
+      : { ...UNSUPPORTED_REACTION_CAPABILITIES };
+
     return {
       Thread: thread,
       Messages: messages,
@@ -4523,6 +4649,7 @@ export class InboxService {
       ReanchoredLinks: reanchoredLinks,
       Tags: tags,
       AudienceHash: audienceHash,
+      ReactionCapabilities: reactionCapabilities,
       FrontDoorContext: frontDoorContext,
     };
   }
@@ -12880,6 +13007,9 @@ export class InboxService {
             }
           : null,
       });
+      const reactionCapabilities = provenance
+        ? this.ResolveReactionCapabilitiesForDriver(provenance.ChannelDriverClass, sourceChannelKind)
+        : { ...UNSUPPORTED_REACTION_CAPABILITIES };
       return {
         ThreadID: thread.ID,
         SenderName: (primary?.SenderName ?? '').trim() || (primary?.SenderAddress ?? '').trim(),
@@ -12890,6 +13020,7 @@ export class InboxService {
         MentionsCurrentUser: mentionsUser,
         Tags: tagsByThread.Get(thread.ID) ?? [],
         SourceChannelKind: sourceChannelKind,
+        ReactionCapabilities: reactionCapabilities,
         ...(provenance
           ? {
               ChannelTypeID: provenance.ChannelTypeID,

@@ -2629,13 +2629,18 @@
     text-overflow: ellipsis;
   }
 
-  /* Message Emoji Reactions & Hover Quick-React Picker */
+  /* Message Emoji Reactions & Provider-Scoped Quick-React Picker */
+  .mj-inbox-reactions-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 10px;
+  }
   .mj-inbox-reactions-bar {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
-    margin-top: 10px;
     min-height: 26px;
   }
   .mj-inbox-reaction-pill {
@@ -2652,9 +2657,13 @@
     cursor: pointer;
     transition: background var(--mj-inbox-transition-ms) ease, border-color var(--mj-inbox-transition-ms) ease;
   }
-  .mj-inbox-reaction-pill:hover {
+  .mj-inbox-reaction-pill:hover:not(:disabled) {
     background: var(--mj-inbox-bg-hover);
     border-color: var(--mj-inbox-border-subtle);
+  }
+  .mj-inbox-reaction-pill:disabled {
+    cursor: default;
+    opacity: 0.78;
   }
   .mj-inbox-reaction-pill[data-reacted='true'] {
     background: var(--mj-inbox-accent-soft);
@@ -2679,13 +2688,15 @@
     transition: opacity var(--mj-inbox-transition-ms) ease;
   }
   .mj-inbox-msg-card:hover .mj-inbox-quick-react-picker,
-  .mj-inbox-msg-card:focus-within .mj-inbox-quick-react-picker {
+  .mj-inbox-msg-card:focus-within .mj-inbox-quick-react-picker,
+  .mj-inbox-quick-react-picker[data-open='true'] {
     opacity: 1;
     pointer-events: auto;
   }
   .mj-inbox-quick-react-btn {
     border: none;
     background: transparent;
+    color: var(--mj-inbox-text-primary);
     border-radius: 999px;
     width: 24px;
     height: 24px;
@@ -2696,9 +2707,74 @@
     cursor: pointer;
     padding: 0;
   }
-  .mj-inbox-quick-react-btn:hover {
+  .mj-inbox-quick-react-btn:hover:not(:disabled) {
     background: var(--mj-inbox-bg-hover);
     transform: scale(1.12);
+  }
+  .mj-inbox-quick-react-btn[data-reacted='true'] {
+    background: var(--mj-inbox-accent-soft);
+  }
+  .mj-inbox-quick-react-btn:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+  .mj-inbox-reaction-more-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+  .mj-inbox-reaction-more-btn {
+    color: var(--mj-inbox-text-muted);
+    font-size: 12px;
+  }
+  .mj-inbox-reaction-more-popover {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 0;
+    z-index: 30;
+    display: grid;
+    grid-template-columns: repeat(5, 28px);
+    gap: 2px;
+    padding: 6px;
+    border-radius: var(--mj-inbox-radius-md);
+    border: 1px solid var(--mj-inbox-border-hairline);
+    background: var(--mj-inbox-bg-elevated);
+    box-shadow: var(--mj-inbox-shadow-md);
+  }
+  .mj-inbox-reaction-error {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    align-self: flex-start;
+    max-width: 100%;
+    padding: 4px 8px;
+    border-radius: var(--mj-inbox-radius-sm);
+    border: 1px solid var(--mj-inbox-danger-border);
+    background: var(--mj-inbox-danger-soft);
+    color: var(--mj-inbox-danger);
+    font-size: 11.5px;
+    line-height: 1.35;
+  }
+  .mj-inbox-reaction-error-text {
+    min-width: 0;
+    word-break: break-word;
+  }
+  .mj-inbox-reaction-error-dismiss {
+    border: none;
+    background: transparent;
+    color: var(--mj-inbox-danger);
+    width: 18px;
+    height: 18px;
+    border-radius: var(--mj-inbox-radius-sm);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    padding: 0;
+  }
+  .mj-inbox-reaction-error-dismiss:hover {
+    background: var(--mj-inbox-bg-hover);
   }
 
   /* Rule Triage Source Chip (non-AI deterministic rule) */

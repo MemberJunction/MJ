@@ -216,6 +216,14 @@ export function ComputeInboxThreadSummaryFingerprint(thread: InboxThreadModel): 
     normalizeIdKey(thread.TriagePromptRunID),
     thread.TriageProvenance ? hashTextPayload(JSON.stringify(thread.TriageProvenance)) : '',
     Boolean(thread.SupportsReactions),
+    thread.ReactionCapabilities
+      ? [
+          thread.ReactionCapabilities.Supported,
+          thread.ReactionCapabilities.AllowedEmojis ?? null,
+          thread.ReactionCapabilities.SupportsRemove ?? true,
+          thread.ReactionCapabilities.MaxPerMessagePerUser ?? null,
+        ]
+      : null,
     thread.PromotionState ?? 'None',
     Boolean(thread.IsHydrated),
     thread.HydrationError ?? '',
