@@ -4348,7 +4348,7 @@ export class SpreadsheetEngine {
 
         // Protect existing stable macros, including IDs that happen to look like A1
         // references. A bare @ before an Excel reference is implicit intersection.
-        masked = masked.replace(/@(?:SHEET_)?(?:CELL|RANGE|COLS|ROWS)\([^()]*\)/g, emitStableToken);
+        masked = masked.replace(/@(?:SHEET_)?(?:CELL|RANGE|COLS|ROWS)\([^()]*\)/g, (tok) => emitStableToken(tok));
 
         // 2a. Translate or mask cross-sheet A1 cell and rectangular range references ('FY24 Q1'!B2, Two!A1:C5)
         const sheetQuotes: string[] = [];
@@ -14125,7 +14125,7 @@ export class SpreadsheetEngine {
                     LiveOrigin: { TableID: table.TableID, Column: column, Row: r, Defaults: defaults }
                 };
                 if (r >= 0 && calc) {
-                    const expanded = calc.FormulaTemplate.replace(/\{ROW\}/gi, String(row)).trim();
+                    const expanded = calc.FormulaTemplate.replace(/\{ROW\}/gi, () => String(row)).trim();
                     cell.Formula = expanded.startsWith('=') ? expanded : '=' + expanded;
                     cell.FormulaStable = this.CompileFormulaToStableIds(sheet, cell.Formula, workbook);
                 } else {
