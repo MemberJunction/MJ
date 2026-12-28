@@ -69,6 +69,8 @@ minimumReleaseAgeExclude:
   - compression@1.8.2
   # Renovate security update: baseline-browser-mapping@2.11.0
   - baseline-browser-mapping@2.11.0
+  # Renovate security update: axios@1.22.0
+  - axios@1.22.0
 
 packages:
   - 'packages/*'
