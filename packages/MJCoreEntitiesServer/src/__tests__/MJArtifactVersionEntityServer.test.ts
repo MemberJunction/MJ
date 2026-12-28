@@ -2928,6 +2928,61 @@ describe('MJArtifactVersionEntityServer — Video Production transaction rollbac
         expect(await ent.Save()).toBe(false);
         expect(h3RolledBack).toBe(true);
         expect(h3LinkSaves).toBe(0);
+
+        // R13-H1: Lowercase caller ArtifactID/FileID with UPPERCASE database return row (SQL Server
+        // casing) + DB-default ContentMode='Text' MUST NOT trigger a false concurrent-mutation rollback!
+        const lowerArtifactId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+        const upperArtifactId = lowerArtifactId.toUpperCase();
+        const lowerFileId = '11111111-aaaa-4bbb-8ccc-222222222222';
+        const upperFileId = lowerFileId.toUpperCase();
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            ArtifactID: lowerArtifactId,
+            CanRead: true,
+            CanEdit: true,
+            CanShare: true,
+            CanDelete: true,
+            Source: 'Owner',
+            Reason: 'Artifact owner',
+        });
+        vi.spyOn(provider, 'RunView').mockImplementation(async (p) => ({
+            Success: true,
+            Results:
+                p.EntityName === 'MJ: Files'
+                    ? [{ ID: upperFileId }]
+                    : p.EntityName === 'MJ: Artifacts'
+                      ? [{ Type: 'Video Production' }]
+                      : [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+        }));
+        vi.mocked(provider.Save).mockImplementationOnce(async (e: BaseEntity) => {
+            const v = e as MJArtifactVersionEntityServer;
+            return {
+                ID: v.ID,
+                ArtifactID: upperArtifactId,
+                VersionNumber: v.VersionNumber,
+                Content: v.Content,
+                Configuration: v.Configuration,
+                ContentMode: 'Text',
+                FileID: upperFileId,
+                ContentHash: v.ContentHash,
+                ContentSizeBytes: v.ContentSizeBytes,
+            };
+        });
+        const casingEnt = new MJArtifactVersionEntityServer(versionMeta);
+        Object.defineProperty(casingEnt, 'ProviderToUse', { value: provider, configurable: true });
+        casingEnt.ContextCurrentUser = owner;
+        casingEnt.NewRecord();
+        casingEnt.ID = '99999999-aaaa-4bbb-8ccc-888888888888';
+        casingEnt.ArtifactID = lowerArtifactId;
+        casingEnt.VersionNumber = 1;
+        casingEnt.FileID = lowerFileId;
+        casingEnt.Content = JSON.stringify({ Output: { PosterFileID: lowerFileId } });
+        vi.spyOn(casingEnt, 'Validate').mockReturnValue({ Success: true, Errors: [] });
+        expect(await casingEnt.Save()).toBe(true);
+        expect(casingEnt.ArtifactID).toBe(upperArtifactId);
     });
 
     it('validates persisted before-image and parent artifact BEFORE cascading deletes on version Delete() (Round 3 H2 + M1)', async () => {

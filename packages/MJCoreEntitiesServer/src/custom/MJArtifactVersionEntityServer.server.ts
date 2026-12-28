@@ -1232,19 +1232,29 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     capturedUpdatedByUserId: undefined,
                     failedEarly: true,
                 });
-                const hasMutatedBeforePersistence = (expectedConfig: string | null): boolean =>
-                    this.ArtifactID !== preparedArtifactId ||
+                const sameOptionalUuid = (a: string | null | undefined, b: string | null | undefined): boolean => {
+                    const aTrim = typeof a === 'string' ? a.trim() : '';
+                    const bTrim = typeof b === 'string' ? b.trim() : '';
+                    if (!aTrim && !bTrim) {
+                        return true;
+                    }
+                    if (IsValidUUID(aTrim) && IsValidUUID(bTrim)) {
+                        return UUIDsEqual(aTrim, bTrim);
+                    }
+                    return (a ?? null) === (b ?? null);
+                };
+                const normalizedMode = (val: string | null | undefined): string =>
+                    typeof val === 'string' && val.trim().length > 0 ? val.trim() : 'Text';
+                const hasMutatedCoreFields = (): boolean =>
+                    !sameOptionalUuid(this.ArtifactID, preparedArtifactId) ||
                     this.safeReadStringProp('Content') !== preparedContentAtHash ||
-                    this.safeReadStringProp('FileID') !== preparedFileIdAtHash ||
-                    this.safeReadStringProp('ContentMode') !== preparedContentModeAtHash ||
+                    !sameOptionalUuid(this.safeReadStringProp('FileID'), preparedFileIdAtHash) ||
+                    normalizedMode(this.safeReadStringProp('ContentMode')) !== normalizedMode(preparedContentModeAtHash);
+                const hasMutatedBeforePersistence = (expectedConfig: string | null): boolean =>
+                    hasMutatedCoreFields() ||
                     this.safeReadStringProp('Configuration') !== expectedConfig;
 
-                if (
-                    this.ArtifactID !== preparedArtifactId ||
-                    this.safeReadStringProp('Content') !== preparedContentAtHash ||
-                    this.safeReadStringProp('FileID') !== preparedFileIdAtHash ||
-                    this.safeReadStringProp('ContentMode') !== preparedContentModeAtHash
-                ) {
+                if (hasMutatedCoreFields()) {
                     this.recordPermissionFailure(
                         saveType,
                         'Concurrent entity mutation detected during Save() preparation; aborting Save to prevent inconsistent content, hash, configuration, and file links.',
@@ -1273,12 +1283,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                         );
                         return buildEarlyFailure();
                     }
-                    if (
-                        this.ArtifactID !== preparedArtifactId ||
-                        this.safeReadStringProp('Content') !== preparedContentAtHash ||
-                        this.safeReadStringProp('FileID') !== preparedFileIdAtHash ||
-                        this.safeReadStringProp('ContentMode') !== preparedContentModeAtHash
-                    ) {
+                    if (hasMutatedCoreFields()) {
                         this.recordPermissionFailure(
                             saveType,
                             'Concurrent entity mutation detected during Save() preparation; aborting Save to prevent inconsistent content, hash, configuration, and file links.',
@@ -1396,10 +1401,16 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                         queuedVersionTxItem = newlyQueuedForEntity.at(-1);
                     }
 
-                    // R12-H3: If mutable entity fields diverged during super.Save() (e.g. a
-                    // concurrent mutation slipped in before SQL serialization and was persisted),
-                    // roll back immediately instead of reconciling/emitting against a different snapshot.
-                    if (saveResult && !isCompleteGroupedReversal && hasMutatedBeforePersistence(capturedConfiguration)) {
+                    // R12-H3 + R13-H1: Only run the post-Save rollback guard when an owned DB
+                    // transaction or TransactionGroup can actually roll back (never claim rollback
+                    // after a standalone non-Video-Production commit), and compare UUID columns
+                    // case-insensitively via UUIDsEqual so SQL Server/PG casing never false-triggers.
+                    if (
+                        saveResult &&
+                        !isCompleteGroupedReversal &&
+                        (ownVideoTx || group) &&
+                        hasMutatedBeforePersistence(capturedConfiguration)
+                    ) {
                         if (ownVideoTx) {
                             await ownVideoTx.Rollback();
                             this.RestoreSaveRollbackSnapshot(preSaveSnapshot);

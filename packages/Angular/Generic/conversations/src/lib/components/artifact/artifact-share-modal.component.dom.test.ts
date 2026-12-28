@@ -1218,5 +1218,46 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     await revokePromise;
     await flushMicrotasks();
     expect(f.componentInstance.GuestLinks).toHaveLength(0);
+
+    // R13-M1: Clicking Cancel AFTER grantPermission / updatePermission has already been sent to the
+    // server MUST still reload the access list and emit Saved once the write succeeds so committed
+    // rights are never hidden from the UI!
+    let resolveInFlightGrant!: (v: { ID: string }) => void;
+    permissionServiceMock.grantPermission.mockImplementationOnce(
+      () =>
+        new Promise<{ ID: string }>((r) => {
+          resolveInFlightGrant = r;
+        }),
+    );
+    const savedSpy = vi.fn();
+    f.componentInstance.Saved.subscribe(savedSpy);
+    const loadsBeforeInFlightAdd = permissionServiceMock.loadPermissions.mock.calls.length;
+    f.componentInstance.OnUserSelected(user1);
+    const inFlightAdd = f.componentInstance.OnAddUser();
+    await flushMicrotasks();
+    // User cancels AFTER grantPermission was already dispatched, and selects user2:
+    f.componentInstance.OnClearSelection();
+    f.componentInstance.OnUserSelected(user2);
+    resolveInFlightGrant({ ID: 'perm-committed-after-cancel' });
+    await inFlightAdd;
+    expect(permissionServiceMock.loadPermissions.mock.calls.length).toBeGreaterThan(loadsBeforeInFlightAdd);
+    expect(savedSpy).toHaveBeenCalledTimes(1);
+    expect(f.componentInstance.SelectedUser?.id).toBe(user2.id);
+
+    let resolveInFlightEdit!: (v: boolean) => void;
+    permissionServiceMock.updatePermission.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((r) => {
+          resolveInFlightEdit = r;
+        }),
+    );
+    const loadsBeforeInFlightEdit = permissionServiceMock.loadPermissions.mock.calls.length;
+    const inFlightEdit = f.componentInstance.OnSavePermission(f.componentInstance.Permissions[0]);
+    await flushMicrotasks();
+    f.componentInstance.OnCancelEdit(f.componentInstance.Permissions[0]);
+    resolveInFlightEdit(true);
+    await inFlightEdit;
+    expect(permissionServiceMock.loadPermissions.mock.calls.length).toBeGreaterThan(loadsBeforeInFlightEdit);
+    expect(savedSpy).toHaveBeenCalledTimes(2);
   });
 });

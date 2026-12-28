@@ -1517,9 +1517,12 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
                 provider,
                 () => this.isActiveMutationContext(token, artifact.ID, provider, contextScope, isAddStillActive),
             );
-            if (granted === null || !this.isActiveMutationContext(token, artifact.ID, provider, contextScope, isAddStillActive)) return;
+            if (granted === null) return;
 
-            if (!this.isCurrentLoad(token, artifact.ID, contextScope)) return;
+            // R13-M1: Once the grant has persisted on the server, ALWAYS reload the access list
+            // and emit Saved when the modal is still open on the same artifact/scope, even if the
+            // user clicked Cancel after the write was already sent (so granted access is never hidden).
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope) || !this.IsOpen) return;
             await this.loadPermissions(token, artifact, provider, currentUser, contextScope);
             // Revalidate after final reload so switching artifacts/closing mid-reload never emits Saved (M3).
             if (!this.isCurrentLoad(token, artifact.ID, contextScope) || !this.IsOpen) return;
@@ -1657,11 +1660,15 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
                 () => this.isActiveMutationContext(token, artifact.ID, provider, contextScope, isEditStillActive),
             );
 
-            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope, isEditStillActive)) return;
             if (!updated) {
-                MJNotificationService.Instance.CreateSimpleNotification('Failed to update permissions. Please try again.', 'error', 5000);
+                if (this.isActiveMutationContext(token, artifact.ID, provider, contextScope, isEditStillActive)) {
+                    MJNotificationService.Instance.CreateSimpleNotification('Failed to update permissions. Please try again.', 'error', 5000);
+                }
                 return;
             }
+            // R13-M1: Once the update persisted on the server, ALWAYS reload and emit Saved while
+            // on the same artifact/scope so cancelled-in-flight edits never display stale rights.
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope) || !this.IsOpen) return;
             await this.loadPermissions(token, artifact, provider, currentUser, contextScope);
             if (!this.isCurrentLoad(token, artifact.ID, contextScope) || !this.IsOpen) return;
             this.Saved.emit();
@@ -1715,11 +1722,13 @@ export class ArtifactShareModalComponent implements OnInit, DoCheck, OnDestroy {
                 artifact.ID,
                 () => this.isActiveMutationContext(token, artifact.ID, provider, contextScope, isRevokeStillActive),
             );
-            if (!this.isActiveMutationContext(token, artifact.ID, provider, contextScope, isRevokeStillActive)) return;
             if (!revoked) {
-                MJNotificationService.Instance.CreateSimpleNotification('Failed to revoke permission. Please try again.', 'error', 5000);
+                if (this.isActiveMutationContext(token, artifact.ID, provider, contextScope, isRevokeStillActive)) {
+                    MJNotificationService.Instance.CreateSimpleNotification('Failed to revoke permission. Please try again.', 'error', 5000);
+                }
                 return;
             }
+            if (!this.isCurrentLoad(token, artifact.ID, contextScope) || !this.IsOpen) return;
             await this.loadPermissions(token, artifact, provider, currentUser, contextScope);
             if (!this.isCurrentLoad(token, artifact.ID, contextScope) || !this.IsOpen) return;
             this.Saved.emit();
