@@ -1425,6 +1425,28 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
             cDate.SetDocument(queuedUndo!, { PreserveHistory: true });
             expect(cDate.CanRedo).toBe(true);
 
+            // Custom toJSON() class metadata retains Redo when host acknowledges Undo with original document
+            class CustomTimestamp {
+                public constructor(public readonly Iso: string) {}
+                public toJSON(): string {
+                    return this.Iso;
+                }
+            }
+            const tsOrig: DiagramDocument = {
+                ...createFixtureDocument(),
+                Title: 'Original',
+                Metadata: { ts: new CustomTimestamp('2026-03-10T00:00:00.000Z') },
+            };
+            const tsEdited: DiagramDocument = {
+                ...tsOrig,
+                Title: 'Edited',
+            };
+            cDate.SetDocument(tsOrig, { PreserveHistory: false });
+            cDate.SetDocument(tsEdited, { PreserveHistory: true });
+            expect(cDate.Undo()).toBe(true);
+            cDate.SetDocument(tsOrig, { PreserveHistory: true });
+            expect(cDate.CanRedo).toBe(true);
+
             // Same-ID document with Direction:'horizontal' but different node layout does NOT accept pending explicit AutoLayout('horizontal')
             cDate.AutoLayout('horizontal');
             const sameIdDifferentLayout: DiagramDocument = {

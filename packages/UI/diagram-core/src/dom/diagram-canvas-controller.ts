@@ -1647,8 +1647,9 @@ function serializeDiagramDocumentForHistory(doc: DiagramDocument): string {
                 Kind: g.Kind === 'swimlane' ? 'swimlane' : 'group',
             })),
         };
-        // Normalize JSON values (e.g. Date via toJSON()) before canonical key sorting
-        const jsonNormalized: unknown = JSON.parse(JSON.stringify(normalized));
+        // Clone via the same pipeline as DiagramDocumentStore before JSON normalization
+        // so custom prototype methods (e.g. class toJSON()) and Date values match stored snapshots identically.
+        const jsonNormalized: unknown = JSON.parse(JSON.stringify(CloneDiagramValue(normalized)));
         return JSON.stringify(canonicalizeJsonValue(jsonNormalized));
     } catch {
         return '';
