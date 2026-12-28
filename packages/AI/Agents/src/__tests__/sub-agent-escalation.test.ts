@@ -666,7 +666,7 @@ describe('VS-CON-4: Propagated child Chat request creation and open consult relo
         vi.clearAllMocks();
     });
 
-    it('propagated child Chat at root under a Consult pairing (bound exceeded) raises one request; with no Consult (null / Success / Failed) none; at depth 1 none; under an audience none', async () => {
+    it('propagated child Chat at root raises one request under Consult (bound exceeded) and under null (default propagate); with Success/Failed remapping none; at depth 1 none; under an audience none', async () => {
         const makeTwoTurnSubAgentScript = () => [
             (_p: AIPromptParams, idx: number) =>
                 llmEnvelope({
@@ -710,22 +710,45 @@ describe('VS-CON-4: Propagated child Chat request creation and open consult relo
         expect(harness.requests[0].Request).toBe('Which target platform: YouTube or TikTok?');
         expect(harness.requests[0].OriginatingAgentRunID).toBe(rootResult.agentRun.ID);
 
-        // 2. With no Consult (null / 'Success' / 'Failed') at root: raises 0 requests
-        for (const nonConsultOption of [null, 'Success', 'Failed'] as const) {
+        // 2a. Root agent (_depth === 0) with ChatHandlingOption = null (default propagate): raises 1 request (#6710)
+        harness = new EscalationLoopHarness();
+        harness.agent.ChatHandlingOption = null;
+        const propagateChild = registerChildSubAgent();
+        harness.executeSubAgentHandler = async () =>
+            makeSubAgentChatResult({
+                runId: 'bbbbbbbb-2222-4000-8000-000000000010',
+                agentId: propagateChild.ID,
+                agentName: propagateChild.Name,
+                message: 'Default-propagate child question?',
+            });
+
+        const { agent: propagateAgent, flushSteps: flushPropagate } = makeAgent(makeTwoTurnSubAgentScript());
+        const propagateResult = await propagateAgent.Execute(makeParams());
+        await flushPropagate();
+        expect(propagateResult.success).toBe(true);
+        expect(propagateResult.agentRun.FinalStep).toBe('Chat');
+        expect(propagateResult.agentRun.Status).toBe('AwaitingFeedback');
+        expect(harness.requests).toHaveLength(1);
+        expect(harness.requests[0].IsSaved).toBe(true);
+        expect(harness.requests[0].Request).toBe('Default-propagate child question?');
+        expect(harness.requests[0].OriginatingAgentRunID).toBe(propagateResult.agentRun.ID);
+
+        // 2b. With 'Success' / 'Failed' remapping at root (validatedStep.step !== 'Chat'): raises 0 requests
+        for (const remapOption of ['Success', 'Failed'] as const) {
             harness = new EscalationLoopHarness();
-            harness.agent.ChatHandlingOption = nonConsultOption;
-            const nonConsultChild = registerChildSubAgent();
+            harness.agent.ChatHandlingOption = remapOption;
+            const remapChild = registerChildSubAgent();
             harness.executeSubAgentHandler = async () =>
                 makeSubAgentChatResult({
-                    runId: 'bbbbbbbb-2222-4000-8000-000000000010',
-                    agentId: nonConsultChild.ID,
-                    agentName: nonConsultChild.Name,
-                    message: 'Non-consult child question?',
+                    runId: 'bbbbbbbb-2222-4000-8000-000000000011',
+                    agentId: remapChild.ID,
+                    agentName: remapChild.Name,
+                    message: 'Remapped child question?',
                 });
 
-            const { agent: nonConsultAgent, flushSteps: flushNonConsult } = makeAgent(makeTwoTurnSubAgentScript());
-            await nonConsultAgent.Execute(makeParams());
-            await flushNonConsult();
+            const { agent: remapAgent, flushSteps: flushRemap } = makeAgent(makeTwoTurnSubAgentScript());
+            await remapAgent.Execute(makeParams());
+            await flushRemap();
             expect(harness.requests).toHaveLength(0);
         }
 
