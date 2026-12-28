@@ -249,6 +249,9 @@ async function publishCountingTransactions(user: UserInfo, topicName: string, re
  * because SQL Server ends the transaction that did the least work. The test always rolls back, so the batch can then
  * publish both messages. Key 2 already exists: a SQL Server reservation also locks the next existing key, so without it
  * the batch would wait before it held anything.
+ *
+ * The database can still end the test's transaction instead. SQL Server has then already rolled it back, so the test's
+ * own rollback fails; that is expected, and the caller tries again.
  */
 async function deadlockWithBatch(user: UserInfo): Promise<BatchOutcome> {
     const topicID = topic(NAMES.RunOnceTopic).ID;
@@ -258,6 +261,7 @@ async function deadlockWithBatch(user: UserInfo): Promise<BatchOutcome> {
     try {
         const scope = await holder.BeginEntityTransaction();
         let batch: Promise<BatchOutcome>;
+        let holderEnded = false;
         try {
             const ledger = new DeduplicationLedger(holder, user);
             for (const key of [3, 4, 5, 6, 7]) {
@@ -270,9 +274,14 @@ async function deadlockWithBatch(user: UserInfo): Promise<BatchOutcome> {
                 if (!IsTransientDatabaseError(error)) {
                     throw error;
                 }
+                holderEnded = true;
             });
         } finally {
-            await scope.Rollback();
+            await scope.Rollback().catch((error: unknown) => {
+                if (!holderEnded) {
+                    throw error;
+                }
+            });
         }
         return await batch;
     } finally {
