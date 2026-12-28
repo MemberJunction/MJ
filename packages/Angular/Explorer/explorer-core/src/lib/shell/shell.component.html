@@ -529,6 +529,14 @@
                 <input type="checkbox" [checked]="TourPrefs.ShowBeacons" (change)="ToggleTourBeaconsPref()" />
                 <span>Show feature hints &amp; beacons</span>
               </label>
+              @if ((TourPrefs.DismissedTourKeys?.length ?? 0) > 0) {
+                <button
+                  type="button"
+                  class="tours-pref-reset-link"
+                  (click)="ResetDismissedTours()">
+                  Reset dismissed tours
+                </button>
+              }
               @if (TourVoiceGuideAvailable) {
                 <div class="tours-pref-modes">
                   <span class="tours-pref-mode-label">Guide mode:</span>

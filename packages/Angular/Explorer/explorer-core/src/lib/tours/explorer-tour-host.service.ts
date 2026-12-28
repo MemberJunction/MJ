@@ -32,11 +32,13 @@ import {
   ITourHost,
   ITourHostAgentBridge,
   LearningPathDefinition,
+  NormalizeDismissedTourKeys,
   TourActiveContextSnapshot,
   TourAgentToolkit,
   TourDefinition,
   TourEligibilityEvaluator,
   TourEntityEventPayload,
+  TourGuideMode,
   TourHostCapabilities,
   TourLaunchSource,
   TourLocation,
@@ -190,6 +192,14 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
   private inFlightStartTourCount = 0;
   private inFlightStartTour: { TourKey: string; Promise: Promise<TourSession | null> } | null = null;
   private lastDismissNotifiedRunId: string | null = null;
+  private cachedPrefs: {
+    Provider: IMetadataProvider;
+    UserId: string;
+    Prefs: TourPreferences;
+    WriteSeq: number;
+  } | null = null;
+  private prefWriteSeq = 0;
+  private prefSaveInFlight: Promise<void> | null = null;
   private sessionViewSub: Subscription | null = null;
   private locationSub: Subscription | null = null;
   private realtimeActiveSub: Subscription | null = null;
@@ -204,6 +214,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
   private readonly activeSessionViewSubject = new BehaviorSubject<TourSessionView | null>(null);
   private readonly pendingOfferSubject = new BehaviorSubject<TourPendingOffer | null>(null);
   private readonly voiceGuideConnectingSubject = new BehaviorSubject<boolean>(false);
+  private readonly preferencesSubject = new BehaviorSubject<TourPreferences>({ ...DEFAULT_TOUR_PREFERENCES });
 
   public readonly Capabilities: TourHostCapabilities = {
     Navigation: 'MJ App',
@@ -220,6 +231,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
   public readonly PendingOffer$: Observable<TourPendingOffer | null> = this.pendingOfferSubject.asObservable();
   public readonly VoiceGuideActive$: Observable<boolean>;
   public readonly VoiceGuideConnecting$: Observable<boolean> = this.voiceGuideConnectingSubject.asObservable();
+  public readonly Preferences$: Observable<TourPreferences> = this.preferencesSubject.asObservable();
 
   constructor() {
     const activeApp$ = this.appManager?.ActiveApp ?? of(null);
@@ -329,6 +341,11 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     if (this.provider !== provider) {
       this.provider = provider;
       this.toolkit = null;
+      this.cachedPrefs = null;
+      this.prefWriteSeq++;
+      this.triggerCoordinator.ResetSessionBudget();
+      this.pendingOfferSubject.next(null);
+      this.preferencesSubject.next(this.GetPreferences());
       if (this.agentBridge) {
         void this.ensureToolkitAndAttachBridge();
       }
@@ -687,12 +704,13 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     SignalPayload?: Record<string, unknown>;
     EntityEvent?: TourEntityEventPayload;
   }): Promise<void> {
+    const md = this.providerToUse;
     if (
       !this.tourHostComponent ||
       this.Principal.Kind !== 'MJUser' ||
       this.isTourInProgress() ||
       this.pendingOfferSubject.getValue() !== null ||
-      !this.providerToUse
+      !md
     ) {
       return;
     }
@@ -704,10 +722,23 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
 
     this.evaluatingProactiveTriggers = true;
     try {
+      const initialUserId = (md.CurrentUser?.ID ?? '').trim().toLowerCase();
       const engine = this.tourEngine;
-      await engine.Config(false, this.providerToUse?.CurrentUser, this.providerToUse).catch(() => undefined);
+      const [, userInfoLoaded] = await Promise.all([
+        engine.Config(false, md.CurrentUser, md).catch(() => undefined),
+        this.ensureUserInfoLoaded(md),
+      ]);
 
-      if (!this.tourHostComponent || this.isTourInProgress() || this.pendingOfferSubject.getValue() !== null) {
+      // Fail closed: never show proactive tours if UserInfoEngine did not finish loading
+      // the user's opt-out preferences or if the active provider/user changed mid-load.
+      if (
+        !userInfoLoaded ||
+        this.providerToUse !== md ||
+        (md.CurrentUser?.ID ?? '').trim().toLowerCase() !== initialUserId ||
+        !this.tourHostComponent ||
+        this.isTourInProgress() ||
+        this.pendingOfferSubject.getValue() !== null
+      ) {
         return;
       }
 
@@ -717,11 +748,18 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
         engine.GetRuns(),
       ]);
 
-      if (!this.tourHostComponent || this.isTourInProgress() || this.pendingOfferSubject.getValue() !== null) {
+      if (
+        this.providerToUse !== md ||
+        (md.CurrentUser?.ID ?? '').trim().toLowerCase() !== initialUserId ||
+        !this.tourHostComponent ||
+        this.isTourInProgress() ||
+        this.pendingOfferSubject.getValue() !== null
+      ) {
         return;
       }
 
       const prefs = this.GetPreferences();
+      this.preferencesSubject.next(prefs);
 
       const match = this.triggerCoordinator.EvaluateForContext({
         Tours: tours,
@@ -776,21 +814,42 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     return this.StartTour(targetKey, { LaunchSource: 'Trigger' });
   }
 
-  /** Dismisses the pending proactive tour offer and records session dismissal suppression. */
+  /** Dismisses the pending proactive tour offer and persists dismissal suppression across sessions. */
   public DismissPendingOffer(tourKey?: string): void {
     const current = this.pendingOfferSubject.getValue();
-    const targetKey = tourKey ?? current?.TourKey;
+    const targetKey = (tourKey ?? current?.TourKey)?.trim();
+    const matchesCurrent =
+      current !== null &&
+      (!targetKey || current.TourKey.trim().toLowerCase() === targetKey.toLowerCase());
     if (targetKey) {
       this.triggerCoordinator.DismissOffer(targetKey);
+      const currentPrefs = this.GetPreferences();
+      const nextDismissed = NormalizeDismissedTourKeys([
+        ...(currentPrefs.DismissedTourKeys ?? []),
+        targetKey,
+      ]);
+      this.SavePreferences({
+        ...currentPrefs,
+        DismissedTourKeys: nextDismissed,
+      });
     }
-    this.pendingOfferSubject.next(null);
-    if (current) {
+    if (matchesCurrent) {
+      this.pendingOfferSubject.next(null);
       MJNotificationService.Instance.CreateSimpleNotification(
         TOUR_DISMISS_HINT_TOAST,
         'info',
         TOUR_DISMISS_HINT_DURATION_MS,
       );
     }
+  }
+
+  /** Clears all dismissed tour offers in memory and in persisted user preferences. */
+  public ResetDismissedOffers(): void {
+    this.triggerCoordinator.ClearDismissedOffers();
+    const currentPrefs = this.GetPreferences();
+    const nextPrefs: TourPreferences = { ...currentPrefs };
+    delete nextPrefs.DismissedTourKeys;
+    this.SavePreferences(nextPrefs);
   }
 
   /** Expands the embedded Sage voice bar back into the full realtime session overlay. */
@@ -1507,43 +1566,226 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     return summaries;
   }
 
+  /**
+   * Ensures `UserInfoEngine` is loaded for the active user and returns the latest
+   * persisted `TourPreferences`, publishing them to `Preferences$`.
+   */
+  public async EnsurePreferencesLoaded(): Promise<TourPreferences> {
+    const md = this.providerToUse;
+    if (!md) {
+      const defaults = this.clonePreferences(DEFAULT_TOUR_PREFERENCES);
+      this.preferencesSubject.next(defaults);
+      return defaults;
+    }
+    const userId = (md.CurrentUser?.ID ?? '').trim().toLowerCase();
+    await this.ensureUserInfoLoaded(md);
+    const prefs = this.GetPreferences();
+    if (this.providerToUse === md && (md.CurrentUser?.ID ?? '').trim().toLowerCase() === userId) {
+      this.preferencesSubject.next(prefs);
+    }
+    return prefs;
+  }
+
   /** Reads per-user tour preferences from `UserInfoEngine` (`mj.tours.preferences.v1`). */
   public GetPreferences(): TourPreferences {
-    if (!this.providerToUse) {
-      return { ...DEFAULT_TOUR_PREFERENCES };
+    const ctx = this.getCurrentPrefContext();
+    if (!ctx) {
+      return this.clonePreferences(DEFAULT_TOUR_PREFERENCES);
+    }
+    if (this.hasActiveCacheFor(ctx.Provider, ctx.UserId)) {
+      return this.clonePreferences(this.cachedPrefs!.Prefs);
     }
     const raw = this.userInfoEngine.GetSetting(TOUR_PREFERENCES_SETTING_KEY);
     if (!raw) {
-      return { ...DEFAULT_TOUR_PREFERENCES };
+      return this.clonePreferences(DEFAULT_TOUR_PREFERENCES);
     }
     try {
-      const parsed = JSON.parse(raw) as Partial<TourPreferences>;
-      return {
-        OffersEnabled: typeof parsed.OffersEnabled === 'boolean' ? parsed.OffersEnabled : DEFAULT_TOUR_PREFERENCES.OffersEnabled,
-        PreferredGuideMode: parsed.PreferredGuideMode ?? DEFAULT_TOUR_PREFERENCES.PreferredGuideMode,
-        PreferredVoice: parsed.PreferredVoice,
-        Pace: parsed.Pace,
-        ShowBeacons: typeof parsed.ShowBeacons === 'boolean' ? parsed.ShowBeacons : DEFAULT_TOUR_PREFERENCES.ShowBeacons,
-        Locale: parsed.Locale,
-      };
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return this.clonePreferences(DEFAULT_TOUR_PREFERENCES);
+      }
+      const record = parsed as Partial<TourPreferences>;
+      return this.clonePreferences({
+        OffersEnabled: typeof record.OffersEnabled === 'boolean' ? record.OffersEnabled : DEFAULT_TOUR_PREFERENCES.OffersEnabled,
+        PreferredGuideMode: this.parseGuideMode(record.PreferredGuideMode),
+        PreferredVoice: typeof record.PreferredVoice === 'string' ? record.PreferredVoice : undefined,
+        Pace: record.Pace === 'slow' || record.Pace === 'normal' || record.Pace === 'fast' ? record.Pace : undefined,
+        ShowBeacons: typeof record.ShowBeacons === 'boolean' ? record.ShowBeacons : DEFAULT_TOUR_PREFERENCES.ShowBeacons,
+        Locale: typeof record.Locale === 'string' ? record.Locale : undefined,
+        DismissedTourKeys: NormalizeDismissedTourKeys(record.DismissedTourKeys),
+      });
     } catch {
-      return { ...DEFAULT_TOUR_PREFERENCES };
+      return this.clonePreferences(DEFAULT_TOUR_PREFERENCES);
     }
   }
 
-  /** Persists per-user tour preferences via `UserInfoEngine` (debounced). */
+  /** Persists per-user tour preferences immediately via `UserInfoEngine.SetSetting`. */
   public SavePreferences(prefs: TourPreferences): void {
-    if (!prefs.OffersEnabled) {
-      this.pendingOfferSubject.next(null);
-    }
-    if (!this.providerToUse) {
+    const normalized = this.clonePreferences(prefs);
+    this.clearSuppressedPendingOffer(normalized);
+
+    const ctx = this.getCurrentPrefContext();
+    if (!ctx) {
+      this.preferencesSubject.next(normalized);
       return;
     }
-    this.userInfoEngine.SetSettingDebounced(
-      TOUR_PREFERENCES_SETTING_KEY,
-      JSON.stringify(prefs),
-      this.providerToUse.CurrentUser,
+
+    const writeSeq = ++this.prefWriteSeq;
+    this.cachedPrefs = {
+      Provider: ctx.Provider,
+      UserId: ctx.UserId,
+      Prefs: normalized,
+      WriteSeq: writeSeq,
+    };
+    this.preferencesSubject.next(this.clonePreferences(normalized));
+
+    const payload = JSON.stringify(normalized);
+    this.enqueuePreferencePersist(ctx.Provider, ctx.CurrentUser, payload, writeSeq);
+  }
+
+  private enqueuePreferencePersist(
+    provider: IMetadataProvider,
+    currentUser: IMetadataProvider['CurrentUser'],
+    payload: string,
+    writeSeq: number,
+  ): void {
+    const run = (): Promise<void> =>
+      this.persistPreferences(provider, currentUser, payload, writeSeq);
+    const next = this.prefSaveInFlight ? this.prefSaveInFlight.then(run, run) : run();
+    this.prefSaveInFlight = next;
+    void next.finally(() => {
+      if (this.prefSaveInFlight === next) {
+        this.prefSaveInFlight = null;
+      }
+    });
+  }
+
+  private getCurrentPrefContext(): {
+    Provider: IMetadataProvider;
+    UserId: string;
+    CurrentUser: IMetadataProvider['CurrentUser'];
+  } | null {
+    const md = this.providerToUse;
+    if (!md) {
+      return null;
+    }
+    return {
+      Provider: md,
+      UserId: (md.CurrentUser?.ID ?? '').trim().toLowerCase(),
+      CurrentUser: md.CurrentUser,
+    };
+  }
+
+  private hasActiveCacheFor(provider: IMetadataProvider, userId: string): boolean {
+    return (
+      this.cachedPrefs !== null &&
+      this.cachedPrefs.Provider === provider &&
+      this.cachedPrefs.UserId === userId
     );
+  }
+
+  private parseGuideMode(mode: unknown): TourGuideMode {
+    if (mode === 'Visual' || mode === 'Chat' || mode === 'Voice' || mode === 'User Choice') {
+      return mode;
+    }
+    return DEFAULT_TOUR_PREFERENCES.PreferredGuideMode;
+  }
+
+  private clonePreferences(prefs: TourPreferences): TourPreferences {
+    const dismissed = NormalizeDismissedTourKeys(prefs.DismissedTourKeys);
+    const cloned: TourPreferences = {
+      OffersEnabled: prefs.OffersEnabled,
+      PreferredGuideMode: this.parseGuideMode(prefs.PreferredGuideMode),
+      ShowBeacons: prefs.ShowBeacons,
+    };
+    if (prefs.PreferredVoice !== undefined) {
+      cloned.PreferredVoice = prefs.PreferredVoice;
+    }
+    if (prefs.Pace !== undefined) {
+      cloned.Pace = prefs.Pace;
+    }
+    if (prefs.Locale !== undefined) {
+      cloned.Locale = prefs.Locale;
+    }
+    if (dismissed.length > 0) {
+      cloned.DismissedTourKeys = dismissed;
+    }
+    return cloned;
+  }
+
+  private clearSuppressedPendingOffer(prefs: TourPreferences): void {
+    const pending = this.pendingOfferSubject.getValue();
+    if (!pending) {
+      return;
+    }
+    const isBeacon = pending.Delivery === 'Beacon';
+    const suppressedByToggle =
+      (!prefs.OffersEnabled && !isBeacon) ||
+      (!prefs.ShowBeacons && isBeacon);
+    const pendingKey = pending.TourKey.trim().toLowerCase();
+    const suppressedByDismissal = (prefs.DismissedTourKeys ?? []).some(
+      (k) => k.trim().toLowerCase() === pendingKey,
+    );
+    if (suppressedByToggle || suppressedByDismissal) {
+      this.pendingOfferSubject.next(null);
+    }
+  }
+
+  private async ensureUserInfoLoaded(md: IMetadataProvider): Promise<boolean> {
+    const engine = UserInfoEngine.GetProviderInstance<UserInfoEngine>(md, UserInfoEngine) as UserInfoEngine;
+    try {
+      await engine.Config(false, md.CurrentUser, md);
+    } catch (error) {
+      LogError(
+        `ExplorerTourHost: Failed to configure UserInfoEngine before reading tour preferences: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return false;
+    }
+    return Boolean(engine.Loaded);
+  }
+
+  private async persistPreferences(
+    provider: IMetadataProvider,
+    currentUser: IMetadataProvider['CurrentUser'],
+    payload: string,
+    writeSeq: number,
+  ): Promise<void> {
+    const engine = UserInfoEngine.GetProviderInstance<UserInfoEngine>(provider, UserInfoEngine) as UserInfoEngine;
+    try {
+      if (!engine.Loaded) {
+        const loaded = await this.ensureUserInfoLoaded(provider);
+        if (!loaded) {
+          LogError('ExplorerTourHost.SavePreferences: Unable to load UserInfoEngine before saving preferences.');
+          this.clearStalePrefCache(writeSeq);
+          return;
+        }
+      }
+      const saved = await engine.SetSetting(TOUR_PREFERENCES_SETTING_KEY, payload, currentUser);
+      if (!saved) {
+        LogError('ExplorerTourHost.SavePreferences: UserInfoEngine.SetSetting returned false.');
+        this.clearStalePrefCache(writeSeq);
+        return;
+      }
+      if (this.cachedPrefs?.WriteSeq === writeSeq && engine.GetSetting(TOUR_PREFERENCES_SETTING_KEY) === payload) {
+        this.cachedPrefs = null;
+      }
+    } catch (error) {
+      LogError(
+        `ExplorerTourHost.SavePreferences: Failed to persist tour preferences: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      this.clearStalePrefCache(writeSeq);
+    }
+  }
+
+  private clearStalePrefCache(writeSeq: number): void {
+    if (this.cachedPrefs?.WriteSeq === writeSeq) {
+      this.cachedPrefs = null;
+      this.preferencesSubject.next(this.GetPreferences());
+    }
   }
 
   private isLearningPathEligible(lp: MJTourLearningPathEntity): boolean {

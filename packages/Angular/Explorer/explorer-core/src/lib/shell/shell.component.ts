@@ -1847,6 +1847,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       this.TourPrefs = this.tourHost.GetPreferences();
       this.TourVoiceGuideAvailable = this.tourHost.IsVoiceGuideAvailable;
       this.subscriptions.push(
+        this.tourHost.Preferences$.pipe(takeUntil(this.destroy$)).subscribe((prefs) => {
+          this.TourPrefs = prefs;
+          this.cdr.markForCheck();
+        }),
         this.tourHost.ActiveSessionView$.pipe(takeUntil(this.destroy$)).subscribe((view) => {
           this.ActiveTourView = view;
           this.TourVoiceGuideAvailable = this.tourHost?.IsVoiceGuideAvailable ?? false;
@@ -1871,6 +1875,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           }
         }),
       );
+      void this.tourHost.EnsurePreferencesLoaded();
     }
 
     // Check the current URL to determine if we're loading from a URL-based navigation
@@ -5866,11 +5871,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.TourPrefs = this.tourHost.GetPreferences();
     this.cdr.markForCheck();
     try {
-      const [suggested, allGroups, paths] = await Promise.all([
+      const [loadedPrefs, suggested, allGroups, paths] = await Promise.all([
+        this.tourHost.EnsurePreferencesLoaded(),
         this.tourHost.GetEligibleTours(true),
         this.tourHost.GetAllToursByApplication(),
         this.tourHost.GetLearningPathSummaries(),
       ]);
+      this.TourPrefs = loadedPrefs;
       const statusByTourKey = new Map<string, { Completed: boolean; InProgress: boolean }>();
       for (const grp of allGroups) {
         for (const item of grp.Tours) {
@@ -5955,20 +5962,32 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   public ToggleTourOffersPref(): void {
-    this.TourPrefs = { ...this.TourPrefs, OffersEnabled: !this.TourPrefs.OffersEnabled };
+    const current = this.tourHost?.GetPreferences() ?? this.TourPrefs;
+    this.TourPrefs = { ...current, OffersEnabled: !current.OffersEnabled };
     this.tourHost?.SavePreferences(this.TourPrefs);
     this.cdr.markForCheck();
   }
 
   public ToggleTourBeaconsPref(): void {
-    this.TourPrefs = { ...this.TourPrefs, ShowBeacons: !this.TourPrefs.ShowBeacons };
+    const current = this.tourHost?.GetPreferences() ?? this.TourPrefs;
+    this.TourPrefs = { ...current, ShowBeacons: !current.ShowBeacons };
     this.tourHost?.SavePreferences(this.TourPrefs);
     this.cdr.markForCheck();
   }
 
   public SetPreferredGuideMode(mode: TourSessionGuideMode): void {
-    this.TourPrefs = { ...this.TourPrefs, PreferredGuideMode: mode };
+    const current = this.tourHost?.GetPreferences() ?? this.TourPrefs;
+    this.TourPrefs = { ...current, PreferredGuideMode: mode };
     this.tourHost?.SavePreferences(this.TourPrefs);
+    this.cdr.markForCheck();
+  }
+
+  public ResetDismissedTours(): void {
+    this.tourHost?.ResetDismissedOffers();
+    this.TourPrefs = this.tourHost?.GetPreferences() ?? {
+      ...this.TourPrefs,
+      DismissedTourKeys: undefined,
+    };
     this.cdr.markForCheck();
   }
 
