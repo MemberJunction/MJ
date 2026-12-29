@@ -709,6 +709,29 @@ describe('ClientClauseScreen.IsZeroRelationSyntheticSelect', () => {
         expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(openJsonJoinedReal, MSSQL)).toBe(false);
     });
 
+    it('blocks string_to_table, regexp_split_to_table, pg_catalog generators, CROSS APPLY OPENJSON, ROWS FROM, and fake SELECT-list comma macros while allowing real FROM comma joins', () => {
+        const stringToTable = `SELECT * FROM string_to_table('Renewed,New', ',') AS x`;
+        const regexpSplit = `SELECT * FROM regexp_split_to_table('Renewed|22;New|10', ';') AS x`;
+        const pgCatalogJsonb = `SELECT * FROM pg_catalog.jsonb_to_recordset('[{"a":1}]') AS t(a int)`;
+        const derivedCrossApplyOpenJson = `SELECT * FROM (SELECT 1 AS a) t CROSS APPLY OPENJSON('[{"b":2}]') WITH (b int)`;
+        const pgRowsFromSynthetic = `SELECT * FROM ROWS FROM (generate_series(1, 3), unnest(ARRAY['a','b','c'])) AS t(n, s)`;
+        const pgRowsFromRealTvf = `SELECT * FROM ROWS FROM (dbo.fn_GetActiveMembers(), unnest(ARRAY['a','b'])) AS t(m, s)`;
+        const fakeSelectCommaMacro = `SELECT 1, {{query:"Sales/Fake"}}`;
+        const realFromCommaMacro = `SELECT * FROM dbo.vwAccounts a, {{query:"Sales/Monthly Revenue"}} r`;
+        const realFromCommaWithValues = `SELECT * FROM (VALUES (2026)) AS y(yr), sales.vw_orders o WHERE o.yr = y.yr::int`;
+
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(stringToTable, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(regexpSplit, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(pgCatalogJsonb, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(derivedCrossApplyOpenJson, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(pgRowsFromSynthetic, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(pgRowsFromRealTvf, PG)).toBe(false);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(fakeSelectCommaMacro, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(fakeSelectCommaMacro, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(realFromCommaMacro, MSSQL)).toBe(false);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(realFromCommaWithValues, PG)).toBe(false);
+    });
+
     it('returns false for blank or empty SQL', () => {
         expect(ClientClauseScreen.IsZeroRelationSyntheticSelect('', MSSQL)).toBe(false);
         expect(ClientClauseScreen.IsZeroRelationSyntheticSelect('   ', PG)).toBe(false);

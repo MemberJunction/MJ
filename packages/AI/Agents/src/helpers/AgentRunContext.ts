@@ -235,6 +235,8 @@ export interface AgentRunContext {
     HeldCompletionChanges: HeldCompletionChange[];
     /** Set by a validator to discard (rather than hold) a rejected completion's payloadChangeRequest on this turn. */
     DiscardHeldCompletionChangeForTurn: boolean;
+    /** True while `currentPayload` passed into `ValidateNextStep` already has this turn's `payloadChangeRequest` applied. */
+    TurnPayloadChangeApplied: boolean;
     /** Final payload validation retry counter. */
     ValidationRetryCount: number;
     /** General validation retry counter. */

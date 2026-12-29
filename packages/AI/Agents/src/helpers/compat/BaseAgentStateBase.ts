@@ -217,6 +217,7 @@ export abstract class BaseAgentStateBase {
     protected _lastVolatileStateMessage: AgentChatMessage | undefined;
     protected _heldCompletionChanges: HeldCompletionChange[] = [];
     protected _discardHeldCompletionChangeForTurn: boolean = false;
+    protected _turnPayloadChangeApplied: boolean = false;
     protected _lastSentFingerprints: string[] | undefined;
     protected _lastSentPrefix: string | undefined;
     protected _resolvedTrailingStateMode: boolean | undefined;

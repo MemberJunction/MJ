@@ -19,8 +19,11 @@ import type { MJAIAgentEntity } from '@memberjunction/core-entities';
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
 import { AgentPayloadHelper } from '../helpers/payload/AgentPayloadHelper';
 import { AgentStepExecutionHelper } from '../helpers/steps/AgentStepExecutionHelper';
+import { AgentRelatedSubAgentAndTaskGraphHelper } from '../helpers/subagents/AgentRelatedSubAgentAndTaskGraphHelper';
+import { AgentSubAgentHelper } from '../helpers/subagents/AgentSubAgentHelper';
 import type { AgentRunContext } from '../helpers/AgentRunContext';
 import { QueryBuilderAgent } from '../query-builder-agent';
+import { CreateMockAgentRunContext } from './helpers/mock-agent-run-context';
 import {
     ExtractTurnQueryExecutions,
     ResolveTurnStartPayload,
@@ -59,6 +62,10 @@ class TestableQueryBuilderAgent extends QueryBuilderAgent {
 
     public GetHeldCompletionChangesCount(): number {
         return this._heldCompletionChanges.length;
+    }
+
+    public GetRunContextForTest(): AgentRunContext {
+        return this.getRunContext();
     }
 }
 
@@ -975,6 +982,319 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
         } as unknown as MJAIAgentRunStepEntityExtended;
         const fakeRun = makeRun('b0000020-0000-4000-8000-000000000002', [syntheticPipelineStep, step1], {});
         const blocked = await agent.RunValidateChatNextStep(makeParams(), validNext, {}, fakeRun, step1);
+        expect(blocked.step).toBe('Retry');
+        expect(blocked.retryInstructions).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
+
+        // A 0-row Pipeline stage whose logRef.preview carries RowCount: 0 must trigger ALL_QUERIES_RETURNED_EMPTY
+        const emptyPipelineStep = {
+            ID: 'a0000020-0000-4000-8000-000000000003',
+            StepType: 'Tool',
+            StepName: 'Pipeline: 1 step(s)',
+            Success: true,
+            InputData: JSON.stringify({
+                steps: [{ tool: 'Run Ad-hoc Query', with: { Query: 'SELECT "Region" FROM sales."vwOrders" WHERE 1=0' } }],
+            }),
+            OutputData: JSON.stringify({
+                success: true,
+                steps: [{
+                    index: 0,
+                    toolName: 'Run Ad-hoc Query',
+                    providerKind: 'Action',
+                    success: true,
+                    logRef: { providerKind: 'Action', preview: JSON.stringify({ Results: [], RowCount: 0 }) },
+                }],
+            }),
+        } as unknown as MJAIAgentRunStepEntityExtended;
+        const emptyPipeRun = makeRun('b0000020-0000-4000-8000-000000000003', [emptyPipelineStep, step1], {});
+        const blockedEmpty = await agent.RunValidateChatNextStep(makeParams(), validNext, {}, emptyPipeRun, step1);
+        expect(blockedEmpty.step).toBe('Retry');
+        expect(blockedEmpty.retryInstructions).toContain('ALL_QUERIES_RETURNED_EMPTY');
+    });
+
+    it('integration seam (ExecutePromptStep flow): does not double newElements.rows on pass, and rolls back fabricated Chat/Success mutations on rejection', async () => {
+        stubProvider('postgresql');
+        const agent = new TestableQueryBuilderAgent();
+        const payloadHelper = new AgentPayloadHelper();
+        const stepHelper = new AgentStepExecutionHelper();
+
+        const queryStep = makeActionStep({
+            id: 'a0000021-0000-4000-8000-000000000001',
+            actionName: 'Run Ad-hoc Query',
+            success: true,
+            querySql: 'SELECT "Status", COUNT(*) AS cnt FROM sales."vwOrders" GROUP BY "Status"',
+            rowCount: 2,
+        });
+        const promptStep = {
+            ID: 'a0000021-0000-4000-8000-000000000002',
+            StepType: 'Prompt',
+            StepName: 'Execute Agent Prompt',
+            Success: true,
+            PayloadAtStart: JSON.stringify({}),
+        } as unknown as MJAIAgentRunStepEntityExtended;
+        const validRun = makeRun('b0000021-0000-4000-8000-000000000001', [queryStep, promptStep], {});
+        const params = { ...makeParams(), payload: {}, conversationMessages: [] as AgentChatMessage[] };
+
+        // Wire real AgentRunContext backed by QueryBuilderAgent so ApplyTurnPayloadChange -> ProcessNextStep -> ValidateChatNextStep -> ResolveTurnPayload run end-to-end
+        const ctx = agent.GetRunContextForTest();
+        ctx.AgentRun = validRun;
+        ctx.PromptTurnCount = 1;
+
+        const twoRows = [
+            { Status: 'Open', cnt: 5 },
+            { Status: 'Closed', cnt: 3 },
+        ];
+        const chatWithNewElements: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Chat',
+            terminate: true,
+            payloadChangeRequest: {
+                newElements: {
+                    source: 'query',
+                    title: 'Orders by Status',
+                    rows: twoRows,
+                    metadata: { sql: 'select "Status", count(*) as cnt from sales."vwOrders" group by "Status"' },
+                },
+            },
+        };
+
+        // 1. Passing Turn 1 Chat with newElements.rows: ApplyTurnPayloadChange + ProcessNextStep + ResolveTurnPayload MUST NOT duplicate rows
+        const applied = payloadHelper.ApplyTurnPayloadChange(ctx, params, chatWithNewElements, {}, true);
+        expect(ctx.TurnPayloadChangeApplied).toBe(true);
+        const processedPass = await stepHelper.ProcessNextStep(
+            ctx,
+            chatWithNewElements,
+            params,
+            {} as never,
+            {} as never,
+            applied.result,
+            promptStep
+        );
+        expect(ctx.TurnPayloadChangeApplied).toBe(false);
+        expect(processedPass.step).toBe('Chat');
+        const resolvedPass = payloadHelper.ResolveTurnPayload(ctx, processedPass, applied.result, undefined);
+        expect((resolvedPass.payload as { rows?: unknown[] }).rows).toEqual(twoRows);
+        expect((resolvedPass.payload as { rows?: unknown[] }).rows).toHaveLength(2);
+
+        // 2. Rejected Turn 2 Chat with fabricated rows: ApplyTurnPayloadChange mutated finalPayload, ProcessNextStep + ResolveTurnPayload roll back cleanly
+        const turn1Payload = resolvedPass.payload;
+        const turn2Prompt = {
+            ID: 'a0000021-0000-4000-8000-000000000003',
+            StepType: 'Prompt',
+            StepName: 'Execute Agent Prompt',
+            PayloadAtStart: JSON.stringify(turn1Payload),
+        } as unknown as MJAIAgentRunStepEntityExtended;
+        const failRun = makeRun('b0000021-0000-4000-8000-000000000002', [turn2Prompt], turn1Payload);
+        ctx.AgentRun = failRun;
+        const failParams = { ...makeParams(), payload: turn1Payload, conversationMessages: [] as AgentChatMessage[] };
+        const fabricatedChat: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Chat',
+            terminate: true,
+            payloadChangeRequest: {
+                updateElements: {
+                    rows: [{ Status: 'Invented', cnt: 999 }],
+                    metadata: { sql: 'SELECT * FROM sales.mv_denied' },
+                },
+            },
+        };
+        const appliedFake = payloadHelper.ApplyTurnPayloadChange(ctx, failParams, fabricatedChat, turn1Payload, true);
+        const processedFail = await stepHelper.ProcessNextStep(
+            ctx,
+            fabricatedChat,
+            failParams,
+            {} as never,
+            {} as never,
+            appliedFake.result,
+            turn2Prompt
+        );
+        expect(processedFail.step).toBe('Retry');
+        const resolvedFail = payloadHelper.ResolveTurnPayload(ctx, processedFail, appliedFake.result, undefined);
+        expect(resolvedFail.payload).toEqual(turn1Payload);
+
+        // 3. Rejected Success completion via BuildCompletionDraft: HeldCompletionChanges is cleared and not held
+        const fabricatedSuccess: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Success',
+            terminate: true,
+            payloadChangeRequest: {
+                updateElements: {
+                    rows: [{ Status: 'Invented', cnt: 999 }],
+                    metadata: { sql: 'SELECT * FROM sales.mv_denied' },
+                },
+            },
+        };
+        const draft = payloadHelper.BuildCompletionDraft(ctx, failParams, fabricatedSuccess, turn1Payload, true);
+        expect(ctx.TurnPayloadChangeApplied).toBe(true);
+        const processedSuccessFail = await stepHelper.ProcessNextStep(
+            ctx,
+            fabricatedSuccess,
+            failParams,
+            {} as never,
+            {} as never,
+            draft.payload,
+            turn2Prompt
+        );
+        expect(processedSuccessFail.step).toBe('Retry');
+        expect(ctx.DiscardHeldCompletionChangeForTurn).toBe(true);
+        const resolvedSuccessFail = payloadHelper.ResolveTurnPayload(ctx, processedSuccessFail, turn1Payload, draft);
+        payloadHelper.UpdateHeldCompletionChanges(ctx, fabricatedSuccess, resolvedSuccessFail.committedDraft, true);
+        expect(resolvedSuccessFail.payload).toEqual(turn1Payload);
+        expect(ctx.HeldCompletionChanges).toHaveLength(0);
+    });
+
+    it('integration seam (HandleSingleSubAgentChatStep): rolls back FinalPayloadObject, delivers retryInstructions, and queues validation telemetry on rejection', async () => {
+        stubProvider('postgresql');
+        const agent = new TestableQueryBuilderAgent();
+        const relatedHelper = new AgentRelatedSubAgentAndTaskGraphHelper();
+        const subAgentHelper = new AgentSubAgentHelper();
+
+        const turn1Payload = {
+            source: 'query',
+            title: 'Turn 1 Verified',
+            rows: [{ Status: 'Active', cnt: 4 }],
+            metadata: { sql: 'SELECT "Status", COUNT(*) AS cnt FROM sales."vwOrders" GROUP BY "Status"' },
+        };
+        const fabricatedChildPayload = {
+            source: 'query',
+            title: 'Fabricated Sub-Agent Result',
+            rows: [{ Status: 'Fake', cnt: 999 }],
+            metadata: { sql: 'SELECT * FROM sales.mv_denied' },
+        };
+
+        const childFailedStep = makeActionStep({
+            id: 'a0000022-0000-4000-8000-000000000001',
+            actionName: 'Run Ad-hoc Query',
+            success: false,
+            querySql: 'SELECT * FROM sales.mv_denied',
+        });
+        const childRun = makeRun('b0000022-0000-4000-8000-000000000002', [childFailedStep], {});
+        const subAgentStep = makeSubAgentStep('a0000022-0000-4000-8000-000000000003', childRun);
+        subAgentStep.PayloadAtStart = JSON.stringify(turn1Payload);
+
+        const parentRun = makeRun('b0000022-0000-4000-8000-000000000001', [subAgentStep], turn1Payload);
+        parentRun.FinalPayloadObject = fabricatedChildPayload;
+
+        const queuedUpdates: Array<Record<string, unknown>> = [];
+        const params = {
+            ...makeParams(),
+            payload: turn1Payload,
+            conversationMessages: [] as AgentChatMessage[],
+        };
+        const mockCtx = CreateMockAgentRunContext({
+            AgentRun: parentRun,
+            Depth: 0,
+            Hooks: {
+                FinalizeStepEntity: vi.fn(async () => undefined),
+                RaiseFeedbackRequest: vi.fn(async () => undefined),
+                FormatSubAgentResultAsMarkdown: vi.fn(() => 'Sub-agent summary'),
+                QueueStepSave: vi.fn((step, apply) => {
+                    apply(step);
+                    queuedUpdates.push({
+                        FinalPayloadValidationResult: step.FinalPayloadValidationResult,
+                        FinalPayloadValidationMessages: step.FinalPayloadValidationMessages,
+                    });
+                }),
+                ValidateChatNextStep: (p, ns, cp, ar, cs, opt) =>
+                    agent.RunValidateChatNextStep(p, ns, cp, ar, cs, opt),
+            },
+        });
+
+        const result = await relatedHelper.HandleSingleSubAgentChatStep(
+            mockCtx,
+            subAgentHelper,
+            params,
+            { step: 'Sub-Agent', terminate: false, newPayload: turn1Payload },
+            { id: 'sa-1', name: 'Query Strategist', message: 'Build query', terminateAfter: false },
+            { ID: 'sa-1', Name: 'Query Strategist', ChatHandlingOption: 'Chat' } as never,
+            undefined,
+            { success: true, payload: fabricatedChildPayload, agentRun: childRun },
+            fabricatedChildPayload,
+            subAgentStep,
+            {}
+        );
+
+        expect(result.step).toBe('Retry');
+        expect(result.newPayload).toEqual(turn1Payload);
+        expect(parentRun.FinalPayloadObject).toEqual(turn1Payload);
+        expect(queuedUpdates).toHaveLength(1);
+        expect(queuedUpdates[0].FinalPayloadValidationResult).toBe('Retry');
+        expect(params.conversationMessages.length).toBeGreaterThan(0);
+        const lastMsgContent = String(params.conversationMessages[params.conversationMessages.length - 1].content);
+        expect(lastMsgContent).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
+
+        // Also verify a valid grounded child run passes cleanly through real HandleSingleSubAgentChatStep
+        const validChildQuery = makeActionStep({
+            id: 'a0000022-0000-4000-8000-000000000010',
+            actionName: 'Run Ad-hoc Query',
+            success: true,
+            querySql: 'SELECT "Status", COUNT(*) AS cnt FROM sales."vwOrders" GROUP BY "Status"',
+            rowCount: 1,
+        });
+        const validChildRun = makeRun('b0000022-0000-4000-8000-000000000010', [validChildQuery], {});
+        const validSubAgentStep = makeSubAgentStep('a0000022-0000-4000-8000-000000000011', validChildRun);
+        const validParentRun = makeRun('b0000022-0000-4000-8000-000000000011', [validSubAgentStep], {});
+        mockCtx.AgentRun = validParentRun;
+        const validPayload = {
+            source: 'query',
+            title: 'Grounded Result',
+            rows: [{ Status: 'Open', cnt: 7 }],
+            metadata: { sql: 'SELECT "Status", COUNT(*) AS cnt FROM sales."vwOrders" GROUP BY "Status"' },
+        };
+        const passResult = await relatedHelper.HandleSingleSubAgentChatStep(
+            mockCtx,
+            subAgentHelper,
+            { ...makeParams(), payload: {}, conversationMessages: [] },
+            { step: 'Sub-Agent', terminate: false, newPayload: {} },
+            { id: 'sa-1', name: 'Query Strategist', message: 'Build query', terminateAfter: false },
+            { ID: 'sa-1', Name: 'Query Strategist', ChatHandlingOption: 'Chat' } as never,
+            undefined,
+            { success: true, payload: validPayload, agentRun: validChildRun },
+            validPayload,
+            validSubAgentStep,
+            {}
+        );
+        expect(passResult.step).toBe('Chat');
+    });
+
+    it('blocks carry-forward when metadata.sql is swapped to a failed query, and resolves trailing prior Chat PayloadAtEnd', async () => {
+        stubProvider('postgresql');
+        const agent = new TestableQueryBuilderAgent();
+        const turn1Payload = {
+            source: 'query',
+            title: 'Turn 1 Verified',
+            rows: [{ Status: 'Active', Count: 18 }],
+            metadata: { sql: 'SELECT "Status", COUNT(*) AS "Count" FROM sales."vwOrders" GROUP BY "Status"' },
+        };
+        const turn1Prompt = {
+            ID: 'a0000023-0000-4000-8000-000000000001',
+            StepType: 'Prompt',
+            PayloadAtStart: JSON.stringify({}),
+            PayloadAtEnd: JSON.stringify(turn1Payload),
+        } as unknown as MJAIAgentRunStepEntityExtended;
+        const turn1Chat = {
+            ID: 'a0000023-0000-4000-8000-000000000002',
+            StepType: 'Chat',
+            StepName: 'Chat Response',
+            Success: true,
+            PayloadAtEnd: null,
+            PayloadAtEndSourceStepID: turn1Prompt.ID,
+        } as unknown as MJAIAgentRunStepEntityExtended;
+
+        // When the run currently ends at a completed prior Chat step, ResolveTurnStartPayload must resolve its PayloadAtEnd (not turn1Prompt.PayloadAtStart={})
+        const runEndingAtChat = makeRun('b0000023-0000-4000-8000-000000000001', [turn1Prompt, turn1Chat], {});
+        expect(ResolveTurnStartPayload(runEndingAtChat, {}, 'a0000023-0000-4000-8000-000000000099')).toEqual(turn1Payload);
+
+        // Swapping metadata.sql to a failed Turn 2 query while keeping Turn 1 rows unchanged must NOT pass as unchanged carry-forward
+        const turn2Failed = makeActionStep({
+            id: 'a0000023-0000-4000-8000-000000000003',
+            actionName: 'Run Ad-hoc Query',
+            success: false,
+            querySql: 'SELECT * FROM sales.mv_denied_2027',
+        });
+        const turn2Chat = makeChatStep('a0000023-0000-4000-8000-000000000099');
+        const turn2Run = makeRun('b0000023-0000-4000-8000-000000000002', [turn1Prompt, turn1Chat, turn2Failed, turn2Chat], {});
+        const swappedSqlStep = makeResultNextStep(
+            [{ Status: 'Active', Count: 18 }],
+            'SELECT * FROM sales.mv_denied_2027'
+        );
+        const blocked = await agent.RunValidateChatNextStep(makeParams(), swappedSqlStep, turn1Payload, turn2Run, turn2Chat);
         expect(blocked.step).toBe('Retry');
         expect(blocked.retryInstructions).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
     });

@@ -487,6 +487,8 @@ export function CreateMockAgentRunContext(
         PayloadManager: payloadManager,
         AgentDecisionService: {} as AgentDecisionService,
         HeldCompletionChanges: [],
+        DiscardHeldCompletionChangeForTurn: false,
+        TurnPayloadChangeApplied: false,
         ValidationRetryCount: 0,
         GeneralValidationRetryCount: 0,
         AgentConfig: undefined,

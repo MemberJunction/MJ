@@ -246,25 +246,41 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
             effectiveOption
         );
 
+        if (stepEntity?.FinalPayloadValidationResult) {
+            const valResult = stepEntity.FinalPayloadValidationResult;
+            const valMessages = stepEntity.FinalPayloadValidationMessages;
+            ctx.Hooks.QueueStepSave(stepEntity, (s) => {
+                s.FinalPayloadValidationResult = valResult;
+                s.FinalPayloadValidationMessages = valMessages;
+            });
+        }
+
         if (validatedStep.step === 'Chat' && ctx.Depth === 0) {
             await ctx.Hooks.RaiseFeedbackRequest(params, stepEntity, validatedStep);
         } else if (validatedStep.step === 'Retry') {
+            const resolvedPayload = validatedStep.newPayload ?? mergedPayload;
+            validatedStep.newPayload = resolvedPayload;
             validatedStep.artifactDirective = previousDecision?.artifactDirective;
             validatedStep.payloadArtifactTypeID = previousDecision?.payloadArtifactTypeID;
-            const resultMessage = ctx.Hooks.FormatSubAgentResultAsMarkdown(subAgentRequest.name, subAgentResult);
+            const baseResultMessage = ctx.Hooks.FormatSubAgentResultAsMarkdown(subAgentRequest.name, subAgentResult);
+            const fullResultMessage = validatedStep.retryInstructions
+                ? `${baseResultMessage}\n\n${validatedStep.retryInstructions}`
+                : baseResultMessage;
             this.PushSubAgentConversationMessage(
                 ctx,
                 params,
                 previousDecision,
                 subAgentRequest,
                 subAgentEntity,
-                resultMessage,
+                fullResultMessage,
                 'sub-agent-result',
-                !subAgentResult.success
+                !subAgentResult.success || Boolean(validatedStep.errorMessage)
             );
             if (ctx.AgentRun) {
-                ctx.AgentRun.FinalPayloadObject = mergedPayload;
+                ctx.AgentRun.FinalPayloadObject = resolvedPayload;
             }
+        } else if (validatedStep.step === 'Failed' && ctx.AgentRun && validatedStep.newPayload !== undefined) {
+            ctx.AgentRun.FinalPayloadObject = validatedStep.newPayload;
         }
 
         return validatedStep;

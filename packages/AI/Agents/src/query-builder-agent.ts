@@ -201,7 +201,7 @@ export class QueryBuilderAgent extends BaseAgent {
         currentPayload: P,
         nextStep: BaseAgentNextStep<P>
     ): P {
-        if (nextStep.payloadChangeRequest) {
+        if (nextStep.payloadChangeRequest && !this._turnPayloadChangeApplied) {
             const pm = new PayloadManager();
             const base = nextStep.artifactDirective?.behavior === 'create-new' ? ({} as P) : currentPayload;
             const effectiveProps = params.agent ? SafeResolveEffectiveAgentProperties(params.agent) : undefined;
@@ -210,7 +210,7 @@ export class QueryBuilderAgent extends BaseAgent {
                 (params.agent?.PayloadSelfWritePaths
                     ? (SafeJSONParse<string[]>(params.agent.PayloadSelfWritePaths) ?? undefined)
                     : undefined);
-            const result = pm.applyAgentChangeRequest<P>(base, nextStep.payloadChangeRequest, {
+            const result = pm.ApplyAgentChangeRequest<P>(base, nextStep.payloadChangeRequest, {
                 ...(allowedPaths ? { allowedPaths } : {}),
             });
             return result.result || currentPayload;

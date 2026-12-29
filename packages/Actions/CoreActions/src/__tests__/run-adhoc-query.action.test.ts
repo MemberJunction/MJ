@@ -305,6 +305,8 @@ describe('Run Ad-hoc Query: blocks zero-relation synthetic literal/VALUES SQL fo
         ['CTE over VALUES', `WITH Fake(Status, Total) AS (VALUES ('Renewed', 22), ('New', 10)) SELECT * FROM Fake`],
         ['literal-only UNION ALL', `SELECT 'Active' AS Status, 42 AS Count UNION ALL SELECT 'Inactive', 7`],
         ['literal OPENJSON', `SELECT * FROM OPENJSON('[{"Status":"Renewed","Count":22}]') WITH (Status nvarchar(50), Count int)`],
+        ['literal string_to_table', `SELECT * FROM string_to_table('Renewed,New', ',') AS x`],
+        ['literal regexp_split_to_table', `SELECT * FROM regexp_split_to_table('Renewed|22;New|10', ';') AS x`],
     ])('refuses %s with PERMISSION_DENIED without executing SQL', async (_label, syntheticSql) => {
         const action = new RunAdhocQueryAction() as unknown as Runnable;
         const result = await action.InternalRunAction({

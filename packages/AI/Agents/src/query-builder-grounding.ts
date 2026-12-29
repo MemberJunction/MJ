@@ -75,11 +75,15 @@ interface ParsedActionOutput {
     };
 }
 
+interface ParsedPipelineInputStage {
+    tool?: unknown;
+    with?: Record<string, unknown>;
+    map?: { do?: ParsedPipelineInputStage[] };
+    let?: { do?: ParsedPipelineInputStage[] };
+}
+
 interface ParsedPipelineInput {
-    steps?: Array<{
-        tool?: unknown;
-        with?: Record<string, unknown>;
-    }>;
+    steps?: ParsedPipelineInputStage[];
 }
 
 interface ParsedPipelineOutput {
@@ -88,6 +92,9 @@ interface ParsedPipelineOutput {
         toolName?: unknown;
         providerKind?: unknown;
         success?: unknown;
+        logRef?: {
+            preview?: unknown;
+        };
     }>;
 }
 
@@ -202,11 +209,20 @@ export function ResolveTurnStartPayload(
             if (isCurrentChatStep) {
                 continue;
             }
-            // Use the step right after the last completed prior Chat step if one exists
+            // Use the step right after the last completed prior Chat step if one exists;
+            // otherwise (when the run currently ends at that prior Chat step), use its PayloadAtEnd.
             if (i < steps.length - 1) {
                 turnStartIdx = i + 1;
                 break;
             }
+            const priorChatEnd = resolveStepPayloadAtEndRaw(steps, step);
+            if (priorChatEnd !== null) {
+                const parsed = SafeJSONParse<Record<string, unknown>>(priorChatEnd);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    return parsed;
+                }
+            }
+            break;
         }
         const rawStart = resolveStepPayloadAtStartRaw(steps, steps[turnStartIdx]);
         if (rawStart !== null) {
@@ -354,7 +370,21 @@ function collectPipelineQueryEvidence(
     const inputSteps = Array.isArray(parsedInput?.steps) ? parsedInput.steps : [];
 
     for (const stage of parsedOutput.steps) {
-        if (!stage || stage.providerKind !== 'Action' || typeof stage.toolName !== 'string') {
+        if (!stage || typeof stage.toolName !== 'string') {
+            continue;
+        }
+        const stageIdx = typeof stage.index === 'number' && Number.isInteger(stage.index) ? stage.index : -1;
+        const stageInput = stageIdx >= 0 && stageIdx < inputSteps.length ? inputSteps[stageIdx] : undefined;
+
+        if (stage.providerKind === 'Transform') {
+            const nestedStages = stageInput?.map?.do ?? stageInput?.let?.do;
+            if (Array.isArray(nestedStages) && nestedStages.length > 0) {
+                collectNestedPipelineInputQueries(nestedStages, stage.success === true, step.ID ?? null, dialect, out, failedSqlOut);
+            }
+            continue;
+        }
+
+        if (stage.providerKind !== 'Action') {
             continue;
         }
         const actionName = stage.toolName.trim();
@@ -363,8 +393,6 @@ function collectPipelineQueryEvidence(
             continue;
         }
 
-        const stageIdx = typeof stage.index === 'number' && Number.isInteger(stage.index) ? stage.index : -1;
-        const stageInput = stageIdx >= 0 && stageIdx < inputSteps.length ? inputSteps[stageIdx] : undefined;
         const rawAdhocSql =
             normalizedName === 'run ad-hoc query' ? extractQueryParamFromBag(stageInput?.with) : null;
         const executedSql = rawAdhocSql !== null ? normalizeSqlWhitespace(rawAdhocSql) : null;
@@ -381,11 +409,73 @@ function collectPipelineQueryEvidence(
         out.push({
             ActionName: actionName,
             StepID: step.ID ?? null,
-            RowCount: null,
+            RowCount: extractRowCountFromPipelinePreview(stage.logRef?.preview),
             ExecutedSQL: executedSql,
             IsSyntheticSQL: isSyntheticSql,
         });
     }
+}
+
+function collectNestedPipelineInputQueries(
+    stages: readonly ParsedPipelineInputStage[],
+    parentSucceeded: boolean,
+    stepId: string | null,
+    dialect: QueryGroundingDialect,
+    out: QueryExecutionEvidence[],
+    failedSqlOut: Set<string>
+): void {
+    for (const sub of stages) {
+        if (!sub || typeof sub !== 'object') {
+            continue;
+        }
+        if (typeof sub.tool === 'string') {
+            const actionName = sub.tool.trim();
+            const normalizedName = actionName.toLowerCase();
+            if (QUERY_EXECUTION_ACTION_NAMES.has(normalizedName)) {
+                const rawAdhocSql = normalizedName === 'run ad-hoc query' ? extractQueryParamFromBag(sub.with) : null;
+                const executedSql = rawAdhocSql !== null ? normalizeSqlWhitespace(rawAdhocSql) : null;
+                if (!parentSucceeded) {
+                    if (executedSql) {
+                        failedSqlOut.add(normalizeSqlForComparison(executedSql));
+                    }
+                } else {
+                    const isSyntheticSql =
+                        executedSql !== null && ClientClauseScreen.IsZeroRelationSyntheticSelect(executedSql, dialect);
+                    out.push({
+                        ActionName: actionName,
+                        StepID: stepId,
+                        RowCount: null,
+                        ExecutedSQL: executedSql,
+                        IsSyntheticSQL: isSyntheticSql,
+                    });
+                }
+            }
+        }
+        const deeper = sub.map?.do ?? sub.let?.do;
+        if (Array.isArray(deeper) && deeper.length > 0) {
+            collectNestedPipelineInputQueries(deeper, parentSucceeded, stepId, dialect, out, failedSqlOut);
+        }
+    }
+}
+
+function extractRowCountFromPipelinePreview(preview: unknown): number | null {
+    if (typeof preview !== 'string' || preview.trim().length === 0) {
+        return null;
+    }
+    const parsed = SafeJSONParse<Record<string, unknown>>(preview);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return null;
+    }
+    if (typeof parsed.RowCount === 'number' && Number.isFinite(parsed.RowCount)) {
+        return parsed.RowCount;
+    }
+    if (typeof parsed.rowCount === 'number' && Number.isFinite(parsed.rowCount)) {
+        return parsed.rowCount;
+    }
+    if (Array.isArray(parsed.Results)) {
+        return parsed.Results.length;
+    }
+    return null;
 }
 
 function extractActionName(step: MJAIAgentRunStepEntityExtended): string | null {
@@ -558,6 +648,23 @@ function resolveStepPayloadAtStartRaw(
     }
     if (step.PayloadAtStartSourceStepID) {
         const source = steps.find((s) => s?.ID && UUIDsEqual(s.ID, step.PayloadAtStartSourceStepID));
+        return resolveStepPayloadAtEndRaw(steps, source);
+    }
+    return null;
+}
+
+function resolveStepPayloadAtEndRaw(
+    steps: readonly MJAIAgentRunStepEntityExtended[],
+    step: MJAIAgentRunStepEntityExtended | undefined
+): string | null {
+    if (!step) {
+        return null;
+    }
+    if (typeof step.PayloadAtEnd === 'string' && step.PayloadAtEnd.trim().length > 0) {
+        return step.PayloadAtEnd;
+    }
+    if (step.PayloadAtEndSourceStepID) {
+        const source = steps.find((s) => s?.ID && UUIDsEqual(s.ID, step.PayloadAtEndSourceStepID));
         if (typeof source?.PayloadAtEnd === 'string' && source.PayloadAtEnd.trim().length > 0) {
             return source.PayloadAtEnd;
         }
@@ -595,6 +702,11 @@ function tableRowsMatch(left: PayloadTableSlice[], right: PayloadTableSlice[]): 
             return false;
         }
         if (canonicalJson(left[i].Rows) !== canonicalJson(right[i].Rows)) {
+            return false;
+        }
+        const leftSql = left[i].Sql ? normalizeSqlForComparison(normalizeSqlWhitespace(left[i].Sql!)) : null;
+        const rightSql = right[i].Sql ? normalizeSqlForComparison(normalizeSqlWhitespace(right[i].Sql!)) : null;
+        if (leftSql !== rightSql) {
             return false;
         }
     }
@@ -649,13 +761,14 @@ function normalizeSqlForComparison(sql: string): string {
     let i = 0;
     let inSingleQuote = false;
     let inDoubleQuote = false;
+    let inBracket = false;
     const len = sql.length;
 
     while (i < len) {
         const ch = sql[i];
         const next = i + 1 < len ? sql[i + 1] : '';
 
-        if (!inSingleQuote && !inDoubleQuote && ch === '-' && next === '-') {
+        if (!inSingleQuote && !inDoubleQuote && !inBracket && ch === '-' && next === '-') {
             i += 2;
             while (i < len && sql[i] !== '\n') {
                 i++;
@@ -663,13 +776,27 @@ function normalizeSqlForComparison(sql: string): string {
             out += ' ';
             continue;
         }
-        if (!inSingleQuote && !inDoubleQuote && ch === '/' && next === '*') {
+        if (!inSingleQuote && !inDoubleQuote && !inBracket && ch === '/' && next === '*') {
             i += 2;
             while (i + 1 < len && !(sql[i] === '*' && sql[i + 1] === '/')) {
                 i++;
             }
             i = Math.min(len, i + 2);
             out += ' ';
+            continue;
+        }
+        if (!inSingleQuote && !inDoubleQuote && !inBracket && ch === '[') {
+            inBracket = true;
+            out += ch;
+            i++;
+            continue;
+        }
+        if (inBracket) {
+            if (ch === ']') {
+                inBracket = false;
+            }
+            out += ch.toLowerCase();
+            i++;
             continue;
         }
         if (ch === "'" && !inDoubleQuote) {
@@ -694,7 +821,12 @@ function normalizeSqlForComparison(sql: string): string {
         out += inSingleQuote ? ch : ch.toLowerCase();
         i++;
     }
-    return out.trim().replace(/;+$/, '').trim();
+    const trimmed = out.trim();
+    let end = trimmed.length;
+    while (end > 0 && (trimmed[end - 1] === ';' || trimmed[end - 1] === ' ' || trimmed[end - 1] === '\t' || trimmed[end - 1] === '\n' || trimmed[end - 1] === '\r')) {
+        end--;
+    }
+    return trimmed.slice(0, end);
 }
 
 function countTotalRows(tables: PayloadTableSlice[]): number {
