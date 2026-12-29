@@ -1376,9 +1376,10 @@ import {
     TelemetrySetConsentServerOperation,
 } from '@memberjunction/health';
 
-// @memberjunction/integration-engine (2 classes)
+// @memberjunction/integration-engine (3 classes)
 import {
     ConnectorRunsTelemetryProvider,
+    FlatFileIntegrationConnector,
     MemberJunctionConnector,
 } from '@memberjunction/integration-engine';
 
@@ -1406,11 +1407,6 @@ import {
     GetSalesInvoicesAction,
     GetVendorBillsAction,
 } from '@memberjunction/actions-bizapps-accounting';
-
-// @memberjunction/integration-actions (1 classes)
-import {
-    RunSyncAction,
-} from '@memberjunction/integration-actions';
 
 // @memberjunction/queue (2 classes)
 import {
@@ -1579,6 +1575,13 @@ import {
     AutotagUpload,
     AutotagWebsite,
 } from '@memberjunction/content-autotagging';
+
+// @memberjunction/integration-actions (3 classes)
+import {
+    PreviewFlatFileImportAction,
+    RunFlatFileImportAction,
+    RunSyncAction,
+} from '@memberjunction/integration-actions';
 
 // @memberjunction/pii-protection-mj (6 classes)
 import {
@@ -3754,6 +3757,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     TelemetryGetConsentServerOperation,
     TelemetrySetConsentServerOperation,
     ConnectorRunsTelemetryProvider,
+    FlatFileIntegrationConnector,
     MemberJunctionConnector,
     CreateBusinessCentralJournalEntryAction,
     CreateJournalEntryAction,
@@ -3776,7 +3780,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GetQuickBooksTransactionsAction,
     GetSalesInvoicesAction,
     GetVendorBillsAction,
-    RunSyncAction,
     AIActionQueue,
     EntityAIActionQueue,
     DatabaseWellKnownUserSource,
@@ -3857,6 +3860,9 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AutotagRSSFeed,
     AutotagUpload,
     AutotagWebsite,
+    PreviewFlatFileImportAction,
+    RunFlatFileImportAction,
+    RunSyncAction,
     HashPIIRedactionMode,
     MJPIIEgressService,
     MaskPIIRedactionMode,
@@ -3929,13 +3935,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GmailSurface,
     GoogleCalendarSurface,
     GoogleChatSurface,
-    HandoffStepHandler,
-    IdentityVerificationChannelServer,
-    InteractiveComponentChannelServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    HandoffStepHandler,
+    IdentityVerificationChannelServer,
+    InteractiveComponentChannelServer,
     JSONToolLibrary,
     LimitsGetDiagnosticsServerOperation,
     LimitsPauseRunServerOperation,
@@ -4133,13 +4139,13 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
-    MJAIAgentPersonaEntityServer,
-    MJAIAgentProposalBlindReviewEntityServer,
-    MJAIAgentRelationshipEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJAIAgentPersonaEntityServer,
+    MJAIAgentProposalBlindReviewEntityServer,
+    MJAIAgentRelationshipEntityServer,
     MJAIAgentRunMediaEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
@@ -4337,13 +4343,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioPipelineBuilderAgent,
     PredictiveStudioPredictionRetentionJobDriver,
     PredictiveStudioPromoteModelAction,
-    PredictiveStudioPromoteModelServerOperation,
-    PredictiveStudioPromptHelper,
-    PredictiveStudioRegistryCheckJobDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    PredictiveStudioPromoteModelServerOperation,
+    PredictiveStudioPromptHelper,
+    PredictiveStudioRegistryCheckJobDriver,
     PredictiveStudioRunExperimentAction,
     PredictiveStudioRunFeaturePipelineServerOperation,
     PredictiveStudioRunModelMonitoringServerOperation,
@@ -4541,13 +4547,13 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GovernanceLoadPendingArtifactAction,
     GovernanceRouteNonAuthorApprovalGateAction,
     GovernanceRunArtifactApprovalWorkflowAction,
-    GovernanceRunArtifactPreReviewAction,
-    GraphQLQueryAction,
-    HTTPRequestAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    GovernanceRunArtifactPreReviewAction,
+    GraphQLQueryAction,
+    HTTPRequestAction,
     IPGeolocationAction,
     ImportCanonTaxonomyAction,
     InspectGovernedArtifactAction,
@@ -4745,13 +4751,13 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxSearchServerOperation,
     InboxSendDraftServerOperation,
     InboxSendMessageServerOperation,
-    InboxSetStarredServerOperation,
-    InboxSetThreadTagsServerOperation,
-    InboxSimulateTriagePlanServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    InboxSetStarredServerOperation,
+    InboxSetThreadTagsServerOperation,
+    InboxSimulateTriagePlanServerOperation,
     InboxSubmitLinkFeedbackServerOperation,
     InboxSyncAccountServerOperation,
     InboxToggleMessageReactionServerOperation,
@@ -4885,7 +4891,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2112;
+export const CLASS_REGISTRATIONS_COUNT = 2115;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
@@ -4977,7 +4983,6 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/health',
     '@memberjunction/integration-engine',
     '@memberjunction/actions-bizapps-accounting',
-    '@memberjunction/integration-actions',
     '@memberjunction/queue',
     '@memberjunction/generic-database-provider',
     '@memberjunction/postgresql-dataprovider',
@@ -5000,6 +5005,7 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/clustering-engine',
     '@memberjunction/communication-engine',
     '@memberjunction/content-autotagging',
+    '@memberjunction/integration-actions',
     '@memberjunction/pii-protection-mj',
     '@memberjunction/rubrics',
     '@memberjunction/search-engine',
