@@ -333,9 +333,19 @@ export class RotateEncryptionKeyAction {
                 };
             }
 
-            // C3 & H5: Skipped stores require (a) an authenticated (AEAD) algorithm so unversioned
-            // legacy values can safely fall back, and (b) verified historical key material identity.
+            // C3, H5 & H7: Skipped stores require (a) versioned envelope writes enabled ('always')
+            // so rotated rows are distinguishable from retained historical rows, (b) an authenticated
+            // (AEAD) algorithm, and (c) verified byte-for-byte identity for every retained version.
             if (storesWithoutRotation.length > 0) {
+                if (engine.GetVersionedEnvelopeWriteMode() !== 'always') {
+                    const names = storesWithoutRotation.map(s => s.storeName).join(', ');
+                    return {
+                        success: false,
+                        recordsProcessed: 0,
+                        fieldsProcessed: [],
+                        error: `Cannot skip registered encrypted store(s) [${names}] while versioned envelope writes are in "legacy" mode. Upgrade all readers and set MJ_ENCRYPTION_VERSIONED_ENVELOPES=always before rotating with skipped stores.`
+                    };
+                }
                 const isAEAD = await engine.IsKeyAlgorithmAEAD(encryptionKeyId, contextUser);
                 if (!isAEAD) {
                     const names = storesWithoutRotation.map(s => s.storeName).join(', ');
@@ -447,6 +457,11 @@ export class RotateEncryptionKeyAction {
                                     `Failed to stage re-encrypted ciphertext on field ${fullFieldName} (field did not accept updated value).`
                                 );
                             }
+                            if ('Dirty' in record && !record.Dirty) {
+                                throw new Error(
+                                    `Field ${fullFieldName} was not marked dirty after staging re-encrypted ciphertext; aborting to prevent silent no-op save.`
+                                );
+                            }
                             if (!(await record.Save())) {
                                 throw new Error(
                                     `Failed to save re-encrypted record in ${fullFieldName}: ${record.LatestResult?.CompleteMessage ?? 'unknown error'}`
@@ -512,7 +527,6 @@ export class RotateEncryptionKeyAction {
                             );
                         },
                     };
-                    const rotatedInStore = await store.rotate(storeContext);
                     if (store.rollback) {
                         completedCompensatableStores.push({
                             storeName: store.storeName,
@@ -520,6 +534,7 @@ export class RotateEncryptionKeyAction {
                             context: storeContext,
                         });
                     }
+                    const rotatedInStore = await store.rotate(storeContext);
                     totalRecordsProcessed += rotatedInStore;
                     fieldsProcessed.push(store.storeName);
                     LogStatus(`Completed registered encrypted store: ${store.storeName} (${rotatedInStore} record(s))`);

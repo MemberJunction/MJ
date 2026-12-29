@@ -744,22 +744,31 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
         await this.ensureConfigured(contextUser);
         const keyConfig = this.buildKeyConfiguration(encryptionKeyId);
         const source = await this.getOrCreateKeySource(keyConfig.source.driverClass);
-        const currentMaterial = await this.getKeyMaterial(keyConfig);
-        const historicalMaterial = await source.GetHistoricalKey(newKeyLookupValue, targetHistoricalVersion);
-        try {
-            this.validateKeyLength(historicalMaterial, keyConfig);
-            const matchesCurrent =
-                historicalMaterial.length === currentMaterial.length &&
-                crypto.timingSafeEqual(Uint8Array.from(historicalMaterial), Uint8Array.from(currentMaterial));
-            if (!matchesCurrent) {
-                throw new Error(
-                    `Historical key material resolved from "${newKeyLookupValue}" for version ${targetHistoricalVersion} ` +
-                    `does not match the active key material for encryption key ${encryptionKeyId}. ` +
-                    `Keep the same naming stem (e.g. <BASE>_V${Number.parseInt(targetHistoricalVersion, 10) + 1}) so historical values remain decryptable.`
-                );
+        const maxHistoricalVersion = Number.parseInt(targetHistoricalVersion, 10);
+
+        // Verify EVERY retained version from `targetHistoricalVersion` down to v1 resolves to the
+        // exact same key bytes under `newKeyLookupValue` as under the current lookup value.
+        for (let v = maxHistoricalVersion; v >= 1; v--) {
+            const verStr = String(v);
+            const expectedMaterial = verStr === keyConfig.keyVersion
+                ? await this.getKeyMaterial(keyConfig)
+                : await this.getHistoricalKeyMaterial(keyConfig, verStr);
+            const resolvedMaterial = await source.GetHistoricalKey(newKeyLookupValue, verStr);
+            try {
+                this.validateKeyLength(resolvedMaterial, keyConfig);
+                const matches =
+                    resolvedMaterial.length === expectedMaterial.length &&
+                    crypto.timingSafeEqual(Uint8Array.from(resolvedMaterial), Uint8Array.from(expectedMaterial));
+                if (!matches) {
+                    throw new Error(
+                        `Historical key material resolved from "${newKeyLookupValue}" for version ${verStr} ` +
+                        `does not match the active key material for encryption key ${encryptionKeyId}. ` +
+                        `Keep the same naming stem (e.g. <BASE>_V${maxHistoricalVersion + 1}) so historical values remain decryptable.`
+                    );
+                }
+            } finally {
+                this.zeroBuffer(resolvedMaterial);
             }
-        } finally {
-            this.zeroBuffer(historicalMaterial);
         }
     }
 

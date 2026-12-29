@@ -67,7 +67,7 @@ export interface PayloadMeasurement {
 type TraversalFrame =
     | { readonly Kind: 'value'; readonly Value: unknown; readonly TopLevel: boolean; readonly Depth: number }
     | { readonly Kind: 'array'; readonly Value: readonly unknown[]; Index: number; readonly Depth: number }
-    | { readonly Kind: 'object'; readonly Value: Record<string, unknown>; readonly KeyIterator: Generator<string, void, unknown>; HasWritten: boolean; readonly Depth: number }
+    | { readonly Kind: 'object'; readonly Value: Record<string, unknown>; readonly KeyIterator: Generator<{ readonly Key: string; readonly Own: boolean }, void, unknown>; HasWritten: boolean; readonly Depth: number }
     | { readonly Kind: 'map'; readonly Iterator: IterableIterator<[unknown, unknown]>; HasWritten: boolean; readonly Depth: number }
     | { readonly Kind: 'set'; readonly Iterator: IterableIterator<unknown>; HasWritten: boolean; readonly Depth: number }
     | { readonly Kind: 'leave'; readonly Value: object };
@@ -76,11 +76,9 @@ type TraversalFrame =
  * Lazily yields own enumerable string keys one at a time without materializing
  * an eager `Object.keys()` array for huge objects.
  */
-function* ownEnumerableKeys(obj: object): Generator<string, void, unknown> {
+function* enumerableKeySteps(obj: object): Generator<{ readonly Key: string; readonly Own: boolean }, void, unknown> {
     for (const key in obj) {
-        if (Object.prototype.hasOwnProperty.call(obj, key)) {
-            yield key;
-        }
+        yield { Key: key, Own: Object.prototype.hasOwnProperty.call(obj, key) };
     }
 }
 
@@ -380,7 +378,7 @@ export class PayloadSizeGuard {
                 stack.push({
                     Kind: 'object',
                     Value: obj as Record<string, unknown>,
-                    KeyIterator: ownEnumerableKeys(obj),
+                    KeyIterator: enumerableKeySteps(obj),
                     HasWritten: false,
                     Depth: nextDepth,
                 });
@@ -424,14 +422,14 @@ export class PayloadSizeGuard {
             }
 
             if (frame.Kind === 'object') {
-                let key: string;
+                let step: { readonly Key: string; readonly Own: boolean };
                 try {
                     const nextKey = frame.KeyIterator.next();
                     if (nextKey.done === true) {
                         stack.pop();
                         continue;
                     }
-                    key = nextKey.value as string;
+                    step = nextKey.value as { readonly Key: string; readonly Own: boolean };
                 } catch (err) {
                     const msg = err instanceof Error ? err.message : String(err);
                     return failClosed(`failed to enumerate object keys: ${msg}`);
@@ -440,6 +438,10 @@ export class PayloadSizeGuard {
                 if (visitedNodes > MAX_TRAVERSAL_NODES) {
                     return failClosed(`payload exceeded maximum traversal work limit (${MAX_TRAVERSAL_NODES})`);
                 }
+                if (!step.Own) {
+                    continue;
+                }
+                const key = step.Key;
                 let desc: PropertyDescriptor | undefined;
                 try {
                     desc = Object.getOwnPropertyDescriptor(frame.Value, key);

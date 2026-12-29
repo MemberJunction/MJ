@@ -713,8 +713,9 @@ describe('Encryption envelope versioning & out-of-band store governance', () => 
             expect(nonAtomicRes.Message).toContain('participatesInProviderTransaction');
             expect(mockProv.BeginTransaction).not.toHaveBeenCalled();
 
-            // C3: skipped store on non-AEAD CBC key rejected in preflight
+            // C3: skipped store on non-AEAD CBC key rejected in preflight (even in always mode)
             engine.ClearRegisteredEncryptedStores();
+            engine.SetVersionedEnvelopeWriteMode('always');
             isAEAD = false;
             engine.ClearCaches();
             engine.RegisterEncryptedStore({

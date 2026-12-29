@@ -69,3 +69,24 @@ export function BuildPayloadGuardrailFailureStep<P>(
         errorMessage: msg,
     } as BaseAgentNextStep<P>;
 }
+
+/**
+ * Safely produces a JSON fingerprint (or truncated snippet) of an in-flight payload ONLY
+ * when bounded traversal confirms the payload fits under `maxBytes`, avoiding an unbounded
+ * `JSON.stringify()` allocation on oversized payloads during progress detection.
+ */
+export function SafeBoundedPayloadFingerprint(
+    payload: unknown,
+    maxBytes?: number,
+    maxChars?: number
+): string | undefined {
+    if (payload === undefined) {
+        return undefined;
+    }
+    const evalRes = PayloadSizeGuard.Evaluate(payload, maxBytes);
+    if (evalRes.exceeded) {
+        return `[payload-exceeded:${evalRes.currentBytes}]`;
+    }
+    const raw = JSON.stringify(payload);
+    return maxChars !== undefined ? raw.slice(0, maxChars) : raw;
+}

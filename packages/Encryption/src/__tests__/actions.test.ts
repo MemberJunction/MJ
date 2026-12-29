@@ -43,6 +43,7 @@ vi.mock('../EncryptionEngine', () => ({
             EncryptWithLookup: vi.fn().mockResolvedValue('$ENC$re-encrypted'),
             GetKeyMarker: vi.fn().mockReturnValue('$ENC$'),
             ParseEncryptedValue: vi.fn(),
+            GetVersionedEnvelopeWriteMode: vi.fn().mockReturnValue('always'),
             IsKeyAlgorithmAEAD: vi.fn().mockResolvedValue(true),
             ValidateHistoricalKeyAccess: vi.fn().mockResolvedValue(undefined),
             ClearCaches: vi.fn(),

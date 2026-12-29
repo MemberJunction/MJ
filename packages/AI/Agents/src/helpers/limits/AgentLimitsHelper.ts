@@ -64,7 +64,7 @@ import type {
 } from '../base-agent-types';
 import { AgentCheckpointAndPauseHelper } from './AgentCheckpointAndPauseHelper';
 import { BaseAgentLimitsHelper } from './BaseAgentLimitsHelper';
-import { BuildPayloadGuardrailFailureStep, EvaluateContextPayloadGuardrail } from './PayloadGuardrailHelper';
+import { BuildPayloadGuardrailFailureStep, EvaluateContextPayloadGuardrail, SafeBoundedPayloadFingerprint } from './PayloadGuardrailHelper';
 
 /**
  * Default code-only implementation of {@link BaseAgentLimitsHelper}.
@@ -618,7 +618,7 @@ export class AgentLimitsHelper extends BaseAgentLimitsHelper {
                 ? await ctx.FastConvergenceJudge.EvaluateIfAmbiguous({
                       DetectorResult: detResult,
                       Iteration: stepCount,
-                      StateSummary: `${detResult.Reason}\nStep=${nextStep.step}\nPayload=${JSON.stringify(inFlightPayload ?? {}).slice(0, 1000)}`,
+                      StateSummary: `${detResult.Reason}\nStep=${nextStep.step}\nPayload=${SafeBoundedPayloadFingerprint(inFlightPayload ?? {}, params.maxPayloadBytes, 1000)}`,
                       Config: limits.ProgressDetector,
                       AgentRun: ctx.AgentRun,
                       AgentID: params.agent.ID,
@@ -712,7 +712,7 @@ export class AgentLimitsHelper extends BaseAgentLimitsHelper {
                 RecordsCreatedOrChanged: this.estimateRecordsChanged(args.LastIterResult),
                 TasksClosed: 0,
                 OutputText: this.extractStepOutputText(args.LastIterResult),
-                PayloadFingerprint: args.WorkingPayload !== undefined ? JSON.stringify(args.WorkingPayload) : undefined,
+                PayloadFingerprint: SafeBoundedPayloadFingerprint(args.WorkingPayload, args.Params.maxPayloadBytes),
                 TokensSpent: Math.max(0, args.TokensDelta ?? 0),
                 ErrorSignature: args.LastIterResult.errorMessage ?? null,
                 HeapUsedBytes:
@@ -730,7 +730,7 @@ export class AgentLimitsHelper extends BaseAgentLimitsHelper {
                         ? await ctx.FastConvergenceJudge.EvaluateIfAmbiguous({
                               DetectorResult: detResult,
                               Iteration: args.NextIndex,
-                              StateSummary: `${detResult.Reason}\nLoop=${args.LoopType}\nIteration=${args.NextIndex}\nPayload=${JSON.stringify(args.WorkingPayload ?? {}).slice(0, 1000)}`,
+                              StateSummary: `${detResult.Reason}\nLoop=${args.LoopType}\nIteration=${args.NextIndex}\nPayload=${SafeBoundedPayloadFingerprint(args.WorkingPayload ?? {}, args.Params.maxPayloadBytes, 1000)}`,
                               Config: limits.ProgressDetector,
                               AgentRun: ctx.AgentRun,
                               AgentID: args.Params.agent.ID,
@@ -790,7 +790,7 @@ export class AgentLimitsHelper extends BaseAgentLimitsHelper {
         const tasksClosed = Math.max(0, currentCompletedTasks - prevCompletedTasksCount);
         const recordsChanged = this.estimateRecordsChanged(nextStep);
         const outputText = this.extractStepOutputText(nextStep);
-        const payloadFingerprint = inFlightPayload !== undefined ? JSON.stringify(inFlightPayload) : undefined;
+        const payloadFingerprint = SafeBoundedPayloadFingerprint(inFlightPayload, ctx.ExecuteParams?.maxPayloadBytes);
         const heapUsedBytes =
             typeof process !== 'undefined' && typeof process.memoryUsage === 'function'
                 ? process.memoryUsage().heapUsed
