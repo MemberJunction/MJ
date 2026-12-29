@@ -6,8 +6,9 @@
  * and `AbortActiveGesture()` release every listener, pointer capture,
  * `requestAnimationFrame`, and in-progress transaction cleanly.
  */
-import { CanonicalDiagramKey, DiagramIdSet } from '../ids.js';
+import { CanonicalDiagramKey, DiagramIdSet, DiagramIdsEqual } from '../ids.js';
 import { ComputeAlignmentGuides, SnapPointToGrid } from '../layout.js';
+import { EditableDiagramLayers } from '../model-validation.js';
 import {
     ComputeDiagramEdgeRoute,
     ComputeDiagramPortPlacements,
@@ -16,6 +17,7 @@ import {
 import type {
     DiagramDocument,
     DiagramEdgeRouting,
+    DiagramGroup,
     DiagramGroupMoveDelta,
     DiagramLayoutDirection,
     DiagramNodeMoveDelta,
@@ -35,6 +37,13 @@ const KEYBOARD_NUDGE_SMALL_PX = 4;
 const WHEEL_ZOOM_STEP_FACTOR = 1.1;
 /** Maximum descendant group hierarchy depth walked during recursive group drag collection. */
 const MAX_GROUP_DESCENDANT_DEPTH = 64;
+
+/** Annotation move delta emitted on annotation or mixed-selection drag/nudge commit. */
+export interface DiagramAnnotationMoveDelta {
+    AnnotationID: string;
+    From: DiagramPoint;
+    To: DiagramPoint;
+}
 
 /** Host callbacks required by `DiagramInteractionManager`. */
 export interface DiagramInteractionHost {
@@ -59,7 +68,8 @@ export interface DiagramInteractionHost {
     OnLiveNodeDrag: (positions: Map<string, DiagramPoint>, guides: DiagramSnapGuide[]) => void;
     OnCommitNodeDrag: (moves: DiagramNodeMoveDelta[]) => void;
     OnLiveAnnotationDrag?: (positions: Map<string, DiagramPoint>) => void;
-    OnCommitAnnotationDrag?: (moves: Array<{ AnnotationID: string; From: DiagramPoint; To: DiagramPoint }>) => void;
+    OnCommitAnnotationDrag?: (moves: DiagramAnnotationMoveDelta[]) => void;
+    OnCommitMixedDrag?: (nodeMoves: DiagramNodeMoveDelta[], annotationMoves: DiagramAnnotationMoveDelta[]) => void;
     OnCancelGesture: () => void;
     OnLiveGroupDrag: (groupPositions: Map<string, DiagramPoint>, memberPositions: Map<string, DiagramPoint>) => void;
     OnCommitGroupDrag: (groupMoves: DiagramGroupMoveDelta[], memberMoves: DiagramNodeMoveDelta[]) => void;
@@ -127,6 +137,17 @@ type ActiveGesture =
           LatestPositions: Map<string, DiagramPoint>;
           Moved: boolean;
       }
+    | {
+          Kind: 'drag-mixed';
+          PointerId: number;
+          AnchorStart: DiagramPoint;
+          StartCanvas: DiagramPoint;
+          NodeInitial: Map<string, DiagramPoint>;
+          LatestNodePositions: Map<string, DiagramPoint>;
+          AnnotationInitial: Map<string, DiagramPoint>;
+          LatestAnnotationPositions: Map<string, DiagramPoint>;
+          Moved: boolean;
+      }
     | { Kind: 'marquee'; PointerId: number; StartScreen: DiagramPoint; CurrentScreen: DiagramPoint };
 
 /**
@@ -141,6 +162,7 @@ export class DiagramInteractionManager {
     private destroyed = false;
 
     private readonly onPointerDownBound = (e: PointerEvent): void => this.handlePointerDown(e);
+    private readonly onClickBound = (e: MouseEvent): void => this.handleClick(e);
     private readonly onPointerMoveBound = (e: PointerEvent): void => this.handlePointerMove(e);
     private readonly onPointerUpBound = (e: PointerEvent): void => this.handlePointerUp(e);
     private readonly onPointerCancelBound = (e: PointerEvent): void => this.handlePointerCancel(e);
@@ -158,6 +180,7 @@ export class DiagramInteractionManager {
         private readonly host: DiagramInteractionHost,
     ) {
         this.stage.addEventListener('pointerdown', this.onPointerDownBound);
+        this.stage.addEventListener('click', this.onClickBound);
         this.stage.addEventListener('lostpointercapture', this.onLostPointerCaptureBound);
         this.stage.addEventListener('wheel', this.onWheelBound, { passive: false });
         this.stage.addEventListener('dblclick', this.onDoubleClickBound);
@@ -191,7 +214,8 @@ export class DiagramInteractionManager {
         const hadDrag =
             this.gesture?.Kind === 'drag-nodes' ||
             this.gesture?.Kind === 'drag-group' ||
-            this.gesture?.Kind === 'drag-annotations';
+            this.gesture?.Kind === 'drag-annotations' ||
+            this.gesture?.Kind === 'drag-mixed';
         const hadConnect = this.gesture?.Kind === 'connect';
         const hadMarquee = this.gesture?.Kind === 'marquee';
 
@@ -224,6 +248,7 @@ export class DiagramInteractionManager {
         this.destroyed = true;
 
         this.stage.removeEventListener('pointerdown', this.onPointerDownBound);
+        this.stage.removeEventListener('click', this.onClickBound);
         this.stage.removeEventListener('lostpointercapture', this.onLostPointerCaptureBound);
         this.stage.removeEventListener('wheel', this.onWheelBound);
         this.stage.removeEventListener('dblclick', this.onDoubleClickBound);
@@ -253,11 +278,7 @@ export class DiagramInteractionManager {
         }
         const collapseBtn = target.closest<HTMLElement>('[data-group-collapse]');
         if (collapseBtn?.dataset['groupCollapse']) {
-            event.preventDefault();
             event.stopPropagation();
-            if (!this.host.IsReadOnly()) {
-                this.host.OnToggleGroupCollapse?.(collapseBtn.dataset['groupCollapse']);
-            }
             return;
         }
 
@@ -308,6 +329,24 @@ export class DiagramInteractionManager {
         }
 
         this.startMarquee(event);
+    }
+
+    private handleClick(event: MouseEvent): void {
+        if (this.destroyed) return;
+        const target = event.target as HTMLElement | null;
+        const collapseBtn = target?.closest<HTMLElement>('[data-group-collapse]');
+        const groupID = collapseBtn?.dataset['groupCollapse'];
+        if (!groupID) return;
+        event.stopPropagation();
+        if (this.host.IsReadOnly()) return;
+        const hadFocus = this.stage.ownerDocument.activeElement === collapseBtn;
+        this.host.OnToggleGroupCollapse?.(groupID);
+        if (hadFocus && !this.destroyed) {
+            const refreshed = Array.from(this.stage.querySelectorAll<HTMLElement>('[data-group-collapse]')).find(
+                (el) => CanonicalDiagramKey(el.dataset['groupCollapse'] ?? '') === CanonicalDiagramKey(groupID),
+            );
+            refreshed?.focus();
+        }
     }
 
     private startPan(event: PointerEvent): void {
@@ -384,30 +423,9 @@ export class DiagramInteractionManager {
         if (this.host.GetDocument() !== docBefore) return;
 
         if (this.host.IsReadOnly()) return;
-        const doc = this.host.GetDocument();
         const activeSel = new DiagramIdSet(this.host.GetSelection().NodeIDs);
         if (!activeSel.Has(nodeID)) return;
-
-        const initialPositions = new Map<string, DiagramPoint>();
-        for (const node of doc.Nodes) {
-            if (activeSel.Has(node.ID) && !node.Locked && !this.isLocked('node', node.ID)) {
-                initialPositions.set(node.ID, { ...node.Position });
-            }
-        }
-        if (initialPositions.size === 0) return;
-
-        const startCanvas = ScreenToCanvasPoint(this.stageLocalPoint(event.clientX, event.clientY), this.host.GetViewport());
-        this.host.OnBeginNodeDrag();
-        this.capturePointer(event.pointerId);
-        this.gesture = {
-            Kind: 'drag-nodes',
-            PointerId: event.pointerId,
-            AnchorNodeID: nodeID,
-            StartCanvas: startCanvas,
-            InitialPositions: initialPositions,
-            LatestPositions: new Map(initialPositions),
-            Moved: false,
-        };
+        this.startElementDrag(event, 'node', nodeID);
     }
 
     private handleAnnotationPointerDown(event: PointerEvent, annotationEl: HTMLElement): void {
@@ -423,26 +441,78 @@ export class DiagramInteractionManager {
         if (this.host.GetDocument() !== docBefore || this.host.IsReadOnly()) return;
         const activeSel = new DiagramIdSet(this.host.GetSelection().AnnotationIDs ?? []);
         if (!activeSel.Has(annotationID)) return;
+        this.startElementDrag(event, 'annotation', annotationID);
+    }
 
-        const doc = this.getActiveDoc();
-        const initialPositions = new Map<string, DiagramPoint>();
-        for (const ann of doc.Annotations ?? []) {
-            if (activeSel.Has(ann.ID) && !ann.Locked && !this.isLocked('annotation', ann.ID)) {
-                initialPositions.set(ann.ID, { ...ann.Position });
+    private collectSelectedDraggableElements(): {
+        NodeInitial: Map<string, DiagramPoint>;
+        AnnotationInitial: Map<string, DiagramPoint>;
+    } {
+        const sel = this.host.GetSelection();
+        const selectedNodes = new DiagramIdSet(sel.NodeIDs);
+        const selectedAnns = new DiagramIdSet(sel.AnnotationIDs ?? []);
+        const activeDoc = this.getActiveDoc();
+
+        const nodeInitial = new Map<string, DiagramPoint>();
+        for (const node of activeDoc.Nodes) {
+            if (selectedNodes.Has(node.ID) && !node.Locked && !this.isLocked('node', node.ID)) {
+                nodeInitial.set(node.ID, { ...node.Position });
             }
         }
-        if (initialPositions.size === 0) return;
+        const annotationInitial = new Map<string, DiagramPoint>();
+        for (const ann of activeDoc.Annotations ?? []) {
+            if (selectedAnns.Has(ann.ID) && !ann.Locked && !this.isLocked('annotation', ann.ID)) {
+                annotationInitial.set(ann.ID, { ...ann.Position });
+            }
+        }
+        return { NodeInitial: nodeInitial, AnnotationInitial: annotationInitial };
+    }
+
+    private startElementDrag(event: PointerEvent, anchorKind: 'node' | 'annotation', anchorID: string): void {
+        const { NodeInitial, AnnotationInitial } = this.collectSelectedDraggableElements();
+        if (NodeInitial.size === 0 && AnnotationInitial.size === 0) return;
 
         const startCanvas = ScreenToCanvasPoint(this.stageLocalPoint(event.clientX, event.clientY), this.host.GetViewport());
         this.host.OnBeginNodeDrag();
         this.capturePointer(event.pointerId);
+
+        if (NodeInitial.size > 0 && AnnotationInitial.size > 0) {
+            const anchorStart =
+                anchorKind === 'node'
+                    ? (NodeInitial.get(anchorID) ?? [...NodeInitial.values()][0]!)
+                    : (AnnotationInitial.get(anchorID) ?? [...AnnotationInitial.values()][0]!);
+            this.gesture = {
+                Kind: 'drag-mixed',
+                PointerId: event.pointerId,
+                AnchorStart: anchorStart,
+                StartCanvas: startCanvas,
+                NodeInitial,
+                LatestNodePositions: new Map(NodeInitial),
+                AnnotationInitial,
+                LatestAnnotationPositions: new Map(AnnotationInitial),
+                Moved: false,
+            };
+            return;
+        }
+        if (NodeInitial.size > 0) {
+            this.gesture = {
+                Kind: 'drag-nodes',
+                PointerId: event.pointerId,
+                AnchorNodeID: anchorID,
+                StartCanvas: startCanvas,
+                InitialPositions: NodeInitial,
+                LatestPositions: new Map(NodeInitial),
+                Moved: false,
+            };
+            return;
+        }
         this.gesture = {
             Kind: 'drag-annotations',
             PointerId: event.pointerId,
-            AnchorAnnotationID: annotationID,
+            AnchorAnnotationID: anchorID,
             StartCanvas: startCanvas,
-            InitialPositions: initialPositions,
-            LatestPositions: new Map(initialPositions),
+            InitialPositions: AnnotationInitial,
+            LatestPositions: new Map(AnnotationInitial),
             Moved: false,
         };
     }
@@ -457,36 +527,12 @@ export class DiagramInteractionManager {
         const activeGroupSel = new DiagramIdSet(this.host.GetSelection().GroupIDs);
         if (!activeGroupSel.Has(groupID)) return;
 
-        const doc = this.getActiveDoc();
+        const visibleDoc = this.getActiveDoc();
         const rootKey = CanonicalDiagramKey(groupID);
-        const rootGroup = doc.Groups.find((g) => CanonicalDiagramKey(g.ID) === rootKey);
+        const rootGroup = visibleDoc.Groups.find((g) => CanonicalDiagramKey(g.ID) === rootKey);
         if (!rootGroup || rootGroup.Locked || this.isLocked('group', rootGroup.ID)) return;
 
-        // Recursively collect the dragged group and all unlocked nested descendant groups
-        const visitedGroups = new DiagramIdSet([rootGroup.ID]);
-        const groupInitial = new Map<string, DiagramPoint>([[rootGroup.ID, { ...rootGroup.Position }]]);
-        let frontier: string[] = [rootGroup.ID];
-        let depth = 0;
-        while (frontier.length > 0 && depth < MAX_GROUP_DESCENDANT_DEPTH) {
-            const nextFrontier: string[] = [];
-            for (const g of doc.Groups) {
-                if (g.Locked || this.isLocked('group', g.ID) || visitedGroups.Has(g.ID)) continue;
-                if (g.ParentGroupID && frontier.some((fid) => CanonicalDiagramKey(fid) === CanonicalDiagramKey(g.ParentGroupID!))) {
-                    visitedGroups.Add(g.ID);
-                    groupInitial.set(g.ID, { ...g.Position });
-                    nextFrontier.push(g.ID);
-                }
-            }
-            frontier = nextFrontier;
-            depth++;
-        }
-
-        const memberInitial = new Map<string, DiagramPoint>();
-        for (const node of doc.Nodes) {
-            if (node.GroupID && visitedGroups.Has(node.GroupID) && !node.Locked && !this.isLocked('node', node.ID)) {
-                memberInitial.set(node.ID, { ...node.Position });
-            }
-        }
+        const { GroupInitial: groupInitial, MemberInitial: memberInitial } = this.collectDraggableGroupDescendants(rootGroup);
 
         const startCanvas = ScreenToCanvasPoint(this.stageLocalPoint(event.clientX, event.clientY), this.host.GetViewport());
         this.host.OnBeginNodeDrag();
@@ -502,6 +548,52 @@ export class DiagramInteractionManager {
             LatestMemberPositions: new Map(memberInitial),
             Moved: false,
         };
+    }
+
+    private collectDraggableGroupDescendants(rootGroup: DiagramGroup): {
+        GroupInitial: Map<string, DiagramPoint>;
+        MemberInitial: Map<string, DiagramPoint>;
+    } {
+        const fullDoc = this.host.GetDocument();
+        const hasLayers = (fullDoc.Layers?.length ?? 0) > 0;
+        const editableLayers = hasLayers ? EditableDiagramLayers(fullDoc) : null;
+        const onRootPageAndEditable = (item: { PageID?: string; LayerID?: string }): boolean => {
+            if (rootGroup.PageID && item.PageID && !DiagramIdsEqual(item.PageID, rootGroup.PageID)) return false;
+            if (editableLayers && item.LayerID && !editableLayers.Has(item.LayerID)) return false;
+            return true;
+        };
+
+        const visitedGroups = new DiagramIdSet([rootGroup.ID]);
+        const groupInitial = new Map<string, DiagramPoint>([[rootGroup.ID, { ...rootGroup.Position }]]);
+        let frontier: string[] = [rootGroup.ID];
+        let depth = 0;
+        while (frontier.length > 0 && depth < MAX_GROUP_DESCENDANT_DEPTH) {
+            const nextFrontier: string[] = [];
+            for (const g of fullDoc.Groups) {
+                if (g.Locked || this.isLocked('group', g.ID) || visitedGroups.Has(g.ID) || !onRootPageAndEditable(g)) continue;
+                if (g.ParentGroupID && frontier.some((fid) => CanonicalDiagramKey(fid) === CanonicalDiagramKey(g.ParentGroupID!))) {
+                    visitedGroups.Add(g.ID);
+                    groupInitial.set(g.ID, { ...g.Position });
+                    nextFrontier.push(g.ID);
+                }
+            }
+            frontier = nextFrontier;
+            depth++;
+        }
+
+        const memberInitial = new Map<string, DiagramPoint>();
+        for (const node of fullDoc.Nodes) {
+            if (
+                node.GroupID &&
+                visitedGroups.Has(node.GroupID) &&
+                !node.Locked &&
+                !this.isLocked('node', node.ID) &&
+                onRootPageAndEditable(node)
+            ) {
+                memberInitial.set(node.ID, { ...node.Position });
+            }
+        }
+        return { GroupInitial: groupInitial, MemberInitial: memberInitial };
     }
 
     private startMarquee(event: PointerEvent): void {
@@ -535,6 +627,10 @@ export class DiagramInteractionManager {
         }
         if (g.Kind === 'drag-annotations') {
             this.scheduleFrame(() => this.updateAnnotationDrag(g, clientX, clientY));
+            return;
+        }
+        if (g.Kind === 'drag-mixed') {
+            this.scheduleFrame(() => this.updateMixedDrag(g, clientX, clientY));
             return;
         }
         if (g.Kind === 'connect') {
@@ -667,6 +763,41 @@ export class DiagramInteractionManager {
         this.host.OnLiveAnnotationDrag?.(nextPositions);
     }
 
+    private updateMixedDrag(
+        gesture: Extract<ActiveGesture, { Kind: 'drag-mixed' }>,
+        clientX: number,
+        clientY: number,
+    ): void {
+        if (this.gesture !== gesture) return;
+        const curCanvas = ScreenToCanvasPoint(this.stageLocalPoint(clientX, clientY), this.host.GetViewport());
+        const dx = curCanvas.X - gesture.StartCanvas.X;
+        const dy = curCanvas.Y - gesture.StartCanvas.Y;
+        if (!gesture.Moved && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+        gesture.Moved = true;
+
+        const gridSize = this.host.GetShowGrid() ? this.host.GetGridSize() : 0;
+        const snappedAnchor = SnapPointToGrid(
+            { X: gesture.AnchorStart.X + dx, Y: gesture.AnchorStart.Y + dy },
+            gridSize,
+        );
+        const uniformDx = snappedAnchor.X - gesture.AnchorStart.X;
+        const uniformDy = snappedAnchor.Y - gesture.AnchorStart.Y;
+
+        const nextNodes = new Map<string, DiagramPoint>();
+        for (const [id, startPos] of gesture.NodeInitial.entries()) {
+            nextNodes.set(id, { X: startPos.X + uniformDx, Y: startPos.Y + uniformDy });
+        }
+        const nextAnnotations = new Map<string, DiagramPoint>();
+        for (const [id, startPos] of gesture.AnnotationInitial.entries()) {
+            nextAnnotations.set(id, { X: startPos.X + uniformDx, Y: startPos.Y + uniformDy });
+        }
+        gesture.LatestNodePositions = nextNodes;
+        gesture.LatestAnnotationPositions = nextAnnotations;
+        // Live node drag re-renders from the store; apply live annotation styles afterward so annotations stay in sync
+        this.host.OnLiveNodeDrag(nextNodes, []);
+        this.host.OnLiveAnnotationDrag?.(nextAnnotations);
+    }
+
     private updateConnectPreview(gesture: Extract<ActiveGesture, { Kind: 'connect' }>, clientX: number, clientY: number): void {
         if (this.gesture !== gesture) return;
         const targetCanvas = ScreenToCanvasPoint(this.stageLocalPoint(clientX, clientY), this.host.GetViewport());
@@ -700,6 +831,8 @@ export class DiagramInteractionManager {
             this.updateGroupDrag(finished, event.clientX, event.clientY);
         } else if (finished.Kind === 'drag-annotations') {
             this.updateAnnotationDrag(finished, event.clientX, event.clientY);
+        } else if (finished.Kind === 'drag-mixed') {
+            this.updateMixedDrag(finished, event.clientX, event.clientY);
         } else if (finished.Kind === 'marquee') {
             this.updateMarquee(finished, event.clientX, event.clientY);
         }
@@ -742,7 +875,7 @@ export class DiagramInteractionManager {
             }
         } else if (finished.Kind === 'drag-annotations') {
             if (finished.Moved) {
-                const moves: Array<{ AnnotationID: string; From: DiagramPoint; To: DiagramPoint }> = [];
+                const moves: DiagramAnnotationMoveDelta[] = [];
                 for (const [annotationID, from] of finished.InitialPositions.entries()) {
                     const to = finished.LatestPositions.get(annotationID) ?? from;
                     if (from.X !== to.X || from.Y !== to.Y) moves.push({ AnnotationID: annotationID, From: from, To: to });
@@ -752,11 +885,44 @@ export class DiagramInteractionManager {
             } else {
                 this.host.OnCancelGesture();
             }
+        } else if (finished.Kind === 'drag-mixed') {
+            this.commitMixedDragGesture(finished);
         } else if (finished.Kind === 'connect') {
             this.host.OnConnectPreview(null);
             this.finishPointerConnect(finished, event);
         } else if (finished.Kind === 'marquee') {
             this.finishMarquee(finished);
+        }
+    }
+
+    private commitMixedDragGesture(gesture: Extract<ActiveGesture, { Kind: 'drag-mixed' }>): void {
+        if (!gesture.Moved) {
+            this.host.OnCancelGesture();
+            return;
+        }
+        const nodeMoves: DiagramNodeMoveDelta[] = [];
+        for (const [nodeID, from] of gesture.NodeInitial.entries()) {
+            const to = gesture.LatestNodePositions.get(nodeID) ?? from;
+            if (from.X !== to.X || from.Y !== to.Y) nodeMoves.push({ NodeID: nodeID, From: from, To: to });
+        }
+        const annMoves: DiagramAnnotationMoveDelta[] = [];
+        for (const [annotationID, from] of gesture.AnnotationInitial.entries()) {
+            const to = gesture.LatestAnnotationPositions.get(annotationID) ?? from;
+            if (from.X !== to.X || from.Y !== to.Y) annMoves.push({ AnnotationID: annotationID, From: from, To: to });
+        }
+        if (nodeMoves.length > 0 && annMoves.length > 0) {
+            if (this.host.OnCommitMixedDrag) {
+                this.host.OnCommitMixedDrag(nodeMoves, annMoves);
+            } else {
+                this.host.OnCommitNodeDrag(nodeMoves);
+                this.host.OnCommitAnnotationDrag?.(annMoves);
+            }
+        } else if (nodeMoves.length > 0) {
+            this.host.OnCommitNodeDrag(nodeMoves);
+        } else if (annMoves.length > 0) {
+            this.host.OnCommitAnnotationDrag?.(annMoves);
+        } else {
+            this.host.OnCancelGesture();
         }
     }
 
@@ -898,6 +1064,7 @@ export class DiagramInteractionManager {
         const focusedNodeEl = targetEl?.closest<HTMLElement>('[data-node-id]') ?? null;
         const focusedEdgeEl = targetEl?.closest<HTMLElement | SVGElement>('[data-edge-id]') ?? null;
         const focusedAnnotationEl = targetEl?.closest<HTMLElement>('[data-annotation-id]') ?? null;
+        const focusedGroupEl = targetEl?.closest<HTMLElement>('[data-group-id]') ?? null;
         const isNativeControl = Boolean(targetEl?.closest('button, a, [role="toolbar"], .mj-diagram-palette, .mj-diagram-page-tabs'));
 
         if (event.key === 'Escape') {
@@ -931,6 +1098,11 @@ export class DiagramInteractionManager {
             if (focusedAnnotationEl?.dataset['annotationId']) {
                 event.preventDefault();
                 this.selectSingleOrToggle('annotation', focusedAnnotationEl.dataset['annotationId'], event.shiftKey);
+                return;
+            }
+            if (focusedGroupEl?.dataset['groupId']) {
+                event.preventDefault();
+                this.selectSingleOrToggle('group', focusedGroupEl.dataset['groupId'], event.shiftKey);
                 return;
             }
             if (!this.spacePanning) {
@@ -1038,6 +1210,16 @@ export class DiagramInteractionManager {
                 }
                 return;
             }
+            if (focusedGroupEl?.dataset['groupId']) {
+                event.preventDefault();
+                const id = focusedGroupEl.dataset['groupId'];
+                const docBefore = this.host.GetDocument();
+                this.selectSingleOrToggle('group', id, event.shiftKey);
+                if (this.host.GetDocument() === docBefore) {
+                    this.host.OnElementActivated('group', id);
+                }
+                return;
+            }
         }
         if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key) && !this.host.IsReadOnly()) {
             this.nudgeSelectedNodes(event);
@@ -1105,13 +1287,7 @@ export class DiagramInteractionManager {
                 To: { X: node.Position.X + dx, Y: node.Position.Y + dy },
             });
         }
-        if (moves.length > 0) {
-            this.host.OnBeginNodeDrag();
-            this.host.OnLiveNodeDrag(new Map(moves.map((m) => [m.NodeID, m.To])), []);
-            this.host.OnCommitNodeDrag(moves);
-            return;
-        }
-        const annMoves: Array<{ AnnotationID: string; From: DiagramPoint; To: DiagramPoint }> = [];
+        const annMoves: DiagramAnnotationMoveDelta[] = [];
         for (const ann of activeDoc.Annotations ?? []) {
             if (!selectedAnns.Has(ann.ID) || ann.Locked || this.isLocked('annotation', ann.ID)) continue;
             annMoves.push({
@@ -1119,6 +1295,23 @@ export class DiagramInteractionManager {
                 From: { ...ann.Position },
                 To: { X: ann.Position.X + dx, Y: ann.Position.Y + dy },
             });
+        }
+        if (moves.length > 0 && annMoves.length > 0) {
+            if (this.host.OnCommitMixedDrag) {
+                this.host.OnCommitMixedDrag(moves, annMoves);
+            } else {
+                this.host.OnBeginNodeDrag();
+                this.host.OnLiveNodeDrag(new Map(moves.map((m) => [m.NodeID, m.To])), []);
+                this.host.OnCommitNodeDrag(moves);
+                this.host.OnCommitAnnotationDrag?.(annMoves);
+            }
+            return;
+        }
+        if (moves.length > 0) {
+            this.host.OnBeginNodeDrag();
+            this.host.OnLiveNodeDrag(new Map(moves.map((m) => [m.NodeID, m.To])), []);
+            this.host.OnCommitNodeDrag(moves);
+            return;
         }
         if (annMoves.length > 0) {
             this.host.OnCommitAnnotationDrag?.(annMoves);

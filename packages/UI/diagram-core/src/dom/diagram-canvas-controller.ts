@@ -86,7 +86,7 @@ import {
 } from '../viewport.js';
 import { CreateHtmlElement, CreateSvgElement, CreateUniqueDomPrefix } from './dom-helpers.js';
 import { RenderDiagramEdges } from './edge-layer-renderer.js';
-import { DiagramInteractionManager } from './interaction-manager.js';
+import { DiagramInteractionManager, type DiagramAnnotationMoveDelta } from './interaction-manager.js';
 import { MinimapClientPointToCanvasCenter, RenderDiagramMinimap, type DiagramMinimapTransform } from './minimap-renderer.js';
 import { RenderDiagramAnnotations, type DiagramCardSlotRenderer } from './rich-stencils.js';
 import {
@@ -1285,12 +1285,10 @@ export class MJDiagramCanvasController {
                 }
             },
             OnCommitAnnotationDrag: (moves) => {
-                const posMap: Record<string, DiagramPoint> = {};
-                for (const m of moves) posMap[m.AnnotationID] = { X: Math.round(m.To.X), Y: Math.round(m.To.Y) };
-                if (this.store.HasActiveTransaction) {
-                    this.store.CancelTransaction();
-                }
-                this.DispatchOperations([{ Type: 'move_elements', AnnotationPositions: posMap }], 'move-annotations');
+                this.commitAnnotationDrag(moves);
+            },
+            OnCommitMixedDrag: (nodeMoves, annotationMoves) => {
+                this.commitMixedDrag(nodeMoves, annotationMoves);
             },
             OnBeginNodeDrag: () => {
                 this.store.BeginTransaction();
@@ -1510,6 +1508,100 @@ export class MJDiagramCanvasController {
             },
             Announce: (msg) => this.announce(msg),
         });
+    }
+
+    private commitAnnotationDrag(moves: readonly DiagramAnnotationMoveDelta[]): void {
+        const posMap: Record<string, DiagramPoint> = {};
+        for (const m of moves) posMap[m.AnnotationID] = { X: Math.round(m.To.X), Y: Math.round(m.To.Y) };
+        if (this.store.HasActiveTransaction) {
+            this.store.CancelTransaction();
+        }
+        const versionBefore = this.documentVersion;
+        try {
+            this.DispatchOperations([{ Type: 'move_elements', AnnotationPositions: posMap }], 'move-annotations');
+        } finally {
+            if (!this.destroyed && this.documentVersion === versionBefore) {
+                this.Render();
+            }
+        }
+    }
+
+    private emitBeforeMixedNodeMove(
+        nodeMoves: readonly DiagramNodeMoveDelta[],
+        versionBefore: number,
+        docIdBefore: string,
+    ): 'proceed' | 'stop' {
+        this.committingGesture = true;
+        const beforeNode = new BeforeDiagramNodeMoveEventArgs(this, [...nodeMoves]);
+        try {
+            this.emit('BeforeNodeMove', beforeNode);
+        } catch (err) {
+            if (!this.destroyed && this.documentVersion === versionBefore) {
+                this.syncRouteObstacles();
+                this.Render();
+            }
+            throw err;
+        } finally {
+            this.committingGesture = false;
+        }
+        if (this.destroyed) return 'stop';
+        if (beforeNode.Cancel || this.options.ReadOnly) {
+            if (this.documentVersion === versionBefore) {
+                this.syncRouteObstacles();
+                this.Render();
+            }
+            return 'stop';
+        }
+        if (this.documentVersion !== versionBefore) {
+            if (this.options.Controlled && CanonicalDiagramKey(this.store.Document.ID) === docIdBefore) {
+                this.emit('AfterNodeMove', new AfterDiagramNodeMoveEventArgs(this, [...nodeMoves]));
+            }
+            return 'stop';
+        }
+        return 'proceed';
+    }
+
+    private commitMixedDrag(
+        nodeMoves: readonly DiagramNodeMoveDelta[],
+        annotationMoves: readonly DiagramAnnotationMoveDelta[],
+    ): void {
+        this.snapGuides = [];
+        this.pendingHistoryTransition = null;
+        this.pendingExplicitLayoutDirection = null;
+        const versionBefore = this.documentVersion;
+        const docIdBefore = CanonicalDiagramKey(this.store.Document.ID);
+        if (this.store.HasActiveTransaction) {
+            this.store.CancelTransaction();
+        }
+        if (this.destroyed) return;
+        if (this.emitBeforeMixedNodeMove(nodeMoves, versionBefore, docIdBefore) === 'stop') return;
+
+        const nodePosMap: Record<string, DiagramPoint> = {};
+        for (const m of nodeMoves) nodePosMap[m.NodeID] = { X: Math.round(m.To.X), Y: Math.round(m.To.Y) };
+        const annPosMap: Record<string, DiagramPoint> = {};
+        for (const m of annotationMoves) annPosMap[m.AnnotationID] = { X: Math.round(m.To.X), Y: Math.round(m.To.Y) };
+
+        const dispatchVersionBefore = this.documentVersion;
+        let result: DiagramOperationResult;
+        try {
+            result = this.DispatchOperations(
+                [{ Type: 'move_elements', NodePositions: nodePosMap, AnnotationPositions: annPosMap }],
+                'move-elements',
+            );
+        } finally {
+            if (!this.destroyed && this.documentVersion === dispatchVersionBefore) {
+                this.syncRouteObstacles();
+                this.Render();
+            }
+        }
+        if (!this.destroyed && result.Success) {
+            const expectedVersion = this.options.Controlled ? dispatchVersionBefore : dispatchVersionBefore + 1;
+            const sameDocControlled =
+                this.options.Controlled && CanonicalDiagramKey(this.store.Document.ID) === docIdBefore;
+            if (this.documentVersion === expectedVersion || sameDocControlled) {
+                this.emit('AfterNodeMove', new AfterDiagramNodeMoveEventArgs(this, [...nodeMoves]));
+            }
+        }
     }
 
     private clearRenderedWorldLayers(): void {

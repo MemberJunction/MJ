@@ -9,7 +9,7 @@
 import { CanonicalDiagramKey, DiagramIdSet } from '../ids.js';
 import { RESTRICTED_CARD_PLACEHOLDER_LABEL } from '../scene.js';
 import { BuildDiagramShapePaths, type DiagramScenePath } from '../scene-geometry.js';
-import type { DiagramAnnotation, DiagramCard, DiagramNode, DiagramShapeKind } from '../types.js';
+import type { DiagramAnnotation, DiagramBadge, DiagramCard, DiagramNode, DiagramShapeKind } from '../types.js';
 import { CreateHtmlElement, CreateSvgElement } from './dom-helpers.js';
 
 /** Default fallback shape width (px) for miniature stencil rendering. */
@@ -141,6 +141,24 @@ export function RenderDiagramCardSlot(
 }
 
 /**
+ * Renders the `.mj-diagram-node-badges` pill row shared across all node stencil renderers
+ * so DOM badge presentation stays in parity with L0 `BuildDiagramScene`.
+ */
+export function RenderDiagramNodeBadges(
+    doc: Document,
+    badges: readonly DiagramBadge[] | undefined,
+): HTMLElement | null {
+    if (!badges || badges.length === 0) return null;
+    const badgesRow = CreateHtmlElement(doc, 'div', 'mj-diagram-node-badges');
+    for (const badge of badges) {
+        const tone = badge.Tone ? ` mj-diagram-badge--${badge.Tone}` : '';
+        const text = badge.Value ? `${badge.Label}: ${badge.Value}` : badge.Label;
+        badgesRow.appendChild(CreateHtmlElement(doc, 'span', `mj-diagram-badge${tone}`, text));
+    }
+    return badgesRow;
+}
+
+/**
  * Renders any extended stencil shape (`subprocess`, `data`, `document`, `actor`,
  * `manual-operation`, `sticky`, `callout`, `page-reference`, `lifeline`, `table`, `card`)
  * using shared L0 `BuildDiagramShapePaths` vector geometry.
@@ -168,13 +186,8 @@ export function RenderRichStencilBody(
         badge.dataset['targetPageId'] = node.TargetPageID;
         content.appendChild(badge);
     }
-    if (node.Badges && node.Badges.length > 0) {
-        const badgesRow = CreateHtmlElement(doc, 'div', 'mj-diagram-node-badges');
-        for (const badge of node.Badges) {
-            const tone = badge.Tone ? ` mj-diagram-badge--${badge.Tone}` : '';
-            const text = badge.Value ? `${badge.Label}: ${badge.Value}` : badge.Label;
-            badgesRow.appendChild(CreateHtmlElement(doc, 'span', `mj-diagram-badge${tone}`, text));
-        }
+    const badgesRow = RenderDiagramNodeBadges(doc, node.Badges);
+    if (badgesRow) {
         content.appendChild(badgesRow);
     }
     if (node.Card) {

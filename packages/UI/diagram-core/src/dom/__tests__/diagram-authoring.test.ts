@@ -7,8 +7,10 @@ import {
     RESTRICTED_CARD_PLACEHOLDER_LABEL,
     ValidateDiagramDocument,
     type DiagramDocument,
+    type DiagramOperation,
     type DiagramShapeKind,
 } from '../../index.js';
+import { DeclarativeSpecToDiagramDocument } from '../../presets/index.js';
 import { MJDiagramCanvasController } from '../diagram-canvas-controller.js';
 import { DEFAULT_DIAGRAM_STENCILS, type DiagramStencilDefinition } from '../toolbar-palette-renderer.js';
 
@@ -283,9 +285,11 @@ describe('PR1-S07: complete stencils, layers, multi-page isolation, annotations,
         expect(lockedNode.classList.contains('mj-diagram-node--locked')).toBe(true);
         expect(lockedNode.querySelectorAll('.mj-diagram-port')).toHaveLength(0);
 
-        // Collapse inner group via collapse button hides member node n-editable-1
+        // Collapse inner group via collapse button (real pointerdown+pointerup+click) hides member node n-editable-1
         const collapseBtn = innerGrp.querySelector<HTMLButtonElement>('[data-group-collapse="grp-inner"]')!;
         collapseBtn.dispatchEvent(createPointerEvent('pointerdown'));
+        collapseBtn.dispatchEvent(createPointerEvent('pointerup'));
+        collapseBtn.click();
         expect(host.querySelector('[data-node-id="n-editable-1"]')).toBeNull();
         expect(host.querySelector<HTMLElement>('[data-group-id="grp-inner"]')?.dataset['groupCollapsed']).toBe('true');
 
@@ -924,6 +928,512 @@ describe('PR1-S07: complete stencils, layers, multi-page isolation, annotations,
         }
 
         ctrl.Destroy();
+        host.remove();
+    });
+
+    it('Cycle 4 F-1: dragging a collapsed group moves hidden nested groups and member nodes together in uncontrolled and controlled modes with one-step undo', () => {
+        const buildCollapsedDragDoc = (): DiagramDocument => ({
+            ID: 'icf-collapsed-drag',
+            Title: 'ICF Collapsed Group Drag',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            GridSize: 20,
+            Pages: [
+                { ID: 'p1', Name: 'Page 1', Order: 0 },
+                { ID: 'p2', Name: 'Page 2', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'Main', Order: 0, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'Main', Order: 0, Visible: true, Locked: false },
+            ],
+            Groups: [
+                {
+                    ID: 'g1',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Kind: 'swimlane',
+                    Label: 'Outer ICF Phase',
+                    Position: { X: 0, Y: 0 },
+                    Size: { Width: 360, Height: 300 },
+                },
+                {
+                    ID: 'g2',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Kind: 'group',
+                    Label: 'Nested ICF Group',
+                    ParentGroupID: 'g1',
+                    Position: { X: 20, Y: 50 },
+                    Size: { Width: 260, Height: 140 },
+                },
+            ],
+            Nodes: [
+                {
+                    ID: 'n1',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Kind: 'process',
+                    Label: 'Nested Member 1',
+                    GroupID: 'g2',
+                    Position: { X: 40, Y: 100 },
+                    Size: { Width: 160, Height: 60 },
+                    Ports: [],
+                },
+                {
+                    ID: 'n2',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Kind: 'process',
+                    Label: 'Direct Member 2',
+                    GroupID: 'g1',
+                    Position: { X: 20, Y: 220 },
+                    Size: { Width: 160, Height: 60 },
+                    Ports: [],
+                },
+                {
+                    ID: 'n-locked-member',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Kind: 'process',
+                    Label: 'Locked Member',
+                    GroupID: 'g1',
+                    Locked: true,
+                    Position: { X: 200, Y: 220 },
+                    Size: { Width: 120, Height: 60 },
+                    Ports: [],
+                },
+                {
+                    ID: 'n-p2',
+                    PageID: 'p2',
+                    LayerID: 'l2',
+                    Kind: 'process',
+                    Label: 'Other Page Node',
+                    Position: { X: 60, Y: 60 },
+                    Size: { Width: 140, Height: 60 },
+                    Ports: [],
+                },
+            ],
+            Edges: [],
+        });
+
+        // 1. Uncontrolled mode
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const ctrl = new MJDiagramCanvasController(host, {
+            Document: buildCollapsedDragDoc(),
+            AutoFitOnMount: false,
+            ShowGrid: false,
+        });
+        expect(ctrl.ToggleGroupCollapse('g1')).toBe(true);
+        expect(host.querySelector('[data-group-id="g2"]')).toBeNull();
+        expect(host.querySelector('[data-node-id="n1"]')).toBeNull();
+        expect(host.querySelector('[data-node-id="n2"]')).toBeNull();
+
+        const handle = host.querySelector<HTMLElement>('[data-group-drag-handle="g1"]')!;
+        handle.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 31, clientX: 50, clientY: 15 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 31, clientX: 550, clientY: 315 }));
+        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 31, clientX: 550, clientY: 315 }));
+
+        expect(ctrl.Document.Groups.find((g) => g.ID === 'g1')!.Position).toEqual({ X: 500, Y: 300 });
+        expect(ctrl.Document.Groups.find((g) => g.ID === 'g2')!.Position).toEqual({ X: 520, Y: 350 });
+        expect(ctrl.Document.Nodes.find((n) => n.ID === 'n1')!.Position).toEqual({ X: 540, Y: 400 });
+        expect(ctrl.Document.Nodes.find((n) => n.ID === 'n2')!.Position).toEqual({ X: 520, Y: 520 });
+        expect(ctrl.Document.Nodes.find((n) => n.ID === 'n-locked-member')!.Position).toEqual({ X: 200, Y: 220 });
+        expect(ctrl.Document.Nodes.find((n) => n.ID === 'n-p2')!.Position).toEqual({ X: 60, Y: 60 });
+
+        // Expanding g1 renders every moved descendant at its shifted coordinates
+        expect(ctrl.ToggleGroupCollapse('g1')).toBe(true);
+        expect(host.querySelector<HTMLElement>('[data-group-id="g2"]')!.style.left).toBe('520px');
+        expect(host.querySelector<HTMLElement>('[data-group-id="g2"]')!.style.top).toBe('350px');
+        expect(host.querySelector<HTMLElement>('[data-node-id="n1"]')!.style.left).toBe('540px');
+        expect(host.querySelector<HTMLElement>('[data-node-id="n1"]')!.style.top).toBe('400px');
+        expect(host.querySelector<HTMLElement>('[data-node-id="n2"]')!.style.left).toBe('520px');
+        expect(host.querySelector<HTMLElement>('[data-node-id="n2"]')!.style.top).toBe('520px');
+
+        // Undo expand, then single-step undo of the collapsed drag restores g1, g2, n1, and n2 together
+        expect(ctrl.Undo()).toBe(true); // re-collapses g1
+        expect(ctrl.Undo()).toBe(true); // single-step undo of collapsed drag
+        expect(ctrl.Document.Groups.find((g) => g.ID === 'g1')!.Position).toEqual({ X: 0, Y: 0 });
+        expect(ctrl.Document.Groups.find((g) => g.ID === 'g2')!.Position).toEqual({ X: 20, Y: 50 });
+        expect(ctrl.Document.Nodes.find((n) => n.ID === 'n1')!.Position).toEqual({ X: 40, Y: 100 });
+        expect(ctrl.Document.Nodes.find((n) => n.ID === 'n2')!.Position).toEqual({ X: 20, Y: 220 });
+        ctrl.Destroy();
+
+        // 2. Controlled mode: AfterGroupMove reports both nested GroupMoves and hidden MemberMoves
+        const collapsedDoc = buildCollapsedDragDoc();
+        collapsedDoc.Groups[0]!.Collapsed = true;
+        const controlled = new MJDiagramCanvasController(host, {
+            Document: collapsedDoc,
+            Controlled: true,
+            AutoFitOnMount: false,
+            ShowGrid: false,
+        });
+        const afterGroupEvents: Array<{
+            GroupMoves: Array<{ GroupID: string; To: { X: number; Y: number } }>;
+            MemberMoves: Array<{ NodeID: string; To: { X: number; Y: number } }>;
+        }> = [];
+        controlled.On('AfterGroupMove', (e) => {
+            afterGroupEvents.push({
+                GroupMoves: e.GroupMoves.map((m) => ({ GroupID: m.GroupID, To: m.To })),
+                MemberMoves: e.MemberMoves.map((m) => ({ NodeID: m.NodeID, To: m.To })),
+            });
+        });
+
+        const cHandle = host.querySelector<HTMLElement>('[data-group-drag-handle="g1"]')!;
+        cHandle.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 32, clientX: 50, clientY: 15 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 32, clientX: 550, clientY: 315 }));
+        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 32, clientX: 550, clientY: 315 }));
+
+        expect(afterGroupEvents).toHaveLength(1);
+        expect(afterGroupEvents[0]!.GroupMoves).toEqual([
+            { GroupID: 'g1', To: { X: 500, Y: 300 } },
+            { GroupID: 'g2', To: { X: 520, Y: 350 } },
+        ]);
+        expect(afterGroupEvents[0]!.MemberMoves).toEqual([
+            { NodeID: 'n1', To: { X: 540, Y: 400 } },
+            { NodeID: 'n2', To: { X: 520, Y: 520 } },
+        ]);
+        // Controlled store did not mutate without host echo
+        expect(controlled.Document.Groups.find((g) => g.ID === 'g1')!.Position).toEqual({ X: 0, Y: 0 });
+        expect(controlled.Document.Nodes.find((n) => n.ID === 'n1')!.Position).toEqual({ X: 40, Y: 100 });
+
+        controlled.Destroy();
+        host.remove();
+    });
+
+    it('Cycle 4 F-2: toggles group collapse on click with focus restoration, toggles once on pointerdown+click, and supports Space/Enter group selection', () => {
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const ctrl = new MJDiagramCanvasController(host, {
+            Document: createIcfAuthoringDocument(),
+            AutoFitOnMount: false,
+        });
+        const stage = host.querySelector<HTMLElement>('.mj-diagram-stage')!;
+        const groupMoveSpy = vi.fn();
+        const activatedEvents: Array<{ Kind: string; ID: string }> = [];
+        ctrl.On('BeforeGroupMove', groupMoveSpy);
+        ctrl.On('ElementActivated', (e) => activatedEvents.push({ Kind: e.Kind, ID: e.ElementID }));
+
+        // 1. Keyboard / screen-reader click on focused collapse button toggles and restores focus
+        const btn = host.querySelector<HTMLButtonElement>('[data-group-collapse="grp-inner"]')!;
+        btn.focus();
+        expect(document.activeElement).toBe(btn);
+        btn.click();
+
+        expect(ctrl.Document.Groups.find((g) => g.ID === 'grp-inner')!.Collapsed).toBe(true);
+        expect(host.querySelector('[data-node-id="n-editable-1"]')).toBeNull();
+        const refreshedBtn = host.querySelector<HTMLButtonElement>('[data-group-collapse="grp-inner"]')!;
+        expect(refreshedBtn.getAttribute('aria-expanded')).toBe('false');
+        expect(document.activeElement).toBe(refreshedBtn);
+
+        // 2. Real pointerdown + pointerup + click sequence toggles exactly once (expands back) without starting a drag
+        refreshedBtn.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 41, clientX: 100, clientY: 80 }));
+        refreshedBtn.dispatchEvent(createPointerEvent('pointerup', { pointerId: 41, clientX: 100, clientY: 80 }));
+        refreshedBtn.click();
+
+        expect(ctrl.Document.Groups.find((g) => g.ID === 'grp-inner')!.Collapsed).toBe(false);
+        expect(host.querySelector('[data-node-id="n-editable-1"]')).not.toBeNull();
+        expect(groupMoveSpy).not.toHaveBeenCalled();
+        const expandedBtn = host.querySelector<HTMLButtonElement>('[data-group-collapse="grp-inner"]')!;
+        expect(expandedBtn.getAttribute('aria-expanded')).toBe('true');
+        expect(document.activeElement).toBe(expandedBtn);
+
+        // 3. Space on focused group selects the group instead of activating pan mode
+        const outerEl = host.querySelector<HTMLElement>('[data-group-id="grp-outer"]')!;
+        outerEl.focus();
+        outerEl.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+        expect(ctrl.Selection.GroupIDs).toEqual(['grp-outer']);
+        expect(outerEl.getAttribute('aria-pressed')).toBe('true');
+        expect(stage.classList.contains('mj-diagram-stage--pan')).toBe(false);
+
+        // 4. Shift+Space on a second focused group adds to group selection
+        const innerEl = host.querySelector<HTMLElement>('[data-group-id="grp-inner"]')!;
+        innerEl.focus();
+        innerEl.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', shiftKey: true, bubbles: true }));
+        expect(ctrl.Selection.GroupIDs).toEqual(['grp-outer', 'grp-inner']);
+
+        // 5. Enter on focused group selects and activates the group
+        outerEl.focus();
+        outerEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        expect(ctrl.Selection.GroupIDs).toEqual(['grp-outer']);
+        expect(activatedEvents).toEqual([{ Kind: 'group', ID: 'grp-outer' }]);
+
+        ctrl.Destroy();
+        host.remove();
+    });
+
+    it('Cycle 4 F-4: restores annotation DOM position when drag is not committed in controlled mode or when canceled', async () => {
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+
+        // 1. Controlled mode with no host echo
+        const controlled = new MJDiagramCanvasController(host, {
+            Document: createIcfAuthoringDocument(),
+            Controlled: true,
+            AutoFitOnMount: false,
+            ShowGrid: false,
+        });
+        const opsSpy = vi.fn();
+        controlled.On('OperationsRequested', opsSpy);
+        const annModelPos = { ...controlled.Document.Annotations!.find((a) => a.ID === 'ann-sticky')!.Position };
+        const annEl = host.querySelector<HTMLElement>('[data-annotation-id="ann-sticky"]')!;
+
+        annEl.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 51, clientX: 410, clientY: 350 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 51, clientX: 610, clientY: 450 }));
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        // Live drag moved the DOM element ahead of release
+        expect(annEl.style.left).toBe(`${annModelPos.X + 200}px`);
+        expect(annEl.style.top).toBe(`${annModelPos.Y + 100}px`);
+        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 51, clientX: 610, clientY: 450 }));
+
+        expect(opsSpy).toHaveBeenCalledTimes(1);
+        expect(controlled.Document.Annotations!.find((a) => a.ID === 'ann-sticky')!.Position).toEqual(annModelPos);
+        const annAfterControlled = host.querySelector<HTMLElement>('[data-annotation-id="ann-sticky"]')!;
+        expect(annAfterControlled.style.left).toBe(`${annModelPos.X}px`);
+        expect(annAfterControlled.style.top).toBe(`${annModelPos.Y}px`);
+        controlled.Destroy();
+
+        // 2. Uncontrolled mode with BeforeDocumentMutation canceled
+        const uncontrolled = new MJDiagramCanvasController(host, {
+            Document: createIcfAuthoringDocument(),
+            Controlled: false,
+            AutoFitOnMount: false,
+            ShowGrid: false,
+        });
+        uncontrolled.On('BeforeDocumentMutation', (e) => {
+            if (e.Reason === 'move-annotations') e.Cancel = true;
+        });
+        const annEl2 = host.querySelector<HTMLElement>('[data-annotation-id="ann-sticky"]')!;
+        annEl2.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 52, clientX: 410, clientY: 350 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 52, clientX: 610, clientY: 450 }));
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        expect(annEl2.style.left).toBe(`${annModelPos.X + 200}px`);
+        expect(annEl2.style.top).toBe(`${annModelPos.Y + 100}px`);
+        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 52, clientX: 610, clientY: 450 }));
+
+        expect(uncontrolled.Document.Annotations!.find((a) => a.ID === 'ann-sticky')!.Position).toEqual(annModelPos);
+        const annAfterCancel = host.querySelector<HTMLElement>('[data-annotation-id="ann-sticky"]')!;
+        expect(annAfterCancel.style.left).toBe(`${annModelPos.X}px`);
+        expect(annAfterCancel.style.top).toBe(`${annModelPos.Y}px`);
+
+        uncontrolled.Destroy();
+        host.remove();
+    });
+
+    it('Cycle 4 F-5: renders node badges on the canvas with scene parity across every DiagramShapeKind', () => {
+        const allKinds: DiagramShapeKind[] = [
+            'process', 'decision', 'start-end', 'database', 'note', 'swimlane', 'group',
+            'subprocess', 'data', 'document', 'actor', 'manual-operation', 'sticky',
+            'callout', 'page-reference', 'lifeline', 'table', 'card', 'custom',
+        ];
+        const doc: DiagramDocument = {
+            ID: 'icf-all-badges-parity',
+            Title: 'ICF Badge Parity',
+            Pages: [
+                { ID: 'p1', Name: 'Page 1', Order: 0 },
+                { ID: 'p2', Name: 'Page 2', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'Main', Order: 0, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'Main', Order: 0, Visible: true, Locked: false },
+            ],
+            Groups: [],
+            Edges: [],
+            Nodes: allKinds.map((Kind, idx) => ({
+                ID: `badge-shape-${idx}`,
+                PageID: 'p1',
+                LayerID: 'l1',
+                Kind,
+                Label: `ICF ${Kind}`,
+                Position: { X: (idx % 5) * 260, Y: Math.floor(idx / 5) * 200 },
+                Size: { Width: 220, Height: 160 },
+                Ports: [],
+                Badges: [
+                    { Label: 'Step', Value: String(idx + 1), Tone: 'info' },
+                    { Label: 'Path', Value: 'Main', Tone: 'brand' },
+                ],
+                TargetPageID: Kind === 'page-reference' ? 'p2' : undefined,
+                Card: Kind === 'card'
+                    ? { Kind: 'EntityView', ViewID: 'icf-v1', EntityName: 'ICF: Members', Display: 'kpi' }
+                    : undefined,
+            })),
+        };
+
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const ctrl = new MJDiagramCanvasController(host, { Document: doc, AutoFitOnMount: false });
+        const scene = BuildDiagramScene(doc, 'p1', LIGHT_DIAGRAM_THEME);
+
+        for (let i = 0; i < allKinds.length; i++) {
+            const kind = allKinds[i]!;
+            const sceneNode = scene.Nodes.find((n) => n.ID === `badge-shape-${i}`)!;
+            const domNode = host.querySelector<HTMLElement>(`[data-node-id="badge-shape-${i}"]`)!;
+            const domBadgeTexts = Array.from(
+                domNode.querySelectorAll<HTMLElement>('.mj-diagram-node-badges > .mj-diagram-badge'),
+            ).map((el) => el.textContent);
+
+            expect(sceneNode.Badges.length, `scene badges for ${kind}`).toBe(2);
+            expect(domBadgeTexts, `DOM badges for ${kind}`).toEqual(sceneNode.Badges.map((b) => b.Text));
+        }
+
+        // Preset workflow conversion (start-end, decision, database, process) displays its badges on the canvas
+        const presetDoc = DeclarativeSpecToDiagramDocument({
+            kind: 'workflow',
+            title: 'ICF Badge Preset Workflow',
+            lanes: [{ id: 'main', label: 'ICF Triage' }],
+            nodes: [
+                { id: 'start', label: 'Start', kind: 'start', lane: 'main', step: '1' },
+                { id: 'check', label: 'Valid?', kind: 'decision', lane: 'main', step: '2' },
+                { id: 'db', label: 'Archive', kind: 'database', lane: 'main', step: '3' },
+                { id: 'proc', label: 'Publish', kind: 'task', lane: 'main', step: '4' },
+            ],
+            edges: [
+                { from: 'start', to: 'check' },
+                { from: 'check', to: 'db', label: 'Yes', role: 'emphasis' },
+                { from: 'db', to: 'proc' },
+            ],
+        });
+        const presetHost = document.createElement('div');
+        document.body.appendChild(presetHost);
+        const presetCtrl = new MJDiagramCanvasController(presetHost, { Document: presetDoc, AutoFitOnMount: false });
+        const presetScene = BuildDiagramScene(presetDoc, presetDoc.Pages![0]!.ID, LIGHT_DIAGRAM_THEME);
+        for (const sNode of presetScene.Nodes) {
+            const dNode = presetHost.querySelector<HTMLElement>(`[data-node-id="${sNode.ID}"]`)!;
+            const dBadges = Array.from(
+                dNode.querySelectorAll<HTMLElement>('.mj-diagram-node-badges > .mj-diagram-badge'),
+            ).map((el) => el.textContent);
+            expect(dBadges.length, `preset node ${sNode.ID} (${sNode.Kind}) badges`).toBeGreaterThanOrEqual(sNode.Badges.length);
+            for (const sceneBadge of sNode.Badges) {
+                expect(dBadges).toContain(sceneBadge.Text);
+            }
+        }
+        presetCtrl.Destroy();
+        presetHost.remove();
+
+        ctrl.Destroy();
+        host.remove();
+    });
+
+    it('Cycle 4 F-6: moves all unlocked nodes and annotations together on arrow-key nudge and mixed pointer drag in a single undo step', () => {
+        const buildMixedDoc = (): DiagramDocument => {
+            const base = createIcfAuthoringDocument();
+            base.Nodes.push({
+                ID: 'n-indiv-locked',
+                PageID: 'page-1',
+                LayerID: 'layer-p1-main',
+                Kind: 'process',
+                Label: 'Individually Locked Node',
+                Locked: true,
+                Position: { X: 880, Y: 120 },
+                Size: { Width: 160, Height: 72 },
+                Ports: [],
+            });
+            base.Annotations!.push({
+                ID: 'ann-indiv-locked',
+                PageID: 'page-1',
+                LayerID: 'layer-p1-main',
+                Kind: 'sticky',
+                Text: 'Individually Locked Note',
+                Locked: true,
+                Position: { X: 880, Y: 340 },
+                Size: { Width: 160, Height: 80 },
+            });
+            return base;
+        };
+
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const ctrl = new MJDiagramCanvasController(host, {
+            Document: buildMixedDoc(),
+            AutoFitOnMount: false,
+            ShowGrid: false,
+        });
+        const root = host.querySelector<HTMLElement>('.mj-diagram-root')!;
+
+        // 1. Mixed selection arrow-key nudge moves both unlocked node and unlocked annotation in one undo step
+        expect(
+            ctrl.Select({
+                NodeIDs: ['n-editable-1', 'n-indiv-locked'],
+                AnnotationIDs: ['ann-sticky', 'ann-indiv-locked'],
+            }),
+        ).toBe(true);
+        const nodeStart = { ...ctrl.Document.Nodes.find((n) => n.ID === 'n-editable-1')!.Position };
+        const annStart = { ...ctrl.Document.Annotations!.find((a) => a.ID === 'ann-sticky')!.Position };
+
+        root.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+        expect(ctrl.Document.Nodes.find((n) => n.ID === 'n-editable-1')!.Position).toEqual({ X: nodeStart.X + 4, Y: nodeStart.Y });
+        expect(ctrl.Document.Annotations!.find((a) => a.ID === 'ann-sticky')!.Position).toEqual({ X: annStart.X + 4, Y: annStart.Y });
+        // Individually locked elements stay fixed
+        expect(ctrl.Document.Nodes.find((n) => n.ID === 'n-indiv-locked')!.Position).toEqual({ X: 880, Y: 120 });
+        expect(ctrl.Document.Annotations!.find((a) => a.ID === 'ann-indiv-locked')!.Position).toEqual({ X: 880, Y: 340 });
+
+        // Single undo restores both node and annotation together
+        expect(ctrl.Undo()).toBe(true);
+        expect(ctrl.Document.Nodes.find((n) => n.ID === 'n-editable-1')!.Position).toEqual(nodeStart);
+        expect(ctrl.Document.Annotations!.find((a) => a.ID === 'ann-sticky')!.Position).toEqual(annStart);
+
+        // 2. Mixed pointer drag initiated on a node moves both node and annotation by identical delta in one undo step
+        expect(ctrl.Select({ NodeIDs: ['n-editable-1'], AnnotationIDs: ['ann-sticky'] })).toBe(true);
+        const nodeEl = host.querySelector<HTMLElement>('[data-node-id="n-editable-1"]')!;
+        nodeEl.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 61, clientX: 100, clientY: 150 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 61, clientX: 200, clientY: 210 }));
+        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 61, clientX: 200, clientY: 210 }));
+
+        expect(ctrl.Document.Nodes.find((n) => n.ID === 'n-editable-1')!.Position).toEqual({ X: nodeStart.X + 100, Y: nodeStart.Y + 60 });
+        expect(ctrl.Document.Annotations!.find((a) => a.ID === 'ann-sticky')!.Position).toEqual({ X: annStart.X + 100, Y: annStart.Y + 60 });
+        expect(ctrl.Undo()).toBe(true);
+        expect(ctrl.Document.Nodes.find((n) => n.ID === 'n-editable-1')!.Position).toEqual(nodeStart);
+        expect(ctrl.Document.Annotations!.find((a) => a.ID === 'ann-sticky')!.Position).toEqual(annStart);
+
+        // 3. Mixed pointer drag initiated on an annotation also moves both node and annotation in one undo step
+        expect(ctrl.Select({ NodeIDs: ['n-editable-1'], AnnotationIDs: ['ann-sticky'] })).toBe(true);
+        const annEl = host.querySelector<HTMLElement>('[data-annotation-id="ann-sticky"]')!;
+        annEl.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 62, clientX: 410, clientY: 350 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 62, clientX: 490, clientY: 390 }));
+        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 62, clientX: 490, clientY: 390 }));
+
+        expect(ctrl.Document.Nodes.find((n) => n.ID === 'n-editable-1')!.Position).toEqual({ X: nodeStart.X + 80, Y: nodeStart.Y + 40 });
+        expect(ctrl.Document.Annotations!.find((a) => a.ID === 'ann-sticky')!.Position).toEqual({ X: annStart.X + 80, Y: annStart.Y + 40 });
+        expect(ctrl.Undo()).toBe(true);
+        expect(ctrl.Document.Nodes.find((n) => n.ID === 'n-editable-1')!.Position).toEqual(nodeStart);
+        expect(ctrl.Document.Annotations!.find((a) => a.ID === 'ann-sticky')!.Position).toEqual(annStart);
+
+        ctrl.Destroy();
+
+        // 4. Controlled mixed drag emits one move_elements op with both NodePositions and AnnotationPositions and reverts DOM when unacknowledged
+        const controlled = new MJDiagramCanvasController(host, {
+            Document: buildMixedDoc(),
+            Controlled: true,
+            AutoFitOnMount: false,
+            ShowGrid: false,
+        });
+        const capturedOps: DiagramOperation[] = [];
+        controlled.On('OperationsRequested', (e) => capturedOps.push(...e.Operations));
+        expect(controlled.Select({ NodeIDs: ['n-editable-1'], AnnotationIDs: ['ann-sticky'] })).toBe(true);
+
+        const cNodeEl = host.querySelector<HTMLElement>('[data-node-id="n-editable-1"]')!;
+        cNodeEl.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 63, clientX: 100, clientY: 150 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 63, clientX: 180, clientY: 200 }));
+        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 63, clientX: 180, clientY: 200 }));
+
+        expect(capturedOps).toEqual([
+            {
+                Type: 'move_elements',
+                NodePositions: { 'n-editable-1': { X: nodeStart.X + 80, Y: nodeStart.Y + 50 } },
+                AnnotationPositions: { 'ann-sticky': { X: annStart.X + 80, Y: annStart.Y + 50 } },
+            },
+        ]);
+        expect(host.querySelector<HTMLElement>('[data-node-id="n-editable-1"]')!.style.left).toBe(`${nodeStart.X}px`);
+        expect(host.querySelector<HTMLElement>('[data-annotation-id="ann-sticky"]')!.style.left).toBe(`${annStart.X}px`);
+
+        // 5. pointercancel mid-mixed-drag restores both node and annotation DOM/model cleanly
+        cNodeEl.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 64, clientX: 100, clientY: 150 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 64, clientX: 250, clientY: 250 }));
+        window.dispatchEvent(createPointerEvent('pointercancel', { pointerId: 64, clientX: 250, clientY: 250 }));
+        expect(host.querySelector<HTMLElement>('[data-node-id="n-editable-1"]')!.style.left).toBe(`${nodeStart.X}px`);
+        expect(host.querySelector<HTMLElement>('[data-annotation-id="ann-sticky"]')!.style.left).toBe(`${annStart.X}px`);
+
+        controlled.Destroy();
         host.remove();
     });
 });

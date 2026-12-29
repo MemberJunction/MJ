@@ -11,6 +11,7 @@ import {
     CreateSceneBackedSvg,
     IsRichStencilKind,
     RenderDiagramCardSlot,
+    RenderDiagramNodeBadges,
     RenderRichStencilBody,
     type DiagramCardSlotRenderer,
 } from './rich-stencils.js';
@@ -163,6 +164,8 @@ function updateGroupElement(
 
     const headerSig = JSON.stringify([group.Label, group.Subtitle ?? '', collapsed, locked, options.ReadOnly]);
     if (el.dataset['groupHeaderSig'] !== headerSig) {
+        const activeEl = doc.activeElement as HTMLElement | null;
+        const hadCollapseFocus = Boolean(activeEl && el.contains(activeEl) && activeEl.closest('[data-group-collapse]'));
         el.dataset['groupHeaderSig'] = headerSig;
         const header = CreateHtmlElement(doc, 'div', 'mj-diagram-group-header');
         header.dataset['groupDragHandle'] = group.ID;
@@ -170,8 +173,9 @@ function updateGroupElement(
         if (group.Subtitle) {
             header.appendChild(CreateHtmlElement(doc, 'span', 'mj-diagram-group-subtitle', group.Subtitle));
         }
+        let toggle: HTMLButtonElement | null = null;
         if (!options.ReadOnly && !locked) {
-            const toggle = CreateHtmlElement(doc, 'button', 'mj-diagram-group-collapse-btn', collapsed ? '+' : '−');
+            toggle = CreateHtmlElement(doc, 'button', 'mj-diagram-group-collapse-btn', collapsed ? '+' : '−');
             toggle.type = 'button';
             toggle.dataset['groupCollapse'] = group.ID;
             toggle.setAttribute('aria-label', `${collapsed ? 'Expand' : 'Collapse'} ${group.Label}`);
@@ -179,6 +183,9 @@ function updateGroupElement(
             header.appendChild(toggle);
         }
         el.replaceChildren(header);
+        if (hadCollapseFocus) {
+            (toggle ?? el).focus();
+        }
     }
 }
 
@@ -324,6 +331,8 @@ function renderNodeStencilBody(
         const pill = CreateHtmlElement(doc, 'div', 'mj-diagram-stencil-start-end');
         pill.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-node-title', node.Label));
         if (node.Subtitle) pill.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-node-subtitle', node.Subtitle));
+        const badgesRow = RenderDiagramNodeBadges(doc, node.Badges);
+        if (badgesRow) pill.appendChild(badgesRow);
         if (node.Card) pill.appendChild(RenderDiagramCardSlot(doc, node.ID, 'node', node.Card, renderCardSlot));
         return pill;
     }
@@ -349,13 +358,8 @@ function renderProcessCard(
     if (node.Subtitle) {
         card.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-node-subtitle', node.Subtitle));
     }
-    if (node.Badges && node.Badges.length > 0) {
-        const badgesRow = CreateHtmlElement(doc, 'div', 'mj-diagram-node-badges');
-        for (const badge of node.Badges) {
-            const tone = badge.Tone ? ` mj-diagram-badge--${badge.Tone}` : '';
-            const text = badge.Value ? `${badge.Label}: ${badge.Value}` : badge.Label;
-            badgesRow.appendChild(CreateHtmlElement(doc, 'span', `mj-diagram-badge${tone}`, text));
-        }
+    const badgesRow = RenderDiagramNodeBadges(doc, node.Badges);
+    if (badgesRow) {
         card.appendChild(badgesRow);
     }
     if (node.Card) {
@@ -385,6 +389,10 @@ function renderSvgBackedStencil(
     content.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-node-title', node.Label));
     if (node.Subtitle) {
         content.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-node-subtitle', node.Subtitle));
+    }
+    const badgesRow = RenderDiagramNodeBadges(doc, node.Badges);
+    if (badgesRow) {
+        content.appendChild(badgesRow);
     }
     if (node.Card) {
         content.appendChild(RenderDiagramCardSlot(doc, node.ID, 'node', node.Card, renderCardSlot));
