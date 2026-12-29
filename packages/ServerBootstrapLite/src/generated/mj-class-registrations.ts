@@ -1530,7 +1530,7 @@ import {
     WorkflowValidateServerOperation,
 } from '@memberjunction/task-graph';
 
-// @memberjunction/scheduling-engine (16 classes)
+// @memberjunction/scheduling-engine (21 classes)
 import {
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
@@ -1545,6 +1545,11 @@ import {
     RunUserRoutineNowAction,
     ScheduledJobEngineTelemetryStatus,
     TelemetryShareScheduledJobDriver,
+    TestingDetectEvalRegressionAction,
+    TestingFinalizeEvalTriageCycleAction,
+    TestingRunSampledAgentRubricEvalsAction,
+    TestingRunSampledEvalTriageWorkflowAction,
+    TestingTriageEvalRegressionAction,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
@@ -1723,7 +1728,7 @@ import {
     WorkSurfaceDisconnectPreferenceServerOperation,
 } from '@memberjunction/core-entities-server';
 
-// @memberjunction/core-actions (254 classes)
+// @memberjunction/core-actions (281 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -1734,9 +1739,20 @@ import {
     AddDocumentContentAction,
     AddRecordsToListAction,
     AddViewResultsToListAction,
+    AgentLearningFinalizeCycleAction,
+    AgentLearningNotifyStewardQueueAction,
+    AgentLearningProcessProvisionalExpiryAction,
+    AgentLearningRunDreamingStageAction,
+    AgentLearningSyncMemoryAction,
+    AgentLearningVerifyAndReviewProposalsAction,
     AggregateDataAction,
     AssembleMyBriefingAction,
     AssignUserRolesAction,
+    AuthAttemptSilentOAuthRefreshAction,
+    AuthFinalizeConnectedAccountHealthCheckAction,
+    AuthNotifyConnectedAccountOwnersAction,
+    AuthRunConnectedAccountHealthWorkflowAction,
+    AuthScanExpiringConnectedAccountsAction,
     BettyAction,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
@@ -1777,6 +1793,11 @@ import {
     CreateUserAction as CreateUserAction_core_actions,
     CreateUserViewAction,
     Create_Conversation_Record_Action,
+    DataGovernanceAutoMergeHighConfidenceAction,
+    DataGovernanceEvaluateDuplicateMatchesAction,
+    DataGovernanceFinalizeDuplicateReviewAction,
+    DataGovernanceRouteStewardReviewAction,
+    DataGovernanceRunDuplicateReviewWorkflowAction,
     DataMapperAction,
     DelayAction,
     DeleteDirectoryAction,
@@ -1857,6 +1878,11 @@ import {
     GitHubSearchIssuesAndPRsAction,
     GitHubSubmitPullRequestReviewAction,
     GoogleCustomSearchAction,
+    GovernanceFinalizeArtifactApprovalWorkflowAction,
+    GovernanceLoadPendingArtifactAction,
+    GovernanceRouteNonAuthorApprovalGateAction,
+    GovernanceRunArtifactApprovalWorkflowAction,
+    GovernanceRunArtifactPreReviewAction,
     GraphQLQueryAction,
     HTTPRequestAction,
     IPGeolocationAction,
@@ -1925,6 +1951,7 @@ import {
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
+    RunAgentLearningCycleAction,
     RunCanonDreamingCycleAction,
     RunCanonHarnessRefinerAction,
     RunCanonScorecardAction,
@@ -1970,6 +1997,11 @@ import {
     UpdateRecordAction,
     UpdateSavedQueryAction,
     UpdateUserViewAction,
+    UsersEvaluateOnboardingPolicyAction,
+    UsersFinalizeOnboardingAction,
+    UsersLinkOnboardingProfileAction,
+    UsersRunOnboardingWorkflowAction,
+    UsersSendWelcomeNoticeAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
@@ -3343,6 +3375,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     RunUserRoutineNowAction,
     ScheduledJobEngineTelemetryStatus,
     TelemetryShareScheduledJobDriver,
+    TestingDetectEvalRegressionAction,
+    TestingFinalizeEvalTriageCycleAction,
+    TestingRunSampledAgentRubricEvalsAction,
+    TestingRunSampledEvalTriageWorkflowAction,
+    TestingTriageEvalRegressionAction,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
@@ -3524,9 +3561,24 @@ const CLASS_REGISTRATIONS_6: any[] = [
     AddDocumentContentAction,
     AddRecordsToListAction,
     AddViewResultsToListAction,
+    AgentLearningFinalizeCycleAction,
+    AgentLearningNotifyStewardQueueAction,
+    AgentLearningProcessProvisionalExpiryAction,
+    AgentLearningRunDreamingStageAction,
+    AgentLearningSyncMemoryAction,
+    AgentLearningVerifyAndReviewProposalsAction,
     AggregateDataAction,
     AssembleMyBriefingAction,
     AssignUserRolesAction,
+    AuthAttemptSilentOAuthRefreshAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
+    AuthFinalizeConnectedAccountHealthCheckAction,
+    AuthNotifyConnectedAccountOwnersAction,
+    AuthRunConnectedAccountHealthWorkflowAction,
+    AuthScanExpiringConnectedAccountsAction,
     BettyAction,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
@@ -3539,10 +3591,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CloneRecordAction,
     CloneRecordsAction,
     ColorConverterAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     ComposeListsAction,
     ConditionalAction,
     ConfigureAgentUserPolicyAction,
@@ -3571,6 +3619,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     CreateUserAction_core_actions,
     CreateUserViewAction,
     Create_Conversation_Record_Action,
+    DataGovernanceAutoMergeHighConfidenceAction,
+    DataGovernanceEvaluateDuplicateMatchesAction,
+    DataGovernanceFinalizeDuplicateReviewAction,
+    DataGovernanceRouteStewardReviewAction,
+    DataGovernanceRunDuplicateReviewWorkflowAction,
     DataMapperAction,
     DelayAction,
     DeleteDirectoryAction,
@@ -3651,6 +3704,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GitHubSearchIssuesAndPRsAction,
     GitHubSubmitPullRequestReviewAction,
     GoogleCustomSearchAction,
+    GovernanceFinalizeArtifactApprovalWorkflowAction,
+    GovernanceLoadPendingArtifactAction,
+    GovernanceRouteNonAuthorApprovalGateAction,
+    GovernanceRunArtifactApprovalWorkflowAction,
+    GovernanceRunArtifactPreReviewAction,
     GraphQLQueryAction,
     HTTPRequestAction,
     IPGeolocationAction,
@@ -3717,8 +3775,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ReverseGeocodeAction,
     RevertInteractiveFormAction,
     ReviewCanonProposalsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     RevokeListInvitationAction,
     RunAdhocQueryAction,
+    RunAgentLearningCycleAction,
     RunCanonDreamingCycleAction,
     RunCanonHarnessRefinerAction,
     RunCanonScorecardAction,
@@ -3743,10 +3806,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     SendToAudienceAction,
     ShareListAction,
     SlackWebhookAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     SuggestFieldChangeAction,
     SummarizeContentAction,
     SyncMCPToolsAction,
@@ -3768,6 +3827,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     UpdateRecordAction,
     UpdateSavedQueryAction,
     UpdateUserViewAction,
+    UsersEvaluateOnboardingPolicyAction,
+    UsersFinalizeOnboardingAction,
+    UsersLinkOnboardingProfileAction,
+    UsersRunOnboardingWorkflowAction,
+    UsersSendWelcomeNoticeAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
@@ -3889,7 +3953,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1723;
+export const CLASS_REGISTRATIONS_COUNT = 1755;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

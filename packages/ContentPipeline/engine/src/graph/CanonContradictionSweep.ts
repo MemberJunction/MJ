@@ -536,7 +536,8 @@ async function authorizeActiveCanonGraphForSweep(
         throw new Error('RunCanonContradictionSweep: an authenticated ContextUser is required.');
     }
     await GraphEngine.Instance.Config(false, contextUser, provider);
-    const graph: MJGraphEntity | undefined = GraphEngine.Instance.Graphs.find((g) => UUIDsEqual(g.ID, graphID));
+    const meta = await GraphEngine.Instance.EnsureProviderGraphMetadataLoaded(provider, contextUser);
+    const graph: MJGraphEntity | undefined = meta.Graphs.find((g) => UUIDsEqual(g.ID, graphID));
     if (!graph || graph.Status !== 'Active' || graph.GraphType !== 'Canon') {
         throw new Error(
             `RunCanonContradictionSweep: graph '${graphID}' was not found, is not Active, or is not a Canon graph (Finding 1217).`,
@@ -713,6 +714,7 @@ async function evaluateCandidatePairsLoop(input: {
                                   Pair: pair,
                                   Verdict: outcome.Verdict!,
                                   ProposingModelID: outcome.ModelID ?? null,
+                                  ProposingPromptRunID: outcome.PromptRunID ?? null,
                                   RequestForUserID: input.Params.RequestForUserID ?? null,
                                   ContextUser: input.Params.ContextUser,
                                   Provider: input.Params.Provider,

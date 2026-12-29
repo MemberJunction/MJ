@@ -39,8 +39,12 @@ export interface ScopedPromptConfigTarget {
  */
 export class ScopedPromptConfigResolver {
     /** Resolve the single winning config for `promptID` under `scope`, or null if none in scope. */
-    public Resolve(promptID: string, scope: PromptComponentScope): MJScopedPromptConfigEntity | null {
-        const inScope = this.getCandidates(promptID).filter((c) => this.isInScope(c, scope));
+    public Resolve(
+        promptID: string,
+        scope: PromptComponentScope,
+        scopedPromptConfigs?: ReadonlyArray<MJScopedPromptConfigEntity>,
+    ): MJScopedPromptConfigEntity | null {
+        const inScope = this.getCandidates(promptID, scopedPromptConfigs).filter((c) => this.isInScope(c, scope));
         if (inScope.length === 0) return null;
         inScope.sort((a, b) => this.score(b) - this.score(a) || b.Priority - a.Priority);
         return inScope[0];
@@ -49,8 +53,12 @@ export class ScopedPromptConfigResolver {
     // ── Protected hooks (override points) ──────────────────────────────────────
 
     /** Candidate configs for a prompt: same PromptID + resolvable Status. */
-    protected getCandidates(promptID: string): MJScopedPromptConfigEntity[] {
-        return AIEngine.Instance.ScopedPromptConfigs.filter(
+    protected getCandidates(
+        promptID: string,
+        scopedPromptConfigs?: ReadonlyArray<MJScopedPromptConfigEntity>,
+    ): MJScopedPromptConfigEntity[] {
+        const source = scopedPromptConfigs ?? AIEngine.Instance.ScopedPromptConfigs ?? [];
+        return source.filter(
             (c) => UUIDsEqual(c.PromptID, promptID) && RESOLVABLE_STATUSES.has(c.Status),
         );
     }
@@ -113,8 +121,9 @@ export function ApplyScopedPromptConfig(
     promptID: string,
     scope: PromptComponentScope,
     params: ScopedPromptConfigTarget,
+    scopedPromptConfigs?: ReadonlyArray<MJScopedPromptConfigEntity>,
 ): MJScopedPromptConfigEntity | null {
-    const cfg = resolver.Resolve(promptID, scope);
+    const cfg = resolver.Resolve(promptID, scope, scopedPromptConfigs);
     if (!cfg) return null;
 
     if (cfg.ModelID && !params.override?.modelId) {

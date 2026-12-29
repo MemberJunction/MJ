@@ -87,6 +87,11 @@ describe('Wave 7 Slice 7.2 D36 Retrospective Proposals', () => {
         const getSettingSpy = vi
             .spyOn(ApplicationSettingEngine.Instance, 'GetSetting')
             .mockImplementation((key: string) => (key === 'canon.retrospective.enabled' ? 'true' : undefined));
+        const loadedSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+        const providerEngineSpy = vi
+            .spyOn(ApplicationSettingEngine, 'GetProviderInstance')
+            .mockReturnValue(ApplicationSettingEngine.Instance);
+        const appSettingsCfgSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(true);
         const cfgSpy = vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue();
         const sysUserSpy = vi
             .spyOn(WellKnownUserSource.Instance, 'GetSystemUser')
@@ -166,6 +171,9 @@ describe('Wave 7 Slice 7.2 D36 Retrospective Proposals', () => {
             }
         } finally {
             getSettingSpy.mockRestore();
+            loadedSpy.mockRestore();
+            providerEngineSpy.mockRestore();
+            appSettingsCfgSpy.mockRestore();
             sysUserSpy.mockRestore();
             cfgSpy.mockRestore();
             graphSpy.mockRestore();

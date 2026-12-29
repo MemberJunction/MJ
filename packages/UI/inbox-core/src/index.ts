@@ -17,5 +17,8 @@ export * from './engines/connected-records.engine.js';
 export * from './engines/attachment-preview.engine.js';
 export * from './engines/fingerprint.engine.js';
 export * from './engines/message-format.engine.js';
+export * from './engines/email-dark-mode.engine.js';
+export * from './engines/email-quote.engine.js';
+export * from './engines/email-html.engine.js';
 export * from './engines/reactions.engine.js';
 export * from './engines/chat-stream.engine.js';
