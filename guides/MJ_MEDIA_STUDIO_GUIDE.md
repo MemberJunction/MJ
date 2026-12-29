@@ -49,7 +49,7 @@ flowchart TD
 
 Compiled media outputs are **never** embedded as base64 strings inside SQL `MJ: Artifact Versions.Content` or Yjs CRDT state. Instead, the generic **`MJ: Artifact Renditions`** entity (`__mj.ArtifactRendition`, available across both SQL Server and PostgreSQL) bridges declarative source artifact versions to compiled binary files in **`MJ: Files`**:
 
-- **Direct Foreign Key**: `FileID -> __mj.[File](ID)` guarantees binaries live in configured `MJStorage` providers (S3, Azure Blob, GCS, or local storage) and stream through authenticated `MediaStreamHandler`.
+- **Direct Foreign Key**: `FileID` -> `__mj.File.ID` guarantees binaries live in configured `MJStorage` providers (S3, Azure Blob, GCS, or local storage) and stream through authenticated `MediaStreamHandler`.
 - **Idempotent Cache Key**: Unique constraint on `(SourceArtifactVersionID, RecipeKey, InputDigest)` prevents redundant paid generation or render jobs when inputs have not changed.
 - **Sidecar Linking**: Captions (`.vtt`), waveform peaks (`peaks.json`), posters, and contact sheets attach via `MJ: File Entity Record Links` (`Entity = 'MJ: Artifact Renditions'`).
 - **Governed 1-Click Publish**: Setting `OutputArtifactVersionID` promotes any rendition to a standalone, shareable child `Image`, `Video`, or `Audio` artifact while enforcing restricted-data entitlement guards.
