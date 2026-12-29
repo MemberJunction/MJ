@@ -104,6 +104,7 @@ describe('ProbeRecordAccessGrantDriftAtStartup', () => {
       expect.anything()
     );
     expect(mockLogError).toHaveBeenCalledWith(expect.stringContaining('mj rls reconcile --rebuild-grants'));
+    expect(mockLogError).toHaveBeenCalledWith(expect.stringContaining('`mj rls reconcile`'));
     expect(GetRecordAccessGrantDriftState()).toEqual({
       DriftDetected: true,
       ProbeStatus: 'drift_detected',

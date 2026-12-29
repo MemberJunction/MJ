@@ -70,7 +70,8 @@ export interface StartupGrantDriftProbeOptions {
 
 /**
  * Runs a read-only startup drift probe (`RecordAccessEngine.CheckGrants`) against Core ACL sources
- * and registered Tier-2 projectors via the count-only DB drift helper (when installed) so manual SQL
+ * and registered Tier-2 projectors, using direct queries when the login can read the grant and
+ * closure tables and falling back to the count-only DB drift helper otherwise, so manual SQL
  * drift, missing helpers, or query failures surface clearly in MJAPI logs and `/healthcheck`
  * without blocking startup or mutating state.
  */
@@ -123,7 +124,8 @@ export async function ProbeRecordAccessGrantDriftAtStartup(
             LogError(
                 `[MJServer] RecordAccess grant drift detected at startup ` +
                     `(missing=${report.TotalMissing}, orphaned=${report.TotalOrphaned}, stale=${report.TotalStale}). ` +
-                    `Run \`mj rls reconcile --rebuild-grants\` to repair projected grants.`
+                    `Run \`mj rls reconcile --rebuild-grants\` to repair projected grants, ` +
+                    `or \`mj rls reconcile\` to refresh triggers and the drift-check helper.`
             );
         }
         if (report.ProbeStatus === 'not_checked' && report.Sources.length === 0 && report.Errors.length === 1) {

@@ -660,7 +660,7 @@ describe('RecordAccessEngine & RecordAccessCoreSql', () => {
         }
     });
 
-    it('CheckGrants with PreferPrivilegedDriftHelper uses the count-only DB helper in 1 query on both PG and SQL Server', async () => {
+    it('CheckGrants with PreferPrivilegedDriftHelper keeps using direct queries when login can read both grant and closure tables even if helper exists', async () => {
         for (const platform of ['postgresql', 'sqlserver'] as const) {
             const helperToken =
                 platform === 'postgresql'
@@ -668,49 +668,39 @@ describe('RecordAccessEngine & RecordAccessCoreSql', () => {
                     : 'sp_mj_rls_check_record_access_drift';
             const { exec, calls } = makeMockExecutor(platform, (sql) => {
                 if (sql.includes('HasHelper') && sql.includes('CanExecuteHelper')) {
-                    return [{ HasHelper: true, CanExecuteHelper: true, CanReadGrants: false, CanReadClosures: false }];
+                    return [{ HasHelper: true, CanExecuteHelper: true, CanReadGrants: true, CanReadClosures: true }];
                 }
                 if (sql.includes(helperToken)) {
+                    throw new Error(`Must use direct check when login can read both grant and closure tables: ${sql}`);
+                }
+                if (sql.includes('EntityAccessPolicy')) {
+                    return [];
+                }
+                if (sql.includes('Collection') && (sql.includes("'Owner'") || sql.includes("N'Owner'"))) {
                     return [
                         {
-                            SourceName: 'MJ: Access Control Rules -> RecordAccessGrant',
-                            TargetEntityName: null,
-                            ExpectedCount: 4,
-                            ActualCount: 4,
-                            MissingCount: 0,
-                            OrphanedCount: 0,
-                            StaleCount: 0,
-                            ExpectedChecksum: '101',
-                            ActualChecksum: '101',
-                            ViolationCount: 0,
-                        },
-                        {
-                            SourceName: 'Policy[MJ: User Connected Accounts -> MJ: User Connected Accounts:Owner]',
-                            TargetEntityName: 'MJ: User Connected Accounts',
-                            ExpectedCount: 2,
-                            ActualCount: 1,
-                            MissingCount: 1,
-                            OrphanedCount: 0,
-                            StaleCount: 0,
-                            ExpectedChecksum: '202',
-                            ActualChecksum: '201',
-                            ViolationCount: 0,
-                        },
-                        {
-                            SourceName: 'MJ: Employees (SupervisorID) -> RecordHierarchyClosure [Reporting]',
-                            TargetEntityName: 'MJ: Employees',
                             ExpectedCount: 3,
-                            ActualCount: 3,
+                            ActualCount: 0,
                             MissingCount: 0,
                             OrphanedCount: 0,
-                            StaleCount: 0,
-                            ExpectedChecksum: '303',
-                            ActualChecksum: '303',
-                            ViolationCount: 0,
+                            StaleCount: 3,
+                            ExpectedChecksum: '50',
+                            ActualChecksum: '40',
                         },
                     ];
                 }
-                throw new Error(`Unexpected direct table query when helper is available: ${sql}`);
+                return [
+                    {
+                        ExpectedCount: 2,
+                        ActualCount: 2,
+                        MissingCount: 0,
+                        OrphanedCount: 0,
+                        StaleCount: 0,
+                        ExpectedChecksum: '10',
+                        ActualChecksum: '10',
+                        ViolationCount: 0,
+                    },
+                ];
             });
 
             const report = await RecordAccessEngine.Instance.CheckGrants(
@@ -718,12 +708,89 @@ describe('RecordAccessEngine & RecordAccessCoreSql', () => {
                 { PreferPrivilegedDriftHelper: true },
                 exec
             );
-            expect(calls).toHaveLength(2); // 1 preflight check + 1 helper call
+            expect(calls[0].sql).toContain('HasHelper');
+            expect(calls.slice(1).some((c) => c.sql.includes(helperToken))).toBe(false);
+            expect(calls.length).toBeGreaterThan(2); // preflight + direct live queries
             expect(report.ProbeStatus).toBe('checked');
-            expect(report.Sources).toHaveLength(3);
+            expect(report.Sources).toHaveLength(16); // 13 Core grant sources + 3 hierarchy closures
             expect(report.Healthy).toBe(false);
-            expect(report.TotalMissing).toBe(1);
+            expect(report.TotalStale).toBe(3);
             expect(report.Errors).toEqual([]);
+        }
+    });
+
+    it('CheckGrants with PreferPrivilegedDriftHelper falls back to the count-only DB helper when login cannot read either grant or closure tables', async () => {
+        const partialPrivilegeCases = [
+            { CanReadGrants: false, CanReadClosures: false },
+            { CanReadGrants: true, CanReadClosures: false },
+            { CanReadGrants: false, CanReadClosures: true },
+        ] as const;
+
+        for (const platform of ['postgresql', 'sqlserver'] as const) {
+            const helperToken =
+                platform === 'postgresql'
+                    ? 'fn_mj_rls_check_record_access_drift'
+                    : 'sp_mj_rls_check_record_access_drift';
+            for (const privs of partialPrivilegeCases) {
+                const { exec, calls } = makeMockExecutor(platform, (sql) => {
+                    if (sql.includes('HasHelper') && sql.includes('CanExecuteHelper')) {
+                        return [{ HasHelper: true, CanExecuteHelper: true, ...privs }];
+                    }
+                    if (sql.includes(helperToken)) {
+                        return [
+                            {
+                                SourceName: 'MJ: Access Control Rules -> RecordAccessGrant',
+                                TargetEntityName: null,
+                                ExpectedCount: 4,
+                                ActualCount: 4,
+                                MissingCount: 0,
+                                OrphanedCount: 0,
+                                StaleCount: 0,
+                                ExpectedChecksum: '101',
+                                ActualChecksum: '101',
+                                ViolationCount: 0,
+                            },
+                            {
+                                SourceName: 'Policy[MJ: User Connected Accounts -> MJ: User Connected Accounts:Owner]',
+                                TargetEntityName: 'MJ: User Connected Accounts',
+                                ExpectedCount: 2,
+                                ActualCount: 1,
+                                MissingCount: 1,
+                                OrphanedCount: 0,
+                                StaleCount: 0,
+                                ExpectedChecksum: '202',
+                                ActualChecksum: '201',
+                                ViolationCount: 0,
+                            },
+                            {
+                                SourceName: 'MJ: Employees (SupervisorID) -> RecordHierarchyClosure [Reporting]',
+                                TargetEntityName: 'MJ: Employees',
+                                ExpectedCount: 3,
+                                ActualCount: 3,
+                                MissingCount: 0,
+                                OrphanedCount: 0,
+                                StaleCount: 0,
+                                ExpectedChecksum: '303',
+                                ActualChecksum: '303',
+                                ViolationCount: 0,
+                            },
+                        ];
+                    }
+                    throw new Error(`Unexpected direct table query when helper fallback should run: ${sql}`);
+                });
+
+                const report = await RecordAccessEngine.Instance.CheckGrants(
+                    ADMIN_USER,
+                    { PreferPrivilegedDriftHelper: true },
+                    exec
+                );
+                expect(calls).toHaveLength(2); // 1 preflight check + 1 helper call
+                expect(report.ProbeStatus).toBe('checked');
+                expect(report.Sources).toHaveLength(3);
+                expect(report.Healthy).toBe(false);
+                expect(report.TotalMissing).toBe(1);
+                expect(report.Errors).toEqual([]);
+            }
         }
     });
 

@@ -183,10 +183,11 @@ export interface RecordAccessCheckGrantsOptions {
     /** Optional explicit declarative policies (skips DB EntityAccessPolicy load in pure unit tests). */
     readonly AccessPolicies?: readonly EntityAccessPolicyInput[];
     /**
-     * When `true` (used by MJAPI's non-exempt startup probe), prefers the count-only DB drift
-     * helper (`fn_mj_rls_check_record_access_drift` / `sp_mj_rls_check_record_access_drift`)
-     * and checks table privileges before issuing direct queries so non-bypass runtime logins
-     * never emit repeated permission-denied query errors.
+     * When `true` (used by MJAPI's non-exempt startup probe), checks table privileges first:
+     * runs direct live-policy queries when the login can read `RecordAccessGrant` and
+     * `RecordHierarchyClosure`, and otherwise falls back to the count-only DB drift helper
+     * (`fn_mj_rls_check_record_access_drift` / `sp_mj_rls_check_record_access_drift`) so
+     * non-bypass runtime logins never emit repeated permission-denied query errors.
      */
     readonly PreferPrivilegedDriftHelper?: boolean;
 }
@@ -945,6 +946,11 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         const canReadGrants = toBooleanFlag(preflightRow.CanReadGrants);
         const canReadClosures = toBooleanFlag(preflightRow.CanReadClosures);
 
+        // Use direct queries when the login can read both tables so live EntityAccessPolicy rows are checked.
+        if (canReadGrants && canReadClosures) {
+            return { Handled: false, QueryErrorCount: 0, RunProjectors: false };
+        }
+
         if (hasHelper && canExecuteHelper) {
             try {
                 const callSql = BuildDriftHelperCallQuery(platform, coreSchema);
@@ -1000,18 +1006,14 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
             }
         }
 
-        if (!canReadGrants || !canReadClosures) {
-            const detail = hasHelper
-                ? `runtime login lacks EXECUTE on '${helperDisplayName}' and cannot read RecordAccessGrant/RecordHierarchyClosure directly`
-                : `count-only drift-check helper '${helperDisplayName}' is not installed and runtime login cannot read RecordAccessGrant/RecordHierarchyClosure directly`;
-            errors.push(
-                `RecordAccess grant drift probe not checked: ${detail}. ` +
-                    `Run \`mj rls reconcile\` to install/grant the count-only drift-check helper, or run \`mj rls reconcile --check-grants\` with an exempt login.`
-            );
-            return { Handled: true, QueryErrorCount: 1, RunProjectors: false };
-        }
-
-        return { Handled: false, QueryErrorCount: 0, RunProjectors: false };
+        const detail = hasHelper
+            ? `runtime login lacks EXECUTE on '${helperDisplayName}' and cannot read RecordAccessGrant/RecordHierarchyClosure directly`
+            : `count-only drift-check helper '${helperDisplayName}' is not installed and runtime login cannot read RecordAccessGrant/RecordHierarchyClosure directly`;
+        errors.push(
+            `RecordAccess grant drift probe not checked: ${detail}. ` +
+                `Run \`mj rls reconcile\` to install/grant the count-only drift-check helper, or run \`mj rls reconcile --check-grants\` with an exempt login.`
+        );
+        return { Handled: true, QueryErrorCount: 1, RunProjectors: false };
     }
 
     /**
