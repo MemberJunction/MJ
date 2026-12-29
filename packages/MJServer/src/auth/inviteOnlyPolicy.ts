@@ -1,6 +1,6 @@
 import type { JwtPayload } from 'jsonwebtoken';
 import type { UserHandlingInfo } from '../config.js';
-import { GetMagicLinkIssuer, MAGIC_LINK_PROVIDER_NAME } from './magicLink/MagicLinkRouter.js';
+import { GetMagicLinkIssuer, MAGIC_LINK_PROVIDER_NAME } from './magicLink/magicLinkIssuerState.js';
 
 /** Canonical prefix on invite-only authentication refusal messages for bundler-safe error classification. */
 export const INVITE_ONLY_AUTH_ERROR_PREFIX = 'Invite-only sign-in refused:';

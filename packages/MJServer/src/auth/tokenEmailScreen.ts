@@ -11,7 +11,7 @@ import { LogError, type AuthProviderConfig } from '@memberjunction/core';
 import { AuthProviderFactory, type IAuthProvider } from '@memberjunction/auth-providers';
 import { NormalizeEmailVerifiedClaim, ReadTokenEmailVerifiedStatus } from './inviteOnlyPolicy.js';
 import { EmailsMatch, type LoginIdentityClaims } from './loginEmailResolution.js';
-import { GetMagicLinkIssuer, MAGIC_LINK_PROVIDER_NAME } from './magicLink/MagicLinkRouter.js';
+import { GetMagicLinkIssuer, MAGIC_LINK_PROVIDER_NAME } from './magicLink/magicLinkIssuerState.js';
 
 export { NormalizeEmailVerifiedClaim, ReadTokenEmailVerifiedStatus };
 

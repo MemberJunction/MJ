@@ -41,6 +41,7 @@ import { configInfo, type MagicLinkConfig } from '../../config.js';
 import { IsLostInsertRaceError } from '../../generic/uniqueConstraint.js';
 import { CreateIsolatedProvider } from '../../isolatedProvider.js';
 import { MagicLinkKeyManager } from './MagicLinkKeys.js';
+import { ACTIVE_MAGIC_LINK_SERVICE_STORE_KEY } from './magicLinkIssuerState.js';
 import {
   GenerateRawToken,
   GenerateSessionId,
@@ -299,7 +300,7 @@ export function DecideAppAccessGrant(
  * via `context.services.GetMagicLinkService?.()`.
  */
 export class MagicLinkService implements IServerExtensionMagicLinkService {
-  private static readonly _activeInstanceStoreKey = '___MJ_ACTIVE_MAGIC_LINK_SERVICE___';
+  private static readonly _activeInstanceStoreKey = ACTIVE_MAGIC_LINK_SERVICE_STORE_KEY;
 
   /** Returns the active process-wide MagicLinkService registered at server boot, or null if not initialized. */
   public static GetActiveInstance(): MagicLinkService | null {

@@ -18,38 +18,18 @@ import { MagicLinkService } from './MagicLinkService.js';
 import { BuildEmbedFrameAncestorsCsp, DoesEmbedOriginMatchAllowedDomains } from './magicLinkCore.js';
 import { BuildRedeemLandingHtml } from './redeemLanding.js';
 import type { CreateMagicLinkInviteParams, RedeemMagicLinkResult } from './types.js';
+import {
+  GetMagicLinkIssuer,
+  MAGIC_LINK_PROVIDER_NAME,
+  RegisterMagicLinkIssuer,
+  SetRegisteredMagicLinkIssuerForTesting,
+} from './magicLinkIssuerState.js';
 import { ApiRoute } from '../../apiRoot.js';
 
 /** The mount path for both routers (`/magic-link`). */
 export const MAGIC_LINK_MOUNT_PATH = '/magic-link';
 
-/** Canonical auth provider name & type for MJ-issued magic-link and widget guest JWTs. */
-export const MAGIC_LINK_PROVIDER_NAME = 'magic-link';
-
-let registeredMagicLinkIssuer: string | undefined;
-
-/**
- * Returns the canonical issuer URL registered for MJ's `magic-link` auth provider, or `undefined`
- * if the magic-link provider has not been registered.
- */
-export function GetMagicLinkIssuer(): string | undefined {
-  if (registeredMagicLinkIssuer) {
-    return registeredMagicLinkIssuer;
-  }
-  const active = MagicLinkService.GetActiveInstance();
-  if (active?.PublicUrl) {
-    return active.PublicUrl;
-  }
-  const provider = AuthProviderFactory.Instance.getAllProviders().find(
-    (p) => p.name === MAGIC_LINK_PROVIDER_NAME
-  );
-  return provider?.issuer;
-}
-
-/** Test/reset helper to set or clear the recorded magic-link issuer. */
-export function SetRegisteredMagicLinkIssuerForTesting(issuer: string | undefined): void {
-  registeredMagicLinkIssuer = issuer;
-}
+export { MAGIC_LINK_PROVIDER_NAME, GetMagicLinkIssuer, SetRegisteredMagicLinkIssuerForTesting };
 
 /** Path of the JWKS endpoint relative to the public URL. */
 export const MAGIC_LINK_JWKS_PATH = `${MAGIC_LINK_MOUNT_PATH}/jwks.json`;
@@ -324,7 +304,7 @@ export function createMagicLinkJwksRouter(): Router {
  */
 export function RegisterMagicLinkAuthProvider(publicUrl: string, config: MagicLinkConfig): void {
   const base = publicUrl.replace(/\/$/, '');
-  registeredMagicLinkIssuer = publicUrl;
+  RegisterMagicLinkIssuer(publicUrl);
   const providerConfig: AuthProviderConfig = {
     name: MAGIC_LINK_PROVIDER_NAME,
     type: MAGIC_LINK_PROVIDER_NAME,

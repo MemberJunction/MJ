@@ -34,7 +34,7 @@ import {
   IsVerifiedMagicLinkToken,
   ScreenTokenEmailClaims,
 } from './auth/tokenEmailScreen.js';
-import { GetMagicLinkIssuer } from './auth/magicLink/MagicLinkRouter.js';
+import { GetMagicLinkIssuer } from './auth/magicLink/magicLinkIssuerState.js';
 import { GetAPIKeyActingContextResolver } from './auth/actingContextResolver.js';
 import {
   EvaluateExternalEmailVerification,
