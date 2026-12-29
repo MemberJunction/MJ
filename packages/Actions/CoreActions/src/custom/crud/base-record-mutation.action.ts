@@ -1,6 +1,6 @@
 import { ActionResultSimple, RunActionParams, ActionParam } from "@memberjunction/actions-base";
 import { BaseAction } from "@memberjunction/actions";
-import { BaseEntity, IMetadataProvider, Metadata, LogError, CompositeKey, ProjectEntityValuesForUser } from "@memberjunction/core";
+import { BaseEntity, IMetadataProvider, Metadata, LogError, CompositeKey, EntityInfo, ProjectEntityValuesForUser } from "@memberjunction/core";
 
 /**
  * Abstract base class for record mutation actions (Create, Update, Delete).
@@ -109,6 +109,12 @@ export abstract class BaseRecordMutationAction extends BaseAction {
     protected recordValuesForCaller(entity: BaseEntity, params: RunActionParams): Record<string, unknown> {
         const values: Record<string, unknown> = entity.GetAll();
         return ProjectEntityValuesForUser(params.Provider ?? new Metadata(), entity.EntityInfo, values, params.ContextUser) ?? values;
+    }
+
+    /** True when an API caller may not see this encrypted field's plaintext. */
+    protected isEncryptedFromCaller(entityInfo: EntityInfo, fieldName: string): boolean {
+        const normalized = fieldName.trim().toLowerCase();
+        return entityInfo.Fields?.some(f => f.Encrypt && !f.AllowDecryptInAPI && f.Name.trim().toLowerCase() === normalized) ?? false;
     }
 
     /**

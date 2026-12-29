@@ -958,7 +958,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (50 classes)
+// @memberjunction/core-entities-server (51 classes)
 import {
     MJAIAgentCoAgentEntityServer,
     MJAIAgentEntityServer,
@@ -990,6 +990,7 @@ import {
     MJDataContextItemEntityServer,
     MJDuplicateRunEntityServer,
     MJEntityDocumentEntityServer,
+    MJEntityFieldEntityServer,
     MJFileEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
@@ -1915,6 +1916,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJDataContextItemEntityServer,
     MJDuplicateRunEntityServer,
     MJEntityDocumentEntityServer,
+    MJEntityFieldEntityServer,
     MJFileEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
@@ -1985,11 +1987,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ExternalChangeDetectionAction,
     FileCompressAction,
     FinalizeDocumentAction,
-    FindBestActionAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    FindBestActionAction,
     FindBestAgentAction,
     FindCandidateActionsAction,
     FindCandidateAgentsAction,
@@ -2099,7 +2101,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 894;
+export const CLASS_REGISTRATIONS_COUNT = 895;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
