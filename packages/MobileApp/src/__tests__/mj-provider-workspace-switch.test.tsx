@@ -656,8 +656,8 @@ describe('MJProviderRoot Tier 1 workspace & user switching with real SetupGraphQ
     });
 
     afterEach(async () => {
-        // Metadata is saved to the local cache a moment after each boot. Drop that save here: landing after the next
-        // test clears the cache, it would let that test boot from cache instead of calling GetAllMetadata.
+        // Metadata is saved to the local cache a moment after each boot. Drop that save here: landing during a later
+        // test, it would let that test boot from cache instead of calling GetAllMetadata.
         const provider = Metadata.Provider;
         if (provider instanceof GraphQLDataProvider) {
             provider.CancelPendingMetadataStorageSave();
@@ -1248,6 +1248,125 @@ describe('MJProviderRoot Tier 1 workspace & user switching with real SetupGraphQ
 
         await TestRenderer.act(async () => {
             renderer.unmount();
+        });
+    });
+
+    describe('a signed-out session does not write its metadata back to storage', () => {
+        /** Longer than the provider waits before it saves metadata. */
+        const AFTER_DELAYED_SAVE_MS = GraphQLDataProvider.MetadataSnapshotSaveDebounceMs + 100;
+
+        async function storedSnapshots(): Promise<string[]> {
+            const keys = await GetMobileLocalStorageProvider().GetCategoryKeys('default');
+            return keys.filter((key) => key.endsWith('_AllMetadata'));
+        }
+
+        async function renderSignedOut(): Promise<{ stateRef: { current: MJContextSnapshot | null }; renderer: TestRendererInstance }> {
+            const stateRef: { current: MJContextSnapshot | null } = { current: null };
+            function Probe() {
+                stateRef.current = UseMJ();
+                return null;
+            }
+            let renderer!: TestRendererInstance;
+            await TestRenderer.act(async () => {
+                renderer = TestRenderer.create(
+                    <MJProviderRoot>
+                        <Probe />
+                    </MJProviderRoot>,
+                );
+                await flushAsyncWork();
+            });
+            await waitForStatus(stateRef, 'no-token');
+            return { stateRef, renderer };
+        }
+
+        async function renderSignedIn() {
+            const rendered = await renderSignedOut();
+            await TestRenderer.act(async () => {
+                await rendered.stateRef.current!.setDevToken('token-a');
+                await flushAsyncWork();
+            });
+            await waitForStatus(rendered.stateRef, 'ready');
+            expect(await storedSnapshots()).toHaveLength(1);
+            return rendered;
+        }
+
+        async function signOutAndWait(stateRef: { current: MJContextSnapshot | null }): Promise<void> {
+            await TestRenderer.act(async () => {
+                await stateRef.current!.signOut();
+                await new Promise((resolve) => setTimeout(resolve, AFTER_DELAYED_SAVE_MS));
+            });
+        }
+
+        it('when a save is waiting on its timer', async () => {
+            const { stateRef, renderer } = await renderSignedIn();
+            const provider = Metadata.Provider as GraphQLDataProvider;
+            const save = vi.spyOn(provider, 'SaveLocalMetadataToStorage');
+            provider.ScheduleSaveLocalMetadataToStorage();
+
+            await signOutAndWait(stateRef);
+
+            expect(save).not.toHaveBeenCalled();
+            expect(await storedSnapshots()).toEqual([]);
+            save.mockRestore();
+            await TestRenderer.act(async () => renderer.unmount());
+        });
+
+        it('when a save is already running', async () => {
+            const { stateRef, renderer } = await renderSignedIn();
+            const storage = GetMobileLocalStorageProvider();
+            const setItem = storage.SetItem.bind(storage);
+            const slowSetItem = vi.spyOn(storage, 'SetItem').mockImplementation(async (key, value, category) => {
+                await new Promise((resolve) => setTimeout(resolve, 20));
+                await setItem(key, value, category);
+            });
+            try {
+                const save = Metadata.Provider.SaveLocalMetadataToStorage();
+                await signOutAndWait(stateRef);
+                await save;
+            } finally {
+                slowSetItem.mockRestore();
+            }
+
+            expect(await storedSnapshots()).toEqual([]);
+            await TestRenderer.act(async () => renderer.unmount());
+        });
+
+        it('when its sign-in finishes after sign-out, and the next sign-in saves again', async () => {
+            let releaseBoot!: () => void;
+            let blocked = false;
+            const originalGetAllMetadata = getAllMetadataSpy.getMockImplementation()!;
+            getAllMetadataSpy.mockImplementation(async function (this: GraphQLDataProvider) {
+                if (!blocked) {
+                    blocked = true;
+                    await new Promise<void>((resolve) => {
+                        releaseBoot = resolve;
+                    });
+                }
+                return originalGetAllMetadata.call(this);
+            });
+            const { stateRef, renderer } = await renderSignedOut();
+            let abandonedBoot!: Promise<void>;
+            await TestRenderer.act(async () => {
+                abandonedBoot = stateRef.current!.setDevToken('token-a');
+                await flushAsyncWork();
+            });
+            expect(blocked).toBe(true);
+
+            await signOutAndWait(stateRef);
+            await TestRenderer.act(async () => {
+                releaseBoot();
+                await abandonedBoot;
+                await new Promise((resolve) => setTimeout(resolve, AFTER_DELAYED_SAVE_MS));
+            });
+            expect(await storedSnapshots()).toEqual([]);
+
+            await TestRenderer.act(async () => {
+                await stateRef.current!.setDevToken('token-a');
+                await flushAsyncWork();
+            });
+            await waitForStatus(stateRef, 'ready');
+            expect(await storedSnapshots()).toHaveLength(1);
+            await TestRenderer.act(async () => renderer.unmount());
         });
     });
 });

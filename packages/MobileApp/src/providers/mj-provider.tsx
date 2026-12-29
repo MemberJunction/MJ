@@ -125,6 +125,34 @@ class MobileGraphQLDataProvider extends GraphQLDataProvider {
     public override get LocalStorageProvider(): ILocalStorageProvider {
         return GetMobileLocalStorageProvider();
     }
+
+    /** Saves the metadata snapshot, except between sign-out and the next sign-in (see {@link stopMetadataSaves}). */
+    public override async SaveLocalMetadataToStorage(): Promise<void> {
+        if (!metadataSavesAllowed) {
+            return;
+        }
+        const save = super.SaveLocalMetadataToStorage();
+        metadataSavesInProgress.add(save);
+        try {
+            await save;
+        } finally {
+            metadataSavesInProgress.delete(save);
+        }
+    }
+}
+
+/** False from sign-out until the next sign-in starts. */
+let metadataSavesAllowed = true;
+const metadataSavesInProgress = new Set<Promise<void>>();
+
+/**
+ * Stops the signed-out session from writing its metadata back to storage after sign-out wipes it. That covers a
+ * save waiting on its timer, one already running, and one an abandoned sign-in makes when it finishes late.
+ */
+async function stopMetadataSaves(provider: MobileGraphQLDataProvider | null): Promise<void> {
+    metadataSavesAllowed = false;
+    provider?.CancelPendingMetadataStorageSave();
+    await Promise.allSettled(metadataSavesInProgress);
 }
 
 let mobileGraphQLProviderSingleton: MobileGraphQLDataProvider | null = null;
@@ -406,7 +434,9 @@ async function reloadLoadedEnginesForSwitch(
     }
 }
 
+/** The provider for a sign-in that is starting, which may save its metadata again. */
 function getMobileGraphQLProvider(): MobileGraphQLDataProvider {
+    metadataSavesAllowed = true;
     if (!mobileGraphQLProviderSingleton) {
         mobileGraphQLProviderSingleton = new MobileGraphQLDataProvider();
     }
@@ -431,6 +461,9 @@ async function clearUserSessionState(teardownProvider: boolean): Promise<void> {
         ConversationsRuntime.Instance.Dispose();
     } catch {
         // Ignore teardown errors when runtime was never initialized.
+    }
+    if (teardownProvider) {
+        await stopMetadataSaves(mobileGraphQLProviderSingleton);
     }
     if (LocalCacheManager.Instance.IsInitialized) {
         await LocalCacheManager.Instance.ClearAll().catch(() => undefined);
