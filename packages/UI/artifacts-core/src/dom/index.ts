@@ -5,6 +5,7 @@
  */
 
 export * from './html-sandbox.js';
+export * from './media-playback.js';
 export * from './context-menu-dom.util.js';
 export * from './slides/slide-stage-viewport.js';
 export * from './slides/slide-fit-controller.js';

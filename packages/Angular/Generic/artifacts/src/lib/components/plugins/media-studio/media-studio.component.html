@@ -1479,6 +1479,9 @@
     ></mj-media-brand-kit-picker-modal>
 
     <mj-media-publish-modal
+      [Provider]="ProviderToUse"
+      [PageRetry]="!!CompletedCut"
+      [PageResult]="PageResult"
       [Visible]="ShowPublishModal"
       [Metadata]="PublishMetadata"
       [IsPublishing]="IsPublishing"
