@@ -27,8 +27,15 @@ import {
 import { MJActionEntityExtended } from '@memberjunction/actions-base';
 import { BaseLLM, ChatMessage, IsPrefixPromptCache } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
-import { LogError } from '@memberjunction/core';
+import { LogError, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { IsPlainObject, MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import {
+    GetProviderScopedAIEngine,
+    IsEngineBoundToProvider,
+    ResolveProviderScopedEffectiveAgentProperties,
+    type CanonAIEngineCatalog,
+} from './learning/CanonProviderCatalogCache';
+import { IsInferenceProviderModelVendor } from './learning/CanonProviderModelBinding';
 import { DescribeValueSchemaInline, GetStoredValueSchema } from './native-tools/action-param-schema';
 import { BindingsForAction, UnboundParams } from './bound-action-params';
 import {
@@ -95,39 +102,50 @@ export class AgentContextAssembler {
      */
     public DriverRequiresStableReasoningPrefix(
         model: MJAIModelEntityExtended | undefined,
-        vendor: MJAIVendorEntity | undefined
+        vendor: MJAIVendorEntity | undefined,
+        scopedCatalog?: CanonAIEngineCatalog | null
     ): boolean {
         if (!model || !vendor) {
             return false;
         }
-        const engine = AIEngine.Instance;
-        const modelVendor = (engine.ModelVendorsByModelID?.get(NormalizeUUID(model.ID)) ?? []).find(
-            (mv) => UUIDsEqual(mv.VendorID, vendor.ID) && engine.IsInferenceProvider(mv)
-        );
-        if (!modelVendor?.DriverClass) {
+        const modelVendor = scopedCatalog && scopedCatalog !== AIEngine.Instance
+            ? (scopedCatalog.ModelVendors ?? []).find(
+                  (mv) =>
+                      UUIDsEqual(mv.ModelID, model.ID) &&
+                      UUIDsEqual(mv.VendorID, vendor.ID) &&
+                      IsInferenceProviderModelVendor(mv, scopedCatalog.VendorTypeDefinitions)
+              )
+            : (AIEngine.Instance.ModelVendorsByModelID?.get(NormalizeUUID(model.ID)) ?? []).find(
+                  (mv) => UUIDsEqual(mv.VendorID, vendor.ID) && AIEngine.Instance.IsInferenceProvider(mv)
+              );
+        const effectiveDriverClass = modelVendor?.DriverClass?.trim() || model.DriverClass?.trim();
+        if (!effectiveDriverClass) {
             return false;
         }
-        const driver = MJGlobal.Instance.ClassFactory.GetRegistration(BaseLLM, modelVendor.DriverClass)
+        const driver = MJGlobal.Instance.ClassFactory.GetRegistration(BaseLLM, effectiveDriverClass)
             ?.SubClass as typeof BaseLLM | undefined;
         return driver?.ReplayedReasoningRequiresStablePrefix === true;
     }
 
-    /**
-     * Determines whether `model` (as served by `vendor`) sits behind a byte-prefix prompt cache
-     * (`LLM.PrefixPromptCache`), read from the model catalog's `ModelConfiguration` cascade —
-     * `AIModelType < AIModel < AIVendor.Configuration.ModelDefaults < AIModelVendor` — via
-     * `AIEngine.GetEffectiveModelConfiguration`. The most specific layer is the INFERENCE-PROVIDER
-     * model-vendor row for `vendor`, whose vendor row supplies the host-wide default that beats the
-     * model's own bag; when the vendor is unknown, or has no inference row for this model, the model
-     * and type layers still answer. False when no layer declares it, which callers
-     * treat as a block cache (replace-in-place).
-     */
     public ResolvePrefixPromptCache(
         model: MJAIModelEntityExtended | undefined,
-        vendor: MJAIVendorEntity | undefined
+        vendor: MJAIVendorEntity | undefined,
+        scopedCatalog?: CanonAIEngineCatalog | null
     ): boolean {
         if (!model) {
             return false;
+        }
+        if (scopedCatalog && scopedCatalog !== AIEngine.Instance) {
+            const modelVendor = vendor
+                ? (scopedCatalog.ModelVendors ?? []).find(
+                      (mv) =>
+                          UUIDsEqual(mv.ModelID, model.ID) &&
+                          UUIDsEqual(mv.VendorID, vendor.ID) &&
+                          IsInferenceProviderModelVendor(mv, scopedCatalog.VendorTypeDefinitions)
+                  )
+                : undefined;
+            const cfg = scopedCatalog.GetEffectiveModelConfiguration?.(model.ID, modelVendor?.ID) ?? null;
+            return IsPrefixPromptCache(cfg);
         }
         const engine = AIEngine.Instance;
         const modelVendor = vendor
@@ -216,18 +234,34 @@ export class AgentContextAssembler {
     /**
      * Formats sub-agent details as compact markdown for inclusion in prompt context.
      */
-    public FormatSubAgentDetails(subAgents: MJAIAgentEntityExtended[]): string {
+    public FormatSubAgentDetails(
+        subAgents: MJAIAgentEntityExtended[],
+        providerOrIsSecondary?: boolean | IMetadataProvider,
+        contextUser?: UserInfo
+    ): string {
+        const provider = typeof providerOrIsSecondary === 'boolean' ? undefined : providerOrIsSecondary;
+        const isSecondaryProvider =
+            typeof providerOrIsSecondary === 'boolean'
+                ? providerOrIsSecondary
+                : Boolean(provider && !IsEngineBoundToProvider(AIEngine.Instance, provider));
+        const scopedCatalog = provider && isSecondaryProvider ? GetProviderScopedAIEngine(provider, contextUser) : null;
         return subAgents
             .map((sa) => {
                 let line = `- **${sa.Name}** — ${sa.Description}`;
                 const effectiveExecutionMode =
-                    (typeof AIEngine.Instance?.ResolveEffectiveAgentProperties === 'function'
-                        ? AIEngine.Instance.ResolveEffectiveAgentProperties(sa)?.ExecutionMode
-                        : undefined) ?? sa.ExecutionMode;
+                    (isSecondaryProvider
+                        ? (provider
+                              ? ResolveProviderScopedEffectiveAgentProperties(sa, provider, contextUser)?.ExecutionMode
+                              : undefined)
+                        : typeof AIEngine.Instance?.ResolveEffectiveAgentProperties === 'function'
+                          ? AIEngine.Instance.ResolveEffectiveAgentProperties(sa)?.ExecutionMode
+                          : undefined) ?? sa.ExecutionMode;
                 if (effectiveExecutionMode !== 'Sequential') {
                     line += ` _(${effectiveExecutionMode}, order: ${sa.ExecutionOrder})_`;
                 }
-                const presets = AIEngine.Instance.GetAgentConfigurationPresets(sa.ID, true);
+                const presets = isSecondaryProvider
+                    ? (scopedCatalog?.GetAgentConfigurationPresets?.(sa.ID, true) ?? [])
+                    : AIEngine.Instance.GetAgentConfigurationPresets(sa.ID, true);
                 if (presets.length > 0) {
                     const presetSummary = presets
                         .map((p) => {
@@ -361,11 +395,21 @@ export class AgentContextAssembler {
      */
     public ResolveClientToolsForRun(
         agent: MJAIAgentEntityExtended,
-        extraData?: Record<string, unknown>
+        extraData?: Record<string, unknown>,
+        providerOrIsSecondary?: boolean | IMetadataProvider,
+        contextUser?: UserInfo
     ): ClientToolMetadata[] {
-        const engine = AIEngine.Instance;
-        // Static tier — agent's metadata tools from the AI Agent Client Tools junction.
-        const staticTools: ClientToolMetadata[] = engine.GetClientToolsForAgent(agent.ID).map((tool) => ({
+        const provider = typeof providerOrIsSecondary === 'boolean' ? undefined : providerOrIsSecondary;
+        const isSecondaryProvider =
+            typeof providerOrIsSecondary === 'boolean'
+                ? providerOrIsSecondary
+                : Boolean(provider && !IsEngineBoundToProvider(AIEngine.Instance, provider));
+        // Static tier — agent's metadata tools from the AI Agent Client Tools junction, scoped
+        // strictly to the executing provider's catalog on secondary providers (Astra R14-M3).
+        const rawStaticTools = isSecondaryProvider
+            ? (provider ? GetProviderScopedAIEngine(provider, contextUser).GetClientToolsForAgent?.(agent.ID) ?? [] : [])
+            : AIEngine.Instance.GetClientToolsForAgent(agent.ID);
+        const staticTools: ClientToolMetadata[] = rawStaticTools.map((tool) => ({
             Name: tool.Name,
             Description: tool.Description,
             InputSchema: tool.InputSchemaJSON ? JSON.parse(tool.InputSchemaJSON) : {},
@@ -402,9 +446,11 @@ export class AgentContextAssembler {
      */
     public BuildClientToolPromptSection(
         agent: MJAIAgentEntityExtended,
-        extraData?: Record<string, unknown>
+        extraData?: Record<string, unknown>,
+        providerOrIsSecondary?: boolean | IMetadataProvider,
+        contextUser?: UserInfo
     ): string {
-        const tools = this.ResolveClientToolsForRun(agent, extraData);
+        const tools = this.ResolveClientToolsForRun(agent, extraData, providerOrIsSecondary, contextUser);
 
         if (tools.length === 0) {
             return ''; // No client tools available

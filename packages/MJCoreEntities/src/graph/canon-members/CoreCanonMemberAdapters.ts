@@ -868,6 +868,13 @@ export class GraphEdgeCanonMemberAdapter extends BaseCanonMemberAdapter {
 export const AI_AGENT_NOTE_CANON_PROMOTION_OPERATION = 'Canon.AIAgentNote.PromoteOrDemote';
 
 /**
+ * Server-only `ServerOperationScopeManager` operation key authorizing initial server stamping of
+ * `OriginProposalID` on `MJ: AI Agent Notes` during proposal creation or settlement (Astra R5-H1 /
+ * Opus R5-M6). Once stamped, `OriginProposalID` is immutable.
+ */
+export const AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION = 'Canon.AIAgentNote.LinkProposal';
+
+/**
  * Canon member adapter for `MJ: AI Agent Notes` (`Status`: Pending / Active / Provisional / Archived / Revoked,
  * plus governed canonical approval columns `IsCanonical`, `CanonApprovedByUserID`, `CanonApprovedAt`).
  *

@@ -13,6 +13,7 @@ import {
     type ICanonReplayResponder,
 } from '../canon/CanonReplayVerifier';
 import { LoadPastDecisionReplayTrials } from '../canon/CanonReplayTrialLoader';
+import { LearningPromptExecutionError } from '../learning/CanonLearningPromptUtils';
 
 const TEST_USER = { ID: '90000000-0000-4000-8000-000000000001', Name: 'Verifier' } as UserInfo;
 const PROPOSAL_ID = '60000000-0000-4000-8000-000000000001';
@@ -435,6 +436,113 @@ describe('CanonReplayVerifier (Slice 5.5 / D34)', () => {
                 spy.mockRestore();
                 settingsSpy.mockRestore();
             }
+        });
+    });
+
+    describe('Round 4 hardening: replay budget accounting, unknown-cost stop, and post-paid throw preservation (Astra R4-H2 / Opus R4-M5 & M15)', () => {
+        it('enforces MaxCostUSD across replay trials, stops fail-closed on missing CostUSD under active cap, and carries accrued CostUSD on post-paid throws', async () => {
+            // 1. Stops at MaxCostUSD between trials and reports exact TotalCostUSD
+            const proposalCapped = makeMockProposal();
+            const trials = [
+                { TrialID: 't1', Question: 'What is our cheese aging policy?' },
+                { TrialID: 't2', Question: 'What is our export tariff schedule?' },
+            ];
+            let responderCalls = 0;
+            const cappedResponder: ICanonReplayResponder = {
+                ProduceAnswer: vi.fn(async (input) => {
+                    responderCalls++;
+                    return {
+                        Answer: input.IncludeCandidate ? 'With candidate' : 'Baseline',
+                        ModelID: 'm-resp',
+                        Vendor: 'OpenAI',
+                        CostUSD: 0.03,
+                    };
+                }),
+            };
+            const cappedJudge: ICanonReplayJudge = {
+                JudgePair: vi.fn(async () => ({
+                    Winner: 'A' as const,
+                    Rationale: 'Clear',
+                    JudgeModelID: 'm-judge',
+                    JudgeVendor: 'Anthropic',
+                    CostUSD: 0.02,
+                })),
+            };
+            const cappedRes = await VerifyProposalByReplay({
+                Proposal: proposalCapped,
+                CandidateConceptText: 'Candidate aging rule',
+                Trials: trials,
+                Responder: cappedResponder,
+                Judge: cappedJudge,
+                MaxCostUSD: 0.10, // Trial 1 costs 2*0.03 + 2*0.02 = 0.10 -> Trial 2 must NOT run!
+                ContextUser: TEST_USER,
+                Provider: {} as IMetadataProvider,
+            });
+            expect(cappedRes.ReplayTrialsCount).toBe(1);
+            expect(responderCalls).toBe(2);
+            expect(cappedRes.TotalCostUSD).toBe(0.10);
+            expect(cappedRes.StoppedAtCostCap).toBe(true);
+            expect(cappedRes.StoppedForUnknownCost).toBe(false);
+
+            // 2. Missing CostUSD on a capped call stops fail-closed with StoppedForUnknownCost=true
+            const proposalUnknown = makeMockProposal();
+            const unknownRes = await VerifyProposalByReplay({
+                Proposal: proposalUnknown,
+                CandidateConceptText: 'Candidate aging rule',
+                Trials: trials,
+                Responder: {
+                    ProduceAnswer: vi.fn(async () => ({
+                        Answer: 'Ans',
+                        ModelID: 'm-resp',
+                        Vendor: 'OpenAI',
+                        CostUSD: null,
+                    })),
+                },
+                Judge: cappedJudge,
+                MaxCostUSD: 0.50,
+                ContextUser: TEST_USER,
+                Provider: {} as IMetadataProvider,
+            });
+            expect(unknownRes.ReplayTrialsCount).toBe(0);
+            expect(unknownRes.StoppedForUnknownCost).toBe(true);
+            expect(unknownRes.StoppedAtCostCap).toBe(true);
+
+            // 3. Post-paid cross-vendor violation throws LearningPromptExecutionError carrying accrued CostUSD!
+            const proposalVendorThrow = makeMockProposal();
+            let caught: unknown = null;
+            try {
+                await VerifyProposalByReplay({
+                    Proposal: proposalVendorThrow,
+                    CandidateConceptText: 'Candidate',
+                    Trials: [trials[0]],
+                    Responder: {
+                        ProduceAnswer: vi.fn(async () => ({
+                            Answer: 'Ans',
+                            ModelID: 'm-resp',
+                            Vendor: 'OpenAI',
+                            CostUSD: 0.04,
+                        })),
+                    },
+                    Judge: {
+                        JudgePair: vi.fn(async () => ({
+                            Winner: 'A' as const,
+                            Rationale: 'Same vendor!',
+                            JudgeModelID: 'm-same',
+                            JudgeVendor: 'OpenAI', // Violates cross-vendor separation AFTER incurring $0.03!
+                            CostUSD: 0.03,
+                        })),
+                    },
+                    MaxCostUSD: 1.0,
+                    ContextUser: TEST_USER,
+                    Provider: {} as IMetadataProvider,
+                });
+            } catch (err) {
+                caught = err;
+            }
+            expect(caught).toBeInstanceOf(LearningPromptExecutionError);
+            const execErr = caught as LearningPromptExecutionError;
+            expect(execErr.CostUSD).toBe(0.11); // 0.04 + 0.04 + 0.03
+            expect(execErr.HasUnknownCost).toBe(false);
         });
     });
 });

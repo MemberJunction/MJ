@@ -36,6 +36,7 @@ import {
   type InboxLinkFeedbackKind,
   type InboxRuleModel,
   type InboxThreadActionKind,
+  type InboxThreadActionOptions,
   type InboxThreadModel,
   type InboxUserSettings,
   type InboxUserViewModel,
@@ -59,6 +60,7 @@ import { MJInboxWorkspaceComponent } from '@memberjunction/ng-inbox';
 import {
   DEFAULT_INBOX_PAGE_SIZE,
   InboxRemoteDataAdapter,
+  ResolveEffectiveSnoozeUntilIso,
   RuleModelToServerJson,
   ScrubRevokedThreadState,
 } from './inbox-remote-adapter';
@@ -1391,6 +1393,7 @@ export class MJInboxConnectedWorkspaceComponent
   private applyLocalThreadActionToWorkspaceData(
     threadID: string,
     action: InboxThreadActionKind,
+    options?: InboxThreadActionOptions,
   ): void {
     this.WorkspaceData = {
       ...this.WorkspaceData,
@@ -1406,7 +1409,11 @@ export class MJInboxConnectedWorkspaceComponent
           case 'Reopen':
             return { ...t, Status: 'Open', SnoozedUntil: null };
           case 'Snooze':
-            return { ...t, Status: 'Snoozed' };
+            return {
+              ...t,
+              Status: 'Snoozed',
+              SnoozedUntil: ResolveEffectiveSnoozeUntilIso(options?.SnoozedUntil),
+            };
           case 'Star':
             return { ...t, IsStarred: true };
           case 'Unstar':
@@ -1606,7 +1613,11 @@ export class MJInboxConnectedWorkspaceComponent
   private buildCallbacks(): InboxWorkspaceControllerCallbacks {
     const getAdapter = () => new InboxRemoteDataAdapter(this.ProviderToUse);
     return {
-      OnThreadAction: async (threadID, action) => {
+      OnThreadAction: async (threadID, action, options) => {
+        const effectiveOptions: InboxThreadActionOptions | undefined =
+          action === 'Snooze'
+            ? { ...options, SnoozedUntil: ResolveEffectiveSnoozeUntilIso(options?.SnoozedUntil) }
+            : options;
         if (action === 'MarkRead' || action === 'MarkUnread') {
           const targetIsRead = action === 'MarkRead';
           const prevThread = this.WorkspaceData.Threads.find((t) => UUIDsEqual(t.ID, threadID));
@@ -1618,9 +1629,9 @@ export class MJInboxConnectedWorkspaceComponent
             StartSeq: startSeq,
             SettledSeq: null,
           });
-          this.applyLocalThreadActionToWorkspaceData(threadID, action);
+          this.applyLocalThreadActionToWorkspaceData(threadID, action, effectiveOptions);
           try {
-            const ok = await getAdapter().ApplyThreadAction(threadID, action);
+            const ok = await getAdapter().ApplyThreadAction(threadID, action, effectiveOptions);
             const currentGuard = this.readStateGuardByThread.Get(threadID);
             if (currentGuard?.StartSeq === startSeq) {
               if (ok) {
@@ -1663,9 +1674,9 @@ export class MJInboxConnectedWorkspaceComponent
             throw err;
           }
         }
-        const ok = await getAdapter().ApplyThreadAction(threadID, action);
+        const ok = await getAdapter().ApplyThreadAction(threadID, action, effectiveOptions);
         if (ok) {
-          this.applyLocalThreadActionToWorkspaceData(threadID, action);
+          this.applyLocalThreadActionToWorkspaceData(threadID, action, effectiveOptions);
         }
         return ok;
       },

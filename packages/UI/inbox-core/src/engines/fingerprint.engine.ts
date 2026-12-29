@@ -76,7 +76,7 @@ function projectEntityLinks(
 
 function projectAttachments(
   attachments: ReadonlyArray<InboxAttachmentModel> | undefined,
-): ReadonlyArray<readonly [string, string, string, number, boolean, string, string, number, string, string, string, string]> {
+): ReadonlyArray<readonly [string, string, string, number, boolean, string, string, string, number, string, string, string, string]> {
   if (!attachments || attachments.length === 0) return [];
   return attachments.map((a) => [
     normalizeIdKey(a.ID),
@@ -84,6 +84,7 @@ function projectAttachments(
     a.ContentType ?? '',
     a.SizeBytes,
     Boolean(a.IsInline),
+    normalizeIdKey(a.ContentID),
     a.ScanStatus ?? '',
     normalizeIdKey(a.StoredOnDraftMessageID),
     a.ContentBase64 ? a.ContentBase64.length : 0,

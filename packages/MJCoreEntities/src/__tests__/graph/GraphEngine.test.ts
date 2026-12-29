@@ -885,4 +885,59 @@ describe('GraphEngine', () => {
             expect(CanUserApproveGraph(executive, auths)).toBe(true);
         });
     });
+
+    describe('Astra R11-H4: secondary-provider concept cache isolation', () => {
+        it('isolates identical graph and concept UUIDs across primary provider A and secondary provider B', async () => {
+            const sharedGraphId = '99110000-0000-4000-8000-000000000001';
+            const sharedConceptId = '99110000-0000-4000-8000-000000000002';
+            const claire = MakeUser('99110000-0000-4000-8000-0000000000c1', ['Analyst'], 'User');
+
+            const baseMeta = CanonMetadataRows();
+            const providerA = new FakeGraphProvider(StandardEntitySpecs());
+            Object.assign(providerA, { InstanceConnectionString: 'postgres://icf-tenant-a-h4.invalid/mj' });
+            providerA.Reset(
+                {
+                    ...baseMeta,
+                    'MJ: Graphs': [
+                        { ID: sharedGraphId, Name: 'ICF Canon A', GraphTypeID: IDS.GraphTypeCanon, LoadMode: 'Preload', Status: 'Active', StaleMemberPolicy: 'Hide' },
+                    ],
+                    'MJ: Graph Concepts': [
+                        { ID: sharedConceptId, GraphID: sharedGraphId, Name: 'ICF Tenant A Roquefort Standard', Status: 'Approved', Origin: 'Declared' },
+                    ],
+                    'MJ: Graph Edges': [],
+                    'MJ: Graph Edge Providers': [],
+                },
+                StandardEntitySpecs(),
+            );
+
+            const providerB = new FakeGraphProvider(StandardEntitySpecs());
+            Object.assign(providerB, { InstanceConnectionString: 'postgres://icf-tenant-b-h4.invalid/mj' });
+            providerB.Reset(
+                {
+                    ...baseMeta,
+                    'MJ: Graphs': [
+                        { ID: sharedGraphId, Name: 'ICF Canon B', GraphTypeID: IDS.GraphTypeCanon, LoadMode: 'Preload', Status: 'Active', StaleMemberPolicy: 'Hide' },
+                    ],
+                    'MJ: Graph Concepts': [
+                        { ID: sharedConceptId, GraphID: sharedGraphId, Name: 'ICF Tenant B Brie Standard', Status: 'Approved', Origin: 'Declared' },
+                    ],
+                    'MJ: Graph Edges': [],
+                    'MJ: Graph Edge Providers': [],
+                },
+                StandardEntitySpecs(),
+            );
+
+            const engine = new GraphEngine();
+            await engine.Config(true, claire, providerA);
+            await engine.EnsureGraphConceptsLoaded(sharedGraphId, claire, providerA);
+            await engine.EnsureGraphConceptsLoaded(sharedGraphId, claire, providerB);
+
+            const conceptsA = engine.GetConceptsByIDForProvider(providerA);
+            const conceptsB = engine.GetConceptsByIDForProvider(providerB);
+            expect(conceptsA.Get(sharedConceptId)?.Name).toBe('ICF Tenant A Roquefort Standard');
+            expect(conceptsB.Get(sharedConceptId)?.Name).toBe('ICF Tenant B Brie Standard');
+            expect(engine.ConceptsForGraph(sharedGraphId, providerA).map((c) => c.Name)).toEqual(['ICF Tenant A Roquefort Standard']);
+            expect(engine.ConceptsForGraph(sharedGraphId, providerB).map((c) => c.Name)).toEqual(['ICF Tenant B Brie Standard']);
+        });
+    });
 });

@@ -4208,7 +4208,11 @@ export class RealtimeClientSessionService {
             scope?.entityId,
             scope?.recordId,
             undefined,
-            null
+            null,
+            undefined,
+            undefined,
+            undefined,
+            provider
         );
 
         return scratch

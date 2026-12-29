@@ -675,7 +675,7 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
         const noteState = {
             ID: NOTE_ID,
             IsCanonical: false,
-            Status: 'Pending' as MJAIAgentNoteEntity['Status'],
+            Status: 'Active' as MJAIAgentNoteEntity['Status'],
             OriginProposalID: null as string | null,
             InnerLoad: vi.fn().mockResolvedValue(true),
             Save: vi.fn().mockImplementation(async () => {
