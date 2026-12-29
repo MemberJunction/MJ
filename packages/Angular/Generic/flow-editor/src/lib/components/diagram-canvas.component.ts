@@ -43,6 +43,7 @@ import {
 import {
   DEFAULT_DIAGRAM_STENCILS,
   MJDiagramCanvasController,
+  type DiagramCanvasEventMap,
   type DiagramCanvasOptions,
   type DiagramNodeCustomRenderer,
   type DiagramStencilDefinition,
@@ -294,6 +295,8 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   @Output() public DocumentChanged = new EventEmitter<DiagramDocumentChangedEventArgs<MJDiagramCanvasController>>();
   @Output() public ViewportChanged = new EventEmitter<DiagramViewportChangedEventArgs<MJDiagramCanvasController>>();
   @Output() public ElementActivated = new EventEmitter<DiagramElementActivatedEventArgs<MJDiagramCanvasController>>();
+  @Output() public AnnotationActivated = new EventEmitter<DiagramCanvasEventMap['AnnotationActivated']>();
+  @Output() public OperationsRequested = new EventEmitter<DiagramCanvasEventMap['OperationsRequested']>();
 
   /** Underlying pure L1 `MJDiagramCanvasController` instance once mounted. */
   public get Controller(): MJDiagramCanvasController | null {
@@ -463,6 +466,8 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
       this.cdr.markForCheck();
     });
     ctrl.On('ElementActivated', (args) => this.ElementActivated.emit(args));
+    ctrl.On('AnnotationActivated', (args) => this.AnnotationActivated.emit(args));
+    ctrl.On('OperationsRequested', (args) => this.OperationsRequested.emit(args));
   }
 
   private updateOption(partial: Partial<Omit<DiagramCanvasOptions, 'Document'>>): void {

@@ -2,15 +2,33 @@ import { Component, EventEmitter, Output, ViewChild } from '@angular/core';
 import { DataSnapshot } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import type { MJArtifactVersionEntity } from '@memberjunction/core-entities';
-import { BaseArtifactViewerPluginComponent, type NavigationRequest } from '@memberjunction/ng-artifacts';
+import {
+    BaseArtifactViewerPluginComponent,
+    type ArtifactExportOption,
+    type NavigationRequest,
+} from '@memberjunction/ng-artifacts';
 import type { WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
-import { WorkflowStudioComponent, type WorkflowOpenInAppEvent } from './workflow-studio.component';
+import {
+    WorkflowStudioComponent,
+    type WorkflowExportFormat,
+    type WorkflowOpenInAppEvent,
+} from './workflow-studio.component';
 import { ParseWorkflow } from './workflow-studio-session.service';
 
+const WORKFLOW_EXPORT_OPTIONS: ReadonlyArray<ArtifactExportOption> = [
+    { Key: 'png', Label: 'PNG Image (@2x)', Icon: 'fa-solid fa-image', Group: 'Visual' },
+    { Key: 'svg', Label: 'Standalone SVG', Icon: 'fa-solid fa-bezier-curve', Group: 'Visual' },
+    { Key: 'vsdx', Label: 'Diagram Package (.vsdx)', Icon: 'fa-solid fa-file-export', Group: 'Interchange' },
+    { Key: 'lucid', Label: 'Standard Import (.lucid)', Icon: 'fa-solid fa-file-zipper', Group: 'Interchange' },
+    { Key: 'drawio', Label: 'mxGraph (.drawio)', Icon: 'fa-solid fa-diagram-project', Group: 'Interchange' },
+    { Key: 'mermaid', Label: 'Mermaid (.mmd)', Icon: 'fa-solid fa-code', Group: 'Interchange' },
+];
+
 @Component({
-    standalone:false, selector:'mj-workflow-artifact-viewer',
-    styles:[':host { display:block; height:100%; min-height:24rem; }'],
-    template:`
+    standalone: false,
+    selector: 'mj-workflow-artifact-viewer',
+    styles: [':host { display:block; height:100%; min-height:24rem; }'],
+    template: `
         @if (Draft) {
             @for (session of [{Key:SessionKey}]; track session.Key) {
                 <mj-workflow-studio [Provider]="Provider" [ArtifactID]="artifactVersion.ArtifactID"
@@ -38,8 +56,18 @@ export class WorkflowArtifactViewerComponent extends BaseArtifactViewerPluginCom
     }
     public override get SupportsInlineEdit(): boolean { return true; }
     public override get hasDisplayContent(): boolean { return this.Draft !== null; }
+
+    public override GetExportOptions(): ArtifactExportOption[] {
+        return [...WORKFLOW_EXPORT_OPTIONS];
+    }
+
+    public override async RunExport(key: string): Promise<void> {
+        if (!this.studio) throw new Error('Workflow studio is not initialized.');
+        await this.studio.ExportWorkflow(key as WorkflowExportFormat);
+    }
+
     protected override onArtifactVersionChanged(_before: MJArtifactVersionEntity | undefined, version: MJArtifactVersionEntity): void {
-        if (!UUIDsEqual(this.studio?.Version?.VersionID,version.ID)) this.sessionVersion = version.ID;
+        if (!UUIDsEqual(this.studio?.Version?.VersionID, version.ID)) this.sessionVersion = version.ID;
         try { this.Draft = ParseWorkflow(version.Content); }
         catch { this.Draft = null; }
     }

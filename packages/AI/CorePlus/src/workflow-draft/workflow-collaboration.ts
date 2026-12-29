@@ -1,6 +1,10 @@
 import {
-    CanonicalWorkflowJSON, HasWorkflowDraftSchema,
-    type WorkflowDraftDocument, type WorkflowObject, type WorkflowValue
+    CanonicalWorkflowJSON,
+    HasWorkflowDraftSchema,
+    WORKFLOW_VISUAL_ROOT_KEYS,
+    type WorkflowDraftDocument,
+    type WorkflowObject,
+    type WorkflowValue,
 } from '@memberjunction/workflow-studio-core';
 
 /** Shared storage boundary for direct version saves, Yjs checkpoints, and incoming updates. */
@@ -36,8 +40,19 @@ function isSharedMap(value: WorkflowMapValue | undefined): value is SharedMap {
     return !!value && typeof value === 'object' && 'toJSON' in value && typeof value.toJSON === 'function';
 }
 
-/** Root Y.Map with nested maps per collection and per editable step/path. Always serialize from the maps. */
+/** Root Y.Map with nested maps per collection and per editable step/path/visual row. Always serialize from the maps. */
 export const WORKFLOW_DRAFT_MAP = 'workflowDraft';
+
+const VISUAL_ROOT_SET: ReadonlySet<string> = new Set(WORKFLOW_VISUAL_ROOT_KEYS);
+
+const DEPTH_TWO_COLLECTIONS: ReadonlySet<string> = new Set([
+    'StepsByID',
+    'PathsByID',
+    'VisualNodesByID',
+    'VisualEdgesByID',
+    'VisualGroupsByID',
+    'VisualAnnotationsByID',
+]);
 
 /** Concurrent authors keep independent revision candidates. The next writer retires all observed candidates. */
 export function ReadWorkflowDraftMap(root: SharedMap): string | null {
@@ -46,16 +61,27 @@ export function ReadWorkflowDraftMap(root: SharedMap): string | null {
     const candidates = draft.Revision;
     if (candidates && typeof candidates === 'object' && !Array.isArray(candidates)) {
         const revisions = Object.values(candidates);
-        if (revisions.length && revisions.every(value => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)) {
+        if (revisions.length && revisions.every((value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)) {
             draft.Revision = revisions.reduce<number>((highest, value) => Math.max(highest, Number(value)), 0);
         }
     }
     return JSON.stringify(draft);
 }
 
-function updateMap(map: SharedMap, fields: WorkflowObject, createMap: () => SharedMap, depth?: number): void {
+function updateMap(
+    map: SharedMap,
+    fields: WorkflowObject,
+    createMap: () => SharedMap,
+    depth?: number,
+    isRoot: boolean = false,
+): void {
     for (const key of map.keys()) {
-        if (!Object.hasOwn(fields, key)) map.delete(key);
+        if (!Object.hasOwn(fields, key)) {
+            // Preserve existing lifted visual roots when a legacy client sends a partial write omitting them (§2.4.3).
+            // Modern clients explicitly pass `{}` or issue remove operations to delete entries inside a visual root.
+            if (isRoot && VISUAL_ROOT_SET.has(key)) continue;
+            map.delete(key);
+        }
     }
     for (const [key, value] of Object.entries(fields)) {
         if (value === undefined) continue;
@@ -64,18 +90,37 @@ function updateMap(map: SharedMap, fields: WorkflowObject, createMap: () => Shar
         if (levels > 0 && value && typeof value === 'object' && !Array.isArray(value)) {
             const child = isSharedMap(previous) ? previous : createMap();
             if (previous !== child) map.set(key, child);
-            updateMap(child, value, createMap, levels - 1);
+            updateMap(child, value, createMap, levels - 1, false);
         } else if (previous === undefined || isSharedMap(previous) || CanonicalWorkflowJSON(previous) !== CanonicalWorkflowJSON(value)) {
             map.set(key, value);
         }
     }
 }
 
-/** Split step and path fields independently. Discriminated unions, bindings, arrays and the base receipt stay atomic. */
+/**
+ * Split step, path, and the four visual collection rows at depth 2; VisualSettings at depth 1.
+ * Nested geometry objects (Position, Size, Waypoints, Anchor, Theme) and label strings remain atomic (§2.4.3).
+ */
 function collectionDepth(key: string): number {
-    if (key === 'StepsByID' || key === 'PathsByID') return 2;
-    if (key === 'Agent' || key === 'Revision' || key.endsWith('ByID') || key === 'FixtureRefsByStepID') return 1;
+    if (DEPTH_TWO_COLLECTIONS.has(key)) return 2;
+    if (key === 'Agent' || key === 'Revision' || key === 'VisualSettings' || key.endsWith('ByID') || key === 'FixtureRefsByStepID') return 1;
     return 0;
+}
+
+/**
+ * Seed the five stable optional visual root containers once at authoritative initialization
+ * before sync so simultaneous first visual edits never replace sibling maps (§2.4.3).
+ */
+export function SeedWorkflowVisualRoots(root: SharedMap, createMap: () => SharedMap): void {
+    for (const key of WORKFLOW_VISUAL_ROOT_KEYS) {
+        if (!isSharedMap(root.get(key))) {
+            const container = createMap();
+            if (key === 'VisualSettings') {
+                container.set('SchemaVersion', 1);
+            }
+            root.set(key, container);
+        }
+    }
 }
 
 /** Apply only changed fields, inside the host's existing Yjs transaction. Never fall back to text for an established workflow. */
@@ -85,8 +130,12 @@ export function WriteWorkflowDraftMap(root: SharedMap, content: string, createMa
         if (root.size) throw new Error('Invalid Workflow draft content.');
         return false;
     }
+    const isInitialSeed = root.size === 0;
     const fields: WorkflowObject = draft;
     fields.Revision = { [draft.Revision]: draft.Revision };
-    updateMap(root, fields, createMap);
+    updateMap(root, fields, createMap, undefined, true);
+    if (isInitialSeed) {
+        SeedWorkflowVisualRoots(root, createMap);
+    }
     return true;
 }

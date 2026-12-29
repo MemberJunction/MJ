@@ -1,5 +1,42 @@
-import { ApplyWorkflowDraftOperation, type WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
+import {
+  ApplyWorkflowDraftOperation,
+  type WorkflowDiagramOverlay,
+  type WorkflowDraftDocument,
+} from '@memberjunction/workflow-studio-core';
+import {
+  ApplyWorkflowVisualOperation,
+  LayoutDirectionToWorkflowDirection,
+  ResolveWorkflowDirection,
+} from '@memberjunction/workflow-studio-core/diagram';
+import type {
+  AfterDiagramDeleteEventArgs,
+  AfterDiagramEdgeCreateEventArgs,
+  AfterDiagramGroupAddEventArgs,
+  AfterDiagramGroupMoveEventArgs,
+  AfterDiagramNodeAddEventArgs,
+  AfterDiagramNodeMoveEventArgs,
+  AfterDiagramSelectionChangeEventArgs,
+  DiagramDocument,
+  DiagramElementActivatedEventArgs,
+} from '@memberjunction/diagram-core';
+import type { DiagramCanvasEventMap, DiagramStencilDefinition, MJDiagramCanvasController } from '@memberjunction/diagram-core/dom';
 import { AddDraftStep, ConnectDraft, DraftConnections, DraftNodes, MoveDraftNodes } from './draft-canvas';
+import {
+  AddDecorativeElementToDraft,
+  ApplyCanvasGroupMovesToDraft,
+  ApplyCanvasNodeMovesToDraft,
+  BuildReadOnlyEntityCanvasDocument,
+  BuildWorkflowCanvasDocument,
+  BuildWorkflowCanvasStencils,
+  DeleteCanvasSelectionFromDraft,
+  ParseAgentDiagramOverlay,
+  ResolveDraftLayoutDirection,
+  TranslateDiagramOperationsToWorkflowDraft,
+  WORKFLOW_DECOR_STENCIL_PREFIX,
+  WORKFLOW_STEP_STENCIL_PREFIX,
+  type WorkflowDecorativeStencilKind,
+} from './workflow-diagram-binding';
+import { DiagramCanvasComponent } from '../components/diagram-canvas.component';
 import {
   Component, Input, Output, EventEmitter, ViewChild, OnInit, OnDestroy,
   ChangeDetectorRef, ViewEncapsulation, HostListener, HostBinding,
@@ -127,6 +164,8 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   @Output() FullScreenToggled = new EventEmitter<boolean>();
   @Output() StepSelected = new EventEmitter<string | null>();
   @Output() PathSelected = new EventEmitter<string | null>();
+  @Output() GroupSelected = new EventEmitter<string | null>();
+  @Output() AnnotationSelected = new EventEmitter<string | null>();
   @Output() DraftDocumentChange = new EventEmitter<WorkflowDraftDocument>();
   @Output() RoutingStyleChanged = new EventEmitter<FlowRoutingStyle>();
   @Output() MinimapChanged = new EventEmitter<boolean>();
@@ -158,7 +197,8 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     this.isLoading = false;
     this.showPropertiesPanel = false;
     this.runProblems = [];
-    const built = DraftNodes(this.draft, this.nodeTypes, this.presence, this.statuses, this.prefLayoutDirection);
+    const direction = ResolveDraftLayoutDirection(this.draft);
+    const built = DraftNodes(this.draft, this.nodeTypes, this.presence, this.statuses, direction);
     if (!this.isEditingActive && this.readonlyDraftPositions.size > 0) {
       for (const node of built) {
         const localPos = this.readonlyDraftPositions.get(node.ID);
@@ -167,13 +207,208 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     }
     this.nodes = built;
     this.connections = DraftConnections(this.draft, this.studioMode === 'pro');
+    this.workflowStencils = BuildWorkflowCanvasStencils(this.nodeTypes);
+    this.diagramDocument = BuildWorkflowCanvasDocument(this.draft, {
+      StudioMode: this.studioMode,
+      ActivePresenceStepID: this.presence,
+      PreviewStepStatuses: this.statuses,
+      NodeTypes: this.nodeTypes,
+    });
   }
 
   private readonlyDraftPositions = new Map<string, FlowNode['Position']>();
 
   /** Programmatically re-fit the flow canvas (e.g., when a side drawer or Test Run opens). */
   public ZoomToFit(persist = false): void {
+    if (this.UseDiagramCanvas) {
+      this.diagramCanvas?.FitToView();
+      return;
+    }
     this.flowEditor?.ZoomToFit(persist);
+  }
+
+  /**
+   * Whether the unified L1/L2 `<mj-diagram-canvas>` renders this flow.
+   * Active for all Workflow Studio drafts and read-only overlay-bearing agent forms (§2.5.2, §5.3).
+   */
+  public get UseDiagramCanvas(): boolean {
+    return this.draft !== null || (!this.IsEditingActive && this.agentDiagramOverlay !== null);
+  }
+
+  /**
+   * Authoritative layout direction:
+   * - Drafts ALWAYS use `VisualSettings.Direction ?? 'TB'`, ignoring `flow-editor/view-prefs.layoutDirection` (§5.3).
+   * - Overlay-bearing entity views use `overlay.Direction ?? 'TB'`.
+   * - Legacy non-overlay entity editors preserve user preference (`prefLayoutDirection`).
+   */
+  public get EffectiveLayoutDirection(): FlowLayoutDirection {
+    if (this.draft) return ResolveDraftLayoutDirection(this.draft);
+    if (this.agentDiagramOverlay) {
+      return this.agentDiagramOverlay.Direction === 'LR' ? 'horizontal' : 'vertical';
+    }
+    return this.prefLayoutDirection;
+  }
+
+  /** Current draft direction badge (`'TB'` or `'LR'`). */
+  public get EffectiveWorkflowDirection(): 'TB' | 'LR' {
+    if (this.draft) return ResolveWorkflowDirection(this.draft);
+    return this.EffectiveLayoutDirection === 'horizontal' ? 'LR' : 'TB';
+  }
+
+  /** Parsed `AIAgent.TypeConfiguration.diagram` overlay loaded for entity-backed hosts (§2.5.2). */
+  public get AgentDiagramOverlay(): WorkflowDiagramOverlay | null {
+    return this.agentDiagramOverlay;
+  }
+
+  /** Adds a decorative non-functional zone, swimlane, sticky note, callout, or text label (0 execution impact). */
+  public AddDecorativeElement(kind: WorkflowDecorativeStencilKind): void {
+    if (!this.draft || !this.IsEditingActive) return;
+    const count =
+      Object.keys(this.draft.VisualGroupsByID ?? {}).length +
+      Object.keys(this.draft.VisualAnnotationsByID ?? {}).length;
+    const position = { X: 80 + (count % 5) * 36, Y: 64 + (count % 5) * 32 };
+    const added = AddDecorativeElementToDraft(this.draft, kind, position);
+    this.emitDraft(added.Draft);
+    if (added.ElementKind === 'group') {
+      this.StepSelected.emit(null);
+      this.PathSelected.emit(null);
+      this.AnnotationSelected.emit(null);
+      this.GroupSelected.emit(added.ElementID);
+    } else {
+      this.StepSelected.emit(null);
+      this.PathSelected.emit(null);
+      this.GroupSelected.emit(null);
+      this.AnnotationSelected.emit(added.ElementID);
+    }
+  }
+
+  /** Toggles draft layout direction between TB (vertical) and LR (horizontal) as one authorized operation (§5.3). */
+  public ToggleDraftDirection(relayout: boolean = true): void {
+    if (!this.draft || !this.IsEditingActive) return;
+    const nextDir = ResolveWorkflowDirection(this.draft) === 'TB' ? 'LR' : 'TB';
+    const updated = ApplyWorkflowVisualOperation(this.draft, {
+      ExpectedRevision: this.draft.Revision,
+      Type: 'set_visual_direction',
+      Direction: nextDir,
+      Relayout: relayout,
+    });
+    this.emitDraft(updated);
+  }
+
+  /** Runs generous TB/LR auto-layout as one compound expected-revision operation (§2.5.2, §5.3). */
+  public AutoLayoutDraft(): void {
+    if (!this.draft || !this.IsEditingActive) return;
+    const updated = ApplyWorkflowVisualOperation(this.draft, {
+      ExpectedRevision: this.draft.Revision,
+      Type: 'layout_workflow',
+      Direction: ResolveWorkflowDirection(this.draft),
+    });
+    this.emitDraft(updated);
+  }
+
+  protected onDiagramSelectionChanged(args: AfterDiagramSelectionChangeEventArgs<MJDiagramCanvasController>): void {
+    const sel = args.Selection;
+    if (sel.NodeIDs.length > 0) {
+      this.PathSelected.emit(null);
+      this.GroupSelected.emit(null);
+      this.AnnotationSelected.emit(null);
+      this.StepSelected.emit(sel.NodeIDs[0] ?? null);
+    } else if (sel.EdgeIDs.length > 0) {
+      this.StepSelected.emit(null);
+      this.GroupSelected.emit(null);
+      this.AnnotationSelected.emit(null);
+      this.PathSelected.emit(sel.EdgeIDs[0] ?? null);
+    } else if (sel.GroupIDs.length > 0) {
+      this.StepSelected.emit(null);
+      this.PathSelected.emit(null);
+      this.AnnotationSelected.emit(null);
+      this.GroupSelected.emit(sel.GroupIDs[0] ?? null);
+    } else if (sel.AnnotationIDs && sel.AnnotationIDs.length > 0) {
+      this.StepSelected.emit(null);
+      this.PathSelected.emit(null);
+      this.GroupSelected.emit(null);
+      this.AnnotationSelected.emit(sel.AnnotationIDs[0] ?? null);
+    } else {
+      this.StepSelected.emit(null);
+      this.PathSelected.emit(null);
+      this.GroupSelected.emit(null);
+      this.AnnotationSelected.emit(null);
+    }
+  }
+
+  protected onDiagramElementActivated(args: DiagramElementActivatedEventArgs<MJDiagramCanvasController>): void {
+    if (args.Kind === 'node') this.StepSelected.emit(args.ElementID);
+    else if (args.Kind === 'edge') this.PathSelected.emit(args.ElementID);
+    else if (args.Kind === 'group') this.GroupSelected.emit(args.ElementID);
+  }
+
+  protected onDiagramAnnotationActivated(args: DiagramCanvasEventMap['AnnotationActivated']): void {
+    this.StepSelected.emit(null);
+    this.PathSelected.emit(null);
+    this.GroupSelected.emit(null);
+    this.AnnotationSelected.emit(args.AnnotationID);
+  }
+
+  protected onDiagramNodeMoved(args: AfterDiagramNodeMoveEventArgs<MJDiagramCanvasController>): void {
+    if (!this.draft || !this.IsEditingActive) return;
+    const next = ApplyCanvasNodeMovesToDraft(this.draft, args.Moves);
+    this.emitDraft(next);
+  }
+
+  protected onDiagramGroupMoved(args: AfterDiagramGroupMoveEventArgs<MJDiagramCanvasController>): void {
+    if (!this.draft || !this.IsEditingActive) return;
+    const next = ApplyCanvasGroupMovesToDraft(this.draft, args.GroupMoves, args.MemberMoves);
+    this.emitDraft(next);
+  }
+
+  protected onDiagramNodeAdded(args: AfterDiagramNodeAddEventArgs<MJDiagramCanvasController>): void {
+    if (!this.draft || !this.IsEditingActive) return;
+    const node = args.Node;
+    const stencilId = typeof node.Data?.['StencilID'] === 'string' ? node.Data['StencilID'] : '';
+    if (stencilId.startsWith(WORKFLOW_DECOR_STENCIL_PREFIX)) {
+      const decorKind = stencilId.slice(WORKFLOW_DECOR_STENCIL_PREFIX.length) as WorkflowDecorativeStencilKind;
+      const added = AddDecorativeElementToDraft(this.draft, decorKind, node.Position, node.Label);
+      this.emitDraft(added.Draft);
+      if (added.ElementKind === 'group') this.GroupSelected.emit(added.ElementID);
+      else this.AnnotationSelected.emit(added.ElementID);
+      return;
+    }
+    if (node.Kind === 'sticky' || node.Kind === 'callout' || node.Kind === 'note') {
+      const decorKind: WorkflowDecorativeStencilKind =
+        node.Kind === 'callout' ? 'callout' : node.Kind === 'note' ? 'label' : 'sticky';
+      const added = AddDecorativeElementToDraft(this.draft, decorKind, node.Position, node.Label);
+      this.emitDraft(added.Draft);
+      this.AnnotationSelected.emit(added.ElementID);
+      return;
+    }
+    const stepType = stencilId.startsWith(WORKFLOW_STEP_STENCIL_PREFIX)
+      ? stencilId.slice(WORKFLOW_STEP_STENCIL_PREFIX.length)
+      : node.Type ?? (node.Kind === 'decision' ? 'Decision' : node.Kind === 'manual-operation' ? 'Human' : 'Action');
+    this.addDraftNode(stepType, node.Label || stepType, node.Position);
+  }
+
+  protected onDiagramGroupAdded(args: AfterDiagramGroupAddEventArgs<MJDiagramCanvasController>): void {
+    if (!this.draft || !this.IsEditingActive) return;
+    const kind: WorkflowDecorativeStencilKind = args.Group.Kind === 'swimlane' ? 'swimlane' : 'group';
+    const added = AddDecorativeElementToDraft(this.draft, kind, args.Group.Position, args.Group.Label);
+    this.emitDraft(added.Draft);
+    this.GroupSelected.emit(added.ElementID);
+  }
+
+  protected onDiagramEdgeCreated(args: AfterDiagramEdgeCreateEventArgs<MJDiagramCanvasController>): void {
+    if (!this.draft || !this.IsEditingActive) return;
+    this.emitDraft(ConnectDraft(this.draft, args.Edge.SourceNodeID, args.Edge.TargetNodeID));
+  }
+
+  protected onDiagramDeleted(args: AfterDiagramDeleteEventArgs<MJDiagramCanvasController>): void {
+    if (!this.draft || !this.IsEditingActive) return;
+    this.emitDraft(DeleteCanvasSelectionFromDraft(this.draft, args.Deleted));
+  }
+
+  protected onDiagramOperationsRequested(args: DiagramCanvasEventMap['OperationsRequested']): void {
+    if (!this.draft || !this.IsEditingActive) return;
+    const next = TranslateDiagramOperationsToWorkflowDraft(this.draft, args.Operations);
+    this.emitDraft(next);
   }
 
   protected get effectiveShowPalette(): boolean {
@@ -205,11 +440,16 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
 
   // ── View Children ───────────────────────────────────────────
   @ViewChild('flowEditor') protected flowEditor: FlowEditorComponent | undefined;
+  @ViewChild('diagramCanvas') protected diagramCanvas: DiagramCanvasComponent | undefined;
 
   // ── State ───────────────────────────────────────────────────
   protected nodes: FlowNode[] = [];
   protected connections: FlowConnection[] = [];
   protected nodeTypes: FlowNodeTypeConfig[] = AGENT_STEP_TYPE_CONFIGS;
+  protected diagramDocument: DiagramDocument | null = null;
+  protected workflowStencils: DiagramStencilDefinition[] = BuildWorkflowCanvasStencils(AGENT_STEP_TYPE_CONFIGS);
+  protected agentDiagramOverlay: WorkflowDiagramOverlay | null = null;
+  protected agentDisplayName = '';
   protected viewMode: AgentEditorViewMode = 'diagram';
   protected isLoading = true;
   protected isSaving = false;
@@ -241,11 +481,11 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   // Permission state — cached once on init
   protected userCanUpdate = false;
 
-  // User view preferences (persisted via UserInfoEngine)
+  // User view preferences (persisted via UserInfoEngine; layoutDirection is ignored for Workflow drafts, §5.3)
   protected prefShowGrid = true;
   protected prefShowMinimap = true;
   protected prefShowLegend = false;
-  protected prefLayoutDirection: FlowLayoutDirection = 'horizontal';
+  protected prefLayoutDirection: FlowLayoutDirection = 'vertical';
   protected prefRoutingStyle: FlowRoutingStyle = 'orthogonal';
 
   private static readonly PREF_KEY = 'flow-editor/view-prefs';
@@ -319,7 +559,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   private async loadStepsAndPaths(): Promise<void> {
     if (!this.AgentID) return;
     const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-    const [stepsResult, pathsResult] = await rv.RunViews([
+    const [stepsResult, pathsResult, agentResult] = await rv.RunViews([
       {
         EntityName: 'MJ: AI Agent Steps',
         ExtraFilter: `AgentID='${this.AgentID}'`,
@@ -331,11 +571,23 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
         ExtraFilter: `OriginStepID IN (SELECT ID FROM [__mj].[vwAIAgentSteps] WHERE AgentID='${this.AgentID}')`,
         OrderBy: 'Priority DESC',
         ResultType: 'entity_object'
+      },
+      {
+        EntityName: 'MJ: AI Agents',
+        ExtraFilter: `ID='${this.AgentID}'`,
+        Fields: ['ID', 'Name', 'TypeConfiguration'],
+        MaxRows: 1,
+        ResultType: 'simple'
       }
     ]);
 
     this.steps = stepsResult.Success ? (stepsResult.Results as MJAIAgentStepEntity[]) : [];
     this.paths = pathsResult.Success ? (pathsResult.Results as MJAIAgentStepPathEntity[]) : [];
+    const agentRow = agentResult?.Success && agentResult.Results?.length
+      ? (agentResult.Results[0] as { Name?: string; TypeConfiguration?: string | null })
+      : null;
+    this.agentDisplayName = agentRow?.Name ?? '';
+    this.agentDiagramOverlay = ParseAgentDiagramOverlay(agentRow?.TypeConfiguration);
     this.deletedStepIDs = [];
     this.deletedPathIDs = [];
   }
@@ -388,9 +640,25 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
 
   private rebuildFlowModel(): void {
     this.refreshRunCheck();
-    this.nodes = this.transformer.StepsToNodes(this.steps, this.availableActions, this.availableAgents, this.runProblems);
+    this.nodes = this.transformer.StepsToNodes(
+      this.steps,
+      this.availableActions,
+      this.availableAgents,
+      this.runProblems,
+      this.agentDiagramOverlay
+    );
     this.connections = this.transformer.PathsToConnections(this.paths, this.runProblems);
     this.drawnPathProblems = this.pathProblemSignature();
+    if (!this.draft && this.agentDiagramOverlay && this.AgentID) {
+      this.diagramDocument = BuildReadOnlyEntityCanvasDocument(
+        this.AgentID,
+        this.agentDisplayName,
+        this.steps,
+        this.paths,
+        this.agentDiagramOverlay,
+        this.nodeTypes
+      );
+    }
   }
 
   // ── Run check ───────────────────────────────────────────────
@@ -508,6 +776,9 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
    */
   async Save(): Promise<void> {
     if (this.draft) return;
+    if (this.agentDiagramOverlay) {
+      throw new Error('This Flow carries a diagram overlay and must be edited via Workflow Studio draft.');
+    }
     if (this.isSaving || !this.AgentID) return;
     this.isSaving = true;
     this.cdr.detectChanges();
@@ -549,6 +820,9 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
    */
   public async QueueSaveInto(tg: TransactionGroupBase): Promise<void> {
     if (this.draft) return;
+    if (this.agentDiagramOverlay) {
+      throw new Error('This Flow carries a diagram overlay and must be edited via Workflow Studio draft.');
+    }
     // Positions live on the canvas until asked for, so pull them onto the entities first — otherwise
     // a drag made just before saving is the one change that does not persist.
     this.syncPositionsFromCanvas();
@@ -1170,6 +1444,11 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
 
   // ── View Preference Persistence ─────────────────────────────
 
+  /** Re-reads `flow-editor/view-prefs` from UserInfoEngine. Draft layout direction is isolated and never overwritten (§5.3). */
+  public ReloadViewPreferences(): void {
+    this.loadViewPreferences();
+  }
+
   private loadViewPreferences(): void {
     let raw: string | undefined;
     try {
@@ -1189,7 +1468,8 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
         if (prefs.grid != null) this.prefShowGrid = prefs.grid;
         if (prefs.minimap != null) this.prefShowMinimap = prefs.minimap;
         if (prefs.legend != null) this.prefShowLegend = prefs.legend;
-        if (prefs.layoutDirection === 'horizontal' || prefs.layoutDirection === 'vertical') {
+        // Never overwrite draft direction when a Workflow draft is open (§5.3).
+        if (!this.draft && (prefs.layoutDirection === 'horizontal' || prefs.layoutDirection === 'vertical')) {
           this.prefLayoutDirection = prefs.layoutDirection;
         }
         if (prefs.routingStyle === 'orthogonal' || prefs.routingStyle === 'curved') {
@@ -1218,10 +1498,20 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   }
 
   protected onLayoutDirectionPrefChanged(direction: FlowLayoutDirection): void {
-    this.prefLayoutDirection = direction;
     if (this.draft) {
-      this.drawDraft();
+      // Drafts own direction inside VisualSettings.Direction and never write flow-editor/view-prefs.layoutDirection (§5.3).
+      if (!this.IsEditingActive) return;
+      const nextDir = LayoutDirectionToWorkflowDirection(direction);
+      const updated = ApplyWorkflowVisualOperation(this.draft, {
+        ExpectedRevision: this.draft.Revision,
+        Type: 'set_visual_direction',
+        Direction: nextDir,
+        Relayout: true,
+      });
+      this.emitDraft(updated);
+      return;
     }
+    this.prefLayoutDirection = direction;
     this.saveViewPreferences();
   }
 

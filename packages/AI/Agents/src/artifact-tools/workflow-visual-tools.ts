@@ -17,18 +17,13 @@ import type {
 import {
     AutoLayoutDiagramDocument,
     CheckDiagramColor,
-    DIAGRAM_SCHEMA_VERSION,
-    NormalizeDiagramDocument,
     ResolveConcreteColor,
     ResolveDiagramExportTheme,
-    type DiagramAnnotation,
     type DiagramDocument,
     type DiagramEdge,
     type DiagramEdgeRouting,
-    type DiagramGroup,
     type DiagramNode,
     type DiagramPoint,
-    type DiagramShapeKind,
     type DiagramSize,
     type DiagramThemeBinding,
 } from '@memberjunction/diagram-core';
@@ -41,7 +36,12 @@ import type {
     WorkflowDraftDocument,
     WorkflowDraftPath,
     WorkflowDraftStep,
+    WorkflowVisualNodeShape,
 } from '@memberjunction/workflow-studio-core';
+import {
+    ConvertDiagramToWorkflowCandidate,
+    ProjectWorkflowToDiagram,
+} from '@memberjunction/workflow-studio-core/diagram';
 import { ResolveGovernedBrandKitTheme } from './diagram-edit-tools';
 
 /** Canonical `MJ: AI Agents` UUID for Agent Manager (`metadata/agents/.agent-manager.json`). */
@@ -58,7 +58,7 @@ export interface WorkflowVisualNodeRow {
     Position?: DiagramPoint;
     Size?: DiagramSize;
     GroupID?: string | null;
-    Shape?: DiagramShapeKind;
+    Shape?: WorkflowVisualNodeShape;
     Collapsed?: boolean;
     AccentToken?: string;
 }
@@ -121,10 +121,6 @@ export interface WorkflowAgentManagerAuthResult {
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const WORKFLOW_PAGE_ID = 'flow';
-const WORKFLOW_LAYER_ID = 'layer-flow';
-const DEFAULT_STEP_WIDTH = 240; // Default Workflow step card width in CSS px when unpositioned
-const DEFAULT_STEP_HEIGHT = 88; // Default Workflow step card height in CSS px when unpositioned
 const GRID_STEP_PX = 8; // Integer grid snap resolution for Workflow geometry writes (§2.5.2)
 
 /** All 9 guarded Workflow visual tool names (§4.3). */
@@ -160,7 +156,7 @@ export function CheckWorkflowAgentManagerAuthority(
 }
 
 /** Allowed visual shape kinds for Workflow step projections (excludes `page-reference` and `card` which require fields workflow steps do not carry). */
-export const WORKFLOW_VISUAL_SHAPE_KINDS: readonly DiagramShapeKind[] = [
+export const WORKFLOW_VISUAL_SHAPE_KINDS: readonly WorkflowVisualNodeShape[] = [
     'process',
     'decision',
     'start-end',
@@ -235,7 +231,7 @@ export function GetWorkflowVisualToolDefinitions(): ArtifactToolDefinition[] {
         visualTool('remove_visual_annotation', 'Removes a visual annotation overlay from the workflow canvas.', { AnnotationID: strProp }, ['AnnotationID']),
         visualTool('layout_workflow', 'Computes deterministic hierarchical layout (TB or LR) for all workflow steps in one revision.', { Direction: { type: 'string', enum: [...WORKFLOW_VISUAL_DIRECTIONS] } }),
         visualTool('apply_workflow_theme', 'Binds a Brand Kit, preset, or appearance setting to the workflow visual overlay.', { BrandKitID: strProp, BrandKitVersionID: strProp, PresetID: strProp, Appearance: { type: 'string', enum: [...WORKFLOW_VISUAL_APPEARANCES] } }),
-        visualTool('import_flowchart', 'Validates and converts an imported flowchart (.vsdx, .drawio, .lucid, Mermaid, SVG, JSON) into visual overlay groups/annotations and unbound candidate step proposals without inferring executable bindings.', { Format: { type: 'string', enum: [...WORKFLOW_VISUAL_IMPORT_FORMATS] }, Source: { type: 'string', description: 'Inline text or base64-encoded binary diagram payload.' }, SourceEncoding: { type: 'string', enum: [...WORKFLOW_VISUAL_SOURCE_ENCODINGS] }, FileName: strProp }, ['Source']),
+        visualTool('import_flowchart', 'Validates and converts an imported flowchart (.vsdx, .drawio, .lucid, Mermaid, SVG, JSON) into visual overlay groups/annotations and unbound candidate step proposals without inferring executable bindings.', { Format: { type: 'string', enum: [...WORKFLOW_VISUAL_IMPORT_FORMATS] }, Source: { type: 'string', description: 'Inline text or base64-encoded binary diagram payload.' }, SourceEncoding: { type: 'string', enum: [...WORKFLOW_VISUAL_SOURCE_ENCODINGS] }, FileName: strProp, PageID: strProp }, ['Source']),
     ];
 }
 
@@ -742,73 +738,40 @@ function handleImportFlowchart(
             ? assertEnumValue(input.Format, WORKFLOW_VISUAL_IMPORT_FORMATS, WORKFLOW_VISUAL_IMPORT_FORMAT_SET, 'Format')
             : undefined;
     const fileName = typeof input.FileName === 'string' ? input.FileName : undefined;
+    const pageId = typeof input.PageID === 'string' && input.PageID.trim() ? input.PageID.trim() : undefined;
 
     const imported = ImportDiagram(payload, { Format: format, FileName: fileName, Archive: archive });
-    const importedDoc = imported.Document;
+    const converted = ConvertDiagramToWorkflowCandidate(imported.Document, {
+        TargetDraft: next,
+        PageID: pageId,
+    });
+    if (!converted.Success) {
+        return {
+            success: false,
+            data: {
+                SourceFormat: imported.Format,
+                SelectedPageID: converted.SelectedPageID,
+                Errors: converted.Errors,
+                Warnings: [...imported.Warnings, ...converted.Warnings],
+                Losses: [...imported.Losses, ...converted.Losses],
+            },
+            errorMessage: converted.Errors.map((e) => e.Message).join(' ') || 'Flowchart topology is not convertible to a workflow draft.',
+        };
+    }
 
-    const usedIds = new Set<string>([
-        WORKFLOW_PAGE_ID,
-        WORKFLOW_LAYER_ID,
-        ...Object.keys(next.StepsByID),
-        ...Object.keys(next.PathsByID),
-        ...Object.keys(containers.groups),
-        ...Object.keys(containers.annotations),
-    ]);
-    const allocUniqueSlug = (raw: string, fallback: string): string => {
-        const base = toSafeSlug(raw, fallback);
-        if (!usedIds.has(base)) {
-            usedIds.add(base);
-            return base;
-        }
-        let n = 2;
-        while (usedIds.has(`${base}-${n}`)) n++;
-        const unique = `${base}-${n}`;
-        usedIds.add(unique);
-        return unique;
-    };
-
-    // Import visual groups & annotations into the workflow overlay; emit candidate unbound step/path proposals
-    // without synthesizing executable expressions, actions, prompts, or live bindings (§5.3).
+    // Apply ONLY non-functional visual groups/annotations to the draft; executable step & path candidates
+    // remain explicitly unbound proposals until Agent Manager and the user confirm bindings (§5.3).
     const importedGroups: string[] = [];
-    for (const group of importedDoc.Groups) {
-        const slug = allocUniqueSlug(group.ID, 'group');
-        containers.groups[slug] = {
-            ID: slug,
-            Kind: group.Kind === 'swimlane' ? 'swimlane' : 'group',
-            Label: group.Label,
-            Position: { X: Math.round(group.Position.X), Y: Math.round(group.Position.Y) },
-            Size: { Width: Math.max(80, Math.round(group.Size.Width)), Height: Math.max(60, Math.round(group.Size.Height)) },
-            ...(group.Orientation ? { Orientation: group.Orientation } : {}),
-        };
-        importedGroups.push(slug);
-    }
-
     const importedAnnotations: string[] = [];
-    for (const ann of importedDoc.Annotations ?? []) {
-        const slug = allocUniqueSlug(ann.ID, 'note');
-        containers.annotations[slug] = {
-            ID: slug,
-            Kind: ann.Kind,
-            Text: ann.Text,
-            Position: { X: Math.round(ann.Position.X), Y: Math.round(ann.Position.Y) },
-            Size: { Width: Math.max(60, Math.round(ann.Size.Width)), Height: Math.max(40, Math.round(ann.Size.Height)) },
-        };
-        importedAnnotations.push(slug);
+    for (const op of converted.VisualOperations) {
+        if (op.Type === 'upsert_visual_group') {
+            containers.groups[op.GroupID] = { ID: op.GroupID, ...op.Group };
+            importedGroups.push(op.GroupID);
+        } else if (op.Type === 'upsert_visual_annotation') {
+            containers.annotations[op.AnnotationID] = { ID: op.AnnotationID, ...op.Annotation };
+            importedAnnotations.push(op.AnnotationID);
+        }
     }
-
-    const candidateSteps = importedDoc.Nodes.map((n, index) => ({
-        TempStepID: toSafeSlug(n.ID, `step-${index + 1}`),
-        Label: n.Label,
-        SuggestedKind: n.Kind,
-        RequiresBinding: true,
-        Position: { X: Math.round(n.Position.X), Y: Math.round(n.Position.Y) },
-    }));
-    const candidatePaths = importedDoc.Edges.map((e, index) => ({
-        TempPathID: toSafeSlug(e.ID, `path-${index + 1}`),
-        OriginTempStepID: toSafeSlug(e.SourceNodeID, 'step'),
-        DestinationTempStepID: toSafeSlug(e.TargetNodeID, 'step'),
-        Description: e.Label ?? undefined,
-    }));
 
     next.Revision += 1;
     return {
@@ -817,158 +780,28 @@ function handleImportFlowchart(
             updatedContent: JSON.stringify(next),
             Revision: next.Revision,
             SourceFormat: imported.Format,
+            SelectedPageID: converted.SelectedPageID,
             ImportedGroupIDs: importedGroups,
             ImportedAnnotationIDs: importedAnnotations,
-            CandidateSteps: candidateSteps,
-            CandidatePaths: candidatePaths,
-            Warnings: imported.Warnings,
-            Losses: imported.Losses,
-            Note: 'Executable step bindings and conditions must be authored explicitly via Workflow draft operations; labels are preserved as descriptions only.',
+            CandidateSteps: converted.CandidateSteps,
+            CandidatePaths: converted.CandidatePaths,
+            UnresolvedBindings: converted.UnresolvedBindings,
+            StepOperations: converted.StepOperations,
+            PathOperations: converted.PathOperations,
+            Warnings: [...imported.Warnings, ...converted.Warnings],
+            Losses: [...imported.Losses, ...converted.Losses],
+            Note: 'Executable step bindings and branch conditions must be authored explicitly via Workflow draft operations; labels are preserved as descriptions only. No publication or live execution occurred.',
         },
     };
-}
-
-function toSafeSlug(raw: string, fallback: string): string {
-    const cleaned = raw
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 96);
-    if (!cleaned || UNSAFE_KEYS.has(cleaned) || !/^[a-z0-9]/.test(cleaned)) {
-        return fallback;
-    }
-    return cleaned;
-}
-
-function mapStepToShape(step: WorkflowDraftStep, visual?: WorkflowVisualNodeRow): DiagramShapeKind {
-    if (visual?.Shape) return visual.Shape;
-    if (step.StartingStep) return 'start-end';
-    const typeLower = (step.StepType ?? '').toLowerCase();
-    if (typeLower.includes('decision') || typeLower.includes('branch')) return 'decision';
-    if (typeLower.includes('loop') || typeLower.includes('foreach') || typeLower.includes('while') || typeLower.includes('sub')) {
-        return 'subprocess';
-    }
-    if (typeLower.includes('human') || typeLower.includes('wait')) return 'manual-operation';
-    return 'process';
 }
 
 /**
  * Projects a validated `WorkflowDraftDocument` into a viewer-safe, reference-only
  * `DiagramDocument` (`SchemaVersion: 2`) for inherited Diagram inspection and export (§2.2, §4.3).
- * Strips prompts, conditions, mappings, bindings, payloads, and executable configuration.
+ * Delegates directly to L0 `ProjectWorkflowToDiagram` with `SafeLabelsOnly: true`.
  */
 export function ProjectWorkflowDraftToDiagram(draft: WorkflowDraftWithVisuals): DiagramDocument {
-    const direction = draft.VisualSettings?.Direction === 'LR' ? 'LR' : 'TB';
-    const visualNodes = draft.VisualNodesByID ?? {};
-    const visualEdges = draft.VisualEdgesByID ?? {};
-    const visualGroups = draft.VisualGroupsByID ?? {};
-    const visualAnnotations = draft.VisualAnnotationsByID ?? {};
-    const resolvedTheme = ResolveDiagramExportTheme({
-        Appearance: draft.VisualSettings?.Theme?.Appearance ?? 'light',
-        ThemeBinding: draft.VisualSettings?.Theme,
-    });
-    const resolveAccent = (token: string | undefined, label: string): string | undefined => {
-        if (!token) return undefined;
-        return ResolveConcreteColor(token, resolvedTheme.Appearance, resolvedTheme.CssTokens, resolvedTheme.Surface, label);
-    };
-
-    const stepEntries = Object.entries(draft.StepsByID).sort(([a], [b]) => a.localeCompare(b));
-    const nodes: DiagramNode[] = stepEntries.map(([stepId, step], idx) => {
-        const visual = visualNodes[stepId];
-        const x = visual?.Position?.X ?? step.PositionX ?? 80 + (idx % 4) * 280;
-        const y = visual?.Position?.Y ?? step.PositionY ?? 80 + Math.floor(idx / 4) * 140;
-        const width = visual?.Size?.Width ?? step.Width ?? DEFAULT_STEP_WIDTH;
-        const height = visual?.Size?.Height ?? step.Height ?? DEFAULT_STEP_HEIGHT;
-        const groupId = visual?.GroupID && Object.hasOwn(visualGroups, visual.GroupID) ? visual.GroupID : undefined;
-        const accentColor = resolveAccent(visual?.AccentToken, `VisualNodesByID.${stepId}.AccentToken`);
-        return {
-            ID: stepId,
-            Kind: mapStepToShape(step, visual),
-            Type: step.StepType,
-            Label: (step.Name ?? '').trim() || stepId,
-            Position: { X: x, Y: y },
-            Size: { Width: width, Height: height },
-            Ports: [
-                { ID: `${stepId}:in`, Direction: 'input', Side: direction === 'LR' ? 'left' : 'top' },
-                { ID: `${stepId}:out`, Direction: 'output', Side: direction === 'LR' ? 'right' : 'bottom' },
-            ],
-            ...(groupId ? { GroupID: groupId } : {}),
-            ...(visual?.Collapsed !== undefined ? { Collapsed: visual.Collapsed } : {}),
-            ...(accentColor ? { AccentColor: accentColor } : {}),
-            PageID: WORKFLOW_PAGE_ID,
-            LayerID: WORKFLOW_LAYER_ID,
-        };
-    });
-
-    const stepIdSet = new Set(stepEntries.map(([id]) => id));
-    const edges: DiagramEdge[] = [];
-    const sortedPaths = Object.entries(draft.PathsByID).sort(([a], [b]) => a.localeCompare(b));
-    for (let i = 0; i < sortedPaths.length; i++) {
-        const [pathId, path] = sortedPaths[i];
-        if (!stepIdSet.has(path.OriginStepID) || !stepIdSet.has(path.DestinationStepID)) continue;
-        const visual = visualEdges[pathId];
-        // Safe label only — never expose executable Condition expressions in projected scenes (§2.7.2, §4.3).
-        const safeLabel = path.Condition ? `Branch ${i + 1}` : undefined;
-        edges.push({
-            ID: pathId,
-            SourceNodeID: path.OriginStepID,
-            SourcePortID: `${path.OriginStepID}:out`,
-            TargetNodeID: path.DestinationStepID,
-            TargetPortID: `${path.DestinationStepID}:in`,
-            ...(safeLabel ? { Label: safeLabel } : {}),
-            ...(visual?.Routing ? { Routing: visual.Routing } : {}),
-            ...(visual?.Waypoints ? { Waypoints: visual.Waypoints } : {}),
-            PageID: WORKFLOW_PAGE_ID,
-            LayerID: WORKFLOW_LAYER_ID,
-        });
-    }
-
-    const groups: DiagramGroup[] = Object.values(visualGroups)
-        .sort((a, b) => a.ID.localeCompare(b.ID))
-        .map((g) => {
-            const accentColor = resolveAccent(g.AccentToken, `VisualGroupsByID.${g.ID}.AccentToken`);
-            return {
-                ID: g.ID,
-                Kind: g.Kind,
-                Label: g.Label,
-                Position: g.Position,
-                Size: g.Size,
-                ...(g.ParentGroupID && Object.hasOwn(visualGroups, g.ParentGroupID) ? { ParentGroupID: g.ParentGroupID } : {}),
-                ...(g.Orientation ? { Orientation: g.Orientation } : {}),
-                ...(accentColor ? { AccentColor: accentColor } : {}),
-                PageID: WORKFLOW_PAGE_ID,
-                LayerID: WORKFLOW_LAYER_ID,
-            };
-        });
-
-    const annotations: DiagramAnnotation[] = Object.values(visualAnnotations)
-        .sort((a, b) => a.ID.localeCompare(b.ID))
-        .map((a) => ({
-            ID: a.ID,
-            Kind: a.Kind,
-            Text: a.Text,
-            Position: a.Position,
-            Size: a.Size,
-            PageID: WORKFLOW_PAGE_ID,
-            LayerID: WORKFLOW_LAYER_ID,
-        }));
-
-    const rawDoc: DiagramDocument = {
-        SchemaVersion: DIAGRAM_SCHEMA_VERSION,
-        ID: draft.Base.AgentID ?? 'workflow-draft',
-        Title: (draft.Agent.Name ?? '').trim() || 'Workflow',
-        Direction: direction === 'LR' ? 'horizontal' : 'vertical',
-        DefaultRouting: 'orthogonal',
-        GridSize: GRID_STEP_PX,
-        Pages: [{ ID: WORKFLOW_PAGE_ID, Name: 'Flow', Order: 0 }],
-        Layers: [{ ID: WORKFLOW_LAYER_ID, PageID: WORKFLOW_PAGE_ID, Name: 'Flow', Order: 0, Visible: true, Locked: false }],
-        Nodes: nodes,
-        Edges: edges,
-        Groups: groups,
-        Annotations: annotations,
-        ...(draft.VisualSettings?.Theme ? { Theme: draft.VisualSettings.Theme } : {}),
-    };
-    return NormalizeDiagramDocument(rawDoc);
+    return ProjectWorkflowToDiagram(draft, { SafeLabelsOnly: true });
 }
 
 /**
