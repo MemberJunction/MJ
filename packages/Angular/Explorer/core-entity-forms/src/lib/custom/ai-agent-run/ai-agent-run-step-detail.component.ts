@@ -6,6 +6,7 @@ import type { FlowPosition } from '@memberjunction/ng-flow-editor';
 import { TaskGraphRunViewComponent } from '@memberjunction/ng-task-graph-editor';
 import { ParseJSONRecursive, ParseJSONOptions } from '@memberjunction/global';
 import type { IMetadataProvider } from '@memberjunction/core';
+import type { FormNavigationEvent } from '@memberjunction/ng-base-forms';
 
 interface ScratchpadSnapshotView {
   notes: string;
@@ -49,6 +50,8 @@ export class AIAgentRunStepDetailComponent {
    */
   @Output() closePanel = this.ClosePanel;
   @Output() NavigateToActionLog = new EventEmitter<string>();
+  /** Emitted when the user opens an `MJ: AI Skills` record from the Skills tab card or hovercard. */
+  @Output() NavigateToSkill = new EventEmitter<string>();
 
   /**
    * @deprecated Use {@link NavigateToActionLog}.
@@ -385,6 +388,19 @@ export class AIAgentRunStepDetailComponent {
   /** @deprecated Use {@link OnNavigateToActionLog}. */
   onNavigateToActionLog(logId: string) {
     return this.OnNavigateToActionLog(logId);
+  }
+
+  /** Opens the `MJ: AI Skills` entity record for the clicked skill invocation. */
+  public OnNavigateToSkill(skillId: string | null | undefined): void {
+    if (!skillId) return;
+    this.NavigateToSkill.emit(skillId);
+  }
+
+  /** Handles navigation emitted from the skill hovercard popover ("Open Skill →" or title link). */
+  public OnSkillPopoverNavigate(navEvent: FormNavigationEvent, inv: MJAIAgentRunStepEntity_AgentSkillInvocation): void {
+    const recordId = (navEvent.Kind === 'record' ? navEvent.PrimaryKey?.Values() : null) || inv?.SkillID;
+    if (!recordId) return;
+    this.NavigateToSkill.emit(recordId);
   }
 
   OnCopyToClipboard() {

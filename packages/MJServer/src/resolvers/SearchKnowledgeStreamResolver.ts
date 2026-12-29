@@ -40,6 +40,7 @@ import {
 import { MJAIAgentEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { SearchKnowledgeResultItem, SearchScoreBreakdown, SearchSourceCounts } from './SearchKnowledgeResolver.js';
+import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 
 const SEARCH_STREAM_TOPIC = 'SEARCH_STREAM';
 
@@ -101,6 +102,7 @@ export class SearchStreamStartResult {
     ErrorMessage?: string;
 }
 
+@RefuseScopeLimitedPrincipals()
 @Resolver()
 export class SearchKnowledgeStreamResolver extends ResolverBase {
     /**
@@ -140,6 +142,7 @@ export class SearchKnowledgeStreamResolver extends ResolverBase {
         const streamID = uuidv4();
         const startTime = Date.now();
         try {
+            await this.CheckAPIKeyScopeAuthorization('search:execute', '*', userPayload);
             const currentUser = this.GetUserFromPayload(userPayload);
             if (!currentUser) {
                 return { Success: false, StreamID: streamID, ErrorMessage: 'Unable to determine current user' };

@@ -1,6 +1,6 @@
 import { BaseLLM, ChatParams, ChatResult, ChatResultChoice, ChatMessageRole, toClassicChatMessageRole, ClassifyParams, ClassifyResult, SummarizeParams, SummarizeResult, ModelUsage, ErrorAnalyzer, ChatMessage, ChatMessageContentBlock,
-    buildOpenAICompatibleTools, buildOpenAICompatibleToolChoice, buildOpenAICompatibleToolCalls, buildOpenAICompatibleToolResults, ReadOpenAICompatibleToolCalls, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL,
-    type RawOpenAICompatibleToolCall } from '@memberjunction/ai';
+    CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_TOOL_CALLS, type ChatToolCall, type RawOpenAICompatibleToolCall } from '@memberjunction/ai';
+import { GetToolUseFailedGeneration, ParseFailedGeneration } from './failedGeneration';
 import { RegisterClass, ToJSONSafe } from '@memberjunction/global';
 import Groq from 'groq-sdk';
 import { ChatCompletion, ChatCompletionCreateParamsNonStreaming, ChatCompletionCreateParamsStreaming, ChatCompletionMessageParam, ChatCompletionContentPart, ChatCompletionChunk } from 'groq-sdk/resources/chat/completions';
@@ -14,7 +14,10 @@ export class GroqLLM extends BaseLLM {
 
     constructor(apiKey: string) {
         super(apiKey);
-        this._client = new Groq({ apiKey: apiKey });
+        this._client = new Groq({
+            apiKey: apiKey,
+            ...this.BuildTransportClientOptions(),
+        });
     }
 
     /**
@@ -61,9 +64,11 @@ export class GroqLLM extends BaseLLM {
     protected setGroqParamsEffortLevel(groqParams: any, params: ChatParams): void {
         let convertedEffortLevel = params.effortLevel;
         if (convertedEffortLevel) {
+            const trimmed = convertedEffortLevel.trim().toLowerCase();
             const isGptOSSModel = params.model.toLowerCase().includes("gpt-oss");
             const isQwenModel = params.model.toLowerCase().includes("qwen");
-            const numericEffortLevel = Number.isNaN(params.effortLevel) ? null : Number.parseInt(params.effortLevel);
+            const parsed = Number.parseInt(trimmed, 10);
+            const numericEffortLevel = Number.isNaN(parsed) ? null : parsed;
             if (isGptOSSModel) {
                 // map our efforts as follows:
                 // 0-33 = "low"
@@ -77,12 +82,30 @@ export class GroqLLM extends BaseLLM {
                     } else if (numericEffortLevel > 66 && numericEffortLevel <= 100) {
                         convertedEffortLevel = "high";
                     }
+                } else {
+                    convertedEffortLevel = trimmed;
                 }
-            }
-            else if (isQwenModel) {
-                // either default or none, map any non numeric value other than default as well as the number 0, to "none" and map anything else to "default"
-                if (convertedEffortLevel.trim().toLowerCase() !== "default") {
-                    convertedEffortLevel = numericEffortLevel ? "default" : "none";
+            } else if (isQwenModel) {
+                // Groq Qwen3 models only support 'none' (disable reasoning) or 'default' (enable reasoning).
+                if (trimmed === "none" || numericEffortLevel === 0) {
+                    convertedEffortLevel = "none";
+                } else if (trimmed === "default" || (numericEffortLevel !== null && numericEffortLevel > 0)) {
+                    convertedEffortLevel = "default";
+                } else if (
+                    trimmed === "minimal" ||
+                    trimmed === "low" ||
+                    trimmed === "medium" ||
+                    trimmed === "high" ||
+                    trimmed === "xhigh" ||
+                    trimmed === "max"
+                ) {
+                    convertedEffortLevel = "default";
+                    console.warn(
+                        `GroqLLM: mapping effortLevel='${params.effortLevel}' to 'default' for '${params.model}' ` +
+                        `(Groq Qwen models only support 'none' or 'default').`
+                    );
+                } else {
+                    convertedEffortLevel = "none";
                 }
             }
             if (isGptOSSModel || isQwenModel){
@@ -125,12 +148,14 @@ export class GroqLLM extends BaseLLM {
         request: ChatCompletionCreateParamsNonStreaming | ChatCompletionCreateParamsStreaming,
         params: ChatParams
     ): void {
-        if (!params.tools || params.tools.length === 0) {
+        const tools = this.FormatOpenAICompatibleTools(params);
+        if (!tools) {
             return;
         }
-        request.tools = buildOpenAICompatibleTools(params.tools);
-        if (params.toolChoice !== undefined) {
-            request.tool_choice = buildOpenAICompatibleToolChoice(params.toolChoice);
+        request.tools = tools;
+        const toolChoice = this.FormatOpenAICompatibleToolChoice(params);
+        if (toolChoice !== undefined) {
+            request.tool_choice = toolChoice;
         }
         // Deliberately only when asked — see SupportsTools on the gpt-oss parallel gap.
         if (params.parallelToolCalls !== undefined) {
@@ -145,7 +170,7 @@ export class GroqLLM extends BaseLLM {
             // A tool turn is not one message: it expands into one `tool` message per result, each
             // carrying the id of the call it answers.
             if (msg.role === ChatMessageRole.tool) {
-                groqMessages.push(...buildOpenAICompatibleToolResults(msg, 'Groq provider'));
+                groqMessages.push(...this.FormatOpenAICompatibleToolResults(msg, 'Groq provider'));
                 continue;
             }
 
@@ -155,7 +180,7 @@ export class GroqLLM extends BaseLLM {
                 groqMessages.push(role === 'assistant'
                     // The assistant's own calls must ride along, or the tool results answering
                     // them are orphaned and the request is rejected.
-                    ? { role, content: msg.content, ...(msg.toolCalls?.length ? { tool_calls: buildOpenAICompatibleToolCalls(msg.toolCalls) } : {}) }
+                    ? { role, content: msg.content, ...(msg.toolCalls?.length ? { tool_calls: this.FormatOpenAICompatibleToolCalls(msg.toolCalls) } : {}) }
                     : { role, content: msg.content });
                 continue;
             }
@@ -257,18 +282,7 @@ export class GroqLLM extends BaseLLM {
             console.warn('Groq provider does not support topK parameter, ignoring');
         }
          
-        switch (params.responseFormat) {
-            case 'Any':
-            case 'Text':
-            case 'Markdown':
-                break;
-            case 'JSON':
-                groqParams.response_format = { type: "json_object" };
-                break;
-            case 'ModelSpecific':
-                groqParams.response_format = params.modelSpecificResponseFormat;
-                break;
-        }
+        this.applyResponseFormat(groqParams, params);
 
         // Forward the cancellation token to the Groq SDK's RequestOptions so an abort tears down the
         // underlying HTTP socket rather than merely abandoning this promise.
@@ -278,6 +292,10 @@ export class GroqLLM extends BaseLLM {
         } catch (error) {
             if (this.IsCancellationError(error, params.cancellationToken)) {
                 return this.BuildCancelledChatResult(startTime, { error, signal: params.cancellationToken });
+            }
+            const recovered = this.recoverRejectedToolCalls(error, params, startTime);
+            if (recovered) {
+                return recovered;
             }
             throw error;
         }
@@ -291,7 +309,7 @@ export class GroqLLM extends BaseLLM {
             // Extract thinking content if present using base class helper
             const extracted = this.extractThinkingFromContent(rawMessage);
 
-            const read = ReadOpenAICompatibleToolCalls(
+            const read = this.ParseOpenAICompatibleToolCalls(
                 choice.message?.tool_calls as RawOpenAICompatibleToolCall[] | undefined, 'Groq provider');
             const toolCalls = read.Calls;
             const res: ChatResultChoice = {
@@ -315,11 +333,18 @@ export class GroqLLM extends BaseLLM {
         // Normalize to the uniform ModelUsage contract: promptTokens must be UNCACHED/net-new only,
         // so subtract the cache-read count (clamped at 0) and record it disjointly. Groq does not
         // bill cache writes separately, so cacheWriteTokens stays 0.
-        const groqUsage = chatResponse.usage as typeof chatResponse.usage & { prompt_tokens_details?: { cached_tokens?: number } };
+        const groqUsage = chatResponse.usage as typeof chatResponse.usage & {
+            prompt_tokens_details?: { cached_tokens?: number };
+            completion_tokens_details?: { reasoning_tokens?: number };
+        };
         const groqCachedTokens = groqUsage.prompt_tokens_details?.cached_tokens ?? 0;
-        const groqNetPromptTokens = Math.max(0, (chatResponse.usage.prompt_tokens ?? 0) - groqCachedTokens);
-        const usage = new ModelUsage(groqNetPromptTokens, chatResponse.usage.completion_tokens);
-        usage.cacheReadTokens = groqCachedTokens;
+        const groqReasoningTokens = groqUsage.completion_tokens_details?.reasoning_tokens;
+        const usage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: chatResponse.usage.prompt_tokens ?? 0,
+            completionTokens: chatResponse.usage.completion_tokens,
+            cacheReadTokens: groqCachedTokens,
+            thinkingTokens: typeof groqReasoningTokens === 'number' ? groqReasoningTokens : undefined,
+        });
         // Convert from seconds to milliseconds and truncate to integer.
         // Groq returns sub-second precision (e.g. 0.07161... s) which becomes
         // 71.610... ms after the multiply — those fractional ms reach
@@ -367,6 +392,61 @@ export class GroqLLM extends BaseLLM {
         return result;
     }
     
+    /**
+     * Turns Groq's `tool_use_failed` rejection back into the tool call the model made (#5847).
+     *
+     * Groq checks tool arguments against the declared schema before answering and refuses a call
+     * whose types do not match — a boolean sent as the string "true", say — although MJ's argument
+     * coercion would accept it. The rejection's `failed_generation` still holds the call, so this
+     * returns it as an ordinary tool-call result flagged {@link ChatResult.ToolCallsRecovered}.
+     *
+     * Recovery happens only when every parsed call names a tool this request declared; anything
+     * else (no tools, an unparseable generation, a call to `json` or another undeclared name)
+     * returns undefined and the caller rethrows as before.
+     */
+    private recoverRejectedToolCalls(error: unknown, params: ChatParams, startTime: Date): ChatResult | undefined {
+        const declared = new Set((params.tools ?? []).map((t) => t.name));
+        if (declared.size === 0) {
+            return undefined;
+        }
+        const generation = GetToolUseFailedGeneration(error);
+        if (generation === undefined) {
+            return undefined;
+        }
+        const parsed = ParseFailedGeneration(generation);
+        if (parsed.length === 0 || parsed.some((c) => !declared.has(c.Name))) {
+            return undefined;
+        }
+        const toolCalls: ChatToolCall[] = parsed.map((c, i) => ({
+            id: `call_recovered_${startTime.getTime()}_${i}`,
+            name: c.Name,
+            arguments: c.Arguments
+        }));
+        console.warn(`Groq provider: recovered ${toolCalls.length} tool call(s) (${toolCalls.map((c) => c.name).join(', ')}) ` +
+            'from a tool_use_failed rejection; their arguments are passed on for coercion.');
+        const endTime = new Date();
+        const result = {
+            success: true,
+            statusText: 'OK',
+            startTime,
+            endTime,
+            timeElapsed: endTime.getTime() - startTime.getTime(),
+            data: {
+                choices: [{
+                    message: { role: ChatMessageRole.assistant, content: '', toolCalls },
+                    finish_reason: CHAT_FINISH_REASON_TOOL_CALLS,
+                    index: 0
+                }],
+                // The rejection reports no usage; the attempt is billed but not counted here.
+                usage: new ModelUsage(0, 0)
+            },
+            errorMessage: '',
+            exception: null,
+            ToolCallsRecovered: true
+        } as ChatResult;
+        return result;
+    }
+
     /**
      * Create a streaming request for Groq
      */
@@ -421,19 +501,42 @@ export class GroqLLM extends BaseLLM {
             console.warn('Groq provider does not support topK parameter, ignoring');
         }
         
-        // Set response format if specified
-        switch (params.responseFormat) {
-            case 'JSON':
-                groqParams.response_format = { type: "json_object" };
-                break;
-            case 'ModelSpecific':
-                groqParams.response_format = params.modelSpecificResponseFormat;
-                break;
-        }
+        // Set response format if specified (omitted when tools are declared)
+        this.applyResponseFormat(groqParams, params);
         
         // Forward the cancellation token so an abort closes the streaming socket; BaseLLM reports the
         // aborted stream as cancelled.
         return this.Client.chat.completions.create(groqParams, { signal: params.cancellationToken });
+    }
+
+    /**
+     * Applies `response_format` unless native tools are declared on the same request.
+     *
+     * Groq rejects combining `response_format` with `tools` with HTTP 400 across hosted models.
+     * Tools win — mirroring `CerebrasLLM` and `GeminiLLM` — so prompts that inherit `ResponseFormat='JSON'`
+     * alongside native tool declarations do not fail on Groq.
+     */
+    protected applyResponseFormat(
+        request: ChatCompletionCreateParamsNonStreaming | ChatCompletionCreateParamsStreaming,
+        params: ChatParams
+    ): void {
+        const format = params.responseFormat;
+        if (format !== 'JSON' && format !== 'ModelSpecific') {
+            return;
+        }
+        const hasTools = (request as unknown as Record<string, unknown>).tools !== undefined
+            || (params.tools != null && params.tools.length > 0);
+        if (hasTools) {
+            console.warn(
+                `GroqLLM: dropping response_format ('${format}') from the request to ` +
+                `'${params.model}' because it declares tools — Groq rejects combining ` +
+                `response_format with tools.`
+            );
+            return;
+        }
+        request.response_format = format === 'JSON'
+            ? { type: 'json_object' }
+            : params.modelSpecificResponseFormat;
     }
 
     /**
@@ -450,6 +553,13 @@ export class GroqLLM extends BaseLLM {
         if (chunk?.choices && chunk.choices.length > 0) {
             const choice = chunk.choices[0];
             
+            if (typeof choice?.delta?.reasoning === 'string' && choice.delta.reasoning.length > 0) {
+                if (!this._thinkingExtractor) {
+                    this.initializeThinkingStreamState();
+                }
+                this._thinkingExtractor?.AppendThinking(choice.delta.reasoning);
+            }
+
             if (choice?.delta?.content) {
                 const rawContent = choice.delta.content;
                 
@@ -464,11 +574,19 @@ export class GroqLLM extends BaseLLM {
             }
         }
         
-        // Groq doesn't provide usage in streaming chunks
+        const rawUsage = chunk?.usage ?? chunk?.x_groq?.usage ?? null;
+        const streamReasoningTokens = rawUsage?.completion_tokens_details?.reasoning_tokens;
+        const streamUsage = rawUsage ? {
+            promptTokens: rawUsage.prompt_tokens ?? 0,
+            completionTokens: rawUsage.completion_tokens ?? 0,
+            cacheReadTokens: rawUsage.prompt_tokens_details?.cached_tokens ?? 0,
+            ...(typeof streamReasoningTokens === 'number' ? { thinkingTokens: Math.max(0, streamReasoningTokens) } : {}),
+        } : null;
+
         return {
             content,
             finishReason,
-            usage: null
+            usage: streamUsage
         };
     }
     
@@ -486,10 +604,17 @@ export class GroqLLM extends BaseLLM {
             finishReason = lastChunk.choices[0].finish_reason;
         }
 
-        // For Groq, we don't have precise usage metrics from streaming
-        // We'll use the accumulated ones or defaults
+        // Normalize streaming usage from the final chunk (including cache reads and reasoning tokens when reported).
         const promptTokens = usage?.promptTokens || 0;
         const completionTokens = usage?.completionTokens || 0;
+        const cacheReadTokens = usage?.cacheReadTokens || 0;
+        const thinkingTokens = typeof usage?.thinkingTokens === 'number' ? usage.thinkingTokens : undefined;
+        const modelUsage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: promptTokens,
+            completionTokens,
+            cacheReadTokens,
+            thinkingTokens,
+        });
         
         // Create dates (will be overridden by base class)
         const now = new Date();
@@ -510,7 +635,7 @@ export class GroqLLM extends BaseLLM {
                 finish_reason: finishReason,
                 index: 0
             }],
-            usage: new ModelUsage(promptTokens, completionTokens)
+            usage: modelUsage
         };
         
         result.statusText = 'success';

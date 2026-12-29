@@ -1,0 +1,183 @@
+{
+  "TestId": "9EF07C67-7824-46D8-971F-F257C0CDB6FC",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "0770f70d",
+  "RecordedAt": "2026-12-26T23:06:41.810Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "A Welcome to MemberJunction tour modal is open. I will click 'Not now' to dismiss it so I can access the application switcher dropdown.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The Welcome modal is dismissed. Now I will click the application switcher dropdown next to the logo to switch to the 'Actions' application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is open, and 'Actions' is listed as element [35]. I will click it to switch to the Actions application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Actions",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[30]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 788,
+            "YMin": 1002,
+            "XMax": 1063,
+            "YMax": 1081
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/actions/Overview"
+      }
+    },
+    {
+      "Instruction": "I am now in the Actions application on the Overview page. I will click the 'Explorer' nav item in the top bar ([5]) to view the list of actions.",
+      "UrlBefore": "http://localhost:4200/app/actions/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 381,
+            "YMin": 13,
+            "XMax": 500,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer"
+      }
+    },
+    {
+      "Instruction": "The Action Explorer has loaded with 749 actions. I will click on the 'Accept Field Suggestion' action card ([68]) to open its full record.",
+      "UrlBefore": "http://localhost:4200/app/actions/Explorer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Accept Field Suggestion\nActive\n\nAccepts a pending MJ: Field Suggestions record as the calling user, applying SuggestedVa",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-action-explorer[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[1]/mj-action-card[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 300,
+            "YMin": 301,
+            "XMax": 770,
+            "YMax": 447
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/actions/record/MJ:%20Actions/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The custom Action detail form for 'Accept Field Suggestion' has loaded with the header ('Accept Field Suggestion', 'Active' status chip, 'Type: Custom', '4 Parameters') and the expanded 'Parameters' a",
+      "UrlBefore": "http://localhost:4200/app/actions/record/MJ:%20Actions/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/record/MJ:%20Actions/ID%7C{uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/actions/record/MJ:%20Actions/ID%7C{uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

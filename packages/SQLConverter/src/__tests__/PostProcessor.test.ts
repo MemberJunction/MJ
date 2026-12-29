@@ -702,3 +702,168 @@ describe('postProcess', () => {
     });
   });
 });
+
+// Issue #6097: the T-SQL IF EXISTS strip opened a lazy match on the converter's own PL/pgSQL
+// `IF EXISTS (…) THEN` and ran to the next T-SQL `) BEGIN … END` anywhere later in the file,
+// deleting every statement in between.
+describe('PostProcess — T-SQL IF EXISTS strip (issue #6097)', () => {
+  const plpgsql = [
+    'DO $mj$',
+    'BEGIN',
+    "  IF EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'spCreateX') THEN",
+    "    PERFORM __mj.\"spCreateX\"(p_ID := 'a');",
+    '  END IF;',
+    'END $mj$;',
+  ].join('\n');
+
+  it('leaves PL/pgSQL IF EXISTS … THEN inside a DO block untouched', () => {
+    expect(PostProcess(plpgsql)).toContain("IF EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'spCreateX') THEN");
+  });
+
+  it('still strips a T-SQL IF EXISTS (…) BEGIN … END pre-flight block', () => {
+    const out = PostProcess("IF EXISTS (SELECT 1 FROM sys.objects WHERE name = 'x')\nBEGIN\n  DROP TABLE x;\nEND");
+    expect(out).toContain('-- SKIPPED: SQL Server IF EXISTS check');
+    expect(out).not.toContain('DROP TABLE');
+  });
+
+  it('does not delete the statements between a DO block and later T-SQL', () => {
+    const later = "IF EXISTS (SELECT 1 FROM sys.objects WHERE name = 'x')\nBEGIN\n  DROP TABLE x;\nEND";
+    const out = PostProcess(`${plpgsql}\n${plpgsql.replace(/spCreateX/g, 'spCreateY')}\n${later}`);
+    expect(out).toContain('spCreateX');
+    expect(out).toContain('spCreateY');
+    expect(out).toContain('-- SKIPPED: SQL Server IF EXISTS check');
+  });
+});
+
+// Issues #5838 / #5567 item 3: the type-name passes rewrote data inside string literals.
+describe('PostProcess — type names inside literals (issue #5838)', () => {
+  it("keeps 'nvarchar', 'int' and a JSON \"UUID\" inside literals", () => {
+    const out = PostProcess(`UPDATE __mj."EntityField" SET "Type" = 'nvarchar', "Note" = 'int', "Meta" = '{"type":"UUID"}';`);
+    expect(out).toContain("'nvarchar'");
+    expect(out).toContain("'int'");
+    expect(out).toContain(`'{"type":"UUID"}'`);
+  });
+
+  it('still converts type names in code', () => {
+    const out = PostProcess('CREATE FUNCTION f(p_a nvarchar(MAX), p_b int, p_c "UUID") RETURNS VOID');
+    expect(out).toContain('p_a TEXT');
+    expect(out).toContain('p_b INTEGER');
+    expect(out).toContain('p_c UUID');
+  });
+});
+
+
+// Issue #5955: a converted DROP INDEX must name the index the way the converted CREATE INDEX did.
+describe('PostProcess — long index names in DROP INDEX (issue #5955)', () => {
+  it('shortens a DROP INDEX name exactly as the CREATE INDEX name', () => {
+    const name = `IX_${'A'.repeat(70)}`;
+    const out = PostProcess(`CREATE INDEX IF NOT EXISTS "${name}" ON __mj."Foo" ("Name");\nDROP INDEX IF EXISTS __mj."${name}";`);
+    const created = out.match(/CREATE INDEX IF NOT EXISTS "([^"]+)"/)![1];
+    const dropped = out.match(/DROP INDEX IF EXISTS __mj\."([^"]+)"/)![1];
+    expect(created.length).toBeLessThanOrEqual(63);
+    expect(dropped).toBe(created);
+  });
+});
+
+// Issue #6252 item 5: ALTER TABLE statements ending in bare types or defaults (or separated by
+// comments after `*/;` cleanup) must always terminate cleanly with `;`, without breaking
+// comma-separated multi-action ALTERs, string literals, or dollar-quoted DO blocks.
+describe('PostProcess — ALTER TABLE semicolon termination (issue #6252 item 5)', () => {
+  it('terminates single-line ALTER TABLE statements ending in bare types and defaults', () => {
+    const lines = [
+      'ALTER TABLE __mj."T" ADD COLUMN "A" BOOLEAN',
+      'ALTER TABLE __mj."T" ADD COLUMN "B" INTEGER',
+      'ALTER TABLE __mj."T" ADD COLUMN "C" BIGINT',
+      'ALTER TABLE __mj."T" ADD COLUMN "D" SMALLINT',
+      'ALTER TABLE __mj."T" ADD COLUMN "E" TEXT',
+      'ALTER TABLE __mj."T" ADD COLUMN "F" UUID',
+      'ALTER TABLE __mj."T" ADD COLUMN "G" NUMERIC',
+      'ALTER TABLE __mj."T" ADD COLUMN "H" TIMESTAMPTZ',
+      'ALTER TABLE __mj."T" ADD COLUMN "I" TIMESTAMP',
+      'ALTER TABLE __mj."T" ADD COLUMN "J" DATE',
+      'ALTER TABLE __mj."T" ADD COLUMN "K" BYTEA',
+      'ALTER TABLE __mj."T" ADD COLUMN "L" REAL',
+      'ALTER TABLE __mj."T" ADD COLUMN "M" DOUBLE PRECISION',
+      'ALTER TABLE __mj."T" ADD COLUMN "N" VARCHAR(500)',
+      'ALTER TABLE __mj."T" ADD COLUMN "O" INTEGER DEFAULT 0',
+      'ALTER TABLE __mj."T" ADD COLUMN "P" BOOLEAN NOT NULL DEFAULT FALSE',
+      'ALTER TABLE __mj."T" ADD COLUMN "Q" BOOLEAN NOT NULL DEFAULT TRUE',
+      "ALTER TABLE __mj.\"T\" ADD COLUMN \"R\" TEXT DEFAULT ''",
+      'ALTER TABLE __mj."T" ADD COLUMN "S" TIMESTAMPTZ DEFAULT NOW()',
+    ];
+    const out = PostProcess(lines.join('\n'));
+    const outLines = out.trim().split('\n');
+    expect(outLines).toHaveLength(lines.length);
+    for (const l of outLines) {
+      expect(l.endsWith(';')).toBe(true);
+      expect(l.endsWith(';;')).toBe(false);
+    }
+  });
+
+  it('reproduces V202610291200 adjacent multi-line ALTER TABLE ... ADD + comment block pattern', () => {
+    const input = [
+      'ALTER TABLE __mj."QueryField"',
+      '  ADD COLUMN "SourceEntityFieldID" UUID NULL CONSTRAINT "FK_QueryField_SourceEntityField" REFERENCES __mj."EntityField" (',
+      '    "ID"',
+      '  ) ON DELETE SET NULL,',
+      '  ADD COLUMN "IsNullable" BOOLEAN NULL,',
+      '  ADD COLUMN "SourceObjectName" VARCHAR(500) NULL',
+      ' /* ------------------------------------------------------------------------------------- */;',
+      '',
+      'ALTER TABLE __mj."QueryField"',
+      'DROP CONSTRAINT "CK_QueryField_DetectionMethod";',
+      '',
+      'ALTER TABLE __mj."Query"',
+      '  ADD COLUMN "ExtractedSQLHash" VARCHAR(64) NULL,',
+      '  ADD COLUMN "ExtractionMessage" TEXT',
+      'ALTER TABLE __mj."Query" ADD COLUMN "RetryCount" INTEGER DEFAULT 0',
+    ].join('\n');
+    const out = PostProcess(input);
+    // Semicolon placed after SourceObjectName (not orphaned after */)
+    expect(out).toContain('ADD COLUMN "SourceObjectName" VARCHAR(500) NULL;');
+    expect(out).not.toContain('*/;');
+    // No spurious semicolons on comma-separated lines
+    expect(out).not.toContain('ON DELETE SET NULL,;');
+    expect(out).not.toContain('BOOLEAN NULL,;');
+    expect(out).not.toContain('VARCHAR(64) NULL,;');
+    // Adjacent multi-line ALTER ending in bare TEXT gets terminated before next ALTER TABLE
+    expect(out).toContain('ADD COLUMN "ExtractionMessage" TEXT;');
+    expect(out).toContain('ADD COLUMN "RetryCount" INTEGER DEFAULT 0;');
+  });
+
+  it('does NOT inject semicolons inside comma-separated multi-action ALTERs, string literals, or DO $$ blocks', () => {
+    const input = [
+      'ALTER TABLE __mj."Foo"',
+      '  ADD COLUMN "ColA" INTEGER,',
+      '  ADD COLUMN "ColB" BOOLEAN DEFAULT FALSE;',
+      '',
+      "INSERT INTO __mj.\"Query\" (\"SQL\") VALUES ('ALTER TABLE x ADD COLUMN y BOOLEAN\nALTER TABLE x ADD COLUMN z TEXT');",
+      '',
+      'DO $$',
+      'BEGIN',
+      '  -- inside dollar block must not be modified',
+      '  PERFORM 1;',
+      'END $$;',
+    ].join('\n');
+    const out = PostProcess(input);
+    expect(out).toContain('ADD COLUMN "ColA" INTEGER,\n  ADD COLUMN "ColB" BOOLEAN DEFAULT FALSE;');
+    expect(out).toContain("'ALTER TABLE x ADD COLUMN y BOOLEAN\nALTER TABLE x ADD COLUMN z TEXT'");
+    expect(out).not.toContain('BOOLEAN;');
+  });
+});
+
+describe('PostProcess — ;WITH inside string literals', () => {
+  it('preserves "; with" inside single-quoted string literals', () => {
+    const input = `INSERT INTO __mj."Action" ("Code") VALUES ('// bridge; with allowAnyEntity=true in the config');`;
+    const out = PostProcess(input);
+    expect(out).toContain('// bridge; with allowAnyEntity=true in the config');
+    expect(out).not.toContain('bridgeWITH');
+  });
+
+  it('still removes the leading semicolon from a T-SQL ;WITH CTE in SQL code', () => {
+    const input = ';WITH cte AS (SELECT 1 AS x) SELECT * FROM cte;';
+    const out = PostProcess(input);
+    expect(out).toContain('WITH cte AS (SELECT 1 AS x)');
+    expect(out).not.toContain(';WITH');
+  });
+});

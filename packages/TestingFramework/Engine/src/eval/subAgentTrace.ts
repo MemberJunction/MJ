@@ -16,12 +16,16 @@ export interface SubAgentTraceFacts {
     iterations: number;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
 }
 
-/** The oracle's configuration, exactly as the shipped research-agent tests already supply it. */
+/** The oracle's configuration, accepting both PascalCase (TypeScript) and camelCase (metadata JSON). */
 export interface SubAgentTraceConfig {
     /** Every one of these must have been dispatched. Compared case-insensitively. */
     RequiredAgents?: string[];
+    /** camelCase alias used by shipped `MJ: Tests.Configuration` JSON records. */
+    requiredAgents?: string[]; // case-violation-ok-legacy-back-compat: shipped metadata JSON uses camelCase oracle config keys
     /** None of these may have been dispatched — the "didn't over-delegate" check. */
     ForbiddenAgents?: string[];
+    /** camelCase alias used by shipped `MJ: Tests.Configuration` JSON records. */
+    forbiddenAgents?: string[]; // case-violation-ok-legacy-back-compat: shipped metadata JSON uses camelCase oracle config keys
     /**
      * Minimum loop iterations.
      *
@@ -30,6 +34,8 @@ export interface SubAgentTraceConfig {
      * prompt steps are excluded — they are the *child's* iterations, not the parent's.
      */
     MinIterations?: number;
+    /** camelCase alias used by shipped `MJ: Tests.Configuration` JSON records. */
+    minIterations?: number; // case-violation-ok-legacy-back-compat: shipped metadata JSON uses camelCase oracle config keys
 }
 
 export interface SubAgentTraceResult {
@@ -56,17 +62,20 @@ const normalize = (name: string): string => name.trim().toLowerCase();
  */
 export function EvaluateSubAgentTrace(facts: SubAgentTraceFacts, config: SubAgentTraceConfig): SubAgentTraceResult {
     const dispatched = new Set(facts.dispatchedAgents.map(normalize));
+    const requiredAgents = config.RequiredAgents ?? config.requiredAgents;
+    const forbiddenAgents = config.ForbiddenAgents ?? config.forbiddenAgents;
+    const minIterations = config.MinIterations ?? config.minIterations;
 
-    const missingAgents = (config.RequiredAgents ?? []).filter((name) => !dispatched.has(normalize(name)));
-    const forbiddenDispatched = (config.ForbiddenAgents ?? []).filter((name) => dispatched.has(normalize(name)));
-    const iterationsShort = config.MinIterations !== undefined && facts.iterations < config.MinIterations;
+    const missingAgents = (requiredAgents ?? []).filter((name) => !dispatched.has(normalize(name)));
+    const forbiddenDispatched = (forbiddenAgents ?? []).filter((name) => dispatched.has(normalize(name)));
+    const iterationsShort = minIterations !== undefined && facts.iterations < minIterations;
 
     const details = {
         dispatchedAgents: facts.dispatchedAgents,
         missingAgents,
         forbiddenDispatched,
         iterations: facts.iterations,
-        minIterations: config.MinIterations
+        minIterations
     };
 
     const problems: string[] = [];
@@ -77,20 +86,20 @@ export function EvaluateSubAgentTrace(facts: SubAgentTraceFacts, config: SubAgen
         problems.push(`dispatched forbidden sub-agent(s): ${forbiddenDispatched.join(', ')}`);
     }
     if (iterationsShort) {
-        problems.push(`expected at least ${config.MinIterations} iteration(s), saw ${facts.iterations}`);
+        problems.push(`expected at least ${minIterations} iteration(s), saw ${facts.iterations}`);
     }
 
     if (problems.length > 0) {
         // Partial credit, so a run that got two of three required sub-agents scores above one that
         // got none. The three checks are weighted equally and only the ones configured count.
         const checks: boolean[] = [];
-        if (config.RequiredAgents?.length) {
+        if (requiredAgents?.length) {
             checks.push(missingAgents.length === 0);
         }
-        if (config.ForbiddenAgents?.length) {
+        if (forbiddenAgents?.length) {
             checks.push(forbiddenDispatched.length === 0);
         }
-        if (config.MinIterations !== undefined) {
+        if (minIterations !== undefined) {
             checks.push(!iterationsShort);
         }
         const score = checks.length === 0 ? 0 : checks.filter(Boolean).length / checks.length;

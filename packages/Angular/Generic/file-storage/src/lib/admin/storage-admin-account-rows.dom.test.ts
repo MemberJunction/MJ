@@ -21,18 +21,20 @@ function dialog(term = '') {
             { ID: A2, Name: 'Scratch', Description: '', ProviderID: 'missing', CredentialID: null },
         ],
         AccountPermissions: [
-            { FileStorageAccountID: A1.toUpperCase() }, { FileStorageAccountID: A1 }, { FileStorageAccountID: 'other' },
+            { FileStorageAccountID: A1.toUpperCase(), Type: 'Role' }, { FileStorageAccountID: A1, Type: 'Role' },
+            { FileStorageAccountID: A1, Type: 'User' }, { FileStorageAccountID: A1, Type: 'Everyone' },
+            { FileStorageAccountID: 'other', Type: 'Role' },
         ],
     });
     return d;
 }
 
 describe('StorageAdminDialogComponent.FilteredAccountRows', () => {
-    it('joins provider, credential name and role count per account, case-insensitively', () => {
+    it('joins provider, credential name and access summary per account, case-insensitively', () => {
         const rows = dialog().FilteredAccountRows;
-        expect(rows.map(r => [r.account.Name, r.provider?.Name ?? null, r.credentialName ?? null, r.roleCount])).toEqual([
-            ['Archive', 'Azure Blob', 'Prod key', 2],
-            ['Scratch', null, null, 0],
+        expect(rows.map(r => [r.account.Name, r.provider?.Name ?? null, r.credentialName ?? null, r.accessSummary])).toEqual([
+            ['Archive', 'Azure Blob', 'Prod key', 'Everyone · 2 roles · 1 user'],
+            ['Scratch', null, null, 'All Users'],
         ]);
     });
 

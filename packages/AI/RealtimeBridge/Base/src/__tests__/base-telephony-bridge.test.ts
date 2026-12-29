@@ -17,7 +17,7 @@ import {
     OUTBOUND_SAMPLE_RATE_CONFIG_KEY,
     TELEPHONY_SAMPLE_RATE,
 } from '../base-telephony-bridge';
-import { RealtimeBridgeContext, IBridgeProviderFeatures } from '../base-realtime-bridge';
+import { BridgeConfigurationRecord, RealtimeBridgeContext, IBridgeProviderFeatures } from '../base-realtime-bridge';
 import { BridgeMediaFrame } from '../media-tracks';
 import { BridgeCapabilityNotSupportedError } from '../capability-errors';
 
@@ -27,7 +27,7 @@ import { BridgeCapabilityNotSupportedError } from '../capability-errors';
 // ──────────────────────────────────────────────────────────────────────────────
 
 class FakeTelephonyCallSdk implements ITelephonyCallSdk {
-    public Dialed?: { to: string; from: string; args?: Record<string, unknown> };
+    public Dialed?: { to: string; from: string; args?: BridgeConfigurationRecord };
     public Answered?: string;
     public HungUp?: string;
     public readonly SentAudio: ArrayBuffer[] = [];
@@ -38,7 +38,7 @@ class FakeTelephonyCallSdk implements ITelephonyCallSdk {
     private dtmfCb?: (digits: string) => void;
     private endedCb?: () => void;
 
-    public async dial(toNumber: string, fromNumber: string, args?: Record<string, unknown>): Promise<string> {
+    public async dial(toNumber: string, fromNumber: string, args?: BridgeConfigurationRecord): Promise<string> {
         this.Dialed = { to: toNumber, from: fromNumber, args };
         return 'call-out-1';
     }
@@ -102,7 +102,7 @@ const TEL_FEATURES: IBridgeProviderFeatures = {
 
 function ctx(
     features: IBridgeProviderFeatures = TEL_FEATURES,
-    config: Record<string, unknown> = {},
+    config: BridgeConfigurationRecord = {},
     address = '+15551234567',
 ): RealtimeBridgeContext {
     return {

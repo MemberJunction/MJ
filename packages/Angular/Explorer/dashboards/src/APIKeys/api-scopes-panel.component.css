@@ -8,10 +8,10 @@
 .panel-header {
     display: flex;
     justify-content: space-between;
-    align-items: flex-start;
-    margin-bottom: 24px;
+    align-items: center;
+    margin-bottom: 14px;
     flex-wrap: wrap;
-    gap: 16px;
+    gap: 12px;
 }
 
 .header-left {
@@ -22,20 +22,20 @@
 .panel-title {
     display: flex;
     align-items: center;
-    gap: 10px;
-    font-size: 18px;
+    gap: 8px;
+    font-size: 15px;
     font-weight: 600;
     color: var(--mj-text-primary);
-    margin: 0 0 4px 0;
+    margin: 0 0 2px 0;
 }
 
 .panel-title i {
-    color: var(--mj-status-success);
+    color: var(--mj-brand-primary);
 }
 
 .panel-subtitle {
-    font-size: 14px;
-    color: var(--mj-text-secondary);
+    font-size: 12.5px;
+    color: var(--mj-text-muted);
     margin: 0;
 }
 
@@ -59,7 +59,8 @@
 }
 
 .stat.active {
-    color: var(--mj-status-success);
+    /* -success-text, not the 500 fill: as text on the surface the fill is 2.18:1 in light (MJ#3372). */
+    color: var(--mj-status-success-text);
 }
 
 .stat i {
@@ -94,23 +95,23 @@
 }
 
 .btn-create {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 10px 20px;
-    background: linear-gradient(135deg, var(--mj-status-success) 0%, var(--mj-color-success-600) 100%);
-    color: var(--mj-text-inverse);
-    border: none;
-    border-radius: 8px;
+    gap: 6px;
+    padding: 6px 12px;
+    min-height: 32px;
+    background: var(--mj-brand-primary);
+    color: var(--mj-brand-on-primary);
+    border: 1px solid var(--mj-brand-primary);
+    border-radius: var(--mj-radius-md, 6px);
     font-weight: 600;
-    font-size: 14px;
+    font-size: 13px;
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: opacity 0.15s ease;
 }
 
 .btn-create:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 4px 12px color-mix(in srgb, var(--mj-status-success) 40%, transparent);
+    opacity: 0.9;
 }
 
 /* Messages */
@@ -125,14 +126,14 @@
 }
 
 .message.success {
-    background: var(--mj-color-success-100);
-    color: var(--mj-color-success-800);
+    background: var(--mj-status-success-bg);
+    color: var(--mj-status-success-text);
     border: 1px solid var(--mj-status-success-border);
 }
 
 .message.error {
-    background: var(--mj-color-error-100);
-    color: var(--mj-status-error);
+    background: var(--mj-status-error-bg);
+    color: var(--mj-status-error-text);
     border: 1px solid var(--mj-status-error-border);
 }
 
@@ -141,12 +142,13 @@
     flex: 1;
     overflow-y: auto;
     background: var(--mj-bg-surface);
-    border-radius: 12px;
-    box-shadow: var(--mj-shadow-md);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-lg, 10px);
+    box-shadow: none;
 }
 
 .scope-node {
-    border-bottom: 1px solid var(--mj-border-default);
+    border-bottom: 1px solid var(--mj-border-subtle);
 }
 
 .scope-node:last-child {
@@ -156,8 +158,8 @@
 .node-content {
     display: flex;
     align-items: center;
-    padding: 12px 16px;
-    transition: background 0.2s ease;
+    padding: 9px 14px;
+    transition: background 0.12s ease;
 }
 
 .node-content:hover {
@@ -200,18 +202,19 @@
 }
 
 .scope-icon {
-    width: 32px;
-    height: 32px;
+    width: 26px;
+    height: 26px;
     display: flex;
     align-items: center;
     justify-content: center;
-    border-radius: 8px;
-    margin-right: 12px;
+    border-radius: var(--mj-radius-md, 6px);
+    margin-right: 10px;
     flex-shrink: 0;
+    opacity: 0.88;
 }
 
 .scope-icon i {
-    font-size: 14px;
+    font-size: 12px;
     color: var(--mj-text-inverse);
 }
 
@@ -304,7 +307,7 @@
 .btn-node-action:hover {
     background: var(--mj-status-success);
     border-color: var(--mj-status-success);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-success);
 }
 
 .btn-node-action i {
@@ -430,7 +433,7 @@
 :host ::ng-deep .form-input.mj-input:focus-within,
 :host ::ng-deep .form-textarea.mj-textarea:focus-within,
 :host ::ng-deep .form-field .mj-dropdown:focus-within {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-status-success) 10%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 14%, transparent);
 }
 
 .field-hint {
@@ -505,12 +508,14 @@
 }
 
 :host ::ng-deep .dialog-actions .mj-button-primary {
-    background: linear-gradient(135deg, var(--mj-status-success) 0%, var(--mj-color-success-600) 100%);
-    border: none;
-    box-shadow: 0 2px 8px color-mix(in srgb, var(--mj-status-success) 30%, transparent);
+    background: var(--mj-brand-primary);
+    border: 1px solid var(--mj-brand-primary);
+    box-shadow: none;
 }
 
 :host ::ng-deep .dialog-actions .mj-button-primary:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 4px 12px color-mix(in srgb, var(--mj-status-success) 40%, transparent);
+    background: var(--mj-brand-primary-hover);
+    border-color: var(--mj-brand-primary-hover);
+    transform: none;
+    box-shadow: none;
 }

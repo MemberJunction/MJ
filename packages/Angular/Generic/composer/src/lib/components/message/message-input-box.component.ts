@@ -319,8 +319,8 @@ export class MessageInputBoxComponent {
   OnContainerClick(event: MouseEvent): void {
     const target = event.target as HTMLElement;
 
-    // Don't handle clicks on the send button
-    if (target.closest('.send-button-icon')) {
+    // Don't handle clicks on the send button or composer action controls
+    if (target.closest('.send-button-icon') || target.closest('.composer-actions')) {
       return;
     }
 
@@ -351,6 +351,11 @@ export class MessageInputBoxComponent {
   /** Inserts a resolved mention chip + space and focuses (see MentionEditorComponent.InsertMention). */
   InsertMention(suggestion: MentionSuggestion, focus: boolean = true): boolean {
     return this.MentionEditor?.InsertMention(suggestion, focus) ?? false;
+  }
+
+  /** Invalidates pending trigger fetches and refreshes an open menu when provider scope changes in place. */
+  RefreshTriggerScope(triggerChar?: string): void {
+    this.MentionEditor?.RefreshTriggerScope(triggerChar);
   }
 
   /** Focus with the caret at the end of content (see MentionEditorComponent.FocusCaretAtEnd). */

@@ -1,4 +1,6 @@
-# MJ Mobile — Pick-Up Guide for a Fresh Mac (M4 Max)
+> **HISTORICAL ARCHIVE (Phase 1 Bring-Up Guide)** — This document is preserved for historical context and is **superseded** by [`README.md`](README.md) and [`.env.example`](.env.example). Do not follow the old `npm install` or `:4001` instructions below — use `pnpm install` at the monorepo root and configure endpoints/auth via `EXPO_PUBLIC_*`.
+
+# MJ Mobile — Pick-Up Guide (Historical Archive)
 
 **Audience:** a Claude Code session with machine-wide access on a new/air-gapped Mac that does **not** yet have the iOS toolchain installed. This doc gets you from a bare machine to running the MJ Mobile app in the iOS Simulator, then tells you the current state and what's left.
 
@@ -26,7 +28,7 @@ cd packages/MobileApp
 npm run ios                              # first run builds native shell (~3-6 min) + Pods
 
 # 4. Auth (one of the two — see §3)
-#    a) Add mjmobile://auth to the Auth0 dev tenant callback URLs, then "Continue with Auth0"
+#    a) Add memberjunction://auth to the Auth0 dev tenant callback URLs, then "Continue with Auth0"
 #    b) OR use login screen → "Developer options" → paste a JWT from Explorer DevTools
 ```
 
@@ -117,11 +119,11 @@ The app talks to **MJAPI on `http://localhost:4001/graphql`** (configured in `sr
 
 Sign in via **one** of:
 
-1. **Auth0 (primary).** One-time: in the Auth0 dashboard, open the app with client ID `uRNpH3B0sFKVc2yrfBGBalfiUphUK5JI` (BlueCypress dev tenant) → **Settings → Application URIs** → add `mjmobile://auth` to **Allowed Callback URLs** (and Logout URLs). Then on the login screen tap **Continue with Auth0**.
+1. **Auth0 (primary).** Configure `EXPO_PUBLIC_AUTH0_DOMAIN` and `EXPO_PUBLIC_AUTH0_CLIENT_ID` in `packages/MobileApp/.env` (see `.env.example`) and add `memberjunction://auth` to **Allowed Callback URLs** (and Logout URLs) in your Auth0 Native application settings. Then on the login screen tap **Continue with Auth0**.
 
 2. **Dev JWT paste (fastest, no Auth0 change).** On the login screen tap **Developer options → Dev JWT**, paste a JWT. Get one from MJ Explorer in a browser: sign in, open DevTools → Application → Local Storage → copy the MSAL/Auth0 idToken value. Stored in the iOS Keychain via `expo-secure-store`.
 
-3. **MSAL (Azure AD).** Wired and ready, but blocked until `mjmobile://auth` is registered as a "Mobile and desktop applications" redirect URI on the Azure AD app `7e6e6ecf-66ff-4733-9c60-1e6def949897` with "Allow public client flows" enabled. Until then it errors with AADSTS50011 (expected).
+3. **MSAL (Azure AD).** Configure `EXPO_PUBLIC_MSAL_TENANT_ID` and `EXPO_PUBLIC_MSAL_CLIENT_ID` in `.env`, register `memberjunction://auth` as a "Mobile and desktop applications" redirect URI on your Microsoft Entra ID app registration, and enable "Allow public client flows".
 
 If boot hangs on "Connecting…", a **6-second escape hatch** appears ("Clear tokens & sign in again") — tap it to wipe a stale stored token. Metro's terminal logs `[MJProvider]` lines showing exactly which boot path was taken.
 
@@ -135,7 +137,7 @@ Everything reads from MJAPI via the MJ object model (`Metadata`, `RunView`, `Run
 - **Chat read:** conversation list (recency groups, multi-agent avatar stacks); thread (agent attribution, markdown, @mention, pull-to-refresh).
 - **Chat write:** composer → creates user `Conversation Detail` + triggers agent via `RunAIAgentFromConversationDetail` with live progress; new-conversation flow.
 - **Artifacts:** per-conversation list + single-artifact detail rendered by classified kind (json-table / json / markdown / code / text).
-- **Data Explorer:** entities → records → read-only detail; queries → results; dashboards picker. "Ask Skip about this" bridge on each surface.
+- **Data Explorer:** entities → records → read-only detail; queries → results; dashboards picker. "Ask Agent about this" bridge on each surface.
 - **Profile:** identity from `Metadata.CurrentUser`.
 
 ### File map (under `packages/MobileApp/`)
@@ -152,7 +154,7 @@ Everything reads from MJAPI via the MJ object model (`Metadata`, `RunView`, `Run
 ```bash
 cd packages/MobileApp && npx tsc --noEmit    # should exit 0
 ```
-Then in the simulator: sign in → send a message to Skip → confirm the agent responds (exercises the most surface area), browse an entity, open an artifact.
+Then in the simulator: sign in → send a message to an agent → confirm the agent responds (exercises the most surface area), browse an entity, open an artifact.
 
 ---
 

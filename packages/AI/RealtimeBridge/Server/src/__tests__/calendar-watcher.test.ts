@@ -407,3 +407,93 @@ describe('CalendarWatcher — polling a Graph calendar through the Communication
         expect(passedCredentials).toEqual([botCredentials, botCredentials]);
     });
 });
+
+describe('CalendarWatcher — cursor safety and session cleanup on transient DB failures', () => {
+    it('does not advance cursor on transient dedupe RunView error so the invite is recovered on the next sweep', async () => {
+        const invite = futureInvite({ ExternalEventID: 'evt-transient-1' });
+        const source: ICalendarSource = {
+            ListUpcomingInvites: vi.fn(async (_identityValue: string, sinceCursor?: string) => {
+                // Once cursor advances to 'c1', the delta source no longer returns evt-transient-1.
+                if (sinceCursor === 'c1') {
+                    return { Invites: [], NextCursor: 'c1' };
+                }
+                return { Invites: [invite], NextCursor: 'c1' };
+            }),
+        };
+        const { provider, bridges } = makeProvider();
+        const watcher = makeWatcher(source, [makeIdentity()], [makeZoomProvider()], provider);
+
+        // Sweep 1: transient RunView failure during dedupe check.
+        runViewMock.mockResolvedValueOnce({ Success: false, ErrorMessage: 'transient timeout', Results: [] });
+        const first = await watcher.Sweep();
+        expect(first.BridgesCreated).toBe(0);
+        expect(bridges).toHaveLength(0);
+
+        // Sweep 2: DB recovers — cursor must NOT have advanced past c0, so evt-transient-1 is polled and created.
+        runViewMock.mockResolvedValueOnce({ Success: true, Results: [] });
+        const second = await watcher.Sweep();
+        expect(second.BridgesCreated).toBe(1);
+        expect(bridges).toHaveLength(1);
+        expect(bridges[0].ExternalConnectionID).toBe('evt-transient-1');
+    });
+
+    it('does not advance cursor and deletes the orphaned AIAgentSession when Scheduled bridge save fails', async () => {
+        const invite = futureInvite({ ExternalEventID: 'evt-bridge-fail-1' });
+        const source: ICalendarSource = {
+            ListUpcomingInvites: vi.fn(async (_identityValue: string, sinceCursor?: string) => {
+                if (sinceCursor === 'c1') {
+                    return { Invites: [], NextCursor: 'c1' };
+                }
+                return { Invites: [invite], NextCursor: 'c1' };
+            }),
+        };
+
+        const deletedSessionIds: string[] = [];
+        let bridgeSaveAttempts = 0;
+        const sessions: Array<{ ID: string; Delete: ReturnType<typeof vi.fn> }> = [];
+        const bridges: FakeEntity[] = [];
+
+        const provider = {
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: AI Agent Sessions') {
+                    const id = `session-clean-${sessions.length + 1}`;
+                    const del = vi.fn(async () => {
+                        deletedSessionIds.push(id);
+                        return true;
+                    });
+                    const s = {
+                        ID: id,
+                        NewRecord: vi.fn(),
+                        Save: vi.fn(async () => true),
+                        Delete: del,
+                        LatestResult: { CompleteMessage: '' },
+                    };
+                    sessions.push(s);
+                    return s;
+                }
+                bridgeSaveAttempts++;
+                const shouldFail = bridgeSaveAttempts === 1;
+                const b: FakeEntity = {
+                    ID: `bridge-clean-${bridgeSaveAttempts}`,
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => !shouldFail),
+                    LatestResult: { CompleteMessage: shouldFail ? 'deadlock' : '' },
+                };
+                bridges.push(b);
+                return b;
+            }),
+        } as unknown as IMetadataProvider;
+
+        const watcher = makeWatcher(source, [makeIdentity()], [makeZoomProvider()], provider);
+
+        // Sweep 1: bridge Save returns false — session must be deleted and cursor must NOT advance.
+        const first = await watcher.Sweep();
+        expect(first.BridgesCreated).toBe(0);
+        expect(deletedSessionIds).toEqual(['session-clean-1']);
+
+        // Sweep 2: bridge Save succeeds — invite is retried because cursor stayed at undefined, and succeeds.
+        const second = await watcher.Sweep();
+        expect(second.BridgesCreated).toBe(1);
+        expect(sessions).toHaveLength(2);
+    });
+});

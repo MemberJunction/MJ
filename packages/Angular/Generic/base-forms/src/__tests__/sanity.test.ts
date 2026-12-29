@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // Load the JIT compiler BEFORE any Angular library evaluates: npm-published Angular
 // packages ship partial declarations whose static initializers need the compiler facade.
 import '@angular/compiler';

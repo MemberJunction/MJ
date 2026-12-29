@@ -15,6 +15,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     return { ...actual, LogError: vi.fn() };
 });
 
+import { LogError } from '@memberjunction/core';
 import { EntityDocumentTemplateDataBuilder } from '../models/EntityDocumentTemplateData';
 
 const INDIVIDUALS = {
@@ -159,6 +160,67 @@ describe('EntityDocumentTemplateDataBuilder', () => {
             const data = builder.BuildTemplateData(people, { ID: 'P1', DateOfBirth: new Date('1984-05-07T00:00:00.000Z') }, scalarOnly, []);
 
             expect(data).toEqual({ DateOfBirth: '1984-05-07' });
+        });
+
+        it('loads QueryFields via Entity param for MJ: Queries without logging unsupported param errors', async () => {
+            vi.mocked(LogError).mockClear();
+            const queriesEntity = {
+                Name: 'MJ: Queries',
+                FirstPrimaryKey: { Name: 'ID', NeedsQuotes: true },
+            } as unknown as EntityInfo;
+            const queryTemplate = {
+                ID: 'AD776974-8C0A-4304-9400-0E4571C44607',
+                Params: [
+                    { Name: 'Name', Type: 'Scalar' },
+                    { Name: 'Category', Type: 'Scalar' },
+                    { Name: 'ViewType', Type: 'Scalar' },
+                    { Name: 'UserQuestion', Type: 'Scalar' },
+                    { Name: 'Description', Type: 'Scalar' },
+                    { Name: 'DisplayState', Type: 'Scalar' },
+                    { Name: 'QueryFields', Type: 'Entity', Entity: 'MJ: Query Fields', LinkedParameterField: 'QueryID', ExtraFilter: null },
+                ],
+            } as unknown as MJTemplateEntityExtended;
+
+            runViewFn.mockResolvedValueOnce({
+                Success: true,
+                Results: [
+                    { QueryID: 'q-1', Name: 'StageName', Description: 'Pipeline stage' },
+                    { QueryID: 'q-1', Name: 'TotalAmount', Description: 'Total open value' },
+                    { QueryID: 'q-2', Name: 'OtherField', Description: 'Should not leak into q-1' },
+                ],
+            });
+
+            const q1 = {
+                ID: 'q-1',
+                Name: 'Quarterly Pipeline',
+                Category: 'Revenue Ops',
+                ViewType: 'Hierarchy',
+                UserQuestion: 'Pipeline by stage?',
+                Description: 'Open deals',
+                DisplayState: '{"enabledViewTypeIds":["hierarchy"]}',
+            };
+            const q2 = { ID: 'q-2', Name: 'Other Query' };
+
+            const related = await builder.LoadRelatedData(queriesEntity, [q1, q2], queryTemplate);
+            const data = builder.BuildTemplateData(queriesEntity, q1, queryTemplate, related);
+
+            expect(runViewFn).toHaveBeenCalledWith(
+                { EntityName: 'MJ: Query Fields', ExtraFilter: "QueryID in ('q-1','q-2')", ResultType: 'simple' },
+                USER
+            );
+            expect(data).toEqual({
+                Name: 'Quarterly Pipeline',
+                Category: 'Revenue Ops',
+                ViewType: 'Hierarchy',
+                UserQuestion: 'Pipeline by stage?',
+                Description: 'Open deals',
+                DisplayState: '{"enabledViewTypeIds":["hierarchy"]}',
+                QueryFields: [
+                    { QueryID: 'q-1', Name: 'StageName', Description: 'Pipeline stage' },
+                    { QueryID: 'q-1', Name: 'TotalAmount', Description: 'Total open value' },
+                ],
+            });
+            expect(LogError).not.toHaveBeenCalled();
         });
     });
 });

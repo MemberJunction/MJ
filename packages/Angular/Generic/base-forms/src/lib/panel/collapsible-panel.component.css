@@ -119,7 +119,7 @@ mj-collapsible-panel.mj-dragging .mj-forms-drag-handle {
 /* Row count badge */
 .mj-forms-row-count-badge {
   background: var(--mj-status-success);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
   padding: 2px 8px;
   border-radius: var(--mj-radius-full);
   font-size: 12px;
@@ -173,7 +173,7 @@ mj-collapsible-panel.mj-dragging .mj-forms-drag-handle {
 /* Same colour as the failing field's underline. */
 .mj-forms-panel-error-badge {
   background: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
 }
 
 .mj-forms-panel-warning-badge {
@@ -450,3 +450,20 @@ mj-collapsible-panel.mj-panel-has-warnings:not(.mj-chrome-show) > .mj-forms-pane
   color: var(--mj-brand-primary);
 }
 
+
+/* ============================================
+   EMBEDDED DETAIL ROW (FRAMELESS MODE)
+   ============================================ */
+.mj-forms-panel--embedded-detail {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.mj-forms-panel--embedded-detail > .mj-forms-panel-body > .mj-forms-panel-content {
+  padding: 0;
+  max-height: none;
+  overflow: visible;
+}

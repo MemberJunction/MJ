@@ -1,0 +1,448 @@
+[
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Name=System",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Runs",
+      "Name": "AI Agent 360 \u2014 Run Status Breakdown",
+      "Description": "Donut chart of AI Agent Runs grouped by execution status for a bound AI Agent.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "CustomWhereClause": false,
+      "WhereClause": "",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Chart",
+      "DisplayState": {
+        "enabledViewTypeIds": [
+          "@lookup:MJ: View Types.Name=Chart",
+          "@lookup:MJ: View Types.Name=Grid"
+        ],
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Chart",
+            "config": {
+              "chartType": "donut",
+              "categoryField": "Status",
+              "valueField": "ID",
+              "op": "count",
+              "sortBy": "value_desc",
+              "legendPosition": "right"
+            }
+          }
+        ]
+      },
+      "SortState": null,
+      "Properties": [
+        {
+          "Name": "AgentID",
+          "Type": "uuid",
+          "Description": "Primary key of the bound MJ: AI Agents record.",
+          "IsRequired": false,
+          "Target": {
+            "Field": "AgentID",
+            "Operator": "="
+          }
+        }
+      ],
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "F066828F-CE4A-44FE-80E8-1D9A5E3E824E"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Name=System",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Prompt Runs",
+      "Name": "AI Agent 360 \u2014 Prompt Runs & Cost by Model",
+      "Description": "Pivot heatmap summarizing prompt run counts, tokens used, and total cost by AI Model and status for a bound AI Agent.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "CustomWhereClause": false,
+      "WhereClause": "",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Pivot",
+      "DisplayState": {
+        "enabledViewTypeIds": [
+          "@lookup:MJ: View Types.Name=Pivot",
+          "@lookup:MJ: View Types.Name=Grid"
+        ],
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Pivot",
+            "config": {
+              "rowFields": [
+                "Model"
+              ],
+              "columnFields": [
+                "Status"
+              ],
+              "values": [
+                {
+                  "field": "ID",
+                  "op": "count",
+                  "label": "Runs",
+                  "format": "integer"
+                },
+                {
+                  "field": "TokensUsed",
+                  "op": "sum",
+                  "label": "Tokens",
+                  "format": "compact"
+                },
+                {
+                  "field": "TotalCost",
+                  "op": "sum",
+                  "label": "Cost",
+                  "format": "currency",
+                  "decimals": 4
+                }
+              ],
+              "showGrandTotals": true,
+              "cellVisualization": "heatmap",
+              "colorScale": "brand"
+            }
+          }
+        ]
+      },
+      "SortState": null,
+      "Properties": [
+        {
+          "Name": "AgentID",
+          "Type": "uuid",
+          "Description": "Primary key of the bound MJ: AI Agents record.",
+          "IsRequired": false,
+          "Target": {
+            "Field": "AgentID",
+            "Operator": "="
+          }
+        }
+      ],
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "979A5794-4C0B-4EEE-9365-2E109E94EE10"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Name=System",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Runs",
+      "Name": "AI Agent 360 \u2014 Recent Agent Runs",
+      "Description": "Most recent AI Agent Runs ordered by start time for a bound AI Agent.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "CustomWhereClause": false,
+      "WhereClause": "",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
+      "DisplayState": {
+        "enabledViewTypeIds": [
+          "@lookup:MJ: View Types.Name=Grid"
+        ]
+      },
+      "SortState": [
+        {
+          "field": "StartedAt",
+          "dir": "desc"
+        }
+      ],
+      "Properties": [
+        {
+          "Name": "AgentID",
+          "Type": "uuid",
+          "Description": "Primary key of the bound MJ: AI Agents record.",
+          "IsRequired": false,
+          "Target": {
+            "Field": "AgentID",
+            "Operator": "="
+          }
+        }
+      ],
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "DC259C1C-818A-4202-AB4E-F19B5FFBF17A"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Name=System",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entity Fields",
+      "Name": "Entity Architecture 360 \u2014 Fields by SQL Type",
+      "Description": "Bar chart of top SQL data types used across fields of a bound MJ Entity.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "CustomWhereClause": false,
+      "WhereClause": "",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Chart",
+      "DisplayState": {
+        "enabledViewTypeIds": [
+          "@lookup:MJ: View Types.Name=Chart",
+          "@lookup:MJ: View Types.Name=Grid"
+        ],
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Chart",
+            "config": {
+              "chartType": "bar",
+              "categoryField": "Type",
+              "valueField": "ID",
+              "op": "count",
+              "sortBy": "value_desc",
+              "topN": 10
+            }
+          }
+        ]
+      },
+      "SortState": null,
+      "Properties": [
+        {
+          "Name": "EntityID",
+          "Type": "uuid",
+          "Description": "Primary key of the bound MJ: Entities record.",
+          "IsRequired": false,
+          "Target": {
+            "Field": "EntityID",
+            "Operator": "="
+          }
+        }
+      ],
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "382C590B-B055-42AF-8937-42FF685DF12B"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Name=System",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entity Relationships",
+      "Name": "Entity Architecture 360 \u2014 Relationships",
+      "Description": "Outbound and related entity relationships defined for a bound MJ Entity.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "CustomWhereClause": false,
+      "WhereClause": "",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
+      "DisplayState": {
+        "enabledViewTypeIds": [
+          "@lookup:MJ: View Types.Name=Grid"
+        ]
+      },
+      "SortState": [
+        {
+          "field": "Sequence",
+          "dir": "asc"
+        }
+      ],
+      "Properties": [
+        {
+          "Name": "EntityID",
+          "Type": "uuid",
+          "Description": "Primary key of the bound MJ: Entities record.",
+          "IsRequired": false,
+          "Target": {
+            "Field": "EntityID",
+            "Operator": "="
+          }
+        }
+      ],
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "E0813457-D33F-4F1F-BF0C-DA363ED7801F"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Name=System",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Views",
+      "Name": "Entity Architecture 360 \u2014 Saved Views",
+      "Description": "Shared and personal saved views configured for a bound MJ Entity.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "CustomWhereClause": false,
+      "WhereClause": "",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
+      "DisplayState": {
+        "enabledViewTypeIds": [
+          "@lookup:MJ: View Types.Name=Grid"
+        ]
+      },
+      "SortState": [
+        {
+          "field": "Name",
+          "dir": "asc"
+        }
+      ],
+      "Properties": [
+        {
+          "Name": "EntityID",
+          "Type": "uuid",
+          "Description": "Primary key of the bound MJ: Entities record.",
+          "IsRequired": false,
+          "Target": {
+            "Field": "EntityID",
+            "Operator": "="
+          }
+        }
+      ],
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "437BEA7E-FFF1-45D5-8402-BB1FF65E78E0"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Name=System",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Runs",
+      "Name": "User Activity 360 \u2014 AI Runs by Status",
+      "Description": "Bar chart of AI Agent Runs initiated by a bound MJ User grouped by status.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "CustomWhereClause": false,
+      "WhereClause": "",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Chart",
+      "DisplayState": {
+        "enabledViewTypeIds": [
+          "@lookup:MJ: View Types.Name=Chart",
+          "@lookup:MJ: View Types.Name=Grid"
+        ],
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Chart",
+            "config": {
+              "chartType": "bar",
+              "categoryField": "Status",
+              "valueField": "ID",
+              "op": "count",
+              "sortBy": "value_desc"
+            }
+          }
+        ]
+      },
+      "SortState": null,
+      "Properties": [
+        {
+          "Name": "UserID",
+          "Type": "uuid",
+          "Description": "Primary key of the bound MJ: Users record.",
+          "IsRequired": false,
+          "Target": {
+            "Field": "UserID",
+            "Operator": "="
+          }
+        }
+      ],
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "D85323AA-52B2-402F-B80E-F8BE74986E3B"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Name=System",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Roles",
+      "Name": "User Activity 360 \u2014 Assigned Roles",
+      "Description": "Security roles assigned to a bound MJ User.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "CustomWhereClause": false,
+      "WhereClause": "",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
+      "DisplayState": {
+        "enabledViewTypeIds": [
+          "@lookup:MJ: View Types.Name=Grid"
+        ]
+      },
+      "SortState": [
+        {
+          "field": "Role",
+          "dir": "asc"
+        }
+      ],
+      "Properties": [
+        {
+          "Name": "UserID",
+          "Type": "uuid",
+          "Description": "Primary key of the bound MJ: Users record.",
+          "IsRequired": false,
+          "Target": {
+            "Field": "UserID",
+            "Operator": "="
+          }
+        }
+      ],
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "20F8D71F-E22D-491E-9DF5-E3C37E8E3114"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Name=System",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Record Changes",
+      "Name": "User Activity 360 \u2014 Recent Record Changes",
+      "Description": "Most recent audited record changes performed by a bound MJ User.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "CustomWhereClause": false,
+      "WhereClause": "",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
+      "DisplayState": {
+        "enabledViewTypeIds": [
+          "@lookup:MJ: View Types.Name=Grid"
+        ]
+      },
+      "SortState": [
+        {
+          "field": "ChangedAt",
+          "dir": "desc"
+        }
+      ],
+      "Properties": [
+        {
+          "Name": "UserID",
+          "Type": "uuid",
+          "Description": "Primary key of the bound MJ: Users record.",
+          "IsRequired": false,
+          "Target": {
+            "Field": "UserID",
+            "Operator": "="
+          }
+        }
+      ],
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "83336989-0FBB-486D-8414-FC9EACA8311E"
+    }
+  }
+]

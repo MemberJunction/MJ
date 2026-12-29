@@ -1,0 +1,571 @@
+{
+  "url": "http://localhost:4386",
+  "mjapiUrl": "http://localhost:4086",
+  "connectedPill": "Connected · QA Owner (577E / 45Q)",
+  "captures": 27,
+  "criticalTotal": 16,
+  "seriousTotal": 19,
+  "consoleErrors": [
+    "[WARNING] [Metadata] Metadata.Queries and the other query-metadata getters are empty: query metadata is not loaded into the metadata object. Use QueryEngine from @memberjunction/core-entities, or set LoadQueryMetadata (databaseSettings.loadQueryMetadata on MJAPI) until the code is migrated."
+  ],
+  "pageErrors": [],
+  "failedHttp": [],
+  "results": [
+    {
+      "label": "react-grid-light",
+      "critical": 1,
+      "serious": 1,
+      "total": 2,
+      "violations": [
+        {
+          "id": "aria-required-children",
+          "impact": "critical",
+          "help": "Certain ARIA roles must contain particular children",
+          "nodes": 1,
+          "targets": [
+            ".ag-full-width-row"
+          ]
+        },
+        {
+          "id": "scrollable-region-focusable",
+          "impact": "serious",
+          "help": "Scrollable region must have keyboard access",
+          "nodes": 1,
+          "targets": [
+            "pre"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-grid-dark",
+      "critical": 1,
+      "serious": 1,
+      "total": 2,
+      "violations": [
+        {
+          "id": "aria-required-children",
+          "impact": "critical",
+          "help": "Certain ARIA roles must contain particular children",
+          "nodes": 1,
+          "targets": [
+            ".ag-full-width-row"
+          ]
+        },
+        {
+          "id": "scrollable-region-focusable",
+          "impact": "serious",
+          "help": "Scrollable region must have keyboard access",
+          "nodes": 1,
+          "targets": [
+            "pre"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-cards-light",
+      "critical": 1,
+      "serious": 1,
+      "total": 2,
+      "violations": [
+        {
+          "id": "aria-required-children",
+          "impact": "critical",
+          "help": "Certain ARIA roles must contain particular children",
+          "nodes": 1,
+          "targets": [
+            ".mj-card-gallery"
+          ]
+        },
+        {
+          "id": "color-contrast",
+          "impact": "serious",
+          "help": "Elements must meet minimum color contrast ratio thresholds",
+          "nodes": 4,
+          "targets": [
+            "article[aria-label=\"MJ: Test Run Feedbacks\"] > .mj-card-header > .mj-card-avatar[data-mj-card-initials=\"true\"][aria-hidden=\"true\"]",
+            "article[aria-label=\"MJ: Agent Channels\"] > .mj-card-header > .mj-card-avatar[data-mj-card-initials=\"true\"][aria-hidden=\"true\"]",
+            "article[aria-label=\"MJ: Generated Code Categories\"] > .mj-card-header > .mj-card-avatar[data-mj-card-initials=\"true\"][aria-hidden=\"true\"]"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-cards-dark",
+      "critical": 1,
+      "serious": 0,
+      "total": 1,
+      "violations": [
+        {
+          "id": "aria-required-children",
+          "impact": "critical",
+          "help": "Certain ARIA roles must contain particular children",
+          "nodes": 1,
+          "targets": [
+            ".mj-card-gallery"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-pivot-light",
+      "critical": 0,
+      "serious": 1,
+      "total": 1,
+      "violations": [
+        {
+          "id": "color-contrast",
+          "impact": "serious",
+          "help": "Elements must meet minimum color contrast ratio thresholds",
+          "nodes": 2,
+          "targets": [
+            ".active",
+            ".mj-pivot-grand-total-cell"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-pivot-dark",
+      "critical": 0,
+      "serious": 1,
+      "total": 1,
+      "violations": [
+        {
+          "id": "color-contrast",
+          "impact": "serious",
+          "help": "Elements must meet minimum color contrast ratio thresholds",
+          "nodes": 1,
+          "targets": [
+            ".active"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-kanban-light",
+      "critical": 0,
+      "serious": 2,
+      "total": 2,
+      "violations": [
+        {
+          "id": "color-contrast",
+          "impact": "serious",
+          "help": "Elements must meet minimum color contrast ratio thresholds",
+          "nodes": 3,
+          "targets": [
+            "section[aria-label=\"Admin\"] > .mj-kb-col-header > .mj-kb-col-summary > .mj-kb-col-summary-label",
+            "section[aria-label=\"Predictive Studio\"] > .mj-kb-col-header > .mj-kb-col-summary > .mj-kb-col-summary-label",
+            "section[aria-label=\"Conversations\"] > .mj-kb-col-header > .mj-kb-col-summary > .mj-kb-col-summary-label"
+          ]
+        },
+        {
+          "id": "scrollable-region-focusable",
+          "impact": "serious",
+          "help": "Scrollable region must have keyboard access",
+          "nodes": 2,
+          "targets": [
+            "div[aria-label=\"Predictive Studio cards\"]",
+            "div[aria-label=\"AI cards\"]"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-kanban-dark",
+      "critical": 0,
+      "serious": 1,
+      "total": 1,
+      "violations": [
+        {
+          "id": "scrollable-region-focusable",
+          "impact": "serious",
+          "help": "Scrollable region must have keyboard access",
+          "nodes": 2,
+          "targets": [
+            "div[aria-label=\"Predictive Studio cards\"]",
+            "div[aria-label=\"AI cards\"]"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-chart-bar-light",
+      "critical": 0,
+      "serious": 1,
+      "total": 1,
+      "violations": [
+        {
+          "id": "nested-interactive",
+          "impact": "serious",
+          "help": "Interactive controls must not be nested",
+          "nodes": 1,
+          "targets": [
+            "svg"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-timeline-light",
+      "critical": 2,
+      "serious": 1,
+      "total": 3,
+      "violations": [
+        {
+          "id": "aria-allowed-attr",
+          "impact": "critical",
+          "help": "Elements must only use supported ARIA attributes",
+          "nodes": 100,
+          "targets": [
+            "li[data-timeline-key=\"row-0\"]",
+            "li[data-timeline-key=\"row-1\"]",
+            "li[data-timeline-key=\"row-2\"]"
+          ]
+        },
+        {
+          "id": "aria-required-children",
+          "impact": "critical",
+          "help": "Certain ARIA roles must contain particular children",
+          "nodes": 2,
+          "targets": [
+            ".mj-tl-feed",
+            "ol"
+          ]
+        },
+        {
+          "id": "color-contrast",
+          "impact": "serious",
+          "help": "Elements must meet minimum color contrast ratio thresholds",
+          "nodes": 7,
+          "targets": [
+            ".mj-tl-segment-count",
+            "li[data-timeline-key=\"row-0\"] > .mj-tl-card > .mj-tl-card-header > .mj-tl-card-titles > .mj-tl-card-top-meta > .mj-tl-category-pill",
+            ".mj-tl-today-pill"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-timeline-dark",
+      "critical": 2,
+      "serious": 1,
+      "total": 3,
+      "violations": [
+        {
+          "id": "aria-allowed-attr",
+          "impact": "critical",
+          "help": "Elements must only use supported ARIA attributes",
+          "nodes": 100,
+          "targets": [
+            "li[data-timeline-key=\"row-0\"]",
+            "li[data-timeline-key=\"row-1\"]",
+            "li[data-timeline-key=\"row-2\"]"
+          ]
+        },
+        {
+          "id": "aria-required-children",
+          "impact": "critical",
+          "help": "Certain ARIA roles must contain particular children",
+          "nodes": 2,
+          "targets": [
+            ".mj-tl-feed",
+            "ol"
+          ]
+        },
+        {
+          "id": "color-contrast",
+          "impact": "serious",
+          "help": "Elements must meet minimum color contrast ratio thresholds",
+          "nodes": 5,
+          "targets": [
+            "li[data-timeline-key=\"row-0\"] > .mj-tl-card > .mj-tl-card-header > .mj-tl-card-titles > .mj-tl-card-top-meta > .mj-tl-category-pill",
+            "li[data-timeline-key=\"row-1\"] > .mj-tl-card > .mj-tl-card-header > .mj-tl-card-titles > .mj-tl-card-top-meta > .mj-tl-category-pill",
+            "li[data-timeline-key=\"row-2\"] > .mj-tl-card > .mj-tl-card-header > .mj-tl-card-titles > .mj-tl-card-top-meta > .mj-tl-category-pill"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-gantt-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "react-gantt-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "react-calendar-light",
+      "critical": 1,
+      "serious": 1,
+      "total": 2,
+      "violations": [
+        {
+          "id": "aria-allowed-attr",
+          "impact": "critical",
+          "help": "Elements must only use supported ARIA attributes",
+          "nodes": 3,
+          "targets": [
+            "button[data-event-key=\"row-0\"]",
+            "button[data-event-key=\"row-1\"]",
+            "button[data-event-key=\"row-2\"]"
+          ]
+        },
+        {
+          "id": "color-contrast",
+          "impact": "serious",
+          "help": "Elements must meet minimum color contrast ratio thresholds",
+          "nodes": 4,
+          "targets": [
+            "td[aria-label=\"2026-11-30\"] > .mj-cal-day-header > .mj-cal-day-num[data-mj-day-num=\"true\"]",
+            "button[data-event-key=\"row-0\"] > .mj-cal-event-time",
+            "button[data-event-key=\"row-1\"] > .mj-cal-event-time"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-calendar-dark",
+      "critical": 1,
+      "serious": 1,
+      "total": 2,
+      "violations": [
+        {
+          "id": "aria-allowed-attr",
+          "impact": "critical",
+          "help": "Elements must only use supported ARIA attributes",
+          "nodes": 3,
+          "targets": [
+            "button[data-event-key=\"row-0\"]",
+            "button[data-event-key=\"row-1\"]",
+            "button[data-event-key=\"row-2\"]"
+          ]
+        },
+        {
+          "id": "color-contrast",
+          "impact": "serious",
+          "help": "Elements must meet minimum color contrast ratio thresholds",
+          "nodes": 1,
+          "targets": [
+            "td[aria-label=\"2026-11-30\"] > .mj-cal-day-header > .mj-cal-day-num[data-mj-day-num=\"true\"]"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-cluster-light",
+      "critical": 1,
+      "serious": 1,
+      "total": 2,
+      "violations": [
+        {
+          "id": "aria-allowed-attr",
+          "impact": "critical",
+          "help": "Elements must only use supported ARIA attributes",
+          "nodes": 100,
+          "targets": [
+            "circle[data-point-id=\"row-0\"]",
+            "circle[cx=\"639.66\"]",
+            "circle[data-point-id=\"row-2\"]"
+          ]
+        },
+        {
+          "id": "nested-interactive",
+          "impact": "serious",
+          "help": "Interactive controls must not be nested",
+          "nodes": 1,
+          "targets": [
+            "svg"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-cluster-dark",
+      "critical": 1,
+      "serious": 1,
+      "total": 2,
+      "violations": [
+        {
+          "id": "aria-allowed-attr",
+          "impact": "critical",
+          "help": "Elements must only use supported ARIA attributes",
+          "nodes": 100,
+          "targets": [
+            "circle[data-point-id=\"row-0\"]",
+            "circle[cx=\"639.66\"]",
+            "circle[data-point-id=\"row-2\"]"
+          ]
+        },
+        {
+          "id": "nested-interactive",
+          "impact": "serious",
+          "help": "Interactive controls must not be nested",
+          "nodes": 1,
+          "targets": [
+            "svg"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-tagcloud-light",
+      "critical": 1,
+      "serious": 0,
+      "total": 1,
+      "violations": [
+        {
+          "id": "aria-required-children",
+          "impact": "critical",
+          "help": "Certain ARIA roles must contain particular children",
+          "nodes": 1,
+          "targets": [
+            "svg"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-tagcloud-dark",
+      "critical": 1,
+      "serious": 0,
+      "total": 1,
+      "violations": [
+        {
+          "id": "aria-required-children",
+          "impact": "critical",
+          "help": "Certain ARIA roles must contain particular children",
+          "nodes": 1,
+          "targets": [
+            "svg"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-graph-light",
+      "critical": 1,
+      "serious": 1,
+      "total": 2,
+      "violations": [
+        {
+          "id": "aria-allowed-attr",
+          "impact": "critical",
+          "help": "Elements must only use supported ARIA attributes",
+          "nodes": 119,
+          "targets": [
+            "g[aria-label=\"MJ: Actions (1 connections)\"]",
+            "g[data-node-id=\"MJ: Agent Decision Logs\"]",
+            "g[transform=\"translate(509.9, 528.3)\"]"
+          ]
+        },
+        {
+          "id": "nested-interactive",
+          "impact": "serious",
+          "help": "Interactive controls must not be nested",
+          "nodes": 1,
+          "targets": [
+            "svg"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-graph-dark",
+      "critical": 1,
+      "serious": 1,
+      "total": 2,
+      "violations": [
+        {
+          "id": "aria-allowed-attr",
+          "impact": "critical",
+          "help": "Elements must only use supported ARIA attributes",
+          "nodes": 119,
+          "targets": [
+            "g[aria-label=\"MJ: Actions (1 connections)\"]",
+            "g[data-node-id=\"MJ: Agent Decision Logs\"]",
+            "g[transform=\"translate(509.9, 528.3)\"]"
+          ]
+        },
+        {
+          "id": "nested-interactive",
+          "impact": "serious",
+          "help": "Interactive controls must not be nested",
+          "nodes": 1,
+          "targets": [
+            "svg"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-hierarchy-light",
+      "critical": 0,
+      "serious": 1,
+      "total": 1,
+      "violations": [
+        {
+          "id": "nested-interactive",
+          "impact": "serious",
+          "help": "Interactive controls must not be nested",
+          "nodes": 1,
+          "targets": [
+            "svg"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-hierarchy-dark",
+      "critical": 0,
+      "serious": 1,
+      "total": 1,
+      "violations": [
+        {
+          "id": "nested-interactive",
+          "impact": "serious",
+          "help": "Interactive controls must not be nested",
+          "nodes": 1,
+          "targets": [
+            "svg"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "react-treeview-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "react-treeview-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "react-map-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "react-map-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    }
+  ]
+}

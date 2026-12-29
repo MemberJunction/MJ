@@ -54,6 +54,14 @@ export interface MediaTrack {
   Label?: string;
   /** Optional poster image for video tracks shown before playback. */
   PosterUrl?: string;
+  /** Optional WebVTT captions URL rendered via `<track kind="captions">` on video tracks. */
+  CaptionsUrl?: string;
+  /** Optional BCP-47 language code for the WebVTT captions track (defaults to `'en'`). */
+  CaptionsLang?: string;
+  /** Optional human-readable label for the WebVTT captions track (defaults to `'Captions'`). */
+  CaptionsLabel?: string;
+  /** Whether the `<track kind="captions">` carries the `default` attribute (defaults to `true`). */
+  CaptionsDefault?: boolean;
   /**
    * Optional precomputed waveform peaks — an array of normalized `0..1` amplitude
    * values, one per rendered bar (left → right across the track's duration).

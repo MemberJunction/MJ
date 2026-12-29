@@ -1,0 +1,245 @@
+{
+  "TestId": "BFE998DB-2508-4E90-AA17-F60272A3D109",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "f5ebfd2c",
+  "RecordedAt": "2026-12-26T23:19:46.325Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "We are in the Chat app. There is a 'Working with Sage' guided tour popup covering the bottom center, and the conversations sidebar is collapsed. I will dismiss the tour by clicking 'Not now' and then ",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      }
+    },
+    {
+      "Instruction": "We are in the Chat app. There is a 'Working with Sage' guided tour popup covering the bottom center, and the conversations sidebar is collapsed. I will dismiss the tour by clicking 'Not now' and then ",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Show conversations",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[2]/mj-conversation-chat-area[1]/div[1]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 20,
+            "YMin": 73,
+            "XMax": 52,
+            "YMax": 105
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The conversations sidebar is now open, and there are no existing conversations under Messages. There is another guided tour popup ('Working with a Record') covering the message input box. I will dismi",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      }
+    },
+    {
+      "Instruction": "The guided tour popup is now dismissed and the message input box is clearly visible. Since there are no existing conversations under Messages, I will click the message input box, type a message, and p",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[3]/mj-conversation-chat-area[1]/div[1]/div[2]/div[1]/mj-conversation-empty-state[1]/div[1]/div[1]/div[3]/mj-message-input[1]/div[1]/mj-ai-composer[1]/mj-message-input-box[1]/div[1]/div[1]/mj-mention-editor[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 399,
+            "YMin": 507,
+            "XMax": 1185,
+            "YMax": 564
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      }
+    },
+    {
+      "Instruction": "The guided tour popup is now dismissed and the message input box is clearly visible. Since there are no existing conversations under Messages, I will click the message input box, type a message, and p",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "type",
+        "Text": "Hello, testing pin and unpin!"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The guided tour popup is now dismissed and the message input box is clearly visible. Since there are no existing conversations under Messages, I will click the message input box, type a message, and p",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Enter"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The conversation 'Pin and Unpin Testing' is now created and visible under 'Messages' in the left sidebar. I will click its '...' ('More options') button [17] to open the menu and find the 'Pin' option",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More options",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[2]/div[2]/div[2]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 266,
+            "YMin": 338,
+            "XMax": 294,
+            "YMax": 366
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The '...' menu for 'Pin and Unpin Testing' is open and shows the 'Pin' option at index [19]. I will click 'Pin' to pin the conversation.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Pin",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 267,
+            "YMin": 373,
+            "XMax": 455,
+            "YMax": 409
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The 'Pin and Unpin Testing' conversation is now under the 'Pinned' section at the top of the left sidebar. Next, I will click its '...' ('More options') button [16] to open the menu and unpin it.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More options",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[2]/div[1]/div[2]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 266,
+            "YMin": 238,
+            "XMax": 294,
+            "YMax": 266
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The '...' menu for 'Pin and Unpin Testing' is open and shows the 'Unpin' option at index [19]. I will click 'Unpin' to unpin the conversation and move it back to the Messages section.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Unpin",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 267,
+            "YMin": 273,
+            "XMax": 455,
+            "YMax": 309
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

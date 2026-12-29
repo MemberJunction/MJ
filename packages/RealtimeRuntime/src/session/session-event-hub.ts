@@ -7,7 +7,9 @@ export type RealtimeSessionStreamEvent = RealtimeSessionEvent | UnknownRealtimeS
 /** The slice of a verification status read the hub needs to recover a missed `identity.verified`. */
 export interface RealtimeSessionVerificationSnapshot {
   VerificationState: 'unverified' | 'pending' | 'verified';
+  Channel?: 'email' | 'sms';
   VerifiedEmail?: string;
+  VerifiedPhoneLast4?: string;
   VerifiedAt?: string;
   MaxSessionDeadlineIso?: string;
 }
@@ -109,8 +111,9 @@ export class RealtimeSessionEventHub {
     const generation = this.generation;
     const openedAt = Date.now();
     this.subscription?.unsubscribe();
+    this.subscription = null;
     try {
-      this.subscription = this.source.SubscribeToSessionEvents(sessionId).subscribe({
+      const subscription = this.source.SubscribeToSessionEvents(sessionId).subscribe({
         next: (event) => this.onEvent(generation, event),
         error: (error: unknown) => {
           console.warn('[RealtimeSession] The session event stream failed:', error);
@@ -118,18 +121,23 @@ export class RealtimeSessionEventHub {
         },
         complete: () => this.onStreamEnded(generation, openedAt)
       });
+      if (generation !== this.generation || this.sessionId === null) {
+        subscription.unsubscribe();
+        return;
+      }
+      this.subscription = subscription;
     } catch (error) {
       console.warn('[RealtimeSession] Could not open the session event stream:', error);
       this.onStreamEnded(generation, openedAt);
       return;
     }
-    if (isReconnect) {
+    if (isReconnect && generation === this.generation && this.sessionId !== null) {
       void this.recoverMissedVerification(generation, sessionId);
     }
   }
 
   private onEvent(generation: number, event: RealtimeSessionStreamEvent): void {
-    if (generation !== this.generation) {
+    if (generation !== this.generation || this.sessionId === null) {
       return;
     }
     if (event.Type === 'identity.verified') {
@@ -151,14 +159,23 @@ export class RealtimeSessionEventHub {
         `[RealtimeSession] The session event stream for ${this.sessionId} kept ending; giving up after ${this.options.MaxReconnectAttempts} attempts. ` +
           'Session events (such as identity verification) will not arrive until the next session.'
       );
+      this.generation++;
       this.sessionId = null;
+      if (this.reconnectTimer !== null) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.subscription?.unsubscribe();
       this.subscription = null;
       return;
+    }
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
     }
     const delay = Math.min(this.options.BaseBackoffMs * 2 ** (this.attempts - 1), this.options.MaxBackoffMs);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (generation === this.generation) {
+      if (generation === this.generation && this.sessionId !== null) {
         this.connect(true);
       }
     }, delay);
@@ -166,7 +183,7 @@ export class RealtimeSessionEventHub {
 
   /** Reads the verification status once and delivers the `identity.verified` event the hub missed, if any. */
   private async recoverMissedVerification(generation: number, sessionId: string): Promise<void> {
-    if (this.verifiedDelivered) {
+    if (generation !== this.generation || this.sessionId === null || this.verifiedDelivered) {
       return;
     }
     let status: RealtimeSessionVerificationSnapshot;
@@ -176,10 +193,35 @@ export class RealtimeSessionEventHub {
       console.warn('[RealtimeSession] Could not read the verification status after reconnecting:', error);
       return;
     }
-    if (generation !== this.generation || this.verifiedDelivered) {
-      return; // stopped, restarted, or the live event arrived while the status was in flight
+    if (generation !== this.generation || this.sessionId === null || this.verifiedDelivered) {
+      return; // stopped, restarted, gave up, or the live event arrived while the status was in flight
     }
-    if (status.VerificationState !== 'verified' || !status.VerifiedEmail || !status.VerifiedAt) {
+    if (status.VerificationState !== 'verified' || !status.VerifiedAt) {
+      return;
+    }
+    if (status.Channel === 'sms') {
+      if (!status.VerifiedPhoneLast4 || !/^\d{4}$/.test(status.VerifiedPhoneLast4)) {
+        return;
+      }
+      this.verifiedDelivered = true;
+      this.deliver({
+        Type: 'identity.verified',
+        AgentSessionID: sessionId,
+        OccurredAt: status.VerifiedAt,
+        Payload: {
+          VerifiedEmail: '',
+          VerifiedName: '',
+          VerifiedAt: status.VerifiedAt,
+          Method: 'link',
+          Channel: 'sms',
+          VerifiedPhoneLast4: status.VerifiedPhoneLast4,
+          ...(status.MaxSessionDeadlineIso ? { MaxSessionDeadlineIso: status.MaxSessionDeadlineIso } : {}),
+          Recovered: true
+        }
+      });
+      return;
+    }
+    if (!status.VerifiedEmail) {
       return;
     }
     this.verifiedDelivered = true;

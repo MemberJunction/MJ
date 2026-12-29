@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { FieldMappingEngine } from '../FieldMappingEngine.js';
+import { ComputeThreeWayFieldMerge } from '../ThreeWayMerge.js';
 import type { ExternalRecord } from '../types.js';
 import type { ICompanyIntegrationFieldMap } from '../entity-types.js';
 import type { TransformStep } from '../transforms.js';
@@ -37,6 +38,68 @@ function createExternalRecord(
 
 describe('FieldMappingEngine', () => {
     const engine = new FieldMappingEngine();
+
+    describe('field map direction', () => {
+        const pushOnly = { ...createFieldMap('outbound', 'LocalOnly'), Direction: 'DestToSource' as const };
+        const twoWay = { ...createFieldMap('email', 'Email'), Direction: 'Both' as const };
+
+        it('writes pull and two-way maps, never a push-only one', () => {
+            const records = [createExternalRecord({ outbound: 'stale', email: 'a@example.org', name: 'Ada' })];
+            const [mapped] = engine.Apply(records, [pushOnly, twoWay, createFieldMap('name', 'Name')], 'Contacts');
+            expect(mapped.MappedFields).toEqual({ Email: 'a@example.org', Name: 'Ada' });
+        });
+
+        it('keeps the source field of a push-only map out of overflow', () => {
+            const records = [createExternalRecord({ outbound: 'stale', email: 'a@example.org', extra: 1 })];
+            const [mapped] = engine.Apply(records, [pushOnly, twoWay], 'Contacts');
+            expect(mapped.UnmappedFields).toEqual({ extra: 1 });
+        });
+
+        it('keeps every spelling of a push-only field out of overflow, but still reads a pull map by its exact name', () => {
+            const records = [createExternalRecord({ outbound: 'stale', Outbound: 'stale', ' OUTBOUND ': 'stale', Email: 'x', email: 'a@example.org' })];
+            const [mapped] = engine.Apply(records, [pushOnly, twoWay], 'Contacts');
+            expect(mapped.MappedFields).toEqual({ Email: 'a@example.org' });
+            expect(mapped.UnmappedFields).toEqual({ Email: 'x' });
+        });
+
+        it('ignores a push-only map with no source field', () => {
+            const blank = { ...pushOnly, SourceFieldName: null as unknown as string };
+            const [mapped] = engine.Apply([createExternalRecord({ email: 'a@example.org', extra: 1 })], [blank, twoWay], 'Contacts');
+            expect(mapped.UnmappedFields).toEqual({ extra: 1 });
+        });
+
+        it('preserves a local outbound edit after a pull', () => {
+            const tier = { ...createFieldMap('tier', 'Tier'), Direction: 'DestToSource' as const };
+            const [pulled] = engine.Apply([createExternalRecord({ email: 'a@example.org', tier: 'Silver' })], [tier, twoWay], 'Contacts');
+
+            const merge = ComputeThreeWayFieldMerge({
+                Base: pulled.MappedFields,       // what the pull stores as LastSyncedSnapshot
+                Ours: { Email: 'a@example.org', Tier: 'Gold' },
+                Theirs: { email: 'a@example.org', tier: 'Silver' },
+                FieldMappings: [tier, twoWay],
+                ConflictResolution: 'SourceWins',
+            });
+
+            expect(merge).toMatchObject({ Action: 'proceed', MergedFields: { tier: 'Gold' }, ConflictFields: [] });
+        });
+    });
+
+    describe('excluded source fields', () => {
+        it.each(['profile_member', ' PROFILE_MEMBER '])('skips transforms for excluded keys (excluded as "%s")', excluded => {
+            const withDefault: TransformStep[] = [{ Type: 'direct', Config: { DefaultValue: 'unknown' } }];
+            const fieldMaps = [createFieldMap('org', 'Org', null, true), createFieldMap('profile_member', 'Member', withDefault, true)];
+            const [row] = engine.Apply([createExternalRecord({ org: 'A', profile: { member: '2' } })], fieldMaps, 'Contacts', new Set([excluded]));
+
+            expect(row.MappedFields).toEqual({ Org: 'A' });
+            expect(row.MappedFields).not.toHaveProperty('Member');
+        });
+
+        it('ignores a map with no source field when something is excluded', () => {
+            const blank = createFieldMap(null as unknown as string, 'Nothing');
+            const [row] = engine.Apply([createExternalRecord({ email: 'a@example.org' })], [blank, createFieldMap('email', 'Email')], 'Contacts', new Set(['note']));
+            expect(row.MappedFields).toEqual({ Email: 'a@example.org' });
+        });
+    });
 
     describe('direct transform', () => {
         it('should pass value through without transformation', () => {

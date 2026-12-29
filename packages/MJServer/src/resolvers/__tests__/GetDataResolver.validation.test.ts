@@ -5,7 +5,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { MockInstance } from 'vitest';
 import { SQLExpressionValidator } from '@memberjunction/global';
 
-const { executedSQL } = vi.hoisted(() => ({ executedSQL: [] as string[] }));
+const { executedSQL, executedCalls, mockSystemUser, mockGetReadOnlyProvider } = vi.hoisted(() => ({
+  executedSQL: [] as string[],
+  executedCalls: [] as Array<{ text: string; user: unknown }>,
+  mockSystemUser: { ID: 'ecafccac-69b1-48ed-9c12-b570f4f5c762', Name: 'System', Email: 'system@memberjunction.org' },
+  mockGetReadOnlyProvider: vi.fn<() => unknown>(() => null),
+}));
 
 // GetData's server bootstrap, provider, auth and driver imports are replaced so the resolver runs
 // offline. The fake driver records every text it is asked to run.
@@ -17,15 +22,17 @@ vi.mock('@memberjunction/generic-database-provider', () => ({
     }
   },
 }));
-vi.mock('../../util.js', () => ({ GetReadOnlyDataSource: () => ({}), GetReadOnlyProvider: () => null }));
-vi.mock('../../auth/index.js', () => ({ GetSystemUser: async () => ({}) }));
-vi.mock('mssql', () => ({
-  default: {
-    Request: class {
-      async query(text: string): Promise<{ recordset: Array<Record<string, unknown>> }> {
-        executedSQL.push(text);
-        return { recordset: [] };
-      }
+vi.mock('../../util.js', () => ({
+  GetReadOnlyDataSource: () => ({}),
+  GetReadOnlyProvider: () => mockGetReadOnlyProvider(),
+}));
+vi.mock('../../auth/index.js', () => ({ GetSystemUser: async () => mockSystemUser }));
+vi.mock('@memberjunction/sqlserver-dataprovider', () => ({
+  SQLServerDataProvider: {
+    ExecuteSQLWithPool: async (_pool: unknown, text: string, _params?: unknown, contextUser?: unknown): Promise<Array<Record<string, unknown>>> => {
+      executedSQL.push(text);
+      executedCalls.push({ text, user: contextUser });
+      return [];
     },
   },
 }));
@@ -53,9 +60,12 @@ function validatedTexts(spy: MockInstance<SQLExpressionValidator['validate']>): 
 describe('GetData runs exactly the SQL it validated', () => {
   beforeEach(() => {
     executedSQL.length = 0;
+    executedCalls.length = 0;
+    mockGetReadOnlyProvider.mockReset();
+    mockGetReadOnlyProvider.mockReturnValue(null);
   });
 
-  it('validates and runs the same text when the query contains backslash sequences', async () => {
+  it('validates and runs the same text when the query contains backslash sequences, and executes as systemUser', async () => {
     const query = String.raw`SELECT Name FROM __mj.vwFiles WHERE Path = 'C:\new\temp'`;
     const validateSpy = vi.spyOn(SQLExpressionValidator.Instance, 'validate');
 
@@ -64,7 +74,27 @@ describe('GetData runs exactly the SQL it validated', () => {
     expect(output.ErrorMessages).toEqual([null]);
     expect(executedSQL).toEqual(validatedTexts(validateSpy));
     expect(executedSQL).toEqual([query]);
+    expect(executedCalls).toEqual([{ text: query, user: mockSystemUser }]);
     expect(validateSpy).toHaveBeenCalledWith(query, { context: 'full_query', Dialect: 'sqlserver' });
+  });
+
+  it('passes systemUser explicitly to read-only provider ExecuteSQL when GetReadOnlyProvider is available', async () => {
+    const roExecuteSQL = vi.fn(async () => [{ One: 1 }]);
+    mockGetReadOnlyProvider.mockReturnValue({ ExecuteSQL: roExecuteSQL });
+
+    const token = `getdata-ro-user-${Date.now()}-${++tokenSeq}`;
+    RegisterAccessToken(token, 60_000);
+    const input = Object.assign(new GetDataInputType(), { Token: token, Queries: ['SELECT 1 AS One'] });
+    const output = await new GetDataResolver().GetData(input, { providers: [{}], dataSources: [] } as unknown as AppContext);
+
+    expect(output.Success).toBe(true);
+    expect(roExecuteSQL).toHaveBeenCalledTimes(1);
+    expect(roExecuteSQL).toHaveBeenCalledWith(
+      'SELECT 1 AS One',
+      undefined,
+      { description: 'GetDataResolver.GetData' },
+      mockSystemUser
+    );
   });
 
   it('runs the trimmed text that the validator reads', async () => {

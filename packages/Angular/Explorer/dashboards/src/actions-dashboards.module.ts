@@ -17,6 +17,17 @@ import {
   MJAlertComponent,
   MJAccordionModule
 } from '@memberjunction/ng-ui-components';
+import {
+  MJBadgeComponent,
+  MJCardComponent,
+  MJIconComponent,
+  MJRowComponent,
+  MJRowContentDirective,
+  MJRowLeadingDirective,
+  MJRowTrailingDirective,
+  MJStatTileComponent,
+  MJSurfaceComponent
+} from '@memberjunction/ui-primitives-core/angular';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
 import { ActionGalleryModule } from '@memberjunction/ng-action-gallery';
@@ -29,7 +40,6 @@ import { ActionsOverviewComponent } from './Actions/components/actions-overview.
 import { ActionExecutionMonitoringComponent } from './Actions/components/execution-monitoring.component';
 import { CodeManagementComponent } from './Actions/components/code-management.component';
 import { EntityIntegrationComponent } from './Actions/components/entity-integration.component';
-import { SecurityPermissionsComponent } from './Actions/components/security-permissions.component';
 import { ActionsListViewComponent } from './Actions/components/actions-list-view.component';
 import { ExecutionsListViewComponent } from './Actions/components/executions-list-view.component';
 import { CategoriesListViewComponent } from './Actions/components/categories-list-view.component';
@@ -43,6 +53,10 @@ import {
   NewCategoryPanelComponent,
   NewActionPanelComponent
 } from './Actions/components/explorer';
+import {
+  ActionsSummaryWidgetComponent,
+  LoadActionsSummaryWidget
+} from './Actions/components/actions-summary-widget.component';
 
 /**
  * ActionsDashboardsModule — Actions feature area: overview, execution monitoring,
@@ -54,7 +68,6 @@ import {
     ActionExecutionMonitoringComponent,
     CodeManagementComponent,
     EntityIntegrationComponent,
-    SecurityPermissionsComponent,
     ActionsListViewComponent,
     ExecutionsListViewComponent,
     CategoriesListViewComponent,
@@ -84,26 +97,48 @@ import {
     MJEmptyStateComponent,
     MJAlertComponent,
     MJAccordionModule,
+    MJSurfaceComponent,
+    MJCardComponent,
+    MJStatTileComponent,
+    MJBadgeComponent,
+    MJRowComponent,
+    MJRowLeadingDirective,
+    MJRowContentDirective,
+    MJRowTrailingDirective,
+    MJIconComponent,
     ContainerDirectivesModule,
     CodeEditorModule,
     ActionGalleryModule,
     AITestHarnessModule,
     ActionsModule,
-    SharedGenericModule
+    SharedGenericModule,
+    ActionsSummaryWidgetComponent
   ],
   exports: [
     ActionsOverviewComponent,
     ActionExecutionMonitoringComponent,
     CodeManagementComponent,
     EntityIntegrationComponent,
-    SecurityPermissionsComponent,
     ActionExplorerComponent,
     ActionTreePanelComponent,
     ActionBreadcrumbComponent,
     ActionCardComponent,
     ActionListItemComponent,
     NewCategoryPanelComponent,
-    NewActionPanelComponent
+    NewActionPanelComponent,
+    ActionsSummaryWidgetComponent
   ]
 })
 export class ActionsDashboardsModule { }
+
+export {
+  ActionsSummaryWidgetComponent,
+  ACTIONS_SUMMARY_WIDGET_CLASS,
+  LoadActionsSummaryWidget,
+  type ActionsSummaryItem
+} from './Actions/components/actions-summary-widget.component';
+
+/** Retains compiled Actions widgets from tree-shaking. */
+export function LoadActionsDashboardsWidgets(): void {
+  LoadActionsSummaryWidget();
+}

@@ -45,6 +45,7 @@ function emptyRun(): PromptRunUsageFields {
     TokensPrompt: null,
     TokensCompletion: null,
     TokensUsed: null,
+    TokensThinking: null,
     UsageTypeID: null,
     InputUnitsUsed: null,
     OutputUnitsUsed: null,
@@ -106,7 +107,36 @@ describe('BaseModelRunner usage recording', () => {
       expect(run.TokensPrompt).toBe(10);
       expect(run.TokensCompletion).toBe(5);
       expect(run.TokensUsed).toBe(15);
+      expect(run.TokensThinking).toBeNull();
       expect(run.UsageTypeID).toBeNull();
+    });
+
+    it('persists TokensThinking (null when omitted, 0 when explicit 0, N when positive) without altering completion, total, or cost', () => {
+      const omittedRun = emptyRun();
+      const omittedUsage = new ModelUsage(100, 50, 0.05, 'USD');
+      runner.Apply(omittedRun, omittedUsage);
+      expect(omittedRun.TokensThinking).toBeNull();
+      expect(omittedRun.TokensCompletion).toBe(50);
+      expect(omittedRun.TokensUsed).toBe(150);
+      expect(omittedRun.Cost).toBe(0.05);
+
+      const zeroRun = emptyRun();
+      const zeroUsage = new ModelUsage(100, 50, 0.05, 'USD');
+      zeroUsage.thinkingTokens = 0;
+      runner.Apply(zeroRun, zeroUsage);
+      expect(zeroRun.TokensThinking).toBe(0);
+      expect(zeroRun.TokensCompletion).toBe(50);
+      expect(zeroRun.TokensUsed).toBe(150);
+      expect(zeroRun.Cost).toBe(0.05);
+
+      const positiveRun = emptyRun();
+      const positiveUsage = new ModelUsage(100, 50, 0.05, 'USD');
+      positiveUsage.thinkingTokens = 35;
+      runner.Apply(positiveRun, positiveUsage);
+      expect(positiveRun.TokensThinking).toBe(35);
+      expect(positiveRun.TokensCompletion).toBe(50);
+      expect(positiveRun.TokensUsed).toBe(150);
+      expect(positiveRun.Cost).toBe(0.05);
     });
 
     it("records the driver's cost when it gave one", () => {

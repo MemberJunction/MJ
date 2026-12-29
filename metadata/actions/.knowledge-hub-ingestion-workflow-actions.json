@@ -1,0 +1,165 @@
+[
+  {
+    "fields": {
+      "Name": "Knowledge Hub: Run Ingestion and Canon Workflow",
+      "Description": "Resolves the org-configured Knowledge Hub Ingestion and Canon Promotion Flow workflow (via MJ: Application Settings 'KnowledgeHub.IngestionWorkflow', falling back to 'Knowledge Hub: Ingestion and Canon Promotion Workflow') and executes it end-to-end.",
+      "DriverClass": "Knowledge Hub: Run Ingestion and Canon Workflow",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-book-atlas",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "RunAutotag", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "true", "Description": "Whether to run content source ingestion and autotagging." }, "primaryKey": { "ID": "24614806-6293-4BB0-83CD-443343F5B9B1" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "RunEntityVectorSync", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "true", "Description": "Whether to run entity vector synchronization." }, "primaryKey": { "ID": "436BAAF1-A844-40AB-A9A4-5056B3051755" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "RunCanonVectorSync", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "true", "Description": "Whether to run Canon concept vector synchronization." }, "primaryKey": { "ID": "1EE5A21A-A0BF-49D2-854F-8DC31F5B5716" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "RunContradictionSweep", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "true", "Description": "Whether to run the Canon contradiction sweep." }, "primaryKey": { "ID": "E0A740C9-CCA5-4B7F-B8F2-3088A3C2A5E0" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "GraphName", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "LogValue": false, "Description": "Optional Canon graph name or ID to scope vector sync and contradiction sweep." }, "primaryKey": { "ID": "501088C0-1AF9-4CFA-96FA-243ACDC13A41" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "When true, suppresses all ingestion, vector, sweep, and notification writes." }, "primaryKey": { "ID": "2BFBB0D9-E4A9-42A6-B71C-FBB72F300842" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ContradictionsFound", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Number of proposed Canon contradictions found during the workflow run." }, "primaryKey": { "ID": "5B66AB1F-0B25-4327-B008-2AD9F7F2B686" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "TotalCostUSD", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Total recorded USD spend across vector sync and contradiction sweep." }, "primaryKey": { "ID": "4ABFFF4B-A55B-4DC8-92E5-22A2D99AF21A" } }
+      ],
+      "MJ: Action Result Codes": [
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "SUCCESS", "IsSuccess": true, "Description": "Knowledge Hub ingestion workflow completed." }, "primaryKey": { "ID": "95CD8196-5B35-472E-AEBA-F07F7CD9FA73" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "DISABLED_BY_SETTING", "IsSuccess": true, "Description": "Workflow explicitly disabled via KnowledgeHub.IngestionWorkflow." }, "primaryKey": { "ID": "3ECE7FAE-0F63-42CC-BCD2-ED9ACEF15520" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "PARTIAL_FAILURE", "IsSuccess": false, "Description": "One or more non-blocking stages reported partial failure." }, "primaryKey": { "ID": "E2CB4D8E-FEA2-4DF9-A9AC-BFED79DD6531" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "MISCONFIGURED_WORKFLOW", "IsSuccess": false, "Description": "Configured custom workflow is missing, inactive, or not a Flow agent." }, "primaryKey": { "ID": "7E3B1640-7885-4666-865D-2751E865F6E4" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "WORKFLOW_BLOCKED", "IsSuccess": false, "Description": "One or more stages halted on a hard block (permissions, config, or cancellation)." }, "primaryKey": { "ID": "3A842346-ACF4-44F9-9E29-BF0303F263F3" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "WORKFLOW_INCOMPLETE", "IsSuccess": false, "Description": "Canonical Knowledge Hub workflow ended without completing finalization." }, "primaryKey": { "ID": "13BD276F-1B4A-4C31-B80B-588737BD4A5D" } }
+      ]
+    },
+    "primaryKey": { "ID": "693EBCE2-0344-429C-8FB8-7AB6C13F0564" }
+  },
+  {
+    "fields": {
+      "Name": "Knowledge Hub: Ingest and Autotag Sources",
+      "Description": "Step 1 of Knowledge Hub: Ingestion and Canon Promotion Workflow. Executes compiled content ingestion and autotagging while honoring DryRun and AbortSignal.",
+      "DriverClass": "Knowledge Hub: Ingest and Autotag Sources",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-file-import",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "RunAutotag", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "true", "Description": "Toggle content source autotagging." }, "primaryKey": { "ID": "438013A7-4D68-4625-B9EE-FC5C2FA76CAB" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ContentSourceIDs", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "LogValue": false, "Description": "Optional comma-separated content source IDs." }, "primaryKey": { "ID": "62B37D28-E50B-491C-AE53-76D33BF6E9B6" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ForceReprocess", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Bypass checksum skip when true." }, "primaryKey": { "ID": "43A28AC2-57C7-491E-BBBF-FFBFEEF6C5BE" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "MaxItems", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Optional item cap for this run." }, "primaryKey": { "ID": "42930178-1892-4407-8A32-33F41DAC32B4" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Suppresses ingestion writes when true." }, "primaryKey": { "ID": "E56F7636-901D-4D94-B758-C8D39E11FB58" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "IngestCompleted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether ingestion step completed without hard block." }, "primaryKey": { "ID": "BD191DFA-D533-4886-A209-07C4B0DDA66B" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "IngestBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether ingestion halted on a hard block." }, "primaryKey": { "ID": "91592C19-03F2-43B0-B084-678BA30FC742" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "IngestSkipped", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether ingestion was skipped." }, "primaryKey": { "ID": "2686B2CC-803F-4881-889E-ED0E9FEFFCCD" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "IngestPartialFailure", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether ingestion encountered a non-blocking failure." }, "primaryKey": { "ID": "D25B8AA2-D6D8-48A3-9A81-6AAA02EFB298" } }
+      ]
+    },
+    "primaryKey": { "ID": "1C9FABC9-AA0B-4D51-9186-9A93BBC35EB2" }
+  },
+  {
+    "fields": {
+      "Name": "Knowledge Hub: Sync Vectors",
+      "Description": "Step 2 of Knowledge Hub: Ingestion & Canon Promotion Workflow. Synchronizes entity search vectors and missing/stale Canon concept vectors across authorized Canon graphs.",
+      "DriverClass": "Knowledge Hub: Sync Vectors",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-cubes",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "RunEntityVectorSync", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "true", "Description": "Toggle entity search vectorization." }, "primaryKey": { "ID": "F2F706F4-45AF-44AF-A3B7-73EF126A969B" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "RunCanonVectorSync", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "true", "Description": "Toggle Canon concept vector sync." }, "primaryKey": { "ID": "C5856A35-C80C-4D90-B295-063F97049A9D" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "EntityDocumentType", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "Search", "Description": "Entity Document type to vectorize." }, "primaryKey": { "ID": "21AF774D-C5D1-47CF-ACBB-DE90D4DAC07C" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "EntityNames", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "LogValue": false, "Description": "Optional comma-separated entity names to vectorize." }, "primaryKey": { "ID": "DFB8C999-01C4-4808-A0C7-A6E1F2086699" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "GraphName", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "LogValue": false, "Description": "Optional Canon graph name or ID." }, "primaryKey": { "ID": "2D1E8725-BE5B-43D3-9FAB-931F32267787" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "MaxTotalCostUSD", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Optional USD cap for Canon concept vector embedding." }, "primaryKey": { "ID": "3890DEB4-2D14-4341-AD38-2BD2D196F094" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ForceReprocess", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Force Canon concept vector refresh." }, "primaryKey": { "ID": "DD60587D-17ED-49B9-BCD9-D90D8788E738" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Suppresses vector writes when true." }, "primaryKey": { "ID": "AD181C5B-27D7-4376-A7A2-342A454F97D3" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "VectorSyncCompleted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether vector sync completed." }, "primaryKey": { "ID": "7F9E0139-2ECB-4971-A0D8-3AD2237B8391" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "VectorSyncBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether vector sync halted on a hard block." }, "primaryKey": { "ID": "42E8AAEF-E14F-4298-AC73-1015B19CDAEA" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "VectorSyncSkipped", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether vector sync was skipped." }, "primaryKey": { "ID": "BC12773D-C900-41EE-B0F0-5CD435A1E06E" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "VectorSyncPartialFailure", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether vector sync reported partial failure." }, "primaryKey": { "ID": "27AF480F-0E75-4B2F-B4D5-3797943DF587" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "CanonGraphsSyncedCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Number of Canon graphs synced." }, "primaryKey": { "ID": "F630B720-4640-4690-902B-F88427CB2E33" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "CanonConceptsSyncedCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Number of Canon concepts indexed." }, "primaryKey": { "ID": "41CD87D5-56DB-47AB-9F21-0F00F3DCED51" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "VectorSyncCostUSD", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "USD spend recorded during Canon vector sync." }, "primaryKey": { "ID": "C736C1AC-6C38-4307-BECB-0530DF3DAAE8" } }
+      ]
+    },
+    "primaryKey": { "ID": "6F53C021-9F79-4337-A4AD-B324EDEDA3B4" }
+  },
+  {
+    "fields": {
+      "Name": "Knowledge Hub: Sweep Canon Contradictions",
+      "Description": "Step 3 of Knowledge Hub: Ingestion & Canon Promotion Workflow. Delegates to compiled Sweep Canon Contradictions preserving per-graph Use permissions, verdict freshness guards, and USD caps.",
+      "DriverClass": "Knowledge Hub: Sweep Canon Contradictions",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-code-compare",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "RunContradictionSweep", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "true", "Description": "Toggle Canon contradiction sweep." }, "primaryKey": { "ID": "6E4ADF4A-4D58-46E1-A904-ABC1F8A30E32" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "GraphName", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "LogValue": false, "Description": "Optional Canon graph name or ID." }, "primaryKey": { "ID": "5EE696E8-AF25-40C0-B857-F4DF9806DD10" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "AIConfigurationName", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Optional AI Configuration name for contradiction judging." }, "primaryKey": { "ID": "485848C7-E421-4C3B-946D-00BD13D9C520" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "MaxTotalCostUSD", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Optional run-level USD spend cap for contradiction judging." }, "primaryKey": { "ID": "95B9CCD4-C5A0-4E56-9623-325CBB9FE60C" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Suppresses contradiction sweep writes when true." }, "primaryKey": { "ID": "9F317620-1D0B-4306-B764-215E0E5E36E9" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "SweepCompleted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether sweep completed without hard block." }, "primaryKey": { "ID": "6B2627B8-ABAD-4BAB-AA82-C16D11664347" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "SweepBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether sweep halted on a hard block." }, "primaryKey": { "ID": "1BAF8F2F-3EB2-4899-9549-E56C6AF63951" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "SweepSkipped", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether sweep was skipped." }, "primaryKey": { "ID": "F7127C4A-C31E-4456-8FD0-93EE0C06DA93" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "SweepPartialFailure", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether sweep reported partial failure." }, "primaryKey": { "ID": "ECC0B7EA-C73B-46AD-A2EE-3A7772EDB448" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "GraphsSweptCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Number of Canon graphs swept." }, "primaryKey": { "ID": "D42D9CCC-8D2C-4DCC-A292-8BC43FBE7C91" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "CandidatePairsJudged", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Number of concept pairs judged." }, "primaryKey": { "ID": "A8AA3087-9928-4638-8446-F41E950F7710" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ContradictionsFound", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Total proposed Contradicts edges found." }, "primaryKey": { "ID": "FD08475E-9551-4F46-9A46-7DA0CE7454C8" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "SweepCostUSD", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "USD spend recorded during contradiction sweep." }, "primaryKey": { "ID": "B14DC432-7B79-4633-8E57-412CCE64550B" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "NeedsStewardReview", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when proposed contradictions require steward review." }, "primaryKey": { "ID": "19FBC7D9-7578-4161-9245-DADA31DF0F90" } }
+      ]
+    },
+    "primaryKey": { "ID": "14A6EA5A-B350-4E70-9161-E0F9D9834DAD" }
+  },
+  {
+    "fields": {
+      "Name": "Knowledge Hub: Route Canon Steward Review",
+      "Description": "Step 4 of Knowledge Hub: Ingestion & Canon Promotion Workflow. Extensible steward notification and human-review routing hook triggered when contradictions are proposed.",
+      "DriverClass": "Knowledge Hub: Route Canon Steward Review",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-user-check",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "ContradictionsFound", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Count of proposed contradictions." }, "primaryKey": { "ID": "E6DBB862-41CF-4570-B7E4-CF6E1787FD77" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "GraphsSweptCount", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Count of swept Canon graphs." }, "primaryKey": { "ID": "73D5C673-B923-4A98-BA37-155444A30C0D" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Suppresses steward routing when true." }, "primaryKey": { "ID": "F9D7EF48-D6D5-464C-B3A3-11A01E8344CB" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "StewardReviewRouted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether steward review was routed." }, "primaryKey": { "ID": "3AE281FA-C9DF-4E1D-93A4-62E6D0A9EE0B" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "StewardReviewQueueCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Count of items queued for steward review." }, "primaryKey": { "ID": "F65D96D7-3357-47F6-80EC-407D0408EB11" } }
+      ]
+    },
+    "primaryKey": { "ID": "D9CCE759-AC02-4D33-BC1A-1AEA4BC8465E" }
+  },
+  {
+    "fields": {
+      "Name": "Knowledge Hub: Finalize Ingestion Cycle",
+      "Description": "Step 5 of Knowledge Hub: Ingestion & Canon Promotion Workflow. Aggregates stage health, USD spend, and steward review routing into the final cycle outcome.",
+      "DriverClass": "Knowledge Hub: Finalize Ingestion Cycle",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-flag-checkered",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "IngestPartialFailure", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Partial failure flag from Step 1." }, "primaryKey": { "ID": "B3B9F5DA-02CF-467F-B514-534B0E8F6B5C" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "VectorSyncPartialFailure", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Partial failure flag from Step 2." }, "primaryKey": { "ID": "D202CF94-E1A8-4515-BDFB-95DA1110FF41" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "SweepPartialFailure", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Partial failure flag from Step 3." }, "primaryKey": { "ID": "110583CD-BDF7-480F-B8D6-A2F3D18B2068" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "VectorSyncCostUSD", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Vector sync USD spend." }, "primaryKey": { "ID": "01D99DB1-40C4-4D2F-8A9E-76B888132196" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "SweepCostUSD", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Contradiction sweep USD spend." }, "primaryKey": { "ID": "E2CF2632-D07F-480E-9408-84C3CDA756C3" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "CycleFinalized", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether the cycle finalized." }, "primaryKey": { "ID": "40072C2E-113C-4290-B9EC-8F27F433EB68" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "TotalCostUSD", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Combined USD spend across stages." }, "primaryKey": { "ID": "74D58BD8-FB22-4A27-AE76-AAADBE56124F" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "OverallSuccess", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when no stage reported a partial failure." }, "primaryKey": { "ID": "FF9483E9-F3F0-457C-8194-19B5D3F9A72C" } }
+      ]
+    },
+    "primaryKey": { "ID": "B2646783-1BD2-41F0-8ECE-A26AB5FC478A" }
+  }
+]

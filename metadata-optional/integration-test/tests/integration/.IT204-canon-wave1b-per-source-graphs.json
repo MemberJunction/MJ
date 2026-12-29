@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT204 - Canon Wave 1b Per-Source Multi-Graph Fan-Out, Authority Tiers, and Reader Isolation",
+    "Description": "Real-database deterministic checks for Canon Factory Run Wave 1b Slice 1b.3 (D60; W1B_G1-W1B_G2) against SQL Server and PostgreSQL. W1B_G1 verifies a Content Source feeding two graphs (Graph A with Bylaws tier / Reader A only, Graph B with Reference tier / Reader B only) invokes the extraction model strictly once per section, writes independent per-graph concepts with each graph's own AuthorityTierID, and isolates Reader A vs Reader B via GraphEngine.FilterNodesForUser. W1B_G2 verifies off-switch silence when Enabled is false (0 model calls, 0 writes). Self-cleaning throwaway fixtures.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "Both Canon Wave 1b Slice 1b.3 per-source multi-graph checks (W1B_G1-W1B_G2) pass against SQL Server and PostgreSQL with zero leaked fixture rows."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave1b-per-source-graphs"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "25D83011-3458-4C15-B593-1EE1B789B878"
+  }
+}

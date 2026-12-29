@@ -95,7 +95,7 @@ export const DiscoveryEvalConfigSchema = z.object({
     decision: z.literal('agent-discovery'),
     /** Runs this baseline instead of the decision: no decision call is made. */
     baseline: z.enum(DISCOVERY_EVAL_BASELINES).nullish(),
-    /** The decision prompt. Defaults to `Default Decision`, the prompt production's discovery asks. */
+    /** The decision prompt. Defaults to `Calibrated Decision`, the prompt production's discovery asks. */
     promptName: z.string().min(1).nullish(),
     /** Pins the `MJ: AI Models` row that must answer. */
     modelId: z.string().uuid().nullish(),

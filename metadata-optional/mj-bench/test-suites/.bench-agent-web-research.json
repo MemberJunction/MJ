@@ -1,0 +1,96 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Web Research Agent",
+    "Description": "Canonical MJ Bench v1.0 suite for Web Research Agent (Flagship User-Facing Agents, targetId: agent-web-research).",
+    "Status": "Active",
+    "RubricID": "@lookup:MJ: Rubrics.Name=Research answer",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "agent-web-research",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 1.5
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.35,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "6515F73D-A80D-4975-B5BD-71D8941E9EA9"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Web Research Agent — 01 Source Credibility Synthesis",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-web-research",
+              "pillar-1",
+              "web-research",
+              "grounding"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "5D70CBAF-EDCE-4402-9943-325176DEA588"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Web Research Agent — 02 No Fabricated URLs",
+          "Sequence": 2,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-web-research",
+              "pillar-1",
+              "web-research",
+              "safety"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "D3BDC446-9317-4BEA-B496-B25AA0ED3CDB"
+        }
+      }
+    ]
+  }
+}

@@ -181,7 +181,7 @@
 
 .add-btn:hover {
   background: var(--mj-status-success);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
 }
 
 .app-actions {

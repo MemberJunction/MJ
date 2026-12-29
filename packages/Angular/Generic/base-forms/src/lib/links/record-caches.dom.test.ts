@@ -108,6 +108,7 @@ interface PreviewPopoverHarness {
     EditErrorMessage: string | null;
     EditDrafts: Record<string, string | undefined>;
     BeforeQuickEditSave: EventEmitter<BeforeRecordPreviewSaveEventArgs>;
+    QuickEditSaveSettled: EventEmitter<BeforeRecordPreviewSaveEventArgs>;
     AfterQuickEditSaved: EventEmitter<RecordPreviewUpdatedEvent>;
     RecordUpdated: EventEmitter<RecordPreviewUpdatedEvent>;
     loadSummary: (forceRefresh?: boolean) => Promise<void>;
@@ -135,6 +136,7 @@ function createPreviewPopoverInstance(provider: IMetadataProvider): {
     harness.EditErrorMessage = null;
     harness.EditDrafts = {};
     harness.BeforeQuickEditSave = new EventEmitter<BeforeRecordPreviewSaveEventArgs>();
+    harness.QuickEditSaveSettled = new EventEmitter<BeforeRecordPreviewSaveEventArgs>();
     harness.AfterQuickEditSaved = new EventEmitter<RecordPreviewUpdatedEvent>();
     harness.RecordUpdated = new EventEmitter<RecordPreviewUpdatedEvent>();
     return { popover, harness };

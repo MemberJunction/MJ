@@ -13,6 +13,7 @@ import fs from 'fs-extra';
 import crypto from 'crypto';
 import { HttpGet } from '@memberjunction/network-utils';
 import { EntityInfo, IEntityDataProvider, IMetadataProvider, IRunViewProvider, Metadata, RunView, BaseEntity, CompositeKey, UserInfo } from '@memberjunction/core';
+import { RunAsMetadataPush } from '@memberjunction/core-entities-server';
 import { resolveDbPlatformFromEnv } from '@memberjunction/generic-database-provider';
 import { GetDialect, IsDateSQLType, IsUuidSQLType } from '@memberjunction/sql-dialect';
 import { EntityConfig, FolderConfig } from '../config';
@@ -921,7 +922,8 @@ export class SyncEngine {
       if (lookupSource) {
         this.BeforeLookupCreateSaveSource?.(newEntity, lookupSource);
       }
-      const saved = await newEntity.Save();
+      // A record a push creates for a `?create` lookup is seeded content (D55): inside the metadata-push operation.
+      const saved = await RunAsMetadataPush(() => newEntity.Save());
       if (!saved) {
         const message = newEntity.LatestResult?.Message;
         if (message) {

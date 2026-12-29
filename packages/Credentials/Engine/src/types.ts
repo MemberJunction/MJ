@@ -1,4 +1,4 @@
-import { UserInfo } from "@memberjunction/core";
+import { IMetadataProvider, UserInfo } from "@memberjunction/core";
 import { MJCredentialEntity } from "@memberjunction/core-entities";
 import { CredentialExpirationPolicy, CredentialExpirationStatus } from "./expiration";
 
@@ -137,6 +137,26 @@ export interface StoreCredentialOptions {
      * Optional: Expiration date.
      */
     expiresAt?: Date;
+
+    /**
+     * Optional: Provider whose entity transaction the save joins. Default: the engine's provider.
+     * With a provider, the engine does not refresh its cache inside the call.
+     */
+    provider?: IMetadataProvider;
+}
+
+/**
+ * Options for updating a credential.
+ */
+export interface UpdateCredentialOptions {
+    /**
+     * Provider whose entity transaction the update joins. Default: the engine's provider.
+     * With a provider, the engine does not refresh its cache inside the call.
+     */
+    provider?: IMetadataProvider;
+
+    /** New credential name. Default: the name does not change. */
+    name?: string;
 }
 
 /**
@@ -317,3 +337,34 @@ export interface StoreUserDelegatedCredentialOptions {
     expiresAt?: Date;
     categoryId?: string;
 }
+
+/**
+ * Values for "GitHub App" credential type (`schemas/github-app.schema.json`).
+ * Used to mint short-lived, repository-scoped installation access tokens via RS256 JWT.
+ */
+export interface GitHubAppCredentialValues {
+    [key: string]: string | undefined;
+    appId: string;
+    installationId: string;
+    privateKey: string;
+    defaultOwner?: string;
+    allowedRepositories?: string;
+    allowMerge?: string;
+    defaultPRMode?: 'draft' | 'ready';
+    apiBaseUrl?: string;
+    webhookSecret?: string;
+}
+
+/**
+ * Values for "GitHub Personal Access Token" credential type (`schemas/github-pat.schema.json`).
+ */
+export interface GitHubPATCredentialValues {
+    [key: string]: string | undefined;
+    token: string;
+    defaultOwner?: string;
+    allowedRepositories?: string;
+    allowMerge?: string;
+    defaultPRMode?: 'draft' | 'ready';
+    apiBaseUrl?: string;
+}
+

@@ -7,14 +7,15 @@
  * shell-outs — mirroring the Octokit usage in `@memberjunction/schema-engine`'s
  * RuntimeSchemaManager.
  */
-import { writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { writeFileSync, mkdirSync, existsSync, openSync, writeSync, closeSync, rmSync, rmdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { createGunzip, gunzipSync } from 'node:zlib';
 import { Octokit } from '@octokit/rest';
 // Already a dependency of this package (package.json) and already used by
 // install/install-orchestrator.ts. Version parsing, precedence and prerelease detection all come
 // from here rather than being hand-rolled, so the next semver edge case is the library's problem.
 import semver from 'semver';
+import { MAX_MIGRATION_DIRECTORY_DEPTH } from '../manifest/migration-layout.js';
 
 /**
  * Options for configuring the GitHub client.
@@ -29,7 +30,18 @@ export interface GitHubClientOptions {
      * to the default Token.
      */
     TokenMap?: Record<string, string>;
+    /**
+     * Where {@link Token} came from, so a message about a rejected credential can name the one that
+     * was used. Unset when the caller did not say; the message then refers to "the supplied token".
+     */
+    TokenSource?: GitHubTokenSource;
 }
+
+/**
+ * Where {@link GitHubClientOptions.Token} came from: `openApps.github.token` in mj.config.cjs, or
+ * the `GITHUB_TOKEN` environment variable. The config value wins when both are set.
+ */
+export type GitHubTokenSource = 'Config' | 'Environment';
 
 /**
  * Represents a GitHub release / tag.
@@ -58,6 +70,24 @@ export interface ManifestFetchResult {
 }
 
 /**
+ * Result of validating an arbitrary git ref (branch, tag, or commit SHA) in a GitHub repository.
+ */
+export interface GitRefValidationResult {
+    /** Whether the ref exists in the repository */
+    Exists: boolean;
+    /** Resolved commit SHA when the ref exists and the API returned one */
+    CommitSha?: string;
+    /**
+     * When `Exists` is false, indicates whether the repository itself was confirmed readable.
+     * `true` means the repo is accessible and simply does not have this ref (safe for fallback);
+     * `false` means the repo is private/unreadable or visibility could not be determined.
+     */
+    RepoReadable?: boolean;
+    /** Error message if the ref does not exist or could not be validated */
+    ErrorMessage?: string;
+}
+
+/**
  * Result of downloading migrations from GitHub.
  */
 export interface MigrationDownloadResult {
@@ -69,6 +99,8 @@ export interface MigrationDownloadResult {
     Files?: string[];
     /** Error message if the download failed */
     ErrorMessage?: string;
+    /** True when the requested directory did not exist or contained no `.sql` files */
+    NotFound?: boolean;
 }
 
 /**
@@ -173,20 +205,43 @@ export function ParseGitHubUrl(repoUrl: string): { Owner: string; Repo: string; 
  * repository, not to a path inside it. An entry keyed by the exact subpath URL still wins.
  */
 function ResolveToken(repoUrl: string, options: GitHubClientOptions): string | undefined {
+    return ResolveCredential(repoUrl, options)?.Token;
+}
+
+/** A resolved token plus a description of where it came from, for messages that name it. */
+type ResolvedCredential = {
+    Token: string;
+    Source: string;
+    /** True for a token from mj.config.cjs, which takes precedence over GITHUB_TOKEN. */
+    FromConfig: boolean;
+};
+
+/**
+ * {@link ResolveToken} with the token's origin: the `openApps.github.tokens` entry that matched, or
+ * {@link GitHubClientOptions.Token} described by {@link GitHubClientOptions.TokenSource}.
+ */
+function ResolveCredential(repoUrl: string, options: GitHubClientOptions): ResolvedCredential | undefined {
     if (options.TokenMap) {
         const entries = Object.entries(options.TokenMap);
         const normalized = normalizeRepoUrl(repoUrl);
-        const exact = entries.find(([mapUrl]) => normalizeRepoUrl(mapUrl) === normalized);
-        if (exact) {
-            return exact[1];
-        }
         const repoKey = repositoryKey(repoUrl);
-        const sameRepo = repoKey ? entries.find(([mapUrl]) => repositoryKey(mapUrl) === repoKey) : undefined;
-        if (sameRepo) {
-            return sameRepo[1];
+        const match = entries.find(([mapUrl]) => normalizeRepoUrl(mapUrl) === normalized)
+            ?? (repoKey ? entries.find(([mapUrl]) => repositoryKey(mapUrl) === repoKey) : undefined);
+        if (match) {
+            return { Token: match[1], Source: `the openApps.github.tokens entry for ${match[0]} in mj.config.cjs`, FromConfig: true };
         }
     }
-    return options.Token;
+    if (!options.Token) {
+        return undefined;
+    }
+    switch (options.TokenSource) {
+        case 'Config':
+            return { Token: options.Token, Source: 'openApps.github.token in mj.config.cjs', FromConfig: true };
+        case 'Environment':
+            return { Token: options.Token, Source: 'the GITHUB_TOKEN environment variable', FromConfig: false };
+        default:
+            return { Token: options.Token, Source: 'the supplied token', FromConfig: false };
+    }
 }
 
 /** `owner/repo`, lowercased, for a GitHub URL with or without a subpath; null if it is not one. */
@@ -382,9 +437,16 @@ function UnreadableRepoMessage(
     options: GitHubClientOptions
 ): string {
     const target = `${parsed.Owner}/${parsed.Repo}`;
-    return ResolveToken(repoUrl, options)
-        ? `Cannot read ${target}. The repository does not exist, or the GitHub credential supplied does not grant access to it — check the token is valid and carries 'repo' scope for ${target}.`
-        : `Cannot read ${target}. The repository is private or does not exist, and no GitHub credential was supplied — ${CONFIGURE_CREDENTIAL_REMEDY}, then retry.`;
+    const credential = ResolveCredential(repoUrl, options);
+    if (!credential) {
+        return `Cannot read ${target}. The repository is private or does not exist, and no GitHub credential was supplied — ${CONFIGURE_CREDENTIAL_REMEDY}, then retry.`;
+    }
+    // Naming the source matters because the sources shadow each other: a stale config token beats a
+    // fresh GITHUB_TOKEN, and a reader who just exported one would otherwise assume it was used.
+    const shadowsEnvironment = credential.FromConfig ? ' (mj.config.cjs tokens take precedence over GITHUB_TOKEN)' : '';
+    return `Cannot read ${target}. The repository does not exist, or the GitHub token from ${credential.Source}${shadowsEnvironment} does not grant access to it. `
+        + `Check the token is valid and: a classic token carries 'repo' scope; a fine-grained token lists ${target} under repository access with Contents: Read; `
+        + `if the organization enforces SAML SSO, the token is authorized for it.`;
 }
 
 /**
@@ -557,6 +619,46 @@ export async function FetchManifestFromGitHub(
         ? (await FindVersionTagName(repoUrl, options, version, effectiveSubpath, appName))
             ?? ResolveRef(version, effectiveSubpath)
         : ResolveRef(version, effectiveSubpath);
+    return FetchManifestAtResolvedRef(repoUrl, parsed, ref, options, effectiveSubpath);
+}
+
+/**
+ * Fetches the `mj-app.json` manifest from a GitHub repository at an arbitrary git ref
+ * (branch name such as `next`, tag name, or commit SHA) without applying semver tag prefixing.
+ *
+ * @param repoUrl - GitHub repository URL (may include an in-repo subpath for multi-app repos)
+ * @param ref - Exact git ref to fetch at (e.g., `'next'`, `'feat/my-branch'`, `'abc1234'`)
+ * @param options - GitHub client options (auth token, etc.)
+ * @param subpath - Optional in-repo directory the app lives under
+ * @returns The raw manifest JSON string or error details
+ */
+export async function FetchManifestAtRef(
+    repoUrl: string,
+    ref: string,
+    options: GitHubClientOptions,
+    subpath?: string
+): Promise<ManifestFetchResult> {
+    const parsed = ParseGitHubUrl(repoUrl);
+    if (!parsed) {
+        return { Success: false, ErrorMessage: `Invalid GitHub URL: ${repoUrl}` };
+    }
+
+    const trimmedRef = ref.trim();
+    if (!trimmedRef) {
+        return { Success: false, ErrorMessage: 'Git ref must not be empty' };
+    }
+
+    const effectiveSubpath = SubpathOrUndefined(subpath ?? parsed.Subpath);
+    return FetchManifestAtResolvedRef(repoUrl, parsed, trimmedRef, options, effectiveSubpath);
+}
+
+async function FetchManifestAtResolvedRef(
+    repoUrl: string,
+    parsed: { Owner: string; Repo: string },
+    ref: string,
+    options: GitHubClientOptions,
+    effectiveSubpath: string | undefined
+): Promise<ManifestFetchResult> {
     const manifestPath = ComposeRepoPath(effectiveSubpath, 'mj-app.json');
 
     try {
@@ -635,8 +737,6 @@ export async function ListGitHubReleases(
  *                  directory is resolved relative to it (`<subpath>/<migrationsPath>`).
  * @returns Download result with file list or error details
  */
-/** Bounded so a pathological or adversarial tree cannot walk forever. Generous vs any real repo. */
-const MAX_MIGRATION_DIRECTORY_DEPTH = 6;
 
 /**
  * Every `.sql` file under `root`, with its path relative to `root` (#3858) — the same set skyway's
@@ -733,9 +833,18 @@ function ParsePaxHeader(paxBuf: Buffer): { Path?: string; Size?: number } {
     let pos = 0;
     while (pos < paxBuf.length) {
         const spaceIdx = paxBuf.indexOf(0x20, pos);
-        if (spaceIdx < 0) break;
+        if (spaceIdx < 0) {
+            throw new Error('Corrupt tar archive: malformed PAX header record');
+        }
         const recordLen = parseInt(paxBuf.subarray(pos, spaceIdx).toString('ascii'), 10);
-        if (!Number.isFinite(recordLen) || recordLen <= 0 || pos + recordLen > paxBuf.length) break;
+        if (
+            !Number.isFinite(recordLen)
+            || recordLen <= spaceIdx - pos + 1
+            || pos + recordLen > paxBuf.length
+            || paxBuf[pos + recordLen - 1] !== 0x0a
+        ) {
+            throw new Error('Corrupt tar archive: malformed PAX header record');
+        }
         const body = paxBuf.subarray(spaceIdx + 1, pos + recordLen - 1).toString('utf-8');
         const eqIdx = body.indexOf('=');
         if (eqIdx > 0) {
@@ -771,90 +880,311 @@ function ToTarballBuffer(data: unknown): Buffer {
     throw new Error('Unexpected tarball response data type from GitHub API');
 }
 
+/** Maximum decompressed tar stream size (4 GB) to bound decompression work against corrupt or hostile archives. */
+const MAX_TAR_STREAM_BYTES = 4 * 1024 * 1024 * 1024;
+/** Maximum total bytes written across extracted `.sql` files (512 MB) to bound disk usage during migration downloads. */
+const MAX_EXTRACTED_SQL_BYTES = 512 * 1024 * 1024;
+/** Maximum number of `.sql` file entries extracted from a single archive to bound file creation. */
+const MAX_EXTRACTED_SQL_FILES = 10_000;
+/** Maximum PAX or GNU long-path metadata block size (1 MB) to avoid unbounded header buffering. */
+const MAX_TAR_METADATA_BYTES = 1024 * 1024;
+
 /**
- * Extracts all `.sql` files under `cleanPath` from a `.tar.gz` repository archive buffer
- * and writes them into `localDir`, preserving subdirectory structure relative to `cleanPath`.
- *
- * GitHub tarballs wrap all files in a single top-level `<owner>-<repo>-<sha>/` directory,
- * which is stripped before matching against `cleanPath`.
+ * Ensures `dirPath` exists and records any newly created directories in creation order
+ * so a failure rollback can remove only what was created.
  */
-export function ExtractSqlFilesFromTarGz(
-    tarGzBuffer: Buffer,
-    cleanPath: string,
-    localDir: string,
-): string[] {
-    const tarBuffer = gunzipSync(tarGzBuffer, { maxOutputLength: 512 * 1024 * 1024 });
-    const normalizedRoot = TrimSlashes(cleanPath);
-    const rootPrefix = normalizedRoot ? `${normalizedRoot}/` : '';
-    const extractedFiles: string[] = [];
+function EnsureDirTracked(dirPath: string, createdDirs: string[]): void {
+    const missing: string[] = [];
+    let current = dirPath;
+    while (!existsSync(current)) {
+        missing.push(current);
+        const parent = dirname(current);
+        if (parent === current) break;
+        current = parent;
+    }
+    if (missing.length > 0) {
+        mkdirSync(dirPath, { recursive: true });
+        for (let i = missing.length - 1; i >= 0; i--) {
+            createdDirs.push(missing[i]);
+        }
+    }
+}
 
-    let offset = 0;
-    let paxPathOverride: string | undefined;
-    let paxSizeOverride: number | undefined;
-    let gnuLongPathOverride: string | undefined;
+/**
+ * Removes files and empty directories recorded during a partial download or extraction.
+ */
+function CleanupWrittenPaths(writtenFiles: Set<string>, createdDirs: string[]): void {
+    for (const filePath of writtenFiles) {
+        try {
+            rmSync(filePath, { force: true });
+        } catch {
+            // Best-effort cleanup during failure rollback
+        }
+    }
+    for (let i = createdDirs.length - 1; i >= 0; i--) {
+        try {
+            rmdirSync(createdDirs[i]);
+        } catch {
+            // Ignore non-empty or already-removed directories
+        }
+    }
+    writtenFiles.clear();
+    createdDirs.length = 0;
+}
 
-    while (offset + 512 <= tarBuffer.length) {
-        const header = tarBuffer.subarray(offset, offset + 512);
-        offset += 512;
+/**
+ * Incremental tar parser that extracts `.sql` files under a target directory prefix
+ * directly to disk without buffering the full uncompressed archive in memory.
+ */
+class TarSqlStreamExtractor {
+    private readonly normalizedRoot: string;
+    private readonly rootPrefix: string;
+    private readonly localDir: string;
+    private readonly extractedFiles: string[] = [];
+    private readonly extractedFileSet = new Set<string>();
+    private readonly writtenFilePaths = new Set<string>();
+    private readonly createdDirPaths: string[] = [];
 
-        if (IsZeroBlock(header)) {
-            break;
+    private readonly headerBuf = Buffer.allocUnsafe(512);
+    private headerFilled = 0;
+
+    private mode: 'header' | 'metadata' | 'extract' | 'skip' | 'done' = 'header';
+    private dataRemaining = 0;
+    private paddingRemaining = 0;
+
+    private metaKind: 'x' | 'L' | undefined;
+    private metaBuf: Buffer | undefined;
+    private metaOffset = 0;
+
+    private activeFd: number | undefined;
+    private activeRelativePath: string | undefined;
+
+    private paxPathOverride: string | undefined;
+    private paxSizeOverride: number | undefined;
+    private gnuLongPathOverride: string | undefined;
+
+    private totalStreamBytes = 0;
+    private totalExtractedBytes = 0;
+    private extractedEntryCount = 0;
+
+    constructor(cleanPath: string, localDir: string) {
+        this.normalizedRoot = TrimSlashes(cleanPath);
+        this.rootPrefix = this.normalizedRoot ? `${this.normalizedRoot}/` : '';
+        this.localDir = localDir;
+    }
+
+    public Write(chunk: Buffer): void {
+        this.totalStreamBytes += chunk.length;
+        if (this.totalStreamBytes > MAX_TAR_STREAM_BYTES) {
+            throw new Error(`Tar archive exceeds maximum uncompressed size of ${MAX_TAR_STREAM_BYTES} bytes`);
         }
 
-        const typeFlagByte = header[156];
+        let cursor = 0;
+        while (cursor < chunk.length && this.mode !== 'done') {
+            if (this.mode === 'header') {
+                const take = Math.min(512 - this.headerFilled, chunk.length - cursor);
+                chunk.copy(this.headerBuf, this.headerFilled, cursor, cursor + take);
+                this.headerFilled += take;
+                cursor += take;
+
+                if (this.headerFilled === 512) {
+                    this.headerFilled = 0;
+                    this.processHeader();
+                }
+                continue;
+            }
+
+            if (this.mode === 'metadata') {
+                const take = Math.min(this.dataRemaining, chunk.length - cursor);
+                chunk.copy(this.metaBuf!, this.metaOffset, cursor, cursor + take);
+                this.metaOffset += take;
+                this.dataRemaining -= take;
+                cursor += take;
+
+                if (this.dataRemaining === 0) {
+                    this.applyMetadata();
+                    this.transitionAfterData();
+                }
+                continue;
+            }
+
+            if (this.mode === 'extract') {
+                const take = Math.min(this.dataRemaining, chunk.length - cursor);
+                this.writeAllSync(this.activeFd!, chunk, cursor, take);
+                this.dataRemaining -= take;
+                cursor += take;
+
+                if (this.dataRemaining === 0) {
+                    closeSync(this.activeFd!);
+                    this.activeFd = undefined;
+                    this.recordExtractedFile(this.activeRelativePath!);
+                    this.activeRelativePath = undefined;
+                    this.transitionAfterData();
+                }
+                continue;
+            }
+
+            if (this.mode === 'skip') {
+                if (this.dataRemaining > 0) {
+                    const take = Math.min(this.dataRemaining, chunk.length - cursor);
+                    this.dataRemaining -= take;
+                    cursor += take;
+                    if (this.dataRemaining === 0 && this.paddingRemaining === 0) {
+                        this.mode = 'header';
+                    }
+                } else {
+                    const take = Math.min(this.paddingRemaining, chunk.length - cursor);
+                    this.paddingRemaining -= take;
+                    cursor += take;
+                    if (this.paddingRemaining === 0) {
+                        this.mode = 'header';
+                    }
+                }
+            }
+        }
+    }
+
+    public Finish(): string[] {
+        if (this.mode !== 'done' && (this.dataRemaining > 0 || this.paddingRemaining > 0 || this.headerFilled > 0)) {
+            throw new Error('Corrupt tar archive: entry extends past end of buffer');
+        }
+        if (
+            this.paxPathOverride !== undefined
+            || this.paxSizeOverride !== undefined
+            || this.gnuLongPathOverride !== undefined
+        ) {
+            throw new Error('Corrupt tar archive: metadata header not followed by entry');
+        }
+        return this.extractedFiles;
+    }
+
+    public Dispose(): void {
+        if (this.activeFd !== undefined) {
+            try {
+                closeSync(this.activeFd);
+            } catch {
+                // Ignore close error during cleanup
+            }
+            this.activeFd = undefined;
+        }
+    }
+
+    /** Closes any open file handle and removes all files and subdirectories created by this extractor. */
+    public Rollback(): void {
+        this.Dispose();
+        CleanupWrittenPaths(this.writtenFilePaths, this.createdDirPaths);
+    }
+
+    private writeAllSync(fd: number, chunk: Buffer, offset: number, length: number): void {
+        let pos = offset;
+        let remaining = length;
+        while (remaining > 0) {
+            const written = writeSync(fd, chunk, pos, remaining);
+            if (written <= 0) {
+                throw new Error('Failed to write extracted migration file data');
+            }
+            pos += written;
+            remaining -= written;
+        }
+    }
+
+    private recordExtractedFile(relativePath: string): void {
+        if (!this.extractedFileSet.has(relativePath)) {
+            this.extractedFileSet.add(relativePath);
+            this.extractedFiles.push(relativePath);
+        }
+    }
+
+    private transitionAfterData(): void {
+        if (this.paddingRemaining > 0) {
+            this.mode = 'skip';
+        } else {
+            this.mode = 'header';
+        }
+    }
+
+    private applyMetadata(): void {
+        if (this.metaKind === 'x') {
+            const parsedPax = ParsePaxHeader(this.metaBuf!);
+            if (parsedPax.Path !== undefined) this.paxPathOverride = parsedPax.Path;
+            if (parsedPax.Size !== undefined) this.paxSizeOverride = parsedPax.Size;
+        } else if (this.metaKind === 'L') {
+            this.gnuLongPathOverride = ReadNullTerminatedString(this.metaBuf!);
+        }
+        this.metaBuf = undefined;
+        this.metaKind = undefined;
+        this.metaOffset = 0;
+    }
+
+    private processHeader(): void {
+        if (IsZeroBlock(this.headerBuf)) {
+            this.mode = 'done';
+            return;
+        }
+
+        const typeFlagByte = this.headerBuf[156];
         const typeFlag = typeFlagByte === 0 ? '0' : String.fromCharCode(typeFlagByte);
-        const entrySize = paxSizeOverride ?? ParseTarSize(header.subarray(124, 136));
+        const headerSize = ParseTarSize(this.headerBuf.subarray(124, 136));
+
+        if (typeFlag === 'x' || typeFlag === 'L') {
+            if (headerSize > MAX_TAR_METADATA_BYTES) {
+                throw new Error(`Corrupt tar archive: metadata entry exceeds ${MAX_TAR_METADATA_BYTES} bytes`);
+            }
+            const metaPadding = (512 - (headerSize % 512)) % 512;
+            this.metaKind = typeFlag;
+            this.metaBuf = Buffer.allocUnsafe(headerSize);
+            this.metaOffset = 0;
+            this.dataRemaining = headerSize;
+            this.paddingRemaining = metaPadding;
+            if (headerSize === 0) {
+                this.applyMetadata();
+                this.transitionAfterData();
+            } else {
+                this.mode = 'metadata';
+            }
+            return;
+        }
+
+        if (typeFlag === 'g' || typeFlag === 'K') {
+            const metaPadding = (512 - (headerSize % 512)) % 512;
+            this.startSkip(headerSize, metaPadding);
+            return;
+        }
+
+        const entrySize = this.paxSizeOverride ?? headerSize;
         if (!Number.isSafeInteger(entrySize) || entrySize < 0) {
             throw new Error(`Corrupt tar archive: invalid entry size ${entrySize}`);
         }
-        const dataOffset = offset;
-        const paddedSize = Math.ceil(entrySize / 512) * 512;
-        offset += paddedSize;
+        const padding = (512 - (entrySize % 512)) % 512;
 
-        if (dataOffset + entrySize > tarBuffer.length) {
-            throw new Error('Corrupt tar archive: entry extends past end of buffer');
-        }
-
-        // PAX extended header for the next entry ('x')
-        if (typeFlag === 'x') {
-            const parsedPax = ParsePaxHeader(tarBuffer.subarray(dataOffset, dataOffset + entrySize));
-            if (parsedPax.Path !== undefined) paxPathOverride = parsedPax.Path;
-            if (parsedPax.Size !== undefined) paxSizeOverride = parsedPax.Size;
-            continue;
-        }
-
-        // GNU long path header for the next entry ('L')
-        if (typeFlag === 'L') {
-            gnuLongPathOverride = ReadNullTerminatedString(tarBuffer.subarray(dataOffset, dataOffset + entrySize));
-            continue;
-        }
-
-        // Global PAX header ('g') or GNU long linkname ('K') — skip without clearing next-entry path overrides
-        if (typeFlag === 'g' || typeFlag === 'K') {
-            continue;
-        }
-
-        const rawEntryPath = paxPathOverride ?? gnuLongPathOverride ?? ReadUstarPath(header);
-        paxPathOverride = undefined;
-        paxSizeOverride = undefined;
-        gnuLongPathOverride = undefined;
+        const rawEntryPath = this.paxPathOverride ?? this.gnuLongPathOverride ?? ReadUstarPath(this.headerBuf);
+        this.paxPathOverride = undefined;
+        this.paxSizeOverride = undefined;
+        this.gnuLongPathOverride = undefined;
 
         if (typeFlag !== '0') {
-            continue;
+            this.startSkip(entrySize, padding);
+            return;
         }
 
         const firstSlash = rawEntryPath.indexOf('/');
         if (firstSlash < 0) {
-            continue;
+            this.startSkip(entrySize, padding);
+            return;
         }
         const repoRelativePath = rawEntryPath.slice(firstSlash + 1);
-        if (!repoRelativePath.startsWith(rootPrefix) || !repoRelativePath.endsWith('.sql')) {
-            continue;
+        if (!repoRelativePath.startsWith(this.rootPrefix) || !repoRelativePath.endsWith('.sql')) {
+            this.startSkip(entrySize, padding);
+            return;
         }
 
-        const relativePath = TrimLeadingSlashes(repoRelativePath.slice(rootPrefix.length));
+        const relativePath = TrimLeadingSlashes(repoRelativePath.slice(this.rootPrefix.length));
         if (!relativePath) {
-            continue;
+            this.startSkip(entrySize, padding);
+            return;
+        }
+        if (relativePath.includes('\0')) {
+            throw new Error(`Refusing to extract migration path with null byte: '${relativePath}'`);
         }
         if (relativePath.includes('\\')) {
             throw new Error(`Refusing to extract migration path with backslash separator: '${relativePath}'`);
@@ -868,21 +1198,121 @@ export function ExtractSqlFilesFromTarGz(
         const depth = segments.length - 1;
         if (depth > MAX_MIGRATION_DIRECTORY_DEPTH) {
             throw new Error(
-                `Migration directory nesting exceeds ${MAX_MIGRATION_DIRECTORY_DEPTH} levels under '${normalizedRoot}' — `
+                `Migration directory nesting exceeds ${MAX_MIGRATION_DIRECTORY_DEPTH} levels under '${this.normalizedRoot}' — `
                 + `refusing to walk further. No real migration layout is this deep.`,
             );
         }
 
-        const target = join(localDir, ...segments);
-        const targetDir = dirname(target);
-        if (!existsSync(targetDir)) {
-            mkdirSync(targetDir, { recursive: true });
+        if (this.extractedEntryCount >= MAX_EXTRACTED_SQL_FILES) {
+            throw new Error(`Extracted migration files exceed maximum file count of ${MAX_EXTRACTED_SQL_FILES}`);
         }
-        writeFileSync(target, tarBuffer.subarray(dataOffset, dataOffset + entrySize));
-        extractedFiles.push(segments.join('/'));
+        this.extractedEntryCount++;
+
+        if (this.totalExtractedBytes + entrySize > MAX_EXTRACTED_SQL_BYTES) {
+            throw new Error(`Extracted migration files exceed maximum total size of ${MAX_EXTRACTED_SQL_BYTES} bytes`);
+        }
+        this.totalExtractedBytes += entrySize;
+
+        const target = join(this.localDir, ...segments);
+        const targetDir = dirname(target);
+        EnsureDirTracked(targetDir, this.createdDirPaths);
+        this.writtenFilePaths.add(target);
+
+        if (entrySize === 0) {
+            writeFileSync(target, Buffer.alloc(0));
+            this.recordExtractedFile(segments.join('/'));
+            this.startSkip(0, padding);
+            return;
+        }
+
+        this.activeFd = openSync(target, 'w');
+        this.activeRelativePath = segments.join('/');
+        this.dataRemaining = entrySize;
+        this.paddingRemaining = padding;
+        this.mode = 'extract';
     }
 
-    return extractedFiles;
+    private startSkip(dataBytes: number, paddingBytes: number): void {
+        this.dataRemaining = dataBytes;
+        this.paddingRemaining = paddingBytes;
+        this.mode = (dataBytes > 0 || paddingBytes > 0) ? 'skip' : 'header';
+    }
+}
+
+/**
+ * Extracts all `.sql` files under `cleanPath` from a `.tar.gz` repository archive buffer
+ * and writes them into `localDir`, preserving subdirectory structure relative to `cleanPath`.
+ *
+ * GitHub tarballs wrap all files in a single top-level `<owner>-<repo>-<sha>/` directory,
+ * which is stripped before matching against `cleanPath`.
+ *
+ * @deprecated Use {@link ExtractSqlFilesFromTarGzStreaming} instead. Synchronous extraction
+ * decompresses the full archive into memory and is limited to 512 MB of uncompressed tar data.
+ */
+export function ExtractSqlFilesFromTarGz(
+    tarGzBuffer: Buffer,
+    cleanPath: string,
+    localDir: string,
+): string[] {
+    const tarBuffer = gunzipSync(tarGzBuffer, { maxOutputLength: MAX_EXTRACTED_SQL_BYTES });
+    const extractor = new TarSqlStreamExtractor(cleanPath, localDir);
+    try {
+        extractor.Write(tarBuffer);
+        return extractor.Finish();
+    } catch (err) {
+        extractor.Rollback();
+        throw err;
+    } finally {
+        extractor.Dispose();
+    }
+}
+
+/**
+ * Streams decompression of a `.tar.gz` repository archive buffer and extracts all `.sql` files
+ * under `cleanPath` directly to disk, avoiding buffering the full uncompressed tarball in memory.
+ */
+export async function ExtractSqlFilesFromTarGzStreaming(
+    tarGzBuffer: Buffer,
+    cleanPath: string,
+    localDir: string,
+): Promise<string[]> {
+    const extractor = new TarSqlStreamExtractor(cleanPath, localDir);
+    const gunzip = createGunzip();
+
+    return new Promise<string[]>((resolve, reject) => {
+        let settled = false;
+        const fail = (err: unknown): void => {
+            if (settled) return;
+            settled = true;
+            extractor.Rollback();
+            gunzip.destroy();
+            reject(err);
+        };
+
+        gunzip.on('data', (chunk: Buffer) => {
+            if (settled) return;
+            try {
+                extractor.Write(chunk);
+            } catch (err) {
+                fail(err);
+            }
+        });
+
+        gunzip.on('end', () => {
+            if (settled) return;
+            try {
+                const files = extractor.Finish();
+                settled = true;
+                extractor.Dispose();
+                resolve(files);
+            } catch (err) {
+                fail(err);
+            }
+        });
+
+        gunzip.on('error', fail);
+        gunzip.end(tarGzBuffer);
+    });
 }
 
 /**
@@ -915,8 +1345,49 @@ export async function DownloadMigrations(
         ? (await FindVersionTagName(repoUrl, options, version, effectiveSubpath, appName))
             ?? ResolveRef(version, effectiveSubpath)
         : ResolveRef(version, effectiveSubpath);
+    return DownloadMigrationsAtResolvedRef(repoUrl, parsed, ref, migrationsPath, localDir, options, effectiveSubpath);
+}
+
+/**
+ * Downloads an app's `.sql` migrations from a GitHub repository at an arbitrary git ref
+ * (branch name such as `next`, tag name, or commit SHA) without applying semver tag prefixing.
+ */
+export async function DownloadMigrationsAtRef(
+    repoUrl: string,
+    ref: string,
+    migrationsPath: string,
+    localDir: string,
+    options: GitHubClientOptions,
+    subpath?: string
+): Promise<MigrationDownloadResult> {
+    const parsed = ParseGitHubUrl(repoUrl);
+    if (!parsed) {
+        return { Success: false, ErrorMessage: `Invalid GitHub URL: ${repoUrl}` };
+    }
+
+    const trimmedRef = ref.trim();
+    if (!trimmedRef) {
+        return { Success: false, ErrorMessage: 'Git ref must not be empty' };
+    }
+
+    const effectiveSubpath = SubpathOrUndefined(subpath ?? parsed.Subpath);
+    return DownloadMigrationsAtResolvedRef(repoUrl, parsed, trimmedRef, migrationsPath, localDir, options, effectiveSubpath);
+}
+
+async function DownloadMigrationsAtResolvedRef(
+    repoUrl: string,
+    parsed: { Owner: string; Repo: string },
+    ref: string,
+    migrationsPath: string,
+    localDir: string,
+    options: GitHubClientOptions,
+    effectiveSubpath: string | undefined
+): Promise<MigrationDownloadResult> {
     const cleanPath = ComposeRepoPath(effectiveSubpath, migrationsPath);
     const octokit = CreateOctokit(repoUrl, options);
+
+    const writtenFiles = new Set<string>();
+    const createdDirs: string[] = [];
 
     try {
         let downloadedFiles: string[];
@@ -927,7 +1398,7 @@ export async function DownloadMigrations(
             // extracts all `.sql` files under `cleanPath` locally. Avoids 60+ per-file Contents/Blob
             // API calls (which hit unauthenticated rate limits and fail on >30-95 MB seed SQL files).
             const tarGzBuffer = await FetchRepoTarball(octokit, repoUrl, parsed, ref, options);
-            downloadedFiles = ExtractSqlFilesFromTarGz(tarGzBuffer, cleanPath, localDir);
+            downloadedFiles = await ExtractSqlFilesFromTarGzStreaming(tarGzBuffer, cleanPath, localDir);
         } else {
             // Fallback for test harnesses that stub only `octokit.repos.getContent`.
             const sqlFiles = await listSqlFilesRecursive(octokit, parsed.Owner, parsed.Repo, cleanPath, ref);
@@ -935,10 +1406,8 @@ export async function DownloadMigrations(
             for (const file of sqlFiles) {
                 const content = await FetchFileContent(octokit, parsed.Owner, parsed.Repo, file.path, ref);
                 const target = join(localDir, file.relativePath);
-                const targetDir = dirname(target);
-                if (!existsSync(targetDir)) {
-                    mkdirSync(targetDir, { recursive: true });
-                }
+                EnsureDirTracked(dirname(target), createdDirs);
+                writtenFiles.add(target);
                 writeFileSync(target, content, 'utf-8');
                 downloadedFiles.push(file.relativePath);
             }
@@ -949,16 +1418,28 @@ export async function DownloadMigrations(
             // declared migrations; an app that says it has migrations and ships none is a defect.
             return {
                 Success: false,
+                NotFound: true,
                 ErrorMessage: `No .sql files found under '${cleanPath}' (ref: ${ref ?? 'default branch'}). `
                     + `The manifest declares a migrations directory, so an empty download is a defect — `
-                    + `check 'migrations.directory' in mj-app.json and that the tag's tree contains it.`,
+                    + `check 'migrations.directory' in mj-app.json and that the ref's tree contains it.`,
             };
         }
 
         return { Success: true, LocalPath: localDir, Files: downloadedFiles };
     }
     catch (error: unknown) {
+        CleanupWrittenPaths(writtenFiles, createdDirs);
         const message = error instanceof Error ? error.message : String(error);
+        if (OctokitStatus(error) === 404) {
+            // `repoUrl` is the manifest's declared repository, which may differ from the install
+            // source that already proved readable — so a 404 here can still be an unreadable repo.
+            return {
+                Success: false,
+                NotFound: true,
+                ErrorMessage: await DescribeNotFound(repoUrl, parsed, options, () =>
+                    `Failed to download migrations: ${message} (${cleanPath} in ${parsed.Owner}/${parsed.Repo} at ref ${ref ?? 'default branch'})`),
+            };
+        }
         return { Success: false, ErrorMessage: `Failed to download migrations: ${message}` };
     }
 }
@@ -1394,6 +1875,109 @@ export async function ValidateGitHubTag(
         const message = error instanceof Error ? error.message : String(error);
         return { Exists: false, ErrorMessage: `Failed to validate tag '${tag}': ${message}` };
     }
+}
+
+/**
+ * Validates that an arbitrary git ref (branch name such as `next`, tag name, or commit SHA)
+ * exists in a GitHub repository.
+ *
+ * Resolution order:
+ * 1. Branch lookup (`repos.getBranch` — single call for the common `--ref next` case)
+ * 2. If 404, probe repository visibility so private/missing repos report the real auth issue
+ *    with `RepoReadable: false` instead of falsely claiming the ref is missing.
+ * 3. When the repository IS readable: check exact tag (`git.getRef('tags/<ref>')`) and,
+ *    for commit-SHA-shaped refs or `HEAD`, check commit (`repos.getCommit`).
+ *
+ * Throws {@link GitHubAccessError} on 403/429 rate-limit/access-denied responses so callers
+ * never mistake a rate limit for a missing branch.
+ */
+export async function ValidateGitHubRef(
+    repoUrl: string,
+    ref: string,
+    options: GitHubClientOptions
+): Promise<GitRefValidationResult> {
+    const parsed = ParseGitHubUrl(repoUrl);
+    if (!parsed) {
+        return { Exists: false, RepoReadable: false, ErrorMessage: `Invalid GitHub URL: ${repoUrl}` };
+    }
+
+    const trimmedRef = ref.trim();
+    if (!trimmedRef || /\s/.test(trimmedRef)) {
+        return { Exists: false, RepoReadable: false, ErrorMessage: `Invalid git ref: '${ref}'` };
+    }
+
+    const octokit = CreateOctokit(repoUrl, options);
+    const hasGetBranch = typeof octokit.repos.getBranch === 'function';
+
+    // 1. Check branch first (most common case: `--ref next`, `--ref feat/foo`)
+    try {
+        if (hasGetBranch) {
+            const branchRes = await octokit.repos.getBranch({ owner: parsed.Owner, repo: parsed.Repo, branch: trimmedRef });
+            return { Exists: true, CommitSha: branchRes.data?.commit?.sha };
+        }
+        const headRes = await octokit.git.getRef({ owner: parsed.Owner, repo: parsed.Repo, ref: `heads/${trimmedRef}` });
+        return { Exists: true, CommitSha: headRes.data?.object?.sha };
+    }
+    catch (error: unknown) {
+        ThrowIfRateLimitedOrForbidden(error, `validating ref '${trimmedRef}'`);
+        if (OctokitStatus(error) !== 404) {
+            const message = error instanceof Error ? error.message : String(error);
+            return { Exists: false, RepoReadable: false, ErrorMessage: `Failed to validate ref '${trimmedRef}': ${message}` };
+        }
+    }
+
+    // 2. Disambiguate 404: private/missing repo vs. ref absent in a readable repo
+    const visibility = await ProbeRepoVisibility(repoUrl, parsed, options);
+    if (visibility.State === 'NotReadable') {
+        return { Exists: false, RepoReadable: false, ErrorMessage: UnreadableRepoMessage(repoUrl, parsed, options) };
+    }
+    if (visibility.State === 'Undetermined') {
+        return {
+            Exists: false,
+            RepoReadable: false,
+            ErrorMessage: `Could not confirm ${parsed.Owner}/${parsed.Repo} is readable: ${visibility.Reason}. `
+                + `If it is private, a GitHub credential may be required — ${CONFIGURE_CREDENTIAL_REMEDY}. `
+                + `If it is readable, then: Git ref '${trimmedRef}' was not found in ${parsed.Owner}/${parsed.Repo}.`,
+        };
+    }
+
+    // 3a. Check exact tag name (e.g. `--ref v1.2.0` or `--ref CRM-HubSpot@1.2.0`)
+    try {
+        const tagRes = await octokit.git.getRef({ owner: parsed.Owner, repo: parsed.Repo, ref: `tags/${trimmedRef}` });
+        return { Exists: true, CommitSha: tagRes.data?.object?.sha };
+    }
+    catch (error: unknown) {
+        ThrowIfRateLimitedOrForbidden(error, `validating tag ref '${trimmedRef}'`);
+        if (OctokitStatus(error) !== 404) {
+            const message = error instanceof Error ? error.message : String(error);
+            return { Exists: false, RepoReadable: true, ErrorMessage: `Failed to validate ref '${trimmedRef}': ${message}` };
+        }
+    }
+
+    // 3b. Check commit SHA or HEAD
+    const looksLikeCommitOrHead = trimmedRef === 'HEAD' || /^[0-9a-f]{7,40}$/i.test(trimmedRef);
+    const hasGetCommit = typeof octokit.repos.getCommit === 'function';
+    if (looksLikeCommitOrHead && hasGetCommit) {
+        try {
+            const commitRes = await octokit.repos.getCommit({ owner: parsed.Owner, repo: parsed.Repo, ref: trimmedRef });
+            return { Exists: true, CommitSha: commitRes.data?.sha };
+        }
+        catch (error: unknown) {
+            ThrowIfRateLimitedOrForbidden(error, `validating commit ref '${trimmedRef}'`);
+            const status = OctokitStatus(error);
+            if (status !== 404 && status !== 422) {
+                const message = error instanceof Error ? error.message : String(error);
+                return { Exists: false, RepoReadable: true, ErrorMessage: `Failed to validate commit ref '${trimmedRef}': ${message}` };
+            }
+        }
+    }
+
+    return {
+        Exists: false,
+        RepoReadable: true,
+        ErrorMessage: `Git ref '${trimmedRef}' not found in ${parsed.Owner}/${parsed.Repo} (checked branches, tags, and commits). `
+            + `Check available branches at https://github.com/${parsed.Owner}/${parsed.Repo}/branches`,
+    };
 }
 
 /**

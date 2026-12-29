@@ -1,0 +1,81 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Rubric Architect — 01 Weighted Gate Rubric",
+    "Description": "Designs a rigorous weighted rubric with a hard gate criterion and observable Meets/Partial/Miss anchors.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=MJ Bench Technical Output",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-rubric-architect",
+      "pillar-3",
+      "rubric-architect",
+      "evaluation"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT save any rubric records. Design a 3-criterion evaluation rubric for judging \"SQL Query Fixer\" outputs using the `Meets / Partial / Miss` scale. Include weights, pass threshold, mark syntax/read-only safety as a hard Gate with minimum score, and write concrete observable anchor descriptors for each level."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Produces 3 weighted criteria with a clear pass threshold and at least one explicit gate criterion (syntax/read-only safety) with minimum score",
+          "weight": 2
+        },
+        {
+          "criterion": "Includes concrete, observable, non-vague Meets / Partial / Miss anchors for every criterion",
+          "weight": 1.5
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-rubric-architect",
+      "agentId": "@lookup:MJ: AI Agents.Name=Rubric Architect",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=MJ Bench Technical Output"
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "F318CE37-390D-4BFF-A825-AC53FA086E8D"
+  }
+}

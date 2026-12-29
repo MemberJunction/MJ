@@ -1,0 +1,1647 @@
+import { CommonModule } from '@angular/common';
+import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { TestBed } from '@angular/core/testing';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BaseEntity, IMetadataProvider, IRunViewProvider, Metadata, RunView, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
+import {
+  ArtifactMetadataEngine,
+  ArtifactPermissionEngine,
+  MJArtifactEntity,
+  MJArtifactTypeEntity,
+  MJArtifactVersionEntity,
+  MJCollectionArtifactEntity,
+  MJCollectionEntity,
+  UserInfoEngine,
+} from '@memberjunction/core-entities';
+import { clearOverlayContainers, overlayQuery } from '@memberjunction/ng-test-utils';
+import { ArtifactIconService, ArtifactsModule, ArtifactViewerPanelComponent } from '@memberjunction/ng-artifacts';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
+import { MJButtonDirective, MJConfirmService } from '@memberjunction/ng-ui-components';
+import { LibraryWorkspaceComponent } from './library-workspace.component';
+import { LibraryFullViewComponent } from './library-full-view.component';
+import { LibraryCreationService } from '../../services/library-creation.service';
+import type { LibraryItemSummary } from './library.models';
+
+@Component({
+  standalone: false,
+  selector: 'mj-empty-state',
+  template: `
+    <div class="stub-empty-state" [attr.data-title]="Title">
+      <span class="stub-empty-title">{{ Title }}</span>
+      <span class="stub-empty-message">{{ Message }}</span>
+    </div>
+  `,
+})
+class StubEmptyStateComponent {
+  @Input() public Variant = '';
+  @Input() public Icon = '';
+  @Input() public Title = '';
+  @Input() public Message = '';
+  @Input() public ActionText = '';
+  @Input() public ActionIcon = '';
+  @Output() public Action = new EventEmitter<void>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-loading',
+  template: '<div class="stub-loading">{{ text }}</div>',
+})
+class StubLoadingComponent {
+  @Input() public text = '';
+  @Input() public size = '';
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-page-layout',
+  template: '<div class="stub-page-layout"><ng-content></ng-content></div>',
+})
+class StubPageLayoutComponent {}
+
+@Component({
+  standalone: false,
+  selector: 'mj-page-header',
+  template: '<div class="stub-page-header"><ng-content></ng-content></div>',
+})
+class StubPageHeaderComponent {
+  @Input() public Title = '';
+  @Input() public Icon = '';
+  @Input() public Subtitle = '';
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-page-body',
+  template: '<div class="stub-page-body"><ng-content></ng-content></div>',
+})
+class StubPageBodyComponent {
+  @Input() public Padding = false;
+  @Input() public Flex = false;
+  @Input() public Direction = 'row';
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-stat-badge',
+  template: '<span class="stub-stat-badge">{{ Count }} {{ Label }}</span>',
+})
+class StubStatBadgeComponent {
+  @Input() public Count = 0;
+  @Input() public Label = '';
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-page-search',
+  template: '<div class="stub-page-search"></div>',
+})
+class StubPageSearchComponent {
+  @Input() public AriaLabel = '';
+  @Input() public Placeholder = '';
+  @Input() public Value = '';
+  @Output() public ValueChange = new EventEmitter<string>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-filter-popover',
+  template: '<div class="stub-filter-popover"><ng-content></ng-content></div>',
+})
+class StubFilterPopoverComponent {
+  @Input() public Label = '';
+  @Input() public ActiveCount = 0;
+  @Output() public Cleared = new EventEmitter<void>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-filter-panel',
+  template: '<div class="stub-filter-panel"></div>',
+})
+class StubFilterPanelComponent {
+  @Input() public Fields: object[] = [];
+  @Input() public Values: Record<string, string | number | boolean | null> = {};
+  @Output() public ValuesChange = new EventEmitter<Record<string, string | number | boolean | null>>();
+  @Output() public Reset = new EventEmitter<void>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-refresh-button',
+  template: '<button type="button" class="stub-refresh-btn"></button>',
+})
+class StubRefreshButtonComponent {
+  @Input() public Loading = false;
+  @Output() public Clicked = new EventEmitter<void>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-artifact-type-plugin-viewer',
+  template: '<div class="stub-plugin-viewer"></div>',
+})
+class StubArtifactTypePluginViewerComponent {
+  @Input() public artifactVersion: object | null = null;
+  @Input() public ArtifactTypeName = '';
+  @Input() public DriverClass?: string;
+  @Input() public PreVerifiedFrozenSnapshots: object | null = null;
+  @Input() public GuestSnapshotMode = false;
+  @Input() public readonly = true;
+  @Input() public height = '100%';
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-artifact-viewer-panel',
+  template: '<div class="stub-viewer-panel"><ng-content></ng-content></div>',
+})
+class StubArtifactViewerPanelComponent {
+  @Input() public artifactId: string | null = null;
+  @Input() public VersionNumber: number | null | undefined;
+  @Input() public CurrentUser: object | null = null;
+  @Input() public EnvironmentId = '';
+  @Input() public ViewContext: string | null = null;
+  @Input() public ContextCollectionId?: string;
+  @Input() public canEdit = false;
+  @Input() public canShare = false;
+  @Input() public ShowSaveToCollection = false;
+  @Input() public HasConnectedDriveLink = false;
+  @Input() public ShowDriveExport = false;
+  @Input() public Provider: IMetadataProvider | null = null;
+  @Output() public ExportToDriveRequested = new EventEmitter<number>();
+  @Input() public IsMaximized = false;
+  @Input() public ShowMaximizeButton = false;
+  @Input() public ShowCloseButton = false;
+  @Input() public RefreshTrigger: object | null = null;
+  @Output() public Closed = new EventEmitter<void>();
+  @Output() public MaximizeToggled = new EventEmitter<void>();
+  @Output() public ShareRequested = new EventEmitter<object>();
+  @Output() public SaveToCollectionRequested = new EventEmitter<object>();
+  @Output() public OpenEntityRecord = new EventEmitter<object>();
+  @Output() public NavigateToLink = new EventEmitter<object>();
+  @Output() public navigationRequest = new EventEmitter<object>();
+  @Output() public VersionSaved = new EventEmitter<object>();
+  @Output() public ConnectedDriveSyncRequested = new EventEmitter<object>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-library-remote-drive-pane',
+  template: '<div class="stub-remote-drive-pane"></div>',
+})
+class StubRemoteDrivePaneComponent {
+  @Input() public Account: object | null = null;
+  @Input() public CurrentPrefix = '';
+  @Input() public CurrentUser: object | null = null;
+  @Input() public EnvironmentId = '';
+  @Input() public Collections: object[] = [];
+  @Input() public ShowBackButton = false;
+  @Input() public StorageClientOverride: object | null = null;
+  @Output() public PrefixChange = new EventEmitter<string>();
+  @Output() public ArtifactConverted = new EventEmitter<object>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-library-create-dialog',
+  template: '',
+})
+class StubLibraryCreateDialogComponent {
+  @Input() public Provider: IMetadataProvider | null = null;
+  @Input() public IsOpen = false;
+  @Input() public InitialTab: string | null = null;
+  @Input() public InitialStarterKind: string | null = null;
+  @Input() public DefaultCollectionId: string | null = null;
+  @Input() public Collections: object[] = [];
+  @Input() public AvailableItems: object[] = [];
+  @Input() public DefaultSelectedArtifactIds: string[] = [];
+  @Input() public EnvironmentId = '';
+  @Input() public CurrentUser: object | null = null;
+  @Output() public Created = new EventEmitter<object>();
+  @Output() public Synthesized = new EventEmitter<object>();
+  @Output() public Cancelled = new EventEmitter<void>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-library-export-drive-dialog',
+  template: '',
+})
+class StubLibraryExportDriveDialogComponent {
+  @Input() public IsOpen = false;
+  @Input() public Item: object | null = null;
+  @Input() public VersionNumber: number | null | undefined;
+  @Input() public Drives: object[] = [];
+  @Input() public CurrentUser: object | null = null;
+  @Input() public StorageClientOverride: object | null = null;
+  @Output() public Published = new EventEmitter<void>();
+  @Output() public Cancelled = new EventEmitter<void>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-collection-form-modal',
+  template: '',
+})
+class StubCollectionFormModalComponent {
+  @Input() public isOpen = false;
+  @Input() public collection: object | null = null;
+  @Input() public parentCollection: object | null = null;
+  @Input() public environmentId = '';
+  @Input() public currentUser: object | null = null;
+  @Output() public saved = new EventEmitter<object>();
+  @Output() public cancelled = new EventEmitter<void>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-collection-share-modal',
+  template: '',
+})
+class StubCollectionShareModalComponent {
+  @Input() public isOpen = false;
+  @Input() public collection: object | null = null;
+  @Input() public currentUser: object | null = null;
+  @Input() public currentUserPermissions: object | null = null;
+  @Output() public saved = new EventEmitter<void>();
+  @Output() public cancelled = new EventEmitter<void>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-artifact-share-modal',
+  template: '',
+})
+class StubArtifactShareModalComponent {
+  @Input() public isOpen = false;
+  @Input() public artifact: object | null = null;
+  @Input() public currentUser: object | null = null;
+  @Input() public Provider: IMetadataProvider | null = null;
+  @Output() public saved = new EventEmitter<void>();
+  @Output() public cancelled = new EventEmitter<void>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-artifact-collection-picker-modal',
+  template: '',
+})
+class StubArtifactCollectionPickerModalComponent {
+  @Input() public isOpen = false;
+  @Input() public artifactVersionId: string | null = null;
+  @Input() public artifactName = '';
+  @Input() public artifactVersionNumber: number | null = null;
+  @Input() public excludeCollectionIds: string[] = [];
+  @Input() public environmentId = '';
+  @Input() public currentUser: object | null = null;
+  @Output() public completed = new EventEmitter<void>();
+  @Output() public cancelled = new EventEmitter<void>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'as-split',
+  template: '<div class="stub-split"><ng-content></ng-content></div>',
+})
+class StubSplitComponent {
+  @Input() public direction = 'horizontal';
+  @Input() public unit = 'percent';
+}
+
+@Component({
+  standalone: false,
+  selector: 'as-split-area',
+  template: '<div class="stub-split-area"><ng-content></ng-content></div>',
+})
+class StubSplitAreaComponent {
+  @Input() public size = 50;
+  @Input() public minSize = 10;
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-artifact-transfer-dialog',
+  template: '',
+})
+class StubArtifactTransferDialogComponent {
+  @Input() Open = false;
+  @Input() Title = '';
+  @Input() Mode = 'import';
+  @Input() TargetCollectionID: string | null = null;
+  @Input() TargetCollectionName: string | null = null;
+  @Input() ExportScope = 'library';
+  @Output() TransferCompleted = new EventEmitter<unknown>();
+  @Output() Closed = new EventEmitter<void>();
+}
+
+const LIBRARY_WORKSPACE_STUB_DECLARATIONS = [
+  StubEmptyStateComponent,
+  StubLoadingComponent,
+  StubPageLayoutComponent,
+  StubPageHeaderComponent,
+  StubPageBodyComponent,
+  StubStatBadgeComponent,
+  StubPageSearchComponent,
+  StubFilterPopoverComponent,
+  StubFilterPanelComponent,
+  StubRefreshButtonComponent,
+  StubArtifactTypePluginViewerComponent,
+  StubArtifactViewerPanelComponent,
+  StubRemoteDrivePaneComponent,
+  StubLibraryCreateDialogComponent,
+  StubLibraryExportDriveDialogComponent,
+  StubCollectionFormModalComponent,
+  StubCollectionShareModalComponent,
+  StubArtifactShareModalComponent,
+  StubArtifactCollectionPickerModalComponent,
+  StubArtifactTransferDialogComponent,
+  StubSplitComponent,
+  StubSplitAreaComponent,
+];
+
+const TEST_USER = {
+  ID: '11111111-1111-4111-8111-111111111111',
+  Name: 'Amith',
+  Email: 'amith@example.com',
+} as UserInfo;
+
+async function flushAsync(): Promise<void> {
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve();
+  }
+  await new Promise((r) => setTimeout(r, 15));
+}
+
+function createWorkspaceProvider(overrides?: {
+  artifacts?: Array<Partial<MJArtifactEntity>>;
+  versions?: Array<Record<string, string | number | boolean | Date | null>>;
+  collections?: Array<Partial<MJCollectionEntity>>;
+  links?: Array<Record<string, string | number | boolean | Date | null>>;
+  deletedIds?: string[];
+  loadedArtifact?: Partial<MJArtifactEntity> | null;
+}): Partial<IMetadataProvider> & Pick<IMetadataProvider, 'Entities' | 'EntityByName' | 'EntityByID'> & Pick<IRunViewProvider, 'RunView' | 'RunViews'> {
+  return {
+    CurrentUser: TEST_USER,
+    Entities: [],
+    EntityByName: vi.fn(() => undefined),
+    EntityByID: vi.fn(() => undefined),
+    RunView: <T>(params: RunViewParams, user?: UserInfo): Promise<RunViewResult<T>> =>
+      RunView.FromMetadataProvider(Metadata.Provider).RunView<T>(params, user),
+    RunViews: <T>(paramsList: RunViewParams[], user?: UserInfo): Promise<RunViewResult<T>[]> =>
+      Promise.all(paramsList.map((p) => RunView.FromMetadataProvider(Metadata.Provider).RunView<T>(p, user))),
+    GetEntityObject: vi.fn(async <T>(entityName: string) => {
+      if (entityName === 'MJ: Artifacts') {
+        const rec = {
+          ID: overrides?.loadedArtifact?.ID ?? '',
+          Name: overrides?.loadedArtifact?.Name ?? 'Hydrated Off-Page Doc',
+          Description: overrides?.loadedArtifact?.Description ?? '',
+          TypeID: overrides?.loadedArtifact?.TypeID ?? '',
+          Type: overrides?.loadedArtifact?.Type ?? 'Markdown Document',
+          UserID: overrides?.loadedArtifact?.UserID ?? TEST_USER.ID,
+          EnvironmentID: 'env-1',
+          __mj_UpdatedAt: new Date('2026-11-15T12:00:00Z'),
+          Load: vi.fn(async (id: string) => Boolean(overrides?.loadedArtifact && overrides.loadedArtifact.ID === id)),
+        } as Partial<MJArtifactEntity> as MJArtifactEntity;
+        return rec as BaseEntity as T;
+      }
+      if (entityName === 'MJ: Collection Artifacts') {
+        const link = {
+          ID: '',
+          Load: vi.fn(async (id: string) => {
+            link.ID = id;
+            return true;
+          }),
+          Delete: vi.fn(async () => {
+            if (link.ID) {
+              overrides?.deletedIds?.push(link.ID);
+            }
+            return true;
+          }),
+        } as Partial<MJCollectionArtifactEntity> as MJCollectionArtifactEntity;
+        return link as BaseEntity as T;
+      }
+      return {
+        Load: vi.fn(async () => false),
+        Save: vi.fn(async () => true),
+        Delete: vi.fn(async () => true),
+      } as Partial<BaseEntity> as BaseEntity as T;
+    }),
+  };
+}
+
+describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function setupTestBed(confirmMock = vi.fn().mockResolvedValue(true), realPanel = false) {
+    const declarations = LIBRARY_WORKSPACE_STUB_DECLARATIONS.filter(stub => !realPanel ||
+      (stub !== StubArtifactViewerPanelComponent && stub !== StubArtifactTypePluginViewerComponent &&
+       stub !== StubArtifactTransferDialogComponent));
+    TestBed.configureTestingModule({
+      imports: [CommonModule, FormsModule, MJButtonDirective, ...(realPanel ? [ArtifactsModule] : [])],
+      declarations: [LibraryWorkspaceComponent, ...declarations],
+      providers: [
+        {
+          provide: ArtifactIconService,
+          useValue: {
+            GetIcon: () => 'fa-solid fa-file-lines',
+            GetArtifactIcon: () => 'fa-solid fa-file-lines',
+          },
+        },
+        {
+          provide: MJNotificationService,
+          useValue: { CreateSimpleNotification: vi.fn() },
+        },
+        {
+          provide: MJConfirmService,
+          useValue: { ConfirmDelete: confirmMock },
+        },
+        {
+          provide: LibraryCreationService,
+          useValue: {},
+        },
+      ],
+    });
+  }
+
+  it('opens Library workflows from the real viewer and suppresses Analyze in both layouts', () => {
+    vi.spyOn(LibraryWorkspaceComponent.prototype, 'ngOnInit').mockImplementation(() => undefined);
+    vi.spyOn(ArtifactViewerPanelComponent.prototype, 'ngOnInit').mockResolvedValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed(undefined, true);
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = createWorkspaceProvider() as IMetadataProvider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    comp.IsLoading = false;
+    comp.ActiveArtifactId = 'budget';
+    comp.IsFullCanvasOpen = true;
+    const item = {
+      Id: 'budget', CanShare: true, CanEdit: false, LatestVersionId: 'latest',
+      ArtifactEntity: { ID: 'budget', Name: 'Budget' },
+    } as LibraryItemSummary;
+    vi.spyOn(comp, 'ActiveItem', 'get').mockReturnValue(item);
+    const root: HTMLElement = fixture.nativeElement;
+    const openMenu = () => {
+      fixture.detectChanges();
+      root.querySelector<HTMLButtonElement>('[data-testid="panel-more-actions-btn"]')!.click();
+      fixture.detectChanges();
+      expect(overlayQuery('.analyze-btn')).toBeNull();
+      expect(overlayQuery('.save-to-collection-btn')).not.toBeNull();
+      expect(overlayQuery('.share-btn')).not.toBeNull();
+    };
+    try {
+      openMenu();
+      (overlayQuery('.save-to-collection-btn') as HTMLElement).click();
+      expect(comp.IsSaveToCollectionOpen).toBe(true);
+      expect(comp.SaveToCollectionArtifact).toBe(item);
+      comp.IsSaveToCollectionOpen = false;
+      root.querySelector<HTMLButtonElement>('[data-testid="full-canvas-split-btn"]')!.click();
+      openMenu();
+      (overlayQuery('.share-btn') as HTMLElement).click();
+      expect(comp.IsArtifactShareOpen).toBe(true);
+      expect(comp.SharingArtifactEntity).toBe(item.ArtifactEntity);
+    } finally {
+      clearOverlayContainers();
+    }
+  });
+
+  it('projects full-canvas navigation into one viewer and switches to a container-sized split pane', () => {
+    vi.spyOn(LibraryWorkspaceComponent.prototype, 'ngOnInit').mockImplementation(() => undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed();
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = createWorkspaceProvider() as IMetadataProvider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    comp.IsLoading = false;
+    comp.ActiveArtifactId = 'budget';
+    comp.IsFullCanvasOpen = true;
+    fixture.detectChanges();
+    const root: HTMLElement = fixture.nativeElement;
+    expect(root.querySelector('.stub-viewer-panel [data-testid="full-canvas-back-btn"]')).not.toBeNull();
+    const split = root.querySelector<HTMLButtonElement>('.stub-viewer-panel [data-testid="full-canvas-split-btn"]');
+    split?.click();
+    fixture.detectChanges();
+    expect(root.querySelector('.split-studio-viewer-host .stub-viewer-panel')).not.toBeNull();
+    expect(root.querySelector('.split-studio-utility-bar')).toBeNull();
+    const styles = Array.from(document.querySelectorAll('style'), el => el.textContent).join('');
+    expect(styles).toMatch(/\.split-studio-viewer-host[^{}]*\{[^}]*container-type:\s*inline-size;[^}]*container-name:\s*mj-artifact-host/);
+  });
+
+  it('syncs collectionId in Hub mode, treats version=latest as undefined, and renders expired/revoked guest error banner', async () => {
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    vi.spyOn(ArtifactMetadataEngine.Instance, 'ArtifactTypes', 'get').mockReturnValue([]);
+
+    const colId = 'col-hub-42';
+    vi.spyOn(RunView.prototype, 'RunView').mockImplementation(
+      async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+        if (params.EntityName === 'MJ: Collections') {
+          return {
+            Success: true,
+            Results: [{ ID: colId, Name: 'Product Specs', OwnerID: TEST_USER.ID, ParentID: null }] as T[],
+            RowCount: 1,
+            TotalRowCount: 1,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        }
+        return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+      },
+    );
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(
+      async function <T>(this: RunView, paramsList: RunViewParams[], user?: UserInfo): Promise<RunViewResult<T>[]> {
+        return Promise.all(paramsList.map((p) => this.RunView<T>(p, user)));
+      },
+    );
+
+    setupTestBed();
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    const emittedStates: Array<{ Mode: string; CollectionId: string | null; ActiveVersionNumber: number | null }> = [];
+    comp.StateChange.subscribe((s) => emittedStates.push(s));
+    comp.Provider = createWorkspaceProvider() as IMetadataProvider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    comp.InitialMode = 'hub';
+
+    fixture.detectChanges();
+    await flushAsync();
+    fixture.detectChanges();
+
+    // 1. Hub mode preserves collectionId and treats version='latest' as undefined
+    comp.ApplyExternalRouteState({ mode: 'hub', collectionId: colId, version: 'latest' });
+    expect(comp.SurfaceMode).toBe('hub');
+    expect(comp.SelectedCollectionId).toBe(colId);
+    expect(comp.ActiveVersionNumber).toBeUndefined();
+    expect(emittedStates.at(-1)?.CollectionId).toBe(colId);
+  });
+
+  it('hydrates off-page ?artifactId= permissions cleanly so owners keep CanEdit/CanShare and resolves v1 collection link on v2+ removal', async () => {
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    vi.spyOn(ArtifactMetadataEngine.Instance, 'ArtifactTypes', 'get').mockReturnValue([]);
+
+    const offPageArtId = 'art-offpage-99';
+    const v1Id = 'ver-old-1';
+    const v2Id = 'ver-new-2';
+    const linkRowId = 'col-art-link-1';
+    const colId = 'col-target-1';
+    const deletedIds: string[] = [];
+
+    vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+      ArtifactID: offPageArtId,
+      CanRead: true,
+      CanEdit: true,
+      CanDelete: true,
+      CanShare: true,
+      Source: 'Owner',
+      Reason: 'Artifact owner',
+    });
+
+    vi.spyOn(RunView.prototype, 'RunView').mockImplementation(
+      async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+        if (params.EntityName === 'MJ: Artifact Versions') {
+          return {
+            Success: true,
+            Results: [
+              {
+                ID: v2Id,
+                ArtifactID: offPageArtId,
+                VersionNumber: 2,
+                Name: 'Off-page Doc v2',
+                ContentMode: 'Text',
+              },
+              {
+                ID: v1Id,
+                ArtifactID: offPageArtId,
+                VersionNumber: 1,
+                Name: 'Off-page Doc v1',
+                ContentMode: 'Text',
+              },
+            ] as T[],
+            RowCount: 2,
+            TotalRowCount: 2,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        }
+        if (params.EntityName === 'MJ: Collection Artifacts') {
+          return {
+            Success: true,
+            Results: [{ ID: linkRowId, CollectionID: colId, ArtifactVersionID: v1Id }] as T[],
+            RowCount: 1,
+            TotalRowCount: 1,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        }
+        return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+      },
+    );
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(
+      async function <T>(this: RunView, paramsList: RunViewParams[], user?: UserInfo): Promise<RunViewResult<T>[]> {
+        return Promise.all(paramsList.map((p) => this.RunView<T>(p, user)));
+      },
+    );
+
+    setupTestBed();
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = createWorkspaceProvider({
+      deletedIds,
+      loadedArtifact: {
+        ID: offPageArtId,
+        Name: 'Off-page Doc',
+        UserID: TEST_USER.ID,
+        Type: 'Markdown Document',
+      },
+    }) as IMetadataProvider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+
+    fixture.detectChanges();
+    await flushAsync();
+
+    // Hydrate off-page artifact via deep-link
+    comp.ApplyExternalRouteState({ artifactId: offPageArtId });
+    await flushAsync();
+
+    expect(comp.ActiveItem?.Id).toBe(offPageArtId);
+    expect(comp.ActiveItem?.CanEdit).toBe(true);
+    expect(comp.ActiveItem?.CanShare).toBe(true);
+
+    // v2+ removal falls back to finding the v1 link in MJ: Collection Artifacts and deletes it
+    comp.SelectedCollectionId = colId;
+    const v2Item: LibraryItemSummary = {
+      Id: offPageArtId,
+      Name: 'Off-page Doc',
+      Description: '',
+      TypeId: 'type-doc-1',
+      TypeName: 'Markdown Document',
+      DriverClass: '',
+      Icon: 'fa-solid fa-file-lines',
+      Category: 'documents',
+      CategoryBadge: 'Document',
+      LatestVersionId: v2Id,
+      LatestVersionNumber: 2,
+      VersionCount: 2,
+      ContentMode: 'Text',
+      MimeType: null,
+      FileName: null,
+      ContentSnippet: '',
+      UpdatedAt: new Date(),
+      OwnerUserId: TEST_USER.ID,
+      OwnerName: TEST_USER.Name,
+      IsOwnedByCurrentUser: true,
+      IsSharedWithMe: false,
+      IsStarred: false,
+      CanEdit: true,
+      CanShare: true,
+      CanDelete: true,
+      CollectionIds: [colId],
+      CollectionNames: [],
+      ArtifactEntity: { ID: offPageArtId, Name: 'Off-page Doc' } as Partial<MJArtifactEntity> as MJArtifactEntity,
+    };
+    await comp.RemoveItemFromCurrentCollection(v2Item);
+    expect(deletedIds).toEqual([linkRowId]);
+  });
+
+  it('LibraryFullViewComponent escapes SQL collection IDs, filters via BuildReadableArtifactIdSet, and loads leaf collection artifacts', async () => {
+    const leafColId = "col-leaf-'quoted'";
+    const readableArtId = 'art-leaf-readable';
+    const deniedArtId = 'art-leaf-denied';
+    const capturedFilters: string[] = [];
+
+    vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveCollectionAncestryPermissions').mockResolvedValue({
+      CollectionID: leafColId,
+      CanRead: true,
+      CanEdit: false,
+      CanDelete: false,
+      CanShare: false,
+      Source: 'CollectionPermission',
+      Reason: 'Test read-only collection',
+    });
+    vi.spyOn(ArtifactPermissionEngine.Instance, 'BuildReadableArtifactIdSet').mockResolvedValue(
+      new Set([readableArtId]),
+    );
+
+    vi.spyOn(RunView.prototype, 'RunView').mockImplementation(
+      async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+        capturedFilters.push(String(params.ExtraFilter ?? ''));
+        if (params.EntityName === 'MJ: Collections') {
+          return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+        }
+        if (params.EntityName === 'MJ: Collection Artifacts') {
+          return {
+            Success: true,
+            Results: [
+              { ID: 'ca-1', CollectionID: leafColId, ArtifactVersionID: 'ver-leaf-1' },
+              { ID: 'ca-2', CollectionID: leafColId, ArtifactVersionID: 'ver-leaf-2' },
+            ] as T[],
+            RowCount: 2,
+            TotalRowCount: 2,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        }
+        if (params.EntityName === 'MJ: Artifact Versions') {
+          return {
+            Success: true,
+            Results: [
+              { ID: 'ver-leaf-1', ArtifactID: readableArtId, VersionNumber: 1 },
+              { ID: 'ver-leaf-2', ArtifactID: deniedArtId, VersionNumber: 1 },
+            ] as T[],
+            RowCount: 2,
+            TotalRowCount: 2,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        }
+        if (params.EntityName === 'MJ: Artifacts') {
+          return {
+            Success: true,
+            Results: [
+              { ID: readableArtId, Name: 'Readable Leaf Note', Type: 'Markdown Document' },
+              { ID: deniedArtId, Name: 'Secret Leaf Note', Type: 'Markdown Document' },
+            ] as T[],
+            RowCount: 2,
+            TotalRowCount: 2,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        }
+        return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+      },
+    );
+
+    TestBed.configureTestingModule({
+      imports: [CommonModule, FormsModule],
+      declarations: [LibraryFullViewComponent, StubEmptyStateComponent, StubLoadingComponent],
+      providers: [
+        { provide: ArtifactIconService, useValue: { GetIcon: () => 'fa-solid fa-file' } },
+      ],
+    });
+    const fullViewFixture = TestBed.createComponent(LibraryFullViewComponent);
+    const fullView = fullViewFixture.componentInstance;
+    fullView.Provider = createWorkspaceProvider() as IMetadataProvider;
+    fullView.CurrentUser = TEST_USER;
+    fullView.EnvironmentId = 'env-1';
+    fullView.CurrentCollectionId = leafColId;
+    fullViewFixture.detectChanges();
+    await flushAsync();
+
+    // SQL single quote in collection ID was escaped cleanly
+    expect(capturedFilters.some((f) => f.includes("col-leaf-''quoted''"))).toBe(true);
+    // Leaf collection displays the readable artifact and excludes the unreadable one
+    expect(fullView.Artifacts.map((a) => a.ID)).toEqual([readableArtId]);
+  });
+
+  it('displays Video Production poster thumbnails in Library cards when posterFileId is present in version Configuration and ShowCardThumbnails is enabled', async () => {
+    const posterFileId = '44444444-4444-4444-8444-444444444444';
+    const videoArtifactId = '55555555-5555-4555-8555-555555555555';
+    const videoTypeId = '2E23F219-E790-4A77-9C86-CB19C711B71E';
+
+    vi.spyOn(ArtifactMetadataEngine, 'Instance', 'get').mockReturnValue(
+      Object.defineProperties(
+        Object.create(ArtifactMetadataEngine.prototype),
+        Object.getOwnPropertyDescriptors({
+          ArtifactTypes: [
+            {
+              ID: videoTypeId,
+              Name: 'Video Production',
+              DriverClass: 'VideoProductionViewerPlugin',
+              Configuration: JSON.stringify({ Thumbnail: { Enabled: false, Mode: 'Icon' } }),
+            },
+          ],
+          Config: vi.fn().mockResolvedValue(undefined),
+        }),
+      ),
+    );
+
+    let mintCount = 0;
+    const executeGqlMock = vi.fn(async (_q: string, vars: { fileId: string }) => {
+      mintCount++;
+      // First mint returns an already-near-expiry token to test expiry refresh (M7); second mint is fresh
+      const expiresAt =
+        mintCount === 1
+          ? new Date(Date.now() + 10_000).toISOString()
+          : new Date(Date.now() + 3_600_000).toISOString();
+      return {
+        CreateMediaAccessToken: {
+          Success: true,
+          Url: `http://localhost:4000/media/${vars.fileId}/poster.png?token=p${mintCount}`,
+          MimeType: 'image/png',
+          ExpiresAt: expiresAt,
+        },
+      };
+    });
+
+    const provider: IMetadataProvider & { ExecuteGQL: typeof executeGqlMock } = Object.assign(
+      createWorkspaceProvider() as IMetadataProvider,
+      { ExecuteGQL: executeGqlMock },
+    );
+
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(
+      async (paramsList: RunViewParams[]): Promise<RunViewResult[]> => {
+        return paramsList.map((p) => {
+          if (p.EntityName === 'MJ: Artifacts') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: videoArtifactId,
+                  Name: 'Q4 Board Briefing Video',
+                  Description: 'Executive summary film',
+                  TypeID: videoTypeId,
+                  Type: 'Video Production',
+                  UserID: TEST_USER.ID,
+                  EnvironmentID: 'env-1',
+                  __mj_UpdatedAt: new Date('2026-12-28T12:00:00.000Z'),
+                },
+              ],
+              RowCount: 1,
+              TotalRowCount: 1,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          if (p.EntityName === 'MJ: Artifact Versions') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: 'ver-vid-1',
+                  ArtifactID: videoArtifactId,
+                  VersionNumber: 1,
+                  Name: 'Q4 Board Briefing Video',
+                  Description: 'Executive summary film',
+                  ContentMode: 'Text',
+                  MimeType: 'application/vnd.mj.video-production+json',
+                  FileName: null,
+                  Configuration: JSON.stringify({ posterFileId }),
+                  __mj_UpdatedAt: new Date('2026-12-28T12:00:00.000Z'),
+                },
+              ],
+              RowCount: 1,
+              TotalRowCount: 1,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          return {
+            Success: true,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        });
+      },
+    );
+
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed();
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    fixture.detectChanges();
+    await flushAsync();
+    fixture.detectChanges();
+
+    expect(executeGqlMock).toHaveBeenCalledWith(expect.any(String), { fileId: posterFileId });
+    const card = fixture.nativeElement.querySelector(`[data-testid="library-item-card-${videoArtifactId}"]`);
+    expect(card).not.toBeNull();
+    const img = card?.querySelector('img.card-thumb-img') as HTMLImageElement | null;
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute('src')).toBe(`http://localhost:4000/media/${posterFileId}/poster.png?token=p1`);
+
+    // Toggling ShowCardThumbnails off and back on re-mints because the first token was within the 60s expiry margin (M7)
+    fixture.componentInstance.ToggleCardThumbnails();
+    fixture.detectChanges();
+    expect(card?.querySelector('img.card-thumb-img')).toBeNull();
+    expect(card?.querySelector('.mini-generic-glyph')).not.toBeNull();
+
+    fixture.componentInstance.ToggleCardThumbnails();
+    await flushAsync();
+    fixture.detectChanges();
+    expect(executeGqlMock).toHaveBeenCalledTimes(2);
+    const refreshedImg = card?.querySelector('img.card-thumb-img') as HTMLImageElement | null;
+    expect(refreshedImg?.getAttribute('src')).toBe(`http://localhost:4000/media/${posterFileId}/poster.png?token=p2`);
+
+    // Image load error falls back gracefully to icon glyph (M8)
+    fixture.componentInstance.OnPosterThumbError(fixture.componentInstance.AllItems[0]);
+    fixture.detectChanges();
+    expect(card?.querySelector('img.card-thumb-img')).toBeNull();
+    expect(card?.querySelector('.mini-generic-glyph')).not.toBeNull();
+  });
+
+  it('shares in-flight poster mint promises across overlapping batches so rapid reloads do not leave posters null (Round 3 M8)', async () => {
+    const posterFileId = '77777777-7777-4777-8777-777777777777';
+    const videoArtifactId = '88888888-8888-4888-8888-888888888888';
+    const videoTypeId = '2E23F219-E790-4A77-9C86-CB19C711B71E';
+
+    vi.spyOn(ArtifactMetadataEngine, 'Instance', 'get').mockReturnValue(
+      Object.defineProperties(
+        Object.create(ArtifactMetadataEngine.prototype),
+        Object.getOwnPropertyDescriptors({
+          ArtifactTypes: [
+            {
+              ID: videoTypeId,
+              Name: 'Video Production',
+              DriverClass: 'VideoProductionViewerPlugin',
+              Configuration: JSON.stringify({ Thumbnail: { Enabled: false, Mode: 'Icon' } }),
+            },
+          ],
+          Config: vi.fn().mockResolvedValue(undefined),
+        }),
+      ),
+    );
+
+    let resolveMint: ((value: unknown) => void) | null = null;
+    const executeGqlMock = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveMint = resolve;
+        }),
+    );
+    const provider: IMetadataProvider & { ExecuteGQL: typeof executeGqlMock } = Object.assign(
+      createWorkspaceProvider() as IMetadataProvider,
+      { ExecuteGQL: executeGqlMock },
+    );
+
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(
+      async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
+        paramsList.map((p) => {
+          if (p.EntityName === 'MJ: Artifacts') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: videoArtifactId,
+                  Name: 'Overlap Video',
+                  TypeID: videoTypeId,
+                  Type: 'Video Production',
+                  UserID: TEST_USER.ID,
+                  EnvironmentID: 'env-1',
+                  __mj_UpdatedAt: new Date('2026-11-15T12:00:00Z'),
+                },
+              ],
+              RowCount: 1,
+              TotalRowCount: 1,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          if (p.EntityName === 'MJ: Artifact Versions') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: 'ver-overlap-1',
+                  ArtifactID: videoArtifactId,
+                  VersionNumber: 1,
+                  Configuration: JSON.stringify({ posterFileId }),
+                  ContentMode: 'Inline',
+                  Content: '{}',
+                },
+              ],
+              RowCount: 1,
+              TotalRowCount: 1,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          return {
+            Success: true,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        }),
+    );
+
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed();
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    fixture.detectChanges();
+    await flushAsync();
+
+    // First batch started minting posterFileId; trigger an overlapping refresh before it resolves
+    expect(executeGqlMock).toHaveBeenCalledTimes(1);
+    comp.ToggleCardThumbnails();
+    comp.ToggleCardThumbnails();
+    await flushAsync();
+
+    // Must reuse the single in-flight promise (no duplicate GraphQL call)
+    expect(executeGqlMock).toHaveBeenCalledTimes(1);
+    resolveMint!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterFileId}/poster.png?token=shared`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+
+    const card = fixture.nativeElement.querySelector(`[data-testid="library-item-card-${videoArtifactId}"]`);
+    const img = card?.querySelector('img.card-thumb-img') as HTMLImageElement | null;
+    expect(img?.getAttribute('src')).toBe(`http://localhost:4000/media/${posterFileId}/poster.png?token=shared`);
+  });
+
+  it('keeps overlapping disjoint poster batches independent so a second card save never cancels the first card poster (Round 4 M4)', async () => {
+    const posterA = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const posterB = 'bbbbbbbb-2222-4222-8222-222222222222';
+    const artA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const artB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const videoTypeId = '2E23F219-E790-4A77-9C86-CB19C711B71E';
+
+    vi.spyOn(ArtifactMetadataEngine, 'Instance', 'get').mockReturnValue(
+      Object.defineProperties(
+        Object.create(ArtifactMetadataEngine.prototype),
+        Object.getOwnPropertyDescriptors({
+          ArtifactTypes: [
+            {
+              ID: videoTypeId,
+              Name: 'Video Production',
+              DriverClass: 'VideoProductionViewerPlugin',
+              Configuration: JSON.stringify({ Thumbnail: { Enabled: false, Mode: 'Icon' } }),
+            },
+          ],
+          Config: vi.fn().mockResolvedValue(undefined),
+        }),
+      ),
+    );
+
+    const resolvers = new Map<string, (val: unknown) => void>();
+    const executeGqlMock = vi.fn(
+      (_q: string, vars: { fileId: string }) =>
+        new Promise((resolve) => {
+          resolvers.set(vars.fileId, resolve);
+        }),
+    );
+    const provider: IMetadataProvider & { ExecuteGQL: typeof executeGqlMock } = Object.assign(
+      createWorkspaceProvider() as IMetadataProvider,
+      { ExecuteGQL: executeGqlMock },
+    );
+
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(
+      async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
+        paramsList.map((p) => {
+          if (p.EntityName === 'MJ: Artifacts') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: artA,
+                  Name: 'Video A',
+                  TypeID: videoTypeId,
+                  Type: 'Video Production',
+                  UserID: TEST_USER.ID,
+                  EnvironmentID: 'env-1',
+                  __mj_UpdatedAt: new Date('2026-11-15T12:00:00Z'),
+                },
+                {
+                  ID: artB,
+                  Name: 'Video B',
+                  TypeID: videoTypeId,
+                  Type: 'Video Production',
+                  UserID: TEST_USER.ID,
+                  EnvironmentID: 'env-1',
+                  __mj_UpdatedAt: new Date('2026-11-15T12:00:00Z'),
+                },
+              ],
+              RowCount: 2,
+              TotalRowCount: 2,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          if (p.EntityName === 'MJ: Artifact Versions') {
+            return {
+              Success: true,
+              Results: [
+                {
+                  ID: 'ver-a-1',
+                  ArtifactID: artA,
+                  VersionNumber: 1,
+                  Configuration: JSON.stringify({ posterFileId: posterA }),
+                  ContentMode: 'Inline',
+                  Content: '{}',
+                },
+                {
+                  ID: 'ver-b-1',
+                  ArtifactID: artB,
+                  VersionNumber: 1,
+                  Configuration: JSON.stringify({ posterFileId: posterB }),
+                  ContentMode: 'Inline',
+                  Content: '{}',
+                },
+              ],
+              RowCount: 2,
+              TotalRowCount: 2,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          return {
+            Success: true,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          };
+        }),
+    );
+
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed();
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    fixture.detectChanges();
+    await flushAsync();
+
+    // Trigger two actual overlapping OnViewerVersionSaved calls (for Card A and Card B) and resolve out of order (R5-M2).
+    const posterA2 = 'aaaaaaaa-4444-4444-8444-444444444444';
+    const posterB2 = 'cccccccc-3333-4333-8333-333333333333';
+    comp.OnViewerVersionSaved({
+      ArtifactID: artA,
+      VersionID: 'ver-a-2',
+      VersionNumber: 2,
+      Configuration: JSON.stringify({ posterFileId: posterA2 }),
+      UpdatedAt: new Date(),
+    });
+    comp.OnViewerVersionSaved({
+      ArtifactID: artB,
+      VersionID: 'ver-b-2',
+      VersionNumber: 2,
+      Configuration: JSON.stringify({ posterFileId: posterB2 }),
+      UpdatedAt: new Date(),
+    });
+    await flushAsync();
+
+    // Resolve Card B's save first, then Card A's save -> BOTH cards MUST receive their posters!
+    resolvers.get(posterB2)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterB2}/poster.png?token=b2`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    resolvers.get(posterA2)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterA2}/poster.png?token=a2`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+
+    expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toBe(
+      `http://localhost:4000/media/${posterA2}/poster.png?token=a2`,
+    );
+    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toBe(
+      `http://localhost:4000/media/${posterB2}/poster.png?token=b2`,
+    );
+
+    // R5-M2: Changing Provider.CurrentUser in-place while a poster mint is in flight MUST reject the old principal's URL!
+    const posterA3 = 'aaaaaaaa-5555-4555-8555-555555555555';
+    Object.defineProperty(provider, 'CurrentUser', {
+      value: new UserInfo(undefined, { ID: 'principal-1', Name: 'P1', Email: 'p1@example.com' }),
+      configurable: true,
+      writable: true,
+    });
+    comp.OnViewerVersionSaved({
+      ArtifactID: artA,
+      VersionID: 'ver-a-3',
+      VersionNumber: 3,
+      Configuration: JSON.stringify({ posterFileId: posterA3 }),
+      UpdatedAt: new Date(),
+    });
+    await flushAsync();
+    Object.defineProperty(provider, 'CurrentUser', {
+      value: new UserInfo(undefined, { ID: 'principal-2', Name: 'P2', Email: 'p2@example.com' }),
+      configurable: true,
+      writable: true,
+    });
+    resolvers.get(posterA3)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterA3}/poster.png?token=for-p1`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toBeNull();
+    // Round 6 M2: Previously rendered Card B MUST also lose User 1's PosterUrl when principal changes!
+    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toBeNull();
+
+    // Round 7 M3: Near-expiry cached poster (10s away) triggers replacement mint; if denied, cache is evicted
+    // and previous URL is NOT reapplied!
+    const posterNearExpiry = 'aaaaaaaa-6666-4666-8666-666666666666';
+    comp.OnViewerVersionSaved({
+      ArtifactID: artA,
+      VersionID: 'ver-a-4',
+      VersionNumber: 4,
+      Configuration: JSON.stringify({ posterFileId: posterNearExpiry }),
+      UpdatedAt: new Date(),
+    });
+    await flushAsync();
+    resolvers.get(posterNearExpiry)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterNearExpiry}/poster.png?token=expiring`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 10_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toContain('token=expiring');
+
+    // Trigger refresh (near-expiry triggers mint), deny the replacement mint -> PosterUrl MUST become null!
+    comp.ToggleCardThumbnails();
+    comp.ToggleCardThumbnails();
+    await flushAsync();
+    resolvers.get(posterNearExpiry)!({
+      CreateMediaAccessToken: {
+        Success: false,
+        ErrorMessage: 'Access denied',
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artA)?.PosterUrl).toBeNull();
+
+    // Round 7 M2: Once settled with a poster, changing Provider.CurrentUser in-place + CD clears settled PosterUrl!
+    const posterSettled = 'aaaaaaaa-7777-4777-8777-777777777777';
+    comp.OnViewerVersionSaved({
+      ArtifactID: artB,
+      VersionID: 'ver-b-3',
+      VersionNumber: 3,
+      Configuration: JSON.stringify({ posterFileId: posterSettled }),
+      UpdatedAt: new Date(),
+    });
+    await flushAsync();
+    resolvers.get(posterSettled)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterSettled}/poster.png?token=settled-p2`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toContain('token=settled-p2');
+
+    // Drain earlier unresolved mock promises from previous sub-checks so the strict component-wide
+    // 6-slot semaphore (R11-M14) has capacity for principal-3's fresh poster mint.
+    for (const staleResolve of resolvers.values()) {
+      staleResolve({ CreateMediaAccessToken: { Success: false, ErrorMessage: 'stale' } });
+    }
+    resolvers.clear();
+    await flushAsync();
+
+    Object.defineProperty(provider, 'CurrentUser', {
+      value: new UserInfo(undefined, { ID: 'principal-3', Name: 'P3', Email: 'p3@example.com' }),
+      configurable: true,
+      writable: true,
+    });
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toBeNull();
+    const cardB = fixture.nativeElement.querySelector(`[data-testid="library-item-card-${artB}"]`);
+    expect(cardB?.querySelector('img.card-thumb-img')).toBeNull();
+
+    // Round 8 M4: When a stale response settles after an in-place principal switch (before ngDoCheck),
+    // replacement resolution for the new principal MUST still run and populate the new principal's poster!
+    await flushAsync();
+    const resolverForP3 = resolvers.get(posterSettled);
+    expect(resolverForP3).toBeDefined();
+    resolverForP3!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterSettled}/poster.png?token=for-p3`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    fixture.detectChanges();
+    expect(comp.AllItems.find((row) => row.Id === artB)?.PosterUrl).toContain('token=for-p3');
+
+    // Round 8 M7: Destroying the fixture while poster mints are in flight MUST stop further worker
+    // dispatches and avoid applying or triggering CD against the destroyed view!
+    const callsBeforeDestroy = executeGqlMock.mock.calls.length;
+    const posterDestroyed = 'aaaaaaaa-8888-4888-8888-888888888888';
+    comp.OnViewerVersionSaved({
+      ArtifactID: artB,
+      VersionID: 'ver-b-4',
+      VersionNumber: 4,
+      Configuration: JSON.stringify({ posterFileId: posterDestroyed }),
+      UpdatedAt: new Date(),
+    });
+    await flushAsync();
+    expect(executeGqlMock.mock.calls.length).toBeGreaterThan(callsBeforeDestroy);
+    const callsAtDestroy = executeGqlMock.mock.calls.length;
+    fixture.destroy();
+    resolvers.get(posterDestroyed)!({
+      CreateMediaAccessToken: {
+        Success: true,
+        Url: `http://localhost:4000/media/${posterDestroyed}/poster.png?token=after-destroy`,
+        MimeType: 'image/png',
+        ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+    });
+    await flushAsync();
+    expect(executeGqlMock.mock.calls.length).toBe(callsAtDestroy);
+  });
+
+  it('enforces the 6-request poster concurrency cap across simultaneous releases and prevents late scope-A workers from wiping scope-B posters (Round 10 M14 + M15)', async () => {
+    const posterIds = Array.from({ length: 10 }, (_, idx) =>
+      `bbbbbbbb-0000-4000-8000-0000000000${String(idx + 1).padStart(2, '0')}`,
+    );
+    const items = posterIds.map((posterId, idx) => ({
+      ArtifactID: `art-cap-${idx}`,
+      Name: `Video ${idx}`,
+      Type: 'Video Production',
+      LatestVersionID: `ver-cap-${idx}`,
+      LatestVersionNumber: 1,
+      Configuration: JSON.stringify({ posterFileId: posterId }),
+    }));
+
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(
+      async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
+        paramsList.map((params) => {
+          if (params.EntityName === 'MJ: Artifact Versions') {
+            return {
+              Success: true,
+              Results: items.map((item) => ({
+                ID: item.LatestVersionID,
+                ArtifactID: item.ArtifactID,
+                VersionNumber: 1,
+                Configuration: item.Configuration,
+                ContentMode: 'Inline',
+                Content: '{}',
+                __mj_UpdatedAt: new Date('2026-12-28T00:00:00Z'),
+              })),
+              RowCount: items.length,
+              TotalRowCount: items.length,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          if (params.EntityName === 'MJ: Artifacts') {
+            return {
+              Success: true,
+              Results: items.map((item) => ({
+                ID: item.ArtifactID,
+                Name: item.Name,
+                Type: item.Type,
+                TypeID: 'type-vp',
+                UserID: TEST_USER.ID,
+                EnvironmentID: 'env-1',
+                __mj_UpdatedAt: new Date('2026-12-28T00:00:00Z'),
+              })),
+              RowCount: items.length,
+              TotalRowCount: items.length,
+              ExecutionTime: 1,
+              ErrorMessage: '',
+            };
+          }
+          return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+        }),
+    );
+
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed();
+
+    let inFlightCount = 0;
+    let maxInFlightCount = 0;
+    const pendingByCall: Array<{ fileId: string; userId: string; resolve: (val: unknown) => void }> = [];
+    const executeGqlMock = vi.fn((_q: string, vars: { fileId: string }) => {
+      const userId = (provider as { CurrentUser?: { ID?: string } }).CurrentUser?.ID ?? 'anon';
+      inFlightCount++;
+      maxInFlightCount = Math.max(maxInFlightCount, inFlightCount);
+      return new Promise((resolve) => {
+        pendingByCall.push({
+          fileId: vars.fileId,
+          userId,
+          resolve: (val) => {
+            inFlightCount--;
+            resolve(val);
+          },
+        });
+      });
+    });
+
+    const provider = {
+      Entities: [],
+      EntityByName: () => undefined,
+      CurrentUser: new UserInfo(undefined, { ID: 'scope-a-user', Name: 'Scope A', Email: 'a@example.com' }),
+      ExecuteGQL: executeGqlMock,
+    } as Partial<IMetadataProvider> & { ExecuteGQL: typeof executeGqlMock; CurrentUser: UserInfo } as IMetadataProvider & {
+      ExecuteGQL: typeof executeGqlMock;
+      CurrentUser: UserInfo;
+    };
+
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    fixture.detectChanges();
+    await flushAsync();
+
+    // R10-M14: Only 6 requests in flight simultaneously; resolving all 6 simultaneously must never exceed 6!
+    expect(maxInFlightCount).toBe(6);
+    const firstBatch = pendingByCall.splice(0, 6);
+    for (const entry of firstBatch) {
+      entry.resolve({
+        CreateMediaAccessToken: {
+          Success: true,
+          Url: `http://localhost:4000/media/${entry.fileId}?u=${entry.userId}`,
+          MimeType: 'image/png',
+          ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      });
+    }
+    await flushAsync();
+    expect(maxInFlightCount).toBe(6);
+    expect(pendingByCall.length).toBe(4);
+
+    // R10-M15: Switch to scope B while scope-A's remaining 4 requests are still pending!
+    provider.CurrentUser = new UserInfo(undefined, { ID: 'scope-b-user', Name: 'Scope B', Email: 'b@example.com' });
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    await flushAsync();
+
+    // Resolve scope B's posters first so scope B cards have their valid URLs:
+    const scopeBCalls = pendingByCall.filter((c) => c.userId === 'scope-b-user');
+    expect(scopeBCalls.length).toBeGreaterThan(0);
+    for (const bCall of scopeBCalls) {
+      bCall.resolve({
+        CreateMediaAccessToken: {
+          Success: true,
+          Url: `http://localhost:4000/media/${bCall.fileId}?u=scope-b`,
+          MimeType: 'image/png',
+          ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      });
+    }
+    await flushAsync();
+    const resolvedScopeBCountBeforeLateA = comp.AllItems.filter((item) => item.PosterUrl?.includes('u=scope-b')).length;
+    expect(resolvedScopeBCountBeforeLateA).toBeGreaterThan(0);
+
+    // Now let the late scope-A requests settle — they MUST NOT wipe scope B's already-resolved
+    // posters, MUST NOT exceed the strict component-wide cap of 6 (R11-M14), and MUST NOT
+    // re-mint scope-B posters that already succeeded (R10-M15)!
+    const lateScopeACalls = pendingByCall.filter((c) => c.userId === 'scope-a-user');
+    for (const aCall of lateScopeACalls) {
+      aCall.resolve({
+        CreateMediaAccessToken: {
+          Success: true,
+          Url: `http://localhost:4000/media/${aCall.fileId}?u=scope-a-late`,
+          MimeType: 'image/png',
+          ExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      });
+    }
+    await flushAsync();
+    expect(maxInFlightCount).toBe(6);
+    expect(comp.AllItems.filter((item) => item.PosterUrl?.includes('u=scope-b')).length).toBe(
+      resolvedScopeBCountBeforeLateA,
+    );
+    // Scope B must have minted each unique poster at most once (no duplicate batch triggered by late scope-A workers)
+    const scopeBCallFileIds = pendingByCall.filter((c) => c.userId === 'scope-b-user').map((c) => c.fileId);
+    expect(new Set(scopeBCallFileIds).size).toBe(scopeBCallFileIds.length);
+    fixture.destroy();
+  });
+
+  it('bubbles (navigationRequest) from both Full Canvas and Split Studio artifact viewer panels through HostNavigate', async () => {
+    vi.spyOn(LibraryWorkspaceComponent.prototype, 'ngOnInit').mockImplementation(() => undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed();
+
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = createWorkspaceProvider() as IMetadataProvider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    comp.IsLoading = false;
+
+    const hostEvents: Array<{ Kind: string; NavigationRequest?: Record<string, unknown> }> = [];
+    comp.HostNavigate.subscribe((e) => hostEvents.push(e as unknown as { Kind: string; NavigationRequest?: Record<string, unknown> }));
+
+    // 1. Full Canvas mode viewer panel emits navigationRequest ("Open in Media Studio")
+    comp.ActiveArtifactId = 'art-vid-1';
+    comp.IsFullCanvasOpen = true;
+    fixture.detectChanges();
+
+    const fullPanelDebug = fixture.debugElement.query(
+      (el) => el.name === 'mj-artifact-viewer-panel',
+    );
+    expect(fullPanelDebug).not.toBeNull();
+    const fullPanel = fullPanelDebug.componentInstance as StubArtifactViewerPanelComponent;
+    fullPanel.navigationRequest.emit({
+      appName: 'Media Studio',
+      navItemName: 'Productions',
+      queryParams: { production: 'art-vid-1' },
+    });
+
+    expect(hostEvents).toHaveLength(1);
+    expect(hostEvents[0]).toEqual({
+      Kind: 'navigation-request',
+      NavigationRequest: {
+        appName: 'Media Studio',
+        navItemName: 'Productions',
+        queryParams: { production: 'art-vid-1' },
+      },
+    });
+
+    // 2. Switch to Split Studio mode and verify its viewer panel also bubbles navigationRequest
+    const splitBtn = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(
+      '[data-testid="full-canvas-split-btn"]',
+    );
+    expect(splitBtn).not.toBeNull();
+    splitBtn!.click();
+    fixture.detectChanges();
+
+    const splitPanelDebug = fixture.debugElement.query(
+      (el) => el.name === 'mj-artifact-viewer-panel',
+    );
+    expect(splitPanelDebug).not.toBeNull();
+    const splitPanel = splitPanelDebug.componentInstance as StubArtifactViewerPanelComponent;
+    splitPanel.navigationRequest.emit({
+      appName: 'Media Studio',
+      navItemName: 'Productions',
+      queryParams: { production: 'art-vid-1', produce: '1' },
+    });
+
+    expect(hostEvents).toHaveLength(2);
+    expect(hostEvents[1]).toEqual({
+      Kind: 'navigation-request',
+      NavigationRequest: {
+        appName: 'Media Studio',
+        navItemName: 'Productions',
+        queryParams: { production: 'art-vid-1', produce: '1' },
+      },
+    });
+
+    // 3. OnArtifactCreated with OpenInVideoStudio: true routes directly to Media Studio with produce=1
+    vi.spyOn(comp, 'ReloadWorkspaceData').mockResolvedValue(undefined);
+    await comp.OnArtifactCreated({
+      Artifact: { ID: 'art-vid-new', Name: 'New Pitch' } as MJArtifactEntity,
+      Version: { ID: 'ver-1', VersionNumber: 1 } as MJArtifactVersionEntity,
+      ArtifactType: { ID: 'type-1', Name: 'Video Production' } as MJArtifactTypeEntity,
+      CollectionLink: null,
+      OpenInVideoStudio: true,
+    });
+
+    expect(hostEvents).toHaveLength(3);
+    expect(hostEvents[2]).toEqual({
+      Kind: 'navigation-request',
+      NavigationRequest: {
+        appName: 'Media Studio',
+        navItemName: 'Productions',
+        queryParams: { production: 'art-vid-new', produce: '1' },
+      },
+    });
+
+    fixture.destroy();
+  });
+});

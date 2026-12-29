@@ -79,50 +79,44 @@ const { mockClassFactory } = vi.hoisted(() => ({
         GetRegistration: vi.fn().mockReturnValue(null),
     },
 }));
-vi.mock('@memberjunction/global', async (importOriginal) => ({
-    // Real MJLruCache (used by the entity-action script cache) + KeyedSerialTaskQueue (backs the real
-    // BaseEntitySaveQueue that ActionEngine's action-log queue now uses) — pulled from the actual module.
-    MJLruCache: (await importOriginal<typeof import('@memberjunction/global')>()).MJLruCache,
-    KeyedSerialTaskQueue: (await importOriginal<typeof import('@memberjunction/global')>()).KeyedSerialTaskQueue,
-    // Real RequiresSubclass decorator — imported transitively through the ActionEngine
-    // module graph; the mocked module must re-export it or the suite fails to load.
-    RequiresSubclass: (await importOriginal<typeof import('@memberjunction/global')>()).RequiresSubclass,
-    // Same story for OptionalKeyedSpecialization (baseEntity.ts marks EntityField with it, B47).
-    OptionalKeyedSpecialization: (await importOriginal<typeof import('@memberjunction/global')>()).OptionalKeyedSpecialization,
-    // Real UUIDSet — actions-base's audience helpers (ActionAudienceReaders) dedupe readers with it.
-    UUIDSet: (await importOriginal<typeof import('@memberjunction/global')>()).UUIDSet,
-    MJGlobal: {
-        Instance: {
-            ClassFactory: mockClassFactory,
+vi.mock('@memberjunction/global', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/global')>();
+    return {
+        ...actual,
+        MJGlobal: {
+            Instance: {
+                ClassFactory: mockClassFactory,
+            },
         },
-    },
-    SafeJSONParse: vi.fn((str: string) => {
-        try {
-            return JSON.parse(str);
-        } catch {
-            return null;
-        }
-    }),
-    RegisterClass: () => (target: Function) => target,
-    // No-op decorator factory — some classes in the ActionEngine module graph declare
-    // `@RequiresSubclass()`; the mock must expose it or module init throws on the missing export.
-    RequiresSubclass: () => (target: Function) => target,
-    // Case-insensitive UUID equality. Used by ActionEngineServer when
-    // matching action result codes and by EntityActionInvocation*.MapParams.
-    UUIDsEqual: (a: unknown, b: unknown): boolean =>
-        typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase(),
-    NormalizeUUID: (value: unknown): string =>
-        typeof value === 'string' ? value.toLowerCase() : String(value),
-    // Minimal BaseSingleton — transitive dep from @memberjunction/action-runtime
-    // which is pulled in as part of the ActionEngine module graph even though
-    // the existing tests don't exercise Runtime actions directly.
-    BaseSingleton: class BaseSingletonMock<T> {
-        protected constructor() {}
-        protected static getInstance<U>(this: new () => U): U {
-            return new this();
-        }
-    },
-}));
+        SafeJSONParse: vi.fn((str: string) => {
+            try {
+                return JSON.parse(str);
+            } catch {
+                return null;
+            }
+        }),
+        RegisterClass: () => (target: Function) => target,
+        // No-op decorator factory — some classes in the ActionEngine module graph declare
+        // `@RequiresSubclass()`; the mock must expose it or module init throws on the missing export.
+        RequiresSubclass: () => (target: Function) => target,
+        // Case-insensitive UUID equality. Used by ActionEngineServer when
+        // matching action result codes and by EntityActionInvocation*.MapParams.
+        UUIDsEqual: (a: unknown, b: unknown): boolean =>
+            typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase(),
+        NormalizeUUID: (value: unknown): string =>
+            typeof value === 'string' ? value.toLowerCase() : String(value),
+        IsValidUUID: (id: string) => /^[0-9a-f-]{36}$/i.test(id),
+        // Minimal BaseSingleton — transitive dep from @memberjunction/action-runtime
+        // which is pulled in as part of the ActionEngine module graph even though
+        // the existing tests don't exercise Runtime actions directly.
+        BaseSingleton: class BaseSingletonMock<T> {
+            protected constructor() {}
+            protected static getInstance<U>(this: new () => U): U {
+                return new this();
+            }
+        },
+    };
+});
 
 // Mock @memberjunction/actions-base
 vi.mock('@memberjunction/actions-base', async (importOriginal) => {
@@ -178,6 +172,7 @@ vi.mock('@memberjunction/actions-base', async (importOriginal) => {
         // The real schema and builder token: RunRuntimeAction validates the configuration before building handlers.
         RuntimeActionConfigurationSchema: actual.RuntimeActionConfigurationSchema,
         RuntimeActionBridgeBuilder: actual.RuntimeActionBridgeBuilder,
+        ActionClassAuthorizesCaller: actual.ActionClassAuthorizesCaller,
         MJActionEntityExtended: class {
             Params: Array<Record<string, unknown>> = [];
             Name = '';
@@ -216,17 +211,21 @@ vi.mock('@memberjunction/actions-base', async (importOriginal) => {
         ActionAudienceReaders: actual.ActionAudienceReaders,
         ActionAudienceAddsReader: actual.ActionAudienceAddsReader,
         AUDIENCE_UNSUPPORTED_RESULT_CODE: actual.AUDIENCE_UNSUPPORTED_RESULT_CODE,
+        EnforceServerBoundHiddenScopeParams: actual.EnforceServerBoundHiddenScopeParams,
+        RequiresReceiptOnlyChatReturn: actual.RequiresReceiptOnlyChatReturn,
+        ShapeActionReturnForChat: actual.ShapeActionReturnForChat,
     };
 });
 
 // ============================================================================
 // Now import the modules under test
 // ============================================================================
-import { ACTION_PREVENTED_BY_FILTER_MESSAGE, ActionEngineServer } from '../generic/ActionEngine';
+import { ACTION_PREVENTED_BY_FILTER_MESSAGE, ActionEngineServer, ENGINE_RESULT_CODES } from '../generic/ActionEngine';
+import { GetCurrentObjectiveProgressPolicy, RegisterObjectiveProgressAction, RunWithObjectiveProgressPolicy, RunWithObjectiveProgressGuard } from '../generic/ObjectiveProgressPolicy';
 import { BaseAction } from '../generic/BaseAction';
-import { Metadata, LogError, LogErrorEx } from '@memberjunction/core';
+import { Metadata, LogError, LogErrorEx, type UserInfo } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
-import type { RunActionParams } from '@memberjunction/actions-base';
+import { ActionEngineBase, RunActionParams } from '@memberjunction/actions-base';
 
 // ============================================================================
 // Create a concrete subclass of BaseAction for testing
@@ -276,7 +275,7 @@ describe('ActionEngineServer', () => {
             const validateSpy = vi.spyOn(engine as never, 'ValidateInputs' as never).mockResolvedValue(false as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [{ Name: 'input1', Value: 'val', Type: 'Input' }],
@@ -287,6 +286,8 @@ describe('ActionEngineServer', () => {
 
             expect(result.Success).toBe(false);
             expect(result.Message).toContain('Input validation failed');
+            // #4690: the log row carries why the action did not run, not NULL.
+            expect(result.ResultCode).toBe(ENGINE_RESULT_CODES.InputValidationFailed);
             expect(validateSpy).toHaveBeenCalledWith(params);
         });
 
@@ -295,7 +296,7 @@ describe('ActionEngineServer', () => {
             const startAndEndSpy = vi.spyOn(engine as never, 'StartAndEndActionLog' as never).mockResolvedValue({} as unknown as Record<string, Function>);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -313,7 +314,7 @@ describe('ActionEngineServer', () => {
             const startAndEndSpy = vi.spyOn(engine as never, 'StartAndEndActionLog' as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -336,7 +337,7 @@ describe('ActionEngineServer', () => {
             } as unknown as Record<string, Function>);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -363,7 +364,7 @@ describe('ActionEngineServer', () => {
             const timeoutSpy = vi.spyOn(engine as never, 'RunActionWithTimeout' as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [{ ID: 'f1' }],
                 Params: [],
@@ -378,6 +379,7 @@ describe('ActionEngineServer', () => {
             // an error, and callers must not treat it as a failure to retry.
             expect(result.Success).toBe(true);
             expect(result.Message).toBe(ACTION_PREVENTED_BY_FILTER_MESSAGE);
+            expect(result.ResultCode).toBe(ENGINE_RESULT_CODES.PreventedByFilter);
         });
 
         it('runs a deferral in place of the action, but only after filters pass', async () => {
@@ -388,7 +390,7 @@ describe('ActionEngineServer', () => {
             const defer = vi.fn().mockResolvedValue({ Success: true, ResultCode: 'SUBMITTED', Message: 'submitted' });
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [{ ID: 'f1' }],
                 Params: [],
@@ -406,7 +408,7 @@ describe('ActionEngineServer', () => {
         const reader = { ID: 'reader-2', Name: 'Reader', UserRoles: [] };
         type GateParams = Record<string, unknown> & { Audience?: { Readers: Array<Record<string, unknown>> } };
         const paramsFor = (audience: unknown, extra: Record<string, unknown> = {}): GateParams => ({
-            Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestAction', Type: 'Custom' },
+            Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestAction', Type: 'Custom', Status: 'Active' },
             ContextUser: caller,
             Filters: [],
             Params: [],
@@ -444,7 +446,7 @@ describe('ActionEngineServer', () => {
 
         it('refuses a runtime-defined action outright, without asking the class factory', async () => {
             const params = paramsFor({ Readers: [reader] });
-            params.Action = { ID: 'action-1', Name: 'Runtime Action', Type: 'Runtime', Code: 'return 1;' };
+            params.Action = { ID: 'action-1', Name: 'Runtime Action', Type: 'Runtime', Status: 'Active', Code: 'return 1;' };
             const runtimeSpy = vi.spyOn(engine as never, 'RunRuntimeAction' as never);
 
             const result = await run(params);
@@ -530,6 +532,22 @@ describe('ActionEngineServer', () => {
 
             expect(result.Success).toBe(true);
             expect(mockClassFactory.CreateInstance).toHaveBeenCalledTimes(1);
+        });
+
+        it('enforces SupportsAudience when IsStructuralAudience=true even without enumerated Readers', async () => {
+            const unsupported = new TestAction();
+            mockClassFactory.CreateInstance.mockReturnValue(unsupported);
+            const refused = await run(paramsFor(undefined, { IsStructuralAudience: true }));
+            expect(refused.Success).toBe(false);
+            expect(refused.ResultCode).toBe('AUDIENCE_UNSUPPORTED');
+
+            const supported = new AudienceAwareAction();
+            mockClassFactory.CreateInstance.mockReturnValue(supported);
+            vi.spyOn(engine as never, 'StartActionLog' as never).mockResolvedValue({} as never);
+            vi.spyOn(engine as never, 'EndActionLog' as never).mockResolvedValue(undefined as never);
+            const allowed = await run(paramsFor(undefined, { IsStructuralAudience: true }));
+            expect(allowed.Success).toBe(true);
+            expect(supported.ranWith).toHaveLength(1);
         });
     });
 
@@ -1165,7 +1183,7 @@ describe('ActionEngineServer', () => {
             };
         }
         const params = (skip: boolean) => ({
-            Action: { ID: 'action-1', Name: 'Test', DriverClass: 'TestAction' },
+            Action: { ID: 'action-1', Name: 'Test', DriverClass: 'TestAction', Status: 'Active' },
             ContextUser: { ID: 'user-1', Name: 'Test' },
             Filters: [],
             Params: [],
@@ -1443,6 +1461,7 @@ describe('ActionEngineServer', () => {
                     ID: 'action-1',
                     Name: overrides.Name ?? 'Slow Test Action',
                     DriverClass: 'TestDriver',
+                    Status: 'Active',
                     MaxExecutionTimeMS: overrides.MaxExecutionTimeMS ?? null
                 },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
@@ -1494,6 +1513,7 @@ describe('ActionEngineServer', () => {
             expect(result.Success).toBe(false);
             expect(result.Message).toMatch(/MaxExecutionTimeMS \(50ms\)/);
             expect(result.Message).toContain('Times Out');
+            expect(result.ResultCode).toBe(ENGINE_RESULT_CODES.Timeout);
         });
 
         it('returns Success=false with the upstream reason when the caller aborts via params.AbortSignal', async () => {
@@ -1514,6 +1534,7 @@ describe('ActionEngineServer', () => {
 
             expect(result.Success).toBe(false);
             expect(result.Message).toBe('user-initiated cancel');
+            expect(result.ResultCode).toBe(ENGINE_RESULT_CODES.Aborted);
         });
 
         it('does not corrupt caller-visible params after the run', async () => {
@@ -1570,5 +1591,193 @@ describe('ActionEngineServer.RunRuntimeAction: the bridge context carries the ca
         expect(seen).toHaveLength(1);
         expect(seen[0].runScope).toBe(runScope);
         expect(seen[0].audience).toBe(audience);
+    });
+});
+
+describe('ActionEngineServer.Config system-user preservation', () => {
+    it('does not downgrade ContextUser to a restricted UI caller once ActionEngineBase resolved the system user', async () => {
+        const engine = ActionEngineServer.Instance;
+        const base = ActionEngineBase.Instance;
+        const systemUser = { ID: 'sys-0001', Name: 'System', Type: 'Owner' } as unknown as UserInfo;
+        const uiUser = { ID: 'ui-0002', Name: 'Sarah Connor', Type: 'User' } as unknown as UserInfo;
+        const origConfig = base.Config;
+        const origBaseUser = base.ContextUser;
+        const origEngineUser = engine.ContextUser;
+
+        try {
+            // Simulate BaseEngine.ResolveContextUser() locking base.ContextUser to the system user
+            // even when a subsequent Config(false, uiUser) arrives for a non-Owner UI caller.
+            (base as { ContextUser: UserInfo }).ContextUser = systemUser;
+            base.Config = vi.fn().mockResolvedValue(undefined);
+
+            await engine.Config(false, systemUser);
+            expect(engine.ContextUser).toBe(systemUser);
+
+            await engine.Config(false, uiUser);
+            expect(engine.ContextUser).toBe(systemUser);
+        } finally {
+            base.Config = origConfig;
+            (base as { ContextUser: UserInfo }).ContextUser = origBaseUser;
+            engine.ContextUser = origEngineUser;
+        }
+    });
+});
+
+
+describe('class action objective progress', () => {
+    const hour = 60 * 60 * 1000;
+    class Probe extends BaseAction {
+        public Finish!: () => void;
+        public Pin!: (duration: number) => void;
+        public Fail!: (error: Error) => void;
+        public Report(params: RunActionParams, key: string) {
+            return this.ReportObjectiveProgress(params, key);
+        }
+        protected async InternalRunAction() {
+            void new Promise<number>(resolve => { this.Pin = resolve; }).then(async duration => {
+                await RunWithObjectiveProgressPolicy({ InactivityTimeoutMs: duration }, async () => {});
+                await RunWithObjectiveProgressPolicy({ InactivityTimeoutMs: duration * 2 }, async () => {});
+            });
+            await new Promise<void>((resolve, reject) => {
+                this.Finish = resolve;
+                this.Fail = reject;
+            });
+            return { Success: true, ResultCode: 'SUCCESS', Message: 'finished' };
+        }
+    }
+    class Harness extends ActionEngineServer {
+        public readonly action = new Probe();
+        public Start(params: RunActionParams) { return this.RunActionWithTimeout(params); }
+        protected override GetOrCreateActionInstance() { return this.action; }
+        protected override async InternalRunAction(params: RunActionParams) {
+            const result = await this.RunClassBasedAction(params);
+            return { ...result, RunParams: params, Params: params.Params, LogEntry: null };
+        }
+    }
+    const id = '7e84ba35-4793-418b-93f2-b65064358596';
+    const ordinary = '7e84ba35-4793-418b-93f2-b65064358597';
+    function launch(duration: number | null = null, signal?: AbortSignal, actionID = id, type = 'Custom') {
+        const engine = new Harness();
+        const params = Object.assign(new RunActionParams(), {
+            Action: { ID: actionID, Type: type, Name: 'Probe', MaxExecutionTimeMS: duration },
+            AbortSignal: signal, SkipActionLog: true, Params: []
+        });
+        const result = engine.Start(params);
+        return { result, params, action: engine.action };
+    }
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        RegisterObjectiveProgressAction(id, { InactivityTimeoutMs: 2 * hour });
+    });
+    afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+    it('keeps the default two-hour limit without proof', async () => {
+        const { action, params, result } = launch(null, undefined, ordinary);
+        expect(action.Report(params, 'unauthorized')).toBe(false);
+        await vi.advanceTimersByTimeAsync(2 * hour);
+        expect((await result).ResultCode).toBe(ENGINE_RESULT_CODES.Timeout);
+    });
+    it('refuses a runtime action and isolates policy overrides across scopes', async () => {
+        const runtime = launch(null, undefined, id, 'Runtime');
+        expect(runtime.action.Report(runtime.params, 'untrusted')).toBe(false);
+        const scoped = RunWithObjectiveProgressPolicy({ InactivityTimeoutMs: 4 * hour }, async () => launch().result);
+        await vi.advanceTimersByTimeAsync(2 * hour);
+        expect((await runtime.result).Message).toContain('default action timeout');
+        await vi.advanceTimersByTimeAsync(2 * hour);
+        expect((await scoped).Message).toContain('inactivity window (' + (4 * hour) + 'ms)');
+    });
+    it('renews a suspended outer run only on new proof and expires on a hung action', async () => {
+        const outer = new AbortController();
+        await RunWithObjectiveProgressGuard({ InactivityTimeoutMs: hour }, outer, async () => {
+            const a = launch(null, outer.signal);
+            await vi.advanceTimersByTimeAsync(hour / 2);
+            expect(a.action.Report(a.params, 'receipt')).toBe(true);
+            a.action.Finish();
+            await a.result;
+            const b = launch(null, outer.signal);
+            await vi.advanceTimersByTimeAsync(hour / 2);
+            expect(outer.signal.aborted).toBe(false);
+            expect(b.action.Report(b.params, 'receipt')).toBe(true);
+            await vi.advanceTimersByTimeAsync(hour / 2);
+            expect(outer.signal.aborted).toBe(true);
+            expect((await b.result).ResultCode).toBe(ENGINE_RESULT_CODES.Aborted);
+            b.action.Finish();
+            expect(b.action.Report(b.params, 'ignored')).toBe(false);
+        });
+        expect(vi.getTimerCount()).toBe(0);
+    });
+    it('binds the durable worker policy once without resetting the original start time', async () => {
+        const a = launch();
+        await vi.advanceTimersByTimeAsync(hour);
+        a.action.Pin(3 * hour);
+        await vi.advanceTimersByTimeAsync(2 * hour);
+        expect((await a.result).Message).toContain('inactivity window (' + (3 * hour) + 'ms)');
+    });
+    it('revokes the scope for detached callbacks on return', async () => {
+        let observed: number | undefined = 1;
+        await RunWithObjectiveProgressPolicy({ InactivityTimeoutMs: hour }, async () => {
+            setTimeout(() => { observed = GetCurrentObjectiveProgressPolicy()?.InactivityTimeoutMs; }, 10);
+        });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(observed).toBeUndefined();
+    });
+    it('renews past 72 hours on distinct completed work, then cleans up', async () => {
+        const { action, params, result } = launch();
+        for (let i = 0; i < 74; i++) {
+            await vi.advanceTimersByTimeAsync(hour);
+            expect(action.Report(params, 'slice-' + i)).toBe(true);
+        }
+        action.Finish();
+        expect((await result).Success).toBe(true);
+        expect(action.Report(params, 'after')).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+    it('rejects duplicate, blank and cross-invocation reports', async () => {
+        const a = launch();
+        const b = launch();
+        await vi.advanceTimersByTimeAsync(hour);
+        expect(a.action.Report(b.params, 'receipt')).toBe(false);
+        expect(a.action.Report(a.params, 'receipt')).toBe(true);
+        await vi.advanceTimersByTimeAsync(hour);
+        expect((await b.result).ResultCode).toBe(ENGINE_RESULT_CODES.Timeout);
+        expect(b.action.Report(b.params, 'late')).toBe(false);
+        expect(a.action.Report(a.params, ' receipt ')).toBe(false);
+        expect(a.action.Report(a.params, '  ')).toBe(false);
+        await vi.advanceTimersByTimeAsync(hour);
+        expect((await a.result).ResultCode).toBe(ENGINE_RESULT_CODES.Timeout);
+    });
+    it('declines a late report before the delayed event loop has fired the timer', async () => {
+        const { action, params, result } = launch();
+        vi.spyOn(performance, 'now').mockReturnValue(3 * hour);
+        expect(action.Report(params, 'late')).toBe(false);
+        await vi.advanceTimersByTimeAsync(2 * hour);
+        expect((await result).ResultCode).toBe(ENGINE_RESULT_CODES.Timeout);
+    });
+    it('never extends explicit deadlines even when equal to the default', async () => {
+        const { action, params, result } = launch(2 * hour);
+        await vi.advanceTimersByTimeAsync(hour);
+        expect(action.Report(params, 'receipt')).toBe(false);
+        await vi.advanceTimersByTimeAsync(hour);
+        expect((await result).ResultCode).toBe(ENGINE_RESULT_CODES.Timeout);
+    });
+    it('respects cancellation before dispatch and mid-run and restores the caller signal', async () => {
+        const upstream = new AbortController();
+        const a = launch(null, upstream.signal);
+        upstream.abort('cancelled');
+        expect(a.action.Report(a.params, 'late')).toBe(false);
+        expect((await a.result).ResultCode).toBe(ENGINE_RESULT_CODES.Aborted);
+        expect(a.params.AbortSignal).toBe(upstream.signal);
+        const b = launch(null, upstream.signal);
+        expect((await b.result).ResultCode).toBe(ENGINE_RESULT_CODES.Aborted);
+        expect(b.action.Finish).toBeUndefined();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+    it('cleans up on an exception', async () => {
+        const { action, params, result } = launch();
+        action.Fail(new Error('stop'));
+        await expect(result).rejects.toThrow('stop');
+        expect(action.Report(params, 'late')).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
     });
 });

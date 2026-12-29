@@ -1,3 +1,4 @@
+import { SanitizeSafeSummaryText } from '@memberjunction/computer-use/controls';
 /**
  * MJ Action wrapper for the Computer Use engine.
  *
@@ -44,7 +45,7 @@ export class ComputerUseAction extends BaseAction {
         params: RunActionParams
     ): Promise<ActionResultSimple> {
         try {
-            const runParams = this.buildRunParams(params);
+            const runParams = this.BuildRunParams(params);
             const engine = new MJComputerUseEngine();
             const result = await engine.Run(runParams);
             return this.mapToActionResult(result, params);
@@ -63,7 +64,7 @@ export class ComputerUseAction extends BaseAction {
      * Extract flat ActionParam[] into typed MJRunComputerUseParams.
      * All action params are string-typed; we coerce as needed.
      */
-    private buildRunParams(params: RunActionParams): MJRunComputerUseParams {
+    protected BuildRunParams(params: RunActionParams): MJRunComputerUseParams {
         const runParams = new MJRunComputerUseParams();
 
         // Required
@@ -101,6 +102,23 @@ export class ComputerUseAction extends BaseAction {
         runParams.ContextUser = params.ContextUser;
         runParams.AgentRunId = this.getStringParam(params, 'AgentRunId');
 
+        // The agent run's credentials (#4807): the resolver answers for one driver class at a time and
+        // is absent when the run carries no keys (or the agent refused this action), leaving the
+        // controller, judge and heal prompts on the platform's keys exactly as before. The scope must
+        // travel with it, or a 'RuntimeOnly' run would fall back to the platform's keys here.
+        runParams.APIKeyResolver = params.RuntimeAPIKeyResolver;
+        runParams.CredentialScope = params.CredentialScope;
+        const privateMode = this.getBooleanParam(params, 'PrivateMode', false);
+        const omitMedia = this.getBooleanParam(params, 'OmitMediaInOutput', privateMode);
+        if (privateMode) {
+            runParams.PrivateMode = true;
+            runParams.OmitResultAndMessagesInRunLog = true;
+            runParams.PersistStepMedia = false;
+        }
+        runParams.OmitMediaInOutput = omitMedia;
+        // G19: enable scoped interactive element grounding by default on supported targets unless explicitly disabled.
+        runParams.ElementGrounding = this.getBooleanParam(params, 'ElementGrounding', true);
+
         return runParams;
     }
 
@@ -117,12 +135,17 @@ export class ComputerUseAction extends BaseAction {
         this.addOutputParam(params, 'TotalSteps', String(result.TotalSteps));
         this.addOutputParam(params, 'FinalUrl', result.FinalUrl);
 
-        if (result.FinalScreenshot) {
+        const omitMedia = (this.getBooleanParam(params, 'OmitMediaInOutput', false) ?? false) || (this.getBooleanParam(params, 'PrivateMode', false));
+        if (result.FinalScreenshot && !omitMedia) {
             this.addOutputParam(params, 'FinalScreenshot', result.FinalScreenshot);
         }
 
         if (result.Error) {
-            this.addOutputParam(params, 'Error', result.Error.Message);
+            this.addOutputParam(params, 'Error', SanitizeSafeSummaryText(result.Error.Message));
+        }
+
+        if (result.SafeProjection) {
+            this.addOutputParam(params, 'CompletionEvidenceJson', JSON.stringify(result.SafeProjection));
         }
 
         if (result.FinalJudgeVerdict) {

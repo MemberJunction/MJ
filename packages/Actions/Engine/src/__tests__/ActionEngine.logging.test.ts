@@ -180,7 +180,7 @@ function insertedRows(e: ActionEngineServer): unknown[] {
 
 function runParams(overrides: Partial<RunActionParams> = {}): RunActionParams {
     return {
-        Action: { ID: ACTION_ID, Name: 'Test Action', DriverClass: 'TestLoggingAction', Type: 'Custom' },
+        Action: { ID: ACTION_ID, Name: 'Test Action', DriverClass: 'TestLoggingAction', Type: 'Custom', Status: 'Active' },
         ContextUser: { ID: 'test-user-id', Name: 'Test User' },
         Filters: [],
         Params: [],
@@ -262,6 +262,45 @@ describe('ActionExecutionLog.Params — the as-called inputs', () => {
         expect(logRows[0].Params).not.toContain('a-secret-value');
         expect(logRows[0].ResultParams).not.toContain('a-secret-value');
         expect(JSON.parse(logRows[0].Params)[0].Reason).toBe('ParamLogValueFalse');
+    });
+
+    it('Astra R9-H3: honors provider-specific parameter redaction on a secondary provider and fails closed when definitions cannot be loaded', async () => {
+        const e = engine();
+        const p = runParams({
+            Params: [{ Name: 'Mode', Value: 'private-B', Type: 'Input' }] as ActionParam[],
+        });
+        Object.assign(p, {
+            Provider: {
+                InstanceConnectionString: 'secondary-B',
+                Entities: [],
+                GetEntityObject: async () => newLogRow(),
+                RunView: async () => ({
+                    Success: true,
+                    Results: [paramDefinition('Mode', false)],
+                }),
+            },
+        });
+        await e.RunAction(p);
+        expect(logRows[0].Params).not.toContain('private-B');
+        expect(logRows[0].ResultParams).not.toContain('private-B');
+        expect(JSON.parse(logRows[0].Params)[0].Reason).toBe('ParamLogValueFalse');
+
+        // Fail-closed redaction when secondary provider fails to load MJ: Action Params
+        const pFail = runParams({
+            Params: [{ Name: 'Mode', Value: 'sensitive-unresolved-B', Type: 'Input' }] as ActionParam[],
+        });
+        Object.assign(pFail, {
+            Provider: {
+                InstanceConnectionString: 'secondary-B-err',
+                Entities: [],
+                GetEntityObject: async () => newLogRow(),
+                RunView: async () => ({ Success: false, Results: [], ErrorMessage: 'simulated timeout' }),
+            },
+        });
+        await e.RunAction(pFail);
+        expect(logRows[1].Params).not.toContain('sensitive-unresolved-B');
+        expect(logRows[1].ResultParams).not.toContain('sensitive-unresolved-B');
+        expect(JSON.parse(logRows[1].Params)[0].Reason).toBe('ParamLogValueFalse');
     });
 
     it('redacts a whole-record binding value, using the binding from Provenance', async () => {
@@ -531,5 +570,36 @@ describe('ActionExecutionLog parameters are projected for the user the action ra
         const logged = await loggedResultParams(BuildUser([HR_ROLE_ID], 'hr-log'));
         expect(logged.find(p => p.Name === 'Employee')?.Value).toMatchObject({ Salary: SALARY });
         expect(logged.find(p => p.Name === 'Rows')?.Value).toEqual([FullEmployeeRow()]);
+    });
+});
+
+describe('engine-made outcomes record a ResultCode on the log row (#4690)', () => {
+    it('input validation failure logs INPUT_VALIDATION_FAILED', async () => {
+        const e = engine();
+        vi.spyOn(e as never, 'ValidateInputs' as never).mockResolvedValue(false as never);
+        await e.RunAction(runParams());
+        expect(logRows[0].ResultCode).toBe('INPUT_VALIDATION_FAILED');
+        expect(bodyRunCount).toBe(0);
+    });
+
+    it('a filter refusal logs PREVENTED_BY_FILTER', async () => {
+        const e = engine();
+        vi.spyOn(e as never, 'RunFilters' as never).mockResolvedValue(false as never);
+        await e.RunAction(runParams());
+        expect(logRows[0].ResultCode).toBe('PREVENTED_BY_FILTER');
+        expect(bodyRunCount).toBe(0);
+    });
+
+    it('a timeout logs TIMEOUT', async () => {
+        class SlowAction extends BaseAction {
+            protected async InternalRunAction(): Promise<{ Success: boolean; ResultCode: string; Message: string }> {
+                await new Promise((r) => setTimeout(r, 300));
+                return { Success: true, ResultCode: 'SUCCESS', Message: 'late' };
+            }
+        }
+        mockClassFactory.CreateInstance.mockImplementation(() => new SlowAction());
+        const e = engine();
+        await e.RunAction(runParams({ Action: { ID: ACTION_ID, Name: 'Slow', DriverClass: 'Slow', Type: 'Custom', Status: 'Active', MaxExecutionTimeMS: 30 } } as unknown as Partial<RunActionParams>));
+        expect(logRows[logRows.length - 1].ResultCode).toBe('TIMEOUT');
     });
 });

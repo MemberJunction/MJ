@@ -1,0 +1,190 @@
+[
+  {
+    "fields": {
+      "Name": "Propose Canon Retrospectives",
+      "Description": "Runs the D36 retrospective usage-driven proposer (Wave 7 Slice 7.2) for a target graph: proposes rewrites for retrieved-but-never-cited concepts, revisions for cited-and-corrected concepts, and new concept candidates from clusters of unanswered gap alerts. Ships OFF by default (canon.retrospective.enabled = false) and writes only Proposed rows through the ledger.",
+      "DriverClass": "Propose Canon Retrospectives",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-rotate-left",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Name or ID of the target Canon graph (caller must hold Use permission).",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E31"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:51.254Z",
+            "checksum": "ed3c2c42a762777cf179cdf100b7635164c7a1ed0018966bd08c11663882c207"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WindowDays",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Trailing lookback window in days (default 30).",
+            "IsRequired": false,
+            "DefaultValue": "30"
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E32"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:51.267Z",
+            "checksum": "6f915c90434faf5b836298974d0a985700f28e2a204892fcdb53f4c9b4afd934"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MinRetrievedWithoutCitation",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Minimum retrieved/injected exposures with zero citations before proposing a rewrite (default 3).",
+            "IsRequired": false,
+            "DefaultValue": "3"
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E33"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:51.282Z",
+            "checksum": "20256cd108228155d4df4a302384b313e965279ba3098dc070741b1aa3e7ad88"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MinGapClusterSize",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Minimum recurring gap-alert occurrences for a normalized term before proposing a new concept (default 2).",
+            "IsRequired": false,
+            "DefaultValue": "2"
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E34"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:51.294Z",
+            "checksum": "67f7c6d642e5063e8f55ae2ceb66398c2d13cfe96b135f01dd9190b0e5d4ddfc"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, reports candidate retrospective proposals without writing to the ledger (default false).",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E35"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:51.304Z",
+            "checksum": "f22d6bbf96fc3064d20dac3a54116aa53d24cb243458a2bd615f690fba1fd220"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Enabled",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether canon.retrospective.enabled was enabled on the host.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E36"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:51.316Z",
+            "checksum": "8ed8f3046e4f6608f2758cfc72f1d8dffd6ecc1d5e5c72f25351e0ca3a3df378"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of retrospective proposals written to the ledger.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E37"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:51.329Z",
+            "checksum": "eff52cc45480daa8abdcd84cce134542643da0c885f5452ec26637077bf9abc2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SkippedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of candidates skipped due to D68 suppression, existing open proposals, or dry run.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E38"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:51.338Z",
+            "checksum": "34043d81acffcf1e152bfe92c204790c5c213845f7717f7ddad7b388234e9927"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OutcomesJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON array of per-candidate retrospective proposal outcomes.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E39"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:51.354Z",
+            "checksum": "39ce1ffdedd1bbb4c3342605c7c5c492772a6637b2340566c8f0190984f0e763"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E30"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:51.244Z",
+      "checksum": "4090b17b1e3bd7c0764964610e05d1df9d5c9a9c94720c1a1dc6221209237c9d"
+    }
+  }
+]

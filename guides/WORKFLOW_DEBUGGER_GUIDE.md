@@ -1,5 +1,14 @@
 # Workflow Debugger
 
+> **Which run are you looking at?** In [Workflow Artifact Studio](WORKFLOWS_FOR_BUSINESS_USERS.md),
+> **Preview / Test Run** verifies a draft in memory. The draft toolbar’s **Step through** advances
+> that simulation. No workflow messages go out and no production tasks are created. Approved
+> AI calls and data reads may still contact external services and incur costs.
+>
+> **Step through / Live Trace** on a published run uses real tasks. Continuing or retrying a step
+> can send messages or change records. This guide covers that live console, including controls
+> still labeled **Debug** on the agent form.
+
 **Read this when a run is stuck, took the wrong branch, or you need to step through a live graph.** Companion to the [Workflows and Task Graphs Guide](WORKFLOW_AND_TASK_GRAPH_GUIDE.md) (what a workflow *is*) and [`packages/TaskGraph/README.md`](../packages/TaskGraph/README.md) (how the engine runs it).
 
 The typical path is **Agent form → Run → Debug**. That starts the Flow agent *paused* — `$.debug.paused` is written on the parent row at Submit, so the dispatcher cannot claim the first step before you arrive. **Workflows → Runs** is the review console for a graph that is already going (or already finished). You cannot re-run a Flow agent from Runs; open the agent and Debug again.
@@ -167,16 +176,19 @@ Full API: [`packages/Angular/Generic/task-graph-editor/README.md`](../packages/A
 ## What this is not
 
 - Not a second canvas. The authoring canvas grew badges and a connection event; `flow-editor` stays a generic graph editor.
-- Not cross-run breakpoint persistence. "Always break on this step of this workflow" is a design-time feature and a separate piece of work.
+- Not shared breakpoints. A person can **remember** a breakpoint for future runs of the same workflow (step context menu → *Remember Breakpoint for Future Runs*). It is kept per user and per workflow in the `TaskGraph.Breakpoints/<workflow agent ID>` user setting, as the steps' stable IDs (`Configuration.stepId`, the spec's `tempId`), because task IDs are new on every run. A Debug run started from the AI test harness sends them as `taskGraphDebug.breakpointStepIDs`, and Submit maps them to the new run's task IDs before any dispatcher sees the graph; a step that no longer exists is dropped. Only breakpoints are remembered — edge overrides and pause state stay per run — and nothing is shared between users.
 - Not a live channel to a worker. Every control is a row write. Every dispatcher instance obeys on the next pass (kicked immediately after Submit).
 - Not "step one ForEach iteration." The loop is one task. Step/Continue claims that row once.
 
 ---
 
-## Related
+## Related Guides & Package References
 
 - [Workflows and Task Graphs](WORKFLOW_AND_TASK_GRAPH_GUIDE.md) — definitions, conditions, failure, payload dialect.
+- [Workflows for Business Users](WORKFLOWS_FOR_BUSINESS_USERS.md) — non-developer overview of workflow concepts.
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — designing Flow agents and sub-agents.
 - [`packages/TaskGraph/README.md`](../packages/TaskGraph/README.md) — dispatcher, claims, kick, remote operations.
 - [`packages/TaskGraph/src/debug-state.ts`](../packages/TaskGraph/src/debug-state.ts) — the durable state contract.
+- [`packages/AI/Agents/README.md`](../packages/AI/Agents/README.md) — agent runtime and `FlowAgentType`.
 - [`@memberjunction/ng-task-graph-editor`](../packages/Angular/Generic/task-graph-editor/README.md) — canvas, run view, drop-in debugger.
 - [UI Layering](UI_LAYERING_GUIDE.md) — L1 paint vs L2 session owner.

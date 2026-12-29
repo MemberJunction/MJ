@@ -10,7 +10,8 @@ export {
     CredentialResolutionError,
     CredentialExpiredError,
     CredentialNotFoundError,
-    CredentialOwnerMismatchError
+    CredentialOwnerMismatchError,
+    CredentialValuesUnreadableError
 } from './expiration';
 
 export type {
@@ -25,6 +26,7 @@ export {
     CredentialResolutionOptions,
     ResolvedCredential,
     StoreCredentialOptions,
+    UpdateCredentialOptions,
     CredentialValidationResult,
     CredentialAccessDetails,
     // Pre-defined credential value interfaces for type safety
@@ -37,7 +39,9 @@ export {
     DatabaseConnectionCredentialValues,
     TwilioCredentialValues,
     UserDelegatedOAuthCredentialValues,
-    StoreUserDelegatedCredentialOptions
+    StoreUserDelegatedCredentialOptions,
+    GitHubAppCredentialValues,
+    GitHubPATCredentialValues
 } from './types';
 
 // Re-export entity types for convenience

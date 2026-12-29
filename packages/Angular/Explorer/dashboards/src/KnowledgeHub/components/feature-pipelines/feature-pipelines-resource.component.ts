@@ -133,11 +133,25 @@ export class FeaturePipelinesResourceComponent
   // ================================================================
 
   async ngAfterViewInit(): Promise<void> {
+    this.applyQueryParams(this.GetQueryParams());
     await this.loadData();
     this.subscribeToEngine();
     this.emitAgentContext();
     this.registerAgentTools();
     this.NotifyLoadComplete();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.applyFilter();
+    this.emitAgentContext();
+    this.cdr.detectChanges();
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    if (typeof params['q'] === 'string') {
+      this.SearchQuery = params['q'];
+    }
   }
 
   ngOnDestroy(): void {
@@ -157,6 +171,7 @@ export class FeaturePipelinesResourceComponent
 
   /** Apply the search filter (called on every keystroke). */
   public OnSearchChanged(): void {
+    this.UpdateQueryParams({ q: this.SearchQuery.trim() ? this.SearchQuery : null });
     this.applyFilter();
     this.emitAgentContext();
     this.cdr.detectChanges();

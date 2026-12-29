@@ -1,29 +1,28 @@
-<div class="feedback-container">
+<mj-page-layout class="feedback-container">
 
-  @if (isInitializing) {
-    <div class="loading-overlay"><div class="spinner"></div> Loading...</div>
+  @if (IsInitializing) {
+    <mj-page-body>
+      <div class="loading-overlay"><div class="spinner"></div> Loading...</div>
+    </mj-page-body>
   }
 
-  @if (!isInitializing) {
+  @if (!IsInitializing) {
 
-    <div class="sticky-header">
-      <div class="page-header">
-        <div class="page-title-area">
-          <div class="page-icon"><i class="fa-solid fa-comment-dots"></i></div>
-          <div>
-            <h1 class="page-title">Agent Feedback</h1>
-            <p class="page-subtitle">User ratings and comments on AI messages</p>
-          </div>
-        </div>
-        <div class="page-actions">
-          <button class="btn-action" (click)="loadFeedback()" [disabled]="loading">
-            <i class="fa-solid fa-arrows-rotate" [class.fa-spin]="loading"></i> Refresh
-          </button>
-        </div>
+    <mj-page-header
+      Title="Agent Feedback"
+      Subtitle="User ratings and comments on AI messages"
+      Icon="fa-solid fa-comment-dots">
+      <div actions class="page-actions">
+        <button mjButton variant="outline" size="sm" (click)="LoadFeedback()" [disabled]="Loading">
+          <i class="fa-solid fa-arrows-rotate" [class.fa-spin]="Loading"></i> Refresh
+        </button>
       </div>
+    </mj-page-header>
 
-      @if (error) {
-        <mj-alert Variant="error" class="feedback-error-spacing" Dismissible (Dismissed)="error = null">{{ error }}</mj-alert>
+    <mj-page-body>
+    <div class="sticky-header">
+      @if (Error) {
+        <mj-alert Variant="error" class="feedback-error-spacing" Dismissible (Dismissed)="Error = null">{{ Error }}</mj-alert>
       }
 
       <div class="stats-grid">
@@ -123,38 +122,38 @@
                 @for (row of rows; track trackByRatingID($index, row)) {
                   <tr
                     class="feedback-row"
-                    [class.expanded]="selectedRow?.ratingID === row.ratingID"
+                    [class.expanded]="selectedRow?.RatingID === row.RatingID"
                     (click)="openDrawer(row)">
                     <td class="col-rating">
-                      <span class="rating-badge" [ngClass]="bandClassFor(row.rating)">
-                        {{ row.rating }}<small>/10</small>
+                      <span class="rating-badge" [ngClass]="bandClassFor(row.Rating)">
+                        {{ row.Rating }}<small>/10</small>
                       </span>
                     </td>
                     <td class="col-comment">
-                      @if (row.comments) {
-                        <div class="comment-text clamped">{{ row.comments }}</div>
+                      @if (row.Comments) {
+                        <div class="comment-text clamped">{{ row.Comments }}</div>
                       } @else {
                         <span class="muted">(no comment)</span>
                       }
                     </td>
                     <td class="col-agent">
-                      <span class="agent-name">{{ row.agentName || '—' }}</span>
+                      <span class="agent-name">{{ row.AgentName || '—' }}</span>
                     </td>
                     <td class="col-message">
-                      @if (row.messageSnippet) {
-                        <span class="message-snippet">{{ row.messageSnippet }}</span>
+                      @if (row.MessageSnippet) {
+                        <span class="message-snippet">{{ row.MessageSnippet }}</span>
                       } @else {
                         <span class="muted">—</span>
                       }
                     </td>
                     <td class="col-rater">
-                      <div class="rater-name">{{ row.raterName || row.raterEmail || '—' }}</div>
-                      @if (row.raterEmail && row.raterName) {
-                        <div class="rater-email">{{ row.raterEmail }}</div>
+                      <div class="rater-name">{{ row.RaterName || row.RaterEmail || '—' }}</div>
+                      @if (row.RaterEmail && row.RaterName) {
+                        <div class="rater-email">{{ row.RaterEmail }}</div>
                       }
                     </td>
                     <td class="col-when">
-                      <span class="when">{{ row.createdAt | date:'short' }}</span>
+                      <span class="when">{{ row.CreatedAt | date:'short' }}</span>
                     </td>
                   </tr>
                 }
@@ -184,11 +183,11 @@
             } @else {
               <mj-pagination
                 class="feedback-pagination"
-                [TotalRowCount]="totalRowCount"
-                [PageNumber]="currentPage"
-                [PageSize]="pageSize"
-                [IsLoading]="loading"
-                (PageChange)="onPageChange($event)">
+                [TotalRowCount]="TotalRowCount"
+                [PageNumber]="CurrentPage"
+                [PageSize]="PageSize"
+                [IsLoading]="Loading"
+                (PageChange)="OnPageChange($event)">
               </mj-pagination>
             }
 
@@ -196,8 +195,8 @@
               <span class="page-size-label">Rows</span>
               <select
                 class="page-size-select"
-                [ngModel]="pageSize"
-                (ngModelChange)="onPageSizeChange($event)">
+                [ngModel]="PageSize"
+                (ngModelChange)="OnPageSizeChange($event)">
                 @for (size of pageSizeOptions; track size) {
                   <option [ngValue]="size">{{ size }}</option>
                 }
@@ -207,6 +206,7 @@
         }
       }
     </div>
+    </mj-page-body>
   }
 
   <!-- ===== Detail slide-out panel ===== -->
@@ -225,20 +225,20 @@
           <i class="fa-solid fa-comment-dots"></i>
           <div class="slideout-title-text">
             <h2 id="slideout-title" class="slideout-title-line">
-              Feedback on {{ r.agentName || 'AI message' }}
+              Feedback on {{ r.AgentName || 'AI message' }}
             </h2>
             <div class="slideout-subtitle">
-              <span class="rating-badge" [ngClass]="bandClassFor(r.rating)">
-                {{ r.rating }}<small>/10</small>
+              <span class="rating-badge" [ngClass]="bandClassFor(r.Rating)">
+                {{ r.Rating }}<small>/10</small>
               </span>
               <span>
-                Rated by <strong>{{ r.raterName || r.raterEmail || 'Unknown user' }}</strong>
-                · {{ r.createdAt | date:'medium' }}
+                Rated by <strong>{{ r.RaterName || r.RaterEmail || 'Unknown user' }}</strong>
+                · {{ r.CreatedAt | date:'medium' }}
               </span>
             </div>
           </div>
         </div>
-        <button class="slideout-close" (click)="closeDrawer()" title="Close (Esc)" aria-label="Close">
+        <button mjButton variant="icon" size="sm" class="slideout-close" (click)="CloseDrawer()" title="Close (Esc)" aria-label="Close">
           <i class="fa-solid fa-xmark"></i>
         </button>
       </div>
@@ -246,8 +246,8 @@
       <div class="slideout-content">
         <div class="slideout-section">
           <div class="section-label">Reviewer Comment</div>
-          @if (r.comments) {
-            <div class="comment-body">{{ r.comments }}</div>
+          @if (r.Comments) {
+            <div class="comment-body">{{ r.Comments }}</div>
           } @else {
             <div class="comment-body muted">(no comment was provided)</div>
           }
@@ -257,15 +257,15 @@
           <div class="meta-grid">
             <div class="meta-card">
               <div class="meta-label">Agent</div>
-              <div class="meta-value">{{ r.agentName || '—' }}</div>
+              <div class="meta-value">{{ r.AgentName || '—' }}</div>
             </div>
             <div class="meta-card">
               <div class="meta-label">Conversation</div>
-              <div class="meta-value">{{ r.conversationName || '—' }}</div>
+              <div class="meta-value">{{ r.ConversationName || '—' }}</div>
             </div>
             <div class="meta-card">
               <div class="meta-label">Message Role</div>
-              <div class="meta-value">{{ r.messageRole || '—' }}</div>
+              <div class="meta-value">{{ r.MessageRole || '—' }}</div>
             </div>
           </div>
         </div>
@@ -276,8 +276,8 @@
               <i class="fa-solid fa-message"></i> Rated Message
             </div>
             <div class="message-card-body">
-              @if (r.messageText) {
-                {{ r.messageText }}
+              @if (r.MessageText) {
+                {{ r.MessageText }}
               } @else {
                 <span class="muted">(message text unavailable)</span>
               }
@@ -290,12 +290,12 @@
         <button mjButton variant="flat" size="lg" (click)="closeDrawer()">Close</button>
         <button mjButton variant="primary" size="lg"
                 (click)="openConversation()"
-                [disabled]="!r.conversationID"
-                [title]="r.conversationID ? 'Open the source conversation' : 'No conversation linked'">
+                [disabled]="!r.ConversationID"
+                [title]="r.ConversationID ? 'Open the source conversation' : 'No conversation linked'">
           <i class="fa-solid fa-arrow-up-right-from-square"></i>
           Open Conversation
         </button>
       </div>
     }
   </aside>
-</div>
+</mj-page-layout>

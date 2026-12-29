@@ -126,6 +126,33 @@ Companion to `MJAIAgentNoteEntityServer` — maintains the parallel invariant fo
 
 The **AI-from-Description** half of the [Remote Operations](../../guides/REMOTE_OPERATIONS_GUIDE.md) primitive (RO-4). For a `MJ: Remote Operations` row with `GenerationType='AI'`, the `Save` hook calls the `Generate Remote Operation Code` prompt to author the body of the operation's `InternalExecute` — against the ambient `input` / `provider` / `user` / `context` contract — stores it in `Code`, records the libraries it used in the JSONType `LibrariesObject`, and resets `CodeApprovalStatus='Pending'` for human review (skipped when `CodeLocked`). CodeGen then emits a complete registered class from the approved code. Mirrors `MJActionEntityServer`; transactional; no junction CRUD (the library list is a JSONType field).
 
+### MJDuplicateRunEntityServer
+
+Saving a **new** `MJ: Duplicate Runs` record starts duplicate detection: after the first save the class
+runs `DuplicateRecordDetector.GetDuplicateRecords` (`@memberjunction/ai-vector-dupe`) asynchronously,
+over the run's `SourceListID` or, when that is empty, the whole entity. A run saved without an
+`EntityDocumentID` gets the entity's newest-updated Active document, preferring a `Record Duplicate`
+one. Thresholds `<= 0` or `>= 1.0` on the document are treated as unconfigured (`0.70` / `0.95`).
+A process-wide guard keyed on the run ID makes sure the detector's own progress saves never start a
+second pass. Progress is published on the `PIPELINE_PROGRESS` pub/sub topic; a failure marks the run
+`Failed` with `ProcessingErrorMessage`. See the
+[Duplicate Management Guide](../../guides/DUPLICATE_MANAGEMENT_GUIDE.md).
+
+### MJEntityDocumentEntityServer
+
+Gives `MJ: Entity Documents` a writable `TemplateText` virtual property: on save it creates or updates
+the backing `MJ: Templates` + `MJ: Template Contents` records and stamps `TemplateID`, so an entity
+document — a duplicate-detection or search document — can be authored (and shipped as metadata with
+`@file:`) without hand-building its template.
+
+### MJUserViewEntityServer
+
+Extends `MJUserViewEntityExtended` for `MJ: User Views` with server-side Smart Filter prompt generation and per-user field-level security (FLS) schema filtering:
+
+- **Acting-User Resolution**: Resolves the acting user via `ContextCurrentUser ?? md.CurrentUser` across `BuildTemplateData` and `BuildRelatedViewsDescription`.
+- **FLS-Safe Root Schema**: Filters out fields returned by `entityInfo.GetDeniedReadFields(user)` when assembling `fieldsDescription` without mutating `EntityInfo.Fields`, and includes pinned `AlternateBaseView` context only when `IsUsable` is true.
+- **Related & List Entity Gating**: Suppresses foreign-key annotations (`fkey to ...`), related-entity view blocks, and `MJ: Lists` / `MJ: List Details` schema metadata whenever the acting user lacks `CanRead` on the target entity or has zero readable fields.
+
 ## Architecture
 
 ### Entity Registration
@@ -506,6 +533,27 @@ When contributing new server-side entities:
 4. Ensure no client-side dependencies
 5. Update this README with new entities
 
+### Action Code Approval Enforcement (`MJActionEntityServer`)
+
+For both `'Generated'` and `'Runtime'` actions (`MJ: Actions`), `MJActionEntityServer.Save()` enforces server-side approval governance:
+- Brand-new code-bearing actions (`!IsSaved`, including `CodeLocked = true` Generated actions or Runtime actions created with `Code` pre-populated) are always forced to `CodeApprovalStatus = 'Pending'` with null approval metadata so initial creation cannot self-approve in the same save.
+- Transitioning an existing saved action's `CodeApprovalStatus` to `'Approved'` without editing `Code` or `UserPrompt` requires `ContextCurrentUser` and populates `CodeApprovedByUserID` and `CodeApprovedAt` server-side (ignoring client-supplied stamp values).
+- Any edit to `Code`, `UserPrompt`, or `Type` (into `'Generated'`/`'Runtime'`), or automated code regeneration, forces `CodeApprovalStatus = 'Pending'` and clears `CodeApprovedByUserID` and `CodeApprovedAt`, taking precedence over a simultaneous `'Approved'` transition in the same save.
+
+### Graph Concept Governance & Evidence Retraction (`MJGraphConceptEntityServer`)
+
+`MJGraphConceptEntityServer` enforces default-deny field governance and provenance-aware deletion on `MJ: Graph Concepts`:
+- **Inverted Field Governance (`IsGovernedConceptFieldName` / `HasGovernedConceptFieldChanges`)**: On saved `Approved`, `Deprecated`, or `Provisional` concepts, every dirty updatable column (and `'Use'` transaction variable) except `Status` and `__mj*` system audit columns requires `Graph: Approve Edges`. Any newly added business column is automatically governed without maintaining an allowlist.
+- **Pipeline Evidence Retraction (`CheckDeleteRefusal` / `Delete`)**: Deleting `Approved`, `Deprecated`, or `Provisional` concepts requires `Graph: Approve Edges`, except pipeline-originated (`Origin === 'Inferred'`, non-`Deprecated`) concepts deleted inside `GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION`. Persisted `Status` and `Origin` (`OldValue`) are checked so in-memory tampering cannot bypass governance.
+
 ## License
 
 This package is part of the MemberJunction project.
+
+## Related Guides
+
+- [BaseEntity Server Patterns](../../guides/BASE_ENTITY_SERVER_PATTERNS.md)
+- [Anchored Conversations & Record Comments Guide](../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- [Field-Level Security Guide](../../guides/FIELD_LEVEL_SECURITY_GUIDE.md)
+- [Native Row-Level Security Guide](../../guides/NATIVE_RLS_GUIDE.md)
+- [Soft Deletes Guide](../../guides/SOFT_DELETES_GUIDE.md)

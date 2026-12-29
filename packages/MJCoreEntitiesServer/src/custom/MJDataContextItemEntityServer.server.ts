@@ -15,6 +15,10 @@ import { MJDataContextItemEntity, MJDataContextItemEntityType } from '@memberjun
  */
 @RegisterClass(BaseEntity, 'MJ: Data Context Items')
 export class MJDataContextItemEntityServer extends MJDataContextItemEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     private static readonly SQL_WRITE_REFUSED =
         'Only an administrator (Owner-type user) may save a data context item that holds SQL, because that SQL runs against the database.';
 

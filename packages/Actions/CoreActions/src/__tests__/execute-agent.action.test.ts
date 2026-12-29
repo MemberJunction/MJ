@@ -7,8 +7,19 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { runAgentMock, agents } = vi.hoisted(() => ({
+const {
+    runAgentMock,
+    agentRunnerCtorMock,
+    ensureProviderCatalogMock,
+    processAgentArtifactsMock,
+    processFileArtifactsMock,
+    agents,
+} = vi.hoisted(() => ({
     runAgentMock: vi.fn(),
+    agentRunnerCtorMock: vi.fn(),
+    ensureProviderCatalogMock: vi.fn(),
+    processAgentArtifactsMock: vi.fn(),
+    processFileArtifactsMock: vi.fn(),
     agents: [] as Array<Record<string, unknown>>,
 }));
 
@@ -24,7 +35,15 @@ vi.mock('@memberjunction/core', async (importOriginal) => ({
     LogError: vi.fn(),
 }));
 vi.mock('@memberjunction/ai-agents', () => ({
-    AgentRunner: class { RunAgent = (...a: unknown[]) => runAgentMock(...a); },
+    AgentRunner: class {
+        constructor(provider?: unknown) {
+            agentRunnerCtorMock(provider);
+        }
+        RunAgent = (...a: unknown[]) => runAgentMock(...a);
+        ProcessAgentArtifacts = (...a: unknown[]) => processAgentArtifactsMock(...a);
+        ProcessFileArtifacts = (...a: unknown[]) => processFileArtifactsMock(...a);
+    },
+    EnsureProviderScopedAICatalog: (...a: unknown[]) => ensureProviderCatalogMock(...a),
 }));
 vi.mock('@memberjunction/aiengine', () => ({
     AIEngine: { Instance: { Config: vi.fn().mockResolvedValue(undefined), get Agents() { return agents; } } },
@@ -52,8 +71,34 @@ function circularAgentRun() {
 describe('ExecuteAgentAction output params', () => {
     beforeEach(() => {
         runAgentMock.mockReset();
+        agentRunnerCtorMock.mockReset();
+        ensureProviderCatalogMock.mockReset();
+        ensureProviderCatalogMock.mockImplementation(async () => ({ Agents: agents }));
         agents.length = 0;
         agents.push({ ID: 'AG-1', Name: 'Person Lifecycle Changed', ParentID: null, ExposeAsAction: true });
+    });
+
+    it('Astra R7-H1: resolves agent from calling provider and forwards provider into AgentRunner + RunAgent', async () => {
+        const provider = { InstanceConnectionString: 'db-B' };
+        const providerBAgents = [{ ID: 'AG-B-1', Name: 'Provider B Agent', ParentID: null, ExposeAsAction: true, Status: 'Active' }];
+        ensureProviderCatalogMock.mockResolvedValueOnce({ Agents: providerBAgents });
+        runAgentMock.mockResolvedValue({ success: true, payload: {} });
+
+        const res = await run(new ExecuteAgentAction(), {
+            Provider: provider,
+            ContextUser: { ID: 'u-1' },
+            Params: [{ Name: 'AgentID', Type: 'Input', Value: 'AG-B-1' }],
+        });
+
+        expect(res.Success).toBe(true);
+        expect(ensureProviderCatalogMock).toHaveBeenCalledWith(provider, { ID: 'u-1' });
+        expect(agentRunnerCtorMock).toHaveBeenCalledWith(provider);
+        expect(runAgentMock).toHaveBeenCalledWith(
+            expect.objectContaining({
+                provider,
+                agent: expect.objectContaining({ ID: 'AG-B-1' }),
+            }),
+        );
     });
 
     it('emits an AgentResult that survives JSON serialization when agentRun is a live entity', async () => {
@@ -244,5 +289,186 @@ describe("ExecuteAgentAction — inside an agent run, the nested run keeps the c
 
     it('does not declare audience support: the engine refuses it under an audience before it runs', () => {
         expect((new ExecuteAgentAction() as unknown as { SupportsAudience?: boolean }).SupportsAudience).not.toBe(true);
+    });
+
+    it('refuses Disabled agents with AGENT_NOT_ACTIVE without starting an AgentRun', async () => {
+        agents.length = 0;
+        agents.push({
+            ID: '6C350E8D-5005-43C5-968C-D535202192CC',
+            Name: 'Betty',
+            ParentID: null,
+            ExposeAsAction: true,
+            Status: 'Disabled',
+        });
+
+        const r = await run(new ExecuteAgentAction(), {
+            Params: [{ Name: 'AgentName', Type: 'Input', Value: 'Betty' }] as Param[],
+            ContextUser: { ID: 'u-1' },
+        });
+
+        expect(r).toMatchObject({ Success: false, ResultCode: 'AGENT_NOT_ACTIVE' });
+        expect(runAgentMock).not.toHaveBeenCalled();
+    });
+
+    it('Astra R14-H10: aborts before RunAgent when AbortSignal fires while resolveAgent is pending (even if caller params.AbortSignal is later cleared)', async () => {
+        agents.length = 0;
+        agents.push({
+            ID: '6C350E8D-5005-43C5-968C-D535202192CD',
+            Name: 'ICF Triage Escalator',
+            ParentID: null,
+            ExposeAsAction: true,
+            Status: 'Active',
+        });
+
+        let resolveLookup!: () => void;
+        const lookupGate = new Promise<void>((resolve) => {
+            resolveLookup = resolve;
+        });
+        ensureProviderCatalogMock.mockImplementationOnce(async () => {
+            await lookupGate;
+            return { Agents: agents };
+        });
+
+        const ac = new AbortController();
+        const paramsObj: Record<string, unknown> = {
+            Params: [{ Name: 'AgentName', Type: 'Input', Value: 'ICF Triage Escalator' }] as Param[],
+            ContextUser: { ID: 'u-1' },
+            Provider: { InstanceConnectionString: 'postgres://secondary-r14-h10.invalid/mj' },
+            AbortSignal: ac.signal,
+        };
+
+        const runPromise = run(new ExecuteAgentAction(), paramsObj);
+        // Simulate ActionEngine timeout aborting the signal and restoring paramsObj.AbortSignal = undefined
+        ac.abort('timed out while resolving agent');
+        paramsObj.AbortSignal = undefined;
+        resolveLookup();
+
+        const res = await runPromise;
+        expect(res).toMatchObject({ Success: false, ResultCode: 'ABORTED', PreDispatchAborted: true });
+        expect(new ExecuteAgentAction().DeclaresExplicitLaunchBoundary).toBe(true);
+        expect(runAgentMock).not.toHaveBeenCalled();
+    });
+
+    it('persists payload artifacts and exposes ArtifactID, ArtifactVersionNumber, and CreatedArtifacts outputs', async () => {
+        processAgentArtifactsMock.mockReset();
+        processFileArtifactsMock.mockReset();
+        processAgentArtifactsMock.mockResolvedValue({
+            artifactId: 'ART-100',
+            versionId: 'VER-100',
+            versionNumber: 1,
+        });
+        runAgentMock.mockResolvedValue({
+            success: true,
+            payload: { title: 'Revenue Chart', svg: '<svg/>' },
+            artifactDirective: { name: 'Revenue Chart' },
+            agentRun: circularAgentRun(),
+        });
+
+        const params = {
+            Params: [
+                { Name: 'AgentName', Type: 'Input', Value: 'Person Lifecycle Changed' },
+                { Name: 'ConversationDetailID', Type: 'Input', Value: 'DETAIL-1' },
+                { Name: 'PersistArtifacts', Type: 'Input', Value: true },
+            ] as Param[],
+            ContextUser: { ID: 'u-1' },
+        };
+
+        const r = await run(new ExecuteAgentAction(), params);
+
+        expect(r).toMatchObject({ Success: true });
+        expect(processAgentArtifactsMock).toHaveBeenCalledTimes(1);
+        expect(params.Params.find((p) => p.Name === 'ArtifactID')?.Value).toBe('ART-100');
+        expect(params.Params.find((p) => p.Name === 'ArtifactVersionNumber')?.Value).toBe(1);
+        expect(params.Params.find((p) => p.Name === 'CreatedArtifacts')?.Value).toEqual([
+            expect.objectContaining({
+                artifactId: 'ART-100',
+                versionId: 'VER-100',
+                versionNumber: 1,
+                name: 'Revenue Chart',
+            }),
+        ]);
+    });
+
+    it('includes governed touchedArtifacts in CreatedArtifacts and sets ArtifactID even without payload artifact', async () => {
+        processAgentArtifactsMock.mockReset();
+        processAgentArtifactsMock.mockResolvedValue(undefined);
+        runAgentMock.mockResolvedValue({
+            success: true,
+            payload: null,
+            touchedArtifacts: [
+                {
+                    ArtifactID: 'GOV-1',
+                    ArtifactVersionID: 'GVER-1',
+                    VersionNumber: 2,
+                    Name: 'Q4 Deck',
+                    ArtifactTypeName: 'Presentation',
+                    Operation: 'created',
+                },
+            ],
+            agentRun: circularAgentRun(),
+        });
+
+        const params = {
+            Params: [{ Name: 'AgentName', Type: 'Input', Value: 'Person Lifecycle Changed' }] as Param[],
+            ContextUser: { ID: 'u-1' },
+        };
+
+        const r = await run(new ExecuteAgentAction(), params);
+
+        expect(r).toMatchObject({ Success: true });
+        expect(params.Params.find((p) => p.Name === 'ArtifactID')?.Value).toBe('GOV-1');
+        expect(params.Params.find((p) => p.Name === 'ArtifactVersionNumber')?.Value).toBe(2);
+        expect(params.Params.find((p) => p.Name === 'CreatedArtifacts')?.Value).toEqual([
+            expect.objectContaining({ artifactId: 'GOV-1', versionNumber: 2, name: 'Q4 Deck', typeName: 'Presentation' }),
+        ]);
+    });
+
+    it.each([
+        ['false', [{ Name: 'PersistArtifacts', Type: 'Input', Value: false }]],
+        ['not given', []],
+    ])('saves no artifact when PersistArtifacts is %s', async (_label, persistParam) => {
+        processAgentArtifactsMock.mockReset();
+        runAgentMock.mockResolvedValue({
+            success: true,
+            payload: { done: true },
+            agentRun: circularAgentRun(),
+        });
+
+        const params = {
+            Params: [
+                { Name: 'AgentName', Type: 'Input', Value: 'Person Lifecycle Changed' },
+                ...persistParam,
+            ] as Param[],
+            ContextUser: { ID: 'u-1' },
+        };
+
+        await run(new ExecuteAgentAction(), params);
+
+        expect(processAgentArtifactsMock).not.toHaveBeenCalled();
+    });
+
+    it('reports the reason in Message when PersistArtifacts is true and artifact persistence fails', async () => {
+        processAgentArtifactsMock.mockReset();
+        processAgentArtifactsMock.mockRejectedValue(new Error('Storage quota exceeded'));
+        runAgentMock.mockResolvedValue({
+            success: true,
+            payload: { title: 'Revenue Chart', chart: { engine: 'echarts', option: { series: [{ type: 'bar', data: [1] }] } } },
+            agentRun: circularAgentRun(),
+        });
+
+        const params = {
+            Params: [
+                { Name: 'AgentName', Type: 'Input', Value: 'Person Lifecycle Changed' },
+                { Name: 'ConversationDetailID', Type: 'Input', Value: 'DETAIL-1' },
+                { Name: 'PersistArtifacts', Type: 'Input', Value: true },
+            ] as Param[],
+            ContextUser: { ID: 'u-1' },
+        };
+
+        const r = await run(new ExecuteAgentAction(), params);
+
+        expect(r.Success).toBe(true);
+        expect(params.Params.find((p) => p.Name === 'ArtifactID')).toBeUndefined();
+        expect(r.Message).toContain('Storage quota exceeded');
     });
 });

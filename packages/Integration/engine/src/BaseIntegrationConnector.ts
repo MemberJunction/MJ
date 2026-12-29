@@ -1,11 +1,13 @@
 import type { UserInfo } from '@memberjunction/core';
-import type { MJCompanyIntegrationEntity } from '@memberjunction/core-entities';
+import type { MJCompanyIntegrationEntity, MJCompanyIntegrationRunEntity } from '@memberjunction/core-entities';
+import type { ICompanyIntegrationEntityMap, ICompanyIntegrationFieldMap } from './entity-types.js';
 import type {
     IntegrationObjectInfo,
     ActionGeneratorConfig,
 } from './ActionMetadataGenerator.js';
 import type {
     ExternalRecord,
+    WatermarkType,
     DefaultFieldMapping,
     SourceSchemaInfo,
     SourceObjectInfo,
@@ -20,14 +22,18 @@ import type {
     SearchResult,
     ListContext,
     ListResult,
+    SyncDirection,
+    SyncResult,
+    OnProgressCallback,
 } from './types.js';
 import { ClassifyError } from './types.js';
-import { ExtractRetryAfterFromError } from './RetryAfter.js';
+import { ExtractRetryAfterFromError } from '@memberjunction/network-utils';
 import {
     DiscoverFromStream,
     PickKeyFromStats,
     PickPrimaryKeyFromStats,
     PK_STAT_MIN_ROWS_FOR_SIGNIFICANCE,
+    SyntheticKeyColumnOf,
     type StreamDiscoveryOptions,
     type PkPickOptions,
 } from './StreamingDiscovery.js';
@@ -139,7 +145,22 @@ export interface FetchContext {
      * calls (and on restart-recovery). undefined/null on the first page.
      */
     AfterKeyValue?: string | null;
-    /** Optional list of source field names to request from the external API. When provided, the connector should limit the returned fields to this set. */
+    /**
+     * Source fields this sync reads, as a hint for an API that returns only the properties it is asked for.
+     * They are the source fields of the active pull field maps, plus fields that may have no map of their
+     * own: those a `combine` or `custom` transform reads, the record filter tests, or the source delete
+     * flag names. The engine sets it on every sync fetch. It is unset when no field is named, and on
+     * discovery reads, which want every field; never an empty array.
+     *
+     * ADD these to the fields the connector requests by default, never replace them. It is not a complete
+     * projection: the primary key and the watermark field are not guaranteed to be in it, and unmapped
+     * columns (`CustomOverflow`) are not. An API that already returns whole records can ignore it.
+     *
+     * A name is the key the engine looks up in `ExternalRecord.Fields`, exactly as configured, and not a
+     * vendor selector. Nested objects are flattened before mapping, so `parent_child` can stand for
+     * `parent.child`: translate it for the request, then return the nested object or the flattened name.
+     * Names are user-editable, so check them first if the API rejects one it does not know.
+     */
     RequestedSourceFields?: string[];
     /**
      * Adaptive rate-limit hooks (plan.md §7), supplied by the engine so a connector's INNER request
@@ -194,6 +215,15 @@ export interface FetchContext {
     IsDiscoverySample?: boolean;
     SampleTargetRecords?: number;
     DeadlineMs?: number;
+    /**
+     * True when the engine needs this fetch to return the object's complete source set: a full sync,
+     * a partition-reconcile map (whose orphan sweep runs on every run), or a run with no usable saved
+     * watermark (the map's first sync, or a watermark reset as invalid).
+     * Connectors that apply incremental scoping filters (such as hot/cold parent filtering) must skip
+     * them when this is set, so the orphan sweep never deletes or archives records it simply did not
+     * fetch, and a first sync imports every record once.
+     */
+    RequiresCompleteSourceSet?: boolean;
 }
 
 /**
@@ -225,6 +255,12 @@ export interface FetchBatchResult {
     Warnings?: FetchWarning[];
     /** Updated watermark value after this batch */
     NewWatermarkValue?: string;
+    /**
+     * Watermark type to persist alongside {@link NewWatermarkValue} (defaults to `'Timestamp'` when omitted).
+     * Set to `'ChangeToken'` for opaque tokens such as HTTP ETags so the engine validates and preserves
+     * them without treating them as ISO timestamps.
+     */
+    NewWatermarkType?: WatermarkType;
     /** Next page number to pass back via FetchContext.CurrentPage on the next call (page-based pagination) */
     NextPage?: number;
     /** Next offset to pass back via FetchContext.CurrentOffset on the next call (offset-based pagination) */
@@ -466,6 +502,12 @@ const FRAMEWORK_SETTINGS: ReadonlyArray<ConnectorSettingDescriptor> = [
       Description: 'Compare rolled-up fingerprints per partition and deep-apply only the parts that moved. Only helps on sources that return stable, well-distributed keys.' },
     { Key: 'fetchTimeoutMs', Label: 'Fetch timeout', Group: 'Sync', Type: 'number', Default: null, Min: 1000, Tier: 'advanced', AppliesTo: 'connection', Sensitive: false,
       Description: 'How long one fetch may take before it is abandoned. Unset means the connector\'s own declared timeout, then the framework default.' },
+    { Key: 'batchSize', Label: 'Page size', Group: 'Sync', Type: 'number', Default: null, Min: 1, Tier: 'advanced', AppliesTo: 'connection', Sensitive: false,
+      Description: 'Records asked of the source per page. Unset means the engine default. Raise it, or the page cap below, for objects with more than a million rows.' },
+    { Key: 'maxBatchesPerMap', Label: 'Page cap per object', Group: 'Sync', Type: 'number', Default: 5000, Min: 1, Tier: 'expert', AppliesTo: 'connection', Sensitive: false,
+      Description: 'Most pages one object may fetch in a run. Reaching it fails the run instead of stopping quietly, so an object larger than page size times this cap is never reported as synced.' },
+    { Key: 'watermarkLookbackSeconds', Label: 'Watermark overlap (seconds)', Group: 'Sync', Type: 'number', Default: null, Min: 0, Tier: 'expert', AppliesTo: 'connection', Sensitive: false,
+      Description: 'For sources that report a timestamp high-water mark, how far before it the next incremental starts, so rows that commit late are still picked up. Unset means the connector\'s own default.' },
     { Key: 'writeMode', Label: 'Write mode', Group: 'Sync', Type: 'enum', Options: ['batched', 'individual'], Default: 'batched', Tier: 'expert', AppliesTo: 'connection', Sensitive: false,
       Description: 'Whether records are written in batches or one at a time. Individual is slower and only useful when diagnosing a specific row failure.' },
     { Key: 'discoveryMaxRecords', Label: 'Records sampled per table', Group: 'Discovery', Type: 'number', Default: DEFAULT_DISCOVERY_SAMPLE_TARGET, Min: 10, Max: 5000, Tier: 'advanced', AppliesTo: 'connection', Sensitive: false,
@@ -646,6 +688,16 @@ export abstract class BaseIntegrationConnector {
     public get MonotonicWatermark(): boolean { return false; }
 
     /**
+     * Seconds the engine moves the FETCH filter back from the saved watermark when
+     * {@link MonotonicWatermark} is true and the watermark is a timestamp (#3085). A row that
+     * commits late carries a timestamp BELOW the max already seen, so with no overlap it is never
+     * fetched. The saved watermark is unchanged; only the filter of the next fetch reaches back.
+     *
+     * Default 0 (no overlap). A connection's Configuration `watermarkLookbackSeconds` overrides it.
+     */
+    public get WatermarkLookbackSeconds(): number { return 0; }
+
+    /**
      * Parse a Retry-After / rate-limit signal out of a failed response or thrown error into
      * milliseconds so the engine can back off precisely. Return `undefined` when the error is not a
      * throttle (or carries no hint).
@@ -777,15 +829,23 @@ export abstract class BaseIntegrationConnector {
         // checkin_question.id → checkin_question_id) instead of an object-valued blob being chosen
         // as the key. Mirrors the sync-intake flatten (FieldMappingEngine) EXACTLY, so the field
         // names discovered here match what sync produces. A flat record passes through unchanged.
+        // A connector marks the records it wrote a made-up key value into. Those columns are not
+        // source data, so the pick must rank them below every source column.
+        const syntheticColumns = new Set<string>(opts.Pk?.SyntheticColumns ?? []);
         async function* flattenRecords(): AsyncIterable<Record<string, unknown>> {
-            for await (const r of records) yield HasNestedObject(r) ? FlattenRecord(r) : r;
+            for await (const r of records) {
+                const synthetic = SyntheticKeyColumnOf(r);
+                if (synthetic !== undefined) syntheticColumns.add(synthetic);
+                yield HasNestedObject(r) ? FlattenRecord(r) : r;
+            }
         }
         const scan = await DiscoverFromStream(flattenRecords(), opts.Discovery);
+        const pkOpts: PkPickOptions = { ...opts.Pk, SyntheticColumns: [...syntheticColumns] };
         // Provable-only identity in ONE pass: best contender per subset size (1,2,3…) → the SMALLEST
         // size whose best contender is a provable key (single OR composite), decided by the Chao1
         // domain-saturation test on the streamed sample. No fabricated keys; a genuinely-keyless object
         // simply gets no PK and is honestly not added downstream.
-        const key = PickKeyFromStats(scan.Columns, scan.RowSamples, opts.Pk);
+        const key = PickKeyFromStats(scan.Columns, scan.RowSamples, pkOpts);
         let pkFieldNames: string[] = key.Fields ?? [];
         let pkReason = key.Reason;
         if (pkFieldNames.length === 0) {
@@ -798,7 +858,7 @@ export abstract class BaseIntegrationConnector {
             // objects still get no PK (content-hash identity handles dedup).
             // #A4 — tell the PK picker whether the scan saw the WHOLE stream; a time-budget-truncated scan
             // must not yield a confident soft key from a partial prefix.
-            const soft = PickPrimaryKeyFromStats(scan.Columns, { ...opts.Pk, ScanComplete: scan.StoppedReason !== 'time-budget' });
+            const soft = PickPrimaryKeyFromStats(scan.Columns, { ...pkOpts, ScanComplete: scan.StoppedReason !== 'time-budget' });
             if (soft.Field) { pkFieldNames = [soft.Field]; pkReason = `[soft-fallback] ${soft.Reason}`; }
         }
         const pkFields = new Set<string>(pkFieldNames);
@@ -960,7 +1020,7 @@ export abstract class BaseIntegrationConnector {
                     deadlineMs,
                     watchKey,
                 ),
-                { Discovery: { TimeBudgetMs: timeBudgetMs }, ReadOnly: true },
+                { Discovery: { TimeBudgetMs: timeBudgetMs }, Pk: this.DiscoveryPkOptions(objectName), ReadOnly: true },
             );
             // NOTE — the fleet patch adds a describe-surface fallback here when the stream yields
             // zero fields, because an EMPTY table was persisted FIELDLESS ("No fields found for this
@@ -995,6 +1055,16 @@ export abstract class BaseIntegrationConnector {
         } finally {
             watchdog.End(watchKey);
         }
+    }
+
+    /**
+     * Options for the key pick over an object's sampled records. The default passes the object
+     * name, so the object's own ID column wins a tie. Override it to pass a different name (when
+     * the source names its ID column after something other than `objectName`) or a
+     * {@link PkPickOptions.NameRank} that knows the source's naming conventions.
+     */
+    protected DiscoveryPkOptions(objectName: string): PkPickOptions {
+        return { ObjectName: objectName };
     }
 
     /**
@@ -1093,6 +1163,37 @@ export abstract class BaseIntegrationConnector {
         companyIntegration: MJCompanyIntegrationEntity,
         contextUser: UserInfo
     ): Promise<ConnectionTestResult>;
+
+    /**
+     * Optional hook naming the catalog object(s) whose fields {@link TestConnection} reads
+     * (for example via `GetCachedFields`).
+     *
+     * On a cold start after a process restart, per-connection catalog fields
+     * (`CompanyIntegrationObjectField`) are not resident in memory. Before calling
+     * `TestConnection`, `IntegrationConnectorCreationPipeline` enters the connection's catalog
+     * scope, loads its objects, and invokes this hook:
+     * - Return `undefined` (the default) to let the pipeline warm active per-connection objects
+     *   in default priority order (lowest-Sequence active object, then `Declared` objects, then
+     *   remaining active objects) up to `FIELD_ROW_BUDGET`.
+     * - Return one or more source object names (matching `IntegrationObject.Name`) so those
+     *   objects are warmed specifically — guaranteeing their fields are resident even on wide
+     *   catalogs exceeding `FIELD_ROW_BUDGET`.
+     * - Return an empty array `[]` to signal that `TestConnection` reads no catalog fields at
+     *   all, skipping field pre-warming.
+     *
+     * Subclasses may return synchronously or asynchronously (`Promise`).
+     *
+     * @param _companyIntegration - The company integration entity being tested
+     * @param _contextUser - User context for authorization
+     * @returns Object names whose fields `TestConnection` needs, `[]` if none, or `undefined` to
+     *   use default priority warming
+     */
+    public GetConnectionTestObjectNames(
+        _companyIntegration: MJCompanyIntegrationEntity,
+        _contextUser: UserInfo
+    ): Promise<readonly string[] | undefined> | readonly string[] | undefined {
+        return undefined;
+    }
 
     /**
      * Discovers available objects/tables in the external system.
@@ -1379,4 +1480,32 @@ export abstract class BaseIntegrationConnector {
         return result;
     }
 
+    /**
+     * Optional whole-run pipeline hook (spec §4.2 / §19.7).
+     *
+     * Most SaaS connectors operate entity-map-by-entity-map via `FetchChanges` / `CreateRecord` /
+     * `UpdateRecord` / `DeleteRecord`. Connectors that coordinate multi-entity graph ordering,
+     * schema evolution, and bidirectional change sets as a unified pipeline (such as
+     * `MemberJunctionConnector` for MJ Peer Sync) implement `RunPipeline` to execute the
+     * data plane while `IntegrationEngine` manages run records, lease heartbeats, cancellation,
+     * and telemetry.
+     */
+    public RunPipeline?(context: ConnectorPipelineContext): Promise<SyncResult>;
+
+}
+
+/**
+ * Context passed to {@link BaseIntegrationConnector.RunPipeline} when a connector
+ * overrides whole-run execution.
+ */
+export interface ConnectorPipelineContext {
+    CompanyIntegration: MJCompanyIntegrationEntity;
+    Run: MJCompanyIntegrationRunEntity;
+    EntityMaps: ICompanyIntegrationEntityMap[];
+    FieldMapsByEntityMapID: Map<string, ICompanyIntegrationFieldMap[]>;
+    SyncDirection?: SyncDirection;
+    FullSync: boolean;
+    ContextUser: UserInfo;
+    OnProgress?: OnProgressCallback;
+    AbortSignal?: AbortSignal;
 }

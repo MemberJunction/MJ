@@ -8,7 +8,7 @@ describe('rubric load failures', () => {
         const directory = dirname(fileURLToPath(import.meta.url));
         const review = readFileSync(join(directory, 'testing-review.component.ts'), 'utf8');
         const analytics = readFileSync(join(directory, 'testing-analytics.component.ts'), 'utf8');
-        const drift = readFileSync(join(directory, '../../AI/components/rubric-drift.component.ts'), 'utf8');
+        const drift = readFileSync(join(directory, '../../Rubrics/rubric-drift.component.ts'), 'utf8');
         for (const source of [review, analytics, drift]) {
             expect(source).not.toMatch(/catch\s*\{/);
         }
@@ -23,7 +23,8 @@ describe('rubric load failures', () => {
         expect(analytics).toContain('VersionMetricsError');
         expect(analytics).toContain('evaluations.Success');
         expect(analytics).toContain('RubricScoreTrend');
-        expect(analytics).toContain('CriterionKey <code>{{ rate.key }}</code>');
+        expect(analytics).toContain('Criterion Failure Rates');
+        expect(analytics).toContain('<code class="criterion-key">{{ rate.key }}</code>');
         expect(analytics).toContain("OpenEntityRecord('MJ: Test Runs'");
         expect(analytics).not.toContain('MJ: Test Suite Runs');
         expect(analytics).not.toContain('runs.Success');

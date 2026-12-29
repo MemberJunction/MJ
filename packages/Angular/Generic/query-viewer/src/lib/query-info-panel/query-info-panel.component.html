@@ -180,12 +180,13 @@
           <ng-template mjAccordionBody>
               @if (QueryInfo.SQL) {
                 <div class="sql-container">
-                  <mj-code-editor
-                    [value]="QueryInfo.SQL"
-                    [readonly]="true"
-                    [language]="'sql'"
+                  <mj-query-sql-viewer
+                    [Provider]="Provider"
+                    [SQL]="QueryInfo.SQL"
+                    [Readonly]="true"
+                    (OpenQueryRecord)="OpenRecord.emit($event)"
                     (CompositionTokenClick)="OnCompositionTokenClick($event)">
-                  </mj-code-editor>
+                  </mj-query-sql-viewer>
                 </div>
               } @else {
                 <mj-empty-state

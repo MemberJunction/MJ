@@ -21,15 +21,16 @@
 
 import { IMetadataProvider, LogError, LogStatus, UserInfo } from '@memberjunction/core';
 import type { IRealtimeSession } from '@memberjunction/ai';
-import type { MJAIAgentSessionEntity, MJAIBridgeAgentIdentityEntity, MJAIBridgeProviderEntity, MJInteractionEntity } from '@memberjunction/core-entities';
+import { BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS, type MJAIAgentSessionEntity, type MJAIBridgeAgentIdentityEntity, type MJAIBridgeProviderEntity, type MJInteractionEntity } from '@memberjunction/core-entities';
 import { RunWithTrustedSessionConfigWrites } from '@memberjunction/core-entities-server';
 import type { AIBridgeEngine, ActiveBridgeSession, BridgeRealtimeSessionRecoveryRequest } from '@memberjunction/ai-bridge-server';
-import { CreateBridgeRealtimeSession, CreateBridgeSessionTranscriptSink, GetBridgeRealtimeRuntime, ResolveRealtimeCoAgentID } from '@memberjunction/ai-agents';
+import { CreateBridgeRealtimeSession, CreateBridgeSessionTranscriptSink, GetBridgeRealtimeRuntime, ResolveOrCreateHomeConversation, ResolveRealtimeCoAgentID } from '@memberjunction/ai-agents';
 import {
     CALLER_NUMBER_CONFIG_KEY,
     DIRECTION_CONFIG_KEY,
     FROM_NUMBER_CONFIG_KEY,
     INBOUND_CALL_ID_CONFIG_KEY,
+    type BridgeConfiguration,
     type BridgeDisconnectReason,
     type BridgeNativeSdkBinding,
 } from '@memberjunction/ai-bridge-base';
@@ -82,7 +83,7 @@ export interface TelephonyCallStartArgs {
     /** The other party's number: the caller (inbound) or the number being dialled (outbound). */
     RemoteNumber: string;
     /** The driver configuration — build it with {@link BuildTelephonyCallConfiguration}. */
-    Configuration: Record<string, unknown>;
+    Configuration: BridgeConfiguration;
     /** Binds the carrier's real SDK onto the driver. */
     BindSdk: BridgeNativeSdkBinding;
     ContextUser: UserInfo;
@@ -108,7 +109,7 @@ export interface CallConfigurationInput {
     /** Inbound only: the carrier's id for the call being answered. */
     InboundCallId?: string;
     /** Carrier-specific extra keys (e.g. RingCentral's negotiated carrier sample rate). */
-    Extra?: Record<string, unknown>;
+    Extra?: BridgeConfiguration;
 }
 
 /**
@@ -116,8 +117,8 @@ export interface CallConfigurationInput {
  * own number and the caller's number kept apart: the driver's `Address` is the agent's DID, and the caller's
  * number rides in {@link CALLER_NUMBER_CONFIG_KEY}.
  */
-export function BuildTelephonyCallConfiguration(input: CallConfigurationInput): Record<string, unknown> {
-    const config: Record<string, unknown> = { ...(input.Extra ?? {}), [DIRECTION_CONFIG_KEY]: input.Direction };
+export function BuildTelephonyCallConfiguration(input: CallConfigurationInput): BridgeConfiguration {
+    const config: BridgeConfiguration = { ...(input.Extra ?? {}), [DIRECTION_CONFIG_KEY]: input.Direction };
     if (input.AgentNumber) {
         config[FROM_NUMBER_CONFIG_KEY] = input.AgentNumber;
     }
@@ -177,7 +178,34 @@ export class TelephonyCallSessionStarter {
             await this.deps.Engine.Config(false, args.ContextUser, args.MetadataProvider);
             const carrier = args.ResolveProvider();
             const coAgentID = await this.deps.CoAgentResolver(args.Identity.AgentID, undefined, args.ContextUser, args.MetadataProvider);
-            agentSession = await this.deps.SessionManager.CreateSession({ agentID: coAgentID, userID: args.ContextUser.ID }, args.ContextUser, args.MetadataProvider);
+            // ADV-1: Only route into a per-(user, agent) home conversation when ContextUser is the
+            // real, identified human party (authenticated outbound user call — never an inbound shared
+            // run-as service account or system/Owner account, which would mix unrelated callers' transcripts).
+            let homeConversationID: string | undefined;
+            const isSystemOrOwner = args.ContextUser?.Type?.trim().toLowerCase() === 'owner';
+            const canUseHomeThread =
+                args.Direction === 'Outbound' &&
+                Boolean(args.ContextUser?.ID) &&
+                !args.ContextUser.IsMagicLinkAnonymous &&
+                !isSystemOrOwner;
+            if (canUseHomeThread) {
+                try {
+                    const resolved = await ResolveOrCreateHomeConversation({
+                        userId: args.ContextUser.ID,
+                        agentId: args.Identity.AgentID,
+                        contextUser: args.ContextUser,
+                        provider: args.MetadataProvider,
+                    });
+                    homeConversationID = resolved.conversationId;
+                } catch {
+                    // Best-effort: fall back to SessionManager creating a per-session conversation
+                }
+            }
+            agentSession = await this.deps.SessionManager.CreateSession(
+                { agentID: coAgentID, userID: args.ContextUser.ID, ...(homeConversationID ? { conversationID: homeConversationID } : {}) },
+                args.ContextUser,
+                args.MetadataProvider
+            );
 
             const phone = await FindPhoneNumber(
                 args.Direction === 'Inbound' ? args.Identity.IdentityValue : ((args.Configuration[FROM_NUMBER_CONFIG_KEY] as string) ?? ''),
@@ -203,7 +231,8 @@ export class TelephonyCallSessionStarter {
             return await this.startWithSession(args, carrier, coAgentID, agentSession, ref, interaction?.ID);
         } catch (e) {
             args.Lease.Release();
-            await this.closeFailedStartSession(ref.Initial, e);
+            const startErrorMessage = e instanceof Error ? e.message : String(e);
+            await this.closeFailedStartSession(ref.Initial, startErrorMessage);
             if (agentSession) {
                 await this.closeAgentSession(agentSession.ID, 'Error', args.ContextUser, args.MetadataProvider);
             }
@@ -270,7 +299,16 @@ export class TelephonyCallSessionStarter {
             ContextUser: args.ContextUser,
             MetadataProvider: args.MetadataProvider,
             TranscriptSink: agentSession.ConversationID
-                ? CreateBridgeSessionTranscriptSink({ ConversationID: agentSession.ConversationID, AgentSessionID: agentSession.ID, AgentID: args.Identity.AgentID })
+                ? CreateBridgeSessionTranscriptSink({
+                    ConversationID: agentSession.ConversationID,
+                    AgentSessionID: agentSession.ID,
+                    AgentID: args.Identity.AgentID,
+                    SourceTypeID: BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.PHONE,
+                    SourceEntityID: typeof args.MetadataProvider.EntityByName === 'function'
+                        ? (args.MetadataProvider.EntityByName('MJ: AI Agent Sessions')?.ID ?? null)
+                        : null,
+                    SourceRecordID: agentSession.ID,
+                })
                 : undefined,
             // HOST POLICY (deliberate, same as the browser): barge-in drops queued progress narration but does NOT
             // abort delegated runs — the caller keeps talking while work runs, and full-duplex models make
@@ -394,12 +432,12 @@ export class TelephonyCallSessionStarter {
      * failed with the start's error: the close alone would finalize that run as completed. Neither step throws; a failure
      * is logged, so the caller still sees why the start failed.
      */
-    private async closeFailedStartSession(session: IRealtimeSession | undefined, startError: unknown): Promise<void> {
+    private async closeFailedStartSession(session: IRealtimeSession | undefined, startErrorMessage: string): Promise<void> {
         if (!session) {
             return;
         }
         try {
-            await GetBridgeRealtimeRuntime(session)?.Finalize(false, startError instanceof Error ? startError.message : String(startError));
+            await GetBridgeRealtimeRuntime(session)?.Finalize(false, startErrorMessage);
         } catch (e) {
             LogError(`[Telephony] recording a failed start on the call's agent run failed: ${e instanceof Error ? e.message : String(e)}`);
         }

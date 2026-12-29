@@ -1,0 +1,129 @@
+<fieldset class="artifact-config" [disabled]="Readonly" (dragover)="$event.preventDefault()" (drop)="OnDrop($event)">
+  <legend>Library artifact</legend>
+  <input class="mj-input" #search type="search" aria-label="Search Library artifacts" placeholder="Search Library artifacts"
+    [value]="Search" (input)="OnSearch(search.value)" />
+  @if (SearchError) {
+    <p role="alert">{{ SearchError }}</p>
+    @if (Provider) { <button type="button" mjButton Variant="outline" Size="sm" (click)="LoadMore()">Retry search</button> }
+  } @else {
+    <div class="results" aria-label="Library results" role="group" [attr.aria-busy]="Searching">
+      @for (item of Results; track item.ID) {
+        <button type="button" mjButton Variant="flat" Size="sm" [attr.aria-pressed]="SameID(item.ID, ArtifactID)"
+          (click)="SelectArtifact(item.ID)" data-testid="artifact-result">
+          <span class="name">{{ item.Name }}</span>
+          <span class="type">{{ item.Type || 'Artifact' }}</span>
+        </button>
+      } @empty {
+        <p role="status">{{ Searching ? 'Searching…' : 'No matching artifacts.' }}</p>
+      }
+      @if (More) {
+        <button type="button" mjButton Variant="outline" Size="sm" [disabled]="Searching" (click)="LoadMore()">Load more</button>
+      }
+    </div>
+  }
+  @if (SourceError) { <p role="alert">{{ SourceError }}</p> }
+  @if (Source; as source) {
+    <div class="selection"><strong>{{ source.Name }}</strong> <span class="type">{{ source.Type }}</span></div>
+    <label>Version
+      <select class="mj-input" #version (change)="SelectVersion(version.value)" data-testid="artifact-version">
+        <option value="" disabled [selected]="!SelectedVersion">Select a version</option>
+        @for (v of Versions; track v.ID) {
+          <option [value]="v.ID" [selected]="SameID(v.ID, VersionID)">Version {{ v.VersionNumber }}</option>
+        }
+      </select>
+    </label>
+    @if (VersionID && !SelectedVersion) { <p role="alert">The pinned version is unavailable.</p> }
+  }
+  <div class="settings">
+    <label>Audience
+      <select class="mj-input" #audience (change)="SetAudience(audience.value)" data-testid="artifact-audience">
+        <option value="Authenticated" [selected]="Props.Audience === 'Authenticated'">Authenticated only</option>
+        <option value="Public" [selected]="Props.Audience === 'Public'">Public (anonymous)</option>
+        <option value="Both" [selected]="Props.Audience === 'Both'">Both (public snapshot + Open in MJ)</option>
+      </select>
+    </label>
+    @if (IsPublic) {
+      <label>Embed chrome
+        <select class="mj-input" #chrome (change)="SetProp('EmbedChrome', chrome.value)" data-testid="artifact-chrome">
+          <option value="content-only" [selected]="!Props.EmbedChrome || Props.EmbedChrome === 'content-only'">Content only</option>
+          <option value="minimal" [selected]="Props.EmbedChrome === 'minimal'">Minimal</option>
+          <option value="full" [selected]="Props.EmbedChrome === 'full'">Full</option>
+        </select>
+      </label>
+      <label>Snapshot policy
+        <select class="mj-input" #mode (change)="SetFrequency(mode.value)" data-testid="artifact-policy">
+          <option value="Frozen" [selected]="!Schedule">Frozen</option>
+          <option value="Scheduled" [selected]="!!Schedule">Scheduled</option>
+        </select>
+      </label>
+      @if (Schedule; as schedule) {
+        <label>Refresh frequency
+          <select class="mj-input" #frequency (change)="SetFrequency(frequency.value)" data-testid="artifact-frequency">
+            @for (period of ['Hourly', 'Daily', 'Weekly', 'Custom']; track period) {
+              <option [value]="period" [selected]="schedule.Frequency === period">{{ period }}</option>
+            }
+          </select>
+        </label>
+        @if (schedule.Frequency === 'Custom') {
+          <label>Minutes (15–10,080)
+            <input class="mj-input" type="number" #interval required [min]="MinMinutes" [max]="MaxMinutes" step="1"
+              [value]="schedule.IntervalMinutes || ''" (input)="SetInterval(interval.valueAsNumber)" data-testid="artifact-interval" />
+          </label>
+        }
+      }
+    }
+  </div>
+  @if (IsPublic) {
+    @if (RenditionError) { <p role="alert">{{ RenditionError }}</p> }
+    @if (Renditions.length || Props.RenditionID) {
+      <label>Published rendition
+        <select class="mj-input" #cut (change)="SetProp('RenditionID', cut.value)">
+          <option value="" [selected]="!Props.RenditionID">Use the unique published rendition</option>
+          @for (r of Renditions; track r.ID) {
+            <option [value]="r.ID" [selected]="SameID(r.ID, AsText(Props.RenditionID))">{{ r.MediaKind }} · {{ r.Format }} · {{ r.ID }}</option>
+          }
+        </select>
+      </label>
+    }
+    @if (IsPlayer) {
+      <div class="playback" role="group" aria-label="Media playback">
+        <label><input type="checkbox" class="mj-checkbox" #autoplay [checked]="Playback.AutoplayMuted"
+          (change)="SetPlayback('AutoplayMuted', autoplay.checked)" /> Autoplay muted</label>
+        <label><input type="checkbox" class="mj-checkbox" #loop [checked]="Playback.Loop"
+          (change)="SetPlayback('Loop', loop.checked)" /> Loop</label>
+        <label><input type="checkbox" class="mj-checkbox" #controls [checked]="Playback.ShowControls"
+          (change)="SetPlayback('ShowControls', controls.checked)" /> Show controls</label>
+      </div>
+    }
+    @if (IsMedia) {
+      <label>Alternative text
+        <input class="mj-input" #alt [value]="AsText(Props.AltText)" (input)="SetProp('AltText', alt.value)" />
+      </label>
+    } @else {
+      <details>
+        <summary>Approved source columns</summary>
+        <p>For data blocks, map each source path to its approved field names. Use a slash between nested block IDs.</p>
+        <textarea class="mj-textarea" aria-label="Approved column map" #columns [value]="AsJson(Props.ApprovedColumns)"
+          placeholder='{"orders":["OrderDate","Total"]}' (change)="SetColumns(columns.value)"></textarea>
+      </details>
+    }
+    <p class="notice">Anyone with the page URL can see the approved snapshot. Review restricted data and embedded columns before publishing.
+      If edge caching is enabled, visitors may see cached HTML for up to six minutes after you unpublish.</p>
+  }
+  <div class="preview" aria-live="polite">
+    <strong>Preview</strong>
+    @if (SelectedVersion; as pinned) {
+      {{ Source?.Name }} · v{{ pinned.VersionNumber }} ·
+      @if (IsPublic) {
+        @if (Schedule; as schedule) {
+          @if (schedule.Frequency === 'Custom') { Snapshot every {{ schedule.IntervalMinutes }} minutes }
+          @else { {{ schedule.Frequency }} snapshot }
+        } @else { Frozen snapshot }
+        {{ Props.Audience === 'Both' ? ' + Open in MJ' : '' }}
+      } @else {
+        Open in MJ link only. Each viewer must sign in and have access.
+      }
+    } @else { Choose an artifact and pin a version. }
+    @if (Provider?.CurrentUser?.Name; as name) { <p>Publishing as {{ name }}</p> }
+  </div>
+</fieldset>

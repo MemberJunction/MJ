@@ -1,0 +1,543 @@
+{
+  "TestId": "CB720CE0-0F38-4E5C-B40F-5CA2618E0516",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "805129e3",
+  "RecordedAt": "2026-12-26T23:42:08.035Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "A welcome tour modal is currently open over the Home page. I need to dismiss it by clicking 'Not now' before interacting with the Pinned widget.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Now I will click the 'Add Pin' button in the Pinned widget to open the Add Pin slide-in panel.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add Pin",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/div[2]/mj-dashboard-viewer[1]/div[1]/div[2]/div[1]/div[1]/div[1]/mj-component-part[1]/div[1]/mj-home-pinned-shortcuts-widget[1]/div[1]/div[1]/div[2]/mj-card[1]/mj-row[1]/span[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 1117,
+            "YMin": 237,
+            "XMax": 1218,
+            "YMax": 270
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The Add Pin slide-in panel is open showing the title 'Add Pin', the search box, the 'Add to group' selector, and the collapsible 'Applications' section with pinnable items. I have reached the 'add-pin",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "type",
+        "Text": "Data",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search apps, dashboards, views, queries...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[3]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 938,
+            "YMin": 158,
+            "XMax": 1247,
+            "YMax": 176
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "CheckpointsSeen": [
+        "add-pin-panel-opens"
+      ]
+    },
+    {
+      "Instruction": "The search box successfully filtered the catalog: Applications narrowed from 43 to 1 ('Data' under DATA EXPLORER) and Quick Actions shows 12 matching items. I have reached the 'add-pin-search-filters'",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "type",
+        "Text": "",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search apps, dashboards, views, queries...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[3]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 938,
+            "YMin": 158,
+            "XMax": 1247,
+            "YMax": 176
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The search box is cleared and the full list of 43 Applications is visible. Now I will click 'Pin' on the first application nav item ('Conversations' under CHAT) to begin the 'pin-resource-roundtrip' c",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Pin",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[3]/div[4]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[2]/div[3]/button[1]",
+          "Scope": "region:Applications 43",
+          "BoundingBox": {
+            "XMin": 1176,
+            "YMin": 377,
+            "XMax": 1235,
+            "YMax": 401
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "Clicking Pin on Conversations flipped its button to '✓ Pinned' and the Conversations card appeared in the Home Pinned grid behind the panel. A 'Make Home Yours' guided tour popup also appeared. I will",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The toast notification has disappeared and the Add Pin panel's close button [36] is now unobstructed. I will click it to close the panel and confirm 'Conversations' is visible in the Pinned grid, comp",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1228,
+            "YMin": 80,
+            "XMax": 1260,
+            "YMax": 112
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "CheckpointsSeen": [
+        "pin-resource-roundtrip"
+      ]
+    },
+    {
+      "Instruction": "The Add Pin panel is closed and the newly pinned 'Conversations' card is visible in the Home 'Pinned' grid, completing the 'pin-resource-roundtrip' checkpoint. Next, I will click the Pinned widget's o",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Pinned options",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/div[2]/mj-dashboard-viewer[1]/div[1]/div[2]/div[1]/div[1]/div[1]/mj-component-part[1]/div[1]/mj-home-pinned-shortcuts-widget[1]/div[1]/div[1]/div[1]/div[1]/div[1]/h2[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 24,
+            "YMin": 165,
+            "XMax": 140,
+            "YMax": 195
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The Pinned widget options menu is open. I will click 'Edit Pins' [12] to engage edit mode and verify the per-pin unpin controls and 'Done' button appear.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "menuitem",
+          "Name": "Edit Pins",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/div[2]/mj-dashboard-viewer[1]/div[1]/div[2]/div[1]/div[1]/div[1]/mj-component-part[1]/div[1]/mj-home-pinned-shortcuts-widget[1]/div[1]/div[1]/div[1]/div[1]/div[1]/div[1]/button[2]",
+          "Scope": "menu:Pinned options",
+          "BoundingBox": {
+            "XMin": 29,
+            "YMin": 237,
+            "XMax": 243,
+            "YMax": 266
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "CheckpointsSeen": [
+        "add-pin-search-filters"
+      ]
+    },
+    {
+      "Instruction": "Edit mode is engaged: the Conversations card shows a red 'x' unpin button and the 'Done' button is visible in the Pinned widget header. I have reached the 'pin-edit-mode' checkpoint. I will click 'Don",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Done",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/div[2]/mj-dashboard-viewer[1]/div[1]/div[2]/div[1]/div[1]/div[1]/mj-component-part[1]/div[1]/mj-home-pinned-shortcuts-widget[1]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1166,
+            "YMin": 164,
+            "XMax": 1248,
+            "YMax": 198
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "Edit mode is exited (the 'Done' button and red 'x' unpin control are gone). Now I will open the Pinned widget's options menu [10] to click 'Add Pin' for checkpoint 5 (pin-new-group).",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Pinned options",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/div[2]/mj-dashboard-viewer[1]/div[1]/div[2]/div[1]/div[1]/div[1]/mj-component-part[1]/div[1]/mj-home-pinned-shortcuts-widget[1]/div[1]/div[1]/div[1]/div[1]/div[1]/h2[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 24,
+            "YMin": 165,
+            "XMax": 140,
+            "YMax": 195
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The Pinned widget options menu is open. I will click 'Add Pin' [11] to open the Add Pin panel for checkpoint 5 (pin-new-group).",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "menuitem",
+          "Name": "Add Pin",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/div[2]/mj-dashboard-viewer[1]/div[1]/div[2]/div[1]/div[1]/div[1]/mj-component-part[1]/div[1]/mj-home-pinned-shortcuts-widget[1]/div[1]/div[1]/div[1]/div[1]/div[1]/div[1]/button[1]",
+          "Scope": "menu:Pinned options",
+          "BoundingBox": {
+            "XMin": 29,
+            "YMin": 206,
+            "XMax": 243,
+            "YMax": 235
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "CheckpointsSeen": [
+        "pin-edit-mode"
+      ]
+    },
+    {
+      "Instruction": "The Add Pin panel is open. I will select '+ New group...' from the 'Add to group' combobox [38] to confirm a text input appears for the new group name.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "select",
+        "Text": "+ New group...",
+        "Target": {
+          "Role": "combobox",
+          "Name": "(No group)\n+ New group...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[3]/div[3]/select[1]",
+          "BoundingBox": {
+            "XMin": 1027,
+            "YMin": 214,
+            "XMax": 1260,
+            "YMax": 242
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The 'Enter new group name...' text input [39] appeared after selecting '+ New group...'. I will type 'Test Group' into it and then click '+ Pin' [43] on the Library item under Applications.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "type",
+        "Text": "Test Group",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Enter new group name...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[3]/div[4]/input[1]",
+          "BoundingBox": {
+            "XMin": 901,
+            "YMin": 255,
+            "XMax": 1260,
+            "YMax": 285
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The 'Enter new group name...' text input [39] appeared after selecting '+ New group...'. I will type 'Test Group' into it and then click '+ Pin' [43] on the Library item under Applications.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Pin",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[3]/div[5]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[3]/div[3]/button[1]",
+          "Scope": "region:Applications 43",
+          "BoundingBox": {
+            "XMin": 1176,
+            "YMin": 475,
+            "XMax": 1235,
+            "YMax": 499
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Library is now pinned under the new group 'Test Group' — in the Pinned section on the Home page we can clearly see 'Library / Chat · Test Group'. This completes checkpoint 5 (pin-new-group). A 'Guided",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "CheckpointsSeen": [
+        "pin-new-group"
+      ]
+    },
+    {
+      "Instruction": "The toast covering the Add Pin panel is gone. For checkpoint 6 (configure-action-pin), I need to look for a 'Quick Actions' section inside the Add Pin panel. I will collapse the 'Applications' accordi",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Applications\n43",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[3]/div[5]/mj-accordion-panel[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 902,
+            "YMin": 314,
+            "XMax": 1223,
+            "YMax": 351
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "Applications is collapsed and Dashboards (8) is expanded. The interactive elements list shows Queries (74) below Dashboards, and no Quick Actions section yet. I will collapse Dashboards [57] and Queri",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Dashboards\n8",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[3]/div[5]/mj-accordion-panel[2]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 902,
+            "YMin": 373,
+            "XMax": 1223,
+            "YMax": 410
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "Applications is collapsed and Dashboards (8) is expanded. The interactive elements list shows Queries (74) below Dashboards, and no Quick Actions section yet. I will collapse Dashboards [57] and Queri",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Queries\n74",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[3]/div[5]/mj-accordion-panel[3]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 902,
+            "YMin": 901,
+            "XMax": 1223,
+            "YMax": 937
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Quick Actions section is visible inside the Add Pin panel with 'Configure' buttons (sliders icon) on each action item. I will click 'Configure' [104] on the 'Accept Suggestion...' action item to o",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Configure",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[3]/div[5]/mj-accordion-panel[4]/div[1]/div[2]/div[1]/div[1]/div[3]/div[3]/button[1]",
+          "Scope": "region:Quick Actions 747",
+          "BoundingBox": {
+            "XMin": 1137,
+            "YMin": 478,
+            "XMax": 1235,
+            "YMax": 502
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/home/Home",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "configure-action-pin"
+  ]
+}

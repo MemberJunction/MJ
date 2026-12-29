@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { BaseExporter } from './base-exporter';
+import { BaseExporter } from './base-exporter.js';
 import {
   ExportOptions,
   ExportResult,
@@ -22,7 +22,7 @@ import {
   AlignmentStyle,
   FillPattern,
   BorderLineStyle
-} from './types';
+} from './types.js';
 
 /**
  * Excel exporter using ExcelJS
@@ -45,11 +45,11 @@ export class ExcelExporter extends BaseExporter {
     try {
       // Check if we're doing multi-sheet export
       if (this.options.sheets && this.options.sheets.length > 0) {
-        return this.exportMultiSheet();
+        return await this.exportMultiSheet();
       }
 
       // Single sheet export (backward compatible)
-      return this.exportSingleSheet(data);
+      return await this.exportSingleSheet(data);
     } catch (error) {
       return {
         success: false,
@@ -64,13 +64,20 @@ export class ExcelExporter extends BaseExporter {
   private async exportMultiSheet(): Promise<ExportResult> {
     const workbook = this.createWorkbook();
     const sheets = this.options.sheets!;
+    // A workbook shares one batch so row paths and pseudonyms work across sheet boundaries.
+    const scrubbedRows = this.options.piiPolicy
+      ? await this.ScrubRowGroups(sheets, this.options.piiPolicy)
+      : undefined;
 
     let totalRows = 0;
     let maxColumns = 0;
     const sheetStats: Array<{ name: string; rowCount: number; columnCount: number }> = [];
 
     for (const sheetDef of sheets) {
-      const { rowCount, columnCount } = await this.addSheet(workbook, sheetDef);
+      const sheet = scrubbedRows
+        ? { ...sheetDef, data: scrubbedRows.slice(totalRows, totalRows + sheetDef.data.length) }
+        : sheetDef;
+      const { rowCount, columnCount } = await this.addSheet(workbook, sheet);
       totalRows += rowCount;
       maxColumns = Math.max(maxColumns, columnCount);
       sheetStats.push({ name: sheetDef.name, rowCount, columnCount });
@@ -97,8 +104,8 @@ export class ExcelExporter extends BaseExporter {
    * Export single sheet (original behavior)
    */
   private async exportSingleSheet(data: ExportData): Promise<ExportResult> {
-    // Apply sampling
-    const sampledData = this.applySampling(data);
+    const sample = this.applySampling(data);
+    const sampledData = this.options.piiPolicy ? await this.ScrubRows(sample, this.options.piiPolicy) : sample;
 
     // Derive columns
     const columns = this.deriveColumns(sampledData);

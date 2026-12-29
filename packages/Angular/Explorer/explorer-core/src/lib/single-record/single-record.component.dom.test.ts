@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Component, Directive, EventEmitter, Input, Output } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { MJFormPresenterService } from '@memberjunction/ng-base-forms';
+import { MjEntityFormHostComponent, MJFormPresenterService } from '@memberjunction/ng-base-forms';
 import type { FormCompositionSnapshot } from '@memberjunction/ng-base-forms';
 import { NavigationService, SharedService } from '@memberjunction/ng-shared';
 import { BaseEntity, BaseEntityEvent, CompositeKey } from '@memberjunction/core';
@@ -18,13 +18,19 @@ import { SingleRecordComponent } from './single-record.component';
  * snapshot has no other route out to Explorer. A stub host stands in for the real one
  * so the test can emit FormCreated on demand without resolving a form.
  */
-@Component({ standalone: true, selector: 'mj-entity-form-host', template: '' })
+@Component({
+  standalone: true,
+  selector: 'mj-entity-form-host',
+  template: '',
+  providers: [{ provide: MjEntityFormHostComponent, useExisting: EntityFormHostStub }],
+})
 class EntityFormHostStub {
   @Input() EntityName: unknown;
   @Input() PrimaryKey: unknown;
   @Input() NewRecordValues: unknown;
   @Input() Provider: unknown;
   @Input() FormMode: unknown;
+  @Input() CommentDeepLink: unknown;
   @Output() FormModeChange = new EventEmitter<unknown>();
   @Output() LoadComplete = new EventEmitter<void>();
   @Output() LoadError = new EventEmitter<unknown>();
@@ -254,5 +260,17 @@ describe('SingleRecordComponent (DOM) — record deleted by another user', () =>
 
     expect(askAiEmitted).toBe(1);
     expect(expandRequested).toBe(1);
+  });
+
+  it('forwards CommentDeepLink to the form host on input update and form creation', () => {
+    const { fixture, host } = render();
+    const initial = { ConversationID: 'conv-1', AnchorType: 'Field', AnchorKey: 'Status' };
+    fixture.componentInstance.CommentDeepLink = initial;
+    host.FormCreated.emit(fakeForm());
+    expect(host.CommentDeepLink).toEqual(initial);
+
+    const updated = { ConversationID: 'conv-2', AnchorType: 'Section', AnchorKey: 'Details', SuggestionID: 'sug-9' };
+    fixture.componentInstance.CommentDeepLink = updated;
+    expect(host.CommentDeepLink).toEqual(updated);
   });
 });

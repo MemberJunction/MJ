@@ -1,6 +1,6 @@
 import { Component, Input, Output, EventEmitter, ChangeDetectorRef, ChangeDetectionStrategy, OnInit, OnDestroy, HostListener } from '@angular/core';
 import { MJCredentialEntity, MJCredentialTypeEntity, MJCredentialCategoryEntity } from '@memberjunction/core-entities';
-import { RunView } from '@memberjunction/core';
+import { IsUniqueViolation, RunView } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
@@ -551,7 +551,7 @@ export class CredentialEditPanelComponent extends BaseAngularComponent implement
                 // Defense-in-depth: a concurrent save can still trip the DB UNIQUE (CredentialTypeID, Name)
                 // constraint after our pre-save check. Translate that into the same friendly message
                 // rather than showing the raw constraint text.
-                if (this.isDuplicateNameError(rawError)) {
+                if (IsUniqueViolation(entity.LatestResult)) {
                     this.NameError = `A credential named "${this.name.trim()}" already exists for this type. Choose a different name.`;
                     MJNotificationService.Instance.CreateSimpleNotification(this.NameError, 'warning', 5000);
                 } else {
@@ -832,25 +832,6 @@ export class CredentialEditPanelComponent extends BaseAngularComponent implement
         }
 
         return result.Results.length > 0;
-    }
-
-    /**
-     * Heuristic detection of a unique-constraint violation on the credential Name from a raw
-     * save error. Covers SQL Server (UQ_Credential_TypeName / "duplicate key" / 2627 / 2601)
-     * and PostgreSQL ("duplicate key value violates unique constraint" / 23505) wording.
-     */
-    private isDuplicateNameError(rawError: string): boolean {
-        const message = rawError.toLowerCase();
-        const mentionsUniqueViolation =
-            message.includes('uq_credential_typename') ||
-            message.includes('duplicate key') ||
-            message.includes('unique constraint') ||
-            message.includes('unique index') ||
-            message.includes('violation of unique') ||
-            message.includes('2627') ||
-            message.includes('2601') ||
-            message.includes('23505');
-        return mentionsUniqueViolation;
     }
 
     /**

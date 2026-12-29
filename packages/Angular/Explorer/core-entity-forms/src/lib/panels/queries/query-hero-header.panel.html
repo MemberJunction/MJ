@@ -1,0 +1,161 @@
+@if (Query) {
+  <header class="qh-hero" data-testid="query-hero-header-panel">
+    <div class="qh-top-row">
+      <div class="qh-identity">
+        <div class="qh-icon-tile" aria-hidden="true">
+          <i class="fa-solid fa-terminal"></i>
+        </div>
+        <div class="qh-title-col">
+          <div class="qh-title-line">
+            @if (EditMode) {
+              <input
+                type="text"
+                class="mj-input qh-name-input"
+                [(ngModel)]="Query.Name"
+                name="queryHeroName"
+                placeholder="Query name..."
+                aria-label="Query name"
+                data-testid="qh-name-input" />
+              <select
+                class="mj-input qh-status-select"
+                [(ngModel)]="Query.Status"
+                name="queryHeroStatus"
+                aria-label="Query status"
+                data-testid="qh-status-select">
+                @for (opt of StatusOptions; track opt) {
+                  <option [value]="opt">{{ opt }}</option>
+                }
+              </select>
+            } @else {
+              <h1 class="qh-title">{{ Query.Name || 'Untitled Query' }}</h1>
+              @if (Query.Status) {
+                <span
+                  class="qh-badge"
+                  [class.qh-badge--success]="Query.Status === 'Approved'"
+                  [class.qh-badge--warning]="Query.Status === 'Pending'"
+                  [class.qh-badge--error]="Query.Status === 'Rejected'"
+                  [class.qh-badge--neutral]="Query.Status === 'Expired'"
+                  data-testid="qh-status-pill">
+                  <i
+                    class="fa-solid"
+                    [class.fa-circle-check]="Query.Status === 'Approved'"
+                    [class.fa-clock]="Query.Status === 'Pending'"
+                    [class.fa-circle-xmark]="Query.Status === 'Rejected'"
+                    [class.fa-hourglass-end]="Query.Status === 'Expired'"
+                    aria-hidden="true"></i>
+                  {{ Query.Status }}
+                </span>
+              }
+            }
+          </div>
+
+          <div class="qh-meta-pills">
+            <span class="qh-meta-pill" title="Query Category">
+              <i class="fa-solid fa-folder" aria-hidden="true"></i>
+              {{ CategoryPathDisplay }}
+            </span>
+            <span class="qh-meta-pill qh-meta-pill--accent" data-testid="qh-view-type-badge" title="Active Display View Type">
+              <i class="fa-solid fa-chart-column" aria-hidden="true"></i>
+              {{ ActiveViewTypeLabel }}
+            </span>
+            @if (Query.Reusable) {
+              <span class="qh-meta-pill qh-meta-pill--info" title="Available for SQL composition">
+                <i class="fa-solid fa-cubes" aria-hidden="true"></i>
+                Reusable
+              </span>
+            }
+            @if (Query.CacheEnabled) {
+              <span class="qh-meta-pill" title="Query result caching enabled">
+                <i class="fa-solid fa-bolt" aria-hidden="true"></i>
+                Cache{{ Query.CacheTTLMinutes ? ' (' + Query.CacheTTLMinutes + 'm)' : '' }}
+              </span>
+            }
+            @if (Query.UsesTemplate) {
+              <span class="qh-meta-pill" title="Uses Nunjucks template parameters">
+                <i class="fa-solid fa-filter" aria-hidden="true"></i>
+                Parameterized
+              </span>
+            }
+          </div>
+        </div>
+      </div>
+
+      <div class="qh-actions">
+        @if (Query.IsSaved) {
+          <button
+            mjButton
+            type="button"
+            Variant="primary"
+            Size="sm"
+            data-testid="qh-run-preview-btn"
+            (click)="OnRunPreviewClick()"
+            title="Switch to Live Preview and execute this query">
+            <i class="fa-solid fa-play" aria-hidden="true"></i>
+            <span>Run Preview</span>
+          </button>
+          <button
+            mjButton
+            type="button"
+            Variant="outline"
+            Size="sm"
+            data-testid="qh-configure-display-btn"
+            (click)="OnConfigureDisplayClick()"
+            title="Configure visualization display and drill-downs">
+            <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+            <span>Display &amp; Drill-Downs</span>
+          </button>
+        }
+        @if (CanRefreshMetadata) {
+          <button
+            mjButton
+            type="button"
+            Variant="outline"
+            Size="sm"
+            data-testid="qh-refresh-metadata-btn"
+            (click)="OnRefreshMetadataClick()"
+            title="Refresh fields, parameters, and entity lineage from SQL">
+            <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+            <span>Refresh Metadata</span>
+          </button>
+        }
+        @if (CanDuplicate) {
+          <button
+            mjButton
+            type="button"
+            Variant="outline"
+            Size="sm"
+            data-testid="qh-duplicate-btn"
+            [disabled]="IsDuplicating"
+            (click)="OnDuplicateClick()"
+            title="Create a copy of this query">
+            <i class="fa-solid" [class.fa-copy]="!IsDuplicating" [class.fa-spinner]="IsDuplicating" [class.fa-spin]="IsDuplicating" aria-hidden="true"></i>
+            <span>Duplicate</span>
+          </button>
+        }
+      </div>
+    </div>
+
+    @if (!EditMode && Query.Description) {
+      <p class="qh-description">{{ Query.Description }}</p>
+    }
+
+    @if (!EditMode && Query.Status && Query.Status !== 'Approved') {
+      <div class="qh-status-alert" role="status">
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <span><strong>{{ Query.Status }}:</strong> {{ StatusBannerMessage() }}</span>
+      </div>
+    }
+  </header>
+
+  @if (HostForm) {
+    <mj-query-refresh-dialog
+      [Visible]="HostForm.ShowRefreshDialog"
+      [Scope]="HostForm.RefreshScope"
+      [ScopeLabel]="HostForm.RefreshScopeLabel"
+      [AllowOpenQuery]="false"
+      [AllowSkipDryRun]="true"
+      [Provider]="HostForm.ProviderToUse"
+      (Closed)="HostForm.OnRefreshDialogClosed()"
+      (Applied)="HostForm.OnRefreshApplied()" />
+  }
+}

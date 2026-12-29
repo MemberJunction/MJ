@@ -14,6 +14,15 @@ export interface ShellChromeFlags {
   notifications: boolean;
   appSwitcher: boolean;
   appSwitcherStyle: AppSwitcherStyle;
+  /**
+   * The header icon buttons for applications whose `TopNavLocation` puts them in the header
+   * ('Left of App Switcher' / 'Left of User Menu'). Separate from {@link appSwitcher} so a host
+   * can hide the switcher (the full app list) and still give users the app buttons it chose for
+   * them, e.g. a two-app product toggling between its member and admin views. There is no
+   * Instance Config key: each application opts in through its own `TopNavLocation`. The chrome
+   * policy service narrows it with `ShellChromeVisibility.showNavBarApps`.
+   */
+  navBarApps: boolean;
   appNav: boolean;
   /**
    * The floating chat overlay bubble explorer-app renders over the shell. Baselined from
@@ -21,6 +30,16 @@ export interface ShellChromeFlags {
    * portal, say) narrows it here instead of hiding the bubble with route-scoped CSS.
    */
   chatOverlay: boolean;
+  /** Global Activity indicator button and drawer in the shell header. */
+  activity: boolean;
+  /** Action buttons in the mobile navigation drawer footer (Search, Notifications). */
+  mobileNavActions: boolean;
+  /** Main Golden Layout workspace tab strip visibility. */
+  tabStrip: boolean;
+  /** "Configure…" button in the app switcher launcher footer. */
+  appConfigure: boolean;
+  /** When false, Shift-clicking navigation links opens in place instead of forcing a new tab. */
+  shiftClickOpensNewTab: boolean;
   recordOpenStyle: RecordOpenStyle;
 }
 
@@ -80,8 +99,16 @@ export function ApplyShellChromePolicy(baseline: ShellChromeFlags, policy: BaseS
     notifications: baseline.notifications && answer.notifications,
     appSwitcher: baseline.appSwitcher && answer.appSwitcher,
     appSwitcherStyle: answer.appSwitcherStyle ?? baseline.appSwitcherStyle,
+    // A policy written before this flag existed builds its answer without the key and keeps the
+    // app buttons it always had. When the key is there, only `true` keeps them, like the others.
+    navBarApps: baseline.navBarApps && ('navBarApps' in answer ? answer.navBarApps === true : true),
     appNav: baseline.appNav && answer.appNav,
     chatOverlay: baseline.chatOverlay && answer.chatOverlay,
+    activity: baseline.activity && ('activity' in answer ? answer.activity === true : true),
+    mobileNavActions: baseline.mobileNavActions && ('mobileNavActions' in answer ? answer.mobileNavActions === true : true),
+    tabStrip: baseline.tabStrip && ('tabStrip' in answer ? answer.tabStrip === true : true),
+    appConfigure: baseline.appConfigure && ('appConfigure' in answer ? answer.appConfigure === true : true),
+    shiftClickOpensNewTab: baseline.shiftClickOpensNewTab && ('shiftClickOpensNewTab' in answer ? answer.shiftClickOpensNewTab === true : true),
     recordOpenStyle: baseline.recordOpenStyle,
   };
 }

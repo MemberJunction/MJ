@@ -1,0 +1,188 @@
+{
+  "primaryKey": {
+    "ID": "4F6EF296-6DBF-4D84-896D-4A320F113AF2"
+  },
+  "fields": {
+    "Name": "Comms - Confirm Subscription Page",
+    "Description": "Link-scanner-safe double opt-in confirmation HTML page rendered by MJServer REST route GET/POST /comms/confirm/:token. Resolved by RenderCommsConfirmPageAsync in @memberjunction/server with autoescape enabled for all untrusted inputs.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "9104AE79-57E0-4904-BFA0-3EB6AA8A17D3"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=HTML",
+          "TemplateText": "@file:templates/comms-confirm-subscription.html",
+          "Priority": 100,
+          "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.215Z",
+          "checksum": "d8f88631db746083b2ff5b485e9d61b8f433043c98a8fc171c8f5f5cbe1127aa"
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "3242BE15-FE46-40F0-B6F3-AB743F29EEF6"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "title",
+          "Type": "Scalar",
+          "Description": "Browser tab title (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.225Z",
+          "checksum": "38414c75920c01a62a798e9e8c954b293d4fe449382f5fe773c14a20f350cfda"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "AD979085-9E7D-4FAE-A4F2-FBA68567BF56"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "cspNonce",
+          "Type": "Scalar",
+          "Description": "Per-response CSP nonce attribute value (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.234Z",
+          "checksum": "5411edfa0344027fd8576d0fee35de2a87242bbe69a58f8bbf69e86f44022856"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "467CC728-A362-48F4-8735-5CF1B88BC31C"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "pageCss",
+          "Type": "Scalar",
+          "Description": "Trusted static stylesheet content injected inside the nonce-protected style tag."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.244Z",
+          "checksum": "7cb93d8898ab35d263b350c986b814ea42a0b5ffb70f7a69a12f3853c283ab15"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "3EC9BA28-037E-456D-BB15-0FFAF1F5E61A"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "brandHeading",
+          "Type": "Scalar",
+          "Description": "Card heading or brand name (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.252Z",
+          "checksum": "3387f78b1d0537ee6b852757d31b7c9cf6c1ed258b2451a149bf7500482a27d8"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "31940989-E8F3-492A-A663-49A9EB92F1A2"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "confirmed",
+          "Type": "Scalar",
+          "DefaultValue": "false",
+          "Description": "When true, renders the post-confirmation thank-you view."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.263Z",
+          "checksum": "c19fb5ae91b7687b293b9cfe16beba4cd6c99afb5cb6e9aaddb08f350db3e976"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "BC81D746-FD7D-4D2B-AA9C-DB668BCB0E4C"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "statusMessage",
+          "Type": "Scalar",
+          "Description": "Confirmation status message displayed when confirmed is true (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.272Z",
+          "checksum": "a56bb35fd60a9d6a82a98f22931bb48b14f8f363334eb6e887bfaf7cc7803bda"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "14C700D7-0B7B-4920-88C3-AEA8ADFD8425"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "token",
+          "Type": "Scalar",
+          "Description": "Confirmation token stored in data-token attribute (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.281Z",
+          "checksum": "f17863077820082d557b8d120e992f9e988761b0d469ce6273f4d590d477da2e"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "DB0D7B4F-2DDE-4FA4-828D-7FEE8D69F31E"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "apiRoot",
+          "Type": "Scalar",
+          "Description": "URL prefix for /comms endpoints stored in data-api-root attribute (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.292Z",
+          "checksum": "a64303bc4b6699dd40d18d25d30e5a7a34485a7c234d1704a85f7c8a5108b204"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "B454DE11-D2ED-49D8-A2C1-512709297F3B"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "actionUrl",
+          "Type": "Scalar",
+          "Description": "Form POST action URL for confirming opt-in (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.301Z",
+          "checksum": "bd2b257c07ebaa59d622c252e79f787b10bed9516da3fc636f7c0634e276f6a1"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "8E6EFFD2-8FBE-4D4B-B119-F8BC1FD9BAD7"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "confirmBootScript",
+          "Type": "Scalar",
+          "Description": "Trusted static inline boot script injected inside the nonce-protected script tag."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.312Z",
+          "checksum": "ebde20d800b42badf25c2aee2cd7f0cc246ba456ccb8847e6e43ae75b8b9a80c"
+        }
+      }
+    ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:06:00.593Z",
+    "checksum": "6b7fa4de44f0eb4c3a37e0e65f4c9af32851aecce5e1d6dc7f1abb9c99d87159"
+  }
+}

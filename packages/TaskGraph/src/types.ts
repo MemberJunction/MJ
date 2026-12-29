@@ -3,7 +3,16 @@
  * @module @memberjunction/task-graph
  */
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import type { AgentDecisionQuestion, TaskGraphDecisionAnswer } from '@memberjunction/ai-core-plus';
+import type {
+    AgentDecisionQuestion,
+    OwnerPauseNotificationPayload,
+    TaskGraphDecisionAnswer,
+    TaskSecurityEnvelope,
+    WorkflowBudgetBreachDiagnostic,
+} from '@memberjunction/ai-core-plus';
+import type { FastConvergenceJudgeEvaluator } from '@memberjunction/ai-agents';
+import type { MJLimitsOverride } from '@memberjunction/core';
+import type { TaskGraphIsolationRunnerMap } from './isolation';
 
 /**
  * Mints a fresh metadata/data provider.
@@ -20,6 +29,13 @@ import type { AgentDecisionQuestion, TaskGraphDecisionAnswer } from '@memberjunc
  */
 export type ProviderFactory = {
     CreateProvider(): Promise<IMetadataProvider>;
+    /**
+     * Optional teardown for a provider minted by {@link CreateProvider}. Callers invoke this in a
+     * `finally` block once their unit of work settles so providers minted via
+     * `CreateIndependentInstance()` (PostgreSQL and SQL Server) roll back any abandoned transaction,
+     * release their entity-event batch, and detach invalidation listeners without closing the shared pool.
+     */
+    ReleaseProvider?(provider: IMetadataProvider): Promise<void>;
 };
 
 /**
@@ -41,6 +57,12 @@ export type TaskRunProgressCallback = (message: string, percent?: number) => voi
  */
 export type TaskAgentRunner = {
     RunAgentForTask(params: TaskAgentRunParams): Promise<TaskAgentRunResult>;
+    /**
+     * True when the runner starts the node's run under its `SecurityEnvelope`: the same run scope,
+     * audience, bound parameters and taint, with the actions a tainted run may not call taken away.
+     * The dispatcher refuses a node whose envelope constrains anything when this is not true.
+     */
+    EnforcesSecurityEnvelope?: boolean;
 };
 
 /** Everything running one action for one task node needs. */
@@ -53,15 +75,24 @@ export type TaskActionRunParams = {
     DependencyOutputs: Map<string, unknown>;
     Provider: IMetadataProvider;
     ContextUser: UserInfo;
+    /**
+     * The node's security envelope: the submitting run's constraints, with `IsRunTainted` set to whether
+     * this node's input is tainted. `ContextUser` already carries the caller's tenant context.
+     */
+    SecurityEnvelope?: TaskSecurityEnvelope;
     /** Optional progress sink; the dispatcher turns calls into rate-limited `NodeProgress` frames. */
     OnProgress?: TaskRunProgressCallback;
 };
 
 /** The outcome of one action node. */
 export type TaskActionRunResult = {
+    RetryAfterMs?: number;
+    TransientFailure?: boolean;
     Success: boolean;
     Output?: unknown;
     ErrorMessage?: string;
+    /** The action engine's result code (e.g. `AUDIENCE_UNSUPPORTED`, or `TAINTED_EGRESS_BLOCKED` from the runner's taint gate). */
+    ResultCode?: string;
     /**
      * The `MJ: Action Execution Logs` row this run produced.
      *
@@ -70,6 +101,16 @@ export type TaskActionRunResult = {
      * cannot produce one is limited, not broken.
      */
     ActionLogID?: string;
+    /**
+     * True when the action's own output is untrusted (its `outputTrustLevel` is `SemiTrusted` or
+     * `Untrusted`). The dispatcher ORs it with the node's input taint and records the result, so the
+     * nodes downstream inherit it until a completed Human step reviews it.
+     */
+    IsOutputTainted?: boolean;
+    /** Optional USD cost incurred by executing this action node for budget governance accounting. */
+    CostUsd?: number;
+    /** Optional token count consumed by executing this action node. */
+    TokensUsed?: number;
 };
 
 /**
@@ -87,6 +128,13 @@ export type TaskActionRunResult = {
  */
 export type TaskActionRunner = {
     RunActionForTask(params: TaskActionRunParams): Promise<TaskActionRunResult>;
+    /**
+     * True when the runner enforces the node's `SecurityEnvelope` on the action: the run scope passed
+     * as `RunScope`, the audience, the bound parameters, and the taint gate (a tainted node may not run
+     * an action whose configuration says `disallowWhenTainted`). The dispatcher refuses a node whose
+     * envelope constrains anything when this is not true.
+     */
+    EnforcesSecurityEnvelope?: boolean;
 };
 
 /** Everything running one prompt for one task node needs. */
@@ -101,6 +149,8 @@ export type TaskPromptRunParams = {
     TemplateParameters?: Record<string, string>;
     Provider: IMetadataProvider;
     ContextUser: UserInfo;
+    /** The node's security envelope; `IsRunTainted` is the node's input taint. */
+    SecurityEnvelope?: TaskSecurityEnvelope;
     /** Optional progress sink; the dispatcher turns calls into rate-limited `NodeProgress` frames. */
     OnProgress?: TaskRunProgressCallback;
 };
@@ -122,6 +172,12 @@ export type TaskPromptRunResult = {
      * abandoned graph.
      */
     ChatMessage?: string;
+    /** True when the prompt's own output is untrusted. The dispatcher always adds the node's input taint. */
+    IsOutputTainted?: boolean;
+    /** Optional USD cost incurred by executing this prompt node for budget governance accounting. */
+    CostUsd?: number;
+    /** Optional token count consumed by executing this prompt node. */
+    TokensUsed?: number;
 };
 
 /**
@@ -167,6 +223,10 @@ export type TaskDecisionRunResult = {
      * cost reaches the graph's rollup.
      */
     PromptRunID?: string;
+    /** Optional USD cost incurred by executing this decision node for budget governance accounting. */
+    CostUsd?: number;
+    /** Optional token count consumed by executing this decision node. */
+    TokensUsed?: number;
 };
 
 /**
@@ -205,6 +265,15 @@ export type TaskGraphFrameKind =
     | 'TaskSkipped'
     /** A human task became actionable and is waiting on its assignee. */
     | 'TaskAwaitingHuman'
+    /**
+     * A waiting step (`Wait`, `External`, `Enqueue`, or a provider-owned `Human`) was reached and is
+     * now parked until its deadline, its outside caller, or its provider completes it.
+     *
+     * Distinct from `TaskAwaitingHuman` (the built-in inbox) so a consumer can tell "waiting on a
+     * clock or a system" from "waiting on a person", and so enrollment funnels can count a contact
+     * parked in a Wait step as Waiting rather than Active.
+     */
+    | 'TaskWaiting'
     /** Every node has reached a terminal state; `Status` is the graph's rolled-up outcome. */
     | 'GraphSettled'
     /**
@@ -308,8 +377,15 @@ export type TaskGraphFrame = {
     Reason?: string;
 
     // ── ClaimChanged ────────────────────────────────────────────────────────
-    /** What happened to the claim. */
-    ClaimEvent?: 'claimed' | 'heartbeat-lost' | 'reclaimed';
+    /**
+     * What happened to the claim. `retry-scheduled`: the run failed, the claim was released and the
+     * step is Pending again, to be retried no earlier than `NextAttemptAt` (`ErrorMessage` says why).
+     */
+    ClaimEvent?: 'claimed' | 'heartbeat-lost' | 'reclaimed' | 'retry-scheduled';
+    /** On `retry-scheduled`: which retry is coming, counting from 1. */
+    Attempt?: number;
+    /** On `retry-scheduled`: the earliest moment the retry may run, ISO 8601. */
+    NextAttemptAt?: string;
     /** The dispatcher instance holding (or losing) the claim. */
     ClaimedBy?: string;
     /** When the claim lapses unless extended, ISO 8601. */
@@ -355,6 +431,19 @@ export type TaskGraphFrame = {
  */
 export type TaskGraphObserver = {
     OnFrame(frame: TaskGraphFrame): void;
+    /** Optional graceful-shutdown drain hook invoked by `TaskGraphDispatcher.Stop()`. */
+    Drain?(): Promise<void>;
+};
+
+/** Whole-workflow USD cost & wall-clock budget state propagated into task-graph node runners. */
+export type TaskGraphWorkflowBudgetContext = {
+    ParentTaskID: string;
+    WorkflowMaxCostUsd?: number;
+    WorkflowMaxDurationMs?: number;
+    WorkflowStartedAtMs: number;
+    CumulativeCostUsd: number;
+    RemainingCostUsd?: number;
+    RemainingWallClockMs?: number;
 };
 
 /** Everything an executor needs to run a single task node. */
@@ -399,12 +488,21 @@ export type TaskAgentRunParams = {
     ContextUser: UserInfo;
     /** Optional configuration preset name for the target agent, configured on the Agent step. */
     ConfigurationPresetName?: string;
+    /**
+     * The node's security envelope (the submitting run's constraints, `IsRunTainted` set to the node's
+     * input taint). The runner starts the agent run under it; see `TaskAgentRunner.EnforcesSecurityEnvelope`.
+     */
+    SecurityEnvelope?: TaskSecurityEnvelope;
+    /** Whole-workflow budget ceilings & start timestamp propagated from the orchestrating TaskGraph. */
+    WorkflowBudget?: TaskGraphWorkflowBudgetContext;
     /** Optional progress sink; the dispatcher turns calls into rate-limited `NodeProgress` frames. */
     OnProgress?: TaskRunProgressCallback;
 };
 
 /** Outcome of running one task node. */
 export type TaskAgentRunResult = {
+    RetryAfterMs?: number;
+    TransientFailure?: boolean;
     Success: boolean;
     /** Structured output to persist to `Task.OutputPayload`. */
     Output?: unknown;
@@ -412,6 +510,14 @@ export type TaskAgentRunResult = {
     ErrorMessage?: string;
     /** The `MJ: AI Agent Runs` row that executed this task, for `Task.AgentRunID`. */
     AgentRunID?: string;
+    /** True when the run ingested untrusted content (`taintedSources`), including any it started with. */
+    IsOutputTainted?: boolean;
+    /** Optional USD cost incurred by executing this agent node for budget governance accounting. */
+    CostUsd?: number;
+    /** Optional token count consumed by executing this agent node. */
+    TokensUsed?: number;
+    /** Structured workflow budget breach diagnostic when execution stopped due to a whole-workflow limit. */
+    LimitExceeded?: WorkflowBudgetBreachDiagnostic;
 };
 
 /**
@@ -435,6 +541,13 @@ export type TaskContinuationDeliverer = {
      * this, and the dispatcher degrades to `PostMessage` rather than dropping the completion.
      */
     Reinvoke?(params: TaskContinuationParams): Promise<void>;
+    /**
+     * True when `Reinvoke` starts the turn under `TaskContinuationParams.SecurityEnvelope` exactly as an
+     * agent node runs under its envelope: the same run scope, audience, bound parameters and tenant (on a
+     * per-run user clone), starting tainted when the outcome is. The dispatcher posts a message instead of
+     * reinvoking a graph whose envelope constrains anything when this is not true.
+     */
+    EnforcesSecurityEnvelope?: boolean;
 };
 
 /** Everything a continuation needs to say what happened. */
@@ -449,6 +562,12 @@ export type TaskContinuationParams = {
     SubmittedByUserID: string | null;
     /** How many continuation hops preceded this one, so a re-submitted graph can carry depth + 1. */
     ReinvokeDepth: number;
+    /**
+     * What a `reinvoke` turn runs under: the graph's stored security envelope (the submitting run's
+     * scope, audience, bound parameters and tenant), with `IsRunTainted` set when the submitting run was
+     * tainted or any step's output the outcome carries is. Absent when the graph carries neither.
+     */
+    SecurityEnvelope?: TaskSecurityEnvelope;
     /**
      * Per-task outcome. Deliberately carries a `summary` and an `outputRef`, not inline payloads —
      * a ten-task graph's full outputs would swamp the continuation turn's context window, and the
@@ -467,6 +586,15 @@ export type TaskContinuationParams = {
 
 /** Tuning knobs for the durable dispatcher. */
 export type TaskGraphDispatcherConfig = {
+    /**
+     * The first delay before retrying a failed idempotent action step; each later retry doubles it, up to
+     * 30× this. Only idempotent actions are retried at all (see `TaskCompensationStepMetadata.isIdempotent`
+     * and `Action.IsIdempotent`).
+     */
+    RetryBackoffBaseMs: number;
+    /** Maximum UTF-8 bytes persisted for a dispatched task result. */
+    MaxTaskPayloadBytes?: number;
+
     /**
      * Identifies this dispatcher instance in `Task.ClaimedBy`. Must be stable for the process
      * lifetime and distinct per instance — it is what lets reconciliation tell "my orphaned work"
@@ -508,23 +636,76 @@ export type TaskGraphDispatcherConfig = {
      */
     PollIntervalSeconds: number;
 
+    /**
+     * The longest a poll skips an idle graph — one whose last two passes loaded identical rows and
+     * claimed nothing. The rest doubles from twice {@link PollIntervalSeconds} up to this.
+     *
+     * Bounds how late a change made by ANOTHER process is noticed; local changes (submit, retry,
+     * resume, a step finishing here, a person's answer saved here) wake the graph at once. A value no
+     * greater than {@link PollIntervalSeconds} (for example `0`) turns resting off, so every active
+     * graph is re-read on every poll.
+     *
+     * In a split deployment (MJServer with `MJ_SERVER_ROLE=api` replicas and `worker` replicas), the
+     * dispatcher runs only on the workers while every person-driven action (answering a Human step,
+     * Cancel, Retry, Skip, ForceComplete, UpdateTaskInput, debugger Pause/Resume/Step/breakpoints)
+     * runs on an api replica. None of those wake this dispatcher, so there the cap also bounds how late
+     * a user action is seen. MJServer reads this from `mj.config` `taskGraphDispatcher.
+     * idleGraphMaxBackoffSeconds` or `MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS`.
+     */
+    IdleGraphMaxBackoffSeconds: number;
+
     /** How often the reconciliation sweep runs. */
     ReconciliationIntervalSeconds: number;
+
+    /** Optional production budget and runaway governance configuration evaluated on node settlement. */
+    Governance?: TaskGraphGovernanceConfig;
+
+    /**
+     * Optional per-level isolation execution runners (`InProcess`, `Worker`, `Process`, `Container`)
+     * used by {@link TaskGraphDispatcher} when executing graph tasks.
+     */
+    IsolationRunners?: TaskGraphIsolationRunnerMap;
+};
+
+/** Optional production budget and runaway governance configuration for {@link TaskGraphDispatcher}. */
+export type TaskGraphGovernanceConfig = {
+    /** Enables budget/runaway evaluation across all graphs dispatched by this instance (even without per-graph LimitsOverride). */
+    Enabled?: boolean;
+    /** Default Tier-5 limits override applied when the graph itself does not specify `limitsOverride`. */
+    LimitsOverride?: MJLimitsOverride;
+    /** Default cost per settled node (USD) when a runner does not return `CostUsd`. */
+    DefaultNodeCostUsd?: number;
+    /** Default tokens per settled node when a runner does not return `TokensUsed`. */
+    DefaultNodeTokens?: number;
+    /** Enables deterministic progress stall evaluation on settled nodes. */
+    EvaluateProgress?: boolean;
+    /** Optional callback invoked when a governance pause emits an owner notification. */
+    OnOwnerNotification?: (payload: OwnerPauseNotificationPayload) => Promise<void> | void;
+    /**
+     * Optional custom evaluator callback for the sub-200ms `FastConvergenceJudge` when
+     * `DeterministicProgressDetector` classifies a window as `Ambiguous`.
+     */
+    FastConvergenceJudgeEvaluator?: FastConvergenceJudgeEvaluator;
 };
 
 /** Defaults chosen so a heartbeat has several chances to land before a claim lapses. */
 export const DEFAULT_DISPATCHER_CONFIG: Omit<TaskGraphDispatcherConfig, 'InstanceID'> = {
+    RetryBackoffBaseMs: 1000,
+    MaxTaskPayloadBytes: 256 * 1024, // Large results belong in artifacts. Keep inline output below 256 KiB.
     ClaimTTLSeconds: 300,
     HeartbeatIntervalSeconds: 60,
     MaxConcurrentTasks: 5,
     PollIntervalSeconds: 5,
+    // 60s: an idle graph is re-read about once a minute instead of 12 times; a change made by another
+    // process (the only kind nothing here wakes the graph for) is noticed within a minute.
+    IdleGraphMaxBackoffSeconds: 60,
     ReconciliationIntervalSeconds: 120,
 };
 
-/** Why a reconciliation sweep touched a task — logged loudly, never silently corrected. */
+/** What a reconciliation sweep did about a task: released its claim, or only reported it. Logged, never silent. */
 export type ReconciliationAction =
     | 'ExpiredClaimReleased'
-    | 'OrphanedInProgressReleased'
+    | 'OrphanedInProgressReported'
     | 'StaleClaimCleared';
 
 /** One normalization the sweep performed. */

@@ -17,8 +17,10 @@ import {
     BuildJudgeTrace,
     DEFAULT_JUDGE_TIMEOUT_MS,
     ReadJudgeCriteria,
+    ReadJudgeCriteriaList,
     ReadJudgeTimeoutMS,
     type JudgeCriterion,
+    type JudgeCriterionInput,
 } from '../oracles/judge-trace';
 import type { OracleConfig, OracleInput } from '../types';
 
@@ -163,6 +165,34 @@ describe('ReadJudgeCriteria', () => {
     });
 });
 
+describe('ReadJudgeCriteriaList', () => {
+    it('reads plain and weighted criteria in order', () => {
+        const list: JudgeCriterionInput[] = ['Is polite', { criterion: 'Answers', weight: 2 }, { criterion: 'Cites' }];
+        expect(ReadJudgeCriteriaList(list)).toEqual({
+            Success: true,
+            Value: [
+                { Criterion: 'Is polite', Weight: 1 },
+                { Criterion: 'Answers', Weight: 2 },
+                { Criterion: 'Cites', Weight: 1 },
+            ],
+        });
+    });
+
+    it('gives the same errors as ReadJudgeCriteria for the same list', () => {
+        const lists: unknown[] = [[], 'Is polite', ['Fine', { criterion: 'A', weight: -1 }], [{ criterion: 'A', weight: 0 }]];
+        for (const list of lists) {
+            const direct = ReadJudgeCriteriaList(list);
+            const viaOracle = ReadJudgeCriteria(oracleInput(null, { judgeValidationCriteria: list }, null), {});
+            expect(direct.Success).toBe(false);
+            expect(direct).toEqual(viaOracle);
+        }
+    });
+
+    it('reports none for a missing list', () => {
+        expect(ReadJudgeCriteriaList(undefined)).toEqual({ Success: false, ErrorMessage: 'No validation criteria provided' });
+    });
+});
+
 describe('ReadJudgeTimeoutMS', () => {
     it('defaults to two minutes when the config sets none', () => {
         expect(ReadJudgeTimeoutMS({})).toEqual({ Success: true, Value: DEFAULT_JUDGE_TIMEOUT_MS });
@@ -284,6 +314,7 @@ describe('LLMJudgeOracle.evaluate — the prompt request it sends', () => {
             passed: false,
             score: 0,
             message: 'timeoutMS must be a positive number of milliseconds, not 0',
+            evaluationFailed: true,
         });
     });
 
@@ -312,7 +343,7 @@ describe('LLMJudgeOracle.evaluate — the prompt request it sends', () => {
         const result = await new LLMJudgeOracle().evaluate(oracleInput(null, { judgeValidationCriteria: [] }, 'out'), config);
 
         expect(promptService.Run).not.toHaveBeenCalled();
-        expect(result).toEqual({ oracleType: 'llm-judge', passed: false, score: 0, message: 'No validation criteria provided' });
+        expect(result).toEqual({ oracleType: 'llm-judge', passed: false, score: 0, message: 'No validation criteria provided', evaluationFailed: true });
     });
 
     it('reports an unparseable input definition as a judge error', async () => {
@@ -327,7 +358,17 @@ describe('LLMJudgeOracle.evaluate — the prompt request it sends', () => {
         promptService.Run.mockRejectedValue(new Error('The Rubric Evaluator prompt failed.'));
         const result = await new LLMJudgeOracle().evaluate(oracleInput(null, { judgeValidationCriteria: ['C'] }, 'out'), {});
 
-        expect(result).toEqual({ oracleType: 'llm-judge', passed: false, score: 0, message: 'LLM judge error: The Rubric Evaluator prompt failed.' });
+        expect(result).toEqual({
+            oracleType: 'llm-judge',
+            passed: false,
+            score: 0,
+            message: 'LLM judge error: The Rubric Evaluator prompt failed.',
+            evaluationFailed: true,
+            diagnostics: {
+                IsExecutionError: true,
+                JudgeError: 'LLM judge error: The Rubric Evaluator prompt failed.',
+            },
+        });
     });
 
     it('returns the judgment with the model, cost, prompt run, and judge details', async () => {
@@ -353,6 +394,7 @@ describe('LLMJudgeOracle.evaluate — the prompt request it sends', () => {
             passed: false,
             score: 0,
             message: 'Judge model "missing-model" was not found.',
+            evaluationFailed: true,
         });
     });
 });

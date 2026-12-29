@@ -443,14 +443,12 @@ export class ClassifySetupWizardComponent extends BaseAngularComponent {
         }
     }
 
-    /** Resolve the entity document ID to store (explicit choice or the entity's only doc). */
+    /** Resolve the entity document ID to store (explicit choice or the entity's preferred doc). */
     private resolveEntityDocID(): string | null {
         if (this.EntityDocID) return this.EntityDocID;
         const info = this.selectedEntityInfo;
         if (!info) return null;
-        const docs = KnowledgeHubMetadataEngine.Instance.GetActiveEntityDocuments()
-            .filter(d => d.Entity === info.Name);
-        return docs.length > 0 ? docs[0].ID : null;
+        return KnowledgeHubMetadataEngine.Instance.GetPreferredEntityDocument(info.Name)?.ID ?? null;
     }
 
     /** Finish the wizard: persist the (final) source and emit Created. */

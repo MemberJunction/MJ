@@ -1,0 +1,365 @@
+{
+  "TestId": "17F5625D-9B12-4ACC-955E-75DE636CFF82",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "ac6da479",
+  "RecordedAt": "2026-12-26T23:55:38.020Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "There is a 'Welcome to MemberJunction' tour modal blocking the page. I'll click 'Not now' to dismiss it, then navigate to Form Studio.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Now I will click on 'Form Studio' link [5] in the top navigation bar.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Form Studio",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 495,
+            "YMin": 13,
+            "XMax": 641,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio"
+      }
+    },
+    {
+      "Instruction": "Form Studio has loaded with 3 forms in the left rail. I'll click 'MJFormField' [20] to load it into the center pane.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "MJFormField\n· 12/26/26, 5:04 PM",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[1]/aside[1]/as-split[1]/as-split-area[1]/div[1]/div[4]/button[1]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 228,
+            "XMax": 629,
+            "YMax": 275
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio"
+      }
+    },
+    {
+      "Instruction": "MJFormField is loaded in the center pane (currently showing Preview mode with 'Pick an entity to start'). I will click the 'Code' tab [29] to switch the center pane view mode.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=preview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Code",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[2]/section[1]/div[1]/div[2]/button[2]",
+          "BoundingBox": {
+            "XMin": 703,
+            "YMin": 79,
+            "XMax": 778,
+            "YMax": 105
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=preview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=code"
+      }
+    },
+    {
+      "Instruction": "The 'MJFormField' form shows 'Pick an entity to start' because it has no entity selected. A 'Working with a Record' guided tour card also appeared. I'll dismiss it with 'Not now' [45] and click 'Singl",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=code",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=code"
+      }
+    },
+    {
+      "Instruction": "The 'MJFormField' form shows 'Pick an entity to start' because it has no entity selected. A 'Working with a Record' guided tour card also appeared. I'll dismiss it with 'Not now' [45] and click 'Singl",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=code",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "SingleRecordView\n· 12/26/26, 5:04 PM",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[1]/aside[1]/as-split[1]/as-split-area[1]/div[1]/div[4]/button[2]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 307,
+            "XMax": 271,
+            "YMax": 354
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The toast notification is closed now. I'll click 'MJFormFields' [23] in the left Forms rail to see if it has an entity selected.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=code",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "MJFormFields\n· 7/9/26, 6:24 PM",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[1]/aside[1]/as-split[1]/as-split-area[1]/div[1]/div[4]/button[3]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 358,
+            "XMax": 271,
+            "YMax": 405
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=code"
+      }
+    },
+    {
+      "Instruction": "MJFormFields also shows 'Pick an entity to start'. I'll click the 'Pick entity…' button [28] to select an entity so that Preview, Code, and Layout modes render content.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=code",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Pick entity…",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[2]/section[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 487,
+            "YMin": 70,
+            "XMax": 588,
+            "YMax": 114
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=code"
+      }
+    },
+    {
+      "Instruction": "The 'Pick entity…' dropdown is open. I will click 'Access Control Rules' [46] to select an entity so the center pane renders content for Preview, Code, and Layout modes.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=code",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "li",
+          "Name": "Access Control Rules\nMJ: Access Control Rules",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[2]/section[1]/div[1]/div[1]/div[1]/ul[1]/li[1]",
+          "BoundingBox": {
+            "XMin": 492,
+            "YMin": 168,
+            "XMax": 802,
+            "YMax": 210
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=code"
+      }
+    },
+    {
+      "Instruction": "The Code view is currently displayed for MJFormFields with entity 'MJ: Access Control Rules'. I will click the 'Preview' tab [28] to switch the center pane view mode and confirm it renders distinct co",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=code",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Preview",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[2]/section[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 635,
+            "YMin": 79,
+            "XMax": 723,
+            "YMax": 105
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=code"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=preview"
+      }
+    },
+    {
+      "Instruction": "The Preview pane has finished loading and shows the preview record strip and form render ('Access Control Rules' / 'DETAILS'). Having previously viewed the Code editor and now the Preview pane, the ce",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=preview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Drag-and-drop canvas editor",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[2]/section[1]/div[1]/div[2]/button[3]",
+          "BoundingBox": {
+            "XMin": 800,
+            "YMin": 79,
+            "XMax": 878,
+            "YMax": 105
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=preview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=layout"
+      },
+      "CheckpointsSeen": [
+        "center-pane-mode-switch"
+      ]
+    },
+    {
+      "Instruction": "The Layout canvas is now open and renders the 'DETAILS' section. I will click 'Add Section' [37] to add a new section to the canvas.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=layout",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add Section",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[2]/section[1]/div[2]/div[2]/mj-form-builder-canvas[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 329,
+            "YMin": 360,
+            "XMax": 448,
+            "YMax": 393
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=layout"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Add Section' successfully added a new 'UNTITLED SECTION' to the Layout canvas. Now I will click 'Add static text' [37] in the new section header to add an element to it (and will not save).",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=layout",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add static text",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[2]/section[1]/div[2]/div[2]/mj-form-builder-canvas[1]/div[1]/div[2]/div[2]/header[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 851,
+            "YMin": 370,
+            "XMax": 879,
+            "YMax": 392
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=layout"
+      },
+      "CheckpointsSeen": [
+        "canvas-add-section-element"
+      ]
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio?formId={uuid}&mode=layout",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

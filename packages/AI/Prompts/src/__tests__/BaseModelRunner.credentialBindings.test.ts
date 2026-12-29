@@ -91,7 +91,11 @@ vi.mock('@memberjunction/credentials', async (importOriginal) => {
                         usable: !expired,
                     };
                 },
-                getCredential: vi.fn(async (_name: string, options: { credentialId: string }) => ({ values: { apiKey: `key-of-${options.credentialId}` } })),
+                getCredential: vi.fn(async (_name: string, options: { credentialId: string }) => ({
+                    values: options.credentialId === 'cred-empty'
+                        ? { apiKey: '   ' }
+                        : { apiKey: `key-of-${options.credentialId}` },
+                })),
             },
         },
     };
@@ -117,6 +121,12 @@ class CredentialLookupRunner extends BaseModelRunner {
     public Resolve(modelId: string): Promise<string> {
         return this.ResolveCredentialForExecution('PerplexityDecision', undefined, modelId, VENDOR, new AIPromptParams());
     }
+
+    public ResolveById(modelId: string, credentialId: string): Promise<string> {
+        const params = new AIPromptParams();
+        params.credentialId = credentialId;
+        return this.ResolveCredentialForExecution('GeminiLLM', undefined, modelId, VENDOR, params);
+    }
 }
 
 describe('BaseModelRunner ModelVendor credential bindings', () => {
@@ -136,7 +146,7 @@ describe('BaseModelRunner ModelVendor credential bindings', () => {
         h.state.bound.add(INFERENCE_ROW.ID);
 
         expect(runner.HasCredentials(MODEL)).toBe(true);
-        expect(await runner.Resolve(MODEL)).toBe(JSON.stringify({ apiKey: 'key-of-credential-for-row-inference' }));
+        expect(await runner.Resolve(MODEL)).toBe('key-of-credential-for-row-inference');
     });
 
     it("prefers the Inference Provider row's binding when both rows have one", async () => {
@@ -144,7 +154,7 @@ describe('BaseModelRunner ModelVendor credential bindings', () => {
         h.state.bound.add(DEVELOPER_ROW.ID);
         h.state.bound.add(INFERENCE_ROW.ID);
 
-        expect(await runner.Resolve(MODEL)).toBe(JSON.stringify({ apiKey: 'key-of-credential-for-row-inference' }));
+        expect(await runner.Resolve(MODEL)).toBe('key-of-credential-for-row-inference');
     });
 
     it("still reads a binding on the model's only row for the vendor", async () => {
@@ -152,7 +162,7 @@ describe('BaseModelRunner ModelVendor credential bindings', () => {
         h.state.bound.add(DEVELOPER_ROW.ID);
 
         expect(runner.HasCredentials(MODEL)).toBe(true);
-        expect(await runner.Resolve(MODEL)).toBe(JSON.stringify({ apiKey: 'key-of-credential-for-row-developer' }));
+        expect(await runner.Resolve(MODEL)).toBe('key-of-credential-for-row-developer');
     });
 
     it("ignores a binding on another model's row for the same vendor", async () => {
@@ -169,5 +179,10 @@ describe('BaseModelRunner ModelVendor credential bindings', () => {
 
         expect(runner.HasCredentials(MODEL)).toBe(false);
         expect(await runner.Resolve(MODEL)).toBe('');
+    });
+
+    it('unwraps single-field apiKey credentials on explicit per-request credentialId override and throws on empty values', async () => {
+        expect(await runner.ResolveById(MODEL, 'cred-explicit')).toBe('key-of-cred-explicit');
+        await expect(runner.ResolveById(MODEL, 'cred-empty')).rejects.toThrow('resolved with empty values');
     });
 });

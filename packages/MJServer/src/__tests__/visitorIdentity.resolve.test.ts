@@ -5,21 +5,29 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const runViewMock = vi.fn();
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    class MockRunView {
+        RunView = runViewMock;
+        public static FromMetadataProvider(): MockRunView {
+            return new MockRunView();
+        }
+    }
     return {
         ...actual,
-        RunView: class MockRunView {
-            RunView = runViewMock;
-        },
+        RunView: MockRunView,
     };
 });
 
 import { ResolveIdentityByEmail } from '../realtimeWidget/visitorIdentity.js';
-import type { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { EntityInfo, IMetadataProvider, IRunViewProvider, UserInfo } from '@memberjunction/core';
 
 type LookupParams = { EntityName: string; ExtraFilter: string; Fields: string[] };
 
 function makeProvider(entityInfo: { ID: string; PrimaryKeys: Array<{ Name: string }> } | undefined): IMetadataProvider {
-    return { EntityByName: () => entityInfo as unknown as EntityInfo } as unknown as IMetadataProvider;
+    const provider: Partial<IMetadataProvider & IRunViewProvider> = {
+        EntityByName: () => entityInfo as unknown as EntityInfo,
+        RunView: runViewMock,
+    };
+    return provider as unknown as IMetadataProvider;
 }
 const user = { ID: 'u1' } as unknown as UserInfo;
 function lastParams(): LookupParams {

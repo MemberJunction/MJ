@@ -6,6 +6,7 @@ import {
   CompositeKey, BaseEntity, BaseEntityEvent, FieldValueCollection, EntityFieldTSType, LogError
 } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
+import { UserInfoEngine } from '@memberjunction/core-entities';
 import { Subscription } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { IsPhoneViewport } from '../chrome/phone-viewport';
@@ -19,6 +20,7 @@ import {
 } from '../resolver/form-resolver.service';
 import { FormVariantChoices } from '../resolver/form-variants';
 import { EntityFormConfig } from '../types/entity-form-config';
+import type { RecordCommentDeepLink } from '../comments/form-record-comments-coordinator.service';
 import { FormNavigationEvent } from '../types/navigation-events';
 import {
   FormNotificationEvent, RecordSavedEvent, RecordDeletedEvent,
@@ -62,6 +64,12 @@ import {
  * {@link FormMode} / {@link FormModeChange}; hosts that must not offer it set
  * {@link ShowFormModeSwitch} to false.
  */
+/**
+ * Per-user, per-entity dismissal map stored in `MJ: User Settings` via `UserInfoEngine`.
+ * Shape: JSON `Record<string, boolean>` keyed by entity name (e.g. `{"MJ: AI Agents": true}`).
+ */
+export const CUSTOM_VIEW_BANNER_DISMISSED_KEY = 'mj.forms.customViewBannerDismissed';
+
 @Component({
   standalone: false,
   selector: 'mj-entity-form-host',
@@ -158,6 +166,17 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
   /** Offer the standard-form strip when a custom form hides the generated one. Set false to suppress it. */
   @Input() ShowFormModeSwitch = true;
 
+  private _commentDeepLink: RecordCommentDeepLink | null = null;
+  /** Optional deep-link forwarded to the mounted form's `<mj-record-form-container>` to open and focus a comment thread. */
+  @Input()
+  set CommentDeepLink(value: RecordCommentDeepLink | null) {
+    this._commentDeepLink = value ?? null;
+    this.forwardCommentDeepLinkToForm();
+  }
+  get CommentDeepLink(): RecordCommentDeepLink | null {
+    return this._commentDeepLink;
+  }
+
   // ── Outputs ─────────────────────────────────────────────────────────────
 
   /** Form navigation request (record link, new record, hierarchy, email, external, dismiss). */
@@ -229,6 +248,10 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
    */
   public HasStandardFormAlternative = false;
 
+  private _resolvedEntityName: string | null = null;
+  private _dismissedEntitiesCache: Record<string, boolean> | null = null;
+  private _bannerDismissedLocally = false;
+
   private _formComponentRef: ComponentRef<BaseFormComponent> | null = null;
   private _sectionRef: ComponentRef<BaseFormSectionComponent> | null = null;
   private _isSection = false;
@@ -281,12 +304,58 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
   // ── Standard-form switch strip ─────────────────────────────────────────────
 
   /**
-   * At phone width the mode strip is hidden; the switch moves into the toolbar's View
-   * bottom sheet instead so the 375px header stays clean while the user's chosen form
-   * (custom or standard) still mounts.
+   * At phone width the mode strip is hidden; the switch lives in the toolbar's More menu
+   * across all viewports. On desktop, the custom-view notice is also hidden once the user
+   * dismisses it for the active entity.
    */
   public get HidesModeStrip(): boolean {
-    return IsPhoneViewport();
+    if (IsPhoneViewport()) return true;
+    if (this._formMode === 'default' && this.IsCustomViewBannerDismissed) return true;
+    return false;
+  }
+
+  /** True when the current user has dismissed the custom-view banner for the active entity. */
+  public get IsCustomViewBannerDismissed(): boolean {
+    if (this._bannerDismissedLocally) return true;
+    const entityName = this.activeEntityName();
+    if (!entityName) return false;
+    const dismissed = this.readDismissedBanners();
+    return dismissed[entityName] === true;
+  }
+
+  /** Dismisses the custom-view notice for the active entity and persists the choice via UserInfoEngine. */
+  public DismissCustomViewBanner(): void {
+    const entityName = this.activeEntityName();
+    this._bannerDismissedLocally = true;
+    if (entityName) {
+      const next: Record<string, boolean> = { ...this.readDismissedBanners(), [entityName]: true };
+      this._dismissedEntitiesCache = next;
+      try {
+        UserInfoEngine.Instance.SetSettingDebounced(CUSTOM_VIEW_BANNER_DISMISSED_KEY, JSON.stringify(next));
+      } catch {
+        // UserInfoEngine may not be initialized in standalone test harnesses
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  private activeEntityName(): string | null {
+    return this._resolvedEntityName ?? this._record?.EntityInfo?.Name ?? this._entityName;
+  }
+
+  private readDismissedBanners(): Record<string, boolean> {
+    try {
+      const raw = UserInfoEngine.Instance.GetSetting(CUSTOM_VIEW_BANNER_DISMISSED_KEY);
+      if (raw) {
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, boolean>;
+        }
+      }
+    } catch {
+      // Fall back to in-memory cache if engine is unavailable or JSON is malformed
+    }
+    return this._dismissedEntitiesCache ?? {};
   }
 
   // ── Public API (driven by dialog/slide-in chrome) ─────────────────────────
@@ -393,6 +462,10 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
     const md = this.ProviderToUse;
     // When a pre-loaded record is supplied, derive the entity from it.
     const entityName = this._record?.EntityInfo?.Name ?? this._entityName;
+    if (entityName !== this._resolvedEntityName) {
+      this._resolvedEntityName = entityName;
+      this._bannerDismissedLocally = false;
+    }
 
     if (!entityName || entityName.trim().length === 0) {
       // Nothing to load yet — a caller will re-invoke once an entity is known.
@@ -448,10 +521,17 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
       this._formComponentRef = componentRef;
       this._currentRecord = record;
 
-      const instance = componentRef.instance as BaseFormComponent & { userPermissions?: unknown };
+      const instance = componentRef.instance as BaseFormComponent & {
+        userPermissions?: unknown;
+        CommentDeepLink?: RecordCommentDeepLink | null;
+      };
+      // Forward the host's bound provider so the form's ProviderToUse (and every child it threads
+      // `[Provider]` to) talks to the same server as the host, not the global Metadata.Provider.
+      instance.Provider = this.Provider;
       instance.record = record;
       instance.userPermissions = permissions;
       instance.Config = this.effectiveConfigFor(record);
+      instance.CommentDeepLink = this._commentDeepLink;
       instance.EditMode = this._editMode ?? this.Config?.StartInEditMode ?? !record.IsSaved;
 
       this.applyVariants(instance, resolution, entityName);
@@ -487,6 +567,24 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
     this.Loading = false;
     this.cdr.detectChanges();
     this.restoreModeSwitchFocus();
+    this.forwardCommentDeepLinkToForm();
+  }
+
+  private forwardCommentDeepLinkToForm(): void {
+    const ref = this._formComponentRef;
+    if (!ref) {
+      return;
+    }
+    const instance = ref.instance as BaseFormComponent & { CommentDeepLink?: RecordCommentDeepLink | null };
+    instance.CommentDeepLink = this._commentDeepLink;
+    if (!this._commentDeepLink) {
+      return;
+    }
+    const hostEl = ref.location?.nativeElement as HTMLElement | null;
+    const containerEl = hostEl?.querySelector('mj-record-form-container') as HTMLElement | null;
+    if (containerEl && typeof CustomEvent === 'function') {
+      containerEl.dispatchEvent(new CustomEvent<RecordCommentDeepLink>('mj-comment-deep-link', { detail: this._commentDeepLink }));
+    }
   }
 
   /** After a strip-initiated switch, hand focus to the re-rendered switch button (if the strip is back). */
@@ -572,6 +670,7 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
     this._isSection = true;
 
     const instance = ref.instance as BaseFormSectionComponent & { userPermissions?: unknown };
+    instance.Provider = this.Provider;
     instance.record = record;
     instance.userPermissions = permissions;
     instance.EditMode = this._editMode ?? this.Config?.StartInEditMode ?? !record.IsSaved;

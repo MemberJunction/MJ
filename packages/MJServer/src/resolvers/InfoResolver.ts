@@ -40,10 +40,10 @@ export class InfoResolver {
   Info(@Ctx() context: AppContext): ServerInfo {
     return {
       Version: packageJson.version,
-      IsSystemUser: Boolean(context.userPayload.isSystemUser),
+      IsSystemUser: Boolean(context?.userPayload?.isSystemUser),
       Platform: os.platform(),
       Arch: os.arch(),
-      CpuModel: os.cpus()?.[0].model,
+      CpuModel: os.cpus()?.[0]?.model ?? '',
       Hostname: os.hostname(),
     };
   }

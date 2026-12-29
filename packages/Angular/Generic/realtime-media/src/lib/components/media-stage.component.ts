@@ -14,8 +14,17 @@ import {
   TemplateRef,
   inject,
 } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 import { NgTemplateOutlet } from '@angular/common';
-import type { MediaPipRect, MediaPlacement } from '@memberjunction/ai-realtime-client/media';
+import type { MediaParticipant, MediaPipRect, MediaPlacement } from '@memberjunction/ai-realtime-client/media';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import {
+  DEFAULT_MEDIA_STAGE_GALLERY_PAGE_SIZE,
+  MEDIA_STAGE_GALLERY_PAGE_SIZES,
+  SortAndPaginateMediaStageSurfaces,
+  type MediaStageGalleryPageSize,
+  type MediaStageGallerySortResult,
+} from '../gallery-pagination';
 import {
   DefaultPipBox,
   MovePipBox,
@@ -27,11 +36,13 @@ import {
   type MediaStageSize,
 } from '../pip-geometry';
 
-/**
- * Where `mj-media-stage` shows a surface: filling the stage (or over the host's stage slot), in a picture-in-picture
+/** Where `mj-media-stage` shows a surface: filling the stage (or over the host's stage slot), in a picture-in-picture
  * box over it, over the tab slot while the surface's tab is the active one, or out of sight.
  */
 export type MediaStagePlacement = MediaPlacement;
+
+/** Viewport zoom mode for an active screen-share surface on `<mj-media-stage>`. */
+export type MediaStageScreenShareZoomMode = 'fit' | '100%';
 
 /** One surface on the stage. */
 export interface MediaStageSurface {
@@ -45,6 +56,16 @@ export interface MediaStageSurface {
    * corner (above {@link MediaStageComponent.PipKeepClear} when that is in the way) and the others stack upward.
    */
   PipIndex?: number;
+  /** Optional participant metadata for gallery pagination, active-speaker page-1 bubbling, and view filters. */
+  Participant?: MediaParticipant;
+  /** Optional explicit self-view marker when {@link Participant} is omitted. */
+  IsSelf?: boolean;
+  /** Optional explicit active-video marker when {@link Participant} is omitted. */
+  HasVideo?: boolean;
+  /** Optional explicit speaking marker when {@link Participant} is omitted. */
+  IsSpeaking?: boolean;
+  /** True when this surface hosts an active screen share supporting Fit / 100% pan viewport controls. */
+  IsScreenShare?: boolean;
 }
 
 /** A picture-in-picture box the user moved or resized, as fractions of the stage. */
@@ -124,6 +145,18 @@ interface PipGesture {
   Surface: HTMLElement;
 }
 
+/** An active pointer pan gesture on a zoomed (100%) screen-share surface. */
+interface SharePanGesture {
+  StartX: number;
+  StartY: number;
+  OriginPanX: number;
+  OriginPanY: number;
+  MaxPanX: number;
+  MaxPanY: number;
+  Scale: number;
+  Viewport: HTMLElement;
+}
+
 let nextStageId = 0;
 
 /**
@@ -144,9 +177,145 @@ let nextStageId = 0;
 @Component({
   selector: 'mj-media-stage',
   standalone: true,
-  imports: [NgTemplateOutlet],
+  imports: [NgTemplateOutlet, FormsModule, MJButtonDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
+    @if (GalleryMode) {
+      <div class="stage-gallery" data-testid="media-stage-gallery">
+        @if (ShowGalleryToolbar) {
+          <div class="stage-gallery__toolbar" data-testid="gallery-toolbar">
+            <div class="stage-gallery__filters">
+              <label class="stage-gallery__size-label">
+                <span>Tiles per page</span>
+                <select
+                  class="stage-gallery__size-select"
+                  data-testid="gallery-page-size"
+                  [ngModel]="GalleryPageSize"
+                  (ngModelChange)="OnGalleryPageSizeSelected($event)"
+                >
+                  @for (size of GalleryPageSizeOptions; track size) {
+                    <option [ngValue]="size">{{ size }} tiles</option>
+                  }
+                </select>
+              </label>
+
+              <button
+                type="button"
+                mjButton
+                [Variant]="HideSelfView ? 'primary' : 'outline'"
+                Size="sm"
+                data-testid="filter-hide-self"
+                [attr.aria-pressed]="HideSelfView"
+                (click)="OnToggleHideSelfView()"
+              >
+                <i class="fa-solid fa-user-slash" aria-hidden="true"></i>
+                <span>{{ HideSelfView ? 'Show self-view' : 'Hide self-view' }}</span>
+              </button>
+
+              <button
+                type="button"
+                mjButton
+                [Variant]="HideNonVideo ? 'primary' : 'outline'"
+                Size="sm"
+                data-testid="filter-hide-non-video"
+                [attr.aria-pressed]="HideNonVideo"
+                (click)="OnToggleHideNonVideo()"
+              >
+                <i class="fa-solid fa-video-slash" aria-hidden="true"></i>
+                <span>{{ HideNonVideo ? 'Show audio-only' : 'Hide non-video' }}</span>
+              </button>
+            </div>
+
+            <div class="stage-gallery__meta">
+              @if (GalleryResult.SpotlightKey) {
+                <span class="stage-gallery__spotlight-chip" data-testid="host-spotlight-badge">
+                  <i class="fa-solid fa-star" aria-hidden="true"></i>
+                  <span>Spotlight: {{ GalleryResult.SpotlightKey }}</span>
+                  @if (IsHost && HostSpotlightIdentity) {
+                    <button
+                      type="button"
+                      mjButton
+                      Variant="flat"
+                      Size="sm"
+                      data-testid="clear-host-spotlight"
+                      (click)="OnRequestHostSpotlight(null)"
+                    >
+                      Clear
+                    </button>
+                  }
+                </span>
+              }
+
+              <div class="stage-gallery__pager" data-testid="gallery-pagination">
+                <button
+                  type="button"
+                  mjButton
+                  Variant="outline"
+                  Size="sm"
+                  data-testid="gallery-prev"
+                  [disabled]="!GalleryResult.HasPrev"
+                  (click)="OnGalleryPrevPage()"
+                >
+                  <i class="fa-solid fa-chevron-left" aria-hidden="true"></i>
+                  <span>Prev</span>
+                </button>
+                <span class="stage-gallery__page-label" data-testid="gallery-page-indicator">
+                  Page {{ GalleryResult.PageIndex + 1 }} / {{ GalleryResult.TotalPages }}
+                </span>
+                <button
+                  type="button"
+                  mjButton
+                  Variant="outline"
+                  Size="sm"
+                  data-testid="gallery-next"
+                  [disabled]="!GalleryResult.HasNext"
+                  (click)="OnGalleryNextPage()"
+                >
+                  <span>Next</span>
+                  <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
+          </div>
+        }
+
+        <div
+          class="stage-gallery__grid"
+          [attr.data-page-size]="GalleryResult.PageSize"
+          [attr.data-count]="GalleryResult.PageSurfaces.length"
+        >
+          @for (surface of GalleryResult.PageSurfaces; track surface.Key) {
+            <div
+              class="stage-gallery__tile"
+              [class.stage-gallery__tile--spotlight]="IsSpotlightSurface(surface)"
+              [attr.data-surface]="surface.Key"
+              [attr.data-spotlight]="IsSpotlightSurface(surface)"
+            >
+              @if (IsHost) {
+                <button
+                  type="button"
+                  mjButton
+                  Variant="outline"
+                  Size="sm"
+                  class="stage-gallery__spotlight-btn"
+                  [attr.data-testid]="'spotlight-btn-' + surface.Key"
+                  [title]="IsSpotlightSurface(surface) ? 'Remove Host Spotlight' : 'Spotlight for everyone'"
+                  (click)="OnRequestHostSpotlight(IsSpotlightSurface(surface) ? null : (surface.Participant?.Identity ?? surface.Key))"
+                >
+                  <i class="fa-solid fa-star" aria-hidden="true"></i>
+                </button>
+              }
+              @if (SurfaceTemplate) {
+                <ng-container
+                  [ngTemplateOutlet]="SurfaceTemplate.Template"
+                  [ngTemplateOutletContext]="{ $implicit: surface.Key, Visible: true, Placement: surface.Placement }"
+                ></ng-container>
+              }
+            </div>
+          }
+        </div>
+      </div>
+    } @else {
     <span class="stage-pip-hint" [id]="PipHintId">Drag to move. Arrow keys move it; Shift and the arrow keys resize it.</span>
     @for (surface of Surfaces; track surface.Key) {
       <div
@@ -178,16 +347,66 @@ let nextStageId = 0;
             }
           </div>
         }
-        @if (SurfaceTemplate) {
-          <ng-container
-            [ngTemplateOutlet]="SurfaceTemplate.Template"
-            [ngTemplateOutletContext]="{ $implicit: surface.Key, Visible: IsShown(surface), Placement: surface.Placement }"
-          ></ng-container>
+        @if (surface.IsScreenShare && ShowScreenShareZoomControls) {
+          <div class="stage-share-zoom" data-testid="share-zoom-pan-toolbar">
+            <button
+              type="button"
+              mjButton
+              [Variant]="ScreenShareZoomMode === 'fit' ? 'primary' : 'outline'"
+              Size="sm"
+              data-testid="share-zoom-fit"
+              [attr.aria-pressed]="ScreenShareZoomMode === 'fit'"
+              (click)="SetScreenShareZoomMode('fit')"
+            >
+              <i class="fa-solid fa-compress" aria-hidden="true"></i>
+              <span>Fit</span>
+            </button>
+            <button
+              type="button"
+              mjButton
+              [Variant]="ScreenShareZoomMode === '100%' ? 'primary' : 'outline'"
+              Size="sm"
+              data-testid="share-zoom-100"
+              [attr.aria-pressed]="ScreenShareZoomMode === '100%'"
+              (click)="SetScreenShareZoomMode('100%')"
+            >
+              <i class="fa-solid fa-magnifying-glass-plus" aria-hidden="true"></i>
+              <span>100%</span>
+            </button>
+            @if (ScreenShareZoomMode === '100%' && (SharePanX !== 0 || SharePanY !== 0)) {
+              <button
+                type="button"
+                mjButton
+                Variant="flat"
+                Size="sm"
+                data-testid="share-zoom-reset-pan"
+                (click)="ResetSharePan()"
+              >
+                <span>Center</span>
+              </button>
+            }
+          </div>
         }
+        <div
+          class="stage-surface__viewport"
+          [class.stage-surface__viewport--share-zoom]="surface.IsScreenShare && ScreenShareZoomMode === '100%'"
+          [attr.data-zoom-mode]="surface.IsScreenShare ? ScreenShareZoomMode : null"
+          [attr.data-testid]="surface.IsScreenShare ? 'share-zoom-pan-viewport' : null"
+          [style.transform]="ShareViewportTransformFor(surface)"
+          (pointerdown)="StartSharePanGesture(surface, $event)"
+        >
+          @if (SurfaceTemplate) {
+            <ng-container
+              [ngTemplateOutlet]="SurfaceTemplate.Template"
+              [ngTemplateOutletContext]="{ $implicit: surface.Key, Visible: IsShown(surface), Placement: surface.Placement }"
+            ></ng-container>
+          }
+        </div>
         @if (surface.Placement === 'pip') {
           <div class="stage-pip-resize" aria-hidden="true" (pointerdown)="StartPipGesture(surface, 'resize', $event)"></div>
         }
       </div>
+    }
     }
   `,
   styleUrls: ['./media-stage.component.css'],
@@ -210,6 +429,7 @@ export class MediaStageComponent implements AfterViewInit, OnDestroy {
   /** Where the user put each picture-in-picture box, as fractions of the stage. */
   private pipRects = new Map<string, MediaPipRect>();
   private gesture: PipGesture | null = null;
+  private sharePanGesture: SharePanGesture | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private settleFrame: number | null = null;
   private settleUntil = 0;
@@ -296,6 +516,160 @@ export class MediaStageComponent implements AfterViewInit, OnDestroy {
   /** The user moved or resized a picture-in-picture box: the host saves it. */
   @Output() public PipRectChange = new EventEmitter<MediaStagePipRectChange>();
 
+  // ── Screen-share Zoom & Pan inputs/outputs ──────────────────────────────────────
+  private static readonly DEFAULT_SHARE_ZOOM_SCALE = 2; // 2x magnification fallback when intrinsic media size matches or is unknown
+  private screenShareZoomMode: MediaStageScreenShareZoomMode = 'fit';
+
+  /** Viewport zoom mode (`'fit'` or `'100%'` pan) applied to surfaces marked `IsScreenShare`. */
+  @Input()
+  public set ScreenShareZoomMode(value: MediaStageScreenShareZoomMode) {
+    if (value !== this.screenShareZoomMode) {
+      this.screenShareZoomMode = value;
+      if (value === 'fit') {
+        this.SharePanX = 0;
+        this.SharePanY = 0;
+      }
+    }
+  }
+  public get ScreenShareZoomMode(): MediaStageScreenShareZoomMode {
+    return this.screenShareZoomMode;
+  }
+
+  /** Shows Fit / 100% pan controls over surfaces marked `IsScreenShare`. */
+  @Input() public ShowScreenShareZoomControls = true;
+  /** Fallback magnification factor in `'100%'` zoom mode when intrinsic video dimensions are unavailable. */
+  @Input() public ScreenShareZoomScale = MediaStageComponent.DEFAULT_SHARE_ZOOM_SCALE;
+  /** Optional intrinsic pixel width of the shared video stream for accurate 100% pixel zoom. */
+  @Input() public ScreenShareMediaWidth = 0;
+  /** Optional intrinsic pixel height of the shared video stream for accurate 100% pixel zoom. */
+  @Input() public ScreenShareMediaHeight = 0;
+
+  /** Emitted when the user switches screen-share zoom between `'fit'` and `'100%'`. */
+  @Output() public ScreenShareZoomModeChange = new EventEmitter<MediaStageScreenShareZoomMode>();
+  /** Emitted when a pan gesture finishes in `'100%'` mode. */
+  @Output() public ScreenSharePanChange = new EventEmitter<{ X: number; Y: number }>();
+
+  /** Current horizontal pan offset (px) in `'100%'` screen-share mode. */
+  public SharePanX = 0;
+  /** Current vertical pan offset (px) in `'100%'` screen-share mode. */
+  public SharePanY = 0;
+
+  // ── Paginated Gallery & Host Spotlight inputs/outputs ───────────────────────────
+  /** Enables paginated gallery grid mode with active-speaker page-1 bubbling, view filters, and Host Spotlight. */
+  @Input() public GalleryMode = false;
+  /** Number of tiles rendered per gallery page (`9`, `16`, or `25`). */
+  @Input() public GalleryPageSize: MediaStageGalleryPageSize = DEFAULT_MEDIA_STAGE_GALLERY_PAGE_SIZE;
+  /** Zero-based current gallery page index. */
+  @Input() public GalleryPageIndex = 0;
+  /** Active speaker identities, most recent first (drives page-1 bubbling in gallery mode). */
+  @Input() public ActiveSpeakerIdentities: readonly string[] = [];
+  /** Epoch-ms timestamps of last speech per identity for speaker recency sorting. */
+  @Input() public LastSpokeAtByIdentity: ReadonlyMap<string, number> = new Map();
+  /** Participant identity pinned by the host via `mj.roomState` (takes precedence over local pin). */
+  @Input() public HostSpotlightIdentity: string | null = null;
+  /** Participant identity pinned locally by the viewer. */
+  @Input() public LocalPinnedIdentity: string | null = null;
+  /** True when the current user acts as host and may set/clear Host Spotlight. */
+  @Input() public IsHost = false;
+  /** Hides the local user's self-view tile in gallery mode. */
+  @Input() public HideSelfView = false;
+  /** Hides participants without active video in gallery mode. */
+  @Input() public HideNonVideo = false;
+  /** Shows the gallery pagination/filter toolbar in {@link GalleryMode}. */
+  @Input() public ShowGalleryToolbar = true;
+
+  /** Emitted when the user picks a gallery page size (`9 | 16 | 25`). */
+  @Output() public GalleryPageSizeChange = new EventEmitter<MediaStageGalleryPageSize>();
+  /** Emitted when the user navigates between gallery pages (`Prev`/`Next`). */
+  @Output() public GalleryPageIndexChange = new EventEmitter<number>();
+  /** Emitted when the user toggles Hide Self-View. */
+  @Output() public HideSelfViewChange = new EventEmitter<boolean>();
+  /** Emitted when the user toggles Hide Non-Video. */
+  @Output() public HideNonVideoChange = new EventEmitter<boolean>();
+  /** Emitted when the host pins or clears Host Spotlight (host syncs via `mj.roomState`). */
+  @Output() public HostSpotlightRequested = new EventEmitter<string | null>();
+
+  /** Available gallery page sizes (`9`, `16`, `25`). */
+  public readonly GalleryPageSizeOptions = MEDIA_STAGE_GALLERY_PAGE_SIZES;
+
+  /** Resolved gallery sort & pagination result for the current inputs. */
+  public get GalleryResult(): MediaStageGallerySortResult {
+    return SortAndPaginateMediaStageSurfaces({
+      Surfaces: this.Surfaces,
+      ActiveSpeakerIdentities: this.ActiveSpeakerIdentities,
+      LastSpokeAtByIdentity: this.LastSpokeAtByIdentity,
+      HostSpotlightIdentity: this.HostSpotlightIdentity,
+      LocalPinnedIdentity: this.LocalPinnedIdentity,
+      HideSelfView: this.HideSelfView,
+      HideNonVideo: this.HideNonVideo,
+      PageSize: this.GalleryPageSize,
+      PageIndex: this.GalleryPageIndex,
+    });
+  }
+
+  /** True when `surface` holds the resolved Host Spotlight or local pin. */
+  public IsSpotlightSurface(surface: MediaStageSurface): boolean {
+    const spotlight = this.GalleryResult.SpotlightKey;
+    if (!spotlight) {
+      return false;
+    }
+    return (surface.Participant?.Identity ?? surface.Key) === spotlight;
+  }
+
+  /** Updates gallery page size (`9 | 16 | 25`) and resets to page 1 (`0`). */
+  public OnGalleryPageSizeSelected(size: MediaStageGalleryPageSize): void {
+    this.GalleryPageSize = size;
+    this.GalleryPageIndex = 0;
+    this.GalleryPageSizeChange.emit(size);
+    this.GalleryPageIndexChange.emit(0);
+    this.cdr.markForCheck();
+  }
+
+  /** Navigates to the previous gallery page when available. */
+  public OnGalleryPrevPage(): void {
+    const res = this.GalleryResult;
+    if (!res.HasPrev) {
+      return;
+    }
+    this.GalleryPageIndex = res.PageIndex - 1;
+    this.GalleryPageIndexChange.emit(this.GalleryPageIndex);
+    this.cdr.markForCheck();
+  }
+
+  /** Navigates to the next gallery page when available. */
+  public OnGalleryNextPage(): void {
+    const res = this.GalleryResult;
+    if (!res.HasNext) {
+      return;
+    }
+    this.GalleryPageIndex = res.PageIndex + 1;
+    this.GalleryPageIndexChange.emit(this.GalleryPageIndex);
+    this.cdr.markForCheck();
+  }
+
+  /** Toggles Hide Self-View filter and resets to page 1 (`0`). */
+  public OnToggleHideSelfView(): void {
+    this.HideSelfView = !this.HideSelfView;
+    this.GalleryPageIndex = 0;
+    this.HideSelfViewChange.emit(this.HideSelfView);
+    this.GalleryPageIndexChange.emit(0);
+    this.cdr.markForCheck();
+  }
+
+  /** Toggles Hide Non-Video filter and resets to page 1 (`0`). */
+  public OnToggleHideNonVideo(): void {
+    this.HideNonVideo = !this.HideNonVideo;
+    this.GalleryPageIndex = 0;
+    this.HideNonVideoChange.emit(this.HideNonVideo);
+    this.GalleryPageIndexChange.emit(0);
+    this.cdr.markForCheck();
+  }
+
+  /** Requests setting or clearing Host Spotlight (`null` clears). */
+  public OnRequestHostSpotlight(identity: string | null): void {
+    this.HostSpotlightRequested.emit(identity);
+  }
+
   /** The host's template for a surface's content. */
   @ContentChild(MediaStageSurfaceDirective) public SurfaceTemplate?: MediaStageSurfaceDirective;
 
@@ -324,6 +698,7 @@ export class MediaStageComponent implements AfterViewInit, OnDestroy {
   public ngOnDestroy(): void {
     this.destroyed = true;
     this.endGesture();
+    this.endSharePanGesture();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     if (this.settleFrame !== null) {
@@ -408,6 +783,125 @@ export class MediaStageComponent implements AfterViewInit, OnDestroy {
     const next = event.shiftKey ? ResizePipBox(box, dx, dy, this.stageSize) : MovePipBox(box, dx, dy, this.stageSize);
     this.TopPipKey = surface.Key;
     this.commitPip(surface.Key, next);
+  }
+
+  /** Sets the screen-share viewport zoom mode (`'fit'` or `'100%'`) and resets pan when returning to `'fit'`. */
+  public SetScreenShareZoomMode(mode: MediaStageScreenShareZoomMode): void {
+    this.ScreenShareZoomMode = mode;
+    if (mode === 'fit') {
+      this.SharePanX = 0;
+      this.SharePanY = 0;
+      this.ScreenSharePanChange.emit({ X: 0, Y: 0 });
+    }
+    this.ScreenShareZoomModeChange.emit(mode);
+    this.cdr.markForCheck();
+  }
+
+  /** Re-centers the panned screen-share viewport in `'100%'` mode. */
+  public ResetSharePan(): void {
+    this.SharePanX = 0;
+    this.SharePanY = 0;
+    this.ScreenSharePanChange.emit({ X: 0, Y: 0 });
+    this.cdr.markForCheck();
+  }
+
+  /** Computes the resolved CSS transform scale factor for an active screen-share surface. */
+  public ResolvedShareZoomScale(surface: MediaStageSurface): number {
+    if (!surface.IsScreenShare || this.ScreenShareZoomMode !== '100%') {
+      return 1;
+    }
+    const box = this.BoxFor(surface) ?? (this.stageSize ? { Left: 0, Top: 0, Width: this.stageSize.Width, Height: this.stageSize.Height } : null);
+    if (box && box.Width > 0 && box.Height > 0 && this.ScreenShareMediaWidth > 0 && this.ScreenShareMediaHeight > 0) {
+      const ratio = Math.max(this.ScreenShareMediaWidth / box.Width, this.ScreenShareMediaHeight / box.Height);
+      if (ratio > 1) {
+        return ratio;
+      }
+    }
+    return Math.max(1, this.ScreenShareZoomScale);
+  }
+
+  /** Returns the CSS transform string for a surface viewport, or `null` when unzoomed. */
+  public ShareViewportTransformFor(surface: MediaStageSurface): string | null {
+    if (!surface.IsScreenShare || this.ScreenShareZoomMode !== '100%') {
+      return null;
+    }
+    const scale = this.ResolvedShareZoomScale(surface);
+    return `translate3d(${this.SharePanX}px, ${this.SharePanY}px, 0) scale(${scale})`;
+  }
+
+  /** Begins a pointer pan drag on a zoomed (`100%`) screen-share surface outside Angular's zone. */
+  public StartSharePanGesture(surface: MediaStageSurface, event: PointerEvent): void {
+    const viewport = event.currentTarget;
+    if (
+      !surface.IsScreenShare ||
+      this.ScreenShareZoomMode !== '100%' ||
+      event.button !== 0 ||
+      !(viewport instanceof HTMLElement)
+    ) {
+      return;
+    }
+    if (
+      event.target instanceof Element &&
+      event.target.closest('button, a, input, select, [role="menuitem"], .mj-annot__svg--interactive, .mj-annot__toolbar')
+    ) {
+      return;
+    }
+    event.preventDefault();
+    this.endSharePanGesture();
+    const scale = this.ResolvedShareZoomScale(surface);
+    const box = this.BoxFor(surface) ?? (this.stageSize ? { Left: 0, Top: 0, Width: this.stageSize.Width, Height: this.stageSize.Height } : { Left: 0, Top: 0, Width: 800, Height: 600 });
+    const maxPanX = Math.max(0, ((scale - 1) * box.Width) / 2);
+    const maxPanY = Math.max(0, ((scale - 1) * box.Height) / 2);
+    this.sharePanGesture = {
+      StartX: event.clientX,
+      StartY: event.clientY,
+      OriginPanX: this.SharePanX,
+      OriginPanY: this.SharePanY,
+      MaxPanX: maxPanX,
+      MaxPanY: maxPanY,
+      Scale: scale,
+      Viewport: viewport,
+    };
+    viewport.setPointerCapture?.(event.pointerId);
+    this.zone.runOutsideAngular(() => {
+      viewport.addEventListener('pointermove', this.onSharePanMove);
+      viewport.addEventListener('pointerup', this.onSharePanUp);
+      viewport.addEventListener('pointercancel', this.onSharePanUp);
+    });
+  }
+
+  private readonly onSharePanMove = (event: PointerEvent): void => {
+    const g = this.sharePanGesture;
+    if (!g) {
+      return;
+    }
+    const nextX = clampPanOffset(g.OriginPanX + (event.clientX - g.StartX), g.MaxPanX);
+    const nextY = clampPanOffset(g.OriginPanY + (event.clientY - g.StartY), g.MaxPanY);
+    this.SharePanX = nextX;
+    this.SharePanY = nextY;
+    g.Viewport.style.transform = `translate3d(${nextX}px, ${nextY}px, 0) scale(${g.Scale})`;
+  };
+
+  private readonly onSharePanUp = (): void => {
+    const hadGesture = this.sharePanGesture !== null;
+    this.endSharePanGesture();
+    if (hadGesture) {
+      this.zone.run(() => {
+        this.ScreenSharePanChange.emit({ X: this.SharePanX, Y: this.SharePanY });
+        this.cdr.markForCheck();
+      });
+    }
+  };
+
+  private endSharePanGesture(): void {
+    const g = this.sharePanGesture;
+    if (!g) {
+      return;
+    }
+    this.sharePanGesture = null;
+    g.Viewport.removeEventListener('pointermove', this.onSharePanMove);
+    g.Viewport.removeEventListener('pointerup', this.onSharePanUp);
+    g.Viewport.removeEventListener('pointercancel', this.onSharePanUp);
   }
 
   /** Where a picture-in-picture box is: mid-drag, where the user put it, or stacked in the corner, clear of {@link PipKeepClear}. */
@@ -569,4 +1063,11 @@ function applyBox(element: HTMLElement, box: MediaStageBox): void {
   element.style.top = `${box.Top}px`;
   element.style.width = `${box.Width}px`;
   element.style.height = `${box.Height}px`;
+}
+
+function clampPanOffset(value: number, maxAbs: number): number {
+  if (!Number.isFinite(value) || maxAbs <= 0) {
+    return 0;
+  }
+  return Math.min(maxAbs, Math.max(-maxAbs, value));
 }

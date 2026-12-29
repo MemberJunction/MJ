@@ -1,10 +1,27 @@
 # @memberjunction/ng-entity-viewer
 
-Angular components for viewing MemberJunction entity data in multiple formats -- grid, card, and timeline views -- with filtering, selection, toolbar actions, and a comprehensive Before/After cancelable event system.
+> **Layer `L3A` (Angular Entity Viewing Workspace, Saved `MJ: User Views`, "Just Ask" AI Bar & Unified View Studio)** — **Zero Explorer routing dependencies. Orchestrates all 13+ display modalities via `@memberjunction/ng-data-viewer` (`L2A`), declarative Grid Master-Detail (Form Contributions, Saved Views & Queries), Pivot Conditional Formatting, `@memberjunction/geo-maps` Choropleth/Heatmap, and FLS-safe "Just Ask" filtering.**
+
+![People 360 — Tabbed Master-Detail with 0px-aligned tree-branch rail, 7 dressed-up tab icons, and live Membership Status Query tab](../../../../guides/assets/viewing-and-queries/master-detail-people360-query-tab.png)
 
 ## Overview
 
-The `@memberjunction/ng-entity-viewer` package provides a suite of data presentation components built on AG Grid. The primary component, `EntityDataGridComponent`, offers infinite scroll, configurable toolbars with custom buttons, server-side sorting, grid state persistence, and a rich event system where "before" events can be canceled. The `EntityViewerComponent` wraps the grid alongside card and timeline views with a view-mode toggle.
+`@memberjunction/ng-entity-viewer` (`L3A`) is the complete Angular workspace layer for MemberJunction's `MJ: User Views`. It delegates all **13+ display modalities** (Grid, Cards, Kanban, Chart, Pivot, Split Timeline, Pure MJ Gantt, Calendar, Map, Cluster, Tag Cloud, Graph, and Hierarchy) through the source-agnostic `L2A` [`@memberjunction/ng-data-viewer`](../data-viewer/README.md) built over [`@memberjunction/display-core`](../../../UI/display-core/README.md) (`L0`/`L1`) and [`@memberjunction/viewing-core`](../../../UI/viewing-core/README.md) (`L2`/`L3`).
+
+### Key Highlights (`L0 → L5` Unified Display Stack)
+
+- **13+ Persisted Display Modalities:** Switch seamlessly between Grid, Cards, Kanban, 9-type Chart Studio (with Dual-Axis Combo, Scatter OLS & color-matched multi-tab drill-down), Pivot Studio (with **L0–L5 declarative color scales, per-column data bars, value ranges & medal icons**), Centered Split Timeline, Pure MJ Gantt (CPM/WBS), Calendar, Spatial Map (`@memberjunction/geo-maps` Choropleth & Canvas Heatmap), Cluster, Tag Cloud, Graph, and Hierarchy.
+- **Declarative Grid Master-Detail Superpowers:** Clean default grid headers (per-column client filters OFF by default), `0px`-aligned collapsible tree-branch gutter rail, 4-channel inbound-FK discovery (`1:N`, `Multi-FK OR`, `M:N`, `Polymorphic`), **any Saved `MJ: User View` rendered inline across all 13 modalities**, live **Form Contributions** (`BaseFormDetailContributionDriver`), **View → Query drill-downs**, 3-tier relational nesting, and 3-level recursive `ParentID` self-hierarchies.
+- **FLS-Safe "Just Ask" AI Bar (`<mj-ai-filter-bar>`) & Visual Filter Pills (`<mj-filter-pill-bar>`):** Filter, sort, and switch display types in plain English with server-enforced FLS redaction and transparent removable filter pills.
+- **Hybrid Semantic + Keyword View & Query Picker (`<mj-view-query-picker>`), Granular Sharing (`<mj-view-sharing-panel>`), and Recycle Bin (`<mj-recycle-bin>`).**
+
+![Multi-FK Saved Combo Chart Inside a Grid Row — Order Revenue Saved Chart inline inside People 360](../../../../guides/assets/viewing-and-queries/master-detail-saved-combo-chart.png)
+
+![Just Ask on Order Headers — "orders over 500 sorted by total descending" returning 393 records](../../../../guides/assets/viewing-and-queries/just-ask-orders-over-500.png)
+
+For the complete end-to-end architecture and visual walkthrough, see **[`guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md`](../../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md)** and **[`guides/QUERIES_AND_DISPLAY_GUIDE.md`](../../../../guides/QUERIES_AND_DISPLAY_GUIDE.md)**.
+
+Within `<mj-view-workspace>`, `<mj-filter-pill-bar>` renders structured filter pills (including list membership chips resolved via `MJ: Lists` and `UserCanEdit`-gated `Save` / `Save as New` / `Discard` actions), `<mj-ai-filter-bar>` provides ephemeral natural-language Smart Filter previews via `PreviewSmartFilter` without mutating saved views, and `<mj-filter-builder-dialog>` hosts `<mj-filter-builder>` inside an `<mj-dialog>` modal. Both draft Rule-Builder overrides (`OverrideFilterState`) and ephemeral SQL previews (`OverrideWhereClause`) propagate cleanly into `EntityViewerComponent` and aggregate footer queries (`ViewerQueryPlanner.BuildAggregateParams`).
 
 ```mermaid
 flowchart TD
@@ -55,6 +72,23 @@ export class MyModule { }
 ```
 
 ### Composite Viewer
+
+The composite viewer (`<mj-entity-viewer>`) and view workspace (`<mj-view-workspace>`) dynamically mount registered view types from `MJ: View Types` via `AngularViewTypeHostRegistry` and `ViewTypeEngine`:
+
+- **Grid (`GridViewType`)** — AG Grid-backed tabular viewer with `GetRequiredFields` wire payload narrowing via `ComputeFieldsList`.
+- **Cards (`CardsViewType`)** — Responsive card grid with configurable card sizes and custom templates.
+- **Timeline (`TimelineViewType`)** & **Calendar (`CalendarViewType`)** — Chronological event streams and day/week/month calendars.
+- **Map (`MapViewType`)** — Interactive geospatial marker and choropleth explorer.
+- **Kanban (`KanbanViewType`)** — Drag-and-drop workflow columns backed by `KanbanGroupingEngine` and `@memberjunction/ng-kanban`, persisting column transitions through FLS-checked `SaveInlineCellEdit` with automatic rollback on permission or save denial.
+- **Chart (`ChartViewType`)** — Interactive bar, line, area, pie, donut, and scatter charts backed by `ChartSeriesEngine` and `@memberjunction/ng-charts` with semantic `--mj-viz-*` palette tokens and segment click drilldown.
+- **Pivot (`PivotViewType`)** — Cross-tabulation matrix backed by `PivotAggregatorEngine` with row/column subtotals, grand totals, FLS field omission notices, and cell click drilldown.
+
+### Sharing, Categories & Query Planning
+
+- **Granular Resource Sharing (`mj-view-sharing-panel`)**: Safely guards `<mj-resource-permissions>` until a User View record has been persisted, stages pre-save grants in memory (`ApplyStagedGrants`), offers one-click `'UI'` Role sharing, and synchronizes `IsShared = true` whenever approved permission grants exist.
+- **User View Categories**: `ViewSelectorComponent` groups saved views by `MJ: User View Categories`, and `ViewConfigPanelComponent` / `ViewWorkspaceComponent` persist `CategoryID` alongside view state.
+- **Alternate Base Views**: `ViewWorkspaceComponent` surfaces an inline base-view source switcher when `Entity.AlternateBaseViews.filter(v => v.IsUsable)` contains registered alternate base views.
+- **Wire Query Planning (`viewer-query-planner.util.ts`)**: `EntityViewerComponent` plans loads through `@memberjunction/viewing-core`'s `ViewerQueryPlanner`, emitting columnar payloads (`WireFormat: 'columnar'`), renderer-narrowed `Fields` (`IViewRenderer.GetRequiredFields`), strictly gated single-PK `AfterKey` keyset seeks (falling back cleanly to `StartRow` offsets for non-PK sorts and composite PKs), and count-fingerprint memoization (`SkipTotalRowCount: true`) to avoid redundant `count_only` queries during sequential paging.
 
 ```html
 <mj-entity-viewer
@@ -188,13 +222,33 @@ The grid uses a cancelable event pattern. Before events can be canceled by setti
 
 | Event | Args Type | Description |
 |-------|-----------|-------------|
-| `newButtonClick` | `void` | Add/New button clicked |
-| `refreshButtonClick` | `void` | Refresh button clicked |
-| `deleteButtonClick` | `BaseEntity[]` | Delete button clicked |
-| `exportButtonClick` | `void` | Export button clicked |
-| `compareButtonClick` | `BaseEntity[]` | Compare button clicked |
-| `mergeButtonClick` | `BaseEntity[]` | Merge button clicked |
-| `addToListButtonClick` | `BaseEntity[]` | Add to List clicked |
+| `NewButtonClick` | `void` | Add/New button clicked |
+| `RefreshButtonClick` | `void` | Refresh button clicked |
+| `DeleteButtonClick` | `Record<string, unknown>[]` | Delete button clicked |
+| `ExportButtonClick` | `void` | Export button clicked |
+| `CompareButtonClick` | `Record<string, unknown>[]` | Compare button clicked |
+| `MergeButtonClick` | `Record<string, unknown>[]` | Merge button clicked (emitted only with two or more rows selected) |
+| `AddToListButtonClick` | `Record<string, unknown>[]` | Add to List clicked |
+| `DuplicateSearchButtonClick` | `Record<string, unknown>[]` | Find Duplicates clicked |
+| `MergeRecordsRequested` | `{ entityInfo: EntityInfo; records: Record<string, unknown>[] }` | Emitted with `MergeButtonClick`; handle it to show a merge UI |
+| `DuplicateSearchRequested` | `{ entityInfo: EntityInfo; records: Record<string, unknown>[] }` | Emitted with `DuplicateSearchButtonClick` |
+
+#### Merging records from the grid
+
+`mj-entity-data-grid` only raises the merge request; it has no merge UI of its own. Its **Merge**
+button appears when `ShowMergeButton` is `true` and is enabled with two or more rows selected.
+
+The grid **view type** (`GridViewRendererComponent`, used by `mj-entity-viewer`) handles the request
+itself: it shows **Merge** only when the entity has `AllowRecordMerge = true` and the user can both
+update and delete its records, requires exactly two selected rows, refuses IS-A subtype records, loads
+the field comparison from the server (`RecordComparison.Compare`), and opens
+[`mj-record-merge-panel`](../record-merge/README.md) in a dialog where the user picks which record to
+keep and which values survive. On confirm it calls `MergeRecords` on its provider.
+
+The **Find Duplicates** button (`ShowDuplicateSearchButton`) only emits `DuplicateSearchRequested`;
+nothing in MJ handles it yet. See the
+[Duplicate Management Guide](../../../../guides/DUPLICATE_MANAGEMENT_GUIDE.md) for detection and
+merging end to end.
 
 ### GridToolbarConfig
 
@@ -431,6 +485,14 @@ Standard `<mj-combobox>` and `<mj-dropdown>` components render single-line text 
 
 Accordingly, these pickers intentionally use purpose-built custom searchable dropdowns (`role="listbox"` / `role="option"`) and visual choice cards (`role="radiogroup"` / `role="radio"`) with full keyboard navigation (`ArrowDown`/`ArrowUp`/`Enter`/`Escape` containment) rather than generic single-line comboboxes.
 
+### Workspace Layout, Density, Inline Editing & Bulk Operations
+
+- **`ViewWorkspaceComponent` (`<mj-view-workspace>`)**: Hosts `<mj-entity-viewer>` alongside an integrated record inspector drawer inside an accessible `<mj-split-pane>`, persists grid density (`compact` / `comfortable` / `spacious`) and drawer width via `UserInfoEngine.Instance` (`mj.dataExplorer.layout.v1`), exposes a `[workspaceActions]` toolbar content slot plus optional `ShowSaveAsListButton` / `ShowNewInStandardFormButton` actions, and resolves `BaseRecordDrawerDriver` via `MJGlobal.Instance.ClassFactory` with fallback to `<mj-entity-record-detail-panel>`.
+- **FLS-Gated Inline Editing (`grid-edit-session.util.ts`)**: Precomputes `entityInfo.GetDeniedReadFields(user)` and `entityInfo.GetDeniedUpdateFields(user)` once per `(EntityInfo, UserInfo)` session, blocks PK/encrypted/virtual/auto-increment/read-only/FLS-denied fields, persists via `LoadFromData` -> `GetFieldByName` -> `Save()`, and surfaces optimistic `ConcurrencyConflict` rollback with one-click row reload recovery.
+- **Grid Cell & Header Context Menu (`<mj-grid-context-menu>`)**: Provides WAI-ARIA `menu` actions for cell quick-filter, exclude, copy, FLS-gated inline edit, and open record, as well as column header sort, pin left/right/unpin, auto-size, and hide column.
+- **Foreign Key Cell Editor (`<mj-grid-fk-cell-editor>`)**: Provider-scoped `RunView` lookup editor (`MaxRows: 20`) supporting keyboard navigation and nullable clearing.
+- **Bulk Selection Bar & Dialog (`<mj-grid-bulk-action-bar>`, `<mj-grid-bulk-edit-dialog>`)**: Multi-select floating action bar and atomic `TransactionGroup` bulk editor (chunked up to `MAX_BULK_EDIT_RECORDS = 100` records per transaction group).
+
 ## Type Exports
 
 ```typescript
@@ -480,11 +542,15 @@ import {
 | `@memberjunction/core` | Core framework |
 | `@memberjunction/core-entities` | Entity type definitions |
 | `@memberjunction/global` | Global utilities |
+| `@memberjunction/viewing-core` | Framework-agnostic L0 runtime (query planning, filter pills, edit sessions, projections, formatting) |
 | `@memberjunction/export-engine` | Data export engine |
 | `@memberjunction/ng-shared-generic` | Shared generic components |
 | `@memberjunction/ng-timeline` | Timeline view component |
 | `@memberjunction/ng-filter-builder` | Filter builder component |
 | `@memberjunction/ng-export-service` | Export service and dialog |
+| `@memberjunction/ng-charts` | Interactive SVG chart primitives (Bar, Area/Line, Donut/Pie) |
+| `@memberjunction/ng-kanban` | Generic drag-and-drop Kanban board component |
+| `@memberjunction/ng-resource-permissions` | Role and user resource permission editor |
 | `@memberjunction/ng-record-changes` | Reusable restore preview panel for the Recycle Bin |
 | `@memberjunction/ng-ui-components` | Provides `mj-slide-panel` for the Recycle Bin slide-in |
 
@@ -507,3 +573,15 @@ npm run build
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../../../LICENSE) for details.
+
+## Related Guides & Packages
+
+- **[User Views & Data Explorer Architecture Guide](../../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md)** — Full `L0 → L5` Viewing System, 13+ modalities & Master-Detail showcase
+- **[Queries, Query Builder & Bidirectional View ↔ Query Display Guide](../../../../guides/QUERIES_AND_DISPLAY_GUIDE.md)** — View ↔ Query drill-downs & Saved Query display states
+- **[Viewing Components & `ComponentSpec` API Guide](../../../../guides/VIEWING_COMPONENTS_API_GUIDE.md)** — Complete L0–L3 API & TSX/JSX recipes
+- **[Data Explorer Guide](../../../../guides/DATA_EXPLORER_GUIDE.md)** — Operational Command Studio walkthrough
+- **[Filter Builder & Evaluation](../../../../guides/FILTER_BUILDER_AND_EVALUATION.md)** & **[Keyset Pagination Guide](../../../../guides/KEYSET_PAGINATION_GUIDE.md)**
+- [`@memberjunction/ng-data-viewer`](../data-viewer/README.md) — L2A source-agnostic `<mj-data-viewer>` & `<mj-master-detail-prop-sheet>`
+- [`@memberjunction/ng-query-viewer`](../query-viewer/README.md) — L3A Stored Query sibling package
+- [`@memberjunction/viewing-core`](../../../UI/viewing-core/README.md) — L2/L3 headless viewing & interoperability runtime
+- [`@memberjunction/display-core`](../../../UI/display-core/README.md) — L0/L1 pure display engines & Vanilla DOM controllers

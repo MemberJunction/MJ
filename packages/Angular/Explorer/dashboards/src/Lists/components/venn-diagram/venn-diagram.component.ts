@@ -183,7 +183,7 @@ export interface VennRegionClickEvent {
     :host ::ng-deep .venn-label {
       font-size: 12px;
       font-weight: 600;
-      fill: white;
+      fill: var(--mj-text-inverse);
       text-anchor: middle;
       pointer-events: none;
     }
@@ -194,12 +194,12 @@ export interface VennRegionClickEvent {
     }
 
     :host ::ng-deep .intersection-region:hover {
-      fill: rgba(0,0,0,0.75);
+      fill: color-mix(in srgb, var(--mj-text-primary) 75%, transparent);
     }
 
     :host ::ng-deep .intersection-region.selected {
-      fill: rgba(156, 39, 176, 0.9);
-      stroke: #7B1FA2;
+      fill: color-mix(in srgb, var(--mj-text-violet) 90%, transparent);
+      stroke: var(--mj-text-violet);
       stroke-width: 2;
     }
 

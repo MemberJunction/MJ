@@ -68,20 +68,44 @@ Don't assume children will fall back to the global — they might, but you'd be 
 
 ### Migration Status
 
-There is a known multi-provider migration in flight — many existing Angular components in `packages/Angular/**` still call `new Metadata()` / `new RunView()` blindly and inherit the global provider. These are documented in [/plans/multi-provider-threading.md](../../plans/multi-provider-threading.md) and will be migrated together as part of phase 6 of that effort.
+There is a known multi-provider migration in flight — many existing Angular components in `packages/Angular/**` still call `new Metadata()` / `new RunView()` blindly and inherit the global provider. These are documented in [/plans/complete/multi-provider-threading.md](../../plans/complete/multi-provider-threading.md) and will be migrated together as part of phase 6 of that effort.
 
 **For new components and any component you touch:** apply the pattern above. Don't add to the migration debt.
 
 ---
 
+## 🚨 CRITICAL: Build `L0 → L1 → L5` First (No Angular-Only Monoliths) 🚨
+
+**Every new UI capability — and every existing Angular screen refactored going forward, in both MJ core and downstream BizApps / OpenApps — MUST be built bottom-up from `L0` and `L1` and wrapped cleanly up to `L5`:**
+
+1. **`L0` Pure Headless Core (Zero Angular, Zero DOM, Zero MJ):** Place all calculations, state machines, formatting, filtering, grouping, validation, and data-shaping math in pure TypeScript (unit-tested with plain object literals).
+2. **`L1` Framework-Agnostic DOM Widgets (Zero MJ):** Build reusable interactive rendering, keyboard navigation, WCAG 2.1 AA a11y, and CSS-token styling as vanilla DOM controllers/widgets (e.g., `@memberjunction/display-core/dom`) so Angular (`L1A`), React (`L1R`), and future frameworks share one visual implementation with zero duplication.
+3. **`L2` MJ-Aware Generic Wrappers (`L2A` / `L2R`):** Thin framework adapters binding `L0`/`L1` to MJ metadata/entities (source-agnostic, emitting cancelable `MJCancellableEventArgs` `Before*`/`After*` events, zero Router).
+4. **`L3` Source-Bound & Domain Composites (`L3A` / `L3R`):** Bind User Views, Queries, Forms, and domain workflows via `this.ProviderToUse` — strictly Router-free and Explorer-free so they embed anywhere (dashboards, row expansions, modals, standalone apps).
+5. **`L4` Thin Explorer / App Surfaces (`L4A` / `L4R`):** Thin `BaseResourceComponent` / `BaseDashboard` / `BaseFormComponent` wrappers owning ONLY `NavigationService`, `NotifyLoadComplete()`, query-param round-trips, and toasts — zero domain logic or widget rendering.
+6. **`L5` Host Shells (`L5A` / `L5R` / `L5RN`):** MJ Explorer, Desktop/Electron, Mobile, and `@memberjunction/react-display-showcase`.
+
+> **Rule of thumb for Angular agents:** Before writing logic or DOM rendering inside `packages/Angular/**` (or an OpenApp's `*-ng` package), ask *"Does this belong in `L0` or `L1` so React, Explorer, and every downstream app inherit it automatically?"* If yes, build it at `L0`/`L1` first and wrap upward. Full specification: **[UI Layering Guide](../../guides/UI_LAYERING_GUIDE.md)**.
+
+### 🚨 True Lift-and-Shift Only (Zero Parallel Clones) 🚨
+
+When pushing existing Angular or `MJCoreEntities` capabilities down to `L0`/`L1` in `packages/UI/*`:
+
+1. **Zero Parallel Clones:** Never ship a new `L0`/`L1` engine or `*Controller` alongside an untouched Angular/host implementation. Every existing Angular consumer **MUST** import/mount/delegate to the lifted `L0`/`L1` code and **delete its old duplicated files in the same PR**. (`mj standards check --check ui-layers` enforces package and `L1` `*Controller` consumer adoption via `requireConsumerIn` and `requireControllerConsumerIn`.)
+2. **Production Payload Round-Trip Tests:** Every lifted `L0` engine must test against real serialized payloads from production `MJCoreEntities` / server engines — never synthetic schemas only.
+3. **Cross-Vendor Lift-and-Shift Audit:** Before PR approval, verify `git diff --stat` deletion parity in Angular/host consumers (reporting moved, deleted, and newly written prod vs. test LOC separately) and confirm zero unmounted controllers remain. Full rules: [UI Layering Guide §8a](../../guides/UI_LAYERING_GUIDE.md#8a-consumer-adoption--true-lift-and-shift-verification).
+
+---
+
 ## 🚨 CRITICAL: Routing Rules 🚨
 
-> These rules are one boundary of MJ's four-layer UX architecture (L0 runtime → L1 widget →
-> L2 composite → L3 Explorer surface). The full model — including the `Before*`/`After*`
-> cancelable event contract that replaces routing below L3, the per-layer data-access rules,
-> the package split, and the `mj standards check` gate that enforces all of it — is in
-> **[/guides/UI_LAYERING_GUIDE.md](../../guides/UI_LAYERING_GUIDE.md)**. Read it before
-> building new UI here or in any MJ app repo.
+> These rules are one boundary of MJ's `L0–L5` framework-suffix UX architecture (`L0` pure core →
+> `L1`/`L1A`/`L1R`/`L1RN` standalone widgets [zero MJ] → `L2`/`L2A`/`L2R` MJ generic display →
+> `L3`/`L3A`/`L3R` composites [Router-free] → `L4A`/`L4R` Explorer/app surfaces → `L5A`/`L5R`/`L5RN`
+> shells, plus `"mjUILayerExports"` for multi-entrypoint packages). The full model — including the
+> `MJCancellableEventArgs` (`Before*`/`After*`) contract, per-layer data-access rules, and the
+> `mj standards check` gate — is in **[/guides/UI_LAYERING_GUIDE.md](../../guides/UI_LAYERING_GUIDE.md)**
+> (audited mapping: [UI_LAYER_MIGRATION_TABLE.md](../../plans/archive/UI_LAYER_MIGRATION_TABLE.md)).
 
 ### Generic Components MUST NOT Import Router
 
@@ -345,7 +369,7 @@ These predate the mjButton directive. They use single-dash naming (`.mj-btn-prim
 
 ## Icon Libraries
 - **PRIMARY ICON LIBRARY: Font Awesome** - Use Font Awesome icons throughout all Angular components
-- **NEVER use Kendo icons** - Replace all Kendo icon references (k-icon, k-i-*) with Font Awesome equivalents
+- **NEVER use another icon set** - Font Awesome is the only icon library in MJ; there is no `k-icon`/`k-i-*` or other vendor icon font to fall back on
 - Font Awesome classes: `fa-solid`, `fa-regular`, `fa-light`, `fa-brands`
 - Use semantic icon names that clearly represent their function
 - Examples:
@@ -601,7 +625,7 @@ Write a standalone Angular component that extends `BaseFormPanel`, decorate it w
 
 To **replace** a related-entity grid (or supply one when another OpenApp's relationship was not baked into this form), add `relatedEntity` and optional `relatedJoinField` to the metadata bag. To **replace a field panel** (or drop a hero that is not a collapsible panel), set `slot: 'before-fields'` and `replacesSectionKey: 'details'` (the CodeGen `SectionKey`). The composer hides the baked panel and mounts yours. Highest ClassFactory `Priority` wins when two apps claim the same `contributionKey`.
 
-A contribution does not have to be compiled: a `MJ: Entity Form Contributions` row pointing at a `componentRole: 'form-panel'` Component mounts in the same slots, carries the same registration bag, and competes on the same `contributionKey` — with a compiled registration winning a tie. You do not need to do anything to support this; the collector merges both sources before the composer runs. See [PANELS.md](Generic/base-forms/PANELS.md), [Forms Architecture §7c](../../guides/FORMS_ARCHITECTURE_GUIDE.md#7c-form-contributions--add-replace-or-fill-in-no-regen), and [`/plans/form-contributions.md`](../../plans/form-contributions.md).
+A contribution does not have to be compiled: a `MJ: Entity Form Contributions` row pointing at a `componentRole: 'form-panel'` Component mounts in the same slots, carries the same registration bag, and competes on the same `contributionKey` — with a compiled registration winning a tie. You do not need to do anything to support this; the collector merges both sources before the composer runs. See [PANELS.md](Generic/base-forms/PANELS.md), [Forms Architecture §7c](../../guides/FORMS_ARCHITECTURE_GUIDE.md#7c-form-contributions--add-replace-or-fill-in-no-regen), and [`/plans/complete/form-contributions.md`](../../plans/complete/form-contributions.md).
 
 Related grids on a parent form follow the chrome stack in [Forms Architecture §7d](../../guides/FORMS_ARCHITECTURE_GUIDE.md#7d-form-chrome--accordion-left-nav-and-more): L1 `EntityRelationship.Configuration.UI.inclusion` (`Primary` / `More` / `None`; omit = Auto), L2 ranker on Auto leftovers (`RelatedRolePolicy`, default `'smart'`), L3 `MJ: Form Chrome Rules` (admin, not app-synced; optional `Title` survives OpenApp upgrades), L4 user rail order. `None` is not a More item and never reaches the ranker. `BaseFormPolicy.DecorateChrome` is cosmetics only.
 
@@ -851,7 +875,7 @@ Before a lazy chunk loads, the ClassFactory has **no registration** for classes 
 
 ## MJ UI Components (`@memberjunction/ng-ui-components`)
 
-- **All UI components** should use the MJ UI components package — NOT Kendo, PrimeNG, or Angular Material. **Never hand-roll a feature-specific equivalent of anything this package already provides** — check the catalog before building any control, layout region, overlay, or pattern.
+- **All UI components** should use the MJ UI components package — NOT PrimeNG, Angular Material, or any other third-party UI kit. **Never hand-roll a feature-specific equivalent of anything this package already provides** — check the catalog before building any control, layout region, overlay, or pattern.
 - **Canonical catalog with full APIs and usage examples: `packages/Angular/Generic/ui-components/README.md`**
 - Component overview:
   - **Controls**: `button[mjButton]`, `mj-dropdown`, `mj-combobox`, `mj-switch`, `mj-numeric-input`, `mj-datepicker`, `[mjClickable]`
@@ -940,6 +964,15 @@ Pay attention to GraphQL scalar types — match the schema exactly to avoid type
 - Group related components in dedicated directories
 - Export shared components (like dialogs) for reuse
 - Maintain clear separation between container and presentational components
+
+## Component & Engine Cache Lifecycle (No Arbitrary Count Caps)
+
+- **Post-`await` teardown guards**: Whenever an `async` lifecycle hook or loader (`ngOnInit`, `loadData`, polling refresh) awaits an async call before starting a `setInterval`/`setTimeout`, attaching manual subscriptions, or instantiating workers/plugins/blob URLs, check `isDestroyed` (or pipe through `takeUntil(this.destroy$)`, which on `BaseResourceComponent` emits immediately even for post-destroy subscribers) right after the `await` so tabs closed mid-load never leak background work.
+- **Session-scoped caches, never arbitrary `MAX_CACHED_*` caps**: Browser engines (`BaseEngine` subclasses) are scoped to the signed-in user session, kept coherent via `BaseEntity` events, and cleared on sign-out/environment switch (`ClearCache()`). Never add arbitrary `MAX_CACHED_* = 50` eviction caps to shared engines to work around server-side callers, and document any genuine UX numeric constant (debounce ms, preview length) with an inline rationale comment (`StaticNumericLiteralCompliance.test.ts`).
+
+## Multi-Pane Splitters, Collapsible Panes & `UserInfoEngine` Persistence
+
+Every multi-pane MJ workspace or app (`L1`/`L2`/`L3`) **MUST** provide draggable resize splitters (double-click to reset default width) and collapsible secondary panes, persisting sizes and collapsed states via **`UserInfoEngine`** (`MJ: User Settings`, debounced) through an `L0`/`L1` `LayoutPrefs` / `OnLayoutChange` callback — **never** `localStorage`. Full spec: [`guides/UI_LAYERING_GUIDE.md#13`](../../guides/UI_LAYERING_GUIDE.md#13-multi-pane-splitters-collapsible-sections--userinfoengine-persistence).
 
 ## Design tokens
 

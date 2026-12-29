@@ -9,7 +9,7 @@
  */
 
 import { CompositeKey, IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, UnwrapPhraseQuotes } from '@memberjunction/global';
 import { BaseSearchProvider } from './ISearchProvider';
 import type { LaneKind } from './ScopeExplanation';
 import { SearchSource, SearchFilters, SearchResultItem, SearchResultType, ScopeConstraints, ScopeEntityConstraint } from './search.types';
@@ -73,6 +73,32 @@ export class EntitySearchProvider extends BaseSearchProvider {
      * silently dropped (bug C3: users couldn't find records that exist).
      */
     private static readonly MIN_TERM_LENGTH = 2;
+
+    /** Candidate multiplier for multi-word token queries so in-memory AND filtering has headroom. */
+    private static readonly MULTI_TOKEN_OVERFETCH_MULTIPLIER = 3; // 3x per-entity depth when narrowing single-token candidates to all-token matches
+
+    /** Hard ceiling on per-entity candidate rows fetched for a multi-word token query. */
+    private static readonly MULTI_TOKEN_MAX_CANDIDATES = 50; // Caps per-entity single-token candidate fetch to bound memory/latency during fan-out
+
+    /** Maximum snippet length emitted for entity search results. */
+    private static readonly MAX_SNIPPET_LENGTH = 200; // Matches VectorSearchProvider snippet truncation length for consistent UI cards
+
+    /** Heuristic title fields used when an entity declares no IsNameField columns. */
+    private static readonly HEURISTIC_TITLE_FIELDS: readonly string[] = [
+        'Name', 'Title', 'Subject', 'Label', 'DisplayName',
+        'SenderName', 'DisplayLabel', 'AddressOrHandle', 'SenderAddress',
+    ];
+
+    /** Heuristic snippet/body fields ordered from most concise summary to full body text. */
+    private static readonly HEURISTIC_SNIPPET_FIELDS: readonly string[] = [
+        'Snippet', 'TriageSummary', 'Description', 'Summary',
+        'BodyPlainText', 'Body', 'Content', 'Text', 'Notes',
+    ];
+
+    /** Fallback structured context fields used to title link/join records with no name field. */
+    private static readonly STRUCTURED_CONTEXT_FIELDS: readonly string[] = [
+        'Folder', 'Space', 'Entity', 'Band',
+    ];
 
     /**
      * How many rows to fetch PER ENTITY as the relevance-ranking candidate pool. This is
@@ -170,7 +196,8 @@ export class EntitySearchProvider extends BaseSearchProvider {
         contextUser: UserInfo,
         scopeConstraints?: ScopeConstraints
     ): Promise<SearchResultItem[]> {
-        const trimmed = (query ?? '').trim();
+        // Measured without wrapping phrase quotes: the database searches `"a"` as `a`.
+        const trimmed = UnwrapPhraseQuotes((query ?? '').trim());
         if (trimmed.length < EntitySearchProvider.MIN_TERM_LENGTH) return [];
         try {
             // Honor per-provider query transform (e.g., FTS keyword extraction, AI rewrite)
@@ -206,7 +233,7 @@ export class EntitySearchProvider extends BaseSearchProvider {
             }
 
             // Debug: log scoped entities and their search fields
-            LogStatus(`EntitySearchProvider: Searching ${scoped.length} entities for "${effectiveQuery}"${scopeConstraints ? ' (scoped)' : ''}`);
+            LogStatus(`EntitySearchProvider: Searching ${scoped.length} entities${scopeConstraints ? ' (scoped)' : ''}`);
             for (const e of scoped.slice(0, 3)) {
                 const entity = md.EntityByName(e.EntityName);
                 if (entity) {
@@ -396,7 +423,7 @@ export class EntitySearchProvider extends BaseSearchProvider {
         };
 
         LogError(
-            `EntitySearchProvider: PARTIAL RESULTS for "${query}" — ` +
+            `EntitySearchProvider: PARTIAL RESULTS — ` +
             `${timedOut.length + failed.length} of ${outcomes.length} entities did not answer ` +
             `(${timedOut.length} timed out after ${EntitySearchProvider.PerEntityTimeoutMS}ms` +
             `${timedOut.length > 0 ? `: ${timedOut.join(', ')}` : ''}` +
@@ -459,30 +486,216 @@ export class EntitySearchProvider extends BaseSearchProvider {
         extraFilter?: string
     ): Promise<EntitySearchOutcome> {
         try {
-            const rv = new RunView();
-            const result = await rv.RunView<Record<string, unknown>>({
-                EntityName: entityName,
-                UserSearchString: userSearchString,
-                ExtraFilter: extraFilter && extraFilter.trim() ? extraFilter : undefined,
-                MaxRows: maxRows,
-                ResultType: 'simple'
-            }, contextUser);
+            const phraseQuoted = this.isPhraseQuoted(userSearchString);
+            const searchTokens = this.selectSearchTokens(userSearchString, phraseQuoted);
 
-            if (!result.Success) {
-                LogError(`EntitySearchProvider: Failed to search "${entityName}": ${result.ErrorMessage}`);
-                return { EntityName: entityName, Items: [], Incomplete: 'error' };
+            if (searchTokens.length <= 1) {
+                return await this.runSingleTermEntityQuery(
+                    entityName,
+                    userSearchString,
+                    userSearchString,
+                    maxRows,
+                    contextUser,
+                    extraFilter,
+                    phraseQuoted
+                );
             }
 
-            return {
-                EntityName: entityName,
-                Items: this.convertResults(result.Results, entityName, userSearchString),
-                Incomplete: null,
-            };
+            return await this.runMultiTokenEntityQuery(
+                entityName,
+                userSearchString,
+                searchTokens,
+                maxRows,
+                contextUser,
+                extraFilter
+            );
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`EntitySearchProvider: Error searching "${entityName}": ${msg}`);
             return { EntityName: entityName, Items: [], Incomplete: 'error' };
         }
+    }
+
+    /** Execute a single RunView search for a single-word or phrase-quoted query. */
+    private async runSingleTermEntityQuery(
+        entityName: string,
+        sqlSearchTerm: string,
+        scoringQuery: string,
+        maxRows: number,
+        contextUser: UserInfo,
+        extraFilter: string | undefined,
+        phraseQuoted: boolean
+    ): Promise<EntitySearchOutcome> {
+        const rv = new RunView();
+        const result = await rv.RunView<Record<string, unknown>>({
+            EntityName: entityName,
+            UserSearchString: sqlSearchTerm,
+            ExtraFilter: extraFilter && extraFilter.trim() ? extraFilter : undefined,
+            MaxRows: maxRows,
+            ResultType: 'simple'
+        }, contextUser);
+
+        if (!result.Success) {
+            LogError(`EntitySearchProvider: Failed to search "${entityName}": ${result.ErrorMessage}`);
+            return { EntityName: entityName, Items: [], Incomplete: 'error' };
+        }
+
+        return {
+            EntityName: entityName,
+            Items: this.convertResults(result.Results, entityName, scoringQuery, phraseQuoted),
+            Incomplete: null,
+        };
+    }
+
+    /**
+     * Execute an unquoted multi-word search via the most selective token first, then filter
+     * candidates in memory so ALL query tokens must match across the record's searchable fields.
+     *
+     * Going through `RunView.UserSearchString` preserves 100% dialect neutrality (SQL Server &
+     * PostgreSQL), Field-Level Security, and Zero-Bypass RLS (e.g. Inbox owner isolation) while
+     * matching non-adjacent / reversed token order such as `"Rivera, Alex"` or cross-field matches
+     * (`SenderName` + `SenderAddress`). If the primary token saturates its candidate pool with
+     * zero all-token matches, retries once with the next most selective token.
+     */
+    private async runMultiTokenEntityQuery(
+        entityName: string,
+        originalQuery: string,
+        orderedTokens: string[],
+        maxRows: number,
+        contextUser: UserInfo,
+        extraFilter: string | undefined
+    ): Promise<EntitySearchOutcome> {
+        const candidateLimit = Math.max(
+            maxRows,
+            Math.min(
+                maxRows * EntitySearchProvider.MULTI_TOKEN_OVERFETCH_MULTIPLIER,
+                EntitySearchProvider.MULTI_TOKEN_MAX_CANDIDATES
+            )
+        );
+
+        const primary = await this.runCandidateTokenQuery(
+            entityName,
+            orderedTokens[0],
+            originalQuery,
+            candidateLimit,
+            contextUser,
+            extraFilter
+        );
+        if (primary.Incomplete !== null || primary.Items.length > 0) {
+            return { ...primary, Items: primary.Items.slice(0, maxRows) };
+        }
+
+        // Only retry with the second token when the primary token saturated the candidate window.
+        if (primary.RawRowCount >= candidateLimit && orderedTokens.length > 1) {
+            const fallback = await this.runCandidateTokenQuery(
+                entityName,
+                orderedTokens[1],
+                originalQuery,
+                candidateLimit,
+                contextUser,
+                extraFilter
+            );
+            return {
+                EntityName: entityName,
+                Items: fallback.Items.slice(0, maxRows),
+                Incomplete: fallback.Incomplete,
+            };
+        }
+
+        return { EntityName: entityName, Items: [], Incomplete: null };
+    }
+
+    /** Run one token query and track raw candidate row count for saturation detection. */
+    private async runCandidateTokenQuery(
+        entityName: string,
+        token: string,
+        scoringQuery: string,
+        candidateLimit: number,
+        contextUser: UserInfo,
+        extraFilter: string | undefined
+    ): Promise<EntitySearchOutcome & { RawRowCount: number }> {
+        const rv = new RunView();
+        const result = await rv.RunView<Record<string, unknown>>({
+            EntityName: entityName,
+            UserSearchString: token,
+            ExtraFilter: extraFilter && extraFilter.trim() ? extraFilter : undefined,
+            MaxRows: candidateLimit,
+            ResultType: 'simple'
+        }, contextUser);
+
+        if (!result.Success) {
+            LogError(`EntitySearchProvider: Failed to search "${entityName}": ${result.ErrorMessage}`);
+            return { EntityName: entityName, Items: [], Incomplete: 'error', RawRowCount: 0 };
+        }
+
+        const rawRows = result.Results ?? [];
+        return {
+            EntityName: entityName,
+            Items: this.convertResults(rawRows, entityName, scoringQuery, false),
+            Incomplete: null,
+            RawRowCount: rawRows.length,
+        };
+    }
+
+    /** True when the trimmed query is wrapped in matching straight or curly phrase quotes. */
+    private isPhraseQuoted(query: string): boolean {
+        const trimmed = query.trim();
+        return trimmed.length >= 2 && (
+            (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+            (trimmed.startsWith('\u201C') && trimmed.endsWith('\u201D'))
+        );
+    }
+
+    /** Trim outer delimiter punctuation without regex backtracking (CodeQL ReDoS-safe). */
+    private trimOuterDelimiters(token: string): string {
+        let start = 0;
+        let end = token.length;
+        while (start < end && EntitySearchProvider.OUTER_DELIMITERS.has(token[start])) {
+            start++;
+        }
+        while (end > start && EntitySearchProvider.OUTER_DELIMITERS.has(token[end - 1])) {
+            end--;
+        }
+        return token.slice(start, end);
+    }
+
+    /** Outer delimiter characters stripped from multi-word search tokens. */
+    private static readonly OUTER_DELIMITERS: ReadonlySet<string> = new Set([',', ';', ':', '(', ')']);
+
+    /** Split an unquoted query into clean tokens, trimming outer delimiter punctuation. */
+    private tokenizeQuery(query: string): string[] {
+        const rawTokens = query
+            .trim()
+            .split(/\s+/)
+            .map(t => this.trimOuterDelimiters(t))
+            .filter(t => t.length >= EntitySearchProvider.MIN_TERM_LENGTH);
+        const unique: string[] = [];
+        const seen = new Set<string>();
+        for (const token of rawTokens) {
+            const lower = token.toLowerCase();
+            if (!seen.has(lower)) {
+                seen.add(lower);
+                unique.push(token);
+            }
+        }
+        return unique;
+    }
+
+    /**
+     * Extract unique query tokens ordered from most selective (longest, tie-breaking toward
+     * trailing tokens such as surnames/identifiers) to least selective.
+     */
+    private selectSearchTokens(query: string, phraseQuoted: boolean): string[] {
+        if (phraseQuoted) {
+            return [query];
+        }
+        const deduped = this.tokenizeQuery(query).map((token, index) => ({ token, index }));
+        if (deduped.length <= 1) {
+            return [query];
+        }
+        return deduped
+            .sort((a, b) => (b.token.length - a.token.length) || (b.index - a.index))
+            .map(entry => entry.token);
     }
 
     /**
@@ -493,62 +706,83 @@ export class EntitySearchProvider extends BaseSearchProvider {
     private convertResults(
         records: Record<string, unknown>[],
         entityName: string,
-        query: string
+        query: string,
+        phraseQuoted: boolean = false
     ): SearchResultItem[] {
         const md = this.Provider;
         const entityInfo = md.EntityByName(entityName);
-        const queryLower = query.toLowerCase().trim();
-        const queryTokens = queryLower.split(/\s+/).filter(t => t.length >= 2);
+        // Scored as the database searched it: a wrapping pair of phrase quotes is not record text. Left in,
+        // a quoted one-word query (`"SOW"`) matched no field here and every row it fetched was dropped.
+        const queryLower = UnwrapPhraseQuotes(query).toLowerCase().trim();
+        const queryTokens = this.tokenizeQuery(queryLower);
+        const requireAllTokens = !phraseQuoted && queryTokens.length > 1;
 
-        // Get searchable fields and classify them by importance
+        // Get searchable fields and classify them by importance. When an entity declares no
+        // IsNameField (e.g. Inbox Messages / Threads), treat heuristic title fields as title
+        // fields so relevant matches still receive the title-match boost.
         const searchFields = entityInfo?.Fields.filter(f => f.IncludeInUserSearchAPI) ?? [];
-        const nameFields = searchFields.filter(f => f.IsNameField);
+        const explicitNameFields = searchFields.filter(f => f.IsNameField);
+        const titleFieldNames = new Set(
+            explicitNameFields.length > 0
+                ? explicitNameFields.map(f => f.Name)
+                : EntitySearchProvider.HEURISTIC_TITLE_FIELDS
+        );
         const totalSearchableFields = Math.max(searchFields.length, 1);
 
         return records.map((record) => {
-            // Build the key from the entity's actual primary-key column(s) and emit it in compact
-            // CompositeKey form: the bare value for a single-column key (whatever it is called),
-            // "F1|v1||F2|v2" for a composite one. Reading `record.ID` yielded '' for any entity whose
-            // key isn't named ID, and SearchFusion drops empty RecordIDs — so this lane silently
-            // contributed nothing for those entities. RunView always returns the PK columns, even
-            // with an explicit Fields list, so the values are guaranteed present on the row.
             const recordID = entityInfo
                 ? CompositeKey.FromEntityRecord(entityInfo, record).ToCompactURLSegment()
                 : String(record.ID ?? '');
-            const title = this.extractTitle(record, entityInfo);
-            const snippet = this.extractSnippet(record, entityInfo);
+            const entityDisplayName = entityInfo?.DisplayName || entityName;
+            const title = this.extractTitle(record, entityInfo, entityDisplayName);
+            const snippet = this.extractSnippet(record, entityInfo, entityDisplayName, title);
 
             // Calculate relevance: check how many fields match the query (full phrase or multi-word tokens)
             let matchedFields = 0;
             let nameFieldMatch = false;
+            let hasFullPhraseMatch = false;
+            const matchedTokens = new Set<string>();
+
             for (const field of searchFields) {
                 const val = record[field.Name];
-                if (val != null) {
-                    const strVal = String(val).toLowerCase();
-                    const fullMatch = queryLower.length > 0 && strVal.includes(queryLower);
-                    const tokenMatch = !fullMatch && queryTokens.length > 1 && queryTokens.some(tok => strVal.includes(tok));
-                    if (fullMatch || tokenMatch) {
-                        matchedFields++;
-                        if (nameFields.some(nf => nf.Name === field.Name)) {
-                            nameFieldMatch = true;
+                if (val == null) continue;
+                const strVal = String(val).toLowerCase();
+                const fullMatch = queryLower.length > 0 && strVal.includes(queryLower);
+                let fieldTokenMatched = false;
+                if (fullMatch) {
+                    hasFullPhraseMatch = true;
+                }
+                if (queryTokens.length > 1) {
+                    for (const tok of queryTokens) {
+                        if (strVal.includes(tok)) {
+                            matchedTokens.add(tok);
+                            fieldTokenMatched = true;
                         }
+                    }
+                }
+                if (fullMatch || (!phraseQuoted && fieldTokenMatched)) {
+                    matchedFields++;
+                    if (titleFieldNames.has(field.Name)) {
+                        nameFieldMatch = true;
                     }
                 }
             }
 
-            // If zero searchable fields matched the query in memory, do not assign a baseline score — drop the record.
-            if (matchedFields === 0) {
+            // If zero searchable fields matched, or an unquoted multi-word search didn't match every
+            // query token across the record's searchable fields, drop the record.
+            if (matchedFields === 0 || (requireAllTokens && !hasFullPhraseMatch && matchedTokens.size < queryTokens.length)) {
                 return null;
             }
 
-            // Score: base from field match ratio, boost for name field matches
+            // Score: base from field match ratio, boost for name/title field matches
             // Range: ~0.15 (weak match in one field) to ~0.95 (name field + multiple fields)
             const fieldRatio = matchedFields / totalSearchableFields;
             const baseScore = 0.15 + (fieldRatio * 0.45); // 0.15 to 0.60
-            const nameBoost = nameFieldMatch ? 0.35 : 0;  // +0.35 for name field match
+            const nameBoost = nameFieldMatch ? 0.35 : 0;  // +0.35 for name/title field match
             const score = Math.min(baseScore + nameBoost, 0.95);
+            const placeholderTitle = `${entityDisplayName} Record`;
+            const routingMetadata = this.extractRoutingMetadata(entityName, record);
 
-            const entityDisplayName = entityInfo?.DisplayName || entityName;
             const resultItem: SearchResultItem = {
                 ID: recordID,
                 EntityName: entityName,
@@ -562,20 +796,37 @@ export class EntitySearchProvider extends BaseSearchProvider {
                 ScoreBreakdown: { Entity: Math.round(score * 100) / 100 },
                 Tags: [],
                 EntityIcon: entityInfo?.Icon ?? undefined,
-                RecordName: title !== 'Record' ? title : undefined,
-                MatchedAt: new Date()
+                RecordName: title !== 'Record' && title !== placeholderTitle ? title : undefined,
+                MatchedAt: new Date(),
+                ...(routingMetadata ? { RawMetadata: routingMetadata } : {}),
             };
             return resultItem;
         }).filter((item): item is SearchResultItem => item != null);
     }
 
     /**
+     * Extract strictly opaque routing IDs (zero prose) needed for deep-link navigation
+     * when opening search results (e.g. `ThreadID` for `MJ: Inbox Messages`).
+     */
+    private extractRoutingMetadata(entityName: string, record: Record<string, unknown>): string | undefined {
+        if (entityName === 'MJ: Inbox Messages') {
+            const threadID = record['ThreadID'];
+            if (typeof threadID === 'string' && threadID.trim().length > 0) {
+                return JSON.stringify({ ThreadID: threadID.trim() });
+            }
+        }
+        return undefined;
+    }
+
+    /**
      * Extract a display title from record data using entity metadata.
-     * Combines IsNameField fields in Sequence order.
+     * Combines IsNameField fields in Sequence order, falling back to heuristic title
+     * and structured context fields before emitting a friendly entity placeholder.
      */
     private extractTitle(
         record: Record<string, unknown>,
-        entityInfo: { Fields: Array<{ Name: string; IsNameField: boolean; Sequence?: number }>; NameField?: { Name: string } } | undefined
+        entityInfo: { Fields: Array<{ Name: string; IsNameField: boolean; Sequence?: number }>; NameField?: { Name: string } } | undefined,
+        entityDisplayName?: string
     ): string {
         if (entityInfo) {
             // Try IsNameField fields first
@@ -587,43 +838,87 @@ export class EntitySearchProvider extends BaseSearchProvider {
                 const parts = nameFields
                     .map(f => record[f.Name])
                     .filter(v => v != null && String(v).trim() !== '')
-                    .map(v => String(v));
+                    .map(v => String(v).trim());
                 if (parts.length > 0) return parts.join(' ');
             }
 
             // Single NameField fallback
             if (entityInfo.NameField && record[entityInfo.NameField.Name]) {
-                return String(record[entityInfo.NameField.Name]);
+                const val = String(record[entityInfo.NameField.Name]).trim();
+                if (val.length > 0) return val;
             }
         }
 
-        // Heuristic fallbacks
-        const heuristicFields = ['Name', 'Title', 'Subject', 'Label', 'DisplayName'];
-        for (const field of heuristicFields) {
-            if (record[field] && typeof record[field] === 'string') {
-                return record[field] as string;
+        // Heuristic title fields
+        for (const field of EntitySearchProvider.HEURISTIC_TITLE_FIELDS) {
+            const raw = record[field];
+            if (typeof raw === 'string' && raw.trim().length > 0) {
+                return raw.trim();
             }
         }
 
-        return `Record`;
+        // Structured context fallback for link/join entities (e.g. Space Items: Folder · Space · Entity)
+        const contextParts: string[] = [];
+        for (const field of EntitySearchProvider.STRUCTURED_CONTEXT_FIELDS) {
+            const raw = record[field];
+            if (typeof raw === 'string' && raw.trim().length > 0 && !contextParts.includes(raw.trim())) {
+                contextParts.push(raw.trim());
+            }
+            if (contextParts.length >= 2) break;
+        }
+        if (contextParts.length > 0) {
+            return contextParts.join(' · ');
+        }
+
+        return entityDisplayName ? `${entityDisplayName} Record` : 'Record';
     }
 
     /**
-     * Extract a display snippet from record data using entity metadata.
+     * Extract a concise, single-line display snippet from record data.
+     * For message records carrying a sender, includes the sender context when not already in the title.
      */
     private extractSnippet(
         record: Record<string, unknown>,
-        entityInfo: { Name: string } | undefined
+        entityInfo: { Name: string; DisplayName?: string | null } | undefined,
+        entityDisplayName?: string,
+        title?: string
     ): string {
-        const descFields = ['Description', 'Summary', 'Body', 'Content', 'Text', 'Notes'];
-        for (const field of descFields) {
-            if (record[field] && typeof record[field] === 'string') {
-                const val = record[field] as string;
-                return val.length > 200 ? val.substring(0, 200) + '...' : val;
+        let bodySnippet = '';
+        for (const field of EntitySearchProvider.HEURISTIC_SNIPPET_FIELDS) {
+            const raw = record[field];
+            if (typeof raw === 'string') {
+                const collapsed = raw.replace(/\s+/g, ' ').trim();
+                if (collapsed.length > 0) {
+                    bodySnippet = collapsed;
+                    break;
+                }
             }
         }
 
-        return entityInfo ? `Matched in ${entityInfo.Name}` : 'Matched record';
+        const sender = this.extractSenderLabel(record);
+        const includeSender = sender.length > 0
+            && (!title || !title.toLowerCase().includes(sender.toLowerCase()))
+            && !bodySnippet.toLowerCase().startsWith(sender.toLowerCase());
+
+        const combined = includeSender
+            ? (bodySnippet ? `${sender} — ${bodySnippet}` : sender)
+            : bodySnippet;
+
+        if (combined.length > 0) {
+            const maxLen = EntitySearchProvider.MAX_SNIPPET_LENGTH;
+            return combined.length > maxLen ? combined.substring(0, maxLen) + '...' : combined;
+        }
+
+        const label = entityDisplayName || entityInfo?.DisplayName || entityInfo?.Name;
+        return label ? `Matched in ${label}` : 'Matched record';
+    }
+
+    /** Extract a sender display label when present on message-like records. */
+    private extractSenderLabel(record: Record<string, unknown>): string {
+        const senderName = typeof record['SenderName'] === 'string' ? record['SenderName'].trim() : '';
+        if (senderName.length > 0) return senderName;
+        const senderAddress = typeof record['SenderAddress'] === 'string' ? record['SenderAddress'].trim() : '';
+        return senderAddress;
     }
 
     /**

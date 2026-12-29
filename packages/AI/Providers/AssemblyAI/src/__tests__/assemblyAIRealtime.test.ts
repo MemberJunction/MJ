@@ -729,4 +729,193 @@ describe('AssemblyAIRealtimeSession guard rails', () => {
         const session = new AssemblyAIRealtimeSession({ system_prompt: 'p' });
         expect(() => session.SendInput({ Data: new Uint8Array([1]).buffer, Kind: 'audio' })).toThrow('not open');
     });
+
+    it('reconnects in place with a fresh socket, strips greeting, and preserves memory seed across SendContextNote (#2, #7, #13, #21, #28)', async () => {
+        const driver = new TestAssemblyAIRealtime('fake-api-key');
+        const session = (await startSession(driver, {
+            SystemPrompt: 'Base prompt.',
+            Config: { firstMessage: 'Welcome!' },
+        })) as AssemblyAIRealtimeSession;
+        const socket1 = driver.Socket;
+        const { errors } = collect(session);
+
+        driver.Emit({ type: 'transcript.user', text: 'Hello agent', item_id: 'u1' });
+        driver.Emit({ type: 'transcript.agent', text: 'Hi caller', reply_id: 'r1', item_id: 'a1', interrupted: false });
+
+        const socket2 = new FakeSocket();
+        driver.Socket = socket2;
+        const reconnectPromise = session.TriggerReconnect('duration-expiry');
+        await flushAsync();
+
+        // Before session.ready on socket2, socket1 has not been closed yet, and an error on socket1 is ignored
+        expect(socket1.Closed).toBe(false);
+        socket1.ConnectArgs?.OnError('old socket error during handshake');
+        expect(errors).toEqual([]);
+
+        driver.Emit(readyEvent());
+        expect(await reconnectPromise).toBe(true);
+
+        expect(socket1.Closed).toBe(true);
+        expect(errors).toEqual([]);
+        const updateFrame = socket2.SentFrames().find((f) => f.type === 'session.update');
+        expect(updateFrame?.session?.system_prompt).toContain('Base prompt.');
+        expect(updateFrame?.session?.system_prompt).toContain('Hello agent');
+        expect(updateFrame?.session?.system_prompt).toContain('Hi caller');
+        expect(updateFrame?.session?.greeting).toBeUndefined();
+
+        // A subsequent SendContextNote after reconnect must preserve the seeded conversation history
+        session.SendContextNote('Order 99 shipped');
+        const noteUpdate = socket2.SentFrames().at(-1);
+        expect(noteUpdate?.session?.system_prompt).toContain('Hello agent');
+        expect(noteUpdate?.session?.system_prompt).toContain('Order 99 shipped');
+    });
+
+    it('sends a tool result that arrives while the new socket opens to that socket, once, as a late-result note', async () => {
+        const driver = new TestAssemblyAIRealtime('fake-api-key');
+        const session = (await startSession(driver, { SystemPrompt: 'Base prompt.' })) as AssemblyAIRealtimeSession;
+        const socket1 = driver.Socket;
+        driver.Emit({ type: 'tool.call', call_id: 'c_1', name: 'get_weather', arguments: { city: 'NYC' } });
+
+        const socket2 = new FakeSocket();
+        driver.Socket = socket2;
+        const reconnectPromise = session.TriggerReconnect('duration-expiry');
+        await flushAsync();
+        await session.SendToolResult('c_1', '{"status":"shipped"}');
+        driver.Emit(readyEvent());
+        expect(await reconnectPromise).toBe(true);
+
+        const carrying = (socket: FakeSocket) => socket.SentFrames().filter((f) => JSON.stringify(f).includes('shipped'));
+        expect(carrying(socket1)).toEqual([]);
+        expect(carrying(socket2)).toHaveLength(1);
+        expect(carrying(socket2)[0].type).toBe('session.update'); // the late-result note rides the system prompt
+        await session.Close();
+    });
+
+    it('replaces StateKey notes in system_prompt (using MemoryText) and omits Ephemeral progress notes across reconnects', async () => {
+        const driver = new TestAssemblyAIRealtime('fake-api-key');
+        const session = (await startSession(driver, { SystemPrompt: 'Base prompt.' })) as AssemblyAIRealtimeSession;
+
+        session.SendContextNote('[app-context]\nlocation: Explorer › Screen 1', {
+            StateKey: 'app-context',
+            MemoryText: '[app-context]\nlocation: Explorer › Screen 1\nsections: Home, Accounts',
+        });
+        session.SendContextNote('[app-context]\nlocation: Explorer › Screen 2', {
+            StateKey: 'app-context',
+            MemoryText: '[app-context]\nlocation: Explorer › Screen 2\nsections: Home, Screen 1',
+        });
+        session.SendContextNote('[delegated-agent progress] step 1', { Ephemeral: true });
+        session.SendContextNote('[delegated-agent progress] step 2', { Ephemeral: true });
+
+        const livePrompt = String(driver.Socket.SentFrames().at(-1)?.session?.system_prompt ?? '');
+        expect(livePrompt).toContain('Screen 2');
+        expect(livePrompt).not.toContain('Explorer › Screen 1\n');
+        expect(livePrompt).toContain('step 2');
+        expect(livePrompt).not.toContain('step 1');
+
+        const socket2 = new FakeSocket();
+        driver.Socket = socket2;
+        const reconnectPromise = session.TriggerReconnect('duration-expiry');
+        await flushAsync();
+        driver.Emit(readyEvent());
+        expect(await reconnectPromise).toBe(true);
+
+        const resumedPrompt = String(socket2.SentFrames().find((f) => f.type === 'session.update')?.session?.system_prompt ?? '');
+        expect(resumedPrompt).toContain('Screen 2');
+        expect(resumedPrompt).not.toContain('step 2');
+        await session.Close();
+    });
+
+    describe('WaitForReady(timeoutMs, signal) contract', () => {
+        beforeEach(() => {
+            vi.useFakeTimers();
+        });
+
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        it('rejects with timeout when session.ready does not arrive within timeoutMs and cleans up timer', async () => {
+            const session = new AssemblyAIRealtimeSession({ system_prompt: 'p' });
+            const controller = new AbortController();
+            const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
+
+            const waitPromise = session.WaitForReady(200, controller.signal);
+            const assertion = expect(waitPromise).rejects.toThrow(/within 200ms/);
+
+            await vi.advanceTimersByTimeAsync(200);
+            await assertion;
+            expect(vi.getTimerCount()).toBe(0);
+            expect(removeSpy).toHaveBeenCalledTimes(1);
+        });
+
+        it('rejects immediately on pre-aborted AbortSignal and cancels cleanly on mid-wait abort', async () => {
+            const session = new AssemblyAIRealtimeSession({ system_prompt: 'p' });
+            const preAborted = new AbortController();
+            preAborted.abort('cancelled upfront');
+
+            await expect(session.WaitForReady(5000, preAborted.signal)).rejects.toMatchObject({ name: 'AbortError' });
+            expect(vi.getTimerCount()).toBe(0);
+
+            const midAbort = new AbortController();
+            const removeSpy = vi.spyOn(midAbort.signal, 'removeEventListener');
+            const waitPromise = session.WaitForReady(5000, midAbort.signal);
+            expect(vi.getTimerCount()).toBe(1);
+
+            midAbort.abort('cancelled mid-wait');
+            await expect(waitPromise).rejects.toMatchObject({ name: 'AbortError' });
+            expect(vi.getTimerCount()).toBe(0);
+            expect(removeSpy).toHaveBeenCalledTimes(1);
+        });
+
+        it('resolves when session.ready arrives and resolves immediately on subsequent WaitForReady(0)', async () => {
+            const socket = new FakeSocket();
+            const session = new AssemblyAIRealtimeSession({ system_prompt: 'p' });
+            session.AttachSocket(socket);
+            session.SendSessionUpdate();
+
+            const controller = new AbortController();
+            const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
+            const waitPromise = session.WaitForReady(5000, controller.signal);
+            expect(vi.getTimerCount()).toBe(1);
+
+            session.HandleServerEvent(readyEvent(), socket);
+            await expect(waitPromise).resolves.toBeUndefined();
+            expect(vi.getTimerCount()).toBe(0);
+            expect(removeSpy).toHaveBeenCalledTimes(1);
+
+            await expect(session.WaitForReady(0)).resolves.toBeUndefined();
+            await session.Close();
+        });
+
+        it('rejects in-flight and subsequent WaitForReady when sendFrame throws during Reconnect', async () => {
+            vi.useRealTimers();
+            const driver = new TestAssemblyAIRealtime('fake-api-key');
+            const session = (await startSession(driver, { SystemPrompt: 'Base prompt.' })) as AssemblyAIRealtimeSession;
+
+            const brokenSocket = new FakeSocket();
+            brokenSocket.send = () => {
+                throw new Error('socket send exploded during reconnect');
+            };
+            driver.Socket = brokenSocket;
+
+            let inFlightWait: Promise<void> | null = null;
+            brokenSocket.send = () => {
+                // Capture an untimed WaitForReady() right while Reconnect has deferred readiness
+                inFlightWait = session.WaitForReady();
+                inFlightWait.catch(() => undefined);
+                throw new Error('socket send exploded during reconnect');
+            };
+
+            const reconnectPromise = session.TriggerReconnect('duration-expiry');
+            await flushAsync();
+            expect(inFlightWait).not.toBeNull();
+            await expect(inFlightWait!).rejects.toThrow(/socket send exploded during reconnect/);
+            await expect(session.WaitForReady()).rejects.toThrow(/socket send exploded during reconnect/);
+            expect(brokenSocket.Closed).toBe(true);
+            await session.Close();
+            await expect(reconnectPromise).resolves.toBe(false);
+        });
+    });
 });
+
+

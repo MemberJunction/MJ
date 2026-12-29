@@ -1,0 +1,95 @@
+{
+  "TestId": "5961D1B9-4CCC-45CF-8A35-730C6D9EBB2F",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "50cb6bc8",
+  "RecordedAt": "2026-12-26T23:45:12.966Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "We are on the Scheduling Dashboard, but a 'Welcome to MemberJunction' tour modal is blocking the view. I will click 'Not now' to dismiss it so I can inspect the overview clearly.",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Dashboard",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Dashboard"
+      }
+    },
+    {
+      "Instruction": "The toast notification has disappeared and the 'Refresh' and 'Auto: ON' header buttons are now visible. Following the feedback, I will scroll down slightly to verify the 'Upcoming (24h)' panel is rend",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Dashboard",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 288
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Dashboard"
+      },
+      "CheckpointsSeen": [
+        "scheduling-overview"
+      ]
+    },
+    {
+      "Instruction": "The 'Upcoming (24h)' panel is now clearly visible alongside 'Live Executions' and 'All Clear', completing our visual confirmation of the 'scheduling-overview'. The 'Auto: ON' button (element 13) is un",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Dashboard",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Toggle auto-refresh",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-dashboard-resource[1]/app-scheduling-overview[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1146,
+            "YMin": 84,
+            "XMax": 1256,
+            "YMax": 117
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Dashboard"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/scheduling/Dashboard?autoRefresh=false"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/scheduling/Dashboard?autoRefresh=false",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "auto-refresh-toggle"
+  ]
+}

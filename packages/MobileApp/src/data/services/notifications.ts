@@ -17,6 +17,7 @@
  */
 import { Platform } from 'react-native';
 import { PrefsStorage } from '@/data/preferences';
+import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import type { UserInfo } from '@memberjunction/core';
 import { RemovePushToken, SavePushToken } from './push-token-store';
@@ -130,7 +131,8 @@ export async function GetExpoPushToken(): Promise<string | null> {
  * @returns `true` when the token was saved.
  */
 export async function RegisterDeviceToken(token: string, contextUser?: UserInfo): Promise<boolean> {
-    return SavePushToken(DeviceInstallationId(), token, Platform.OS, contextUser);
+    const appSlug = typeof Constants.expoConfig?.slug === 'string' ? Constants.expoConfig.slug : null;
+    return SavePushToken(DeviceInstallationId(), token, Platform.OS, contextUser, appSlug);
 }
 
 /**

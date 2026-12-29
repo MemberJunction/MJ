@@ -10,7 +10,11 @@ import type { DatabaseProviderBase, IMetadataProvider, UserInfo } from '@memberj
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { MJWorkLogger, WorkQueueEngine, WorkQueueHost } from '@memberjunction/work-queue-engine';
 import type { WorkQueueHostConfig, WorkQueueProviderSource } from '@memberjunction/work-queue-engine';
-import { TaskGraphProviderFactory } from './TaskGraphProviderFactory.js';
+import {
+    IsIndependentInstanceProvider,
+    IsSQLServerConnectionPool,
+    TaskGraphProviderFactory,
+} from './TaskGraphProviderFactory.js';
 import type { WorkQueueConfig } from './workQueueConfig.js';
 
 export const WORK_QUEUE_DISABLE_ENV = 'MJ_DISABLE_WORK_QUEUE_HOST';
@@ -34,14 +38,6 @@ export interface WorkQueueHostStartDependencies {
 }
 
 const DEFAULT_SYSTEM_USER_EMAILS = new Set(['system@memberjunction.org', 'not.set@nowhere.com']);
-
-type IndependentProviderCapable = IMetadataProvider & {
-    CreateIndependentInstance(): Promise<IMetadataProvider>;
-};
-
-function hasCreateIndependentInstance(provider: IMetadataProvider): provider is IndependentProviderCapable {
-    return 'CreateIndependentInstance' in provider && typeof provider.CreateIndependentInstance === 'function';
-}
 
 export const DEFAULT_WORK_QUEUE_HOST_START_DEPENDENCIES: WorkQueueHostStartDependencies = {
     Env: process.env,
@@ -101,22 +97,36 @@ export function BuildWorkQueueHostConfig(config: WorkQueueConfig, instanceID: st
     };
 }
 
-/** A fresh SQL Server or PostgreSQL provider per delivery over the shared pool; the server provider otherwise. */
+/**
+ * A fresh SQL Server or PostgreSQL provider per delivery over the shared pool; the server provider otherwise. A minted
+ * provider is released when its delivery settles (rolling back abandoned transactions, abandoning entity-event batches,
+ * and detaching invalidation listeners); the shared fallback never is.
+ */
 export class MJServerWorkQueueProviderSource implements WorkQueueProviderSource {
     private readonly factory: TaskGraphProviderFactory | null;
 
     constructor(pool: sql.ConnectionPool | null, private readonly fallback: IMetadataProvider) {
-        this.factory = pool ? new TaskGraphProviderFactory(pool) : null;
+        if (pool && IsSQLServerConnectionPool(pool)) {
+            this.factory = new TaskGraphProviderFactory(pool);
+        } else if (IsIndependentInstanceProvider(fallback)) {
+            this.factory = new TaskGraphProviderFactory(fallback);
+        } else {
+            this.factory = null;
+        }
     }
 
     public async CreateProvider(): Promise<IMetadataProvider> {
         if (this.factory) {
             return this.factory.CreateProvider();
         }
-        if (hasCreateIndependentInstance(this.fallback)) {
-            return this.fallback.CreateIndependentInstance();
-        }
         return this.fallback;
+    }
+
+    /** Delegates lifecycle teardown to the owning factory on both SQL Server and PostgreSQL (#6273). */
+    public async ReleaseProvider(provider: IMetadataProvider): Promise<void> {
+        if (this.factory) {
+            await this.factory.ReleaseProvider(provider);
+        }
     }
 }
 

@@ -13,7 +13,7 @@ Everything a channel needs to be usable by an agent that has never seen it is in
 | `@memberjunction/ai-core-plus` | The contract types (`RealtimeChannelDescriptor`, verbs, nouns, events), scoping (`ResolveRealtimeChannelScope`), exposure policy (`ResolveChannelExposure`, `IsVerbWithheld`), and the JSON-schema validator. Pure, shared by browser and server. |
 | `@memberjunction/realtime-runtime` | `BaseRealtimeChannelClient` (the class every channel extends), `ChannelActionDispatcher`, the catalog note, the perception coalescer, the visual-perception pump, `RealtimeSessionRuntime`. |
 | `@memberjunction/ng-realtime-channels` | `AngularComponentChannel` (wrap an existing component), and the opt-in DOM rasterizer (`EnableChannelFrameCapture`). Small on purpose: no overlay, no Explorer, no router. |
-| `@memberjunction/ng-conversations` | The call overlay, the built-in channels (Whiteboard, Remote Browser, Media, Interactive Component, Identity Verification). |
+| `@memberjunction/ng-conversations` | The call overlay, the built-in channels (`ArtifactWorkspace`, `Whiteboard`, `RemoteBrowser`, `Media`, `InteractiveComponent`, `IdentityVerification`, `Camera`, `ScreenShare`, `Avatar`). |
 | `@memberjunction/ng-realtime-widget` | `<mj-realtime-widget>`: the call, packaged for any web page (a one-script custom element and an Angular component). See section 10. |
 | `@memberjunction/ng-realtime-channel-examples` | A complete worked channel (tic-tac-toe). Not loaded by default; not a dependency of anything. |
 | `@memberjunction/ai-agents` | The server half of each channel (`BaseRealtimeChannelServer` plugins) and the server's scoping and exposure decisions. |
@@ -515,6 +515,21 @@ Configuration (`channels.config.InteractiveComponent`): `autoOpenDelegatedCompon
 
 ---
 
+## 7b. The Artifact Workspace channel (`ArtifactWorkspace`)
+
+Collaborative Docs (`Markdown Document`), Slides (`Presentation`), Sheets (`Excel Spreadsheet`), and Whiteboards have their own dedicated bidirectional channel — **`ArtifactWorkspace`** (`ArtifactWorkspaceChannel`, registered as `'RealtimeArtifactWorkspaceChannel'` in `@memberjunction/ng-conversations`, paired with `ArtifactWorkspaceChannelServer` in `@memberjunction/ai-agents`, hosting `<mj-realtime-artifact-workspace-surface>`):
+
+| Capability | Behavior |
+|---|---|
+| **Multi-instance tabs** | Hosts up to `MaxInstances` (default `6`) concurrent `<mj-artifact-viewer-panel>` tabs (`w1`, `w2`, …) beside the realtime call (`DisplayPolicy: 'on-demand'`, `DefaultAvailability: 'all-sessions'`, `MaxExposure: 'pixels'`). |
+| **Dynamic delegation partitioning** | `AcceptsDelegationArtifacts` inspects each `ParsedDelegationArtifact`'s `ArtifactTypeName` and `DriverClass` (`IsCollaborativeArtifactDescriptor` / `IsComponentArtifactDescriptor`): collaborative Docs, Slides, Sheets, and Whiteboards route exclusively to `ArtifactWorkspace` (`open` refuses Component specs with `use_interactive_component`), while `Component` artifacts route exclusively to `InteractiveComponent`. |
+| **Verbs (`ContextTool`)** | Reserved `open` (`{ artifactId?, artifactVersionId?, versionNumber?, name?, artifactTypeName?, driverClass? }`), `focus` (`{ artifactId? }`), `show_version` (`{ artifactId?, versionId, versionNumber? }`), `refresh` (`{ artifactId?, versionNumber? }`), `close` (`{ artifactId? }`), **`navigate_to_anchor`** (`{ artifactId?, sheet?, range?, slideNumber?, elementId?, heading?, blockId?, highlightMs? }` to scroll/highlight a cell range, slide, heading, or block), and **`set_view_mode`** (`{ artifactId?, mode: 'edit' \| 'suggest' \| 'diff' \| 'present' }`). |
+| **Bidirectional perception & events** | Emits `opened`, `focused`, `version_changed`, `newer_version_available`, `refreshed`, **`selection_changed`** (driven by `EmitSelectionDelta` when a user changes active range/slide/block selection), `navigated_to_anchor`, `view_mode_changed`, and `closed`. `GetState()` reports `{ activeInstanceId, activeSelection, artifacts }`. |
+| **Live collaboration, ACL & scopes** | Workspace viewers connect via `/collaboration/yjs` with viewer permissions (`ArtifactPermissionEngine.ResolvePermissions` enforcing `Visibility <> 'System Only'`, `EnvironmentID`, and `CanEdit`), render spoof-proof live agent presence (`<AgentName> · for <ActingForUserName>`), and honor API/mutation scopes (`artifact:read`, `artifact:edit`, `artifact:comment`, and `artifact:share` for sharing/guest links). |
+| **Visual frame perception** | When `ChannelFrameCapture.Instance.Capturer` is enabled (`EnableChannelFrameCapture()`) and `Exposure === 'pixels'` on an active video track, `CaptureActiveFrame()` streams snapshots of the active workspace viewer tab to the session. |
+
+---
+
 ## 8. Publishing a channel from an Open App
 
 An Open App reaches a host through exactly two things: **migrations** and **npm packages**. A channel therefore ships as a client plugin package (plus a server plugin only if it needs one) and a registry row carried by a migration.
@@ -597,3 +612,20 @@ The adapter's own tests (`@memberjunction/ng-realtime-channels`, `src/__tests__/
 * Plan and decisions: [`plans/realtime/channels-v2/README.md`](../plans/realtime/channels-v2/README.md).
 * Package READMEs: `packages/Angular/Generic/realtime-widget/README.md` (embedding the call in a page), `packages/RealtimeRuntime/README.md` (dispatch, scoping, exposure), `packages/AI/CorePlus/README.md` (the contract types), `packages/Angular/Generic/realtime-channels/README.md` (the adapter and the rasterizer), `packages/Angular/Generic/realtime-channel-examples/README.md` (the sample), `packages/Angular/Generic/conversations/src/lib/components/realtime/README.md` (the overlay and the built-in channels).
 * The stack the channels sit in: [Real-Time Co-Agents Guide](REALTIME_CO_AGENTS_GUIDE.md); remote browser specifics: [Remote Browser Guide](REMOTE_BROWSER_GUIDE.md).
+
+---
+
+## Related Guides & Package References
+
+- [Realtime Bridges Guide](REALTIME_BRIDGES_GUIDE.md) — Bridge providers and media track routing
+- [Real-Time Co-Agents Guide](REALTIME_CO_AGENTS_GUIDE.md) — Live session co-agents and client session lifecycle
+- [Realtime Session Capture & Recording Guide](REALTIME_SESSION_CAPTURE_GUIDE.md) — Recording and playback over HTTP Range
+- [Notetaker & Transcript Architecture Guide](NOTETAKER_AND_TRANSCRIPT_ARCHITECTURE_GUIDE.md) — Meeting transcripts and provider integration
+- [MemberJunction Meet Guide](MJ_MEET_GUIDE.md) — Meeting recording, replay, and Home Hub integration
+- [Remote Browser Channel Guide](REMOTE_BROWSER_GUIDE.md) — Remote browser streaming channel
+- [Chief of Staff Primary Thread & Work Surfaces Guide](CHIEF_OF_STAFF_WORK_SURFACES_AND_HOME_THREAD_GUIDE.md) — Using realtime channels inside Chief of Staff
+- [`@memberjunction/ng-realtime-channels` README](../packages/Angular/Generic/realtime-channels/README.md) — Channel adapter and rasterizer package
+- [`@memberjunction/ng-realtime-media` README](../packages/Angular/Generic/realtime-media/README.md) — Media stream Angular primitives
+- [`@memberjunction/ng-realtime-widget` README](../packages/Angular/Generic/realtime-widget/README.md) — Embeddable Angular call widget
+- [`@memberjunction/realtime-widget` README](../packages/Web/RealtimeWidget/README.md) — Standalone web realtime widget
+- [`@memberjunction/realtime-runtime` README](../packages/RealtimeRuntime/README.md) — Dispatch, scoping, and exposure runtime

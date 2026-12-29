@@ -31,7 +31,7 @@
 import { RunView, FieldSecurityDenialMessage, FieldSecurityWriteDenialMessage } from '@memberjunction/core';
 import type { IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
 import { UUIDsEqual, GetGlobalObjectStore } from '@memberjunction/global';
-import { Assert, AssertEqual, IntegrationCheckRegistry, LoadClientConfig, SkipCheck } from '@memberjunction/testing-integration';
+import { Assert, AssertEqual, IntegrationCheckRegistry, LoadClientConfig, PreflightMJAPI, SkipCheck } from '@memberjunction/testing-integration';
 import type { NamedCheck, IntegrationCheckContext, FlsClientFixture } from '@memberjunction/testing-integration';
 import {
     SEEDED_FLS_ENTITY, SEED_FIXTURES_COMMAND,
@@ -120,7 +120,7 @@ async function findUserId(ctx: IntegrationCheckContext, email: string): Promise<
  * up to a minute after it is written. Bounded, so a genuinely unauthorized key still fails.
  */
 export async function BuildUserKeyProviderWithRetry(rawKey: string): Promise<IMetadataProvider> {
-    const deadline = Date.now() + 90_000;
+    const deadline = Date.now() + 180_000;
     for (;;) {
         try {
             return await buildUserKeyProvider(rawKey);
@@ -183,7 +183,19 @@ async function buildUserKeyProvider(rawKey: string): Promise<IMetadataProvider> 
  * above all) see the rows; the process-global provider is untouched.
  */
 export async function BuildSystemKeyProvider(): Promise<IMetadataProvider> {
-    return buildSecondaryProvider(LoadClientConfig().MJAPIKey, undefined);
+    const client = LoadClientConfig();
+    await PreflightMJAPI(client.Url, client.MJAPIKey);
+    const deadline = Date.now() + 180_000;
+    for (;;) {
+        try {
+            return await buildSecondaryProvider(client.MJAPIKey, undefined);
+        } catch (e) {
+            if (Date.now() > deadline) {
+                throw e;
+            }
+            await new Promise(resolve => setTimeout(resolve, 3_000));
+        }
+    }
 }
 
 /** A separate connection authenticated by exactly one key: the system key or a user API key. */
@@ -200,8 +212,11 @@ async function buildSecondaryProvider(systemKey: string | undefined, userKey: st
         userKey
     );
     const ok = await provider.Config(config, undefined, true /* separateConnection */);
-    if (!ok) {
-        throw new Error('secondary GraphQLDataProvider Config() returned false');
+    if (!ok || provider.Entities.length === 0) {
+        const cause = provider.LastMetadataLoadError;
+        throw cause
+            ? new Error(`secondary GraphQLDataProvider Config() loaded no entity metadata: ${cause.message}`, { cause })
+            : new Error('secondary GraphQLDataProvider Config() loaded no entity metadata');
     }
     return provider as unknown as IMetadataProvider;
 }
@@ -279,7 +294,7 @@ async function readerEmailRuleExists(ctx: IntegrationCheckContext): Promise<bool
  * nothing. MJAPI's own save of the entity record schedules a metadata reload, so turning the
  * flag off and on again reconciles from the rows that actually exist.
  */
-async function enableOverWire(ctx: IntegrationCheckContext, entityId: string): Promise<void> {
+export async function EnableOverWire(ctx: IntegrationCheckContext, entityId: string): Promise<void> {
     for (let attempt = 1; ; attempt++) {
         await setFlagOverWire(ctx, entityId, true);
         if (await readerEmailRuleExists(ctx)) {
@@ -482,7 +497,7 @@ export async function SetupFlsClientFixture(ctx: IntegrationCheckContext): Promi
     const multiId = await findUserId(ctx, SEEDED_FLS_MULTI_EMAIL);
 
     try {
-        await enableOverWire(ctx, entity.ID);
+        await EnableOverWire(ctx, entity.ID);
         if (multiId) {
             // Write the denier's Phone rule BEFORE tightenReaderEmail so that when
             // WaitForWirePropagation observes the reader's Email rule enforced on MJAPI,

@@ -18,7 +18,11 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { BaseAgent } from '../base-agent';
-import type { ExecuteAgentParams, AgentSubAgentRequest } from '@memberjunction/ai-core-plus';
+import {
+    SyncAgentLegacyColumnsAndConfiguration,
+    type ExecuteAgentParams,
+    type AgentSubAgentRequest,
+} from '@memberjunction/ai-core-plus';
 import type { MJAIAgentEntityExtended } from '@memberjunction/core-entities';
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
@@ -48,7 +52,7 @@ interface PathComputerBridge {
     ): { downstreamPaths: string[]; upstreamPaths: string[] };
 }
 
-function computePaths(downstream: string | null, upstream: string | null) {
+function computePaths(downstream: string | null, upstream: string | null, configuration?: string | null) {
     const agent = new TestPathAgent();
     const bridge = agent as unknown as PathComputerBridge;
     const params = { agent: { Name: 'ParentAgent' } } as unknown as ExecuteAgentParams;
@@ -57,6 +61,7 @@ function computePaths(downstream: string | null, upstream: string | null) {
         Name: 'ChildAgent',
         PayloadDownstreamPaths: downstream,
         PayloadUpstreamPaths: upstream,
+        ...(configuration !== undefined ? { Configuration: configuration } : {}),
     } as unknown as MJAIAgentEntityExtended;
     const request = { name: 'ChildAgent' } as unknown as AgentSubAgentRequest;
     return bridge.computeUpstreamDownstreamPaths(params, subAgentEntity, request);
@@ -94,5 +99,95 @@ describe('computeUpstreamDownstreamPaths — malformed JSON fails OPEN', () => {
         const { downstreamPaths, upstreamPaths } = computePaths('{{bad', '["analysis.*"]');
         expect(downstreamPaths).toEqual(['*']);
         expect(upstreamPaths).toEqual(['*']);
+    });
+
+    it('still fails open to ["*"] after SyncAgentLegacyColumnsAndConfiguration runs on malformed PayloadDownstreamPaths (IT56/PG9)', () => {
+        const rawMalformed = 'not-valid-json {[';
+        const synced = SyncAgentLegacyColumnsAndConfiguration({
+            IsNewRecord: true,
+            ConfigurationJson: null,
+            ConfigurationDirty: false,
+            LegacyValues: { PayloadDownstreamPaths: rawMalformed },
+            DirtyLegacyFields: new Set(['PayloadDownstreamPaths']),
+        });
+        const { downstreamPaths, upstreamPaths } = computePaths(rawMalformed, null, synced.ConfigurationJson);
+        expect(downstreamPaths).toEqual(['*']);
+        expect(upstreamPaths).toEqual(['*']);
+    });
+
+    it('fails CLOSED on malformed legacy JSON on derived L2/L3 sub-agent templates while preserving valid opposite direction', () => {
+        const agent = new TestPathAgent();
+        const bridge = agent as unknown as PathComputerBridge;
+        const params = { agent: { Name: 'ParentAgent' } } as unknown as ExecuteAgentParams;
+        const derivedSubAgent = {
+            ID: 'derived-l2-subagent-id',
+            BaseAgentID: 'l1-subagent-root-id',
+            Name: 'DerivedChildAgent',
+            PayloadDownstreamPaths: 'not-valid-json {[',
+            PayloadUpstreamPaths: '["analysis.*"]',
+            Configuration: null,
+        } as unknown as MJAIAgentEntityExtended;
+        const request = { name: 'DerivedChildAgent' } as unknown as AgentSubAgentRequest;
+
+        const { downstreamPaths, upstreamPaths } = bridge.computeUpstreamDownstreamPaths(
+            params,
+            derivedSubAgent,
+            request
+        );
+        // Derived sub-agent MUST fail closed on malformed downstream JSON — never widen to ['*']
+        expect(downstreamPaths).toEqual([]);
+        // Valid upstream direction survives independently
+        expect(upstreamPaths).toEqual(['analysis.*']);
+    });
+
+    it('never widens to ["*"] when derived sub-agent has malformed downstream JSON even if L1 ancestor restricted paths', () => {
+        const agent = new TestPathAgent();
+        const bridge = agent as unknown as PathComputerBridge;
+        const params = { agent: { Name: 'ParentAgent' } } as unknown as ExecuteAgentParams;
+        const derivedSubAgent = {
+            ID: 'derived-l2-malformed-override',
+            BaseAgentID: 'l1-restricted-root',
+            Name: 'DerivedMalformedChild',
+            PayloadDownstreamPaths: '{{broken-json',
+            PayloadUpstreamPaths: '["summary.*"]',
+            Configuration: null,
+        } as unknown as MJAIAgentEntityExtended;
+        const request = { name: 'DerivedMalformedChild' } as unknown as AgentSubAgentRequest;
+
+        const { downstreamPaths, upstreamPaths } = bridge.computeUpstreamDownstreamPaths(
+            params,
+            derivedSubAgent,
+            request
+        );
+        expect(downstreamPaths).toEqual([]);
+        expect(upstreamPaths).toEqual(['summary.*']);
+    });
+
+    it('honors valid Configuration.payload overrides on derived L2 sub-agent even when legacy column is unset', () => {
+        const agent = new TestPathAgent();
+        const bridge = agent as unknown as PathComputerBridge;
+        const params = { agent: { Name: 'ParentAgent' } } as unknown as ExecuteAgentParams;
+        const derivedSubAgent = {
+            ID: 'derived-l2-valid-id',
+            BaseAgentID: 'l1-subagent-root-id',
+            Name: 'DerivedValidChild',
+            PayloadDownstreamPaths: '["customer.*"]',
+            PayloadUpstreamPaths: '["summary.*"]',
+            Configuration: JSON.stringify({
+                payload: {
+                    downstreamPaths: ['customer.*'],
+                    upstreamPaths: ['summary.*'],
+                },
+            }),
+        } as unknown as MJAIAgentEntityExtended;
+        const request = { name: 'DerivedValidChild' } as unknown as AgentSubAgentRequest;
+
+        const { downstreamPaths, upstreamPaths } = bridge.computeUpstreamDownstreamPaths(
+            params,
+            derivedSubAgent,
+            request
+        );
+        expect(downstreamPaths).toEqual(['customer.*']);
+        expect(upstreamPaths).toEqual(['summary.*']);
     });
 });

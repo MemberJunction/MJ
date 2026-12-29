@@ -1123,6 +1123,43 @@ describe('ProviderBase Fields-Override Gate — cache MISS projection (hit/miss 
         expect(rowKeys(r2)).toEqual(['Description']);
     });
 
+    it('only builds batch fingerprints for lookups, writes or change subscribers', async () => {
+        const onChange = vi.fn();
+        const subscription: RunViewParams = {
+            EntityName: 'Cacheable', BypassCache: true, ExtraFilter: "Status='Active'", OnDataChanged: onChange,
+        };
+        const key = provider.ComputeRunViewCacheFingerprint(subscription);
+        const fingerprints = vi.spyOn(provider, 'ComputeRunViewCacheFingerprint');
+        const writes = vi.spyOn(cacheManager, 'SetRunViewResult');
+        try {
+            const [wide, bypassed, disabled, count, subscribed] = await provider.RunViews([
+                { EntityName: 'Cacheable', CacheLocal: true, Fields: ['Name'] },
+                { EntityName: 'Cacheable', BypassCache: true },
+                { EntityName: 'Cacheable', CacheLocal: false },
+                { EntityName: 'Cacheable', ResultType: 'count_only' },
+                subscription,
+            ]);
+
+            expect(fingerprints).toHaveBeenCalledTimes(2);
+            expect(writes).toHaveBeenCalledTimes(1);
+            expect(rowKeys(wide)).toEqual(['Name']);
+            expect([bypassed, disabled, count].every(result => result.Success)).toBe(true);
+            expect(cacheManager.ChangeCallbackCount).toBe(1);
+            const removal = {
+                CacheKey: key, Category: 'RunViewCache', Action: 'removed', Timestamp: Date.now(), SourceServerId: 'peer',
+            } as const;
+            cacheManager.DispatchCacheChange(removal);
+            expect(onChange).toHaveBeenCalledWith(removal);
+            subscribed.Unsubscribe?.();
+            cacheManager.DispatchCacheChange(removal);
+            expect(onChange).toHaveBeenCalledTimes(1);
+            expect(cacheManager.ChangeCallbackCount).toBe(0);
+        } finally {
+            writes.mockRestore();
+            fingerprints.mockRestore();
+        }
+    });
+
     it('Batch RunViews with a mixed HIT + MISS keeps per-index alignment (merge + projection agree on ordering)', async () => {
         // Warm the unfiltered-query cache entry
         await provider.RunView({ EntityName: 'Cacheable' });

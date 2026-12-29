@@ -2,20 +2,21 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { RefreshCatalogScope, RunInWarmedCatalogScope, UnpinCatalogObjects, WarmCatalogObject } from './CatalogScope.js';
 import { CompositeKey, DatabaseProviderBase, IMetadataProvider, LogError, LogStatusEx, Metadata, RunView, type UserInfo, TransactionGroupBase, BaseEntity, EntitySaveOptions, EntityDeleteOptions } from '@memberjunction/core';
 import { RunOwnershipLostError, RunOwnershipService, type TerminalRunStatus } from './RunOwnershipService.js';
-import { BaseSingleton, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
-import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
-import type {
-    MJCompanyIntegrationEntity,
-    MJCompanyIntegrationEntityMapEntity,
-    MJCompanyIntegrationFieldMapEntity,
-    MJCompanyIntegrationRunEntity,
-    MJCompanyIntegrationRunDetailEntity,
-    MJCompanyIntegrationRecordMapEntity,
-    MJCompanyIntegrationSyncWatermarkEntity,
-    MJIntegrationEntity,
-    MJIntegrationSourceTypeEntity,
-    MJIntegrationObjectEntity,
-    MJIntegrationObjectFieldEntity,
+import { BaseSingleton, EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { IntegrationEngineBase, type DeclaredDriftField } from '@memberjunction/integration-engine-base';
+import {
+    DeriveIntegrationSchemaName,
+    type MJCompanyIntegrationEntity,
+    type MJCompanyIntegrationEntityMapEntity,
+    type MJCompanyIntegrationFieldMapEntity,
+    type MJCompanyIntegrationRunEntity,
+    type MJCompanyIntegrationRunDetailEntity,
+    type MJCompanyIntegrationRecordMapEntity,
+    type MJCompanyIntegrationSyncWatermarkEntity,
+    type MJIntegrationEntity,
+    type MJIntegrationSourceTypeEntity,
+    type MJIntegrationObjectEntity,
+    type MJIntegrationObjectFieldEntity,
 } from '@memberjunction/core-entities';
 import type {
     ICompanyIntegrationEntityMap,
@@ -27,6 +28,8 @@ import type {
     ExternalRecord,
     SyncTriggerType,
     SyncProgress,
+    SyncProgressPhase,
+    MapProgressSummary,
     OnProgressCallback,
     OnNotificationCallback,
     SyncNotification,
@@ -37,18 +40,23 @@ import type {
     SchemaPromotionResult,
     PostSyncSchemaPromotionCallback,
 } from './types.js';
-import { ClassifyError, IsRetryableError } from './types.js';
-import { WithRetry } from './RetryRunner.js';
+import { ClassifyError, IsRetryableError, RecordWriteError } from './types.js';
+import { SyncProgressAggregator, type PriorMapSeed } from './SyncProgressAggregator.js';
+import { WithRetry } from '@memberjunction/network-utils';
 import { DecideKeylessRefusal, DescribeKeylessRefusal, MissingKeyFieldNames, type KeyFieldLike } from './KeylessRecordGuard.js';
 import { WithTimeout, OperationTimeoutError, DEFAULT_OPERATION_TIMEOUTS } from './BaseIntegrationConnector.js';
 import { ConnectorFactory } from './ConnectorFactory.js';
+import { ConnectorRunRecorder, HTTPStatusFromError, type ConnectorObjectOutcome } from './ConnectorRunRecorder.js';
+import { BaseRESTIntegrationConnector } from './BaseRESTIntegrationConnector.js';
+import { ResolveConnectorVersion, ResolvePackageVersion } from './ConnectorVersion.js';
 import { FieldMappingEngine } from './FieldMappingEngine.js';
+import { CollectUnmergedAttributes, ComputeThreeWayFieldMerge, CreateMJFieldReader, ValuesEqual, type ThreeWayFieldMapping } from './ThreeWayMerge.js';
 import { MatchEngine } from './MatchEngine.js';
 import { WatermarkService } from './WatermarkService.js';
 import { SyncLogger } from './SyncLogger.js';
 import { ReadResourcePressure, EvaluatePressure } from './ResourcePressure.js';
 import { RunMemoryControl } from './RunMemoryControl.js';
-import { CONTENT_HASH_COLUMN, ComputeContentHash } from './ContentHash.js';
+import { CONTENT_HASH_COLUMN, INSTANCE_CODE_COLUMN, ComputeContentHash } from './ContentHash.js';
 import { RecordMapBatch } from './RecordMapBatch.js';
 import { BuildContentHashPrefetchFilter, QuoteTextLiteral } from './prefetchFilter.js';
 import { SerializeKeyValue } from './KeySerialization.js';
@@ -57,13 +65,15 @@ import { DetachString } from './DetachString.js';
 import { ComputeExcludedSourceNames } from './SyncDirectives.js';
 import { DescribeUnbindableFieldMaps, FindUnbindableFieldMaps } from './FieldMapValidation.js';
 import { PartitionRecords, PartitionRollupHash, DiffPartitions, PartitionKeyForIdentity } from './HashDiff.js';
-import { RateLimiter } from './RateLimiter.js';
+import { RateLimiter } from '@memberjunction/network-utils';
 import { AdaptiveConcurrencyController, RunAdaptive } from './AdaptiveConcurrency.js';
 import { mostRecentWinner, type RecencyWinner } from './ConflictRecency.js';
 import { IntegrationProgressEmitter } from '@memberjunction/integration-progress-artifacts';
 import type { BaseIntegrationConnector, FetchContext, FetchBatchResult } from './BaseIntegrationConnector.js';
 import { CollapseDuplicateIdentities } from './BatchIdentity.js';
 import { ApplyRecordFilter, ParseRecordFilter, type RecordFilterCondition } from './RecordFilter.js';
+import { HasPullEligibleFieldMaps, SelectPushFieldMappings } from './FieldMapEligibility.js';
+import { CollectRequestedSourceFields } from './RequestedSourceFields.js';
 import {
     ApplyResolvedReferences, DescribeUnresolvedReference, LoadReferenceLookups, ParseReferenceFields,
     type ReferenceField,
@@ -88,6 +98,8 @@ interface EngineRunContext {
     abortController: AbortController;
     /** Monotonic local progress snapshot, persisted (throttled) to the run row's ProgressJSON. */
     progressSnapshot: SyncProgressSnapshot;
+    /** Per-map, phase-aware live accumulator that derives progressSnapshot. */
+    progressAggregator: SyncProgressAggregator;
     /** True once a cooperative cancel (CancelRequestedAt) has been observed. */
     cancelRequested: boolean;
     /** True once a boundary/heartbeat discovered the lease was reclaimed — writes must stop. */
@@ -178,18 +190,32 @@ const FULL_PUSH_MAX_RECORDS = (() => {
 export class SchemaNotGeneratedError extends Error {
     public readonly EntityName: string;
     public readonly StoredProcedureName: string;
+    /**
+     * `Missing` — the CRUD routine does not exist (CodeGen never ran for this entity).
+     * `Stale` — it exists but its signature no longer matches the entity's fields (columns were
+     * added or removed after the last CodeGen), so every write fails the same way (#4433).
+     */
+    public readonly Reason: SchemaNotGeneratedReason;
 
-    constructor(entityName: string, storedProcedureName: string) {
+    constructor(entityName: string, storedProcedureName: string, reason: SchemaNotGeneratedReason = 'Missing') {
         super(
-            `Schema not generated for entity '${entityName}': stored procedure ` +
-            `'${storedProcedureName}' does not exist in the database. ` +
-            `Run CodeGen for this entity to create the destination tables/views/procs, then re-sync.`
+            reason === 'Stale'
+                ? `Schema out of date for entity '${entityName}': the signature of stored procedure ` +
+                  `'${storedProcedureName}' does not match the entity's fields. ` +
+                  `Run CodeGen for this entity to regenerate its procedures, then re-sync.`
+                : `Schema not generated for entity '${entityName}': stored procedure ` +
+                  `'${storedProcedureName}' does not exist in the database. ` +
+                  `Run CodeGen for this entity to create the destination tables/views/procs, then re-sync.`
         );
         this.name = 'SchemaNotGeneratedError';
         this.EntityName = entityName;
         this.StoredProcedureName = storedProcedureName;
+        this.Reason = reason;
     }
 }
+
+/** Why a destination entity's CRUD routines cannot be used — see {@link SchemaNotGeneratedError.Reason}. */
+export type SchemaNotGeneratedReason = 'Missing' | 'Stale';
 
 /**
  * Thrown by a connector when the vendor says THIS account cannot serve an object it nonetheless
@@ -279,17 +305,6 @@ const INTEGER_SQL_BOUNDS: Record<string, { min: number; max: number }> = {
 };
 
 /**
- * Returns a SchemaNotGeneratedError if the given Save() failure message matches the
- * "CRUD routine doesn't exist yet" pattern for either dialect, otherwise null. When
- * CodeGen hasn't created the spCreate/spUpdate/spDelete for an entity, BaseEntity.Save()
- * returns false and the routine-not-found error lands in LatestResult.CompleteMessage:
- *   - SQL Server: `Could not find stored procedure '<schema>.<name>'`
- *   - PostgreSQL: `function <schema>.<name>(<args>) does not exist` (SQLSTATE 42883)
- * The PG form is what a connector entity in a custom schema hits before its CRUD
- * functions are generated, so it must be classified too (else the run produces
- * per-record errors instead of one fail-fast SchemaNotGeneratedError).
- */
-/**
  * The one primary-key shape a TransactionGroup cannot carry: a SINGLE auto-increment column.
  *
  * An enrolled `Save()` returns true immediately and the row lands at `Submit()`, so the caller
@@ -308,9 +323,28 @@ function IsIdentityOnlyPrimaryKey(primaryKeys: ReadonlyArray<{ AutoIncrement?: b
     return pks.length === 1 && pks[0]?.AutoIncrement === true;
 }
 
-function detectSchemaNotGenerated(entityName: string, errorMessage: string): SchemaNotGeneratedError | null {
+/**
+ * Returns a SchemaNotGeneratedError if the given Save() failure message shows the entity's CRUD
+ * routine is missing or stale for either dialect, otherwise null. When CodeGen hasn't created the
+ * spCreate/spUpdate/spDelete for an entity, BaseEntity.Save() returns false and the
+ * routine-not-found error lands in LatestResult.CompleteMessage:
+ *   - SQL Server: `Could not find stored procedure '<schema>.<name>'`
+ *   - PostgreSQL: `function <schema>.<name>(<args>) does not exist` (SQLSTATE 42883)
+ * The PG form is what a connector entity in a custom schema hits before its CRUD
+ * functions are generated, so it must be classified too (else the run produces
+ * per-record errors instead of one fail-fast SchemaNotGeneratedError).
+ *
+ * A STALE routine (#4433) — one generated before columns were added to or removed from the entity —
+ * fails every write identically too, so it is classified the same way (Reason 'Stale'):
+ *   - SQL Server: `Procedure or function '<name>' has too many arguments specified`
+ *   - SQL Server: `Procedure or function '<name>' expects parameter '@x', which was not supplied`
+ *   - PostgreSQL: a wrong-arity call already surfaces as `function ... does not exist` above.
+ */
+export function DetectSchemaNotGenerated(entityName: string, errorMessage: string): SchemaNotGeneratedError | null {
     const sqlServer = errorMessage.match(/Could not find stored procedure '([^']+)'/i);
     if (sqlServer) return new SchemaNotGeneratedError(entityName, sqlServer[1]);
+    const staleArity = errorMessage.match(/Procedure or function '([^']+)' (?:has too many arguments specified|expects parameter '[^']+', which was not supplied)/i);
+    if (staleArity) return new SchemaNotGeneratedError(entityName, staleArity[1], 'Stale');
     const postgres = errorMessage.match(/function\s+([^(\s]+)\s*\([^)]*\)\s+does not exist/i);
     if (postgres) return new SchemaNotGeneratedError(entityName, postgres[1]);
     return null;
@@ -333,6 +367,143 @@ function detectSchemaNotGenerated(entityName: string, errorMessage: string): Sch
  */
 export function PositiveInt(v: unknown): number | undefined {
     return typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : undefined;
+}
+
+/** A record-map row as the sweep and full push read it. */
+interface RecordMapRow {
+    ID: string;
+    EntityRecordID: string;
+    ExternalSystemRecordID: string;
+    /** 'Created' when the sync inserted the MJ row, 'Adopted' when it matched one that already existed (#3528). */
+    Origin?: string | null;
+}
+
+/** How a record map came to point at its MJ row (#3528). */
+export type RecordMapOrigin = 'Created' | 'Adopted';
+
+/** Engine-side keys read from an entity map's Configuration JSON. */
+interface EntityMapEngineConfig {
+    partitionReconcile?: boolean;
+    partitionCount?: number;
+    /** #5202 — source field whose value marks a record deleted. */
+    sourceDeleteField?: string;
+    /** #5202 — the value of {@link sourceDeleteField} that means deleted (compared as a trimmed string). */
+    sourceDeleteValue?: string | number | boolean;
+}
+
+/** The integration tombstone columns; an entity with neither cannot be archived (#3528). */
+export const TOMBSTONE_COLUMNS: ReadonlyArray<string> = ['__mj_integration_IsTombstoned', '__mj_integration_SyncStatus'];
+
+/** Marks a source-deleted record in a partition rollup. The reserved prefix keeps it apart from any mapped column. */
+const SOURCE_DELETED_HASH_KEY = '__mj_integration_SourceDeleted';
+
+/**
+ * Starts every stored partition rollup of a map with a source delete flag. Rollups saved before they covered
+ * deletion lack it, so they match nothing and each partition is applied once more. Compared as they are, one
+ * holding a deleted record would equal that record's live rollup, and its revival would be skipped.
+ */
+const DELETE_AWARE_ROLLUP_PREFIX = 'delete-aware-v1:';
+
+/** True when an entity has at least one integration tombstone column, so SoftDelete can actually archive it. */
+export function CanArchive(fields: ReadonlyArray<{ Name: string }> | undefined): boolean {
+    return (fields ?? []).some(f => TOMBSTONE_COLUMNS.includes(f.Name));
+}
+
+/** Default safety cap on pages fetched per object per run; Configuration `maxBatchesPerMap` overrides it. */
+export const DEFAULT_MAX_BATCHES_PER_MAP = 5000;
+
+/** Operator message for an object that hit the per-run page cap (#4823). Names the two settings that fix it. */
+export function BuildBatchCapMessage(objectName: string, cap: number, batchSize: number): string {
+    return `Safety limit reached: ${cap} batches of ${batchSize} for '${objectName}'. The object was not fully ` +
+        `fetched, so the run is marked failed; the watermark advances only past the batches that finished. Raise 'batchSize' or 'maxBatchesPerMap' ` +
+        `in this connection's Configuration if the object really holds more than ${cap * batchSize} rows.`;
+}
+
+/**
+ * A run failed when any record errored OR any Critical error was recorded. The second half matters
+ * for errors that stop a whole object without failing a record — a missing or stale CRUD routine
+ * (#4433), or the page cap (#4823) — which previously let the run end `Success`.
+ */
+export function RunFailed(result: Pick<SyncResult, 'RecordsErrored' | 'Errors'>): boolean {
+    return result.RecordsErrored > 0 || result.Errors.some(e => e.Severity === 'Critical');
+}
+
+interface ParsedIsoWatermark {
+    Ms: number;
+    FracPart: string | undefined;
+    Sign: string | undefined;
+    OffH: string | undefined;
+    OffColon: string | undefined;
+    OffM: string | undefined;
+}
+
+/**
+ * Parses an ISO-8601 date-time watermark in linear time, interpreting zoneless values as UTC.
+ * Returns null for non-ISO values, date-only strings, or invalid timestamps.
+ */
+function parseIsoWatermark(watermark: string): ParsedIsoWatermark | null {
+    const trimmed = watermark.trim();
+    const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2}(\.\d+)?) ?(Z|([+-])(\d{2})(:?)(\d{2}))?$/i.exec(trimmed);
+    if (!m) return null;
+
+    const [, datePart, timePart, fracPart, zone, sign, offH, offColon, offM] = m;
+    const normalized = zone ? `${datePart}T${timePart}${zone}` : `${datePart}T${timePart}Z`;
+    const ms = Date.parse(normalized);
+    if (Number.isNaN(ms)) return null;
+
+    return { Ms: ms, FracPart: fracPart, Sign: sign, OffH: offH, OffColon: offColon, OffM: offM };
+}
+
+/**
+ * Moves an ISO timestamp watermark back by `seconds` (#3085). An unparseable value is returned unchanged:
+ * the overlap is an optimisation for late commits, never a reason to fail or widen to a full fetch.
+ */
+export function SubtractWatermarkSeconds(watermark: string, seconds: number): string {
+    // A zoneless ISO date-time means UTC, as in the external-data-source connectors (ParseIso8601AsUtc):
+    // Date.parse would read it as server-local time and move the filter by the server's offset.
+    const parsed = parseIsoWatermark(watermark);
+    const ms = parsed ? parsed.Ms : Date.parse(watermark);
+    if (Number.isNaN(ms)) return watermark;
+    return new Date(ms - seconds * 1000).toISOString();
+}
+
+/** Maximum lead above current time tolerated as normal clock skew before clamping a pull watermark. */
+export const DEFAULT_FUTURE_WATERMARK_TOLERANCE_MS = 5 * 60 * 1000;
+
+export interface ClampFutureWatermarkResult {
+    Value: string;
+    Clamped: boolean;
+    LeadMs: number;
+}
+
+/**
+ * Clamps an ISO-8601 date-time watermark to `ceilingMs` when it exceeds `referenceNowMs + toleranceMs`.
+ * Preserves an explicit numeric UTC offset (`±HH:MM` or `±HHMM`) when present; leaves non-timestamps,
+ * date-only strings, and values within tolerance unchanged.
+ */
+export function ClampFutureWatermark(
+    watermark: string,
+    ceilingMs: number,
+    toleranceMs: number = DEFAULT_FUTURE_WATERMARK_TOLERANCE_MS,
+    referenceNowMs: number = ceilingMs,
+): ClampFutureWatermarkResult {
+    if (!Number.isFinite(ceilingMs) || !Number.isFinite(toleranceMs) || !Number.isFinite(referenceNowMs)) {
+        return { Value: watermark, Clamped: false, LeadMs: 0 };
+    }
+    const parsed = parseIsoWatermark(watermark);
+    if (!parsed) return { Value: watermark, Clamped: false, LeadMs: 0 };
+
+    const leadMs = parsed.Ms - referenceNowMs;
+    if (leadMs <= toleranceMs) return { Value: watermark, Clamped: false, LeadMs: 0 };
+
+    if (parsed.Sign && parsed.OffH && parsed.OffM) {
+        const offsetMinutes = (parsed.Sign === '-' ? -1 : 1) * (parseInt(parsed.OffH, 10) * 60 + parseInt(parsed.OffM, 10));
+        const shifted = new Date(ceilingMs + offsetMinutes * 60 * 1000);
+        const iso = shifted.toISOString();
+        const body = parsed.FracPart ? iso.slice(0, 23) : iso.slice(0, 19);
+        return { Value: `${body}${parsed.Sign}${parsed.OffH}${parsed.OffColon}${parsed.OffM}`, Clamped: true, LeadMs: leadMs };
+    }
+    return { Value: new Date(ceilingMs).toISOString(), Clamped: true, LeadMs: leadMs };
 }
 
 /**
@@ -610,6 +781,34 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
      * drivers skip with a logged reason. Keyed lowercase like activeSyncs.
      */
     private static readonly maintenanceLocks = new Map<string, { Reason: string; AcquiredAt: Date }>();
+    /** Schema-level maintenance locks to prevent concurrent DDL/evolution/sync across connections sharing a schema. */
+    private static readonly schemaMaintenanceLocks = new Map<string, { Reason: string; AcquiredAt: Date }>();
+
+    /**
+     * Acquires a schema-level maintenance lock. Returns false if another maintenance operation
+     * already holds a lock on the same schema.
+     */
+    public static AcquireSchemaMaintenanceLock(schemaName: string, reason: string): boolean {
+        const key = schemaName.trim().toLowerCase();
+        if (!key) return false;
+        if (IntegrationEngine.schemaMaintenanceLocks.has(key)) return false;
+        IntegrationEngine.schemaMaintenanceLocks.set(key, { Reason: reason, AcquiredAt: new Date() });
+        return true;
+    }
+
+    /** Releases a schema-level maintenance lock (idempotent). */
+    public static ReleaseSchemaMaintenanceLock(schemaName: string): void {
+        const key = schemaName.trim().toLowerCase();
+        if (!key) return;
+        IntegrationEngine.schemaMaintenanceLocks.delete(key);
+    }
+
+    /** Current schema-level maintenance lock, or undefined when none is held. */
+    public static GetSchemaMaintenanceLock(schemaName: string): { Reason: string; AcquiredAt: Date } | undefined {
+        const key = schemaName.trim().toLowerCase();
+        if (!key) return undefined;
+        return IntegrationEngine.schemaMaintenanceLocks.get(key);
+    }
 
     /**
      * Acquires the maintenance lock for a CompanyIntegration. Returns false (does NOT wait) when
@@ -788,11 +987,18 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // Server-side providers are DatabaseProviderBase (which implements IRunViewProvider);
         // same narrowing the engine uses for the ownership sprocs.
         const rv = new RunView(provider as DatabaseProviderBase | undefined);
-        const result = await rv.RunView<{ ID: string; ProgressJSON: string | null; LeaseExpiresAt: string | Date | null; StartedAt: string | Date }>({
+        const result = await rv.RunView<{
+            ID: string;
+            Status?: string;
+            ProgressJSON: string | null;
+            LeaseExpiresAt: string | Date | null;
+            StartedAt: string | Date;
+            ConfigData?: string | null;
+        }>({
             EntityName: 'MJ: Company Integration Runs',
             ExtraFilter: `CompanyIntegrationID='${companyIntegrationID.replace(/'/g, "''")}' AND Status IN ('In Progress','Queued')`,
             OrderBy: 'StartedAt DESC',
-            Fields: ['ID', 'ProgressJSON', 'LeaseExpiresAt', 'StartedAt'],
+            Fields: ['ID', 'Status', 'ProgressJSON', 'LeaseExpiresAt', 'StartedAt', 'ConfigData'],
             MaxRows: 1,
             SkipTotalRowCount: true,
             ResultType: 'simple',
@@ -803,18 +1009,47 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // ProgressJSON column at all, and RunView drops the unknown field silently rather than
         // failing. Fall back to this process's own snapshot.
         if (!row) return IntegrationEngine.liveProgress.get(companyIntegrationID.toLowerCase());
-        if (row.LeaseExpiresAt != null && new Date(row.LeaseExpiresAt).getTime() < Date.now()) {
+        if (row.Status !== 'Queued' && row.LeaseExpiresAt != null && new Date(row.LeaseExpiresAt).getTime() < Date.now()) {
             return undefined; // owner's lease lapsed — not live progress
         }
         if (!row.ProgressJSON) {
             const local = IntegrationEngine.liveProgress.get(companyIntegrationID.toLowerCase());
-            // The row is readable even when the column is not, so the id is known here even on a
-            // tenant whose snapshot came from this process rather than the database.
-            return local ? { ...local, RunID: local.RunID ?? row.ID } : undefined;
+            if (local) {
+                return { ...local, RunID: local.RunID ?? row.ID };
+            }
+            if (row.Status === 'Queued') {
+                let triggerType = 'Scheduled';
+                try {
+                    const cfg = JSON.parse(row.ConfigData ?? '{}') as { triggerType?: string };
+                    if (cfg.triggerType) triggerType = cfg.triggerType;
+                } catch { /* default triggerType */ }
+                return {
+                    StartedAt: row.StartedAt ? new Date(row.StartedAt) : new Date(),
+                    CurrentEntity: 'Queued',
+                    EntityMapsTotal: 0,
+                    EntityMapsCompleted: 0,
+                    RecordsProcessed: 0,
+                    RecordsCreated: 0,
+                    RecordsUpdated: 0,
+                    RecordsDeleted: 0,
+                    RecordsErrored: 0,
+                    RecordsSkipped: 0,
+                    TriggerType: triggerType,
+                    RunID: row.ID,
+                    Status: 'Queued',
+                };
+            }
+            return undefined;
         }
         try {
             const snapshot = JSON.parse(row.ProgressJSON) as SyncProgressSnapshot & { StartedAt: string | Date };
-            return { ...snapshot, StartedAt: new Date(snapshot.StartedAt), RunID: snapshot.RunID ?? row.ID };
+            const status = snapshot.Status ?? (row.Status === 'Queued' ? 'Queued' : 'In Progress');
+            return {
+                ...snapshot,
+                StartedAt: new Date(snapshot.StartedAt),
+                RunID: snapshot.RunID ?? row.ID,
+                Status: status,
+            };
         } catch {
             return undefined; // corrupt snapshot — treat as no progress rather than throwing at a poller
         }
@@ -894,10 +1129,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     }
 
     /**
-     * U3 — pure, MONOTONIC progress fold: applies one per-map progress event to the live
-     * snapshot as a high-water mark. Under syncConcurrency > 1 events arrive out of order,
-     * so counters only ever ratchet UP — a progress bar must never go backwards. Totals are
-     * assigned (they're authoritative per event); completed/processed take max().
+     * @deprecated Superseded by {@link SyncProgressAggregator} for live per-map progress tracking.
+     * Retained for backward compatibility with existing callers and tests.
      */
     public static RatchetProgressSnapshot(entry: SyncProgressSnapshot, progress: SyncProgress): void {
         entry.EntityMapsTotal = progress.TotalEntityMaps;
@@ -1038,14 +1271,34 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             }, contextUser);
 
             const completedMapIDs = new Set<string>();
+            const detailProcessedByMapID = new Map<string, number>();
             if (detailsResult.Success) {
                 for (const d of detailsResult.Results) {
                     if (!d.IsSuccess) continue; // completed-with-errors → re-attempt on resume
-                    const m = /^EntityMap:([0-9a-fA-F-]+)\|/.exec(d.RecordID ?? '');
+                    const m = /^EntityMap:([0-9a-fA-F-]+)\|(?:Processed:(\d+))?/.exec(d.RecordID ?? '');
                     // Parse-miss falls open (map treated as not-completed → re-runs): at worst a
                     // redundant idempotent re-sync, never a silent skip.
-                    if (m) completedMapIDs.add(m[1].toLowerCase());
+                    if (m) {
+                        const mapId = m[1].toLowerCase();
+                        completedMapIDs.add(mapId);
+                        const detailCount = m[2] ? Number(m[2]) : 0;
+                        detailProcessedByMapID.set(mapId, Math.max(detailProcessedByMapID.get(mapId) ?? 0, detailCount));
+                    }
                 }
+            }
+
+            // Recover exact per-map counts from pre-crash ProgressJSON ONLY for completed maps,
+            // so interrupted maps about to re-run are never double-counted.
+            const priorMapsFromJSON = new Map<string, MapProgressSummary>();
+            if (run.ProgressJSON) {
+                try {
+                    const parsed = JSON.parse(run.ProgressJSON) as Partial<SyncProgressSnapshot>;
+                    for (const mp of parsed.Maps ?? []) {
+                        if (mp?.EntityMapID) {
+                            priorMapsFromJSON.set(mp.EntityMapID.toLowerCase(), mp);
+                        }
+                    }
+                } catch { /* ignore unparseable pre-crash ProgressJSON */ }
             }
 
             console.log(
@@ -1074,56 +1327,135 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
 
             // Load config and filter to only remaining entity maps (by map ID)
             const config = await this.loadRunConfiguration(companyIntegrationID, contextUser, resumeOptions);
+            const totalMapCount = config.entityMaps.length;
+            const mapNameByID = new Map(
+                config.entityMaps.map(em => [em.ID.toLowerCase(), em.ExternalObjectName ?? em.Entity ?? ''])
+            );
+            const priorSeeds: PriorMapSeed[] = [];
+            for (const mapId of completedMapIDs) {
+                const fromJSON = priorMapsFromJSON.get(mapId);
+                const detailProcessed = detailProcessedByMapID.get(mapId) ?? 0;
+                if (fromJSON) {
+                    priorSeeds.push({
+                        entityMapID: fromJSON.EntityMapID,
+                        entityName: fromJSON.EntityName || mapNameByID.get(mapId) || '',
+                        processed: Math.max(fromJSON.Processed ?? 0, detailProcessed),
+                        created: fromJSON.Created ?? 0,
+                        updated: fromJSON.Updated ?? 0,
+                        deleted: fromJSON.Deleted ?? 0,
+                        skipped: fromJSON.Skipped ?? 0,
+                        errored: fromJSON.Errored ?? 0,
+                    });
+                } else {
+                    priorSeeds.push({
+                        entityMapID: mapId,
+                        entityName: mapNameByID.get(mapId) ?? '',
+                        processed: detailProcessed,
+                        created: 0,
+                        updated: 0,
+                        deleted: 0,
+                        skipped: 0,
+                        errored: 0,
+                    });
+                }
+            }
+
             const remainingMaps = config.entityMaps.filter(
                 em => !completedMapIDs.has(em.ID.toLowerCase())
             );
 
             if (remainingMaps.length === 0) {
                 console.log(`[IntegrationEngine] All entity maps completed for run ${runID.substring(0, 8)}, marking as Success`);
+                const completedAggregator = new SyncProgressAggregator(totalMapCount, priorSeeds);
+                const completedSnapshot: SyncProgressSnapshot = {
+                    StartedAt: run.StartedAt ? new Date(run.StartedAt) : new Date(),
+                    CurrentEntity: '',
+                    EntityMapsTotal: totalMapCount,
+                    EntityMapsCompleted: totalMapCount,
+                    RecordsProcessed: 0,
+                    RecordsCreated: 0,
+                    RecordsUpdated: 0,
+                    RecordsDeleted: 0,
+                    RecordsErrored: 0,
+                    RecordsSkipped: 0,
+                    TriggerType: resumeTriggerType,
+                    RunID: runID,
+                    Status: 'In Progress',
+                };
+                completedAggregator.WriteInto(completedSnapshot);
                 run.EndedAt = new Date();
                 run.Status = 'Success';
-                ownership.SyncEntityOwnershipFields(run); // full-row save must not clobber the live claim
+                run.TotalRecords = completedSnapshot.RecordsProcessed;
+                ownership.SyncEntityOwnershipFields(run, JSON.stringify(completedSnapshot));
                 await run.Save();
                 await ownership.Release('Success');
                 return;
             }
 
-            console.log(`[IntegrationEngine] Resuming ${remainingMaps.length} remaining entity maps (of ${config.entityMaps.length} total)`);
+            console.log(`[IntegrationEngine] Resuming ${remainingMaps.length} remaining entity maps (of ${totalMapCount} total)`);
 
             // Replace entityMaps with only the remaining ones
             config.entityMaps = remainingMaps;
 
-            // Execute remaining maps inside a per-run context: the resume gets its own provider
-            // binding, abort controller, and ownership — identical to a fresh RunSync — so the
-            // heartbeat renews the lease, the batch boundaries fence-check, and FinalizeRun
-            // syncs ownership fields + releases, all through the SAME code paths.
+            const resumeStartedAt = run.StartedAt ? new Date(run.StartedAt) : new Date();
             const abortController = new AbortController();
+            const progressAggregator = new SyncProgressAggregator(totalMapCount, priorSeeds);
             const progressSnapshot: SyncProgressSnapshot = {
-                StartedAt: new Date(),
+                StartedAt: resumeStartedAt,
                 CurrentEntity: '',
-                EntityMapsTotal: remainingMaps.length,
-                EntityMapsCompleted: 0,
+                EntityMapsTotal: totalMapCount,
+                EntityMapsCompleted: priorSeeds.length,
                 RecordsProcessed: 0,
                 RecordsCreated: 0,
                 RecordsUpdated: 0,
+                RecordsDeleted: 0,
                 RecordsErrored: 0,
                 RecordsSkipped: 0,
-                // The run's OWN trigger type, recovered above — not a hardcoded 'Scheduled'. This is
-                // what IntegrationGetSyncProgress reports back ("Sync in progress (Manual)"), so a
-                // hardcoded value mislabels every adopted run.
                 TriggerType: resumeTriggerType,
+                RunID: runID,
+                Status: 'In Progress',
             };
-            // Same reason as the main path: without this a resumed run reports no progress at all
-            // on any tenant whose run row has no ProgressJSON column.
+            progressAggregator.WriteInto(progressSnapshot);
             IntegrationEngine.liveProgress.set(lockKey, progressSnapshot);
             const runCtx: EngineRunContext = {
                 provider: prov,
                 ownership,
                 abortController,
                 progressSnapshot,
+                progressAggregator,
                 cancelRequested: false,
                 ownershipLost: false,
             };
+
+            const wrappedProgress: OnProgressCallback = (progress) => {
+                this.applyRunProgress(runCtx, progress, progress.MapStarted === true || progress.MapCompleted === true);
+            };
+
+            const logger = new SyncLogger({ CiId: companyIntegrationID, Integration: config.companyIntegration.Integration ?? null });
+            logger.attachRunId(runID);
+            this.startRunRecorder(config, resumeTriggerType);
+            const progressEmitter = this.createSyncProgressEmitter(
+                runID,
+                companyIntegrationID,
+                config,
+                resumeTriggerType,
+                resumeOptions,
+                resumeStartedAt.getTime()
+            );
+            if (progressEmitter) {
+                logger.attachEmitter(progressEmitter);
+                try { progressEmitter.runStart('Sync run resumed'); } catch { /* best-effort */ }
+            }
+            logger.emit('sync.run.start', {
+                triggerType: resumeTriggerType,
+                resumed: true,
+                priorCompletedMaps: priorSeeds.length,
+                remainingMaps: remainingMaps.length,
+                totalMaps: totalMapCount,
+                fullSync: resumeOptions?.FullSync ?? false,
+            });
+
+            void ownership.WriteProgress(JSON.stringify(progressSnapshot), 0, true);
             ownership.StartHeartbeat({
                 onLost: () => { runCtx.ownershipLost = true; abortController.abort(); },
                 onCancelRequested: () => { runCtx.cancelRequested = true; abortController.abort(); },
@@ -1131,10 +1463,45 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             });
 
             const result = await IntegrationEngine.runContext.run(runCtx, async () => {
-                const r = await this.executeEntityMaps(config, run, contextUser, undefined, abortController.signal);
-                r.RunID = runID;
-                await this.finalizeRun(run, r, contextUser);
-                return r;
+                try {
+                    const r = await this.executeEntityMaps(config, run, contextUser, wrappedProgress, abortController.signal, logger);
+                    const priorTotals = progressAggregator.GetPriorTotals();
+                    r.RecordsProcessed += priorTotals.processed;
+                    r.RecordsCreated += priorTotals.created;
+                    r.RecordsUpdated += priorTotals.updated;
+                    r.RecordsDeleted += priorTotals.deleted;
+                    r.RecordsSkipped += priorTotals.skipped;
+                    r.RecordsErrored += priorTotals.errored;
+                    r.Analytics = config.recorder?.BuildSummary();
+                    r.RunID = runID;
+                    r.Duration = Date.now() - resumeStartedAt.getTime();
+                    if (r.RecordsErrored > 0 && !r.ErrorMessage) {
+                        r.ErrorMessage = `Sync completed with ${r.RecordsErrored} error(s)`;
+                    }
+                    await this.finalizeRun(run, r, contextUser, undefined, abortController.signal.aborted);
+                    logger.FlushWarningRollups();
+                    logger.emit('sync.run.complete', {
+                        success: r.Success && r.RecordsErrored === 0,
+                        resumed: true,
+                        durationMs: r.Duration,
+                        recordsProcessed: r.RecordsProcessed,
+                        recordsCreated: r.RecordsCreated,
+                        recordsUpdated: r.RecordsUpdated,
+                        recordsDeleted: r.RecordsDeleted,
+                        recordsSkipped: r.RecordsSkipped,
+                        recordsErrored: r.RecordsErrored,
+                        errorCount: r.Errors?.length ?? 0,
+                    });
+                    const completionMessage = BuildRunCompletionMessage(r.IncompleteObjects ?? [], r.ErrorMessage, abortController.signal.aborted);
+                    await this.finalizeSyncProgress(progressEmitter, abortController.signal.aborted ? 'cancelled' : 'completed', completionMessage);
+                    return r;
+                } catch (resumeExecErr) {
+                    const msg = resumeExecErr instanceof Error ? resumeExecErr.message : String(resumeExecErr);
+                    logger.FlushWarningRollups();
+                    logger.emit('sync.run.fail', { error: msg, resumed: true, durationMs: Date.now() - resumeStartedAt.getTime() });
+                    await this.finalizeSyncProgress(progressEmitter, 'failed', msg);
+                    throw resumeExecErr;
+                }
             });
             resumeResult = result;
 
@@ -1153,10 +1520,13 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 console.warn(`[IntegrationEngine] Resume of run ${runID.substring(0, 8)} lost ownership — leaving the run row to its new owner`);
             } else {
                 // Mark as failed so it doesn't get picked up again
+                const latestSnap = IntegrationEngine.liveProgress.get(lockKey);
+                await ownership.FlushProgress();
+                ownership.StopHeartbeat();
                 run.EndedAt = new Date();
                 run.Status = 'Failed';
                 run.ErrorLog = JSON.stringify([{ ErrorMessage: `Resume failed: ${errMsg}` }]);
-                ownership.SyncEntityOwnershipFields(run);
+                ownership.SyncEntityOwnershipFields(run, latestSnap ? JSON.stringify(latestSnap) : undefined);
                 await run.Save();
                 try { await ownership.Release('Failed'); } catch { /* lease will simply expire */ }
             }
@@ -1234,6 +1604,21 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         run.Status = 'Queued';
         run.TotalRecords = 0;
         run.ConfigData = JSON.stringify({ triggerType, options: options ?? null });
+        const queuedSnapshot: SyncProgressSnapshot = {
+            StartedAt: run.StartedAt,
+            CurrentEntity: 'Queued',
+            EntityMapsTotal: 0,
+            EntityMapsCompleted: 0,
+            RecordsProcessed: 0,
+            RecordsCreated: 0,
+            RecordsUpdated: 0,
+            RecordsDeleted: 0,
+            RecordsErrored: 0,
+            RecordsSkipped: 0,
+            TriggerType: triggerType,
+            Status: 'Queued',
+        };
+        run.ProgressJSON = JSON.stringify(queuedSnapshot);
         if (options?.ScheduledJobRunID) {
             run.Set('ScheduledJobRunID', options.ScheduledJobRunID);
         }
@@ -1350,6 +1735,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // signals — never a cross-process source of truth), and a local progress snapshot
         // that the ownership service persists to ProgressJSON on the run row.
         const abortController = new AbortController();
+        const progressAggregator = new SyncProgressAggregator(0);
         const progressSnapshot: SyncProgressSnapshot = {
             StartedAt: new Date(),
             CurrentEntity: '',
@@ -1358,26 +1744,23 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             RecordsProcessed: 0,
             RecordsCreated: 0,
             RecordsUpdated: 0,
+            RecordsDeleted: 0,
             RecordsErrored: 0,
             RecordsSkipped: 0,
             TriggerType: triggerType,
+            Status: 'In Progress',
         };
         const runCtx: EngineRunContext = {
             provider: provider ?? Metadata.Provider,
             abortController,
             progressSnapshot,
+            progressAggregator,
             cancelRequested: false,
             ownershipLost: false,
         };
 
-        // Wrap caller's onProgress with internal tracking. U3 — MONOTONIC: with
-        // syncConcurrency > 1 the per-map events arrive out of order (map 3 can emit after
-        // map 7), so raw assignment made the progress bar go BACKWARDS. The snapshot is a
-        // high-water mark, so only ever ratchet the counters upward. The snapshot is
-        // persisted to the run row's ProgressJSON (throttled) so readers in ANY process see it.
         const wrappedProgress: OnProgressCallback = (progress) => {
-            IntegrationEngine.RatchetProgressSnapshot(progressSnapshot, progress);
-            void runCtx.ownership?.WriteProgress(JSON.stringify(progressSnapshot));
+            this.applyRunProgress(runCtx, progress, progress.MapStarted === true || progress.MapCompleted === true);
             if (onProgress) onProgress(progress);
         };
 
@@ -1460,6 +1843,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         logger.emit('sync.connector.built', {
             connectorClass: config.connector?.constructor?.name ?? null,
         });
+        this.startRunRecorder(config, triggerType);
 
         // IsActive gate (single authoritative engine-level enforcement). A deactivated
         // CompanyIntegration must not sync regardless of which path triggered it — the GQL
@@ -1516,7 +1900,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             );
             const claimed = await ownership.Claim();
             if (!claimed) {
-                const message = `Run ${run.ID} could not be claimed — another process holds a live lease. Not proceeding.`;
+                const message = `Run ${run.ID} could not be claimed — another process holds a live lease or the run has already finished. Not proceeding.`;
                 logger.emit('sync.warning', { reason: 'claim-lost', message });
                 return {
                     Success: false, ErrorMessage: message, RecordsProcessed: 0, RecordsCreated: 0,
@@ -1525,6 +1909,10 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 };
             }
             runCtx.ownership = ownership;
+            runCtx.progressSnapshot.RunID = run.ID;
+            runCtx.progressSnapshot.Status = 'In Progress';
+            runCtx.progressAggregator.SetTotalMaps(config.entityMaps.length);
+            runCtx.progressAggregator.WriteInto(runCtx.progressSnapshot);
 
             // Worker mode: the claim is what promotes a Queued row to In Progress. Doing it
             // AFTER the claim (never before) means a worker that loses the race never touches
@@ -1532,12 +1920,14 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             if (existingRun && existingRun.Status === 'Queued') {
                 existingRun.Status = 'In Progress';
                 existingRun.StartedAt = new Date();
-                ownership.SyncEntityOwnershipFields(existingRun);
+                runCtx.progressSnapshot.StartedAt = existingRun.StartedAt;
+                ownership.SyncEntityOwnershipFields(existingRun, JSON.stringify(runCtx.progressSnapshot));
                 if (!(await existingRun.Save())) {
                     console.warn(`[IntegrationEngine] Failed to mark claimed run ${existingRun.ID} In Progress: ${existingRun.LatestResult?.CompleteMessage ?? 'unknown error'}`);
                 }
             }
 
+            void ownership.WriteProgress(JSON.stringify(runCtx.progressSnapshot), 0, true);
             ownership.StartHeartbeat({
                 onLost: () => {
                     runCtx.ownershipLost = true;
@@ -1564,6 +1954,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
 
         try {
             const result = await this.executeEntityMaps(config, run, contextUser, onProgress, abortSignal, logger);
+            result.Analytics = config.recorder?.BuildSummary();
             result.RunID = run.ID;
             result.Duration = Date.now() - startTime;
             if (result.RecordsErrored > 0) {
@@ -1640,6 +2031,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 };
             }
             await this.finalizeSyncProgress(progress, 'failed', errMsg);
+            this.recordRunFailure(config, run, err);
             await this.failRun(run, err, contextUser, onNotification);
             throw err;
         }
@@ -1748,6 +2140,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 OrderBy: 'Priority ASC',
                 ResultType: 'entity_object',
                 BypassCache: true,
+                // Every selected object must sync: the entity's row cap would drop the maps past it.
+                IgnoreMaxRows: true,
             },
             {
                 EntityName: 'MJ: Integrations',
@@ -1778,6 +2172,25 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             entityMaps = entityMaps.filter(m => requestedIDs.has(m.ID.toLowerCase()));
         }
 
+        // Refuse to start if any target schema is locked for shared-table maintenance
+        const targetSchemas = new Set<string>();
+        for (const em of entityMaps) {
+            const info = this.lookupEntityInfo(em.EntityID, em.Entity);
+            if (info?.SchemaName) {
+                targetSchemas.add(info.SchemaName.toLowerCase());
+            }
+        }
+        for (const schemaName of targetSchemas) {
+            const schemaLock = IntegrationEngine.GetSchemaMaintenanceLock(schemaName);
+            if (schemaLock) {
+                throw new Error(
+                    `SCHEMA_MAINTENANCE_LOCKED: Schema '${schemaName}' is currently locked for maintenance (${schemaLock.Reason}). Try again once schema evolution completes.`
+                );
+            }
+        }
+
+        await this.validateSharedSchemaSafety(companyIntegration, entityMaps, contextUser);
+
         return {
             companyIntegration,
             entityMaps,
@@ -1787,6 +2200,215 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             fullSync: options?.FullSync ?? await this.resolveScheduledFullSync(companyIntegration, contextUser),
             syncDirection: options?.SyncDirection,
         };
+    }
+
+    /**
+     * Fail-closed guard against cross-connection overwrites in Shared storage mode.
+     * Refuses to sync a Shared-mode connection into an entity already mapped by another
+     * active connection if the entity's primary keys do not include `__mj_integration_InstanceCode`.
+     */
+    protected async validateSharedSchemaSafety(
+        companyIntegration: MJCompanyIntegrationEntity,
+        entityMaps: ICompanyIntegrationEntityMap[],
+        contextUser: UserInfo
+    ): Promise<void> {
+        const storageMode = (companyIntegration.StorageMode ?? 'Shared').trim();
+        if (storageMode !== 'Shared' || entityMaps.length === 0) {
+            return;
+        }
+        const derivedSchema = companyIntegration.Integration
+            ? DeriveIntegrationSchemaName(companyIntegration.Integration, null, 'Shared')
+            : null;
+        const hasInstanceCode = (companyIntegration.InstanceCode ?? '').trim().length > 0;
+
+        const legacyEntities: Array<{ EntityID: string; SchemaName: string; BaseTable: string; Name: string }> = [];
+        for (const em of entityMaps) {
+            const info = this.lookupEntityInfo(em.EntityID, em.Entity);
+            if (!info || !Array.isArray(info.PrimaryKeys) || info.PrimaryKeys.length === 0) continue;
+            // Only guard mirror tables inside this integration's own derived schema so
+            // cross-integration mappings onto shared target entities (e.g. dbo.Contact) are unaffected.
+            if (derivedSchema && info.SchemaName && info.SchemaName.toLowerCase() !== derivedSchema) {
+                continue;
+            }
+            const hasInstanceCodeInPK = info.PrimaryKeys.some(
+                pk => pk.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+            );
+            if (hasInstanceCodeInPK && !hasInstanceCode) {
+                throw new Error(
+                    `NULL_INSTANCE_CODE_COMPOSITE_PK_CONFLICT: Cannot sync connection '${companyIntegration.ID}' in Shared storage mode ` +
+                    `without an InstanceCode because table ${info.SchemaName}.${info.BaseTable} (${info.Name}) includes ` +
+                    `${INSTANCE_CODE_COLUMN} in its primary key. Assign an InstanceCode to this connection first.`
+                );
+            }
+            if (!hasInstanceCodeInPK) {
+                legacyEntities.push({
+                    EntityID: info.ID,
+                    SchemaName: info.SchemaName,
+                    BaseTable: info.BaseTable,
+                    Name: info.Name,
+                });
+            }
+        }
+        if (legacyEntities.length === 0) {
+            return;
+        }
+
+        const entityIdList = Array.from(new Set(legacyEntities.map(e => `'${EscapeSQLString(e.EntityID)}'`))).join(',');
+        const rv = new RunView();
+        const otherMaps = await rv.RunView<{ CompanyIntegrationID: string; EntityID: string; SyncEnabled?: boolean | null }>({
+            EntityName: 'MJ: Company Integration Entity Maps',
+            ExtraFilter: `CompanyIntegrationID <> '${EscapeSQLString(companyIntegration.ID)}' AND EntityID IN (${entityIdList}) AND Status='Active'`,
+            Fields: ['CompanyIntegrationID', 'EntityID', 'SyncEnabled'],
+            ResultType: 'simple',
+            BypassCache: true,
+            IgnoreMaxRows: true,
+        }, contextUser);
+
+        if (!otherMaps.Success) {
+            const first = legacyEntities[0];
+            throw new Error(
+                `LEGACY_SHARED_TABLE_CONFLICT: Failed to verify sibling entity maps for legacy single-PK table ` +
+                `${first.SchemaName}.${first.BaseTable} (${first.Name}): ${otherMaps.ErrorMessage || 'unknown error'}.`
+            );
+        }
+        const siblingMapRows = otherMaps.Results.filter(
+            r => r.CompanyIntegrationID && !UUIDsEqual(r.CompanyIntegrationID, companyIntegration.ID)
+        );
+        if (siblingMapRows.length === 0) {
+            return;
+        }
+
+        // A coded connection MUST NOT sync onto a legacy single-PK table that any other connection
+        // maps (even a paused one whose rows remain in the table), because matching by natural key
+        // alone would overwrite the other connection's rows whenever IDs collide.
+        if (hasInstanceCode) {
+            const conflict = legacyEntities.find(e => UUIDsEqual(e.EntityID, siblingMapRows[0].EntityID)) ?? legacyEntities[0];
+            throw new Error(
+                `LEGACY_SHARED_TABLE_CONFLICT: Cannot sync connection '${companyIntegration.ID}' in Shared storage mode ` +
+                `because table ${conflict.SchemaName}.${conflict.BaseTable} (${conflict.Name}) is already mapped by another connection ` +
+                `and does not include ${INSTANCE_CODE_COLUMN} in its primary key. Run 'mj integrations upgrade-shared' to migrate the table to a composite key in place, or use StorageMode='Per Instance'.`
+            );
+        }
+
+        // Legacy NULL-code path: ignore paused sibling connections (explicit IsActive = false) and
+        // disabled maps (SyncEnabled = false). Treat IsActive = null/undefined as active to match
+        // the engine's IsActive gate.
+        const enabledSiblingMaps = siblingMapRows.filter(r => r.SyncEnabled !== false);
+        if (enabledSiblingMaps.length === 0) {
+            return;
+        }
+
+        const siblingCIIds = Array.from(new Set(enabledSiblingMaps.map(r => r.CompanyIntegrationID)));
+        const siblingIdList = siblingCIIds.map(id => `'${EscapeSQLString(id)}'`).join(',');
+        const siblingsRes = await rv.RunView<{ ID: string; InstanceCode: string | null; IsActive?: boolean | null }>({
+            EntityName: 'MJ: Company Integrations',
+            ExtraFilter: `ID IN (${siblingIdList})`,
+            Fields: ['ID', 'InstanceCode', 'IsActive'],
+            ResultType: 'simple',
+            BypassCache: true,
+            IgnoreMaxRows: true,
+        }, contextUser);
+
+        if (!siblingsRes.Success) {
+            const first = legacyEntities.find(e => UUIDsEqual(e.EntityID, enabledSiblingMaps[0].EntityID)) ?? legacyEntities[0];
+            throw new Error(
+                `LEGACY_SHARED_TABLE_CONFLICT: Failed to verify sibling connection states for legacy single-PK table ` +
+                `${first.SchemaName}.${first.BaseTable} (${first.Name}): ${siblingsRes.ErrorMessage || 'unknown error'}.`
+            );
+        }
+
+        const activeSiblingHasCode = new Map<string, boolean>();
+        const foundSiblingIDs = new Set<string>();
+        for (const ci of siblingsRes.Results) {
+            if (!ci.ID) continue;
+            const key = ci.ID.toLowerCase();
+            foundSiblingIDs.add(key);
+            if (ci.IsActive !== false) {
+                activeSiblingHasCode.set(key, (ci.InstanceCode ?? '').trim().length > 0);
+            }
+        }
+        // Fail closed if a sibling CompanyIntegration row referenced by an active map could not be resolved.
+        for (const id of siblingCIIds) {
+            if (!foundSiblingIDs.has(id.toLowerCase())) {
+                activeSiblingHasCode.set(id.toLowerCase(), true);
+            }
+        }
+
+        const activeConflictRows = enabledSiblingMaps.filter(
+            r => activeSiblingHasCode.has(r.CompanyIntegrationID.toLowerCase())
+        );
+        if (activeConflictRows.length === 0) {
+            return;
+        }
+
+        // Grandfather pre-#7592 legacy setups where every active connection sharing the single-PK
+        // table has InstanceCode = NULL (e.g., integrations with globally unique IDs across accounts).
+        const anyCodedSibling = activeConflictRows.some(
+            r => activeSiblingHasCode.get(r.CompanyIntegrationID.toLowerCase()) === true
+        );
+        if (!anyCodedSibling) {
+            const first = legacyEntities.find(e => UUIDsEqual(e.EntityID, activeConflictRows[0].EntityID)) ?? legacyEntities[0];
+            console.warn(
+                `[IntegrationEngine] Legacy Shared connection '${companyIntegration.ID}' (InstanceCode = NULL) ` +
+                `shares single-PK table ${first.SchemaName}.${first.BaseTable} (${first.Name}) with other legacy NULL-code connection(s). ` +
+                `Warning: two accounts with the same natural ID will overwrite each other's rows until upgraded. ` +
+                `Run 'mj integrations upgrade-shared' to migrate these tables to a composite key before adding new connections.`
+            );
+            return;
+        }
+
+        const conflictRow = activeConflictRows.find(
+            r => activeSiblingHasCode.get(r.CompanyIntegrationID.toLowerCase()) === true
+        ) ?? activeConflictRows[0];
+        const conflict = legacyEntities.find(e => UUIDsEqual(e.EntityID, conflictRow.EntityID)) ?? legacyEntities[0];
+        throw new Error(
+            `LEGACY_SHARED_TABLE_CONFLICT: Cannot sync connection '${companyIntegration.ID}' in Shared storage mode ` +
+            `because table ${conflict.SchemaName}.${conflict.BaseTable} (${conflict.Name}) is already mapped by another active connection ` +
+            `and does not include ${INSTANCE_CODE_COLUMN} in its primary key. Run 'mj integrations upgrade-shared' to migrate the table to a composite key in place, or use StorageMode='Per Instance'.`
+        );
+    }
+
+    /** Safely resolves an EntityInfo by ID or name across both full and mock metadata providers. */
+    private lookupEntityInfo(entityID?: string | null, entityName?: string | null) {
+        const provider = this.ProviderToUse;
+        if (!provider) return undefined;
+        if (entityID && typeof provider.EntityByID === 'function') {
+            const byId = provider.EntityByID(entityID);
+            if (byId) return byId;
+        }
+        if (entityName && typeof provider.EntityByName === 'function') {
+            const byName = provider.EntityByName(entityName);
+            if (byName) return byName;
+        }
+        if (Array.isArray(provider.Entities)) {
+            return provider.Entities.find(e =>
+                (entityID && UUIDsEqual(e.ID, entityID)) ||
+                (entityName && e.Name?.toLowerCase() === entityName.toLowerCase())
+            );
+        }
+        return undefined;
+    }
+
+    /**
+     * Stamps `__mj_integration_InstanceCode` onto each mapped record before matching so composite-PK
+     * lookups and row saves carry the connection's instance code consistently.
+     */
+    private stampInstanceCodeOnMappedRecords(
+        records: MappedRecord[],
+        companyIntegration: MJCompanyIntegrationEntity,
+        entityMap: ICompanyIntegrationEntityMap
+    ): void {
+        const instanceCode = companyIntegration.InstanceCode?.trim();
+        if (!instanceCode || records.length === 0) return;
+        const entityInfo = this.lookupEntityInfo(entityMap.EntityID, entityMap.Entity);
+        if (!entityInfo) return;
+        const hasInstanceCol = (entityInfo.Fields ?? []).some(
+            f => !f.IsVirtual && f.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+        );
+        if (!hasInstanceCol) return;
+        for (const rec of records) {
+            rec.MappedFields[INSTANCE_CODE_COLUMN] = instanceCode;
+        }
     }
 
     /**
@@ -1893,6 +2515,30 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // another) must be what this run syncs, not whatever this process first read. Read-then-swap
         // (MJ-RUN-46), so anything else reading this connection meanwhile never sees it catalog-less.
         await RefreshCatalogScope(config.companyIntegration.ID, contextUser);
+
+        // Whole-run pipeline delegation seam (spec §4.2 / §19.7):
+        // When a connector implements RunPipeline (e.g. MemberJunctionConnector for Peer Sync),
+        // delegate the multi-entity data plane to it while IntegrationEngine owns the run row,
+        // lease heartbeat, cancellation, and telemetry.
+        if (typeof config.connector.RunPipeline === 'function') {
+            const fieldMapsByEntityMapID = new Map<string, ICompanyIntegrationFieldMap[]>();
+            for (const em of config.entityMaps) {
+                const fms = await this.loadFieldMaps(em.ID, contextUser);
+                fieldMapsByEntityMapID.set(em.ID, fms);
+            }
+            return await config.connector.RunPipeline({
+                CompanyIntegration: config.companyIntegration,
+                Run: run,
+                EntityMaps: config.entityMaps,
+                FieldMapsByEntityMapID: fieldMapsByEntityMapID,
+                SyncDirection: config.syncDirection,
+                FullSync: config.fullSync,
+                ContextUser: contextUser,
+                OnProgress: onProgress,
+                AbortSignal: abortSignal,
+            });
+        }
+
         const aggregate: SyncResult = {
             Success: true,
             RecordsProcessed: 0,
@@ -1918,6 +2564,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             const i = globalIndex++;
             const mapStartTime = Date.now();
             const direction = config.syncDirection ?? entityMap.SyncDirection ?? 'Pull';
+            const displayName = entityMap.ExternalObjectName ?? entityMap.Entity ?? entityMap.ID;
             logger?.emit('sync.entity-map.start', {
                 index: i,
                 total: totalMaps,
@@ -1926,6 +2573,26 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 direction,
                 priority: entityMap.Priority ?? null,
             });
+            // Populate CurrentEntity and active map state immediately before the first page fetches.
+            this.recordInternalProgress({
+                EntityMapIndex: i,
+                TotalEntityMaps: totalMaps,
+                RecordsProcessedInCurrentMap: 0,
+                TotalRecordsInCurrentMap: 0,
+                PercentComplete: totalMaps > 0 ? Math.round((i / totalMaps) * 100) : 0,
+                EntityMapID: entityMap.ID,
+                EntityName: displayName,
+                MapStarted: true,
+            }, true);
+
+            let emittedForMap = false;
+            const mapOnProgress: OnProgressCallback | undefined = onProgress
+                ? (progress) => {
+                    emittedForMap = true;
+                    onProgress(progress);
+                }
+                : undefined;
+
             let warmed: string[] = [];
             try {
                 // Warm the field rows this map reads BEFORE it reads them (MJ-RUN-43), pinned until
@@ -1935,8 +2602,28 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 // the pipelined path below gets the same warm site for free.
                 warmed = await this.warmEntityMapCatalog(config, entityMap, depGraph, contextUser);
                 const mapResult = await this.processSingleEntityMap(
-                    config, entityMap, run, contextUser, i, totalMaps, onProgress, abortSignal, logger
+                    config, entityMap, run, contextUser, i, totalMaps, mapOnProgress, abortSignal, logger
                 );
+                const completionTick: SyncProgress = {
+                    EntityMapIndex: i,
+                    TotalEntityMaps: totalMaps,
+                    RecordsProcessedInCurrentMap: mapResult.RecordsProcessed,
+                    TotalRecordsInCurrentMap: mapResult.RecordsProcessed,
+                    PercentComplete: totalMaps > 0 ? Math.min(Math.round(((i + 1) / totalMaps) * 100), 100) : 100,
+                    EntityMapID: entityMap.ID,
+                    EntityName: displayName,
+                    RecordsCreatedInCurrentMap: mapResult.RecordsCreated,
+                    RecordsUpdatedInCurrentMap: mapResult.RecordsUpdated,
+                    RecordsDeletedInCurrentMap: mapResult.RecordsDeleted,
+                    RecordsSkippedInCurrentMap: mapResult.RecordsSkipped,
+                    RecordsErroredInCurrentMap: mapResult.RecordsErrored,
+                    MapCompleted: true,
+                };
+                this.recordInternalProgress(completionTick, true);
+                if (!emittedForMap && onProgress) {
+                    onProgress(completionTick);
+                }
+
                 const governorShedding = config.memoryControl?.IsShedding === true;
                 this.mergeResult(aggregate, mapResult);
                 const memoryPressure = await this.warnOnResourcePressure(logger, pressureWarned, governorShedding);
@@ -1973,6 +2660,21 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 if (err instanceof RunOwnershipLostError) throw err;
                 const objName = entityMap.ExternalObjectName ?? entityMap.ID;
                 const errMsg = err instanceof Error ? err.message : String(err);
+                const failedTick: SyncProgress = {
+                    EntityMapIndex: i,
+                    TotalEntityMaps: totalMaps,
+                    RecordsProcessedInCurrentMap: 0,
+                    TotalRecordsInCurrentMap: 0,
+                    PercentComplete: totalMaps > 0 ? Math.min(Math.round(((i + 1) / totalMaps) * 100), 100) : 100,
+                    EntityMapID: entityMap.ID,
+                    EntityName: displayName,
+                    RecordsErroredInCurrentMap: 1,
+                    MapCompleted: true,
+                };
+                this.recordInternalProgress(failedTick, true);
+                if (!emittedForMap && onProgress) {
+                    onProgress(failedTick);
+                }
                 console.error(`[IntegrationEngine] Entity map '${objName}' failed: ${errMsg}`);
                 logger?.emit('sync.entity-map.complete', {
                     externalObjectName: objName,
@@ -2045,7 +2747,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                         { reason: plan.Reason, levers: plan.Levers.map(l => l.Code), exhausted: plan.Exhausted }
                     )
             },
-            this.MaxBatchSize
+            // Configuration `batchSize` (#4823) wins over the engine-wide default.
+            this.getConfigOverrides(config).batchSize ?? this.MaxBatchSize
         );
 
         // Second-layer silent-empty detection state (see checkSecondLayerEmpty): a per-IO running
@@ -2541,7 +3244,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             await this.rateLimit(config);
             return await this.withFetchGate(config, () => WithRetry(
                 () => WithTimeout(
-                    config.connector.FetchChanges(ctx),
+                    config.connector.FetchChanges(this.copyFetchContext(ctx)),
                     fetchTimeoutMs,
                     `FetchChanges(${objectName})`,
                 ),
@@ -2593,6 +3296,16 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         }
     }
 
+    /**
+     * The connector's own copy of the context, list included. The engine reuses its context for every retry
+     * and spreads it into the prefetch of the next page, so a connector that edits what it is handed (sorts
+     * the list, or fills an unset one with `ctx.RequestedSourceFields ??= [...]`) would otherwise change
+     * what those later calls ask for. Copied, not frozen, because freezing would make that connector throw.
+     */
+    private copyFetchContext(ctx: FetchContext): FetchContext {
+        return { ...ctx, RequestedSourceFields: ctx.RequestedSourceFields?.slice() };
+    }
+
     /** Minimum ms between outbound requests for this integration (Integration.BatchRequestWaitTime; 0 = disabled). */
     private getRequestSpacingMs(config: RunConfiguration): number {
         try {
@@ -2632,6 +3345,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     private getConfigOverrides(config: RunConfiguration): {
         maxConcurrency?: number; rateLimitTokensPerSec?: number; rateLimitBurst?: number; discoveryTimeBudgetMs?: number;
         fetchTimeoutMs?: number; fetchConcurrency?: number;
+        batchSize?: number; maxBatchesPerMap?: number; watermarkLookbackSeconds?: number;
     } {
         try {
             const raw = config.companyIntegration.Configuration;
@@ -2645,8 +3359,45 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 fetchTimeoutMs: PositiveInt(p.fetchTimeoutMs),
                 // Ceiling on SIMULTANEOUS vendor fetches for this connection (see getFetchGate).
                 fetchConcurrency: PositiveInt(p.fetchConcurrency),
+                // Page size asked of the connector for this connection (#4823). Starts the run's
+                // governor here instead of at the engine-wide MaxBatchSize.
+                batchSize: PositiveInt(p.batchSize),
+                // Safety cap on pages per object per run (#4823). Reaching it FAILS the run.
+                maxBatchesPerMap: PositiveInt(p.maxBatchesPerMap),
+                // Overlap for monotonic timestamp watermarks (#3085). 0 is a real value (no overlap).
+                watermarkLookbackSeconds: p.watermarkLookbackSeconds === 0 ? 0 : PositiveInt(p.watermarkLookbackSeconds),
             };
         } catch { return {}; }
+    }
+
+    /**
+     * #3085 — the watermark the FETCH filter uses, moved back by the lookback window for a connector
+     * whose watermark is a monotonic max timestamp. Such a connector narrows the next incremental to
+     * exactly the last max seen, so a row that commits late with a LOWER timestamp than that max is
+     * never fetched. Re-reading a short overlap is cheap (the upsert is idempotent and content-hash
+     * skips unchanged rows).
+     *
+     * Source order: Configuration `watermarkLookbackSeconds` → connector `WatermarkLookbackSeconds`.
+     * Non-monotonic connectors and non-timestamp watermarks are returned unchanged.
+     */
+    private applyWatermarkLookback(
+        config: RunConfiguration,
+        entityMap: ICompanyIntegrationEntityMap,
+        watermarkType: string,
+        watermark: string | null
+    ): string | null {
+        if (!watermark || !config.connector.MonotonicWatermark) return watermark;
+        const lookbackSeconds = this.getConfigOverrides(config).watermarkLookbackSeconds
+            ?? config.connector.WatermarkLookbackSeconds;
+        if (!lookbackSeconds || lookbackSeconds <= 0) return watermark;
+        if (watermarkType !== 'Timestamp') {
+            console.debug(
+                `[IntegrationEngine] ${entityMap.ExternalObjectName}: watermark lookback skipped — ` +
+                `watermark type '${watermarkType}' is not a timestamp.`
+            );
+            return watermark;
+        }
+        return SubtractWatermarkSeconds(watermark, lookbackSeconds);
     }
 
     private getRateLimiter(config: RunConfiguration): RateLimiter {
@@ -2724,20 +3475,139 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         logger?: SyncLogger
     ): Promise<SyncResult> {
         const direction = config.syncDirection ?? entityMap.SyncDirection ?? 'Pull';
+        const pull = () => this.recordObjectOutcome(config, entityMap, 'Pull', () =>
+            this.processPullSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger));
+        const push = () => this.recordObjectOutcome(config, entityMap, 'Push', () =>
+            this.processPushSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger));
 
-        if (direction === 'Pull') {
-            return this.processPullSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger);
-        }
-
-        if (direction === 'Push') {
-            return this.processPushSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger);
-        }
+        if (direction === 'Pull') return pull();
+        if (direction === 'Push') return push();
 
         // Bidirectional: pull first, then push
-        const pullResult = await this.processPullSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger);
-        const pushResult = await this.processPushSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger);
+        const pullResult = await pull();
+        const pushResult = await push();
         this.mergeResult(pullResult, pushResult);
         return pullResult;
+    }
+
+    /** Records the cause of a run failure and puts the run summary on the run row before it is saved. */
+    private recordRunFailure(config: RunConfiguration, run: MJCompanyIntegrationRunEntity, err: unknown): void {
+        if (!config.recorder) return;
+        config.recorder.RecordRunFailure(ClassifyError(err).Code, HTTPStatusFromError(err));
+        run.AnalyticsJSON = JSON.stringify(config.recorder.BuildSummary());
+    }
+
+    /** Makes the recorder of a run, sets its connector version and trigger, and connects it to the HTTP calls of a REST connector. */
+    private startRunRecorder(config: RunConfiguration, triggerType: SyncTriggerType): void {
+        config.recorder = new ConnectorRunRecorder();
+        config.recorder.SetRunContext({
+            ConnectorVersion: ResolveConnectorVersion(config.integration?.ImportPath ?? null, ResolvePackageVersion('@memberjunction/core')),
+            Trigger: triggerType,
+        });
+        if (config.connector instanceof BaseRESTIntegrationConnector) {
+            config.connector.AttachRunRecorder(config.recorder);
+        }
+    }
+
+    /**
+     * Runs the sync of one object in one direction and reports its result to the run recorder.
+     * An object whose sync throws is reported as one errored, incomplete object, and the error is thrown again.
+     */
+    private async recordObjectOutcome(
+        config: RunConfiguration,
+        entityMap: ICompanyIntegrationEntityMap,
+        direction: 'Pull' | 'Push',
+        syncObject: () => Promise<SyncResult>
+    ): Promise<SyncResult> {
+        const startedAt = Date.now();
+        const identity = this.objectOutcomeIdentity(config, entityMap, direction);
+        let result: SyncResult;
+        try {
+            result = await syncObject();
+            config.recorder?.RecordObjectOutcome({
+                ...identity,
+                DurationMs: Date.now() - startedAt,
+                RecordsCreated: result.RecordsCreated,
+                RecordsUpdated: result.RecordsUpdated,
+                RecordsDeleted: result.RecordsDeleted,
+                RecordsSkipped: result.RecordsSkipped,
+                RecordsErrored: result.RecordsErrored,
+                Incomplete: (result.IncompleteObjects?.length ?? 0) > 0,
+                ErrorCodes: result.Errors.map(e => e.ErrorCode),
+                FailureHTTPStatus: HTTPStatusFromError(result.Errors[0]?.ErrorMessage),
+            });
+        } catch (err) {
+            config.recorder?.RecordObjectOutcome({
+                ...identity,
+                DurationMs: Date.now() - startedAt,
+                RecordsCreated: 0, RecordsUpdated: 0, RecordsDeleted: 0, RecordsSkipped: 0, RecordsErrored: 1,
+                Incomplete: true,
+                ErrorCodes: [ClassifyError(err).Code],
+                FailureHTTPStatus: HTTPStatusFromError(err),
+            });
+            // Discards the fields seen before the failure; a partial pull gives no drift.
+            if (direction === 'Pull') this.completeObjectDrift(config, { ObjectName: identity.ObjectName, ObjectID: null });
+            throw err;
+        }
+        if (direction === 'Pull') this.completeObjectDrift(config, identity);
+        return result;
+    }
+
+    /**
+     * Compares the fields seen for a declared object with its declared fields and records the drift.
+     * An error is logged and not thrown, so recording never changes the sync result.
+     */
+    private completeObjectDrift(
+        config: RunConfiguration,
+        identity: Pick<ConnectorObjectOutcome, 'ObjectName' | 'ObjectID'>
+    ): void {
+        if (!config.recorder) return;
+        try {
+            const scopedObject = identity.ObjectID
+                ? this.GetIntegrationObject(config.companyIntegration.IntegrationID, identity.ObjectName)
+                : undefined;
+            config.recorder.CompleteObjectDrift(
+                identity.ObjectName,
+                identity.ObjectID,
+                scopedObject ? this.GetDeclaredFieldsForDrift(scopedObject.ID) : []
+            );
+        } catch (err) {
+            LogError(`[IntegrationEngine] Drift recording failed for '${identity.ObjectName}': ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
+    /** Notes the source fields of a fetched page for the run recorder. An error is logged and not thrown. */
+    private observeSourceFields(
+        config: RunConfiguration,
+        entityMap: ICompanyIntegrationEntityMap,
+        records: ReadonlyArray<{ Fields: Record<string, unknown> }>
+    ): void {
+        if (!config.recorder) return;
+        try {
+            config.recorder.ObserveSourceFields(this.recorderObjectName(entityMap), records);
+        } catch (err) {
+            LogError(`[IntegrationEngine] Field observation failed for '${this.recorderObjectName(entityMap)}': ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
+    /** The name of an object in the run recorder. */
+    private recorderObjectName(entityMap: ICompanyIntegrationEntityMap): string {
+        return entityMap.ExternalObjectName ?? entityMap.ID;
+    }
+
+    /** The fields that name an object and how it was synced, for the run recorder. */
+    private objectOutcomeIdentity(
+        config: RunConfiguration,
+        entityMap: ICompanyIntegrationEntityMap,
+        direction: 'Pull' | 'Push'
+    ): Pick<ConnectorObjectOutcome, 'ObjectName' | 'ObjectID' | 'Mode' | 'Direction'> {
+        const objectName = this.recorderObjectName(entityMap);
+        return {
+            ObjectName: objectName,
+            ObjectID: this.GetSharedIntegrationObjectID(config.companyIntegration.IntegrationID, objectName),
+            Mode: config.fullSync ? 'Full' : 'Incremental',
+            Direction: direction,
+        };
     }
 
 
@@ -2811,6 +3681,64 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     }
 
     /**
+     * The result for a pull map that has no active field maps, returned BEFORE anything is fetched.
+     *
+     * Such a map cannot write a single column, so everything fetched for it is wasted: a soft-key
+     * table refuses every record (`KEYLESS_RECORD_REFUSED`, because the key is the first field the
+     * engine finds unmapped) and any other table gets rows with nothing in them. Observed on a
+     * per-connection NetForum catalog: 292 maps were created with no field maps, and the first sync
+     * that reached them fetched and refused 307,843 records until the refusals ran the API out of heap.
+     *
+     * The skip is reported where the run keeps its history, not only on the event stream: one
+     * Critical `CONFIGURATION_ERROR` (the run's ErrorLog is written from `Errors`) and the object on
+     * the incomplete list. No record is counted, because none was read.
+     */
+    private skipMapWithoutFieldMaps(entityMap: ICompanyIntegrationEntityMap, logger?: SyncLogger): SyncResult {
+        const objectName = entityMap.ExternalObjectName ?? entityMap.ID;
+        const message =
+            `'${objectName}' has no active field maps, so nothing fetched for it could be written. It was ` +
+            `skipped without fetching. Apply this object again for the connection to create its field maps.`;
+        logger?.Emit('sync.entity-map.skipped', {
+            externalObjectName: entityMap.ExternalObjectName,
+            skippedReason: 'ENTITY_MAP_HAS_NO_FIELD_MAPS',
+            message,
+        });
+        logger?.Warning(objectName, 'ENTITY_MAP_HAS_NO_FIELD_MAPS', message, { entityMapID: entityMap.ID });
+        console.error(`[IntegrationEngine] ENTITY_MAP_HAS_NO_FIELD_MAPS: ${message}`);
+        const result = this.emptyResult();
+        result.Errors.push({
+            ExternalID: '',
+            ChangeType: 'Skip',
+            ErrorMessage: message,
+            ErrorCode: 'CONFIGURATION_ERROR',
+            Severity: 'Critical',
+        });
+        this.markIncomplete(result, objectName);
+        return result;
+    }
+
+    /**
+     * The result for a pull of a map whose active field maps all push. A pull has nothing it may write, so
+     * nothing is fetched. Unlike a map with no field maps this is a usable setup (a push map caught by a
+     * pull-only run, a bidirectional map used one way), so it is a warning and not a run error, as the push
+     * side does for a map with nothing to push.
+     */
+    private skipPullOfPushOnlyMap(entityMap: ICompanyIntegrationEntityMap, logger?: SyncLogger): SyncResult {
+        const objectName = entityMap.ExternalObjectName ?? entityMap.ID;
+        const message =
+            `Every active field map of '${objectName}' is push-only (DestToSource), so a pull could not write ` +
+            `anything. The pull was skipped without fetching. Set a field map to SourceToDest or Both to pull it.`;
+        logger?.Emit('sync.entity-map.skipped', {
+            externalObjectName: entityMap.ExternalObjectName,
+            skippedReason: 'ENTITY_MAP_HAS_NO_PULL_FIELD_MAPS',
+            message,
+        });
+        logger?.Warning(objectName, 'ENTITY_MAP_HAS_NO_PULL_FIELD_MAPS', message, { entityMapID: entityMap.ID });
+        console.warn(`[IntegrationEngine] ENTITY_MAP_HAS_NO_PULL_FIELD_MAPS: ${message}`);
+        return this.emptyResult();
+    }
+
+    /**
      * Pull sync: fetch from external → map → match → validate → apply to MJ.
      */
     private async processPullSync(
@@ -2824,12 +3752,15 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         abortSignal?: AbortSignal,
         logger?: SyncLogger
     ): Promise<SyncResult> {
+        this.softDeleteUnsupportedWarned.delete(entityMap.ID); // SOFT_DELETE_UNSUPPORTED warns once per map per run
         const entityMapID = entityMap.ID;
         // An object this ACCOUNT cannot serve costs a request, an error event and a retry ladder
         // every run, forever, and says nothing new after the first time. While the marker is fresh
         // we spend nothing on it; once it ages out the next attempt IS the recheck, so an object
         // the account later enables heals itself with no operator action.
         const fieldMaps = await this.loadFieldMaps(entityMapID, contextUser);
+        if (fieldMaps.length === 0) return this.skipMapWithoutFieldMaps(entityMap, logger);
+        if (!HasPullEligibleFieldMaps(fieldMaps)) return this.skipPullOfPushOnlyMap(entityMap, logger);
         // Field-level exclusions declared by the connector (SourceFieldInfo.SyncDirective
         // -> IntegrationObjectField.Configuration). Resolved once per map, applied to every
         // batch below. Empty set on any lookup miss - exclusion can only ever narrow.
@@ -2861,6 +3792,12 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // throws here and fails this map only, before anything is fetched or written.
         const recordFilter = this.resolveRecordFilter(entityMap);
         const references = this.resolveReferenceFields(entityMap);
+        const requestedSourceFields = CollectRequestedSourceFields({
+            FieldMaps: fieldMaps,
+            RecordFilter: recordFilter,
+            SourceDeleteField: this.sourceDeleteFlag(entityMap)?.Field,
+            ExcludedSourceNames: excludedSourceNames,
+        });
 
         // A6: Validate watermark before using it — skip entirely when FullSync requested
         let initialWatermark = config.fullSync ? null : (watermark?.WatermarkValue ?? null);
@@ -2868,6 +3805,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // durability floor (§8a below) has to be undone after a page-skip gap. Distinct from
         // initialWatermark, which a fullSync nulls even though the row still holds a real value.
         const preRunWatermarkValue = watermark?.WatermarkValue ?? null;
+        const preRunWatermarkType: WatermarkType | undefined = watermark?.WatermarkType;
         if (initialWatermark && watermark) {
             const watermarkType = (watermark.WatermarkType ?? 'Timestamp') as WatermarkType;
             if (!this.watermarkService.ValidateWatermark(initialWatermark, watermarkType)) {
@@ -2930,6 +3868,14 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             }
         }
 
+        // The connector must return the object's whole source set — no incremental scoping such as a
+        // hot/cold parent filter — when this run re-baselines the object: a full sync or a
+        // partition-reconcile map (the orphan sweep below deletes whatever was not fetched), or a run
+        // with no usable saved watermark (first sync, or one just reset as invalid), which must import
+        // every record once. A keyset connector's watermark is always null here, so for it only a full
+        // sync counts.
+        const requiresCompleteSourceSet = config.fullSync || partitionReconcile || (!isKeysetConnector && initialWatermark == null);
+
         const result: SyncResult = {
             Success: true,
             RecordsProcessed: 0,
@@ -2942,7 +3888,42 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         };
 
         let hasMore = true;
+        const mapSyncStartedAtMs = Date.now();
+        let futureWatermarkWarned = false;
+        let sawBatchWatermark = false;
+        const clampTimestampWatermark = (value: string, type: WatermarkType, origin: 'source' | 'stored'): string => {
+            if (type !== 'Timestamp') return value;
+            const nowMs = Date.now();
+            const clamped = ClampFutureWatermark(value, mapSyncStartedAtMs, DEFAULT_FUTURE_WATERMARK_TOLERANCE_MS, nowMs);
+            if (clamped.Clamped && !futureWatermarkWarned) {
+                futureWatermarkWarned = true;
+                const leadSeconds = Math.round(clamped.LeadMs / 1000);
+                const objectLabel = entityMap.ExternalObjectName ?? entityMap.ID;
+                const message = origin === 'stored'
+                    ? `${objectLabel}: stored watermark '${value}' is ${leadSeconds}s ahead of current time; clamped to '${clamped.Value}' to prevent further skips. Records modified while the watermark was in the future were skipped; run a full sync to recover them.`
+                    : `${objectLabel}: source watermark '${value}' is ${leadSeconds}s ahead of current time; clamped to '${clamped.Value}' to avoid skipping records.`;
+                logger?.Warning(
+                    objectLabel,
+                    'WATERMARK_FUTURE_CLAMPED',
+                    message,
+                    {
+                        origin,
+                        rawWatermark: value,
+                        clampedWatermark: clamped.Value,
+                        leadSeconds,
+                        ceilingIso: new Date(mapSyncStartedAtMs).toISOString(),
+                    },
+                );
+            }
+            return clamped.Value;
+        };
         let currentWatermark = initialWatermark;
+        let currentWatermarkType: WatermarkType =
+            initialWatermark && watermark?.WatermarkType ? (watermark.WatermarkType as WatermarkType) : 'Timestamp';
+        // #3085: the FETCH filter may start a little before the saved watermark so a row that
+        // committed late with a lower timestamp is still picked up. Only the filter moves; the
+        // value compared and persisted below is still `initialWatermark` / `currentWatermark`.
+        const fetchWatermark = this.applyWatermarkLookback(config, entityMap, watermark?.WatermarkType ?? 'Timestamp', initialWatermark);
         // §10 — the watermark ALWAYS advances to the max value seen on a clean fetch; it is NEVER held back
         // by a per-record failure. A failed record is classified: a PROVABLY-TRANSIENT save error is retried
         // inline within the batch (ApplyRecords); a PERMANENT (or retry-exhausted) failure is dead-lettered —
@@ -2994,7 +3975,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
          * governor moved it would skip or re-read a page.
          */
         const askedBatchSize = (): number => config.memoryControl?.BatchSize ?? this.MaxBatchSize;
-        const MAX_BATCHES_PER_MAP = 5000;
+        const MAX_BATCHES_PER_MAP = this.getConfigOverrides(config).maxBatchesPerMap ?? DEFAULT_MAX_BATCHES_PER_MAP;
         const EMPTY_BATCH_WARN_THRESHOLD = 5; // warn once after this many empty-but-HasMore batches in a row
         const fetchedExternalIDs = new Set<string>(); // Track all IDs seen during this pull for orphan detection
         let orphanTrackingOverflowed = false; // set if the ID set exceeds ORPHAN_DETECTION_MAX_IDS → skip the sweep, don't OOM
@@ -3032,10 +4013,19 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             }
             batchCount++;
             if (batchCount > MAX_BATCHES_PER_MAP) {
-                console.error(
-                    `[IntegrationEngine] Safety limit reached: ${MAX_BATCHES_PER_MAP} batches for ` +
-                    `${entityMap.ExternalObjectName}. Stopping to prevent infinite loop.`
-                );
+                // #4823: this used to log and stop, and the run reported success — a snapshot
+                // connector then restarted from the top every run and never finished the object.
+                // It is now a Critical error, so the run ends Failed; the watermark covers only finished batches.
+                const capMessage = BuildBatchCapMessage(entityMap.ExternalObjectName, MAX_BATCHES_PER_MAP, askedBatchSize());
+                console.error(`[IntegrationEngine] ${capMessage}`);
+                result.Errors.push({
+                    ExternalID: entityMap.ExternalObjectName,
+                    ChangeType: 'Skip',
+                    ErrorMessage: capMessage,
+                    ErrorCode: 'BATCH_CAP_REACHED',
+                    Severity: 'Critical',
+                });
+                this.markIncomplete(result, entityMap.ExternalObjectName ?? entityMap.ID);
                 fetchCompletedCleanly = false;
                 break;
             }
@@ -3055,7 +4045,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 // visited it. Observed live (ACR dev, 2026-09-07): a Vendor Bill full scan collapsed
                 // to 707 of 23,558 rows — an id-ascending-AND-modstamp-ascending subsequence — with
                 // the run still reporting success. `currentWatermark` remains persistence bookkeeping.
-                WatermarkValue: initialWatermark,
+                WatermarkValue: fetchWatermark,
                 BatchSize: requestedThisBatch,
                 ContextUser: contextUser,
                 CurrentPage: currentPage,
@@ -3069,6 +4059,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 RateLimitAcquire: () => this.rateLimit(config),
                 RateLimitReport: (throttledErr?: unknown) => this.reportRateOutcome(config, throttledErr),
                 MaxConcurrency: Math.max(1, this.getConfigOverrides(config).maxConcurrency ?? config.connector.MaxConcurrencyHint ?? 4),
+                RequiresCompleteSourceSet: requiresCompleteSourceSet,
+                // The prefetch context below spreads this one, so every page asks for the same fields.
+                RequestedSourceFields: requestedSourceFields,
             };
 
             logger?.emit('sync.fetch.batch.start', {
@@ -3108,6 +4101,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 if (batch.Records.length > 0) {
                     batch.Records = batch.Records.map(r => config.connector.PostProcessRecord(r));
                 }
+                this.observeSourceFields(config, entityMap, batch.Records);
                 // Pipelined prefetch (cursor-paged connectors): the next cursor is known the
                 // moment a page arrives, so start downloading page N+1 while page N is mapped and
                 // written — the shorter leg hides under the longer (~20-30% cycle reduction
@@ -3211,7 +4205,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                     // value — a crash from here on resumes from the pre-run watermark and re-covers
                     // the gap. Later checkpoints stop writing floors (gate above).
                     if (watermarkFloorSaved !== null) {
-                        await this.runWriteForMap(entityMapID, () => this.watermarkService.RestoreValue(entityMapID, preRunWatermarkValue, contextUser));
+                        await this.runWriteForMap(entityMapID, () => this.watermarkService.RestoreValue(entityMapID, preRunWatermarkValue, contextUser, 'Pull', preRunWatermarkType));
                         watermarkFloorSaved = null;
                     }
                     logger?.warning(
@@ -3409,6 +4403,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 this.fieldMappingEngine.Apply(kept, fieldMaps, entityMap.Entity, excludedSourceNames),
                 references, config, entityMap, result, contextUser, logger
             );
+            this.stampInstanceCodeOnMappedRecords(mapped, config.companyIntegration, entityMap);
             // Custom-key stats: aggregate unmapped keys for EVERY mapped record here —
             // before any skip decision — so candidates + sizing stats exist even when the
             // content-hash fast path skips the row (the hash basis deliberately excludes them).
@@ -3440,7 +4435,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             // not begun"). Holding the same write-lock for the read keeps the connection single-owner.
             const resolved = partitionReconcile
                 ? []
-                : await this.runWriteForMap(entityMap.ID, () => this.matchEngine.Resolve(mapped, entityMap, fieldMaps, contextUser));
+                : await this.runWriteForMap(entityMap.ID, () =>
+                    this.matchEngine.Resolve(mapped, entityMap, fieldMaps, contextUser, undefined, config.companyIntegration.InstanceCode)
+                );
 
             const beforeApply = result.RecordsCreated + result.RecordsUpdated + result.RecordsSkipped + result.RecordsErrored;
             try {
@@ -3501,13 +4498,32 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
 
             recordsInMap += batch.Records.length;
 
-            // A8: Progress tracking
+            // A8: Live per-batch progress tracking with outcomes and real source totals
             if (onProgress) {
-                this.emitProgress(onProgress, entityMapIndex, totalEntityMaps, recordsInMap, recordsInMap);
+                const processedCount = Math.max(recordsInMap, result.RecordsProcessed);
+                const totalInMap = typeof sourceTotalRecords === 'number' && sourceTotalRecords > 0
+                    ? Math.max(processedCount, sourceTotalRecords)
+                    : (batch.HasMore === true ? 0 : processedCount);
+                this.emitProgress(onProgress, entityMapIndex, totalEntityMaps, processedCount, totalInMap, {
+                    EntityMapID: entityMap.ID,
+                    EntityName: entityMap.ExternalObjectName ?? entityMap.Entity ?? entityMap.ID,
+                    Phase: 'Pull',
+                    RecordsCreatedInCurrentMap: result.RecordsCreated,
+                    RecordsUpdatedInCurrentMap: result.RecordsUpdated,
+                    RecordsDeletedInCurrentMap: result.RecordsDeleted,
+                    RecordsSkippedInCurrentMap: result.RecordsSkipped,
+                    RecordsErroredInCurrentMap: result.RecordsErrored,
+                });
             }
 
             if (batch.NewWatermarkValue) {
-                currentWatermark = batch.NewWatermarkValue;   // §10 — track the max seen; failures never hold it back
+                // §10 — track the max seen; failures never hold it back.
+                // A value with no declared type is a timestamp — the stored row's type must not outlive
+                // the connector that wrote it (e.g. an object that stopped using ETags).
+                const nextWatermarkType: WatermarkType = batch.NewWatermarkType ?? 'Timestamp';
+                currentWatermark = clampTimestampWatermark(batch.NewWatermarkValue, nextWatermarkType, 'source');
+                currentWatermarkType = nextWatermarkType;
+                sawBatchWatermark = true;
             }
             currentPage = batch.NextPage;
             currentOffset = batch.NextOffset;
@@ -3550,7 +4566,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                     && currentWatermark && currentWatermark !== initialWatermark
                     && currentWatermark !== watermarkFloorSaved) {
                     const floor = currentWatermark;
-                    await this.runWriteForMap(entityMapID, () => this.watermarkService.Update(entityMapID, floor, contextUser, 'Pull'));
+                    const floorType = currentWatermarkType;
+                    await this.runWriteForMap(entityMapID, () => this.watermarkService.Update(entityMapID, floor, contextUser, 'Pull', floorType));
                     watermarkFloorSaved = floor;
                 }
             }
@@ -3638,7 +4655,10 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // rollups and deep-apply ONLY the changed/added partitions; the new rollup snapshot is persisted
         // inside. Runs only on a CLEAN fetch (a partial set would mis-skip partitions and lose updates).
         if (partitionReconcile && fetchCompletedCleanly) {
-            await this.applyViaPartitionReconcile(accumulatedMapped, config, entityMap, fieldMaps, result, contextUser, logger, partitionCount);
+            await this.applyViaPartitionReconcile(
+                accumulatedMapped, config, entityMap, fieldMaps, result, contextUser, logger, partitionCount,
+                entityMapIndex, totalEntityMaps, onProgress
+            );
         }
 
         if (fetchCompletedCleanly && partitionReconcile) {
@@ -3673,24 +4693,42 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             // watermark when building its SOQL — behavior there is unchanged,
             // but at least a watermark row exists for bookkeeping.
             let finalWatermark: string;
+            let finalWatermarkType: WatermarkType;
+            const mapSyncStartedIso = new Date(mapSyncStartedAtMs).toISOString();
             if (currentWatermark) {
                 // §10 — advance to the max watermark seen, ALWAYS. Errored records are dead-lettered (logged +
                 // counted), never held against the watermark — a permanently-failing record must not freeze the
-                // stream. A full sync advances to wall-clock "now" — EXCEPT a connector whose watermark is a
-                // reliable monotonic max (MonotonicWatermark=true): for it, "now" in the source's OWN watermark
-                // format IS currentWatermark (the max seen), so advancing to that — not an ISO timestamp the
-                // connector can't compare against — lets the next incremental narrow.
-                const incrementalWatermark = currentWatermark;
-                // D2 clock-skew safety net: a clean full sync advances to wall-clock "now", but if the source's
-                // own max watermark is AHEAD of our clock, advancing to "now" would skip the (now, sourceMax]
-                // window on the next incremental — so never advance the watermark below the max value seen.
-                let fullSyncWatermark = new Date().toISOString();
-                if (currentWatermark > fullSyncWatermark) fullSyncWatermark = currentWatermark;
-                finalWatermark = config.fullSync && !config.connector.MonotonicWatermark ? fullSyncWatermark : incrementalWatermark;
+                // stream. A full sync advances to map start time — EXCEPT a connector whose watermark is a
+                // reliable monotonic max (MonotonicWatermark=true) or a non-timestamp token (e.g. ChangeToken
+                // for HTTP ETags): for those, preserving the source's own token instead of overwriting with an
+                // ISO timestamp lets the next incremental sync validate and reuse it.
+                const clampedCurrent = clampTimestampWatermark(
+                    currentWatermark,
+                    currentWatermarkType,
+                    sawBatchWatermark ? 'source' : 'stored',
+                );
+                const incrementalWatermark = clampedCurrent;
+                // D2 clock-skew safety net: a clean full sync advances to map start time, but if the source's
+                // own max watermark is ahead of our clock (within DEFAULT_FUTURE_WATERMARK_TOLERANCE_MS —
+                // anything larger has already been clamped above), never advance below the max value seen.
+                let fullSyncWatermark = mapSyncStartedIso;
+                const parsedClamped = parseIsoWatermark(clampedCurrent);
+                const clampedMs = parsedClamped ? parsedClamped.Ms : Date.parse(clampedCurrent);
+                if (!Number.isNaN(clampedMs) && clampedMs > Date.now()) {
+                    fullSyncWatermark = clampedCurrent;
+                }
+                if (config.fullSync && !config.connector.MonotonicWatermark && currentWatermarkType === 'Timestamp') {
+                    finalWatermark = fullSyncWatermark;
+                    finalWatermarkType = 'Timestamp';
+                } else {
+                    finalWatermark = incrementalWatermark;
+                    finalWatermarkType = currentWatermarkType;
+                }
             } else {
-                finalWatermark = new Date().toISOString();
+                finalWatermark = mapSyncStartedIso;
+                finalWatermarkType = 'Timestamp';
             }
-            await this.runWriteForMap(entityMapID, () => this.watermarkService.Update(entityMapID, finalWatermark, contextUser, 'Pull'));
+            await this.runWriteForMap(entityMapID, () => this.watermarkService.Update(entityMapID, finalWatermark, contextUser, 'Pull', finalWatermarkType));
             result.WatermarkAfter = finalWatermark;
         } else if (isKeysetConnector && currentAfterKey) {
             // The keyset scan stopped early (cancel / fetch error / safety limit). Persist the precise
@@ -3717,7 +4755,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             // of the total the source stated, and one whose pages overlapped (and therefore skipped).
             // In both, records we never received can sit BELOW this value.
             const partialWatermark = currentWatermark;
-            await this.runWriteForMap(entityMapID, () => this.watermarkService.Update(entityMapID, partialWatermark, contextUser, 'Pull'));
+            const partialWatermarkType = currentWatermarkType;
+            await this.runWriteForMap(entityMapID, () => this.watermarkService.Update(entityMapID, partialWatermark, contextUser, 'Pull', partialWatermarkType));
             result.WatermarkAfter = partialWatermark;
         }
 
@@ -3727,7 +4766,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // unchanged/skipped partition). Only on a clean fetch — a partial set would delete live records.
         if ((config.fullSync || partitionReconcile) && fetchedExternalIDs.size > 0 && fetchCompletedCleanly) {
             await this.deleteOrphanedRecords(
-                config.companyIntegration, entityMap, fetchedExternalIDs, result, contextUser, logger
+                config.companyIntegration, entityMap, fetchedExternalIDs, result, contextUser, logger,
+                entityMapIndex, totalEntityMaps, onProgress
             );
         } else if (orphanTrackingOverflowed && fetchCompletedCleanly) {
             // We deliberately stopped tracking IDs to avoid OOM — orphan/delete detection can't run
@@ -3878,9 +4918,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         entityMap: ICompanyIntegrationEntityMap,
         run: MJCompanyIntegrationRunEntity,
         contextUser: UserInfo,
-        _entityMapIndex: number,
-        _totalEntityMaps: number,
-        _onProgress?: OnProgressCallback,
+        entityMapIndex: number,
+        totalEntityMaps: number,
+        onProgress?: OnProgressCallback,
         _abortSignal?: AbortSignal,
         logger?: SyncLogger
     ): Promise<SyncResult> {
@@ -3906,7 +4946,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // Full push: load ALL records from the MJ entity. Incremental push: only changed records.
         const changedRecords = config.fullSync
             ? await this.loadAllMJRecords(entityMap, config.companyIntegration, contextUser)
-            : await this.loadChangedMJRecords(entityMap, lastPushAt, contextUser);
+            : await this.loadChangedMJRecords(entityMap, lastPushAt, contextUser, config.companyIntegration);
 
         if (changedRecords.length === 0) {
             console.log(`[IntegrationEngine] Push: no changes for ${entityMap.ExternalObjectName} since ${lastPushAt ?? 'beginning'}`);
@@ -3935,9 +4975,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         };
 
         // Get push-direction field maps (DestToSource or Both)
-        const pushFieldMaps = fieldMaps.filter(
-            fm => fm.Direction === 'DestToSource' || fm.Direction === 'Both'
-        );
+        const pushFieldMaps = SelectPushFieldMappings(fieldMaps);
 
         // If no field maps are configured for push, skip this entity entirely
         if (pushFieldMaps.length === 0) {
@@ -3963,7 +5001,21 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             // per-record catch must never swallow it). A cross-process cancel trips the abort
             // signal, honored at the top of each iteration.
             if (recordsSinceBoundary === 0) await this.assertOwnershipAtBoundary();
-            if (++recordsSinceBoundary >= this.MaxBatchSize) recordsSinceBoundary = 0;
+            if (++recordsSinceBoundary >= this.MaxBatchSize) {
+                recordsSinceBoundary = 0;
+                if (onProgress) {
+                    this.emitProgress(onProgress, entityMapIndex, totalEntityMaps, result.RecordsProcessed, changedRecords.length, {
+                        EntityMapID: entityMap.ID,
+                        EntityName: entityMap.ExternalObjectName ?? entityMap.Entity ?? entityMap.ID,
+                        Phase: 'Push',
+                        RecordsCreatedInCurrentMap: result.RecordsCreated,
+                        RecordsUpdatedInCurrentMap: result.RecordsUpdated,
+                        RecordsDeletedInCurrentMap: result.RecordsDeleted,
+                        RecordsSkippedInCurrentMap: result.RecordsSkipped,
+                        RecordsErroredInCurrentMap: result.RecordsErrored,
+                    });
+                }
+            }
             if (_abortSignal?.aborted) break;
             result.RecordsProcessed++;
             try {
@@ -3986,6 +5038,19 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             }
         }
 
+        if (onProgress && result.RecordsProcessed > 0) {
+            this.emitProgress(onProgress, entityMapIndex, totalEntityMaps, result.RecordsProcessed, changedRecords.length, {
+                EntityMapID: entityMap.ID,
+                EntityName: entityMap.ExternalObjectName ?? entityMap.Entity ?? entityMap.ID,
+                Phase: 'Push',
+                RecordsCreatedInCurrentMap: result.RecordsCreated,
+                RecordsUpdatedInCurrentMap: result.RecordsUpdated,
+                RecordsDeletedInCurrentMap: result.RecordsDeleted,
+                RecordsSkippedInCurrentMap: result.RecordsSkipped,
+                RecordsErroredInCurrentMap: result.RecordsErrored,
+            });
+        }
+
         // Advance only to the MAX successful ChangedAt that is strictly BEFORE the earliest failure,
         // so any failed record (and anything at/after its timestamp) is re-selected next pass. If the
         // earliest (or only) change failed, latestChangeAt stays null → the watermark is not advanced
@@ -3998,9 +5063,20 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             if (!latestChangeAt || at > latestChangeAt) latestChangeAt = at;
         }
 
-        // Update push watermark
+        // Update push watermark. ChangedAt reaches us at JavaScript Date precision (milliseconds) while the column holds
+        // up to seven fractional digits, so a record changed at .2666667 sits ABOVE a watermark of .266 and would be
+        // re-selected (and re-pushed) by the very next pass. Round the watermark UP to the next whole millisecond ONLY
+        // when that rounded value remains strictly below `firstErrorChangeAt`: if a success sits 1 ms before a
+        // millisecond-aligned failure (e.g. .2654 vs .2660 on PostgreSQL microsecond `now()`), rounding .265Z up to
+        // .266Z would match the failure and `ChangedAt > watermark` would never retry it.
         if (latestChangeAt) {
-            await this.watermarkService.Update(entityMapID, latestChangeAt, contextUser, 'Push');
+            const parsed = new Date(latestChangeAt);
+            let watermark = latestChangeAt;
+            if (!Number.isNaN(parsed.getTime())) {
+                const roundedUp = new Date(parsed.getTime() + 1).toISOString();
+                if (!firstErrorChangeAt || roundedUp < firstErrorChangeAt) watermark = roundedUp;
+            }
+            await this.watermarkService.Update(entityMapID, watermark, contextUser, 'Push');
         }
 
         console.log(
@@ -4017,7 +5093,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     private async loadChangedMJRecords(
         entityMap: ICompanyIntegrationEntityMap,
         lastPushAt: string | null,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        companyIntegration?: MJCompanyIntegrationEntity
     ): Promise<Array<{ RecordID: string; Type: string; ChangedAt: string; Fields: Record<string, unknown> }>> {
         const rv = new RunView();
 
@@ -4026,14 +5103,15 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         if (lastPushAt) {
             filter += ` AND ChangedAt > '${lastPushAt}'`;
         }
-        // Exclude changes made by the integration engine (System user or specific source)
+        // Exclude changes made by the integration engine (System user or Peer Sync Source='Sync')
         filter += ` AND UserID != 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E'`; // System user
+        filter += ` AND (Source IS NULL OR Source <> 'Sync')`;
         filter += ` AND Type IN ('Create', 'Update', 'Delete')`;
 
         const result = await rv.RunView<{
             RecordID: string; Type: string; ChangedAt: string;
         }>({
-            EntityName: 'Record Changes',
+            EntityName: 'MJ: Record Changes',
             ExtraFilter: filter,
             OrderBy: 'ChangedAt ASC',
             Fields: ['RecordID', 'Type', 'ChangedAt'],
@@ -4048,7 +5126,11 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         const latestByRecord = new Map<string, { RecordID: string; Type: string; ChangedAt: string; Fields: Record<string, unknown> }>();
         for (const r of result.Results) {
             const normalizedID = this.normalizeRecordChangeID(r.RecordID);
-            latestByRecord.set(normalizedID, { ...r, RecordID: normalizedID, Fields: {} });
+            // ChangedAt arrives as a Date from a 'simple' RunView; the push watermark is stored as text, and a Date
+            // assigned to it serialises JSON-quoted ("…Z") — a value the next pass's `ChangedAt > '…'` filter can never
+            // match, so every incremental push after the first selected nothing. Normalise to ISO text here.
+            const changedAt: unknown = r.ChangedAt;
+            latestByRecord.set(normalizedID, { ...r, RecordID: normalizedID, ChangedAt: changedAt instanceof Date ? changedAt.toISOString() : String(changedAt), Fields: {} });
         }
 
         // Load current field values for each changed record
@@ -4061,20 +5143,63 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // map stores — so it is parsed against all of the entity's PrimaryKeys. Pinning it to the first
         // key column (or a made-up `ID`) handed a composite key to one column as "v1|v2" and failed the load.
         const pkFields = entityInfo.PrimaryKeys;
+        const instanceCode = companyIntegration?.InstanceCode?.trim() || null;
+        const entityHasInstanceCol = (entityInfo.Fields ?? []).some(
+            f => !f.IsVirtual && f.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+        );
+        const instancePKIdx = pkFields.findIndex(
+            pk => pk.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+        );
+        const shouldScopeInstance = entityHasInstanceCol && (instanceCode !== null || instancePKIdx >= 0);
+
+        const scopedChanges: Array<{ RecordID: string; Type: string; ChangedAt: string; Fields: Record<string, unknown> }> = [];
         for (const [recordID, change] of latestByRecord) {
-            if (change.Type === 'Delete') continue; // No fields to load for deletes
+            if (change.Type === 'Delete') {
+                if (shouldScopeInstance) {
+                    if (instancePKIdx >= 0) {
+                        const parts = recordID.split('|');
+                        const expectedPart = instanceCode ?? '';
+                        if ((parts[instancePKIdx] ?? '') !== expectedPart) {
+                            continue;
+                        }
+                    } else if (companyIntegration?.ID) {
+                        const ownerCheck = await rv.RunView<{ ID: string }>({
+                            EntityName: 'MJ: Company Integration Record Maps',
+                            ExtraFilter: `CompanyIntegrationID='${EscapeSQLString(companyIntegration.ID)}' AND EntityID='${EscapeSQLString(entityMap.EntityID)}' AND EntityRecordID='${EscapeSQLString(recordID)}'`,
+                            Fields: ['ID'],
+                            MaxRows: 1,
+                            SkipTotalRowCount: true,
+                            ResultType: 'simple',
+                            BypassCache: true,
+                        }, contextUser);
+                        if (!ownerCheck.Success || ownerCheck.Results.length === 0) {
+                            continue;
+                        }
+                    }
+                }
+                scopedChanges.push(change);
+                continue;
+            }
             try {
                 const entity = await md.GetEntityObject(entityMap.Entity, contextUser);
                 const loaded = await entity.InnerLoad(this.buildEntityPrimaryKey(recordID, pkFields));
                 if (loaded) {
+                    if (shouldScopeInstance) {
+                        const rawVal = entity.Get(INSTANCE_CODE_COLUMN);
+                        const rowInstance = rawVal == null ? null : (String(rawVal).trim() || null);
+                        if (rowInstance !== instanceCode) {
+                            continue;
+                        }
+                    }
                     change.Fields = entity.GetAll();
                 }
             } catch {
                 // Record may have been deleted between change detection and load
             }
+            scopedChanges.push(change);
         }
 
-        return [...latestByRecord.values()];
+        return scopedChanges;
     }
 
     /**
@@ -4096,8 +5221,28 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // NOT silently partial-push (that would advance the watermark past unsent rows → dropped data).
         // NOTE: a true streaming/keyset push refactor is the proper long-term fix; this guard makes the
         // failure mode safe in the meantime without touching the delicate push-watermark clamp logic.
+        const md = this.ProviderToUse;
+        const entityInfo = md.EntityByName(entityMap.Entity);
+        if (!entityInfo) {
+            throw new Error(`Cannot push ${entityMap.Entity}: entity not found in metadata.`);
+        }
+        const instanceCode = companyIntegration.InstanceCode?.trim() || null;
+        const entityHasInstanceCol = (entityInfo.Fields ?? []).some(
+            f => !f.IsVirtual && f.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+        );
+        const hasInstancePK = entityInfo.PrimaryKeys.some(
+            pk => pk.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+        );
+        let instanceFilter: string | undefined;
+        if (entityHasInstanceCol && instanceCode !== null) {
+            instanceFilter = `${INSTANCE_CODE_COLUMN}='${EscapeSQLString(instanceCode)}'`;
+        } else if (entityHasInstanceCol && hasInstancePK) {
+            instanceFilter = `${INSTANCE_CODE_COLUMN} IS NULL`;
+        }
+
         const allResult = await rv.RunView<Record<string, unknown>>({
             EntityName: entityMap.Entity,
+            ExtraFilter: instanceFilter,
             ResultType: 'simple',
             MaxRows: FULL_PUSH_MAX_RECORDS + 1,   // +1 so we can detect "exceeded" vs "exactly at cap"
         }, contextUser);
@@ -4133,11 +5278,6 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             );
         }
 
-        const md = this.ProviderToUse;
-        const entityInfo = md.EntityByName(entityMap.Entity);
-        if (!entityInfo) {
-            throw new Error(`Cannot push ${entityMap.Entity}: entity not found in metadata.`);
-        }
         const pkFields = entityInfo.PrimaryKeys;
 
         const now = new Date().toISOString();
@@ -4159,31 +5299,29 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         change: { RecordID: string; Type: string; ChangedAt: string; Fields: Record<string, unknown> },
         config: RunConfiguration,
         entityMap: ICompanyIntegrationEntityMap,
-        pushFieldMaps: ICompanyIntegrationFieldMap[],
+        pushFieldMaps: ThreeWayFieldMapping[],
         result: SyncResult,
         contextUser: UserInfo,
         logger?: SyncLogger
     ): Promise<void> {
         // Reverse-map MJ fields to external fields
+        const readField = CreateMJFieldReader(change.Fields);
         const externalAttributes: Record<string, unknown> = {};
         for (const fm of pushFieldMaps) {
-            const mjValue = change.Fields[fm.DestinationFieldName];
+            const mjValue = readField(fm.DestinationFieldName);
             if (mjValue !== undefined && mjValue !== null) {
                 externalAttributes[fm.SourceFieldName] = mjValue;
             }
-        }
-
-        // Nothing to push — all field values were null/undefined. Skip instead of erroring.
-        if (change.Type !== 'Delete' && Object.keys(externalAttributes).length === 0) {
-            result.RecordsSkipped++;
-            return;
         }
 
         // Look up the ExternalID from the record map
         const rv = new RunView();
         const mapResult = await rv.RunView<{ ExternalSystemRecordID: string }>({
             EntityName: 'MJ: Company Integration Record Maps',
-            ExtraFilter: `EntityRecordID='${change.RecordID}' AND CompanyIntegrationID='${config.companyIntegration.ID}'`,
+            ExtraFilter:
+                `EntityRecordID='${EscapeSQLString(change.RecordID)}' ` +
+                `AND CompanyIntegrationID='${EscapeSQLString(String(config.companyIntegration.ID))}' ` +
+                `AND EntityID='${EscapeSQLString(entityMap.EntityID)}'`,
             Fields: ['ExternalSystemRecordID'],
             MaxRows: 1,
             SkipTotalRowCount: true,
@@ -4191,15 +5329,42 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             BypassCache: true, // write-back targets the committed external-id mapping
         }, contextUser);
 
-        const externalID = mapResult.Success && mapResult.Results.length > 0
+        if (!mapResult.Success) {
+            throw new Error(
+                `RECORD_MAP_UNREADABLE: could not read the record map for ${entityMap.Entity} ${change.RecordID}: ` +
+                `${mapResult.ErrorMessage ?? 'unknown error'}`
+            );
+        }
+
+        const externalID = mapResult.Results.length > 0
             ? mapResult.Results[0].ExternalSystemRecordID
             : null;
+
+        // Nothing to create — all field values were null/undefined. Skip instead of erroring. A record the vendor
+        // already has goes on to the merge, because clearing its last populated field is a change to send.
+        if (change.Type !== 'Delete' && !externalID && Object.keys(externalAttributes).length === 0) {
+            result.RecordsSkipped++;
+            return;
+        }
 
         const crudBase = {
             CompanyIntegration: config.companyIntegration,
             ObjectName: entityMap.ExternalObjectName,
             ContextUser: contextUser,
         };
+
+        if (change.Type === 'Delete' && (!externalID || !config.connector.SupportsDelete)) {
+            // Nothing can be deleted at the vendor: the record was never pushed (no record map) or the connector has no
+            // delete. Routing the Delete into the create/update branches with no attributes made the connector refuse it on
+            // EVERY incremental pass (errored, watermark held), permanently stalling the push for the whole entity map.
+            // A delete that cannot be performed is a documented skip (like a 403), and the watermark may advance past it.
+            const why = !externalID
+                ? 'the record was never pushed (no record map), so there is nothing to delete at the vendor'
+                : 'the connector does not support delete';
+            this.warnPushSkip(logger, entityMap, 'delete', why, { recordID: change.RecordID });
+            result.RecordsSkipped++;
+            return;
+        }
 
         if (change.Type === 'Delete' && externalID && config.connector.SupportsDelete) {
             await this.rateLimit(config);
@@ -4219,10 +5384,10 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             // Pull-first 3-way combine: snapshot = common ancestor, MJ = ours, external = theirs.
             // Merge non-overlapping field changes; a same-field-both-sides change is a true conflict
             // resolved per the entity map's ConflictResolution policy. Safe fallbacks throughout:
-            // no snapshot / no GetRecord / fetch failure → push the full attribute set (prior
-            // last-write-wins behavior). Never throws, never blocks the push on infrastructure.
+            // no snapshot / no GetRecord / fetch failure → push every value MJ has (last write
+            // wins, see CollectUnmergedAttributes). Never throws, never blocks the push on infrastructure.
             const combine = await this.computePushCombine(
-                change, config, entityMap, pushFieldMaps, externalAttributes, externalID, contextUser, logger
+                change, config, entityMap, pushFieldMaps, externalID, contextUser, logger
             );
             if (combine.action === 'skip') {
                 result.RecordsSkipped++;
@@ -4272,7 +5437,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                     createResult.ExternalID,
                     entityMap.EntityID,
                     change.RecordID,
-                    contextUser
+                    contextUser,
+                    'Adopted' // the MJ row existed before this push mapped it
                 );
                 result.RecordsCreated++;
             } else {
@@ -4323,24 +5489,26 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
      *  - field only THEY changed → leave it (don't push; next pull brings it into MJ)
      *  - both changed, same value → converged, skip
      *  - both changed, different  → true conflict → ConflictResolution policy
+     *  - push-only field          → MJ owns it: push our value whatever the policy
      * Returns the attribute subset MJ should actually push. Safe fallbacks: no snapshot / no
-     * GetRecord support / fetch failure → push the full attribute set (prior behavior). Never throws.
+     * GetRecord support / fetch failure → {@link CollectUnmergedAttributes}. Never throws.
      */
     private async computePushCombine(
         change: { RecordID: string; Fields: Record<string, unknown> },
         config: RunConfiguration,
         entityMap: ICompanyIntegrationEntityMap,
-        pushFieldMaps: ICompanyIntegrationFieldMap[],
-        fullAttributes: Record<string, unknown>,
+        pushFieldMaps: ThreeWayFieldMapping[],
         externalID: string,
         contextUser: UserInfo,
         logger?: SyncLogger
     ): Promise<{ action: 'proceed' | 'skip'; attributes: Record<string, unknown> }> {
         const snapRaw = change.Fields['__mj_integration_LastSyncedSnapshot'];
-        if (typeof snapRaw !== 'string' || snapRaw.length === 0) return { action: 'proceed', attributes: fullAttributes };
-        let base: Record<string, unknown>;
-        try { base = JSON.parse(snapRaw) as Record<string, unknown>; } catch { return { action: 'proceed', attributes: fullAttributes }; }
-        if (!config.connector.SupportsGet) return { action: 'proceed', attributes: fullAttributes };
+        let base: Record<string, unknown> | null = null;
+        if (typeof snapRaw === 'string' && snapRaw.length > 0) {
+            try { base = JSON.parse(snapRaw) as Record<string, unknown> | null; } catch { /* unreadable: same as no snapshot */ }
+        }
+        const unmerged = { action: 'proceed' as const, attributes: CollectUnmergedAttributes(change.Fields, pushFieldMaps, base) };
+        if (!base || !config.connector.SupportsGet) return unmerged;
 
         let ext: ExternalRecord | null;
         try {
@@ -4352,69 +5520,47 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 ContextUser: contextUser,
             });
         } catch {
-            return { action: 'proceed', attributes: fullAttributes }; // re-fetch failed → don't block push
+            return unmerged; // re-fetch failed → don't block push
         }
-        if (!ext) return { action: 'proceed', attributes: fullAttributes };
+        if (!ext) return unmerged;
 
         const policy = (entityMap.ConflictResolution as string) || 'DestWins';
         // MostRecent is a per-record decision: compare the MJ row's last update against the
         // external record's ModifiedAt once, up front. null = indeterminate (a timestamp is
         // missing/unparseable) → the conflict falls back to DestWins so it's never dropped.
         const mostRecentWinner = policy === 'MostRecent' ? this.resolveMostRecentWinner(change.Fields, ext) : null;
-        const mjWinsConflict = policy === 'DestWins'
-            || (policy === 'MostRecent' && mostRecentWinner !== 'external');
-        const toPush: Record<string, unknown> = {};
-        const conflictFields: string[] = [];
-        let manualConflict = false;
+        // A mapped field the row does not carry is unknown, not cleared.
+        const readField = CreateMJFieldReader(change.Fields);
+        const mergeResult = ComputeThreeWayFieldMerge({
+            Base: base,
+            Ours: change.Fields,
+            Theirs: ext.Fields,
+            FieldMappings: pushFieldMaps.filter(fm => readField(fm.DestinationFieldName) !== undefined),
+            ConflictResolution: policy,
+            MostRecentWinner: mostRecentWinner,
+            OutputKeyMode: 'source',
+        });
 
-        for (const fm of pushFieldMaps) {
-            const baseVal = base[fm.DestinationFieldName];
-            const mjVal = change.Fields[fm.DestinationFieldName];
-            const extVal = ext.Fields[fm.SourceFieldName];
-            const mjChanged = !this.valuesEqual(mjVal, baseVal);
-            const extChanged = !this.valuesEqual(extVal, baseVal);
-
-            if (mjChanged && !extChanged) {
-                toPush[fm.SourceFieldName] = mjVal;                       // only we changed → push ours
-            } else if (mjChanged && extChanged && !this.valuesEqual(mjVal, extVal)) {
-                conflictFields.push(fm.DestinationFieldName);            // both changed, different → conflict
-                if (policy === 'Manual') {
-                    manualConflict = true;                               // quarantine for a human
-                } else if (mjWinsConflict) {
-                    toPush[fm.SourceFieldName] = mjVal;                  // DestWins, or MostRecent→MJ (incl. indeterminate)
-                }
-                // SourceWins, or MostRecent→external → leave external as-is (don't push this field)
-            }
-            // !mjChanged → nothing to push; both-changed-same → converged.
-        }
-
-        if (conflictFields.length > 0) {
-            const resolution = policy === 'Manual' ? 'quarantined'
-                : policy === 'SourceWins' ? 'external-wins'
-                : policy === 'MostRecent' ? (mostRecentWinner === 'external' ? 'external-wins (most-recent)' : 'mj-wins (most-recent)')
-                : 'mj-wins';
+        if (mergeResult.ConflictFields.length > 0) {
             logger?.emit('sync.record.conflict', {
                 entity: entityMap.Entity,
                 externalId: externalID,
                 mjRecordId: change.RecordID,
-                conflictFields,
+                conflictFields: mergeResult.ConflictFields,
                 policy,
-                resolution,
+                resolution: mergeResult.ResolutionSummary ?? 'mj-wins',
             });
-            if (manualConflict) {
-                await this.markConflictOnMJRecord(change.RecordID, entityMap, conflictFields, contextUser, logger);
+            if (mergeResult.ManualConflict) {
+                await this.markConflictOnMJRecord(change.RecordID, entityMap, mergeResult.ConflictFields, contextUser, logger);
                 return { action: 'skip', attributes: {} };
             }
         }
-        return { action: 'proceed', attributes: toPush };
+        return { action: mergeResult.Action, attributes: mergeResult.MergedFields };
     }
 
     /** Loose value equality for conflict comparison across JSON/string/number/bool/null shapes. */
     private valuesEqual(a: unknown, b: unknown): boolean {
-        if (a === b) return true;
-        if (a == null && b == null) return true;
-        if (a == null || b == null) return false;
-        return String(a) === String(b);
+        return ValuesEqual(a, b);
     }
 
     /**
@@ -4481,7 +5627,10 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         fetchedExternalIDs: Set<string>,
         result: SyncResult,
         contextUser: UserInfo,
-        logger?: SyncLogger
+        logger?: SyncLogger,
+        entityMapIndex = 0,
+        totalEntityMaps = 1,
+        onProgress?: OnProgressCallback
     ): Promise<void> {
         // Paged: an unpaged read is silently capped at the entity's UserViewMaxRows (1000 by
         // default). A tenant with 5,000 orphans would clear 1,000 per run and the operator would
@@ -4490,7 +5639,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // Streamed: the orphan test is per row and needs nothing from the rows that pass it, so each
         // page is filtered and dropped. What stays resident is the ORPHANS — normally a handful —
         // instead of every mapping the entity has (see loadAllRecordMaps' STREAMING note).
-        const orphans: Array<{ ID: string; EntityRecordID: string; ExternalSystemRecordID: string }> = [];
+        const orphans: Array<RecordMapRow> = [];
         const allMaps = await this.loadAllRecordMaps(
             companyIntegration.ID, entityMap.EntityID, contextUser,
             page => {
@@ -4552,6 +5701,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         const entityInfo = md.EntityByName(entityMap.Entity);
         const pkFields = entityInfo?.PrimaryKeys ?? [];
 
+        let orphansProcessed = 0;
         for (const orphan of orphans) {
             try {
                 const entity = await md.GetEntityObject(entityMap.Entity, contextUser);
@@ -4566,21 +5716,29 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                     await this.deleteRecordMapRow(orphan.ID, contextUser);
                     continue;
                 }
-                if (entityMap.DeleteBehavior === 'SoftDelete') {
-                    // Same archive shape as DeleteRecord's SoftDelete branch: the row stays,
-                    // marked Archived/tombstoned. The MAP row goes either way — the mapping's
-                    // job is done, and keeping it would re-detect this orphan forever.
-                    const fields = entity.Fields ?? [];
-                    const hasField = (n: string) => fields.some(f => f.Name === n);
-                    if (hasField('__mj_integration_SyncStatus')) entity.Set('__mj_integration_SyncStatus', 'Archived');
-                    if (hasField('__mj_integration_LastSyncedAt')) entity.Set('__mj_integration_LastSyncedAt', new Date().toISOString());
-                    if (hasField('__mj_integration_IsTombstoned')) entity.Set('__mj_integration_IsTombstoned', true);
-                    if (hasField('__mj_integration_DeletedDetectedAt')) entity.Set('__mj_integration_DeletedDetectedAt', new Date().toISOString());
-                    const archived = await entity.Save(this.syncSaveOptions);
-                    if (archived) {
+                // #3528 — a row the integration ADOPTED (it existed before the sync matched it) is never
+                // hard-deleted: a source deletion is no proof it may go. It is archived when the entity can
+                // be archived, else left alone with a warning.
+                const adopted = orphan.Origin === 'Adopted';
+                if (entityMap.DeleteBehavior === 'SoftDelete' || adopted) {
+                    // The MAP row goes once archived — the mapping's job is done, and keeping it would
+                    // re-detect this orphan forever. A refused archive keeps both row and map.
+                    const outcome = await this.archiveRecord(entity, entityMap, logger);
+                    if (outcome === 'archived') {
                         result.RecordsDeleted++;
                         await this.deleteRecordMapRow(orphan.ID, contextUser);
                         console.log(`[IntegrationEngine] Archived orphan ${entityMap.Entity} ${orphan.EntityRecordID} (external ${orphan.ExternalSystemRecordID} no longer exists)`);
+                    } else if (outcome === 'refused') {
+                        result.RecordsSkipped++;
+                        if (adopted && entityMap.DeleteBehavior === 'HardDelete') {
+                            logger?.warning(
+                                entityMap.ExternalObjectName ?? entityMap.ID,
+                                'ADOPTED_ROW_KEPT',
+                                `${entityMap.Entity} ${orphan.EntityRecordID} was not created by this integration (it was matched to an existing row), ` +
+                                `so it is not hard-deleted, and the entity has no tombstone columns to archive it.`,
+                                { entityRecordID: orphan.EntityRecordID, externalID: orphan.ExternalSystemRecordID },
+                            );
+                        }
                     } else {
                         const reason = entity.LatestResult?.CompleteMessage ?? 'unknown reason';
                         console.warn(`[IntegrationEngine] Orphan archive blocked for ${entityMap.Entity} ${orphan.EntityRecordID} — ${reason}`);
@@ -4600,6 +5758,19 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 const msg = err instanceof Error ? err.message : String(err);
                 console.warn(`[IntegrationEngine] Orphan delete failed for ${entityMap.Entity} ${orphan.EntityRecordID}: ${msg}`);
             }
+            orphansProcessed++;
+            if (onProgress && (orphansProcessed % this.MaxBatchSize === 0 || orphansProcessed === orphans.length)) {
+                this.emitProgress(onProgress, entityMapIndex, totalEntityMaps, result.RecordsProcessed, result.RecordsProcessed, {
+                    EntityMapID: entityMap.ID,
+                    EntityName: entityMap.ExternalObjectName ?? entityMap.Entity ?? entityMap.ID,
+                    Phase: 'Pull',
+                    RecordsCreatedInCurrentMap: result.RecordsCreated,
+                    RecordsUpdatedInCurrentMap: result.RecordsUpdated,
+                    RecordsDeletedInCurrentMap: result.RecordsDeleted,
+                    RecordsSkippedInCurrentMap: result.RecordsSkipped,
+                    RecordsErroredInCurrentMap: result.RecordsErrored,
+                });
+            }
         }
     }
 
@@ -4609,12 +5780,14 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
      * swallowed: the orphan itself was handled, and the worst consequence of a surviving map
      * row is one redundant re-detection on the next full sync.
      */
-    private async deleteRecordMapRow(mapRowID: string, contextUser: UserInfo): Promise<void> {
+    private async deleteRecordMapRow(mapRowID: string, contextUser: UserInfo, inWriteGroup = false): Promise<void> {
         try {
             const md = this.ProviderToUse;
             const mapRow = await md.GetEntityObject('MJ: Company Integration Record Maps', contextUser);
             const loaded = await mapRow.InnerLoad(CompositeKey.FromID(mapRowID));
             if (!loaded) return;
+            // From the apply pass, the prune commits or rolls back with the row delete it follows.
+            if (inWriteGroup) this.enrolInWriteGroup(mapRow);
             const ok = await mapRow.Delete();
             if (!ok) {
                 console.warn(`[IntegrationEngine] Record-map prune blocked for ${mapRowID} — ${mapRow.LatestResult?.CompleteMessage ?? 'unknown reason'}`);
@@ -4646,6 +5819,26 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     }
 
     /**
+     * Applies one progress event to the run context's aggregator, refreshes the snapshot,
+     * and persists it (throttled or forced) through RunOwnershipService.
+     */
+    private applyRunProgress(runCtx: EngineRunContext, progress: SyncProgress, forceWrite = false): void {
+        runCtx.progressAggregator.Apply(progress);
+        runCtx.progressAggregator.WriteInto(runCtx.progressSnapshot);
+        void runCtx.ownership?.WriteProgress(JSON.stringify(runCtx.progressSnapshot), 5_000, forceWrite);
+    }
+
+    /**
+     * Records internal map lifecycle progress directly against the active run context
+     * without emitting redundant ticks to external onProgress callbacks.
+     */
+    private recordInternalProgress(progress: SyncProgress, forceWrite = false): void {
+        const runCtx = this.currentRunContext;
+        if (!runCtx) return;
+        this.applyRunProgress(runCtx, progress, forceWrite);
+    }
+
+    /**
      * Emits a progress update via the callback.
      */
     private emitProgress(
@@ -4653,13 +5846,17 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         entityMapIndex: number,
         totalEntityMaps: number,
         processedInMap: number,
-        totalInMap: number
+        totalInMap: number,
+        details?: Partial<SyncProgress>
     ): void {
         const mapProgress = totalEntityMaps > 0 ? entityMapIndex / totalEntityMaps : 0;
-        const inMapProgress = totalInMap > 0 ? processedInMap / totalInMap : 0;
-        const overallPercent = Math.round((mapProgress + inMapProgress / totalEntityMaps) * 100);
+        const inMapProgress = totalInMap > 0
+            ? Math.min(1, processedInMap / totalInMap)
+            : (details?.MapCompleted ? 1 : 0);
+        const overallPercent = Math.round((mapProgress + inMapProgress / Math.max(1, totalEntityMaps)) * 100);
 
         const progress: SyncProgress = {
+            ...details,
             EntityMapIndex: entityMapIndex,
             TotalEntityMaps: totalEntityMaps,
             RecordsProcessedInCurrentMap: processedInMap,
@@ -4671,6 +5868,10 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
 
     /**
      * Loads active field maps for a given entity map.
+     *
+     * @throws FIELD_MAPS_UNREADABLE when the read fails. An empty answer would read as a map that
+     *   HAS no field maps, which the pull path skips as a configuration error and the push path
+     *   skips as having nothing to push: a transient read failure must not be reported as either.
      */
     private async loadFieldMaps(
         entityMapID: string,
@@ -4679,13 +5880,19 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         const rv = new RunView();
         const result = await rv.RunView<ICompanyIntegrationFieldMap>({
             EntityName: 'MJ: Company Integration Field Maps',
-            ExtraFilter: `EntityMapID='${entityMapID}' AND Status='Active'`,
+            ExtraFilter: `EntityMapID='${EscapeSQLString(entityMapID)}' AND Status='Active'`,
             OrderBy: 'Priority ASC',
             ResultType: 'entity_object',
             BypassCache: true, // field maps drive value mapping; a sync must see freshly-applied maps
         }, contextUser);
 
-        return result.Success ? result.Results : [];
+        if (!result.Success) {
+            throw new Error(
+                `FIELD_MAPS_UNREADABLE: could not read the field maps of entity map ${entityMapID}: ` +
+                `${result.ErrorMessage ?? 'unknown error'}`
+            );
+        }
+        return result.Results;
     }
 
     /** Parses the entity map's Configuration JSON (best-effort) for engine-side feature toggles. */
@@ -4738,6 +5945,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     ): ExternalRecord[] {
         const filtered = ApplyRecordFilter(records, conditions);
         if (filtered.Excluded > 0) {
+            result.RecordsProcessed += filtered.Excluded;
             result.RecordsSkipped += filtered.Excluded;
             logger?.emit('sync.entity-map.filtered', {
                 externalObjectName: entityMap.ExternalObjectName,
@@ -4768,6 +5976,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         for (const miss of resolution.Unresolved) {
             const parentName = references.find(r => r.Field === miss.Field)?.RelatedEntityName ?? 'parent';
             const message = DescribeUnresolvedReference(miss, parentName);
+            result.RecordsProcessed++;
             result.RecordsErrored++;
             result.Errors.push({
                 ExternalID: miss.Record.ExternalRecord.ExternalID,
@@ -4787,6 +5996,125 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         return resolution.Resolved;
     }
 
+    /**
+     * #5202 — true when the source marks this record deleted: the entity map's Configuration names a
+     * `sourceDeleteField` and the record's value for it equals `sourceDeleteValue` (both compared as
+     * trimmed strings). Sources like NetForum flag deletions on a live row instead of dropping it.
+     */
+    private isSourceFlaggedDeleted(record: MappedRecord, entityMap: ICompanyIntegrationEntityMap): boolean {
+        const flag = this.sourceDeleteFlag(entityMap);
+        if (!flag) return false;
+        const value = record.ExternalRecord.Fields?.[flag.Field];
+        if (value === undefined || value === null) return false;
+        return String(value).trim() === flag.Value;
+    }
+
+    /** The entity map's source delete flag (#5202), or null when its Configuration does not name one. */
+    private sourceDeleteFlag(entityMap: ICompanyIntegrationEntityMap): { Field: string; Value: string } | null {
+        const cfg = this.parseEntityMapConfig(entityMap);
+        const field = typeof cfg?.sourceDeleteField === 'string' ? cfg.sourceDeleteField.trim() : '';
+        if (!field || cfg?.sourceDeleteValue === undefined || cfg.sourceDeleteValue === null) return null;
+        return { Field: field, Value: String(cfg.sourceDeleteValue).trim() };
+    }
+
+    /** True when the entity map's Configuration names a source delete flag (#5202). */
+    private hasSourceDeleteFlag(entityMap: ICompanyIntegrationEntityMap): boolean {
+        return this.sourceDeleteFlag(entityMap) !== null;
+    }
+
+    /** True when a loaded row already carries the tombstone: IsTombstoned, or SyncStatus 'Archived' without it. */
+    private isArchived(entity: { Get(fieldName: string): unknown }, has: (name: string) => boolean): boolean {
+        if (has('__mj_integration_IsTombstoned')) return entity.Get('__mj_integration_IsTombstoned') === true;
+        if (has('__mj_integration_SyncStatus')) return entity.Get('__mj_integration_SyncStatus') === 'Archived';
+        return true; // nothing to tombstone with — no write can change that
+    }
+
+    /**
+     * #5202 under HardDelete — the source flags a matched record deleted. The record map's `Origin` decides,
+     * the same way the orphan sweep does (#3528):
+     * - `Created` (the sync inserted the row): delete it and prune its map, so later syncs that still see
+     *   the flagged row skip it instead of matching a row that is gone. A row already gone counts as
+     *   skipped and its map is pruned too.
+     * - `Adopted`, or no map row (matched by key fields, so it existed before the sync): never hard-deleted.
+     *   It is archived, or kept with `ADOPTED_ROW_KEPT` when the entity has no tombstone columns. Its map is
+     *   kept, so a row already archived is skipped without a write and a cleared flag brings it back.
+     */
+    private async applySourceFlaggedHardDelete(
+        record: MappedRecord,
+        companyIntegration: MJCompanyIntegrationEntity,
+        entityMap: ICompanyIntegrationEntityMap,
+        result: SyncResult,
+        contextUser: UserInfo,
+        logger?: SyncLogger
+    ): Promise<void> {
+        if (!record.MatchedMJRecordID) {
+            result.RecordsSkipped++;
+            return;
+        }
+        const mapRow = await this.findRecordMapRow(companyIntegration.ID, entityMap.EntityID, record.ExternalRecord.ExternalID, contextUser);
+        if (mapRow && mapRow.Origin !== 'Adopted') {
+            const outcome = await this.deleteRecord(record, entityMap, contextUser, logger);
+            if (outcome === 'deleted' || outcome === 'gone') {
+                await this.deleteRecordMapRow(mapRow.ID, contextUser, true);
+            }
+            if (outcome === 'deleted') result.RecordsDeleted++;
+            else if (outcome === 'gone' || outcome === 'refused') result.RecordsSkipped++;
+            else result.RecordsErrored++;
+            return;
+        }
+
+        const md = this.ProviderToUse;
+        const entity = await md.GetEntityObject(record.MJEntityName, contextUser);
+        this.enrolInWriteGroup(entity);
+        const pkFields = md.EntityByName(record.MJEntityName)?.PrimaryKeys ?? [];
+        const loaded = await entity.InnerLoad(this.buildEntityPrimaryKey(record.MatchedMJRecordID, pkFields));
+        const fields = entity.Fields ?? [];
+        if (!loaded || (CanArchive(fields) && this.isArchived(entity, n => fields.some(f => f.Name === n)))) {
+            result.RecordsSkipped++;
+            return;
+        }
+        const outcome = await this.archiveRecord(entity, entityMap, logger);
+        if (outcome === 'archived') {
+            result.RecordsDeleted++;
+        } else if (outcome === 'refused') {
+            result.RecordsSkipped++;
+            logger?.warning(
+                entityMap.ExternalObjectName ?? entityMap.ID,
+                'ADOPTED_ROW_KEPT',
+                `${record.MJEntityName} ${record.MatchedMJRecordID} was not created by this integration (it was matched to an existing row), ` +
+                `so it is not hard-deleted, and the entity has no tombstone columns to archive it.`,
+                { entityRecordID: record.MatchedMJRecordID, externalID: record.ExternalRecord.ExternalID },
+            );
+        } else {
+            result.RecordsErrored++;
+            console.warn(`[IntegrationEngine] Archive of adopted ${record.MJEntityName} ${record.MatchedMJRecordID} failed — ${entity.LatestResult?.CompleteMessage ?? 'unknown reason'}`);
+        }
+    }
+
+    /** The record map row for one external record, or null when there is none (or the read failed). */
+    private async findRecordMapRow(
+        companyIntegrationID: string,
+        entityID: string,
+        externalID: string,
+        contextUser: UserInfo
+    ): Promise<{ ID: string; Origin: string | null } | null> {
+        const md = this.ProviderToUse;
+        const quotedExternalID = md instanceof DatabaseProviderBase
+            ? QuoteTextLiteral(externalID, md.Dialect)
+            : `'${externalID.replace(/'/g, "''")}'`;
+        const rv = new RunView();
+        const existing = await rv.RunView<{ ID: string; Origin: string | null }>({
+            EntityName: 'MJ: Company Integration Record Maps',
+            ExtraFilter: `CompanyIntegrationID='${companyIntegrationID}' AND EntityID='${entityID}' AND ExternalSystemRecordID=${quotedExternalID}`,
+            Fields: ['ID', 'Origin'],
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+            BypassCache: true,
+        }, contextUser);
+        return existing.Success && existing.Results.length > 0 ? existing.Results[0] : null;
+    }
+
     /** Opt-in partition (Merkle) reconcile flag from the entity map Configuration (GQL-managed). */
     private isPartitionReconcileEnabled(entityMap: ICompanyIntegrationEntityMap): boolean {
         return this.parseEntityMapConfig(entityMap)?.partitionReconcile === true;
@@ -4796,6 +6124,18 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     private partitionReconcileCount(entityMap: ICompanyIntegrationEntityMap): number {
         const n = Number(this.parseEntityMapConfig(entityMap)?.partitionCount);
         return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 256;
+    }
+
+    /**
+     * What a record contributes to its partition's rollup: its mapped fields, plus a marker when the source
+     * says it is deleted. The delete flag (#5202) usually has no field map, so without the marker a record
+     * that is flagged, or whose flag clears, and is otherwise unchanged would leave its partition "identical"
+     * and never be tombstoned or revived. The marker names the record: with a plain one, a record being deleted
+     * and an identical one being revived in the same partition would cancel out. A live record adds nothing.
+     */
+    private partitionHashBasis(record: MappedRecord, entityMap: ICompanyIntegrationEntityMap): Record<string, unknown> {
+        const isDeleted = record.ChangeType === 'Delete' || this.isSourceFlaggedDeleted(record, entityMap);
+        return isDeleted ? { ...record.MappedFields, [SOURCE_DELETED_HASH_KEY]: record.ExternalRecord.ExternalID } : record.MappedFields;
     }
 
     /**
@@ -4822,6 +6162,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         contextUser: UserInfo,
         logger: SyncLogger | undefined,
         partitionCount: number,
+        entityMapIndex = 0,
+        totalEntityMaps = 1,
+        onProgress?: OnProgressCallback,
     ): Promise<void> {
         const entityMapID = entityMap.ID;
         const idOf = (r: MappedRecord) => r.ExternalRecord.ExternalID;
@@ -4830,10 +6173,12 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // Bucket + rollup the just-fetched full set.
         const buckets = PartitionRecords(mappedRecords, idOf, partitionOf);
         const newRollups = new Map<string, string>();
+        const rollupPrefix = this.hasSourceDeleteFlag(entityMap) ? DELETE_AWARE_ROLLUP_PREFIX : '';
         for (const [partition, recs] of buckets) {
             // Content-hash basis: MAPPED fields only — an unmapped/custom key must never move a
             // partition rollup (its capture + promotion is handled out-of-band via CustomKeyStats).
-            newRollups.set(partition, PartitionRollupHash(recs, r => r.MappedFields));
+            // The one exception is a deletion, which need not touch a mapped field (see partitionHashBasis).
+            newRollups.set(partition, rollupPrefix + PartitionRollupHash(recs, r => this.partitionHashBasis(r, entityMap)));
         }
 
         // Diff against last sync's snapshot; only changed/added partitions need a deep apply. On a FORCED
@@ -4860,6 +6205,18 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                     // ApplyRecords, which is the only other place RecordsProcessed is incremented.
                     result.RecordsProcessed += recs.length;
                     result.RecordsSkipped += recs.length;
+                    if (onProgress) {
+                        this.emitProgress(onProgress, entityMapIndex, totalEntityMaps, result.RecordsProcessed, mappedRecords.length, {
+                            EntityMapID: entityMap.ID,
+                            EntityName: entityMap.ExternalObjectName ?? entityMap.Entity ?? entityMap.ID,
+                            Phase: 'Pull',
+                            RecordsCreatedInCurrentMap: result.RecordsCreated,
+                            RecordsUpdatedInCurrentMap: result.RecordsUpdated,
+                            RecordsDeletedInCurrentMap: result.RecordsDeleted,
+                            RecordsSkippedInCurrentMap: result.RecordsSkipped,
+                            RecordsErroredInCurrentMap: result.RecordsErrored,
+                        });
+                    }
                     continue;
                 }
                 // Partition boundary = a batch boundary: fence-check before this partition's writes.
@@ -4869,9 +6226,23 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 // (~line 1644). matchEngine.Resolve reads existing MJ rows on the SHARED provider
                 // connection, so when streams run in parallel (syncConcurrency>1) it must not interleave
                 // with another stream's open write transaction (else "Transaction in progress" / dirty read).
-                const resolved = await this.runWriteForMap(entityMap.ID, () => this.matchEngine.Resolve(recs, entityMap, fieldMaps, contextUser));
+                const resolved = await this.runWriteForMap(entityMap.ID, () =>
+                    this.matchEngine.Resolve(recs, entityMap, fieldMaps, contextUser, undefined, config.companyIntegration.InstanceCode)
+                );
                 await this.applyRecords(resolved, config.companyIntegration, entityMap, result, contextUser, logger, this.getSyncConcurrency(config) <= 1, this.getSyncConcurrency(config));
                 appliedRecords += recs.length;
+                if (onProgress) {
+                    this.emitProgress(onProgress, entityMapIndex, totalEntityMaps, result.RecordsProcessed, mappedRecords.length, {
+                        EntityMapID: entityMap.ID,
+                        EntityName: entityMap.ExternalObjectName ?? entityMap.Entity ?? entityMap.ID,
+                        Phase: 'Pull',
+                        RecordsCreatedInCurrentMap: result.RecordsCreated,
+                        RecordsUpdatedInCurrentMap: result.RecordsUpdated,
+                        RecordsDeletedInCurrentMap: result.RecordsDeleted,
+                        RecordsSkippedInCurrentMap: result.RecordsSkipped,
+                        RecordsErroredInCurrentMap: result.RecordsErrored,
+                    });
+                }
             }
         } catch (applyErr) {
             if (applyErr instanceof SchemaNotGeneratedError) {
@@ -4944,7 +6315,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             this.ProviderToUse,
             companyIntegration.ID,
             contextUser,
-            (ciID, extID, entID, recID, user) => this.saveRecordMap(ciID, extID, entID, recID, user),
+            (ciID, extID, entID, recID, user, origin) => this.saveRecordMap(ciID, extID, entID, recID, user, origin),
         );
 
         for (let i = 0; i < records.length; i += APPLY_BATCH_SIZE) {
@@ -5304,18 +6675,22 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             const RECONCILED_COLUMN = '__mj_integration_LastReconciledAt';
             if (!entityInfo.Fields.some(f => f.Name === RECONCILED_COLUMN)) return;
             const pkFields = entityInfo.PrimaryKeys ?? [];
-            if (pkFields.length !== 1) return; // single-PK set-based touch only
+            if (pkFields.length === 0) return;
             if (!entityInfo.SchemaName || !entityInfo.BaseTable) return;
 
             const provider = md as DatabaseProviderBase;
             const dialect = provider.Dialect;
             const table = `${dialect.QuoteIdentifier(entityInfo.SchemaName)}.${dialect.QuoteIdentifier(entityInfo.BaseTable)}`;
             const col = dialect.QuoteIdentifier(RECONCILED_COLUMN);
-            const pk = dialect.QuoteIdentifier(pkFields[0].Name);
             const uniqueIds = Array.from(new Set(recordIds));
-            const inList = uniqueIds.map(id => dialect.QuoteStringLiteral(String(id))).join(',');
+            if (uniqueIds.length === 0) return;
+            const whereClause = BuildContentHashPrefetchFilter(
+                pkFields.map(f => f.Name),
+                uniqueIds,
+                dialect
+            );
             const now = dialect.QuoteStringLiteral(new Date().toISOString());
-            const sql = `UPDATE ${table} SET ${col} = ${now} WHERE ${pk} IN (${inList})`;
+            const sql = `UPDATE ${table} SET ${col} = ${now} WHERE ${whereClause}`;
             await provider.ExecuteSQL(sql, undefined, undefined, contextUser);
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -5481,6 +6856,25 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             d: result.RecordsDeleted, s: result.RecordsSkipped,
         };
 
+        // #5202 — the source flags this record deleted. DoNothing writes it as before; SoftDelete writes it
+        // tombstoned (inserting it tombstoned when MJ has no row yet, so history stays queryable); HardDelete
+        // removes an existing row the sync created, archives an adopted one, and skips the insert of a new one.
+        if (record.ChangeType !== 'Delete' && record.ChangeType !== 'Skip' && this.isSourceFlaggedDeleted(record, entityMap)) {
+            if (entityMap.DeleteBehavior === 'HardDelete') {
+                await this.applySourceFlaggedHardDelete(record, companyIntegration, entityMap, result, contextUser, logger);
+                return;
+            }
+            if (entityMap.DeleteBehavior === 'SoftDelete') {
+                // Same rule as the orphan sweep: an entity with no tombstone columns cannot be archived, so
+                // the row is written live and the map warns once per run instead of failing silently.
+                if (CanArchive(this.ProviderToUse.EntityByName(record.MJEntityName)?.Fields)) {
+                    record.SourceDeleted = true;
+                } else {
+                    this.warnSoftDeleteUnsupported(entityMap, logger);
+                }
+            }
+        }
+
         try {
             switch (record.ChangeType) {
                 case 'Create': {
@@ -5494,8 +6888,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                     await this.updateRecord(record, companyIntegration, entityMap, result, contextUser, precheckHashes, reconciledSkipIds, recordMaps, logger);
                     break;
                 case 'Delete': {
-                    const didDelete = await this.deleteRecord(record, entityMap, contextUser);
-                    if (didDelete) result.RecordsDeleted++;
+                    const outcome = await this.deleteRecord(record, entityMap, contextUser, logger);
+                    if (outcome === 'deleted') result.RecordsDeleted++;
+                    else if (outcome === 'refused' || outcome === 'gone') result.RecordsSkipped++;
                     else result.RecordsErrored++;
                     break;
                 }
@@ -5632,13 +7027,14 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             // integration column is the sanctioned access here — these runtime-created tables have no
             // generated entity type (the engine already .Set()s the same __mj_integration_* columns).
             const hasHashColumn = entityInfo?.Fields.some(f => f.Name === CONTENT_HASH_COLUMN) ?? false;
-            if (hasHashColumn) {
+            // The hash covers mapped fields only, so it cannot see a source delete flag change (#5202).
+            if (hasHashColumn && !this.hasSourceDeleteFlag(entityMap)) {
                 const storedHash = entity.Get(CONTENT_HASH_COLUMN);
                 if (typeof storedHash === 'string' && storedHash.length > 0
                     && storedHash === ComputeContentHash(record.MappedFields ?? {})) {
                     await this.queueRecordMap(
                         recordMaps, companyIntegration.ID, record.ExternalRecord.ExternalID, entityMap.EntityID,
-                        entity.PrimaryKey.KeyValuePairs.map(kv => String(kv.Value)).join('|'), contextUser,
+                        entity.PrimaryKey.KeyValuePairs.map(kv => String(kv.Value)).join('|'), contextUser, 'Adopted',
                     );
                     return 'skipped';
                 }
@@ -5651,7 +7047,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             if (!entity.Dirty && !this.needsSyncStateRepair(entity, entityInfo, record)) {
                 await this.queueRecordMap(
                     recordMaps, companyIntegration.ID, record.ExternalRecord.ExternalID, entityMap.EntityID,
-                    entity.PrimaryKey.KeyValuePairs.map(kv => String(kv.Value)).join('|'), contextUser,
+                    entity.PrimaryKey.KeyValuePairs.map(kv => String(kv.Value)).join('|'), contextUser, 'Adopted',
                 );
                 return 'skipped';
             }
@@ -5659,7 +7055,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             entity.NewRecord();
             this.setEntityFields(entity, record.MappedFields);
         }
-        this.setStandardIntegrationFields(entity, record);
+        this.setStandardIntegrationFields(entity, record, companyIntegration.InstanceCode);
 
         // A5: Pre-write validation
         this.validateEntity(entity, record.MJEntityName);
@@ -5667,9 +7063,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         const saved = await entity.Save(this.syncSaveOptions);
         if (!saved) {
             const errMsg = entity.LatestResult?.CompleteMessage ?? 'unknown error';
-            const schemaErr = detectSchemaNotGenerated(record.MJEntityName, errMsg);
+            const schemaErr = DetectSchemaNotGenerated(record.MJEntityName, errMsg);
             if (schemaErr) throw schemaErr;
-            throw new Error(`Failed to ${existed ? 'update' : 'create'} ${record.MJEntityName} record: ${errMsg}`);
+            throw new RecordWriteError(`Failed to ${existed ? 'update' : 'create'} ${record.MJEntityName} record: ${errMsg}`, entity.LatestResult?.ConstraintViolation);
         }
 
         // Use the entity's actual PK as the EntityRecordID in the record map, NOT the external ID.
@@ -5695,7 +7091,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             record.ExternalRecord.ExternalID,
             entityMap.EntityID,
             entityRecordID,
-            contextUser
+            contextUser,
+            existed ? 'Adopted' : 'Created'
         );
         return existed ? 'updated' : 'created';
     }
@@ -5774,7 +7171,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // computed hash of the incoming mapped fields, the record is provably
         // unchanged — skip the per-record DB load AND the write. The dirty-flag check
         // below is the fallback for entities without the hash column.
-        if (precheckHashes) {
+        // Not when the map has a source delete flag (#5202): the hash covers mapped fields only, so a flag
+        // that was set or cleared with no mapped field changing would be skipped here.
+        if (precheckHashes && !this.hasSourceDeleteFlag(entityMap)) {
             const stored = precheckHashes.Hashes.get(record.MatchedMJRecordID);
             if (stored && stored === ComputeContentHash(record.MappedFields ?? {})) {
                 result.RecordsSkipped++;
@@ -5791,7 +7190,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 // (PrimaryKeys order, '|'-joined), which is the EntityRecordID the map stores.
                 await this.queueRecordMap(
                     recordMaps, companyIntegration.ID, record.ExternalRecord.ExternalID, entityMap.EntityID,
-                    record.MatchedMJRecordID, contextUser,
+                    record.MatchedMJRecordID, contextUser, 'Adopted',
                 );
                 // The record IS still present and confirmed-unchanged on the source — but skipping
                 // the write here means SetStandardIntegrationFields never runs, so __mj_integration_
@@ -5841,7 +7240,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             // The entity is loaded here, so use its actual PK as the EntityRecordID. Idempotent upsert.
             await this.queueRecordMap(
                 recordMaps, companyIntegration.ID, record.ExternalRecord.ExternalID, entityMap.EntityID,
-                entity.PrimaryKey.KeyValuePairs.map(kv => String(kv.Value)).join('|'), contextUser,
+                entity.PrimaryKey.KeyValuePairs.map(kv => String(kv.Value)).join('|'), contextUser, 'Adopted',
             );
             // Same reasoning as the content-hash skip: the record IS confirmed present on the
             // source, so let the batch refresh LastReconciledAt in one set-based touch rather
@@ -5850,7 +7249,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             return;
         }
 
-        this.setStandardIntegrationFields(entity, record);
+        this.setStandardIntegrationFields(entity, record, companyIntegration.InstanceCode);
 
         // A5: Pre-write validation
         this.validateEntity(entity, record.MJEntityName);
@@ -5858,9 +7257,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         const saved = await entity.Save(this.syncSaveOptions);
         if (!saved) {
             const errMsg = entity.LatestResult?.CompleteMessage ?? 'unknown error';
-            const schemaErr = detectSchemaNotGenerated(record.MJEntityName, errMsg);
+            const schemaErr = DetectSchemaNotGenerated(record.MJEntityName, errMsg);
             if (schemaErr) throw schemaErr;
-            throw new Error(`Failed to update ${record.MJEntityName} record ${record.MatchedMJRecordID}: ${errMsg}`);
+            throw new RecordWriteError(`Failed to update ${record.MJEntityName} record ${record.MatchedMJRecordID}: ${errMsg}`, entity.LatestResult?.ConstraintViolation);
         }
 
         // Maintain the external↔MJ record map on UPDATE too, not just on CREATE. A record matched via
@@ -5875,7 +7274,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             record.ExternalRecord.ExternalID,
             entityMap.EntityID,
             entityRecordID,
-            contextUser
+            contextUser,
+            'Adopted'
         );
         result.RecordsUpdated++;
     }
@@ -6003,18 +7403,24 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
 
     /**
      * Deletes (or soft-deletes) an MJ record based on the entity map's DeleteBehavior.
+     *
+     * @returns `deleted` when the row was removed or archived; `refused` when SoftDelete cannot archive
+     * because the entity has no tombstone columns (#3528 — reported once per map per run, not counted as a
+     * delete); `gone` when the matched row no longer exists in MJ (already deleted — nothing to do, not an
+     * error); `failed` otherwise (no map entry, DoNothing, or the write failed).
      */
     private async deleteRecord(
         record: MappedRecord,
         entityMap: ICompanyIntegrationEntityMap,
-        contextUser: UserInfo
-    ): Promise<boolean> {
+        contextUser: UserInfo,
+        logger?: SyncLogger
+    ): Promise<'deleted' | 'refused' | 'gone' | 'failed'> {
         if (!record.MatchedMJRecordID) {
             console.log(`[IntegrationEngine] Skipping delete for ${record.ExternalRecord.ObjectType} ExternalID=${record.ExternalRecord.ExternalID} — no MJ record map entry (record was never synced)`);
-            return false;
+            return 'failed';
         }
 
-        if (entityMap.DeleteBehavior === 'DoNothing') return false;
+        if (entityMap.DeleteBehavior === 'DoNothing') return 'failed';
 
         const md = this.ProviderToUse;
         const entity = await md.GetEntityObject(record.MJEntityName, contextUser);
@@ -6024,27 +7430,17 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         const loaded = await entity.InnerLoad(this.buildEntityPrimaryKey(record.MatchedMJRecordID, pkFields));
         if (!loaded) {
             console.log(`[IntegrationEngine] Skipping delete for ${record.MJEntityName} ${record.MatchedMJRecordID} — record not found in MJ DB (may have been deleted already)`);
-            return false;
+            return 'gone';
         }
 
-        // SoftDelete = mark the mirror row Archived (the standard sync-status for records
-        // removed upstream) and keep it; HardDelete physically removes it. (DoNothing
-        // already returned above.) Previously both behaviors hit entity.Delete() — so
-        // SoftDelete was indistinguishable from HardDelete.
+        // SoftDelete = mark the mirror row Archived and keep it; HardDelete physically removes it.
         if (entityMap.DeleteBehavior === 'SoftDelete') {
-            const fields = entity.Fields ?? [];
-            const hasField = (n: string) => fields.some(f => f.Name === n);
-            if (hasField('__mj_integration_SyncStatus')) entity.Set('__mj_integration_SyncStatus', 'Archived');
-            if (hasField('__mj_integration_LastSyncedAt')) entity.Set('__mj_integration_LastSyncedAt', new Date().toISOString());
-            // Explicit, queryable tombstone (plan §2.5) — distinct from parsing SyncStatus='Archived'.
-            if (hasField('__mj_integration_IsTombstoned')) entity.Set('__mj_integration_IsTombstoned', true);
-            if (hasField('__mj_integration_DeletedDetectedAt')) entity.Set('__mj_integration_DeletedDetectedAt', new Date().toISOString());
-            const archived = await entity.Save(this.syncSaveOptions);
-            if (!archived) {
+            const outcome = await this.archiveRecord(entity, entityMap, logger);
+            if (outcome === 'failed') {
                 const reason = entity.LatestResult?.CompleteMessage ?? 'unknown reason';
                 console.warn(`[IntegrationEngine] Soft-delete (archive) failed for ${record.MJEntityName} ${record.MatchedMJRecordID} — ${reason}`);
             }
-            return archived;
+            return outcome === 'archived' ? 'deleted' : outcome;
         }
 
         const deleted = await entity.Delete(this.syncDeleteOptions);
@@ -6052,7 +7448,51 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             const reason = entity.LatestResult?.CompleteMessage ?? 'unknown reason';
             console.warn(`[IntegrationEngine] Delete blocked for ${record.MJEntityName} ${record.MatchedMJRecordID} — ${reason}`);
         }
-        return deleted;
+        return deleted ? 'deleted' : 'failed';
+    }
+
+    /** Entity maps already warned this run that SoftDelete cannot archive (#3528). Reset per map at each pull. */
+    private _softDeleteUnsupportedWarned?: Set<string>;
+    private get softDeleteUnsupportedWarned(): Set<string> {
+        return (this._softDeleteUnsupportedWarned ??= new Set<string>());
+    }
+
+    /**
+     * Archives a loaded row: SyncStatus 'Archived', IsTombstoned, and DeletedDetectedAt stamped once (#3528).
+     *
+     * An entity with none of the tombstone columns cannot be archived — setting nothing and saving a clean
+     * entity used to "succeed" and count a delete that never happened. Such a row is refused: no save, no
+     * count, no record-map prune, and one `SOFT_DELETE_UNSUPPORTED` warning per map per run.
+     */
+    private async archiveRecord(
+        entity: BaseEntity,
+        entityMap: ICompanyIntegrationEntityMap,
+        logger?: SyncLogger
+    ): Promise<'archived' | 'refused' | 'failed'> {
+        const fields = entity.Fields ?? [];
+        if (!CanArchive(fields)) {
+            this.warnSoftDeleteUnsupported(entityMap, logger);
+            return 'refused';
+        }
+        const hasField = (n: string) => fields.some(f => f.Name === n);
+        const now = new Date().toISOString();
+        if (hasField('__mj_integration_SyncStatus')) entity.Set('__mj_integration_SyncStatus', 'Archived');
+        if (hasField('__mj_integration_LastSyncedAt')) entity.Set('__mj_integration_LastSyncedAt', now);
+        if (hasField('__mj_integration_IsTombstoned')) entity.Set('__mj_integration_IsTombstoned', true);
+        if (hasField('__mj_integration_DeletedDetectedAt') && !entity.Get('__mj_integration_DeletedDetectedAt')) {
+            entity.Set('__mj_integration_DeletedDetectedAt', now);
+        }
+        return (await entity.Save(this.syncSaveOptions)) ? 'archived' : 'failed';
+    }
+
+    private warnSoftDeleteUnsupported(entityMap: ICompanyIntegrationEntityMap, logger?: SyncLogger): void {
+        if (this.softDeleteUnsupportedWarned.has(entityMap.ID)) return;
+        this.softDeleteUnsupportedWarned.add(entityMap.ID);
+        const message =
+            `${entityMap.Entity} has no integration tombstone columns, so SoftDelete cannot archive its rows; ` +
+            `nothing was deleted. Set DeleteBehavior to DoNothing or HardDelete, or add the columns.`;
+        console.warn(`[IntegrationEngine] ${message}`);
+        logger?.warning(entityMap.ExternalObjectName ?? entityMap.ID, 'SOFT_DELETE_UNSUPPORTED', message, { entity: entityMap.Entity });
     }
 
     /**
@@ -6225,8 +7665,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             }
             if (this.isBooleanSqlType(targetType)) {
                 const lower = trimmed.toLowerCase();
-                if (lower === 'true' || lower === '1' || lower === 'yes') return true;
-                if (lower === 'false' || lower === '0' || lower === 'no') return false;
+                if (lower === 'true' || lower === '1' || lower === 'yes' || lower === 't') return true;
+                if (lower === 'false' || lower === '0' || lower === 'no' || lower === 'f') return false;
                 return null;
             }
             if (this.isDateSqlType(targetType)) {
@@ -6297,6 +7737,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     ): boolean {
         if (!entityInfo) return false;
         const has = (name: string) => entityInfo.Fields.some(f => f.Name === name);
+        // #5202 — a source-flagged row needs a write until it is tombstoned, and none once it is. This comes
+        // first: the tombstone and SyncStatus checks below would otherwise rewrite it on every sync.
+        if (record?.SourceDeleted) return !this.isArchived(entity, has);
         if (has('__mj_integration_IsTombstoned') && entity.Get('__mj_integration_IsTombstoned') === true) return true;
         if (has('__mj_integration_SyncMessage') && entity.Get('__mj_integration_SyncMessage') != null) return true;
         if (has('__mj_integration_SyncStatus') && entity.Get('__mj_integration_SyncStatus') !== 'Active') return true;
@@ -6329,12 +7772,16 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
      * Silently skips if the entity doesn't have these columns (e.g., __mj targets).
      */
     private setStandardIntegrationFields(
-        entity: { Set(fieldName: string, value: unknown): void; Fields?: Array<{ Name: string }> },
-        record: MappedRecord
+        entity: { Set(fieldName: string, value: unknown): void; Get(fieldName: string): unknown; Fields?: Array<{ Name: string }> },
+        record: MappedRecord,
+        instanceCode?: string | null
     ): void {
         const fieldNames = entity.Fields?.map(f => f.Name) ?? [];
         const hasField = (name: string) => fieldNames.includes(name);
 
+        if (instanceCode?.trim() && hasField(INSTANCE_CODE_COLUMN)) {
+            entity.Set(INSTANCE_CODE_COLUMN, instanceCode.trim());
+        }
         if (hasField('__mj_integration_LastSyncedAt')) {
             entity.Set('__mj_integration_LastSyncedAt', new Date().toISOString());
         }
@@ -6404,10 +7851,24 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         if (hasField('__mj_integration_LastWriterDirection')) {
             entity.Set('__mj_integration_LastWriterDirection', 'Pull');
         }
+        // #5202 — the source flags this record deleted under SoftDelete: write it tombstoned, keeping the
+        // first DeletedDetectedAt across syncs that still see the flag.
+        if (record.SourceDeleted) {
+            if (hasField('__mj_integration_SyncStatus')) entity.Set('__mj_integration_SyncStatus', 'Archived');
+            if (hasField('__mj_integration_IsTombstoned')) entity.Set('__mj_integration_IsTombstoned', true);
+            if (hasField('__mj_integration_DeletedDetectedAt') && !entity.Get('__mj_integration_DeletedDetectedAt')) {
+                entity.Set('__mj_integration_DeletedDetectedAt', new Date().toISOString());
+            }
+            return;
+        }
         // A live (non-deleted) record. The soft-delete path flips this to true + stamps
         // DeletedDetectedAt — an explicit, queryable tombstone instead of parsing SyncStatus text.
+        // A row coming back to life also clears DeletedDetectedAt, so the tombstone reads as one fact.
         if (hasField('__mj_integration_IsTombstoned')) {
             entity.Set('__mj_integration_IsTombstoned', false);
+        }
+        if (hasField('__mj_integration_DeletedDetectedAt') && entity.Get('__mj_integration_DeletedDetectedAt')) {
+            entity.Set('__mj_integration_DeletedDetectedAt', null);
         }
     }
 
@@ -6424,20 +7885,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
      * `Complete` is the honest half: paging can still fail part-way, and callers must decide
      * what a partial read means for them rather than acting on it as if it were whole.
      *
-     * **Keyset, not OFFSET.** `AfterKey` is used rather than `StartRow` for two independent
-     * reasons, both of which bite precisely at the volumes this helper exists for:
-     *
-     *  1. `StartRow` + `MaxRows` sets the provider's `usingPagination` flag, which forces a
-     *     `SELECT COUNT(*)` over the whole record-map view *for every page*. Paging 100k
-     *     mappings would issue 20 full counts nobody reads — reintroducing, twenty-fold, the
-     *     speculative-count cost removed elsewhere in this change. Keyset queries deliberately
-     *     do not set that flag.
-     *  2. OFFSET paging assumes the row set does not shift underneath the cursor. This table is
-     *     written by the same sync (`RecordMapBatch`), and on Postgres `ID` defaults to a RANDOM
-     *     uuid, so a concurrent insert can land *before* the cursor and shift every later page —
-     *     silently skipping rows while still reporting `Complete: true`. That is exactly the
-     *     truncation this helper exists to prevent, and the orphan sweep would archive live
-     *     records on the strength of it. Keyset seeks on the last ID seen and cannot shift.
+     * Seek from the last ID so concurrent inserts before that ID cannot shift later pages.
+     * A short page signals completion. Even a keyset read can trigger a separate full-filter
+     * count on every full page, so explicitly skip totals and track RowsRead here.
      *
      * **STREAMING, when the caller can use it.** Paging bounds the QUERY, not the resident set: with
      * every page appended to one array, a table with a million mappings for one (CompanyIntegration,
@@ -6452,9 +7902,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         companyIntegrationID: string,
         entityID: string,
         contextUser: UserInfo,
-        onPage?: (rows: ReadonlyArray<{ ID: string; EntityRecordID: string; ExternalSystemRecordID: string }>) => void,
+        onPage?: (rows: ReadonlyArray<RecordMapRow>) => void,
     ): Promise<{
-        Rows: Array<{ ID: string; EntityRecordID: string; ExternalSystemRecordID: string }>;
+        Rows: Array<RecordMapRow>;
         /** Rows READ, whether or not they were accumulated — the only row count a streaming caller has. */
         RowsRead: number;
         Complete: boolean;
@@ -6468,7 +7918,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         const filter = `CompanyIntegrationID='${companyIntegrationID}' AND EntityID='${entityID}'`;
 
         const rv = new RunView();
-        const rows: Array<{ ID: string; EntityRecordID: string; ExternalSystemRecordID: string }> = [];
+        const rows: Array<RecordMapRow> = [];
         let rowsRead = 0;
         let afterID: string | undefined;
 
@@ -6476,7 +7926,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             const page = await rv.RunView<{ ID: string; EntityRecordID: string; ExternalSystemRecordID: string }>({
                 EntityName: 'MJ: Company Integration Record Maps',
                 ExtraFilter: filter,
-                Fields: ['ID', 'EntityRecordID', 'ExternalSystemRecordID'],
+                Fields: ['ID', 'EntityRecordID', 'ExternalSystemRecordID', 'Origin'],
                 // Keyset requires the sort to be on the PK alone; it is also what makes the seek
                 // below well-defined.
                 OrderBy: 'ID ASC',
@@ -6485,6 +7935,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 // read. Do NOT add IgnoreMaxRows: it drops MaxRows too, so the first "page" becomes the
                 // whole record map.
                 MaxRows: PAGE_SIZE,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
                 BypassCache: true, // sync decisions must reflect committed record-map state
             }, contextUser);
@@ -6528,16 +7979,17 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         externalID: string,
         entityID: string,
         entityRecordID: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        origin: RecordMapOrigin
     ): Promise<void> {
         if (recordMaps) {
             // Queue only — the apply loop flushes after the batch transaction commits. Writing here
             // (or auto-flushing on a full chunk) would put map rows inside a transaction that
             // Discard() can no longer take back on rollback.
-            recordMaps.Queue({ EntityID: entityID, ExternalID: externalID, EntityRecordID: entityRecordID });
+            recordMaps.Queue({ EntityID: entityID, ExternalID: externalID, EntityRecordID: entityRecordID, Origin: origin });
             return;
         }
-        await this.saveRecordMap(companyIntegrationID, externalID, entityID, entityRecordID, contextUser);
+        await this.saveRecordMap(companyIntegrationID, externalID, entityID, entityRecordID, contextUser, origin);
     }
 
     /**
@@ -6548,7 +8000,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         externalID: string,
         entityID: string,
         entityRecordID: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        origin: RecordMapOrigin
     ): Promise<void> {
         const md = this.ProviderToUse;
         const recordMap = await md.GetEntityObject<MJCompanyIntegrationRecordMapEntity>(
@@ -6585,9 +8038,14 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             // this case; the per-record fallback now agrees with it.
             if (existing.Results[0].EntityRecordID === entityRecordID) return;
             const loaded = await recordMap.Load(existing.Results[0].ID);
-            if (!loaded) recordMap.NewRecord();
+            if (!loaded) {
+                recordMap.NewRecord();
+                recordMap.Origin = origin;
+            }
         } else {
             recordMap.NewRecord();
+            // An existing mapping keeps the origin it was written with (#3528).
+            recordMap.Origin = origin;
         }
 
         recordMap.CompanyIntegrationID = companyIntegrationID;
@@ -6602,7 +8060,10 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         this.enrolInWriteGroup(recordMap);
         const saved = await recordMap.Save();
         if (!saved) {
-            throw new Error(`Failed to save record map for external ID ${externalID}: ${recordMap.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            throw new RecordWriteError(
+                `Failed to save record map for external ID ${externalID}: ${recordMap.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                recordMap.LatestResult?.ConstraintViolation,
+            );
         }
     }
 
@@ -6708,30 +8169,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         aggregate.RecordsDeleted += mapResult.RecordsDeleted;
         aggregate.RecordsErrored += mapResult.RecordsErrored;   // true count, always exact
         aggregate.RecordsSkipped += mapResult.RecordsSkipped;
-        // Bound the retained error SAMPLE: only the first MAX_AGGREGATE_ERRORS are ever persisted
-        // (FinalizeRun slices to 100). Accumulating every per-record error across a multi-million-row
-        // failing run would hold the whole set in RAM for no gain — RecordsErrored already has the count.
-        // Feed the LIVE snapshot from the same accumulation.
-        //
-        // These four fields existed on the snapshot and on OperationProgressOutput, and the
-        // resolver returned them, but NOTHING ever wrote them — they were initialised to 0 and
-        // stayed 0 for the whole run. That is why the UI showed a bare "+" for created and "~"
-        // for updated with no breakdown: the numbers were always zero, not mis-rendered.
-        //
-        // Here rather than on the progress tick because SyncProgress carries no outcome counts at
-        // all; it only knows position. This is the one place a map's real outcome is folded, and
-        // the aggregate is already monotonic, so the snapshot inherits that for free.
-        const snap = this.currentRunContext?.progressSnapshot;
-        if (snap) {
-            snap.RecordsProcessed = aggregate.RecordsProcessed;
-            snap.RecordsCreated = aggregate.RecordsCreated;
-            snap.RecordsUpdated = aggregate.RecordsUpdated;
-            snap.RecordsErrored = aggregate.RecordsErrored;
-            snap.RecordsSkipped = aggregate.RecordsSkipped;
-            // Persist now as well as on the next tick: the final map has no tick after it, so
-            // without this the run's last counts never reach a reader in another process.
-            void this.currentRunContext?.ownership?.WriteProgress(JSON.stringify(snap));
-        }
+        // Keep mergeResult pure: live snapshot totals are derived by SyncProgressAggregator
+        // so single-map bidirectional pull+push merges never overwrite run-level progress.
 
         if (aggregate.Errors.length < MAX_AGGREGATE_ERRORS && mapResult.Errors.length > 0) {
             const room = MAX_AGGREGATE_ERRORS - aggregate.Errors.length;
@@ -6810,6 +8249,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     ): Promise<void> {
         run.EndedAt = new Date();
         run.TotalRecords = result.RecordsProcessed;
+        run.AnalyticsJSON = result.Analytics ? JSON.stringify(result.Analytics) : null;
         // A cancelled run is neither a success nor a failure, and 'Cancelled' is now a first-class
         // value in the Status list — so record it as itself. Previously this had to be 'Failed' with
         // an explanatory ErrorLog, which meant every health/cadence consumer counted deliberate
@@ -6825,7 +8265,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             terminalStatus = 'Cancelled';
             run.ErrorLog = result.ErrorMessage ?? 'Sync cancelled by user';
         } else {
-            terminalStatus = result.RecordsErrored > 0 ? 'Failed' : 'Success';
+            terminalStatus = RunFailed(result) ? 'Failed' : 'Success';
             if (result.Errors.length > 0) {
                 run.ErrorLog = JSON.stringify(result.Errors.slice(0, 100));
             }
@@ -6838,7 +8278,15 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // last-known-authoritative values first; Release() below then clears ownership
         // atomically (token-checked, so a stale holder's release no-ops).
         const ownership = this.currentRunContext?.ownership;
-        ownership?.SyncEntityOwnershipFields(run);
+        const snap = this.currentRunContext?.progressSnapshot;
+        const finalProgressJSON = snap ? JSON.stringify(snap) : undefined;
+        if (ownership) {
+            await ownership.FlushProgress();
+            ownership.StopHeartbeat();
+            ownership.SyncEntityOwnershipFields(run, finalProgressJSON);
+        } else if (finalProgressJSON !== undefined) {
+            run.ProgressJSON = finalProgressJSON;
+        }
 
         // Retry the finalize save: a failed save leaves the run 'In Progress', which ResumeOrphanedSyncs
         // re-queues on next startup → the whole sync re-runs (re-fetch + re-apply). Worth a few retries to
@@ -6947,7 +8395,15 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // Same full-row-save hazard as FinalizeRun: sync the in-memory ownership columns to the
         // claim's live values before Save, then release (token-checked — a fenced-out holder no-ops).
         const ownership = this.currentRunContext?.ownership;
-        ownership?.SyncEntityOwnershipFields(run);
+        const snap = this.currentRunContext?.progressSnapshot;
+        const failProgressJSON = snap ? JSON.stringify(snap) : undefined;
+        if (ownership) {
+            await ownership.FlushProgress();
+            ownership.StopHeartbeat();
+            ownership.SyncEntityOwnershipFields(run, failProgressJSON);
+        } else if (failProgressJSON !== undefined) {
+            run.ProgressJSON = failProgressJSON;
+        }
         await run.Save();
         if (ownership) {
             try { await ownership.Release('Failed'); } catch { /* non-fatal — lease will expire */ }
@@ -7187,6 +8643,16 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         return this.Base.GetIntegrationObject(integrationID, objectName);
     }
 
+    /** See {@link IntegrationEngineBase.GetSharedIntegrationObjectID}. */
+    public GetSharedIntegrationObjectID(integrationID: string, objectName: string): string | null {
+        return this.Base.GetSharedIntegrationObjectID(integrationID, objectName);
+    }
+
+    /** See {@link IntegrationEngineBase.GetDeclaredFieldsForDrift}. */
+    public GetDeclaredFieldsForDrift(objectID: string): DeclaredDriftField[] {
+        return this.Base.GetDeclaredFieldsForDrift(objectID);
+    }
+
     public GetIntegrationObjectByID(objectID: string): MJIntegrationObjectEntity | undefined {
         return this.Base.GetIntegrationObjectByID(objectID);
     }
@@ -7232,7 +8698,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
  * An entity map's `Configuration` JSON. The engine reads the keys it knows; the rest belong to
  * connectors and to the record filter / reference resolution parsers, which validate their own.
  */
-type EntityMapConfig = Record<string, unknown> & { partitionReconcile?: boolean; partitionCount?: number };
+type EntityMapConfig = Record<string, unknown> & EntityMapEngineConfig;
 
 /**
  * The message a finished sync run is finalized with.
@@ -7273,6 +8739,8 @@ interface RunConfiguration {
      * table fetching twelve consecutive pages never reaches a between-tables checkpoint.
      */
     memoryControl?: RunMemoryControl;
+    /** Collects what the connector does during this run. */
+    recorder?: ConnectorRunRecorder;
 }
 
 /** Shape of a validation result from BaseEntity.Validate() */

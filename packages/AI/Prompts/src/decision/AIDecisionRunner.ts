@@ -2,10 +2,12 @@ import { MJGlobal, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { LogStatus } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import { TemplateEngineServer } from '@memberjunction/templates';
+import { TemplateEngineBase } from '@memberjunction/templates-base-types';
 import {
   AIErrorType,
   BaseDecision,
   BuildCancellationErrorInfo,
+  DecisionConfigurationSettings,
   DecisionParams,
   DecisionQuestion,
   DecisionResult,
@@ -31,6 +33,21 @@ import {
   AIDecisionRunResult,
 } from './decision-runner.types';
 import { LLMDecision } from './LLMDecision';
+import {
+  ApplySecondaryTemplateParamDefaults,
+  BuildSecondaryTemplatePolicyEntity,
+  EnsureSecondaryTemplateNunjucksReady,
+  IsSecondaryProviderRelativeToEngine,
+  LoadAndExpandSecondaryProviderTemplate,
+} from '../SecondaryProviderTemplateHelper';
+import type { MJTemplateContentEntity, MJTemplateEntityExtended } from '@memberjunction/core-entities';
+import {
+  CheckDecisionLimits,
+  DEFAULT_DECISION_TIMEOUT_MS,
+  DescribeDecisionMediaForRun,
+  MergeChunkedDecisionResults,
+  SplitDecisionQuestions,
+} from './decision-limits';
 import { AIPromptRunner } from '../AIPromptRunner';
 
 /**
@@ -73,15 +90,36 @@ interface DecisionSelection {
 /**
  * Runs typed decisions (Likelihood, Choice, Score) on `Decision`-type models. It does for a decision
  * what `AIPromptRunner` does for a chat call: selects a model from the decision prompt's bindings,
- * resolves credentials, bounds each call with the caller's cancellation and `params.timeoutMS` (when
- * set; there is no default timeout, as for chat prompts), fails over, and writes an
- * `MJ: AI Prompt Runs` row with tokens and cost.
+ * resolves credentials, bounds each call with the caller's cancellation and a timeout
+ * (`params.timeoutMS`, else the prompt's `TimeoutMS`, else {@link DEFAULT_DECISION_TIMEOUT_MS}), fails
+ * over, and writes an `MJ: AI Prompt Runs` row with tokens and cost.
+ *
+ * It fits each request to the candidate model's declared limits (`ModelConfiguration.Decision`): a
+ * request with more questions than `MaxQuestionsPerCall` is split into several calls to the same model
+ * and merged; one over the option, level or estimated state-token limits fails over to the next model.
  *
  * It owns no parsing: drivers return typed answers and `BaseDecision` validates them. The
  * configuration carrier is an `MJ: AI Prompts` row whose template renders the state when the caller
  * does not pass one.
  */
 export class AIDecisionRunner extends BaseModelRunner {
+  /**
+   * The most chunk calls made at once when a request is split for a model's `MaxQuestionsPerCall`.
+   * Enough to keep a split request close to one call's latency, few enough not to trip a provider's
+   * per-second limit (Perplexity allows 10 requests per second per organization).
+   */
+  public static readonly MAX_CONCURRENT_CHUNK_CALLS = 4;
+
+  /**
+   * The timeout of each decision call when neither the caller (`timeoutMS`) nor the prompt
+   * (`TimeoutMS`) sets one: {@link DEFAULT_DECISION_TIMEOUT_MS}. Chat prompts have no default
+   * timeout, but a decision is a sub-second call, so an unbounded one means a stalled provider stalls
+   * the agent run or request waiting on it. A caller passing `0` still opts out.
+   */
+  protected override get DefaultPromptTimeoutMS(): number | undefined {
+    return DEFAULT_DECISION_TIMEOUT_MS;
+  }
+
   /** Decisions run only on `Decision`-type models. */
   public override get RequiredModelType(): string {
     return 'Decision';
@@ -165,17 +203,19 @@ export class AIDecisionRunner extends BaseModelRunner {
       const state = resolved.State;
       const selectionInfo = this.buildSelectionInfo(prompt, candidates, selection);
       promptRun = await this.CreateRunRecord(prompt, selected.model, params, startTime, selected.vendorId, selectionInfo, run => {
-        run.Messages = JSON.stringify({ State: state, Questions: params.Questions });
+        run.Messages = params.OmitResultAndMessagesInRunLog
+          ? '{}'
+          : JSON.stringify({ State: state, Questions: params.Questions, ...DescribeDecisionMediaForRun(params.Media) });
       });
       const run = await this.runDecision(prompt, params, candidates, selection, state, promptRun);
       const endTime = new Date();
       const executionTimeMS = endTime.getTime() - startTime.getTime();
-      await this.finalizeDecisionRun(promptRun, run, endTime, executionTimeMS);
+      await this.finalizeDecisionRun(promptRun, run, endTime, executionTimeMS, params);
       return this.buildRunResult(run, promptRun, selectionInfo, executionTimeMS, params);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       if (promptRun) {
-        await this.finalizeFailedRun(promptRun, message, startTime);
+        await this.finalizeFailedRun(promptRun, params.OmitResultAndMessagesInRunLog ? '[redacted]' : message, startTime);
       }
       return this.failedRunResult(message, startTime, promptRun, selected, params);
     }
@@ -340,12 +380,46 @@ export class AIDecisionRunner extends BaseModelRunner {
     prompt: MJAIPromptEntityExtended,
     promptRun: MJAIPromptRunEntityExtended
   ): Promise<CandidateAttempt> {
-    const driver = await this.driverForCandidate(candidate, params, prompt);
+    const limits = this.decisionLimitsFor(candidate);
+    const driver = await this.driverForCandidate(candidate, state, params, prompt, limits);
     if (driver instanceof DecisionResult) {
       return { Result: driver, LinkedChildRun: false };
     }
     const linkedChildRun = await this.linkChildRun(driver, promptRun);
-    return { Result: await this.callDriver(driver, candidate, state, params, prompt), LinkedChildRun: linkedChildRun };
+    const chunks = SplitDecisionQuestions(params.Questions, limits?.MaxQuestionsPerCall);
+    const result = chunks.length === 1
+      ? await this.callDriver(driver, candidate, state, params.Questions, params, prompt)
+      : await this.callDriverInChunks(driver, candidate, state, chunks, params, prompt);
+    return { Result: result, LinkedChildRun: linkedChildRun };
+  }
+
+  /**
+   * Asks a request with more questions than the model's `MaxQuestionsPerCall` in several calls to the
+   * same driver, at most {@link MAX_CONCURRENT_CHUNK_CALLS} at a time, and merges them into one result:
+   * every answer, the summed usage, and the first resolved model. Any chunk that fails fails the whole
+   * attempt with its error, so the failover loop moves on and the caller never acts on part of the
+   * answers.
+   */
+  private async callDriverInChunks(
+    driver: BaseDecision,
+    candidate: ModelVendorCandidate,
+    state: string | Record<string, unknown>,
+    chunks: Record<string, DecisionQuestion>[],
+    params: AIDecisionParams,
+    prompt: MJAIPromptEntityExtended
+  ): Promise<DecisionResult> {
+    const results: DecisionResult[] = [];
+    for (let i = 0; i < chunks.length; i += AIDecisionRunner.MAX_CONCURRENT_CHUNK_CALLS) {
+      const batch = chunks.slice(i, i + AIDecisionRunner.MAX_CONCURRENT_CHUNK_CALLS);
+      const batchResults = await Promise.all(batch.map(chunk => this.callDriver(driver, candidate, state, chunk, params, prompt)));
+      const failed = batchResults.find(r => !r.success);
+      if (failed) {
+        failed.Answers = {};
+        return failed;
+      }
+      results.push(...batchResults);
+    }
+    return MergeChunkedDecisionResults(results);
   }
 
   /**
@@ -354,12 +428,14 @@ export class AIDecisionRunner extends BaseModelRunner {
    */
   private async driverForCandidate(
     candidate: ModelVendorCandidate,
+    state: string | Record<string, unknown>,
     params: AIDecisionParams,
-    prompt: MJAIPromptEntityExtended
+    prompt: MJAIPromptEntityExtended,
+    limits: DecisionConfigurationSettings | undefined
   ): Promise<BaseDecision | DecisionResult> {
-    const limitError = this.checkModelLimits(candidate, params.Questions);
+    const limitError = CheckDecisionLimits(candidate.model.Name, limits, state, params.Questions);
     if (limitError) {
-      return this.failedDecision(limitError, 'InvalidRequest');
+      return this.failedDecision(limitError.Message, limitError.ErrorType);
     }
     let apiKey = '';
     if (this.DriverRequiresCredentials(candidate.driverClass)) {
@@ -370,38 +446,21 @@ export class AIDecisionRunner extends BaseModelRunner {
       }
     }
     const driver = this.createDriver(candidate, apiKey, params);
-    return typeof driver === 'string' ? this.failedDecision(driver, 'ModelError') : driver;
+    if (typeof driver === 'string') {
+      return this.failedDecision(driver, 'ModelError');
+    }
+    const unsupportedMedia = driver.DescribeUnsupportedMedia(params.Media);
+    return unsupportedMedia
+      ? this.failedDecision(`'${candidate.model.Name}' cannot take this request's media: ${unsupportedMedia}`, 'InvalidRequest')
+      : driver;
   }
 
-  /**
-   * Checks the request against the model's declared `Decision` limits. A breach is an error that
-   * allows failover, because another model may accept the request. `MaxStateTokens` is not checked
-   * yet: the runner has no token counter.
-   */
-  private checkModelLimits(candidate: ModelVendorCandidate, questions: Record<string, DecisionQuestion>): string | undefined {
+  /** The model's declared `Decision` settings for this candidate's vendor row, or undefined when it declares none. */
+  private decisionLimitsFor(candidate: ModelVendorCandidate): DecisionConfigurationSettings | undefined {
     const modelVendorRow = candidate.vendorId
       ? (candidate.model.ModelVendors ?? []).find(mv => UUIDsEqual(mv.VendorID, candidate.vendorId))
       : undefined;
-    const limits = AIEngine.Instance.GetEffectiveModelConfiguration(candidate.model.ID, modelVendorRow?.ID)?.Decision;
-    if (!limits) {
-      return undefined;
-    }
-    const exceeds = (limit: number | null | undefined, count: number): boolean =>
-      typeof limit === 'number' && limit > 0 && count > limit;
-    const model = candidate.model.Name;
-    const questionCount = Object.keys(questions).length;
-    if (exceeds(limits.MaxQuestionsPerCall, questionCount)) {
-      return `${questionCount} questions exceed the limit of ${limits.MaxQuestionsPerCall} per call for '${model}'`;
-    }
-    for (const [key, q] of Object.entries(questions)) {
-      if (q.Kind === 'Choice' && exceeds(limits.MaxChoiceOptions, q.Options.length)) {
-        return `Choice '${key}' has ${q.Options.length} options, over the limit of ${limits.MaxChoiceOptions} for '${model}'`;
-      }
-      if (q.Kind === 'Score' && exceeds(limits.MaxScoreLevels, q.Levels.length)) {
-        return `Score '${key}' has ${q.Levels.length} levels, over the limit of ${limits.MaxScoreLevels} for '${model}'`;
-      }
-    }
-    return undefined;
+    return AIEngine.Instance.GetEffectiveModelConfiguration(candidate.model.ID, modelVendorRow?.ID)?.Decision ?? undefined;
   }
 
   /**
@@ -412,6 +471,13 @@ export class AIDecisionRunner extends BaseModelRunner {
   private createDriver(candidate: ModelVendorCandidate, apiKey: string, params: AIDecisionParams): BaseDecision | string {
     let driver: BaseDecision | null;
     if (candidate.driverClass === 'LLMDecision') {
+      // Astra R12-H5 / R13-H3 / Opus R12-H2: Refuse nested global-engine LLMDecision fallback on secondary
+      // database providers (whether passed via params.provider or runner.Provider) because its inner
+      // chat prompt resolves from global AIEngine.Instance.
+      const effectiveProvider = this.resolveEffectiveProvider(params);
+      if (IsSecondaryProviderRelativeToEngine(AIEngine.Instance, effectiveProvider)) {
+        return `LLMDecision fallback is not supported on secondary database providers because its nested chat prompt cannot guarantee provider-scoped model/vendor isolation`;
+      }
       const target = candidate.apiName?.trim().toLowerCase();
       const chatPrompt = target ? AIEngine.Instance.Prompts.find(p => p.Name?.trim().toLowerCase() === target) : undefined;
       if (!chatPrompt) {
@@ -421,7 +487,8 @@ export class AIDecisionRunner extends BaseModelRunner {
       // LLMDecision answers by running a chat prompt of its own, which must spend the decision's
       // credentials, not resolve its own from the platform.
       if (driver instanceof LLMDecision) {
-        driver.ExecutionScope = PickPromptExecutionScope(params);
+        const scope = PickPromptExecutionScope(params);
+        driver.ExecutionScope = effectiveProvider && !scope.provider ? { ...scope, provider: effectiveProvider } : scope;
       }
     } else {
       driver = MJGlobal.Instance.ClassFactory.CreateInstance<BaseDecision>(BaseDecision, candidate.driverClass, apiKey);
@@ -432,11 +499,15 @@ export class AIDecisionRunner extends BaseModelRunner {
     return driver;
   }
 
-  /** Calls the driver, bounded by the caller's cancellation and `params.timeoutMS` when set. */
+  /**
+   * Calls the driver with these questions, bounded by the caller's cancellation and the timeout
+   * (`params.timeoutMS`, else the prompt's `TimeoutMS`, else {@link DEFAULT_DECISION_TIMEOUT_MS}).
+   */
   private async callDriver(
     driver: BaseDecision,
     candidate: ModelVendorCandidate,
     state: string | Record<string, unknown>,
+    questions: Record<string, DecisionQuestion>,
     params: AIDecisionParams,
     prompt: MJAIPromptEntityExtended
   ): Promise<DecisionResult> {
@@ -445,7 +516,8 @@ export class AIDecisionRunner extends BaseModelRunner {
       const driverParams: DecisionParams = {
         Model: candidate.apiName ?? candidate.model.APIName,
         State: state,
-        Questions: params.Questions,
+        Questions: questions,
+        Media: params.Media,
         CancellationToken: bound.Signal,
       };
       return await driver.Decide(driverParams);
@@ -495,17 +567,26 @@ export class AIDecisionRunner extends BaseModelRunner {
     promptRun: MJAIPromptRunEntityExtended,
     decisionRun: DecisionRun,
     endTime: Date,
-    executionTimeMS: number
+    executionTimeMS: number,
+    params: AIDecisionParams
   ): Promise<void> {
     const decisionResult = decisionRun.Result;
+    const isCallerCancelled =
+      !decisionResult.success &&
+      (params.cancellationToken?.aborted === true || this.IsCallerCancellation(decisionResult.errorInfo));
     await this.FinalizeRunRecord(promptRun, decisionResult.success, endTime, executionTimeMS, run => {
-      run.Result = JSON.stringify(decisionResult.Answers ?? {});
+      run.Result = params.OmitResultAndMessagesInRunLog ? '{}' : JSON.stringify(decisionResult.Answers ?? {});
       if (decisionResult.ResolvedModel) {
         run.ModelSpecificResponseDetails = JSON.stringify({ ResolvedModel: decisionResult.ResolvedModel });
       }
       this.applyUsage(run, decisionRun);
       if (!decisionResult.success && decisionResult.errorMessage) {
-        run.ErrorMessage = decisionResult.errorMessage;
+        run.ErrorMessage = params.OmitResultAndMessagesInRunLog ? '[redacted]' : decisionResult.errorMessage;
+      }
+      if (isCallerCancelled) {
+        run.Status = 'Cancelled';
+        run.Cancelled = true;
+        run.CancellationReason = 'user_requested';
       }
     });
   }
@@ -528,6 +609,7 @@ export class AIDecisionRunner extends BaseModelRunner {
       run.TokensPrompt = usage.promptTokens;
       run.TokensCompletion = usage.completionTokens;
       run.TokensUsed = usage.totalTokens;
+      run.TokensThinking = usage.thinkingTokens ?? null;
       if (usage.cost !== undefined && !decisionRun.AnsweredThroughChildRun) {
         run.Cost = usage.cost;
       }
@@ -629,6 +711,14 @@ export class AIDecisionRunner extends BaseModelRunner {
   }
 
   /**
+   * Authorization seam matching `AIPromptRunner.CanRenderTemplate` so subclasses (e.g. preview runners)
+   * can enforce identical template safety policies on both primary and secondary decision renders (Astra R15-M5).
+   */
+  protected CanRenderTemplate(_template: MJTemplateEntityExtended, _content: MJTemplateContentEntity): boolean {
+    return true;
+  }
+
+  /**
    * Renders the prompt's template into the state, with the same data layering as the chat runner:
    * system placeholders, then `params.data`, then `params.templateData`.
    */
@@ -640,6 +730,51 @@ export class AIDecisionRunner extends BaseModelRunner {
       if (!prompt.TemplateID) {
         return { success: false, errorMessage: `Prompt '${prompt.Name}' has no template, and no State was provided` };
       }
+      const effectiveProvider = this.resolveEffectiveProvider(params);
+      if (
+        effectiveProvider &&
+        (IsSecondaryProviderRelativeToEngine(TemplateEngineBase.Instance, effectiveProvider) ||
+          IsSecondaryProviderRelativeToEngine(AIEngine.Instance, effectiveProvider))
+      ) {
+        // Astra R13-H3 / R15-M5: Render omitted decision State strictly from the executing secondary provider
+        // and enforce the same CanRenderTemplate policy hook.
+        const loaded = await LoadAndExpandSecondaryProviderTemplate(
+          effectiveProvider,
+          params.contextUser,
+          prompt.TemplateID,
+          prompt.Name,
+        );
+        if (
+          !this.CanRenderTemplate(
+            BuildSecondaryTemplatePolicyEntity(loaded),
+            loaded.ContentRecord as unknown as MJTemplateContentEntity,
+          )
+        ) {
+          return {
+            success: false,
+            errorMessage: `Template blocked by the decision runner for prompt '${prompt.Name}'.`,
+          };
+        }
+        const systemPlaceholders = await SystemPlaceholderManager.resolveAllPlaceholders(params);
+        const mergedData = ApplySecondaryTemplateParamDefaults(loaded.Params, loaded.ContentRecord.ID, {
+          ...systemPlaceholders,
+          ...(params.data as Record<string, unknown> | undefined),
+          ...(params.templateData as Record<string, unknown> | undefined),
+        });
+        EnsureSecondaryTemplateNunjucksReady(TemplateEngineServer.Instance);
+        const rendered = await TemplateEngineServer.Instance.RenderTemplateSimple(
+          loaded.ExpandedText,
+          mergedData,
+          AIPromptRunner.RenderOptions(params),
+        );
+        if (!rendered?.Success) {
+          return {
+            success: false,
+            errorMessage: `Failed to render the secondary-provider template for prompt '${prompt.Name}': ${rendered?.Message ?? 'unknown error'}`,
+          };
+        }
+        return { success: true, state: rendered.Output };
+      }
       await TemplateEngineServer.Instance.Config(false, params.contextUser);
       const template = TemplateEngineServer.Instance.Templates?.find(t => UUIDsEqual(t.ID, prompt.TemplateID));
       if (!template) {
@@ -648,6 +783,12 @@ export class AIDecisionRunner extends BaseModelRunner {
       const content = template.GetHighestPriorityContent();
       if (!content) {
         return { success: false, errorMessage: `Template '${template.Name}' for prompt '${prompt.Name}' has no content` };
+      }
+      if (!this.CanRenderTemplate(template, content)) {
+        return {
+          success: false,
+          errorMessage: `Template blocked by the decision runner for prompt '${prompt.Name}'.`,
+        };
       }
       const systemPlaceholders = await SystemPlaceholderManager.resolveAllPlaceholders(params);
       const mergedData = { ...systemPlaceholders, ...params.data, ...params.templateData };
