@@ -74,7 +74,8 @@ async function resolveNonSystemOwner(ctx: IntegrationCheckContext, tracker: Wave
         u => u.IsActive && u.IsOwner && !WellKnownUserSource.Instance.IsSystemUser(u),
     );
     if (existing) return existing;
-    const roleID = await requireID(ctx, 'MJ: Roles', "Name = 'Developer'");
+    const uiRoleID = await requireID(ctx, 'MJ: Roles', "Name = 'UI'");
+    const devRoleID = await requireID(ctx, 'MJ: Roles', "Name = 'Developer'");
     const suffix = 'it254-' + randomUUID().slice(0, 8);
     const userEntity = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
     userEntity.NewRecord();
@@ -100,19 +101,23 @@ async function resolveNonSystemOwner(ctx: IntegrationCheckContext, tracker: Wave
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Users', userEntity.ID);
         await userEntity.Delete();
     });
-    const userRole = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
-    userRole.NewRecord();
-    userRole.UserID = userEntity.ID;
-    userRole.RoleID = roleID;
-    Assert(await userRole.Save(), `Failed assigning Developer role to disposable Owner: ${userRole.LatestResult?.CompleteMessage ?? ''}`);
-    tracker.Cleanups.push(async () => {
-        await DeleteRecordChangesForEntityRecord(ctx, 'MJ: User Roles', userRole.ID);
-        await userRole.Delete();
-    });
+    const assignedRoles: UserRoleInfo[] = [];
+    for (const [roleID, roleName] of [[uiRoleID, 'UI'], [devRoleID, 'Developer']] as const) {
+        const userRole = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
+        userRole.NewRecord();
+        userRole.UserID = userEntity.ID;
+        userRole.RoleID = roleID;
+        Assert(await userRole.Save(), `Failed assigning ${roleName} role to disposable Owner: ${userRole.LatestResult?.CompleteMessage ?? ''}`);
+        tracker.Cleanups.push(async () => {
+            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: User Roles', userRole.ID);
+            await userRole.Delete();
+        });
+        assignedRoles.push(new UserRoleInfo({ UserID: userEntity.ID, RoleID: roleID, Role: roleName }));
+    }
     return new UserInfo(ctx.Provider, {
         ID: userEntity.ID, Name: userEntity.Name, Email: userEntity.Email,
         FirstName: userEntity.FirstName, LastName: userEntity.LastName, Type: 'Owner', IsActive: true,
-        UserRoles: [new UserRoleInfo({ UserID: userEntity.ID, RoleID: roleID, Role: 'Developer' })],
+        UserRoles: assignedRoles,
     });
 }
 
@@ -232,7 +237,8 @@ async function persist(fx: Fixture, text: string, hits: Map<string, SearchResult
 
 async function checkPrivacy(fx: Fixture, context: InboxEntityResolutionContext, link: MJInboxEntityLinkEntity): Promise<void> {
     const { ctx, tracker, source } = fx;
-    for (const role of ['Owner', 'Developer', 'Integration']) {
+    const linksEntity = ctx.Provider.EntityByName('MJ: Inbox Entity Links');
+    for (const role of ['Owner', 'UI', 'Developer', 'Integration']) {
         const other = role === 'Owner'
             ? await resolveNonSystemOwner(ctx, tracker)
             : await CreateWave5User(
@@ -240,9 +246,28 @@ async function checkPrivacy(fx: Fixture, context: InboxEntityResolutionContext, 
                 'Jamie', 'it254-' + randomUUID().slice(0, 8), tracker,
             );
         if (role === 'Owner') Assert(other.IsOwner && !WellKnownUserSource.Instance.IsSystemUser(other), 'IT254 requires a non-system Owner principal');
+        const canReadEntity = Boolean(linksEntity?.GetUserPermisions(other)?.CanRead);
         const copy = await ctx.Provider.GetEntityObject<MJInboxEntityLinkEntity>('MJ: Inbox Entity Links', other);
-        Assert(!(await copy.Load(link.ID)), role + ' bypassed direct link load');
-        AssertEqual((await linksFor(fx, other, context)).length, 0, role + ' bypassed owner-only link query');
+        let directLoaded = false;
+        let loadError = '';
+        try {
+            directLoaded = await copy.Load(link.ID);
+        } catch (err: unknown) {
+            loadError = err instanceof Error ? err.message : String(err);
+        }
+        Assert(!directLoaded, role + ' bypassed direct link load');
+        if (!canReadEntity && loadError) {
+            Assert(/permission to read/i.test(loadError), `${role} unexpected Load error: ${loadError}`);
+        }
+        const rvLinks = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJInboxEntityLinkEntity>({
+            EntityName: 'MJ: Inbox Entity Links', ExtraFilter: `ThreadID = '${EscapeSQLString(context.ThreadID)}'`,
+            ResultType: 'entity_object', BypassCache: true,
+        }, other);
+        if (canReadEntity) {
+            Assert(rvLinks.Success && rvLinks.Results.length === 0, role + ' bypassed owner-only link query');
+        } else {
+            Assert(!rvLinks.Success || rvLinks.Results.length === 0, role + ' bypassed entity-permission link query');
+        }
         const thread = await source.GetThread(ctx.Provider, other, context.ThreadID);
         Assert(!thread.Thread && !thread.ReanchoredLinks.length, role + ' bypassed thread RLS');
         const attempt = await source.SubmitEntityLinkFeedback(ctx.Provider, other, { LinkID: link.ID, Feedback: 'Confirm' });
