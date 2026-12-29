@@ -1,0 +1,22 @@
+diff --git a/src/lib/angular-vite-plugin.js b/src/lib/angular-vite-plugin.js
+index dc7e257..001815b 100644
+--- a/src/lib/angular-vite-plugin.js
++++ b/src/lib/angular-vite-plugin.js
+@@ -211,6 +211,17 @@ export function angular(options) {
+                     await performCompilation(resolvedConfig);
+                     pendingCompilation = null;
+                     initialCompilation = true;
++                    if (isTest && !testWatchMode) {
++                        // MJ patch: `vitest run` compiles once and serves every file from `outputFiles`.
++                        // Only a recompile uses the TypeScript program and its caches (about 2 GB for
++                        // ng-dashboards), so release them. See patches/README.md.
++                        builder = undefined;
++                        nextProgram = undefined;
++                        cachedHost = undefined;
++                        cachedHostKey = undefined;
++                        sourceFileCache.clear();
++                        fileTransformMap.clear();
++                    }
+                 }
+             },
+             buildEnd() {
