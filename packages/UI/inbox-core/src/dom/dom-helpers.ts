@@ -5,6 +5,11 @@
  */
 
 import { InboxIdsEqual } from '../engines/inbox-ids.js';
+import {
+  StripDisallowedHtmlLinear,
+  StripTeamsAttachmentPlaceholders,
+  StripTeamsHostedContentImages,
+} from '../engines/message-format.engine.js';
 import type {
   InboxAccountModel,
   InboxChannelTypeModel,
@@ -358,23 +363,40 @@ export function FormatAttachmentSize(sizeBytes: number): string {
   return `${mb.toFixed(1)} MB`;
 }
 
+const EMAIL_DISALLOWED_BLOCK_TAGS = new Set<string>([
+  'script',
+  'noscript',
+  'iframe',
+  'object',
+  'embed',
+  'applet',
+  'form',
+  'base',
+]);
+const EMAIL_DISALLOWED_VOID_TAGS = new Set<string>();
+
 /**
  * Belt-and-suspenders HTML sanitizer applied before loading email HTML into a strict
  * sandboxed iframe. Strips scripts, active embeds, inline event handlers, and `javascript:` URLs,
  * and enforces `target="_blank" rel="noopener noreferrer"` on anchor tags.
  */
 export function SanitizeEmailHtml(rawHtml: string): string {
-  let cleaned = rawHtml
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, '')
-    .replace(/<\s*(?:iframe|object|embed|applet|form|base)\b[^>]*>[\s\S]*?<\/\s*(?:iframe|object|embed|applet|form|base)\s*>/gi, '')
-    .replace(/<\s*(?:iframe|object|embed|applet|base)\b[^>]*\/?>/gi, '')
-    .replace(/<\s*meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '')
-    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/\b(href|src)\s*=\s*(["'])\s*(?:javascript|vbscript):[^"']*\2/gi, '$1=$2#$2');
+  let cleaned = StripDisallowedHtmlLinear(
+    StripTeamsHostedContentImages(StripTeamsAttachmentPlaceholders(rawHtml)),
+    {
+      BlockTags: EMAIL_DISALLOWED_BLOCK_TAGS,
+      VoidOrSingleTags: EMAIL_DISALLOWED_VOID_TAGS,
+      StripMetaRefresh: true,
+    },
+  );
+
+  cleaned = cleaned.replace(
+    /\b(href|src)\s*=\s*(["'])\s*(?:javascript|vbscript):[^"']*\2/gi,
+    '$1=$2#$2',
+  );
 
   // Ensure every anchor opens safely in a new tab with noopener noreferrer.
-  cleaned = cleaned.replace(/<a\b([^>]*)>/gi, (_match, attrs: string) => {
+  cleaned = cleaned.replace(/<a\b([^<>]*)>/gi, (_match, attrs: string) => {
     const withoutTargetRel = attrs
       .replace(/\s+target\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
       .replace(/\s+rel\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');

@@ -1223,11 +1223,15 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
 
     const extracted = ExtractGmailMimeContent(msg.payload);
     const plainBody = extracted.PlainText || (msg.snippet ?? '');
+    const hasSentLabel = labelIds.includes('SENT');
+    const isUnreadWithoutSent = !hasSentLabel && labelIds.includes('UNREAD');
+    // Unread mail sitting in Gmail without the SENT label (e.g. forged From or website contact form)
+    // must remain Inbound and unread rather than being misclassified as Outbound / "You: ".
     const isOutbound =
-      labelIds.includes('SENT') ||
-      (senderAddress.length > 0 && senderAddress.toLowerCase() === mailbox.toLowerCase());
-    const isRead = isOutbound ? true : !labelIds.includes('UNREAD');
-    const isArchived = !labelIds.includes('INBOX') && !labelIds.includes('SENT');
+      hasSentLabel ||
+      (!isUnreadWithoutSent && senderAddress.length > 0 && senderAddress.toLowerCase() === mailbox.toLowerCase());
+    const isRead = hasSentLabel ? true : !labelIds.includes('UNREAD');
+    const isArchived = !labelIds.includes('INBOX') && !hasSentLabel;
 
     const sourceTags: string[] = [];
     const seenTags = new Set<string>();
@@ -1260,6 +1264,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       ReceivedAt: receivedAt,
       IsRead: isRead,
       IsArchived: isArchived,
+      OutboundVerified: hasSentLabel,
       ...(sourceTags.length > 0 ? { SourceTags: sourceTags } : {}),
       CursorTimestampMs: receivedAt.getTime(),
     };

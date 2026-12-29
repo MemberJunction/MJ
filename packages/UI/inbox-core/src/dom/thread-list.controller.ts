@@ -9,6 +9,7 @@ import {
   DecideSurface,
   DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
   INBOX_VIEW_LABELS,
+  ResolveThreadPreviewAttribution,
 } from '../engines/stream-state.engine.js';
 import {
   AfterThreadSelectEventArgs,
@@ -78,6 +79,8 @@ export interface InboxThreadListControllerOptions {
   Density: InboxDensity;
   ActiveChannelLabel?: string | null;
   BusyChatCollapseThreshold?: number;
+  /** Connected account / current user addresses used to attribute self-sent replies as `"You: "`. */
+  CurrentUserAddresses?: ReadonlyArray<string>;
   OnBeforeThreadSelect?: (args: BeforeThreadSelectEventArgs) => void;
   OnAfterThreadSelect?: (args: AfterThreadSelectEventArgs) => void;
   OnToggleUnreadOnly?: (nextUnreadOnly: boolean) => void;
@@ -211,6 +214,10 @@ export class MJInboxThreadListController {
   private computeRenderFingerprint(): string {
     const threshold = this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD;
     const showLoadMore = this.shouldShowLoadMore();
+    const selfAddresses = (this.options.CurrentUserAddresses ?? [])
+      .map((a) => a.trim().toLowerCase())
+      .filter(Boolean)
+      .sort();
     return JSON.stringify([
       this.options.ActiveView,
       this.options.ActiveChannelLabel ?? '',
@@ -218,6 +225,7 @@ export class MJInboxThreadListController {
       this.options.Density,
       Boolean(this.options.OnCollapseList),
       Boolean(this.options.OnResolveParticipantAvatar),
+      selfAddresses,
       this.options.SelectedThreadID ? this.normalizeRowKey(this.options.SelectedThreadID) : '',
       showLoadMore,
       showLoadMore ? this.options.TotalCount : null,
@@ -580,18 +588,26 @@ export class MJInboxThreadListController {
   ): HTMLElement {
     const snippetEl = CreateEl(doc, 'div', 'mj-inbox-thread-snippet');
     const rawSnippet = thread.Snippet ?? '';
-    if (!isGroupConversation) {
-      snippetEl.textContent = rawSnippet;
-      return snippetEl;
-    }
-    const speaker = (thread.SenderName ?? '').trim();
-    const hasMeaningfulSpeaker =
-      speaker.length > 0 &&
-      speaker !== '(Sender loading...)' &&
-      !rawSnippet.toLowerCase().startsWith(`${speaker.toLowerCase()}:`);
-    if (hasMeaningfulSpeaker) {
-      const speakerEl = CreateEl(doc, 'span', 'mj-inbox-snippet-speaker', `${speaker}: `);
+    const displayedGroupTitle = isGroupConversation
+      ? normalizeConversationGroupTitle(thread.Subject) || thread.SenderName
+      : null;
+    const attribution = ResolveThreadPreviewAttribution(
+      thread,
+      isGroupConversation,
+      this.options.CurrentUserAddresses,
+      displayedGroupTitle,
+    );
+    if (attribution.SpeakerPrefix) {
+      const speakerEl = CreateEl(
+        doc,
+        'span',
+        'mj-inbox-snippet-speaker',
+        `${attribution.SpeakerPrefix}: `,
+      );
       speakerEl.dataset['testid'] = 'inbox-thread-snippet-speaker';
+      if (attribution.IsSelf) {
+        speakerEl.dataset['self'] = 'true';
+      }
       snippetEl.append(speakerEl, doc.createTextNode(rawSnippet));
     } else {
       snippetEl.textContent = rawSnippet;
