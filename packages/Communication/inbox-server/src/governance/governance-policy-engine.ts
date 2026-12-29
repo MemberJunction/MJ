@@ -1,6 +1,206 @@
 import { FilterByUUIDs, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { CompositeKey, RunView } from '@memberjunction/core';
+import { domainToASCII } from 'node:url';
+
+/** Environment variable specifying organization-owned internal email domains (comma/semicolon/whitespace separated). */
+export const INBOX_INTERNAL_DOMAINS_ENV = 'INBOX_INTERNAL_DOMAINS';
+
+/** `MJ: Application Settings.Name` storing organization-owned internal email domains (comma-separated or JSON array). */
+export const INBOX_INTERNAL_DOMAINS_SETTING_NAME = 'Inbox.InternalDomains';
+
+/** Microsoft Personal Account (MSA / Outlook.com / Live.com) tenant ID — must never be treated as an enterprise tenant. */
+export const MICROSOFT_PERSONAL_ACCOUNT_TENANT_ID = '9188040d-6c67-4c5b-b112-36a304b66dad';
+
+/**
+ * Consumer and public ISP email domains that MUST NEVER be inferred as internal organization
+ * domains or accepted into Organization `InternalDomains` configuration.
+ */
+export const CONSUMER_EMAIL_DOMAINS: ReadonlySet<string> = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'outlook.com',
+  'outlook.co.uk',
+  'hotmail.com',
+  'hotmail.co.uk',
+  'live.com',
+  'live.co.uk',
+  'msn.com',
+  'yahoo.com',
+  'yahoo.co.uk',
+  'ymail.com',
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  'aol.com',
+  'proton.me',
+  'protonmail.com',
+  'pm.me',
+  'fastmail.com',
+  'zoho.com',
+  'gmx.com',
+  'gmx.de',
+  'web.de',
+  'mail.com',
+  'hey.com',
+  'tuta.io',
+  'tutanota.com',
+  'comcast.net',
+  'verizon.net',
+  'att.net',
+  'sbcglobal.net',
+  'cox.net',
+  'qq.com',
+  '163.com',
+]);
+
+/** Common multi-part public suffixes that must never be registered alone as an internal domain. */
+const COMMON_MULTI_PART_PUBLIC_SUFFIXES: ReadonlySet<string> = new Set([
+  'co.uk',
+  'org.uk',
+  'ac.uk',
+  'gov.uk',
+  'com.au',
+  'net.au',
+  'org.au',
+  'co.nz',
+  'co.jp',
+  'co.in',
+  'com.br',
+  'com.mx',
+  'com.sg',
+  'com.hk',
+  'co.za',
+  'onmicrosoft.com',
+]);
+
+const DOMAIN_LABEL_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** Linear-time trim of leading `@` and trailing `.` characters (avoids polynomial regex backtracking). */
+function trimLeadingAtAndTrailingDots(raw: string): string {
+  let start = 0;
+  let end = raw.length;
+  while (start < end && raw.charCodeAt(start) <= 32) start++;
+  while (end > start && raw.charCodeAt(end - 1) <= 32) end--;
+  while (start < end && raw.charCodeAt(start) === 64 /* '@' */) start++;
+  while (end > start && raw.charCodeAt(end - 1) === 46 /* '.' */) end--;
+  return raw.slice(start, end);
+}
+
+/** Result of normalizing and validating a candidate list of internal email domains. */
+export interface NormalizedInternalDomainsResult {
+  Valid: string[];
+  Rejected: Array<{ Raw: string; Reason: string }>;
+}
+
+/**
+ * Normalize and validate organization `InternalDomains` entries:
+ * - Lowercases, strips leading `@`, converts Unicode labels via IDNA/Punycode (`domainToASCII`)
+ * - Allows exact domains (`bluecypress.io`) and explicit subdomain wildcards (`*.bluecypress.io`)
+ * - Rejects bare `*`, single-label TLDs (`com`), common public suffixes (`co.uk`, `onmicrosoft.com`),
+ *   malformed hostname labels, and known consumer/ISP domains (`gmail.com`, `outlook.com`, `comcast.net`, etc.).
+ */
+export function NormalizeAndValidateInternalDomains(
+  rawList: ReadonlyArray<string>,
+): NormalizedInternalDomainsResult {
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  const rejected: Array<{ Raw: string; Reason: string }> = [];
+
+  for (const raw of rawList) {
+    if (typeof raw !== 'string') {
+      continue;
+    }
+    const trimmed = trimLeadingAtAndTrailingDots(raw);
+    if (!trimmed) {
+      continue;
+    }
+    const isWildcard = trimmed.startsWith('*.');
+    const hostPortion = isWildcard ? trimmed.slice(2) : trimmed;
+    if (!hostPortion || hostPortion.includes('*') || /\s|[/\\:@]/.test(hostPortion)) {
+      rejected.push({ Raw: raw, Reason: 'Invalid domain syntax (use domain.tld or *.domain.tld).' });
+      continue;
+    }
+    const ascii = domainToASCII(hostPortion).toLowerCase();
+    if (!ascii) {
+      rejected.push({ Raw: raw, Reason: 'Domain failed IDNA/ASCII normalization.' });
+      continue;
+    }
+    const labels = ascii.split('.');
+    if (labels.length < 2 || labels.some((label) => !DOMAIN_LABEL_REGEX.test(label))) {
+      rejected.push({ Raw: raw, Reason: 'Domain must contain at least two valid DNS labels.' });
+      continue;
+    }
+    if (COMMON_MULTI_PART_PUBLIC_SUFFIXES.has(ascii)) {
+      rejected.push({ Raw: raw, Reason: `Public suffix '${ascii}' cannot be marked as an internal domain.` });
+      continue;
+    }
+    if (CONSUMER_EMAIL_DOMAINS.has(ascii)) {
+      rejected.push({ Raw: raw, Reason: `Consumer/ISP domain '${ascii}' cannot be marked as an internal domain.` });
+      continue;
+    }
+    const normalized = isWildcard ? `*.${ascii}` : ascii;
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      valid.push(normalized);
+    }
+  }
+  return { Valid: valid, Rejected: rejected };
+}
+
+/**
+ * Parse a string value from `INBOX_INTERNAL_DOMAINS` env or `MJ: Application Settings` (`Inbox.InternalDomains`).
+ * Accepts either a JSON array of strings (`["bluecypress.io","memberjunction.com"]`) or a
+ * comma/semicolon/whitespace-separated list (`bluecypress.io, memberjunction.com`).
+ */
+export function ParseInternalDomainsSettingValue(raw: string | null | undefined): string[] {
+  if (!raw || !raw.trim()) {
+    return [];
+  }
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+      }
+    } catch {
+      // Fall through to delimiter split
+    }
+  }
+  return trimmed
+    .split(/[\s,;]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Check whether an email domain matches any entry in `internalDomains` (supporting exact
+ * domains like `bluecypress.io` and explicit subdomain wildcards like `*.bluecypress.io`).
+ */
+export function IsDomainInInternalSet(
+  domain: string | null | undefined,
+  internalDomains: ReadonlyArray<string>,
+): boolean {
+  const clean = trimLeadingAtAndTrailingDots(domain ?? '').toLowerCase();
+  if (!clean || internalDomains.length === 0) {
+    return false;
+  }
+  const asciiDomain = domainToASCII(clean).toLowerCase() || clean;
+  for (const entry of internalDomains) {
+    const cleanEntry = trimLeadingAtAndTrailingDots(entry).toLowerCase();
+    if (!cleanEntry) continue;
+    if (cleanEntry.startsWith('*.')) {
+      const base = cleanEntry.slice(2);
+      if (base && asciiDomain.endsWith(`.${base}`) && asciiDomain.length > base.length + 1) {
+        return true;
+      }
+    } else if (asciiDomain === cleanEntry) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Scope tier ordering from broadest (highest ceiling) to narrowest (user override).
@@ -144,6 +344,12 @@ export interface EffectiveInboxPolicy {
   DefaultDraftPromptID: string | null;
   DefaultEntityLinkPromptID: string | null;
   InternalDomains: string[];
+  /**
+   * True when any lower governance tier (`Department`, `Role`, or `User`) explicitly declared
+   * `ConfigJSON.InternalDomains` to narrow (including to `[]`) the Organization baseline.
+   * When true, account-domain inference MUST NOT re-widen `InternalDomains`.
+   */
+  InternalDomainsLockedByLowerTier?: boolean;
 }
 
 /**
@@ -268,6 +474,7 @@ function buildFailClosedBaseline(): EffectiveInboxPolicy {
     DefaultDraftPromptID: null,
     DefaultEntityLinkPromptID: null,
     InternalDomains: [],
+    InternalDomainsLockedByLowerTier: false,
   };
 }
 
@@ -329,14 +536,20 @@ export function SelectApplicablePolicies(
 export function ResolveEffectiveInboxPolicy(
   principal: GovernancePrincipal,
   policies: ReadonlyArray<InboxGovernancePolicyRecord>,
+  options?: { BaselineInternalDomains?: ReadonlyArray<string> },
 ): ResolvedInboxPolicyResult {
   const applicable = SelectApplicablePolicies(principal, policies);
   const orgPolicies = applicable.filter((p) => p.ScopeLevel === 'Organization');
   const nonOrgPolicies = applicable.filter((p) => p.ScopeLevel !== 'Organization');
+  const baselineDomains = options?.BaselineInternalDomains
+    ? NormalizeAndValidateInternalDomains(options.BaselineInternalDomains).Valid
+    : [];
 
   if (applicable.length === 0) {
+    const fallback = buildFailClosedBaseline();
+    fallback.InternalDomains = baselineDomains;
     return {
-      EffectivePolicy: buildFailClosedBaseline(),
+      EffectivePolicy: fallback,
       LockedByTier: {},
       AppliedPolicyIDs: [],
     };
@@ -348,6 +561,15 @@ export function ResolveEffectiveInboxPolicy(
   let effective: EffectiveInboxPolicy;
   const lockedByTier: LockedByTierMap = {};
   let remaining: InboxGovernancePolicyRecord[];
+
+  // Build Organization baseline InternalDomains deterministically as the union of
+  // deploy-time/app-setting BaselineInternalDomains and all active Organization policy rows.
+  const orgDomainUnion = new Set<string>(baselineDomains);
+  for (const orgPolicy of orgPolicies) {
+    for (const d of extractInternalDomains(orgPolicy.ConfigJSON)) {
+      orgDomainUnion.add(d);
+    }
+  }
 
   if (orgPolicies.length > 0) {
     const firstOrg = orgPolicies[0];
@@ -375,12 +597,14 @@ export function ResolveEffectiveInboxPolicy(
       DefaultTriagePromptID: firstOrg.DefaultTriagePromptID ?? null,
       DefaultDraftPromptID: firstOrg.DefaultDraftPromptID ?? null,
       DefaultEntityLinkPromptID: firstOrg.DefaultEntityLinkPromptID ?? null,
-      InternalDomains: extractInternalDomains(firstOrg.ConfigJSON),
+      InternalDomains: Array.from(orgDomainUnion),
+      InternalDomainsLockedByLowerTier: false,
     };
     recordInitialLocks(firstOrg, effective, lockedByTier);
     remaining = [...orgPolicies.slice(1), ...nonOrgPolicies];
   } else {
     effective = buildFailClosedBaseline();
+    effective.InternalDomains = Array.from(orgDomainUnion);
     lockedByTier.AllowExternalAutoSend = 'Organization';
     lockedByTier.AllowInternalAutoSend = 'Organization';
     lockedByTier.RequireApprovalForExternal = 'Organization';
@@ -546,18 +770,16 @@ function applyNextPolicyMonotonically(
   if (policy.DefaultDraftPromptID) effective.DefaultDraftPromptID = policy.DefaultDraftPromptID;
   if (policy.DefaultEntityLinkPromptID) effective.DefaultEntityLinkPromptID = policy.DefaultEntityLinkPromptID;
 
-  // InternalDomains may ONLY be defined by the Organization tier; lower tiers may only narrow (intersect),
-  // NEVER expand the internal domain list to bypass external-recipient guardrails.
+  // InternalDomains baseline is the Organization union (built before the loop); lower tiers
+  // may ONLY narrow (intersect), NEVER expand the internal domain list, and explicitly declaring
+  // InternalDomains on a lower tier locks out account-domain inference so narrowing to [] sticks.
   const hasExplicitInternalDomains = hasInternalDomainsField(policy.ConfigJSON);
-  if (hasExplicitInternalDomains) {
+  if (hasExplicitInternalDomains && policy.ScopeLevel !== 'Organization') {
     const tierDomains = extractInternalDomains(policy.ConfigJSON);
-    if (policy.ScopeLevel === 'Organization') {
-      effective.InternalDomains =
-        effective.InternalDomains.length === 0
-          ? tierDomains
-          : effective.InternalDomains.filter((d) => tierDomains.includes(d));
-    } else {
-      effective.InternalDomains = effective.InternalDomains.filter((d) => tierDomains.includes(d));
+    effective.InternalDomains = effective.InternalDomains.filter((d) => tierDomains.includes(d));
+    effective.InternalDomainsLockedByLowerTier = true;
+    if (isUpperTier && !locked.InternalDomains) {
+      locked.InternalDomains = policy.ScopeLevel;
     }
   }
 }
@@ -899,15 +1121,63 @@ function extractInternalDomains(configJson: string | null | undefined): string[]
     if (parsed && typeof parsed === 'object' && 'InternalDomains' in parsed) {
       const list = (parsed as { InternalDomains?: unknown }).InternalDomains;
       if (Array.isArray(list)) {
-        return list
-          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-          .map((d) => d.trim().toLowerCase().replace(/^@/, ''));
+        const rawStrings = list.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+        return NormalizeAndValidateInternalDomains(rawStrings).Valid;
       }
     }
     return [];
   } catch {
     return [];
   }
+}
+
+/**
+ * Load organization-baseline internal domains from deploy-time `INBOX_INTERNAL_DOMAINS` env var
+ * and `MJ: Application Settings` (`Inbox.InternalDomains`), returning validated normalized domains
+ * alongside any rejected entries for admin preflight diagnostics.
+ */
+export async function LoadOrgBaselineInternalDomains(
+  provider: IMetadataProvider,
+  user: UserInfo,
+): Promise<NormalizedInternalDomainsResult & { Sources: { EnvCount: number; AppSettingCount: number } }> {
+  const envRaw = ParseInternalDomainsSettingValue(process.env[INBOX_INTERNAL_DOMAINS_ENV]);
+  const appSettingRaw: string[] = [];
+
+  if (provider.EntityByName('MJ: Application Settings')) {
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      const res = await rv.RunView<{ Value?: string | null; ApplicationID?: string | null }>(
+        {
+          EntityName: 'MJ: Application Settings',
+          // Security (M4): Restrict to global ApplicationID IS NULL rows so an admin of an
+          // unrelated application cannot widen Unified Inbox's Organization InternalDomains baseline.
+          ExtraFilter: `Name = '${INBOX_INTERNAL_DOMAINS_SETTING_NAME}' AND ApplicationID IS NULL`,
+          Fields: ['Value', 'ApplicationID'],
+          MaxRows: 5,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      if (res.Success && Array.isArray(res.Results) && res.Results.length > 0) {
+        for (const row of res.Results) {
+          if (row.ApplicationID == null) {
+            appSettingRaw.push(...ParseInternalDomainsSettingValue(row.Value));
+          }
+        }
+      }
+    } catch {
+      // Non-fatal fallback: governance policy rows still supply InternalDomains
+    }
+  }
+
+  const normalized = NormalizeAndValidateInternalDomains([...envRaw, ...appSettingRaw]);
+  return {
+    ...normalized,
+    Sources: {
+      EnvCount: envRaw.length,
+      AppSettingCount: appSettingRaw.length,
+    },
+  };
 }
 
 /**
@@ -1034,14 +1304,17 @@ export async function LoadAndResolveEffectiveInboxPolicy(
   trustedServerDepartmentKey?: string | null,
 ): Promise<ResolvedInboxPolicyResult> {
   const rv = RunView.FromMetadataProvider(provider);
-  const result = await rv.RunView<InboxGovernancePolicyRecord>(
-    {
-      EntityName: 'MJ: Inbox Governance Policies',
-      ExtraFilter: 'IsActive = 1',
-      ResultType: 'simple',
-    },
-    user,
-  );
+  const [result, baselineDomains] = await Promise.all([
+    rv.RunView<InboxGovernancePolicyRecord>(
+      {
+        EntityName: 'MJ: Inbox Governance Policies',
+        ExtraFilter: 'IsActive = 1',
+        ResultType: 'simple',
+      },
+      user,
+    ),
+    LoadOrgBaselineInternalDomains(provider, user),
+  ]);
   if (!result.Success) {
     throw new Error(`Failed to load Inbox governance policies: ${result.ErrorMessage}`);
   }
@@ -1070,6 +1343,7 @@ export async function LoadAndResolveEffectiveInboxPolicy(
       DepartmentLookupFailed: departmentLookupFailed,
     },
     result.Results,
+    { BaselineInternalDomains: baselineDomains.Valid },
   );
 }
 
@@ -1083,14 +1357,17 @@ export async function LoadAndResolveOrgInboxPolicy(
   user: UserInfo,
 ): Promise<ResolvedInboxPolicyResult> {
   const rv = RunView.FromMetadataProvider(provider);
-  const result = await rv.RunView<InboxGovernancePolicyRecord>(
-    {
-      EntityName: 'MJ: Inbox Governance Policies',
-      ExtraFilter: `IsActive = 1 AND ScopeLevel = 'Organization'`,
-      ResultType: 'simple',
-    },
-    user,
-  );
+  const [result, baselineDomains] = await Promise.all([
+    rv.RunView<InboxGovernancePolicyRecord>(
+      {
+        EntityName: 'MJ: Inbox Governance Policies',
+        ExtraFilter: `IsActive = 1 AND ScopeLevel = 'Organization'`,
+        ResultType: 'simple',
+      },
+      user,
+    ),
+    LoadOrgBaselineInternalDomains(provider, user),
+  ]);
   if (!result.Success) {
     throw new Error(`Failed to load Organization Inbox governance policies: ${result.ErrorMessage}`);
   }
@@ -1103,5 +1380,6 @@ export async function LoadAndResolveOrgInboxPolicy(
       DepartmentLookupFailed: false,
     },
     orgOnly,
+    { BaselineInternalDomains: baselineDomains.Valid },
   );
 }
