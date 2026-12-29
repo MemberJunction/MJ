@@ -1,12 +1,35 @@
 [
   {
     "_comments": [
-      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching so owner RLS and live sync state are always evaluated fresh."
+      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching so owner RLS and live sync state are always evaluated fresh. Keep AllowUserSearchAPI enabled with zero-bypass owner RLS so callers can search only their own accounts."
     ],
     "fields": {
       "Name": "MJ: Inbox Accounts",
       "TrackRecordChanges": false,
-      "AllowCaching": false
+      "AllowCaching": false,
+      "AllowUserSearchAPI": true,
+      "AutoUpdateAllowUserSearchAPI": false
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "IsNameField": true,
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=DisplayLabel"
+          }
+        },
+        {
+          "fields": {
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=AddressOrHandle"
+          }
+        }
+      ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Accounts"
@@ -14,12 +37,43 @@
   },
   {
     "_comments": [
-      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching for principal-scoped thread headers."
+      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching for principal-scoped thread headers. Keep AllowUserSearchAPI enabled with zero-bypass owner RLS so users search their own Inbox threads inside Universal Search."
     ],
     "fields": {
       "Name": "MJ: Inbox Threads",
       "TrackRecordChanges": false,
-      "AllowCaching": false
+      "AllowCaching": false,
+      "AllowUserSearchAPI": true,
+      "AutoUpdateAllowUserSearchAPI": false
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "IsNameField": true,
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&Name=Subject"
+          }
+        },
+        {
+          "fields": {
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&Name=Snippet"
+          }
+        },
+        {
+          "fields": {
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&Name=TriageSummary"
+          }
+        }
+      ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Threads"
@@ -27,31 +81,81 @@
   },
   {
     "_comments": [
-      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching for message bodies, drafts, outbox, and governance audit fields."
+      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching for message bodies, drafts, outbox, and governance audit fields. Keep AllowUserSearchAPI enabled with zero-bypass owner RLS so users search their own Inbox messages inside Universal Search."
     ],
     "fields": {
       "Name": "MJ: Inbox Messages",
       "TrackRecordChanges": false,
       "AllowCaching": false,
       "TrustServerCacheCompletely": false,
-      "AllowDirectSQLUpdate": true
+      "AllowDirectSQLUpdate": true,
+      "AllowUserSearchAPI": true,
+      "AutoUpdateAllowUserSearchAPI": false
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "IsNameField": true,
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&Name=Subject"
+          }
+        },
+        {
+          "fields": {
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&Name=BodyPlainText"
+          }
+        },
+        {
+          "fields": {
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&Name=SenderName"
+          }
+        },
+        {
+          "fields": {
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&Name=SenderAddress"
+          }
+        }
+      ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Messages"
-    },
-    "sync": {
-      "lastModified": "2026-12-25T01:38:32.856Z",
-      "checksum": "ea3aafadeb7547d22e0b43eb69dd9b6c0ab0b75f8009c2083bb63203ea9301bb"
     }
   },
   {
     "_comments": [
-      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching for principal-bound entity links and promoted snapshots."
+      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching for principal-bound entity links and promoted snapshots. Keep AllowUserSearchAPI enabled with zero-bypass owner RLS."
     ],
     "fields": {
       "Name": "MJ: Inbox Entity Links",
       "TrackRecordChanges": false,
-      "AllowCaching": false
+      "AllowCaching": false,
+      "AllowUserSearchAPI": true,
+      "AutoUpdateAllowUserSearchAPI": false
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "IsNameField": true,
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Entity Links&Name=TargetDisplayName"
+          }
+        }
+      ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Entity Links"
