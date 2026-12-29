@@ -249,21 +249,21 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
     });
 
     it('exposes exact capabilities per provider & channel type', () => {
+      // Outlook & Shared Mailbox fail closed on Email reactions because Microsoft Graph
+      // v1.0 & beta do not expose a public Mail /setReaction endpoint (both return HTTP 400).
       const outlook = new OutlookGraphInboxProvider();
       expect(outlook.GetReactionCapabilities('Email')).toEqual({
-        Supported: true,
-        AllowedEmojis: [...OUTLOOK_EMAIL_ALLOWED_EMOJIS],
-        SupportsRemove: true,
-        MaxPerMessagePerUser: 1,
+        Supported: false,
+        AllowedEmojis: null,
+        SupportsRemove: false,
       });
       expect(outlook.GetReactionCapabilities('Calendar').Supported).toBe(false);
 
       const shared = new SharedMailboxInboxProvider();
       expect(shared.GetReactionCapabilities('Shared Mailbox')).toEqual({
-        Supported: true,
-        AllowedEmojis: [...OUTLOOK_EMAIL_ALLOWED_EMOJIS],
-        SupportsRemove: true,
-        MaxPerMessagePerUser: 1,
+        Supported: false,
+        AllowedEmojis: null,
+        SupportsRemove: false,
       });
 
       const teams = new TeamsDelegatedChatInboxProvider();
@@ -313,137 +313,49 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
     });
   });
 
-  describe('Microsoft 365 Outlook Email reactions', () => {
-    it('rejects disallowed emojis before touching Microsoft Graph and succeeds for the 6 allowed emojis', async () => {
+  describe('Microsoft 365 Outlook Email reactions (fail-closed until Graph Mail API exists)', () => {
+    it('fails closed on Outlook Email AddMessageReaction and RemoveMessageReaction with zero Microsoft Graph HTTP requests', async () => {
       const outlook = new OutlookGraphInboxProvider();
+      const shared = new SharedMailboxInboxProvider();
       const ctx = makeChannelContext({ DriverClass: 'OutlookGraph', AccountID: ACCT_OUTLOOK_ID });
       const origFetch = globalThis.fetch;
-      const calls: Array<{ url: string; body?: string; prefer?: string | null }> = [];
-      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const hdrs = init?.headers as Record<string, string> | undefined;
-        calls.push({
-          url: String(input),
-          body: typeof init?.body === 'string' ? init.body : undefined,
-          prefer: hdrs?.['Prefer'] ?? null,
-        });
-        return new Response(null, { status: 204 });
+      const calls: Array<{ url: string }> = [];
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        calls.push({ url: String(input) });
+        return new Response('BadRequest', { status: 400 });
       }) as typeof fetch;
 
-      vi.spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider').mockResolvedValue({
-        AccessToken: 'fake-outlook-token',
-        ConnectedAccountID: 'uca-icf-1',
-        ExternalEmail: 'claire@cheese-federation.org',
-      } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
-
       try {
-        // Disallowed emojis fail closed with zero Graph requests.
-        const badFire = await outlook.AddMessageReaction(ctx, {
-          ThreadProviderID: 'conv-icf-1',
-          ProviderMessageID: 'AAMk-msg-1',
-          Emoji: '🔥',
-          ChannelType: 'Email',
-        });
-        expect(badFire.Success).toBe(false);
-        expect(badFire.ErrorMessage).toContain('not supported');
-        expect(calls).toHaveLength(0);
-
-        const badAngry = await outlook.AddMessageReaction(ctx, {
-          ThreadProviderID: 'conv-icf-1',
-          ProviderMessageID: 'AAMk-msg-1',
-          Emoji: '😡',
-          ChannelType: 'Email',
-        });
-        expect(badAngry.Success).toBe(false);
-        expect(calls).toHaveLength(0);
-
-        // Allowed Outlook emoji succeeds and sends canonical Graph reactionType.
         const addRes = await outlook.AddMessageReaction(ctx, {
           ThreadProviderID: 'conv-icf-1',
           ProviderMessageID: 'AAMk-msg-1',
-          Emoji: '🎉',
+          Emoji: '👍',
           ChannelType: 'Email',
         });
-        expect(addRes).toEqual({ Success: true, PropagatedToSource: true });
-        expect(calls).toHaveLength(1);
-        expect(calls[0]!.url).toBe('https://graph.microsoft.com/v1.0/me/messages/AAMk-msg-1/setReaction');
-        expect(calls[0]!.body).toBe(JSON.stringify({ reactionType: 'celebrate' }));
-        expect(calls[0]!.prefer).toBe('IdType="ImmutableId"');
+        expect(addRes.Success).toBe(false);
+        expect(addRes.PropagatedToSource).toBe(false);
+        expect(addRes.ErrorMessage).toContain('does not support message reactions');
+        expect(calls).toHaveLength(0);
 
-        // Remove allowed emoji calls unsetReaction.
         const removeRes = await outlook.RemoveMessageReaction(ctx, {
           ThreadProviderID: 'conv-icf-1',
           ProviderMessageID: 'AAMk-msg-1',
-          Emoji: '🎉',
-          ChannelType: 'Email',
-        });
-        expect(removeRes).toEqual({ Success: true, PropagatedToSource: true });
-        expect(calls[1]!.url).toBe('https://graph.microsoft.com/v1.0/me/messages/AAMk-msg-1/unsetReaction');
-      } finally {
-        globalThis.fetch = origFetch;
-      }
-    });
-
-    it('handles Graph 404 (beta fallback + unsupported tenant) and 403 gracefully without crashing', async () => {
-      const outlook = new OutlookGraphInboxProvider();
-      const ctx = makeChannelContext({ DriverClass: 'OutlookGraph', AccountID: ACCT_OUTLOOK_ID });
-      const origFetch = globalThis.fetch;
-
-      vi.spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider').mockResolvedValue({
-        AccessToken: 'fake-outlook-token',
-        ConnectedAccountID: 'uca-icf-1',
-        ExternalEmail: 'claire@cheese-federation.org',
-      } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
-
-      try {
-        // Case 1: v1.0 returns 404, beta succeeds
-        const urls1: string[] = [];
-        globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-          const url = String(input);
-          urls1.push(url);
-          return url.includes('/v1.0/')
-            ? new Response('Not found', { status: 404 })
-            : new Response(null, { status: 204 });
-        }) as typeof fetch;
-
-        const betaOk = await outlook.AddMessageReaction(ctx, {
-          ThreadProviderID: 'conv-1',
-          ProviderMessageID: 'AAMk-beta-1',
           Emoji: '👍',
           ChannelType: 'Email',
         });
-        expect(betaOk).toEqual({ Success: true, PropagatedToSource: true });
-        expect(urls1).toEqual([
-          'https://graph.microsoft.com/v1.0/me/messages/AAMk-beta-1/setReaction',
-          'https://graph.microsoft.com/beta/me/messages/AAMk-beta-1/setReaction',
-        ]);
+        expect(removeRes.Success).toBe(false);
+        expect(removeRes.PropagatedToSource).toBe(false);
+        expect(calls).toHaveLength(0);
 
-        // Case 2: Both v1.0 and beta return 404 -> graceful non-crashing failure
-        globalThis.fetch = vi.fn(async () => new Response('Not found', { status: 404 })) as typeof fetch;
-        const notSupported = await outlook.AddMessageReaction(ctx, {
-          ThreadProviderID: 'conv-1',
-          ProviderMessageID: 'AAMk-404-1',
-          Emoji: '👍',
-          ChannelType: 'Email',
-        });
-        expect(notSupported.Success).toBe(false);
-        expect(notSupported.PropagatedToSource).toBe(false);
-        expect(notSupported.ErrorMessage).toContain('HTTP 404');
-
-        // Case 3: 403 Forbidden -> immediate graceful error (no beta retry)
-        const urls3: string[] = [];
-        globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-          urls3.push(String(input));
-          return new Response('Forbidden', { status: 403 });
-        }) as typeof fetch;
-        const forbidden = await outlook.AddMessageReaction(ctx, {
-          ThreadProviderID: 'conv-1',
-          ProviderMessageID: 'AAMk-403-1',
+        const sharedRes = await shared.AddMessageReaction(ctx, {
+          ThreadProviderID: 'conv-icf-1',
+          ProviderMessageID: 'AAMk-msg-1',
           Emoji: '❤️',
-          ChannelType: 'Email',
+          ChannelType: 'Shared Mailbox',
         });
-        expect(forbidden.Success).toBe(false);
-        expect(forbidden.ErrorMessage).toContain('HTTP 403');
-        expect(urls3).toHaveLength(1);
+        expect(sharedRes.Success).toBe(false);
+        expect(sharedRes.PropagatedToSource).toBe(false);
+        expect(calls).toHaveLength(0);
       } finally {
         globalThis.fetch = origFetch;
       }
@@ -671,14 +583,14 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       expect(crossUser.Success).toBe(false);
       expect(fetchSpy).not.toHaveBeenCalled();
 
-      // 2. Disallowed emoji on Outlook Email rejected server-side before hitting Graph
+      // 2. Outlook Email fails closed server-side before hitting Graph (no public Mail reaction API)
       const disallowedOutlook = await service.ToggleMessageReaction(provider, claire, {
         MessageID: MSG_OUTLOOK_ID,
-        ReactionType: '🔥',
+        ReactionType: '👍',
         Action: 'add',
       });
       expect(disallowedOutlook.Success).toBe(false);
-      expect(disallowedOutlook.ErrorMessage).toContain('not supported');
+      expect(disallowedOutlook.ErrorMessage).toContain('does not support message reactions');
       expect(fetchSpy).not.toHaveBeenCalled();
 
       // 3. Gmail message fails closed server-side
@@ -735,36 +647,24 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       expect(removeCheese.Reactions).toHaveLength(1);
       expect(removeCheese.Reactions[0]!.Emoji).toBe('🚀');
 
-      // Outlook Email enforces MaxPerMessagePerUser: 1 replacement when provider accepts the toggle
-      vi.spyOn(OutlookGraphInboxProvider.prototype, 'AddMessageReaction').mockResolvedValue({
-        Success: true,
-        PropagatedToSource: true,
-      });
-      vi.spyOn(OutlookGraphInboxProvider.prototype, 'RemoveMessageReaction').mockResolvedValue({
-        Success: true,
-        PropagatedToSource: true,
-      });
-
-      const addLike = await service.ToggleMessageReaction(provider, claire, {
-        MessageID: MSG_OUTLOOK_ID,
-        ReactionType: '👍',
-        Action: 'add',
-      });
-      expect(addLike.Success).toBe(true);
-      expect(addLike.Reactions.map((r) => r.Emoji)).toEqual(['👍']);
-
-      const switchToHeart = await service.ToggleMessageReaction(provider, claire, {
-        MessageID: MSG_OUTLOOK_ID,
-        ReactionType: '❤️',
-        Action: 'add',
-      });
-      expect(switchToHeart.Success).toBe(true);
-      expect(switchToHeart.Reactions.map((r) => r.Emoji)).toEqual(['❤️']);
-
-      const storedMeta = JSON.parse(String(tables['MJ: Inbox Messages']![0]!['MetadataJSON'])) as {
-        reactions?: Array<{ Emoji: string }>;
-      };
-      expect(storedMeta.reactions?.map((r) => r.Emoji)).toEqual(['❤️']);
+      // Single-reaction replacement (MaxPerMessagePerUser: 1) works cleanly in ApplyMessageReactionToggle
+      const afterLike = ApplyMessageReactionToggle(
+        [],
+        '👍',
+        'add',
+        { ID: USER_CLAIRE_ID, Email: 'claire@cheese-federation.org', Name: 'Claire Dubois' },
+        { MaxPerMessagePerUser: 1 },
+      );
+      expect(afterLike.map((r) => r.Emoji)).toEqual(['👍']);
+      const afterSwitch = ApplyMessageReactionToggle(
+        afterLike,
+        '❤️',
+        'add',
+        { ID: USER_CLAIRE_ID, Email: 'claire@cheese-federation.org', Name: 'Claire Dubois' },
+        { MaxPerMessagePerUser: 1 },
+      );
+      expect(afterSwitch.map((r) => r.Emoji)).toEqual(['❤️']);
+      expect(OUTLOOK_EMAIL_ALLOWED_EMOJIS).toContain('👍');
     });
 
     it('hydrates accurate ReactionCapabilities in GetThread and ResolveChannelTypeReactionCapabilities', async () => {
@@ -778,10 +678,9 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
         IncludeFrontDoorContext: false,
       });
       expect(outlookThread.ReactionCapabilities).toEqual({
-        Supported: true,
-        AllowedEmojis: [...OUTLOOK_EMAIL_ALLOWED_EMOJIS],
-        SupportsRemove: true,
-        MaxPerMessagePerUser: 1,
+        Supported: false,
+        AllowedEmojis: null,
+        SupportsRemove: false,
       });
 
       const gmailThread = await service.GetThread(provider, claire, THR_GMAIL_ID, undefined, {
@@ -807,20 +706,19 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
         DriverClass: 'OutlookGraph',
         Name: 'OutlookGraph',
       });
-      expect(outlookChannelMap.Default.AllowedEmojis).toEqual([...OUTLOOK_EMAIL_ALLOWED_EMOJIS]);
+      expect(outlookChannelMap.Default).toEqual({
+        Supported: false,
+        AllowedEmojis: null,
+        SupportsRemove: false,
+      });
       expect(outlookChannelMap.ByChannel['Calendar' as InboxChannelType]?.Supported).toBe(false);
     });
 
-    it('Round 1 adversarial regressions (H1 400 fallback, H2 Org Shared viewer projection, M2 serialization, M4 mismatched identity removal, M5 Slack guards)', async () => {
-      // H1: Graph HTTP 400 on v1.0 falls back to beta and handles unsupported cleanly without raw OData error
+    it('Round 1 adversarial regressions (fail-closed Outlook Email, H2 Org Shared viewer projection, M2 serialization, M4 mismatched identity removal, M5 Slack guards)', async () => {
+      // Outlook Email fails closed before hitting Graph so HTTP 400 /setReaction never triggers
       const outlook = new OutlookGraphInboxProvider();
       const outlookCtx = makeChannelContext({ DriverClass: 'OutlookGraph', AccountID: ACCT_OUTLOOK_ID });
       const origFetch = globalThis.fetch;
-      vi.spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider').mockResolvedValue({
-        AccessToken: 'fake-token',
-        ConnectedAccountID: 'uca-icf-1',
-        ExternalEmail: 'claire@cheese-federation.org',
-      } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
 
       try {
         const urls: string[] = [];
@@ -828,16 +726,15 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
           urls.push(String(input));
           return new Response('{"error":{"code":"BadRequest","message":"Unknown action"}}', { status: 400 });
         }) as typeof fetch;
-        const res400 = await outlook.AddMessageReaction(outlookCtx, {
+        const resBlocked = await outlook.AddMessageReaction(outlookCtx, {
           ThreadProviderID: 'conv-1',
           ProviderMessageID: 'AAMk-400',
           Emoji: '👍',
           ChannelType: 'Email',
         });
-        expect(res400.Success).toBe(false);
-        expect(res400.ErrorMessage).toContain('HTTP 400');
-        expect(res400.ErrorMessage).not.toContain('Unknown action');
-        expect(urls).toHaveLength(2);
+        expect(resBlocked.Success).toBe(false);
+        expect(resBlocked.ErrorMessage).toContain('does not support message reactions');
+        expect(urls).toHaveLength(0);
       } finally {
         globalThis.fetch = origFetch;
       }

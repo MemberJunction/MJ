@@ -14,6 +14,8 @@ const mockCheckDBLoginRLSExemption = vi.fn();
 const mockDispose = vi.fn(async () => undefined);
 const mockPoolClose = vi.fn(async () => undefined);
 const mockEntities = vi.hoisted(() => ({ list: [] as Array<{ Name: string; EnableFieldLevelSecurity: boolean }> }));
+/** Metadata of core entities, by name. `beforeEach` fills it from the generated schemas. */
+const mockCoreFields = vi.hoisted(() => ({ byEntity: new Map<string, string[]>() }));
 const mockConfigInfo = vi.hoisted(() => ({
   rlsEnforcement: { mode: 'sensitive' as 'off' | 'sensitive' | 'all', bypassRoleName: 'mj_rls_bypass' } as
     | { mode: 'off' | 'sensitive' | 'all'; bypassRoleName: string }
@@ -31,7 +33,14 @@ vi.mock('@memberjunction/codegen-lib', () => ({
   RunCodeGenBase: class {
     async SetupDataSource() {
       return {
-        provider: { Entities: mockEntities.list, Dispose: mockDispose },
+        provider: {
+          Entities: mockEntities.list,
+          EntityByName: (name: string) => {
+            const fields = mockCoreFields.byEntity.get(name);
+            return fields && { Name: name, Fields: fields.map((Name) => ({ Name })) };
+          },
+          Dispose: mockDispose,
+        },
         connection: { Pool: { close: mockPoolClose } },
         currentUser: { ID: 'owner' },
         connectionInfo: 'test',
@@ -45,14 +54,17 @@ vi.mock('@memberjunction/core-entities-server', () => ({
 }));
 
 import {
+  DERIVED_SECURITY_SCHEMAS,
   ReconcileDerivedSecurity,
   ReconcileDerivedSecurityAfterAppChange,
+  ReconcileDerivedSecurityAfterMigrate,
   type DerivedSecurityReport,
 } from '../lib/derived-security.js';
 
 function rlsResult(overrides: Partial<{ Success: boolean; FailedApplyEntities: string[]; PoliciesApplied: string[] }> = {}) {
   return {
     Success: true,
+    FiltersUpdated: 0,
     FailedApplyEntities: [],
     PoliciesApplied: ['MJ: AI Prompt Runs'],
     PoliciesSkippedUnchanged: [],
@@ -64,6 +76,7 @@ function rlsResult(overrides: Partial<{ Success: boolean; FailedApplyEntities: s
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockCoreFields.byEntity = new Map(Object.entries(DERIVED_SECURITY_SCHEMAS).map(([name, schema]) => [name, Object.keys(schema.shape)]));
   mockEntities.list = [
     { Name: 'People', EnableFieldLevelSecurity: true },
     { Name: 'Tasks', EnableFieldLevelSecurity: false },
@@ -227,5 +240,74 @@ describe('ReconcileDerivedSecurityAfterAppChange', () => {
     expect(warnings[0]).toContain('Field-level security was not reconciled for People: deadlock');
     expect(warnings[1]).toContain('Native RLS policies were not compiled: not exempt');
     expect(warnings[2]).toContain('mj rls reconcile');
+  });
+});
+
+describe('ReconcileDerivedSecurityAfterMigrate', () => {
+  function output() {
+    return { Log: vi.fn(), Warn: vi.fn() };
+  }
+
+  it('is complete after a clean pass, and says that it changed rows', async () => {
+    const out = output();
+
+    expect(await ReconcileDerivedSecurityAfterMigrate(out)).toEqual({ Outcome: 'complete', RowsChanged: true });
+
+    expect(out.Warn).not.toHaveBeenCalled();
+    expect(out.Log).toHaveBeenCalledWith(expect.stringContaining('1 policy set(s) applied'));
+  });
+
+  it('changed no rows when permission rows and filters already matched', async () => {
+    mockReconcileFieldPermissions.mockResolvedValue({ Inserted: 0, Deleted: 0 });
+
+    expect(await ReconcileDerivedSecurityAfterMigrate(output())).toEqual({ Outcome: 'complete', RowsChanged: false });
+  });
+
+  it('warns, and does not fail, when the login is not exempt from the policies', async () => {
+    const out = output();
+    mockCheckDBLoginRLSExemption.mockResolvedValue({ IsLoginExempt: false, ErrorMessage: 'grant mj_rls_bypass to X' });
+
+    expect((await ReconcileDerivedSecurityAfterMigrate(out)).Outcome).toBe('login-not-exempt');
+
+    const warnings = out.Warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(warnings).toContain('grant mj_rls_bypass to X');
+    expect(warnings).toContain('mj rls reconcile');
+    expect(warnings).toContain('MJAPI can refuse to start');
+  });
+
+  it('fails when a policy does not apply', async () => {
+    mockReconcileRLSEnforcement.mockResolvedValue(rlsResult({ FailedApplyEntities: ['MJ: Files'] }));
+
+    expect((await ReconcileDerivedSecurityAfterMigrate(output())).Outcome).toBe('failed');
+  });
+
+  it('fails when field security is incomplete, even if the login is also not exempt', async () => {
+    mockReconcileFieldPermissions.mockRejectedValueOnce(new Error('deadlock'));
+    mockCheckDBLoginRLSExemption.mockResolvedValue({ IsLoginExempt: false, ErrorMessage: 'not exempt' });
+
+    expect((await ReconcileDerivedSecurityAfterMigrate(output())).Outcome).toBe('failed');
+  });
+
+  it('fails, and names the cause, when the pass throws', async () => {
+    const out = output();
+    const failing = async (): Promise<DerivedSecurityReport> => {
+      throw new Error('connection lost');
+    };
+
+    expect((await ReconcileDerivedSecurityAfterMigrate(out, failing)).Outcome).toBe('failed');
+    expect(out.Warn).toHaveBeenCalledWith(expect.stringContaining('connection lost'));
+  });
+
+  it('changes nothing and warns when the database is older than the CLI', async () => {
+    const out = output();
+    const current = mockCoreFields.byEntity.get('MJ: Entities') ?? [];
+    mockCoreFields.byEntity.set('MJ: Entities', current.filter((field) => field !== 'RecordAccessModel'));
+
+    expect(await ReconcileDerivedSecurityAfterMigrate(out)).toEqual({ Outcome: 'database-older', RowsChanged: false });
+
+    expect(mockReconcileFieldPermissions).not.toHaveBeenCalled();
+    expect(mockReconcileRLSEnforcement).not.toHaveBeenCalled();
+    expect(mockDispose).toHaveBeenCalled();
+    expect(String(out.Warn.mock.calls[0][0])).toContain('MJ: Entities.RecordAccessModel');
   });
 });

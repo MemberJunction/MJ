@@ -40,6 +40,9 @@ overrides:
   '@modelcontextprotocol/sdk@>=1.0.0 <1.32.2': 1.32.2
 
 patchedDependencies:
+  '@analogjs/vite-plugin-angular@2.6.1':
+    hash: a957e5a4766b5a66fdc5c949cd3516ba3b8439132471bede02c26702d890bda7
+    path: patches/@analogjs__vite-plugin-angular@2.6.1.patch
   type-graphql@2.0.0-beta.3:
     hash: a5ab5c4f72676addbc024c31e28dd0ae9d1b222b4fe69b56acd626549138ed7e
     path: patches/type-graphql@2.0.0-beta.3.patch
@@ -69,7 +72,7 @@ importers:
     devDependencies:
       '@analogjs/vite-plugin-angular':
         specifier: ^2.6.1
-        version: 2.6.1(@angular-devkit/build-angular@21.2.23(082edac5a2e1eb82432023402d56e36d))(@angular/build@21.2.23(74868f314bfe1454bc72d96c230cf905))(vite@7.3.1(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1))
+        version: 2.6.1(patch_hash=a957e5a4766b5a66fdc5c949cd3516ba3b8439132471bede02c26702d890bda7)(@angular-devkit/build-angular@21.2.23(082edac5a2e1eb82432023402d56e36d))(@angular/build@21.2.23(74868f314bfe1454bc72d96c230cf905))(vite@7.3.1(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1))
       '@angular/build':
         specifier: 21.2.23
         version: 21.2.23(74868f314bfe1454bc72d96c230cf905)
@@ -12835,6 +12838,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.7
         version: link:../../MJCoreEntities
+      '@memberjunction/core-entities-server':
+        specifier: 6.3.0-edge.7
+        version: link:../../MJCoreEntitiesServer
       '@memberjunction/credentials':
         specifier: 6.3.0-edge.7
         version: link:../../Credentials/Engine
@@ -20821,7 +20827,7 @@ importers:
     devDependencies:
       '@analogjs/vite-plugin-angular':
         specifier: ^2.6.1
-        version: 2.6.1(@angular-devkit/build-angular@21.2.23(082edac5a2e1eb82432023402d56e36d))(@angular/build@21.2.23(74868f314bfe1454bc72d96c230cf905))(vite@7.3.6(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1))
+        version: 2.6.1(patch_hash=a957e5a4766b5a66fdc5c949cd3516ba3b8439132471bede02c26702d890bda7)(@angular-devkit/build-angular@21.2.23(082edac5a2e1eb82432023402d56e36d))(@angular/build@21.2.23(74868f314bfe1454bc72d96c230cf905))(vite@7.3.6(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1))
       '@angular/compiler':
         specifier: 21.2.22
         version: 21.2.22
@@ -38067,7 +38073,7 @@ snapshots:
       '@jridgewell/gen-mapping': 0.3.13
       '@jridgewell/trace-mapping': 0.3.31
 
-  '@analogjs/vite-plugin-angular@2.6.1(@angular-devkit/build-angular@21.2.23(082edac5a2e1eb82432023402d56e36d))(@angular/build@21.2.23(74868f314bfe1454bc72d96c230cf905))(vite@7.3.1(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1))':
+  '@analogjs/vite-plugin-angular@2.6.1(patch_hash=a957e5a4766b5a66fdc5c949cd3516ba3b8439132471bede02c26702d890bda7)(@angular-devkit/build-angular@21.2.23(082edac5a2e1eb82432023402d56e36d))(@angular/build@21.2.23(74868f314bfe1454bc72d96c230cf905))(vite@7.3.1(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1))':
     dependencies:
       magic-string: 0.30.21
       obug: 2.1.1
@@ -38079,7 +38085,7 @@ snapshots:
       '@angular/build': 21.2.23(74868f314bfe1454bc72d96c230cf905)
       vite: 7.3.1(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
 
-  '@analogjs/vite-plugin-angular@2.6.1(@angular-devkit/build-angular@21.2.23(082edac5a2e1eb82432023402d56e36d))(@angular/build@21.2.23(74868f314bfe1454bc72d96c230cf905))(vite@7.3.6(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1))':
+  '@analogjs/vite-plugin-angular@2.6.1(patch_hash=a957e5a4766b5a66fdc5c949cd3516ba3b8439132471bede02c26702d890bda7)(@angular-devkit/build-angular@21.2.23(082edac5a2e1eb82432023402d56e36d))(@angular/build@21.2.23(74868f314bfe1454bc72d96c230cf905))(vite@7.3.6(@types/node@24.10.11)(jiti@2.6.1)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1))':
     dependencies:
       magic-string: 0.30.21
       obug: 2.1.1

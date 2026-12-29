@@ -7,6 +7,7 @@
 import type {
   InboxAttachmentModel,
   InboxEntityLinkModel,
+  InboxMeetingInviteModel,
   InboxMessageModel,
   InboxMessageReactionModel,
   InboxParticipantModel,
@@ -108,6 +109,35 @@ function projectReactions(
   ]);
 }
 
+function projectMeetingInvite(
+  invite: InboxMeetingInviteModel | null | undefined,
+): unknown {
+  if (!invite) return null;
+  return [
+    invite.EventID ?? '',
+    invite.UID ?? '',
+    invite.Title,
+    invite.StartISO,
+    invite.EndISO,
+    invite.TimeZone ?? '',
+    Boolean(invite.IsAllDay),
+    invite.RecurrenceSummary ?? '',
+    invite.Location ?? '',
+    invite.JoinUrl ?? '',
+    invite.JoinProvider ?? '',
+    invite.Organizer ? [invite.Organizer.Name ?? '', invite.Organizer.Email] : null,
+    (invite.Attendees ?? []).map((a) => [
+      a.Name ?? '',
+      a.Email,
+      a.Type ?? '',
+      a.ResponseStatus ?? '',
+    ]),
+    invite.MyResponseStatus,
+    invite.MeetingMessageType,
+    Boolean(invite.CanRespond),
+  ];
+}
+
 /**
  * Deterministic fingerprint for a single thread row rendered by `MJInboxThreadListController`.
  * Covers every display field, avatar lookup input, triage badge, linked-record count,
@@ -151,7 +181,20 @@ export function ComputeInboxThreadRowFingerprint(
     surface.ShouldCollapse,
     surface.HiddenCount,
     cleanTags,
+    projectMeetingInvite(resolveThreadMeetingInviteForFingerprint(thread)),
   ]);
+}
+
+function resolveThreadMeetingInviteForFingerprint(
+  thread: InboxThreadModel,
+): InboxMeetingInviteModel | null {
+  if (thread.MeetingInvite) return thread.MeetingInvite;
+  for (let i = (thread.Messages?.length ?? 0) - 1; i >= 0; i--) {
+    if (thread.Messages[i]?.MeetingInvite) {
+      return thread.Messages[i]!.MeetingInvite ?? null;
+    }
+  }
+  return null;
 }
 
 /**
@@ -189,6 +232,7 @@ export function ComputeInboxMessageFingerprint(message: InboxMessageModel): stri
     Boolean(message.IsDraft),
     projectAttachments(message.Attachments),
     projectReactions(message.Reactions),
+    projectMeetingInvite(message.MeetingInvite),
     projectEntityLinks(message.EntityLinks),
     projectEntityLinks(message.RecordLinks),
     projectEntityLinks(message.EntityReferences),
@@ -251,6 +295,7 @@ export function ComputeInboxThreadSummaryFingerprint(thread: InboxThreadModel): 
     Boolean(thread.IsHydrated),
     thread.HydrationError ?? '',
     thread.FrontDoorContext ? hashTextPayload(JSON.stringify(thread.FrontDoorContext)) : '',
+    projectMeetingInvite(thread.MeetingInvite),
     projectEntityLinks(thread.EntityLinks),
     projectEntityLinks(thread.RecordLinks),
     projectEntityLinks(thread.EntityReferences),

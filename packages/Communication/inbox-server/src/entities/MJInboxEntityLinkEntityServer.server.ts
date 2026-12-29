@@ -15,6 +15,7 @@ import {
   EnforceAgentInboxDirectLoad,
   EnforceAgentInboxDirectWrite,
 } from './inbox-agent-binding-entity-guard.js';
+import { EnforceInboxZeroBypassDirectLoad } from '@memberjunction/core-entities-server';
 
 /**
  * Promotion, snapshot, anchor, and identity fields on `MJ: Inbox Entity Links` that may only
@@ -58,7 +59,9 @@ export class MJInboxEntityLinkEntityServer extends MJInboxEntityLinkEntity {
     EntityRelationshipsToLoad?: string[],
   ): Promise<boolean> {
     return EnforceAgentInboxDirectLoad(this, 'MJ: Inbox Entity Links', () =>
-      super.InnerLoad(compositeKey, EntityRelationshipsToLoad),
+      EnforceInboxZeroBypassDirectLoad(this, 'MJ: Inbox Entity Links', () =>
+        super.InnerLoad(compositeKey, EntityRelationshipsToLoad),
+      ),
     );
   }
 
