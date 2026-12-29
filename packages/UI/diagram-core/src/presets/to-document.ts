@@ -40,8 +40,8 @@ const CALLOUT_CARD_HEIGHT_PX = 82; // Provides breathing room for title and summ
 const CALLOUT_CARD_GAP_PX = 16; // Matches 16px card gutter in declarative-renderer.ts.
 /** Left margin (px) for summary callout rows below the diagram. */
 const CALLOUT_LEFT_MARGIN_PX = 24; // Matches declarative-renderer LEFT margin.
-/** Horizontal loop protrusion (px) for sequence self-messages matching declarative-renderer (42 - 6). */
-const SEQUENCE_SELF_LOOP_OFFSET_PX = 36; // Preserves self-message loop clearance off the lifeline border.
+/** Horizontal loop protrusion (px) off the lifeline centre for sequence self-messages matching declarative-renderer (sx + 42). */
+const SEQUENCE_SELF_LOOP_OFFSET_PX = 42; // Matches the 42px horizontal reach off lifeline centre in declarative-renderer.ts.
 /** Vertical return drop (px) for sequence self-messages matching declarative-renderer. */
 const SEQUENCE_SELF_LOOP_HEIGHT_PX = 16; // Matches the 16px vertical leg in declarative-renderer sequence self-loops.
 
@@ -233,7 +233,8 @@ function resolveSequenceMessageGeometry(
             OffsetRatio: computeLifelineOffsetRatio(tgtNode, returnY),
             Multiple: true,
         });
-        const loopRightX = Math.round(srcNode.Position.X + srcNode.Size.Width + SEQUENCE_SELF_LOOP_OFFSET_PX);
+        const srcCenterX = Math.round((srcNode.Position.X + srcNode.Size.Width / 2) * 100) / 100;
+        const loopRightX = Math.round(srcCenterX + SEQUENCE_SELF_LOOP_OFFSET_PX);
         return {
             SourcePortID: srcPortID,
             TargetPortID: tgtPortID,

@@ -92,6 +92,7 @@ const MIN_GROUP_SUBTITLE_WIDTH_PX = 40; // Minimum width (px) below which a grou
 const BADGE_HEIGHT_PX = 18; // Compact badge pill height (px) inside node footers.
 const BADGE_GAP_PX = 4; // Horizontal/vertical spacing (px) between adjacent badge pills.
 const BADGE_PAD_X_PX = 6; // Horizontal inner text margin (px) inside each badge pill.
+const BADGE_WIDTH_FLOAT_EPSILON = 1e-6; // Absorbs IEEE-754 subtraction drift (e.g. 74.6 - 12 = 62.599999999999994 < 62.6) without inflating clamped pills.
 const BADGE_SECTION_GAP_PX = 2; // Minimum vertical separation (px) between node labels and badge rows.
 const MIN_BADGE_AREA_WIDTH_PX = 24; // Minimum width (px) required to fit a badge or overflow pill.
 const CARD_BADGE_GAP_PX = 4; // Vertical separation (px) between a mounted card slot and badge rows.
@@ -408,7 +409,7 @@ function measureBadgeRows(badges: readonly DiagramBadge[], maxWidth: number, isM
     let cx = 0;
     for (const badge of badges) {
         const w = badgePillWidth(badgeDisplayText(badge), maxWidth, isMono);
-        if (cx > 0 && cx + w > maxWidth) {
+        if (cx > 0 && cx + w > maxWidth + BADGE_WIDTH_FLOAT_EPSILON) {
             rows++;
             cx = w + BADGE_GAP_PX;
         } else {
@@ -443,8 +444,12 @@ function buildBadgePill(
     const fill = custom ? MixDiagramColors(custom, nodeFill, 0.16) : pal.Fill;
     const border = EnsureDiagramContrast(custom ?? pal.Border, [nodeFill, fill], MIN_GRAPHICAL_CONTRAST_RATIO);
     const textColor = EnsureDiagramContrast(custom ?? pal.Text, [fill], MIN_TEXT_CONTRAST_RATIO);
+    const rawInnerWidth = bounds.Width - BADGE_PAD_X_PX * 2;
+    const roundedInnerWidth = r2(rawInnerWidth);
+    const innerWidth =
+        Math.abs(roundedInnerWidth - rawInnerWidth) < BADGE_WIDTH_FLOAT_EPSILON ? roundedInnerWidth : rawInnerWidth;
     const layout = LayoutDiagramText(text, {
-        Box: { X: bounds.X + BADGE_PAD_X_PX, Y: bounds.Y, Width: Math.max(8, bounds.Width - BADGE_PAD_X_PX * 2), Height: BADGE_HEIGHT_PX },
+        Box: { X: bounds.X + BADGE_PAD_X_PX, Y: bounds.Y, Width: Math.max(8, innerWidth), Height: BADGE_HEIGHT_PX },
         FontFamily: theme.BodyFont, FontSize: 10, FontWeight: 500, Align: 'center', Color: textColor, MaxLines: 1, IsMono: bodyIsMono,
     });
     const run = layout.Runs[0];
@@ -473,7 +478,7 @@ function tryPlaceOverflowPill(
         const last = kept[kept.length - 1]!;
         cx = last.Bounds.X + last.Bounds.Width + BADGE_GAP_PX;
         cy = last.Bounds.Y;
-        if (r2(cx) + rawW > area.X + area.Width) {
+        if (r2(cx) + rawW > area.X + area.Width + BADGE_WIDTH_FLOAT_EPSILON) {
             cx = area.X;
             cy += BADGE_HEIGHT_PX + BADGE_GAP_PX;
         }
@@ -500,7 +505,7 @@ function layoutNodeBadges(
     for (const badge of badges) {
         const text = badgeDisplayText(badge);
         const pillW = badgePillWidth(text, area.Width, bodyIsMono);
-        if (cx > area.X && r2(cx) + pillW > area.X + area.Width) {
+        if (cx > area.X && r2(cx) + pillW > area.X + area.Width + BADGE_WIDTH_FLOAT_EPSILON) {
             cx = area.X;
             cy += BADGE_HEIGHT_PX + BADGE_GAP_PX;
         }

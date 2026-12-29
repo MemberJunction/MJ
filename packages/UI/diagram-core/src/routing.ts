@@ -55,6 +55,9 @@ export interface DiagramObstacleRect extends DiagramRect {
     ID: string;
 }
 
+/** Label positioning strategy relative to its connector path. */
+export type DiagramLabelPlacement = 'on-line' | 'above-line';
+
 /** Input parameters for routing a single diagram edge. */
 export interface DiagramRouteRequest {
     Source: DiagramPoint;
@@ -70,6 +73,10 @@ export interface DiagramRouteRequest {
     LabelWidth?: number;
     /** Optional estimated pixel height of the edge label pill. */
     LabelHeight?: number;
+    /** Optional label placement mode (`'above-line'` keeps sequence message lines & markers unobstructed). */
+    LabelPlacement?: DiagramLabelPlacement;
+    /** Optional vertical clearance (px) between a horizontal connector line and an `'above-line'` label pill. */
+    AboveLineGap?: number;
     /** Optional already-placed label bounding boxes so sibling edge pills avoid stacking on top of each other. */
     OccupiedLabelRects?: readonly DiagramRect[];
     /** Optional user-defined intermediate waypoints. */
@@ -155,6 +162,14 @@ const MIN_CURVE_HANDLE_PX = 36;
 const MAX_CURVE_HANDLE_PX = 180;
 /** Minimum horizontal/vertical stub length (px) inside fallback perimeter routes. */
 const FALLBACK_PERIMETER_PAD_PX = 48;
+/** Maximum participant header box height (px) on `lifeline` stencils matching scene-geometry.ts. */
+const LIFELINE_HEADER_MAX_HEIGHT_PX = 44; // Matches scene-geometry.ts BuildDiagramShapePaths lifeline header cap.
+/** Maximum participant header height ratio on `lifeline` stencils matching scene-geometry.ts. */
+const LIFELINE_HEADER_HEIGHT_RATIO = 0.3; // Matches scene-geometry.ts BuildDiagramShapePaths lifeline header ratio.
+/** Default vertical clearance (px) placing sequence/lifeline label pills strictly above the line and arrowheads. */
+const DEFAULT_ABOVE_LINE_LABEL_GAP_PX = 7; // Clears StrokeWidth<=2.5 arrow/open-arrow half-height (6.88px) and precedes self-loop return leg.
+/** Stroke-width threshold (px) above which above-line label clearance scales with marker height. */
+const ABOVE_LINE_BASE_STROKE_WIDTH_PX = 2.5; // Main-path sequence stroke width covered by DEFAULT_ABOVE_LINE_LABEL_GAP_PX.
 
 type ConcreteSide = Exclude<DiagramSide, 'auto'>;
 type StepDir = 0 | 1 | 2 | 3 | 4; // 0 = none, 1 = +X, 2 = -X, 3 = +Y, 4 = -Y
@@ -924,6 +939,58 @@ function computeCubicBezierExtrema1D(p0: number, p1: number, p2: number, p3: num
     return { Min: min, Max: max };
 }
 
+function computeLifelineHeaderHeight(rect: Pick<DiagramRect, 'Height'>): number {
+    return Math.min(LIFELINE_HEADER_MAX_HEIGHT_PX, rect.Height * LIFELINE_HEADER_HEIGHT_RATIO);
+}
+
+function isPointOnLifelineStem(
+    kind: DiagramNode['Kind'] | undefined,
+    rect: DiagramRect,
+    point: DiagramPoint,
+): boolean {
+    return kind === 'lifeline' && point.Y > rect.Y + computeLifelineHeaderHeight(rect);
+}
+
+function resolveNodePortPoint(
+    kind: DiagramNode['Kind'] | undefined,
+    rect: DiagramRect,
+    side: ConcreteSide,
+    ratio: number,
+): DiagramPoint {
+    const pt = ResolveDiagramPortPoint(rect, side, ratio);
+    if (kind === 'lifeline' && (side === 'left' || side === 'right') && pt.Y > rect.Y + computeLifelineHeaderHeight(rect)) {
+        return { X: round2(rect.X + rect.Width / 2), Y: pt.Y };
+    }
+    return pt;
+}
+
+function computeAboveLineLabelGap(strokeWidth?: number): number {
+    if (strokeWidth === undefined || !Number.isFinite(strokeWidth) || strokeWidth <= ABOVE_LINE_BASE_STROKE_WIDTH_PX) {
+        return DEFAULT_ABOVE_LINE_LABEL_GAP_PX;
+    }
+    return Math.max(DEFAULT_ABOVE_LINE_LABEL_GAP_PX, Math.ceil(2.75 * strokeWidth) + 1);
+}
+
+function polylineIntersectsLabelRect(points: readonly DiagramPoint[], rect: DiagramRect): boolean {
+    const box = rectToBox(rect, 0.5);
+    for (let i = 0; i < points.length - 1; i++) {
+        const a = points[i]!;
+        const b = points[i + 1]!;
+        if (Math.abs(a.Y - b.Y) < 0.5 || Math.abs(a.X - b.X) < 0.5) {
+            if (SegmentIntersectsRect(a, b, box)) return true;
+        } else {
+            const segBox: DiagramRect = {
+                X: Math.min(a.X, b.X),
+                Y: Math.min(a.Y, b.Y),
+                Width: Math.abs(b.X - a.X),
+                Height: Math.abs(b.Y - a.Y),
+            };
+            if (rectsOverlap(segBox, box)) return true;
+        }
+    }
+    return false;
+}
+
 /**
  * Selects the clearest unobstructed segment anchor for an edge label pill,
  * checking both node obstacle boxes and previously placed sibling label rects.
@@ -935,9 +1002,12 @@ export function SelectDiagramLabelAnchor(
     labelHeight: number = DEFAULT_LABEL_PILL_HEIGHT_PX,
     occupiedLabels: readonly DiagramRect[] = [],
     realObstacleBoxes?: readonly DiagramInflatedBox[],
+    labelPlacement: DiagramLabelPlacement = 'on-line',
+    aboveLineGap: number = DEFAULT_ABOVE_LINE_LABEL_GAP_PX,
 ): { Position: number; Point: DiagramPoint; Rect: DiagramRect; Overlaps: boolean } {
     const halfW = Math.max(DEFAULT_MIN_HALF_LABEL_WIDTH_PX, labelWidth / 2);
     const halfH = Math.max(10, labelHeight / 2);
+    const gap = Math.max(0, Number.isFinite(aboveLineGap) ? aboveLineGap : DEFAULT_ABOVE_LINE_LABEL_GAP_PX);
     const makeRect = (pt: DiagramPoint): DiagramRect => ({
         X: round2(pt.X - halfW),
         Y: round2(pt.Y - halfH),
@@ -947,7 +1017,8 @@ export function SelectDiagramLabelAnchor(
 
     if (points.length < 2) {
         const pt = points[0] ?? { X: 0, Y: 0 };
-        return { Position: 0.5, Point: pt, Rect: makeRect(pt), Overlaps: false };
+        const placed = labelPlacement === 'above-line' ? { X: pt.X, Y: round2(pt.Y - halfH - gap) } : pt;
+        return { Position: 0.5, Point: placed, Rect: makeRect(placed), Overlaps: false };
     }
 
     const segLens: number[] = [];
@@ -959,7 +1030,8 @@ export function SelectDiagramLabelAnchor(
     }
     if (totalLen < 1) {
         const pt = points[0]!;
-        return { Position: 0.5, Point: pt, Rect: makeRect(pt), Overlaps: false };
+        const placed = labelPlacement === 'above-line' ? { X: pt.X, Y: round2(pt.Y - halfH - gap) } : pt;
+        return { Position: 0.5, Point: placed, Rect: makeRect(placed), Overlaps: false };
     }
 
     const occupiedBoxes = occupiedLabels.map((r) => rectToBox(r, 4));
@@ -983,6 +1055,7 @@ export function SelectDiagramLabelAnchor(
         const isVert = Math.abs(a.X - b.X) < 1;
         const isInterior = segLens.length <= 2 || (i > 0 && i < segLens.length - 1);
         const segBlocked = segmentBlocked(a, b, segmentCheckBoxes);
+        const offsetAbove = labelPlacement === 'above-line' && isHoriz;
         const sampleFractions = collectLabelSampleFractions(
             a,
             b,
@@ -995,10 +1068,14 @@ export function SelectDiagramLabelAnchor(
         );
 
         for (const frac of sampleFractions) {
-            const pt: DiagramPoint = { X: round2(a.X + (b.X - a.X) * frac), Y: round2(a.Y + (b.Y - a.Y) * frac) };
+            const wirePt: DiagramPoint = { X: round2(a.X + (b.X - a.X) * frac), Y: round2(a.Y + (b.Y - a.Y) * frac) };
+            const pt: DiagramPoint = offsetAbove
+                ? { X: wirePt.X, Y: round2(wirePt.Y - halfH - gap) }
+                : wirePt;
             const pillRect = makeRect(pt);
             const hitsObstacle = obstacleBoxes.some((box) => rectsOverlap(pillRect, box));
             const hitsLabel = occupiedBoxes.some((box) => rectsOverlap(pillRect, box));
+            const hitsOwnWire = labelPlacement === 'above-line' && polylineIntersectsLabelRect(points, pillRect);
 
             let score = len;
             if (isHoriz) score *= 1.8;
@@ -1007,13 +1084,14 @@ export function SelectDiagramLabelAnchor(
             if (Math.abs(frac - 0.5) < 0.01) score *= 1.08;
             if (hitsLabel) score *= 0.15;
             if (hitsObstacle) score *= 0.2;
+            if (hitsOwnWire) score *= 0.05;
             if (segBlocked) score *= 0.08;
 
             if (score > bestScore) {
                 bestScore = score;
                 bestPos = Math.max(0.14, Math.min(0.86, (acc + len * frac) / totalLen));
                 bestPoint = pt;
-                bestOverlaps = hitsObstacle || hitsLabel;
+                bestOverlaps = hitsObstacle || hitsLabel || hitsOwnWire;
             }
         }
         acc += len;
@@ -1156,6 +1234,8 @@ export function ComputeOrthogonalRoute(request: DiagramRouteRequest): DiagramRou
         request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
         request.OccupiedLabelRects ?? [],
         allRealBoxes,
+        request.LabelPlacement,
+        request.AboveLineGap,
     );
 
     const degraded = countRealObstacleCollisions(points, allRealBoxes) > 0;
@@ -1231,26 +1311,31 @@ function selectCurvedLabelAnchor(
     labelWidth: number,
     labelHeight: number,
     occupiedLabels: readonly DiagramRect[],
+    labelPlacement: DiagramLabelPlacement = 'on-line',
+    aboveLineGap: number = DEFAULT_ABOVE_LINE_LABEL_GAP_PX,
 ): { Position: number; Point: DiagramPoint; Rect: DiagramRect; Overlaps: boolean } {
     const halfW = Math.max(DEFAULT_MIN_HALF_LABEL_WIDTH_PX, labelWidth / 2);
     const halfH = Math.max(10, labelHeight / 2);
+    const gap = Math.max(0, Number.isFinite(aboveLineGap) ? aboveLineGap : DEFAULT_ABOVE_LINE_LABEL_GAP_PX);
     const makeRect = (pt: DiagramPoint): DiagramRect => ({
         X: round2(pt.X - halfW),
         Y: round2(pt.Y - halfH),
         Width: round2(halfW * 2),
         Height: round2(halfH * 2),
     });
+    const placePoint = (raw: DiagramPoint): DiagramPoint =>
+        labelPlacement === 'above-line' ? { X: raw.X, Y: round2(raw.Y - halfH - gap) } : raw;
     const occupiedBoxes = occupiedLabels.map((r) => rectToBox(r, 4));
     const sampleTs = [0.5, 0.35, 0.65, 0.25, 0.75, 0.18, 0.82];
 
     let bestT = 0.5;
-    let bestPt = evalCurve(0.5);
+    let bestPt = placePoint(evalCurve(0.5));
     let bestRect = makeRect(bestPt);
     let bestOverlaps = true;
     let bestScore = -1;
 
     for (const t of sampleTs) {
-        const pt = evalCurve(t);
+        const pt = placePoint(evalCurve(t));
         const rect = makeRect(pt);
         const hitsObstacle = obstacleBoxes.some((b) => rectsOverlap(rect, b));
         const hitsLabel = occupiedBoxes.some((b) => rectsOverlap(rect, b));
@@ -1301,6 +1386,8 @@ export function ComputeCurvedRoute(request: DiagramRouteRequest): DiagramRouteRe
         request.LabelWidth ?? 0,
         request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
         request.OccupiedLabelRects ?? [],
+        request.LabelPlacement,
+        request.AboveLineGap,
     );
 
     const xExt = computeCubicBezierExtrema1D(request.Source.X, c1.X, c2.X, request.Target.X);
@@ -1346,6 +1433,9 @@ export function ComputeStraightRoute(request: DiagramRouteRequest): DiagramRoute
         request.LabelWidth ?? 0,
         request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
         request.OccupiedLabelRects ?? [],
+        undefined,
+        request.LabelPlacement,
+        request.AboveLineGap,
     );
 
     return {
@@ -1442,7 +1532,7 @@ export function GetEffectiveNodePorts(node: Pick<DiagramNode, 'ID' | 'Ports'>): 
  * Groups ports strictly by resolved concrete side so handles and wires always match.
  */
 export function ComputeDiagramPortPlacements(
-    node: Pick<DiagramNode, 'ID' | 'Position' | 'Size' | 'Ports'>,
+    node: Pick<DiagramNode, 'ID' | 'Position' | 'Size' | 'Ports'> & { Kind?: DiagramNode['Kind'] },
     rectOverride?: DiagramRect,
     defaultFlowDirection: DiagramLayoutDirection = 'horizontal',
     omittedSideDefaults?: DiagramOmittedSideDefaults,
@@ -1484,7 +1574,7 @@ export function ComputeDiagramPortPlacements(
             Port: port,
             Side: side,
             Ratio: ratio,
-            Point: ResolveDiagramPortPoint(rect, side, ratio),
+            Point: resolveNodePortPoint(node.Kind, rect, side, ratio),
         };
     });
 }
@@ -1625,11 +1715,54 @@ export interface ComputeDiagramRoutesOptions {
 }
 
 /**
+ * Converts full node bounding rectangles into solid obstacle rectangles for routing
+ * and label avoidance: `lifeline` nodes obstruct only their participant header box
+ * so horizontal sequence messages connect freely to the vertical dashed lifeline stems.
+ */
+export function ResolveDiagramSolidObstacleRects(
+    nodes: readonly (Pick<DiagramNode, 'ID' | 'Position' | 'Size'> & { Kind?: DiagramNode['Kind'] })[],
+    rects: readonly DiagramObstacleRect[],
+): DiagramObstacleRect[] {
+    const kindByID = new DiagramIdMap<DiagramNode['Kind'] | undefined>();
+    for (const node of nodes) kindByID.Set(node.ID, node.Kind);
+    return rects.map((rect) =>
+        kindByID.Get(rect.ID) === 'lifeline'
+            ? { ...rect, Height: round2(computeLifelineHeaderHeight(rect)) }
+            : rect,
+    );
+}
+
+/**
+ * Resolves the label placement strategy for an edge between two resolved endpoints.
+ * Messages connecting two `lifeline` stems place labels above the line so the connector
+ * shaft and end marker stay unobstructed even when labels exceed the column pitch.
+ */
+export function ResolveEdgeLabelPlacement(
+    srcKind: DiagramNode['Kind'] | undefined,
+    srcRect: DiagramRect,
+    srcPoint: DiagramPoint,
+    tgtKind: DiagramNode['Kind'] | undefined,
+    tgtRect: DiagramRect,
+    tgtPoint: DiagramPoint,
+    label: string | undefined,
+    strokeWidth?: number,
+): { LabelPlacement: DiagramLabelPlacement; AboveLineGap?: number } {
+    if (
+        Boolean(label?.trim()) &&
+        isPointOnLifelineStem(srcKind, srcRect, srcPoint) &&
+        isPointOnLifelineStem(tgtKind, tgtRect, tgtPoint)
+    ) {
+        return { LabelPlacement: 'above-line', AboveLineGap: computeAboveLineLabelGap(strokeWidth) };
+    }
+    return { LabelPlacement: 'on-line' };
+}
+
+/**
  * Resolves the concrete attachment side and port offset ratio for one endpoint of an edge,
- * always returning a concrete border point (never an interior rectangle center).
+ * anchoring lifeline stem ports to the dashed lifeline centre X and all other nodes to their border.
  */
 export function ResolveEdgeEndpointGeometry(
-    node: Pick<DiagramNode, 'ID' | 'Position' | 'Size' | 'Ports'>,
+    node: Pick<DiagramNode, 'ID' | 'Position' | 'Size' | 'Ports'> & { Kind?: DiagramNode['Kind'] },
     rect: DiagramRect,
     portID: string | undefined,
     explicitSide: DiagramSide | undefined,
@@ -1671,7 +1804,7 @@ export function ResolveEdgeEndpointGeometry(
     }
 
     return {
-        Point: ResolveDiagramPortPoint(rect, concreteSide, 0.5),
+        Point: resolveNodePortPoint(node.Kind, rect, concreteSide, 0.5),
         Side: concreteSide,
     };
 }
@@ -1687,7 +1820,8 @@ export function ComputeDiagramRoutes(
 ): DiagramIdMap<DiagramRouteResult> {
     const routes = new DiagramIdMap<DiagramRouteResult>();
     const cache = options?.Cache;
-    const obstacles = BuildDiagramObstacleRects(doc.Nodes, options?.MeasuredSizes, options?.FallbackNodeSize);
+    const nodeRects = BuildDiagramObstacleRects(doc.Nodes, options?.MeasuredSizes, options?.FallbackNodeSize);
+    const obstacles = ResolveDiagramSolidObstacleRects(doc.Nodes, nodeRects);
     if (cache) {
         cache.SetObstacles(obstacles);
         cache.PruneEdges(new DiagramIdSet(doc.Edges.map((e) => e.ID)));
@@ -1697,7 +1831,7 @@ export function ComputeDiagramRoutes(
     const nodeByID = new DiagramIdMap<DiagramNode>();
     const rectByID = new DiagramIdMap<DiagramObstacleRect>();
     for (const node of doc.Nodes) nodeByID.Set(node.ID, node);
-    for (const rect of obstacles) rectByID.Set(rect.ID, rect);
+    for (const rect of nodeRects) rectByID.Set(rect.ID, rect);
 
     const flowDir = options?.DefaultDirection ?? doc.Direction ?? 'horizontal';
     const defaultRouting = options?.DefaultRouting ?? doc.DefaultRouting ?? 'orthogonal';
@@ -1721,6 +1855,16 @@ export function ComputeDiagramRoutes(
         const labelSize = edge.Label && options?.EstimateLabelSize
             ? options.EstimateLabelSize(edge.Label)
             : { Width: 0, Height: DEFAULT_LABEL_PILL_HEIGHT_PX };
+        const labelStyle = ResolveEdgeLabelPlacement(
+            srcNode.Kind,
+            srcRect,
+            src.Point,
+            tgtNode.Kind,
+            tgtRect,
+            tgt.Point,
+            edge.Label,
+            edge.StrokeWidth,
+        );
 
         const req: Omit<DiagramRouteRequest, 'Obstacles'> = {
             Source: src.Point,
@@ -1733,6 +1877,8 @@ export function ComputeDiagramRoutes(
             Clearance: options?.Clearance,
             LabelWidth: labelSize.Width,
             LabelHeight: labelSize.Height || DEFAULT_LABEL_PILL_HEIGHT_PX,
+            LabelPlacement: labelStyle.LabelPlacement,
+            AboveLineGap: labelStyle.AboveLineGap,
             OccupiedLabelRects: occupiedLabels,
             Waypoints: edge.Waypoints,
             SourceObstacleID: srcNode.ID,
@@ -1904,6 +2050,8 @@ export class DiagramRouteCache {
                 request.LabelWidth ?? 0,
                 request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
                 request.OccupiedLabelRects ?? [],
+                request.LabelPlacement,
+                request.AboveLineGap,
             )
             : SelectDiagramLabelAnchor(
                 entry.WireResult.Points,
@@ -1912,6 +2060,8 @@ export class DiagramRouteCache {
                 request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
                 request.OccupiedLabelRects ?? [],
                 this.realObstacleBoxes,
+                request.LabelPlacement,
+                request.AboveLineGap,
             );
 
         const minX = round2(Math.min(entry.WireBounds.MinX, label.Rect.X));

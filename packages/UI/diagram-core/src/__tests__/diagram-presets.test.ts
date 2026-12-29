@@ -3,11 +3,20 @@ import {
     ApplyDiagramOperations,
     BuildDiagramScene,
     ComputeDiagramRevision,
+    ComputeDiagramRoutes,
+    DARK_DIAGRAM_THEME,
+    DiagramRouteCache,
+    ExportDiagramSceneToSvg,
     ExportDiagramToJson,
     ImportDiagramFromJson,
     LIGHT_DIAGRAM_THEME,
     ValidateDiagramDocument,
+    type DiagramPoint,
+    type DiagramRect,
 } from '../index.js';
+import { ExportDiagramToPdf } from '../formats/pdf.js';
+import { BuildDiagramLayoutJobRequest, ExecuteDiagramLayoutJob } from '../layout-job.js';
+import { ComputeDiagramPathsBounds } from '../scene-geometry.js';
 import {
     ComputeDeclarativeDiagramLayout,
     DeclarativeSpecToDiagramDocument,
@@ -15,6 +24,53 @@ import {
     ValidateDeclarativeDiagramSpec,
     type DeclarativeDiagramSpec,
 } from '../presets/index.js';
+
+function rectsIntersect(a: DiagramRect, b: DiagramRect): boolean {
+    return a.X < b.X + b.Width && a.X + a.Width > b.X && a.Y < b.Y + b.Height && a.Y + a.Height > b.Y;
+}
+
+/** Computes exact length of a polyline strictly outside `rect` (subtracting any covered interior span). */
+function polylineLengthOutsideRect(points: readonly DiagramPoint[], rect: DiagramRect): number {
+    const rMaxX = rect.X + rect.Width;
+    const rMaxY = rect.Y + rect.Height;
+    let visible = 0;
+    for (let i = 0; i < points.length - 1; i++) {
+        const a = points[i]!;
+        const b = points[i + 1]!;
+        const segLen = Math.hypot(b.X - a.X, b.Y - a.Y);
+        if (segLen <= 0) continue;
+        const dx = b.X - a.X;
+        const dy = b.Y - a.Y;
+        let t0 = 0;
+        let t1 = 1;
+        let clipped = true;
+        const checks: Array<[number, number]> = [
+            [-dx, a.X - rect.X],
+            [dx, rMaxX - a.X],
+            [-dy, a.Y - rect.Y],
+            [dy, rMaxY - a.Y],
+        ];
+        for (const [p, q] of checks) {
+            if (Math.abs(p) < 1e-9) {
+                if (q < 0) {
+                    clipped = false;
+                    break;
+                }
+            } else {
+                const t = q / p;
+                if (p < 0) t0 = Math.max(t0, t);
+                else t1 = Math.min(t1, t);
+                if (t0 > t1) {
+                    clipped = false;
+                    break;
+                }
+            }
+        }
+        const insideLen = clipped && t1 > t0 ? (t1 - t0) * segLen : 0;
+        visible += Math.max(0, segLen - insideLen);
+    }
+    return visible;
+}
 
 const ICF_PRESET_FIXTURES: Record<DeclarativeDiagramSpec['kind'], Record<string, unknown>> = {
     workflow: {
@@ -222,53 +278,156 @@ describe('PR1-S17: @memberjunction/diagram-core/presets editable conversions', (
         }
 
         const nodeById = new Map(doc.Nodes.map((n) => [n.ID, n]));
+        const centerX = (n: { Position: { X: number }; Size: { Width: number } }) =>
+            Math.round((n.Position.X + n.Size.Width / 2) * 100) / 100;
 
-        // 2. Forward messages leave source RIGHT border and enter target LEFT border
+        // 2. Forward messages anchor to source lifeline centre X and enter target lifeline centre X
         for (const forwardIdx of [0, 3]) {
             const edge = scene.Edges[forwardIdx]!;
             const src = nodeById.get(edge.SourceNodeID)!;
             const tgt = nodeById.get(edge.TargetNodeID)!;
-            expect(edge.Points[0]!.X).toBe(src.Position.X + src.Size.Width);
-            expect(edge.Points[edge.Points.length - 1]!.X).toBe(tgt.Position.X);
+            expect(edge.Points[0]!.X).toBe(centerX(src));
+            expect(edge.Points[edge.Points.length - 1]!.X).toBe(centerX(tgt));
+            expect(edge.Points[0]!.X).toBeLessThan(edge.Points[edge.Points.length - 1]!.X);
             expect(edge.Points[0]!.Y).toBe(expectedYs[forwardIdx]);
             expect(edge.Points[edge.Points.length - 1]!.Y).toBe(expectedYs[forwardIdx]);
         }
 
-        // 3. Return (right-to-left) messages leave source LEFT border and enter target RIGHT border
+        // 3. Return (right-to-left) messages anchor to source lifeline centre X and enter target lifeline centre X
         for (const returnIdx of [2, 4, 5]) {
             const edge = scene.Edges[returnIdx]!;
             const src = nodeById.get(edge.SourceNodeID)!;
             const tgt = nodeById.get(edge.TargetNodeID)!;
-            expect(edge.Points[0]!.X).toBe(src.Position.X);
-            expect(edge.Points[edge.Points.length - 1]!.X).toBe(tgt.Position.X + tgt.Size.Width);
+            expect(edge.Points[0]!.X).toBe(centerX(src));
+            expect(edge.Points[edge.Points.length - 1]!.X).toBe(centerX(tgt));
             expect(edge.Points[0]!.X).toBeGreaterThan(edge.Points[edge.Points.length - 1]!.X);
             expect(edge.Points[0]!.Y).toBe(expectedYs[returnIdx]);
             expect(edge.Points[edge.Points.length - 1]!.Y).toBe(expectedYs[returnIdx]);
         }
 
-        // 4. Self-message forms a 4-point rectangular loop off the right border of its lifeline
+        // 4. Self-message forms a 4-point rectangular loop anchored to its lifeline centre X
         const selfEdge = scene.Edges[1]!;
         const selfNode = nodeById.get(selfEdge.SourceNodeID)!;
-        const selfRightX = selfNode.Position.X + selfNode.Size.Width;
+        const selfCenterX = centerX(selfNode);
         expect(selfEdge.Points).toHaveLength(4);
-        expect(selfEdge.Points[0]).toEqual({ X: selfRightX, Y: 220 });
-        expect(selfEdge.Points[1]!.X).toBeGreaterThan(selfRightX);
+        expect(selfEdge.Points[0]).toEqual({ X: selfCenterX, Y: 220 });
+        expect(selfEdge.Points[1]!.X).toBeGreaterThan(selfCenterX);
         expect(selfEdge.Points[1]!.Y).toBe(220);
         expect(selfEdge.Points[2]!.X).toBe(selfEdge.Points[1]!.X);
         expect(selfEdge.Points[2]!.Y).toBe(236);
-        expect(selfEdge.Points[3]).toEqual({ X: selfRightX, Y: 236 });
+        expect(selfEdge.Points[3]).toEqual({ X: selfCenterX, Y: 236 });
 
-        // 5. No two sequence message label bounding boxes overlap
+        // 5. No two sequence message label bounding boxes overlap, and every message keeps its end marker + line visible
         const labelRects = scene.Edges.map((e) => e.LabelBounds!);
-        for (let i = 0; i < labelRects.length; i++) {
-            expect(labelRects[i]).toBeDefined();
+        for (let i = 0; i < scene.Edges.length; i++) {
+            const edge = scene.Edges[i]!;
+            const labelRect = labelRects[i]!;
+            expect(labelRect).toBeDefined();
+            expect(edge.EndMarker).toBeDefined();
+            const markerBox = ComputeDiagramPathsBounds(edge.EndMarker!.Paths);
+            expect(markerBox).not.toBeNull();
+            expect(
+                rectsIntersect(labelRect, markerBox!),
+                `message ${i} end marker overlapped its own LabelBounds`,
+            ).toBe(false);
+            const visibleLen = polylineLengthOutsideRect(edge.LinePoints, labelRect);
+            expect(visibleLen, `message ${i} visible shaft outside LabelBounds`).toBeGreaterThanOrEqual(
+                i === 1 ? 80 : 180,
+            );
             for (let j = i + 1; j < labelRects.length; j++) {
-                const a = labelRects[i]!;
-                const b = labelRects[j]!;
-                const overlaps =
-                    a.X < b.X + b.Width && a.X + a.Width > b.X && a.Y < b.Y + b.Height && a.Y + a.Height > b.Y;
-                expect(overlaps, `message ${i} label overlapped message ${j} label`).toBe(false);
+                expect(
+                    rectsIntersect(labelRect, labelRects[j]!),
+                    `message ${i} label overlapped message ${j} label`,
+                ).toBe(false);
             }
         }
+    });
+
+    it('F-1: keeps sequence message lines and arrowheads unobstructed for short, medium, and column-pitch-exceeding labels across scene, SVG, PDF, cache, and worker routes', () => {
+        const claireSequenceFixture = {
+            kind: 'sequence',
+            title: 'ICF Claire Dubois Blind Jury Intake',
+            participants: [
+                { id: 'claire', label: 'Claire Dubois', sublabel: 'steward' },
+                { id: 'vault', label: 'ICF Vault', sublabel: 'custody' },
+                { id: 'jury', label: 'Blind Jury', sublabel: 'panel' },
+            ],
+            messages: [
+                { from: 'claire', to: 'vault', label: 'Submit lot', role: 'emphasis' },
+                { from: 'vault', to: 'jury', label: 'Assign Blind Code', role: 'emphasis' },
+                {
+                    from: 'jury',
+                    to: 'vault',
+                    label: 'Return complete anonymized provenance and medal score sheet ICF-WCC-2026-041',
+                    role: 'return',
+                },
+                { from: 'vault', to: 'vault', label: 'Verify blind custody seal before release', role: 'default' },
+                { from: 'vault', to: 'claire', label: 'Submit', role: 'return' },
+            ],
+        };
+
+        const validation = ValidateDeclarativeDiagramSpec(claireSequenceFixture);
+        expect(validation.Valid).toBe(true);
+        if (!validation.Valid) throw new Error(JSON.stringify(validation.Diagnostics));
+
+        const doc = DeclarativeSpecToDiagramDocument(validation.Spec);
+        expect(ValidateDiagramDocument(doc)).toEqual([]);
+
+        const pageID = doc.Pages![0]!.ID;
+        const scene = BuildDiagramScene(doc, pageID, DARK_DIAGRAM_THEME);
+        expect(scene.Edges).toHaveLength(5);
+
+        const nodeById = new Map(doc.Nodes.map((n) => [n.ID, n]));
+        const centerX = (n: { Position: { X: number }; Size: { Width: number } }) =>
+            Math.round((n.Position.X + n.Size.Width / 2) * 100) / 100;
+
+        // Every message (including labels wider than the 210px column pitch and self-loops) must anchor
+        // to lifeline centres and keep both its end marker and >= 80px / >= 180px of shaft outside LabelBounds.
+        for (const edge of scene.Edges) {
+            const src = nodeById.get(edge.SourceNodeID)!;
+            const tgt = nodeById.get(edge.TargetNodeID)!;
+            const isSelf = src.ID === tgt.ID;
+            expect(edge.Points[0]!.X).toBe(centerX(src));
+            expect(edge.Points[edge.Points.length - 1]!.X).toBe(centerX(tgt));
+            expect(edge.LabelBounds).toBeDefined();
+            expect(edge.EndMarker).toBeDefined();
+
+            const lb = edge.LabelBounds!;
+            const lineY = edge.Points[0]!.Y;
+            expect(lb.Y + lb.Height).toBeLessThan(lineY);
+
+            const markerBox = ComputeDiagramPathsBounds(edge.EndMarker!.Paths)!;
+            expect(rectsIntersect(lb, markerBox), `${edge.Label} marker overlapped LabelBounds`).toBe(false);
+
+            const visibleLineLen = polylineLengthOutsideRect(edge.LinePoints, lb);
+            expect(visibleLineLen, `${edge.Label} visible shaft`).toBeGreaterThanOrEqual(isSelf ? 80 : 180);
+        }
+
+        // Cached routes (DOM path), uncached routes, and worker layout-job routes agree identically
+        const cache = new DiagramRouteCache();
+        const cachedRoutes = ComputeDiagramRoutes(doc, { Cache: cache });
+        const uncachedRoutes = ComputeDiagramRoutes(doc);
+        const jobReq = BuildDiagramLayoutJobRequest(doc, { JobID: 'seq-route-check', Revision: 1, Kind: 'route', PageID: pageID });
+        const jobRes = ExecuteDiagramLayoutJob(jobReq, 'sync-fallback');
+
+        for (const edge of scene.Edges) {
+            const cached = cachedRoutes.Get(edge.ID)!;
+            const uncached = uncachedRoutes.Get(edge.ID)!;
+            const jobRoute = jobRes.Routes[edge.ID]!;
+            expect(cached.Points).toEqual(edge.Points);
+            expect(uncached.Points).toEqual(edge.Points);
+            expect(jobRoute.Points).toEqual(edge.Points);
+            expect(cached.LabelRect.Y + cached.LabelRect.Height).toBeLessThan(edge.Points[0]!.Y);
+            expect(jobRoute.LabelRect.Y + jobRoute.LabelRect.Height).toBeLessThan(edge.Points[0]!.Y);
+        }
+
+        // Standalone SVG and deterministic PDF exports both preserve the lifeline-anchored paths and labels
+        const svg = ExportDiagramSceneToSvg(doc, { PageID: pageID, Theme: DARK_DIAGRAM_THEME });
+        for (const edge of scene.Edges) {
+            expect(svg).toContain(`d="${edge.LinePathD}"`);
+        }
+        const pdf = ExportDiagramToPdf(doc, { PageIDs: [pageID], Theme: DARK_DIAGRAM_THEME });
+        expect(pdf.PageCount).toBe(1);
+        expect(pdf.Bytes.length).toBeGreaterThan(500);
     });
 });

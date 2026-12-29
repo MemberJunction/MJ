@@ -367,4 +367,114 @@ describe('PR1-S06: root exports, standalone scene SVG, and deterministic vector 
         expect(preflight.Supported).toBe(false);
         expect(preflight.UnsupportedGlyphError?.PageID).toBe('page-jury');
     });
+
+    it('F-2: preserves Safe: Masked and all 144 ordinary badge label/value pairs without floating-point truncation in scene, SVG, and PDF', () => {
+        const labels = ['Safe', 'Tier', 'Status', 'Step', 'Path', 'Owner', 'Rows', 'SLA', 'Risk', 'Stage', 'Batch', 'Lot'];
+        const values = ['Masked', 'Pending', 'Main', 'Sealed', 'Active', 'Claire', '24', '2d', 'Low', 'Jury', 'AOC', 'Or'];
+        const pairs = labels.flatMap((Label) => values.map((Value) => ({ Label, Value, Tone: 'brand' as const })));
+
+        // Verify 'Safe: Masked', 'Tier: Pending', 'Status: Main', and 'Step: Sealed' specifically across scene, SVG, and PDF
+        const criticalBadges = [
+            { Label: 'Safe', Value: 'Masked', Tone: 'neutral' as const },
+            { Label: 'Tier', Value: 'Pending', Tone: 'warning' as const },
+            { Label: 'Status', Value: 'Main', Tone: 'brand' as const },
+            { Label: 'Step', Value: 'Sealed', Tone: 'success' as const },
+        ];
+        const criticalDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'icf-f2-badge-rounding',
+            Title: 'ICF Badge Precision Verification',
+            Pages: [{ ID: 'p1', Name: 'Main', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Main', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                {
+                    ID: 'n-kpi',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Kind: 'card',
+                    Label: 'ICF Jury KPI',
+                    Position: { X: 40, Y: 40 },
+                    Size: { Width: 400, Height: 180 },
+                    Card: { Kind: 'EntityView', ViewID: 'v-icf-jury', EntityName: 'ICF: Scores', Display: 'kpi' },
+                    Badges: criticalBadges,
+                    Ports: [],
+                },
+                {
+                    ID: 'n-narrow',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Kind: 'process',
+                    Label: 'Tight',
+                    Position: { X: 480, Y: 40 },
+                    Size: { Width: 88, Height: 92 },
+                    Badges: [{ Label: 'Provenance', Value: 'UnverifiedLongBadge', Tone: 'warning' }],
+                    Ports: [],
+                },
+            ],
+            Edges: [],
+        };
+
+        const scene = BuildDiagramScene(criticalDoc, 'p1', LIGHT_DIAGRAM_THEME);
+        const kpiNode = scene.Nodes.find((n) => n.ID === 'n-kpi')!;
+        expect(kpiNode.BadgesTruncated).toBe(false);
+        expect(kpiNode.Badges.map((b) => b.TextRun.Text)).toEqual([
+            'Safe: Masked',
+            'Tier: Pending',
+            'Status: Main',
+            'Step: Sealed',
+        ]);
+
+        // Genuinely narrow node still truncates cleanly
+        const narrowNode = scene.Nodes.find((n) => n.ID === 'n-narrow')!;
+        expect(narrowNode.BadgesTruncated).toBe(true);
+        expect(narrowNode.Badges[0]!.TextRun.Text).toContain('…');
+
+        const svg = ExportDiagramSceneToSvg(criticalDoc, { PageID: 'p1', Theme: LIGHT_DIAGRAM_THEME });
+        const pdf = ExportDiagramToPdf(criticalDoc, { PageIDs: ['p1'], Theme: LIGHT_DIAGRAM_THEME });
+        const parsedPdf = parsePdfIndependently(pdf.Bytes);
+        const pdfStream = parsedPdf.ContentStreams[0]!;
+
+        for (const expectedText of ['Safe: Masked', 'Tier: Pending', 'Status: Main', 'Step: Sealed']) {
+            expect(svg).toContain(`>${expectedText}</text>`);
+            expect(pdfStream).toContain(EncodeWinAnsiPdfString(expectedText, 'p1', 'Main'));
+        }
+
+        // Sweep all 144 ordinary pairs in wide nodes to ensure zero IEEE-754 subtraction truncations
+        const sweepNodes = pairs.map((badge, idx) => ({
+            ID: `sweep-${idx}`,
+            PageID: 'p1',
+            LayerID: 'l1',
+            Kind: 'process' as const,
+            Label: `Node ${idx}`,
+            Position: { X: (idx % 6) * 420, Y: Math.floor(idx / 6) * 120 },
+            Size: { Width: 400, Height: 100 },
+            Badges: [badge],
+            Ports: [],
+        }));
+        const sweepScene = BuildDiagramScene(
+            {
+                SchemaVersion: 2,
+                ID: 'icf-f2-badge-sweep',
+                Pages: [{ ID: 'p1', Name: 'Sweep', Order: 0 }],
+                Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Main', Order: 0, Visible: true, Locked: false }],
+                Groups: [],
+                Nodes: sweepNodes,
+                Edges: [],
+            },
+            'p1',
+            LIGHT_DIAGRAM_THEME,
+        );
+        const sweepById = new Map(sweepScene.Nodes.map((n) => [n.ID, n]));
+        const truncatedPairs: string[] = [];
+        for (let i = 0; i < pairs.length; i++) {
+            const expected = `${pairs[i]!.Label}: ${pairs[i]!.Value}`;
+            const node = sweepById.get(`sweep-${i}`)!;
+            const rendered = node.Badges[0]?.TextRun.Text;
+            if (node.BadgesTruncated || rendered !== expected) {
+                truncatedPairs.push(`${expected} -> ${String(rendered)}`);
+            }
+        }
+        expect(truncatedPairs).toEqual([]);
+    });
 });

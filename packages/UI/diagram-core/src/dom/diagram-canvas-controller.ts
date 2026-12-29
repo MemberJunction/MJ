@@ -32,6 +32,7 @@ import {
     BuildDiagramObstacleRects,
     ComputeDiagramRoutes,
     DiagramRouteCache,
+    ResolveDiagramSolidObstacleRects,
     ResolveEdgeEndpointGeometry,
     ValidateDiagramConnection,
     type DiagramRouteResult,
@@ -2094,7 +2095,8 @@ export class MJDiagramCanvasController {
             slice.CollapsedGroupProxies.length > 0
                 ? [...slice.Nodes, ...slice.CollapsedGroupProxies]
                 : slice.Nodes;
-        this.routeCache.SetObstacles(BuildDiagramObstacleRects(routingNodes));
+        const nodeRects = BuildDiagramObstacleRects(routingNodes);
+        this.routeCache.SetObstacles(ResolveDiagramSolidObstacleRects(routingNodes, nodeRects));
     }
 
     private computeCachedRoutesForSlice(slice: VisibleDomPageSlice): DiagramIdMap<DiagramRouteResult> {

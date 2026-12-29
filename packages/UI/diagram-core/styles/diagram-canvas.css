@@ -1,5 +1,5 @@
 /* ==========================================================================
-   MemberJunction Diagram Core — L1 Framework-Agnostic Lucidchart/Visio Canvas
+   MemberJunction Diagram Core — L1 Framework-Agnostic Diagram Canvas
    100% Semantic MJ Design Tokens (zero hardcoded colors, light + dark native)
    ========================================================================== */
 
@@ -590,6 +590,10 @@
     stroke: var(--mj-border-strong);
 }
 
+.mj-diagram-annotation--tone-neutral .mj-diagram-annotation-text {
+    color: var(--mj-text-secondary);
+}
+
 .mj-diagram-annotation--tone-brand .mj-diagram-stencil-shape-fill {
     fill: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
     stroke: var(--mj-brand-primary);
@@ -597,6 +601,10 @@
 
 .mj-diagram-annotation--tone-brand .mj-diagram-stencil-shape-stroke {
     stroke: var(--mj-brand-primary);
+}
+
+.mj-diagram-annotation--tone-brand .mj-diagram-annotation-text {
+    color: var(--mj-brand-primary);
 }
 
 .mj-diagram-annotation--tone-info .mj-diagram-stencil-shape-fill {
@@ -608,6 +616,10 @@
     stroke: var(--mj-status-info-border);
 }
 
+.mj-diagram-annotation--tone-info .mj-diagram-annotation-text {
+    color: var(--mj-status-info-text);
+}
+
 .mj-diagram-annotation--tone-success .mj-diagram-stencil-shape-fill {
     fill: var(--mj-status-success-bg);
     stroke: var(--mj-status-success-border);
@@ -615,6 +627,10 @@
 
 .mj-diagram-annotation--tone-success .mj-diagram-stencil-shape-stroke {
     stroke: var(--mj-status-success-border);
+}
+
+.mj-diagram-annotation--tone-success .mj-diagram-annotation-text {
+    color: var(--mj-status-success-text);
 }
 
 .mj-diagram-annotation--tone-warning .mj-diagram-stencil-shape-fill {
@@ -626,6 +642,10 @@
     stroke: var(--mj-status-warning-border);
 }
 
+.mj-diagram-annotation--tone-warning .mj-diagram-annotation-text {
+    color: var(--mj-status-warning-text);
+}
+
 .mj-diagram-annotation--tone-error .mj-diagram-stencil-shape-fill {
     fill: var(--mj-status-error-bg);
     stroke: var(--mj-status-error-border);
@@ -633,6 +653,10 @@
 
 .mj-diagram-annotation--tone-error .mj-diagram-stencil-shape-stroke {
     stroke: var(--mj-status-error-border);
+}
+
+.mj-diagram-annotation--tone-error .mj-diagram-annotation-text {
+    color: var(--mj-status-error-text);
 }
 
 .mj-diagram-node--selected .mj-diagram-stencil-shape-fill {
@@ -703,7 +727,7 @@
     z-index: 1;
     display: flex;
     flex-direction: column;
-    align-items: center;
+    align-items: stretch;
     justify-content: flex-start;
     gap: 4px;
     pointer-events: none;
@@ -721,8 +745,9 @@
 
 .mj-diagram-stencil-body .mj-diagram-node-badges {
     margin-top: 0;
+    width: 100%;
     flex-shrink: 0;
-    justify-content: center;
+    justify-content: flex-start;
 }
 
 .mj-diagram-card-slot {
@@ -822,6 +847,10 @@
     line-height: 1.35;
     color: var(--mj-text-primary);
     word-break: break-word;
+}
+
+.mj-diagram-annotation--label .mj-diagram-annotation-text {
+    color: var(--mj-text-primary);
 }
 
 /* ── Page Navigation Tabs ─────────────────────────────────────────────────── */
@@ -1011,6 +1040,24 @@
 .mj-diagram-port--disabled {
     pointer-events: none;
     opacity: 0.25;
+}
+
+.mj-diagram-node--kind-lifeline > .mj-diagram-port {
+    width: 8px;
+    height: 8px;
+    margin-left: -4px;
+    margin-top: -4px;
+    opacity: 0.45;
+}
+
+.mj-diagram-node--kind-lifeline:hover > .mj-diagram-port,
+.mj-diagram-node--kind-lifeline.mj-diagram-node--selected > .mj-diagram-port,
+.mj-diagram-stage--connecting .mj-diagram-node--kind-lifeline > .mj-diagram-port {
+    width: 12px;
+    height: 12px;
+    margin-left: -6px;
+    margin-top: -6px;
+    opacity: 1;
 }
 
 /* ── Marquee Rubber-Band Selection ────────────────────────────────────────── */

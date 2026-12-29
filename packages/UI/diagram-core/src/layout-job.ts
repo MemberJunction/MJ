@@ -18,7 +18,9 @@ import { ComputeDiagramRevision } from './operations.js';
 import {
     BuildDiagramObstacleRects,
     ComputeDiagramEdgeRoute,
+    ResolveDiagramSolidObstacleRects,
     ResolveEdgeEndpointGeometry,
+    ResolveEdgeLabelPlacement,
     type DiagramObstacleRect,
     type DiagramRouteResult,
 } from './routing.js';
@@ -33,6 +35,7 @@ import type {
     DiagramPoint,
     DiagramPort,
     DiagramRect,
+    DiagramShapeKind,
     DiagramSide,
     DiagramSize,
 } from './types.js';
@@ -49,6 +52,7 @@ export type DiagramLayoutJobExecutionMode = 'worker' | 'sync-fallback' | 'progre
 /** Sanitized node geometry transferred into a layout/routing worker (no Data or Card payloads). */
 export interface DiagramLayoutJobNode {
     ID: string;
+    Kind?: DiagramShapeKind;
     Position: DiagramPoint;
     Size: DiagramSize;
     Ports: readonly DiagramPort[];
@@ -66,6 +70,7 @@ export interface DiagramLayoutJobEdge {
     TargetPortID?: string;
     TargetSide?: DiagramSide;
     Routing?: DiagramEdgeRouting;
+    StrokeWidth?: number;
     Waypoints?: readonly DiagramPoint[];
     Label?: string;
     MeasuredLabelSize?: DiagramSize;
@@ -252,6 +257,7 @@ export function BuildDiagramLayoutJobRequest(
         includedNodeIDs.Add(n.ID);
         nodes.push({
             ID: n.ID,
+            Kind: n.Kind,
             Position: { X: n.Position.X, Y: n.Position.Y },
             Size: { Width: n.Size.Width, Height: n.Size.Height },
             Ports: n.Ports.map((p) => ({ ...p })),
@@ -274,6 +280,7 @@ export function BuildDiagramLayoutJobRequest(
             TargetPortID: e.TargetPortID,
             TargetSide: e.TargetSide,
             Routing: e.Routing,
+            ...(e.StrokeWidth !== undefined ? { StrokeWidth: e.StrokeWidth } : {}),
             Waypoints: e.Waypoints?.map((wp) => ({ X: wp.X, Y: wp.Y })),
             Label: e.Label,
             MeasuredLabelSize: e.Label ? EstimateDiagramEdgeLabelSize(e.Label) : undefined,
@@ -374,7 +381,7 @@ function buildSyntheticNodesAndGroups(
 ): { Nodes: DiagramNode[]; Groups: DiagramGroup[] } {
     const nodes: DiagramNode[] = request.Nodes.map((n) => ({
         ID: n.ID,
-        Kind: 'process',
+        Kind: n.Kind ?? 'process',
         Label: '',
         Position: nodePositions[n.ID] ? { ...nodePositions[n.ID]! } : { ...n.Position },
         Size: { ...n.Size },
@@ -413,6 +420,7 @@ function buildSyntheticEdges(
             TargetPortID: e.TargetPortID,
             TargetSide: hasSideOverride ? sideOverride?.TargetSide : e.TargetSide,
             Routing: e.Routing,
+            ...(e.StrokeWidth !== undefined ? { StrokeWidth: e.StrokeWidth } : {}),
             Waypoints: e.Waypoints?.map((wp) => ({ ...wp })),
             Label: e.Label,
         };
@@ -590,6 +598,16 @@ function routeSingleJobEdge(
     const labelSize = edge.Label
         ? (jobEdge.MeasuredLabelSize ?? EstimateDiagramEdgeLabelSize(edge.Label))
         : { Width: 0, Height: DEFAULT_LABEL_PILL_HEIGHT_PX };
+    const labelStyle = ResolveEdgeLabelPlacement(
+        srcNode.Kind,
+        srcRect,
+        src.Point,
+        tgtNode.Kind,
+        tgtRect,
+        tgt.Point,
+        edge.Label,
+        edge.StrokeWidth,
+    );
 
     return ComputeDiagramEdgeRoute({
         Source: src.Point,
@@ -599,6 +617,8 @@ function routeSingleJobEdge(
         Routing: edge.Routing ?? request.DefaultRouting,
         LabelWidth: labelSize.Width,
         LabelHeight: labelSize.Height || DEFAULT_LABEL_PILL_HEIGHT_PX,
+        LabelPlacement: labelStyle.LabelPlacement,
+        AboveLineGap: labelStyle.AboveLineGap,
         OccupiedLabelRects: occupiedLabelRects,
         Waypoints: edge.Waypoints,
         SourceObstacleID: srcNode.ID,
@@ -625,11 +645,12 @@ export function ExecuteDiagramRouteBatch(
         return { Routes: {}, DegradedCount: 0, OccupiedLabelRects: nextOccupied };
     }
     const { Nodes } = buildSyntheticNodesAndGroups(request, nodePositions);
-    const obstacles = BuildDiagramObstacleRects(Nodes);
+    const nodeRects = BuildDiagramObstacleRects(Nodes);
+    const obstacles = ResolveDiagramSolidObstacleRects(Nodes, nodeRects);
     const nodeByID = new DiagramIdMap<DiagramNode>();
     const rectByID = new DiagramIdMap<DiagramObstacleRect>();
     for (const node of Nodes) nodeByID.Set(node.ID, node);
-    for (const rect of obstacles) rectByID.Set(rect.ID, rect);
+    for (const rect of nodeRects) rectByID.Set(rect.ID, rect);
 
     const routeMap = new DiagramIdMap<DiagramRouteResult>();
     const syntheticEdges = buildSyntheticEdges(sliceEdges);

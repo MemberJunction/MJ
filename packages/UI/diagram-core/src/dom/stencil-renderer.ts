@@ -423,7 +423,6 @@ function reconcilePortHandles(
         const port = placement.Port;
         const key = CanonicalDiagramKey(port.ID);
         activeKeys.add(key);
-        const pct = `${Math.round(placement.Ratio * 10000) / 100}%`;
         const handle = existingByKey.get(key) ?? CreateHtmlElement(doc, 'div', 'mj-diagram-port');
         handle.className = `mj-diagram-port${port.Disabled ? ' mj-diagram-port--disabled' : ''}`;
         handle.dataset['portId'] = port.ID;
@@ -432,19 +431,20 @@ function reconcilePortHandles(
         handle.dataset['portDir'] = port.Direction;
         handle.setAttribute('aria-label', port.Label ?? `${port.Direction} port (${placement.Side})`);
 
-        if (placement.Side === 'left') {
-            handle.style.left = '0%';
-            handle.style.top = pct;
-        } else if (placement.Side === 'right') {
-            handle.style.left = '100%';
-            handle.style.top = pct;
-        } else if (placement.Side === 'top') {
-            handle.style.left = pct;
-            handle.style.top = '0%';
-        } else {
-            handle.style.left = pct;
-            handle.style.top = '100%';
-        }
+        const leftPct =
+            node.Size.Width > 0
+                ? `${Math.round(((placement.Point.X - node.Position.X) / node.Size.Width) * 10000) / 100}%`
+                : placement.Side === 'right'
+                  ? '100%'
+                  : '0%';
+        const topPct =
+            node.Size.Height > 0
+                ? `${Math.round(((placement.Point.Y - node.Position.Y) / node.Size.Height) * 10000) / 100}%`
+                : placement.Side === 'bottom'
+                  ? '100%'
+                  : '0%';
+        handle.style.left = leftPct;
+        handle.style.top = topPct;
         if (!handle.parentElement) nodeEl.appendChild(handle);
     }
 

@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
     BuildDiagramScene,
+    ComputeDiagramRoutes,
     ComputeShapeContentBoxes,
     ComputeTableBodyBox,
     ExportDiagramSceneToSvg,
@@ -12,7 +15,7 @@ import {
     type DiagramOperation,
     type DiagramShapeKind,
 } from '../../index.js';
-import { DeclarativeSpecToDiagramDocument } from '../../presets/index.js';
+import { DeclarativeSpecToDiagramDocument, ValidateDeclarativeDiagramSpec } from '../../presets/index.js';
 import { MJDiagramCanvasController } from '../diagram-canvas-controller.js';
 import { DEFAULT_DIAGRAM_STENCILS, type DiagramStencilDefinition } from '../toolbar-palette-renderer.js';
 
@@ -1889,5 +1892,92 @@ describe('PR1-S07: complete stencils, layers, multi-page isolation, annotations,
         ctrlSync.Destroy();
 
         host.remove();
+    });
+
+    it("F-1: anchors lifeline ports to centre X (50%) and places sequence message labels cleanly above message lines in DOM", () => {
+        const host = document.createElement("div");
+        document.body.appendChild(host);
+        const validated = ValidateDeclarativeDiagramSpec({
+            kind: "sequence",
+            title: "ICF Claire Dubois Sequence DOM",
+            participants: [
+                { id: "claire", label: "Claire Dubois" },
+                { id: "vault", label: "ICF Vault" },
+                { id: "jury", label: "Blind Jury" },
+            ],
+            messages: [
+                { from: "claire", to: "vault", label: "Submit Époisses Lot", role: "emphasis" },
+                { from: "vault", to: "jury", label: "Assign Blind Code", role: "emphasis" },
+                { from: "jury", to: "vault", label: "Return Score Sheet", role: "return" },
+            ],
+        });
+        expect(validated.Valid).toBe(true);
+        if (!validated.Valid) throw new Error(JSON.stringify(validated.Diagnostics));
+
+        const doc = DeclarativeSpecToDiagramDocument(validated.Spec);
+        const ctrl = new MJDiagramCanvasController(host, {
+            Document: doc,
+            AutoFitOnMount: false,
+            ShowGrid: false,
+        });
+
+        // Every sequence lifeline message port handle sits at left: 50% (on the dashed vertical stem)
+        for (const node of doc.Nodes) {
+            const nodeEl = host.querySelector<HTMLElement>(`.mj-diagram-node[data-node-id="${node.ID}"]`)!;
+            const ports = Array.from(nodeEl.querySelectorAll<HTMLElement>(".mj-diagram-port"));
+            expect(ports.length).toBeGreaterThan(0);
+            for (const portEl of ports) {
+                expect(portEl.style.left).toBe("50%");
+            }
+        }
+
+        // Every DOM SVG edge path spans lifeline centre to lifeline centre, and its label pill sits strictly above the line
+        const routes = ComputeDiagramRoutes(doc);
+        const nodeById = new Map(doc.Nodes.map((n) => [n.ID, n]));
+        for (const edge of doc.Edges) {
+            const route = routes.Get(edge.ID)!;
+            const src = nodeById.get(edge.SourceNodeID)!;
+            const tgt = nodeById.get(edge.TargetNodeID)!;
+            const pathEl = host.querySelector<SVGPathElement>(
+                `.mj-diagram-edge-group[data-edge-id="${edge.ID}"] > path.mj-diagram-edge-path`,
+            )!;
+            expect(pathEl.getAttribute("d")).toBe(route.PathD);
+            expect(route.Points[0]!.X).toBe(src.Position.X + src.Size.Width / 2);
+            expect(route.Points[route.Points.length - 1]!.X).toBe(tgt.Position.X + tgt.Size.Width / 2);
+
+            const labelEl = host.querySelector<HTMLElement>(`.mj-diagram-edge-label[data-edge-id="${edge.ID}"]`)!;
+            const labelTop = Number.parseFloat(labelEl.style.top);
+            expect(labelTop).toBeLessThan(route.Points[0]!.Y - 14);
+        }
+
+        ctrl.Destroy();
+        host.remove();
+    });
+
+    it("F-3: aligns table/card DOM badge rows to left edge and applies semantic tone text tokens to toned annotations", () => {
+        const css = readFileSync(resolve(__dirname, "../../../styles/diagram-canvas.css"), "utf8");
+        expect(css).toMatch(/\.mj-diagram-stencil-body\s*\{[^}]*align-items:\s*stretch;/s);
+        expect(css).toMatch(/\.mj-diagram-stencil-body\s+\.mj-diagram-node-badges\s*\{[^}]*width:\s*100%;[^}]*justify-content:\s*flex-start;/s);
+
+        const expectedToneTokens: ReadonlyArray<readonly [string, string]> = [
+            ["neutral", "var(--mj-text-secondary)"],
+            ["brand", "var(--mj-brand-primary)"],
+            ["info", "var(--mj-status-info-text)"],
+            ["success", "var(--mj-status-success-text)"],
+            ["warning", "var(--mj-status-warning-text)"],
+            ["error", "var(--mj-status-error-text)"],
+        ];
+        for (const [tone, token] of expectedToneTokens) {
+            expect(css).toContain(`.mj-diagram-annotation--tone-${tone} .mj-diagram-annotation-text`);
+            expect(css).toMatch(
+                new RegExp(
+                    `\\.mj-diagram-annotation--tone-${tone}\\s+\\.mj-diagram-annotation-text\\s*\\{[^}]*color:\\s*${token.replace(/[()]/g, "\\$&")};`,
+                    "s",
+                ),
+            );
+        }
+        expect(css).toMatch(
+            /\.mj-diagram-annotation--label\s+\.mj-diagram-annotation-text\s*\{\s*color:\s*var\(--mj-text-primary\);/s,
+        );
     });
 });
