@@ -326,6 +326,8 @@ export interface InboxWorkspaceControllerCallbacks {
     request: RelatedContextDismissRequest,
   ) => Promise<RelatedContextDismissResult>;
   OnOpenConnectedAccountsRequested?: (args: OpenConnectedAccountsRequestedEventArgs) => void;
+  /** Launch the shared L2 Connect Account OAuth dialog directly inside Unified Inbox. */
+  OnConnectAccountRequested?: () => void;
   /** Confirm a candidate in the inline sender disambiguation picker ("Which Maya Chen?"). */
   OnConfirmSenderCandidate?: (
     request: InboxConfirmSenderCandidateRequest,
@@ -503,7 +505,7 @@ export class MJInboxWorkspaceController {
 
   public UpdateData(nextData: InboxWorkspaceData): void {
     const wasLoading = Boolean(this.data.IsLoading);
-    const prevKey = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}`;
+    const prevKey = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}|${Boolean(this.streamState.HasAttachmentsOnly)}`;
     this.data = this.cloneData(nextData);
 
     let nextState: InboxStreamFilterState = {
@@ -564,7 +566,7 @@ export class MJInboxWorkspaceController {
       this.ensureValidSelection();
     }
 
-    const nextKey = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}`;
+    const nextKey = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}|${Boolean(this.streamState.HasAttachmentsOnly)}`;
     this.reconcilePendingOutboxSettlementsFromData();
     this.syncView(prevKey !== nextKey);
   }
@@ -1002,7 +1004,8 @@ export class MJInboxWorkspaceController {
   }
 
   private emitViewStateChangedIfNeeded(force = false): void {
-    const key = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}`;
+    const hasAtt = Boolean(this.streamState.HasAttachmentsOnly);
+    const key = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}|${hasAtt}`;
     if (!force && key === this.lastEmittedStateKey) {
       return;
     }
@@ -1012,6 +1015,7 @@ export class MJInboxWorkspaceController {
         this.streamState.ActiveView,
         this.streamState.ChannelTypeID,
         this.streamState.SelectedThreadID,
+        hasAtt,
       ),
     );
   }
@@ -1075,6 +1079,7 @@ export class MJInboxWorkspaceController {
       ActiveView: this.streamState.ActiveView,
       SelectedThreadID: this.streamState.SelectedThreadID,
       UnreadOnly: this.streamState.UnreadOnly,
+      HasAttachmentsOnly: Boolean(this.streamState.HasAttachmentsOnly),
       Density: this.streamState.Density,
       BusyChatCollapseThreshold: this.streamState.BusyChatCollapseThreshold,
     });
@@ -1203,6 +1208,7 @@ export class MJInboxWorkspaceController {
       IsOpen: false,
       ChannelTypes: this.data.ChannelTypes,
       Accounts: this.data.Accounts,
+      OnConnectAccount: this.callbacks.OnConnectAccountRequested,
     });
     this.channelRegistryCtrl.Mount(channelsHost);
     root.appendChild(channelsHost);
@@ -1318,6 +1324,7 @@ export class MJInboxWorkspaceController {
       SelectedThreadID: this.streamState.SelectedThreadID,
       ScrollToSelectedSeq: this.scrollToSelectedSeq,
       UnreadOnly: this.streamState.UnreadOnly,
+      HasAttachmentsOnly: Boolean(this.streamState.HasAttachmentsOnly),
       Density: this.streamState.Density,
       ActiveChannelLabel: activeChannel
         ? FormatFriendlySidebarChannelName(activeChannel, this.data.Accounts)
@@ -1348,6 +1355,12 @@ export class MJInboxWorkspaceController {
       OnToggleUnreadOnly: (next) => {
         this.pinnedReadThreadIDInUnreadView = null;
         this.streamState = { ...this.streamState, UnreadOnly: next };
+        this.ensureValidSelection();
+        this.syncView(true);
+      },
+      OnToggleHasAttachmentsOnly: (next) => {
+        this.pinnedReadThreadIDInUnreadView = null;
+        this.streamState = { ...this.streamState, HasAttachmentsOnly: next };
         this.ensureValidSelection();
         this.syncView(true);
       },
@@ -1397,8 +1410,18 @@ export class MJInboxWorkspaceController {
     }
 
     const availableTags = this.collectAvailableWorkspaceTags();
+    const isLoadingSelectedThread = Boolean(
+      selectedThread &&
+        !selectedThread.HydrationError &&
+        selectedThread.IsHydrated !== true &&
+        selectedThread.Messages.length === 0 &&
+        (selectedThread.IsHydrated === false ||
+          (this.data.LoadingThreadID != null &&
+            InboxIdsEqual(this.data.LoadingThreadID, selectedThread.ID))),
+    );
     this.threadDetailCtrl?.Update({
       Thread: selectedThread,
+      LoadingThread: isLoadingSelectedThread,
       CurrentUserAddress: this.currentUserAddress,
       AccountAddress: selectedAccountAddress,
       ChannelTypes: this.data.ChannelTypes,
@@ -1631,6 +1654,7 @@ export class MJInboxWorkspaceController {
         ? (req) => this.handleUpdateAccountSyncPolicy(req)
         : undefined,
       OnOpenConnectedAccounts: this.callbacks.OnOpenConnectedAccountsRequested,
+      OnConnectAccount: this.callbacks.OnConnectAccountRequested,
       OnRegisterDownstreamPlugin: hostPluginHandler
         ? async (plugin) => {
             const res = await hostPluginHandler(plugin);
@@ -1948,21 +1972,52 @@ export class MJInboxWorkspaceController {
       doc,
       'p',
       'mj-inbox-onboarding-desc',
-      'Connect your email, messaging, or shared team accounts in My Connected Accounts to start reading and replying from one calm workspace.',
+      this.callbacks.OnConnectAccountRequested
+        ? 'Connect your Microsoft 365, Google, or Slack account right here to start reading and replying from one calm workspace.'
+        : 'Connect your email, messaging, or shared team accounts in My Connected Accounts to start reading and replying from one calm workspace.',
     );
-    const cta = CreateBtn(
-      doc,
-      'mj-inbox-btn-primary',
-      'Connect an Account in My Connected Accounts',
-      'inbox-onboarding-connect-cta',
-    );
-    this.stateListeners.Add(cta, 'click', () => {
-      this.callbacks.OnOpenConnectedAccountsRequested?.(
-        new OpenConnectedAccountsRequestedEventArgs('EmptyOnboarding'),
-      );
-    });
 
-    empty.append(iconWrap, title, desc, cta);
+    const actions = CreateEl(doc, 'div', 'mj-inbox-onboarding-actions');
+    if (this.callbacks.OnConnectAccountRequested) {
+      const cta = CreateBtn(doc, 'mj-inbox-btn-primary', '', 'inbox-onboarding-connect-cta');
+      const plusIcon = CreateEl(doc, 'i', 'fa-solid fa-plus');
+      plusIcon.setAttribute('aria-hidden', 'true');
+      cta.append(plusIcon, doc.createTextNode('Connect Account'));
+      this.stateListeners.Add(cta, 'click', () => {
+        this.callbacks.OnConnectAccountRequested?.();
+      });
+      actions.appendChild(cta);
+
+      if (this.callbacks.OnOpenConnectedAccountsRequested) {
+        const manageBtn = CreateBtn(
+          doc,
+          'mj-inbox-btn-secondary',
+          'Open My Connected Accounts',
+          'inbox-onboarding-open-connected-accounts-btn',
+        );
+        this.stateListeners.Add(manageBtn, 'click', () => {
+          this.callbacks.OnOpenConnectedAccountsRequested?.(
+            new OpenConnectedAccountsRequestedEventArgs('EmptyOnboarding'),
+          );
+        });
+        actions.appendChild(manageBtn);
+      }
+    } else {
+      const cta = CreateBtn(
+        doc,
+        'mj-inbox-btn-primary',
+        'Connect an Account in My Connected Accounts',
+        'inbox-onboarding-connect-cta',
+      );
+      this.stateListeners.Add(cta, 'click', () => {
+        this.callbacks.OnOpenConnectedAccountsRequested?.(
+          new OpenConnectedAccountsRequestedEventArgs('EmptyOnboarding'),
+        );
+      });
+      actions.appendChild(cta);
+    }
+
+    empty.append(iconWrap, title, desc, actions);
     return empty;
   }
 
@@ -1994,6 +2049,7 @@ export class MJInboxWorkspaceController {
         Snoozed: this.data.ViewCounts.Snoozed,
         Archive: this.data.ViewCounts.Archive,
         Sent: this.data.ViewCounts.Sent,
+        Attachments: this.data.ViewCounts.Attachments ?? 0,
       };
     }
     return ComputeViewCounts(this.getActiveAccountThreads());
@@ -2049,6 +2105,7 @@ export class MJInboxWorkspaceController {
       counts.Snoozed,
       counts.Archive,
       counts.Sent,
+      counts.Attachments,
       this.data.Rules.length,
       channels,
       accounts,
@@ -2150,6 +2207,19 @@ export class MJInboxWorkspaceController {
     );
     this.railListeners.Add(rulesBtn, 'click', () => this.OpenRulesModal());
 
+    if (this.callbacks.OnConnectAccountRequested) {
+      const connectBtn = CreateBtn(doc, 'mj-inbox-rail-footer-btn mj-inbox-rail-connect-btn', '', 'inbox-rail-connect-account-btn');
+      const plusIcon = CreateEl(doc, 'i', 'fa-solid fa-plus');
+      plusIcon.setAttribute('aria-hidden', 'true');
+      const labelSpan = CreateEl(doc, 'span', 'mj-inbox-rail-connect-label');
+      labelSpan.append(plusIcon, doc.createTextNode('Connect Account'));
+      connectBtn.appendChild(labelSpan);
+      this.railListeners.Add(connectBtn, 'click', () => {
+        this.callbacks.OnConnectAccountRequested?.();
+      });
+      footer.appendChild(connectBtn);
+    }
+
     footer.append(accountsBtn, rulesBtn);
     rail.appendChild(footer);
     this.leftRailHostEl.appendChild(rail);
@@ -2167,6 +2237,7 @@ export class MJInboxWorkspaceController {
       snoozed: counts.Snoozed,
       archive: counts.Archive,
       sent: counts.Sent,
+      attachments: counts.Attachments,
     };
 
     // Views section
@@ -2198,6 +2269,7 @@ export class MJInboxWorkspaceController {
           ActiveUserViewID: matchingStdView?.ID ?? null,
           ActiveUserViewIsCustom: false,
           ChannelTypeID: null,
+          HasAttachmentsOnly: false,
         };
         if (matchingStdView) {
           void this.callbacks.OnSelectUserView?.(matchingStdView);
@@ -2380,6 +2452,7 @@ export class MJInboxWorkspaceController {
         ActiveUserViewIsCustom: false,
         ChannelTypeID: null,
         UnreadOnly: unread,
+        HasAttachmentsOnly: false,
       };
       void this.callbacks.OnSelectUserView?.(null);
       this.ensureValidSelection();
@@ -2390,10 +2463,12 @@ export class MJInboxWorkspaceController {
     const all = action('all', 'inbox', 'All inbox messages', () => select('inbox', false));
     const unread = action('unread', 'envelope', 'Unread', () => select('inbox', true));
     const flagged = action('flagged', 'star', 'Flagged', () => select('starred', false));
+    const attachments = action('attachments', 'paperclip', 'Attachments', () => select('attachments', false));
     const state = this.streamState;
     all.setAttribute('aria-pressed', String(state.ActiveView === 'inbox' && !state.UnreadOnly && !state.ChannelTypeID));
     unread.setAttribute('aria-pressed', String(state.UnreadOnly));
     flagged.setAttribute('aria-pressed', String(state.ActiveView === 'starred'));
+    attachments.setAttribute('aria-pressed', String(state.ActiveView === 'attachments'));
     this.addSlimFlyouts(doc, rail, icons);
     const slimChannels = this.getVisibleLeftRailChannels(
       this.data.ChannelTypes.filter((c) => c.IsActive),
@@ -2503,6 +2578,17 @@ export class MJInboxWorkspaceController {
     const accounts = CreateEl(doc, 'div', 'mj-inbox-account-list');
     for (const account of this.data.Accounts.filter((a) => a.IsActive)) {
       accounts.appendChild(this.buildAccountRow(doc, account, false));
+    }
+    if (this.callbacks.OnConnectAccountRequested) {
+      const connectBtn = CreateBtn(doc, 'mj-inbox-btn-primary', '', 'inbox-rail-connect-account-btn');
+      const plusIcon = CreateEl(doc, 'i', 'fa-solid fa-plus');
+      plusIcon.setAttribute('aria-hidden', 'true');
+      connectBtn.append(plusIcon, doc.createTextNode('Connect Account'));
+      this.railListeners.Add(connectBtn, 'click', () => {
+        dismiss();
+        this.callbacks.OnConnectAccountRequested?.();
+      });
+      accounts.appendChild(connectBtn);
     }
     const manage = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Manage accounts', 'inbox-open-accounts-btn');
     this.railListeners.Add(manage, 'click', () => { dismiss(); this.OpenChannelRegistry(); });

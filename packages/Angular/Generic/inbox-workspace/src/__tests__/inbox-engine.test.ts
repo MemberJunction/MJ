@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider } from '@memberjunction/core';
 import type { InboxThreadModel } from '@memberjunction/inbox-core';
-import { INBOX_PREFETCH_PAGE_SIZE, InboxEngine } from '../lib/inbox-engine';
+import { BuildInboxViewCacheKey, INBOX_PREFETCH_PAGE_SIZE, InboxEngine } from '../lib/inbox-engine';
 
 function makeProvider(userID: string): IMetadataProvider {
   return {
@@ -58,6 +58,7 @@ describe('InboxEngine (User-Scoped Client Cache, Prefetch, ViewCounts & Avatar C
       Snoozed: 1,
       Archive: 100,
       Sent: 20,
+      Attachments: 8,
     });
 
     // Same user hits cached view & counts instantaneously
@@ -105,6 +106,7 @@ describe('InboxEngine (User-Scoped Client Cache, Prefetch, ViewCounts & Avatar C
       Snoozed: 2,
       Archive: 120,
       Sent: 33,
+      Attachments: 9,
     });
     InboxEngine.SetCachedViewCounts(provider, 'ch-teams', {
       Inbox: 12,
@@ -113,6 +115,7 @@ describe('InboxEngine (User-Scoped Client Cache, Prefetch, ViewCounts & Avatar C
       Snoozed: 0,
       Archive: 5,
       Sent: 8,
+      Attachments: 2,
     });
     InboxEngine.SetCachedViewCounts(provider, 'ch-outlook', {
       Inbox: 38,
@@ -121,6 +124,7 @@ describe('InboxEngine (User-Scoped Client Cache, Prefetch, ViewCounts & Avatar C
       Snoozed: 2,
       Archive: 115,
       Sent: 25,
+      Attachments: 7,
     });
 
     const before = makeThread('thr-t1', { ChannelTypeID: 'ch-teams', Status: 'Open', NeedsReply: true });
@@ -177,5 +181,75 @@ describe('InboxEngine (User-Scoped Client Cache, Prefetch, ViewCounts & Avatar C
     expect(InboxEngine.GetCachedView(provider, 'inbox', null, null)).toBeNull();
     await InboxEngine.GetOrFetchAvatar(provider, 'acc-1', 'elena@icf.example', photoFetch);
     expect(photoFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('caches Attachments view and HasAttachmentsOnly quick-filter independently without zeroing Inbox counts', async () => {
+    const provider = makeProvider('user-attachments-cache');
+    const inboxThread = makeThread('thr-plain', { AttachmentCount: 0 });
+    const attThread = makeThread('thr-with-files', { AttachmentCount: 3 });
+
+    expect(BuildInboxViewCacheKey('attachments', null, null, false)).toBe('std:attachments::ch:all');
+    expect(BuildInboxViewCacheKey('attachments', null, null, true)).toBe('std:attachments::ch:all');
+    expect(BuildInboxViewCacheKey('inbox', null, null, true)).toBe('std:inbox::att:1::ch:all');
+    expect(BuildInboxViewCacheKey('inbox', null, 'ch-outlook', true)).toBe('std:inbox::att:1::ch:ch-outlook');
+
+    InboxEngine.SetCachedViewCounts(provider, null, {
+      Inbox: 42,
+      NeedsReply: 6,
+      Starred: 3,
+      Snoozed: 1,
+      Archive: 10,
+      Sent: 14,
+      Attachments: 5,
+    });
+
+    InboxEngine.SetCachedView(provider, 'inbox', null, null, {
+      Threads: [inboxThread, attThread],
+      TotalCount: 42,
+      LoadedOffset: 2,
+    });
+    InboxEngine.SetCachedView(
+      provider,
+      'inbox',
+      null,
+      null,
+      { Threads: [attThread], TotalCount: 5, LoadedOffset: 1 },
+      Date.now(),
+      undefined,
+      true,
+    );
+    InboxEngine.SetCachedView(provider, 'attachments', null, null, {
+      Threads: [attThread],
+      TotalCount: 5,
+      LoadedOffset: 1,
+    });
+
+    expect(InboxEngine.GetCachedView(provider, 'inbox', null, null)?.Snapshot.Threads.map((t) => t.ID)).toEqual([
+      'thr-plain',
+      'thr-with-files',
+    ]);
+    expect(
+      InboxEngine.GetCachedView(provider, 'inbox', null, null, Date.now(), undefined, true)?.Snapshot.Threads.map(
+        (t) => t.ID,
+      ),
+    ).toEqual(['thr-with-files']);
+    expect(InboxEngine.GetCachedView(provider, 'attachments', null, null)?.Snapshot.Threads.map((t) => t.ID)).toEqual([
+      'thr-with-files',
+    ]);
+    expect(InboxEngine.GetCachedViewCounts(provider, null)).toMatchObject({
+      Inbox: 42,
+      Attachments: 5,
+    });
+
+    // Moving an attachment thread to Trash decrements Attachments count cleanly without affecting others incorrectly
+    InboxEngine.ApplyThreadMutationToCachedCounts(
+      provider,
+      attThread,
+      { ...attThread, Status: 'Trash' },
+    );
+    expect(InboxEngine.GetCachedViewCounts(provider, null)).toMatchObject({
+      Inbox: 41,
+      Attachments: 4,
+    });
   });
 });

@@ -15,6 +15,7 @@ export * from './engines/record-preview-adapter.engine.js';
 export * from './engines/keyboard-shortcuts.engine.js';
 export * from './engines/connected-records.engine.js';
 export * from './engines/attachment-preview.engine.js';
+export * from './engines/markdown-preview.engine.js';
 export * from './engines/spreadsheet-preview.engine.js';
 export * from './engines/channel-capabilities.engine.js';
 export * from './engines/fingerprint.engine.js';

@@ -2576,4 +2576,66 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     expect(scrollSpy).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
     fixture.destroy();
   });
+
+  it('opens the shared L2 <mj-connect-account-dialog> directly inside Unified Inbox and syncs newly enabled accounts on save', async () => {
+    const syncCalls: string[] = [];
+    const provider = createWorkspaceProvider(async (key) => {
+      if (key === 'Inbox.SyncAccount') {
+        syncCalls.push(key);
+        return { Success: true, ResultCode: 'SUCCESS', Output: { SyncedCount: 2 } };
+      }
+      if (key === 'Inbox.ListThreads') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: { ThreadsJSON: '[]', TotalCount: 0, AccountsJSON: '[]', ChannelTypesJSON: '[]' },
+        };
+      }
+      if (key === 'Inbox.GetGovernance') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: { EffectivePolicyJSON: null, LockedByTierJSON: '{}' },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: {} };
+    });
+
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    const notifications: Array<{ Message: string; Style: string }> = [];
+    comp.Notification.subscribe((n) => notifications.push(n));
+
+    fixture.detectChanges();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('mj-connect-account-dialog')).not.toBeNull();
+    expect(comp.ConnectAccountDialogVisible).toBe(false);
+
+    // Click "+ Connect Account" from empty-state onboarding right inside Unified Inbox
+    const connectBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-onboarding-connect-cta"]');
+    expect(connectBtn).not.toBeNull();
+    connectBtn?.click();
+    fixture.detectChanges();
+    expect(comp.ConnectAccountDialogVisible).toBe(true);
+
+    // Simulate Step 3 Save & Enable completing with Outlook Email + Microsoft Teams enabled
+    await comp.OnConnectAccountBindingsSaved({
+      Success: true,
+      EnabledInboxAccountIds: ['inbox-acct-1', 'inbox-acct-2'],
+      EnabledChannelNames: ['Outlook Email', 'Microsoft Teams'],
+      UpdatedAgentBindingCount: 1,
+      UpdatedAppBindingCount: 0,
+    });
+    fixture.detectChanges();
+
+    expect(comp.ConnectAccountDialogVisible).toBe(false);
+    expect(syncCalls).toHaveLength(2);
+    expect(notifications.some((n) => n.Style === 'success' && n.Message.includes('Outlook Email & Microsoft Teams'))).toBe(true);
+    fixture.destroy();
+  });
 });

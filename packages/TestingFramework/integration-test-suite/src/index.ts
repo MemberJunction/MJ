@@ -375,6 +375,7 @@ export * from './checks/eval-promotion-fork.checks';
 export * from './checks/harbor-substrate-driver.checks';
 export * from './checks/workflow-artifact-studio.checks';
 export * from './checks/media-artifact-suite.checks';
+export * from './checks/editable-erd-live-diagrams.checks';
 export * from './checks/graphql-resolver-pen-it.checks';
 export * from './checks/graphql-wire-auth-ws-pen-it.checks';
 export * from './checks/graphql-fls-sqli-xss-pen-it.checks';
