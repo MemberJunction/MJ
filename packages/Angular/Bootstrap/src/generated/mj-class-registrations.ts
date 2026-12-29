@@ -905,13 +905,19 @@ import {
     WhiteboardArtifactViewerComponent,
 } from '@memberjunction/ng-conversations';
 
-// @memberjunction/ng-core-entity-forms (97 classes)
+// @memberjunction/ng-core-entity-forms (104 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
     AIAgentCategoryOverviewPanel,
     AIAgentFormPolicy,
     AIPromptCategoryHierarchyPanel,
+    AISkillActionsPanel,
+    AISkillAgentsPanel,
+    AISkillFormPolicy,
+    AISkillInstructionsPanel,
+    AISkillOverviewPanel,
+    AISkillRecordPreviewPopoverComponent,
     ActionCategoryHierarchyPanel,
     AgentCapabilitiesPanel,
     AgentGovernancePanel,
@@ -943,6 +949,7 @@ import {
     MJAIAgentSessionFormComponentExtended,
     MJAIPromptFormComponentExtended,
     MJAIPromptRunFormComponentExtended,
+    MJAISkillFormComponentExtended,
     MJActionExecutionLogFormComponentExtended,
     MJActionFormComponentExtended,
     MJBrandKitFormComponentExtended,
@@ -2101,6 +2108,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AIAgentCategoryOverviewPanel,
     AIAgentFormPolicy,
     AIPromptCategoryHierarchyPanel,
+    AISkillActionsPanel,
+    AISkillAgentsPanel,
+    AISkillFormPolicy,
+    AISkillInstructionsPanel,
+    AISkillOverviewPanel,
+    AISkillRecordPreviewPopoverComponent,
     ActionCategoryHierarchyPanel,
     AgentCapabilitiesPanel,
     AgentGovernancePanel,
@@ -2132,6 +2145,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJAIAgentSessionFormComponentExtended,
     MJAIPromptFormComponentExtended,
     MJAIPromptRunFormComponentExtended,
+    MJAISkillFormComponentExtended,
     MJActionExecutionLogFormComponentExtended,
     MJActionFormComponentExtended,
     MJBrandKitFormComponentExtended,
@@ -2432,7 +2446,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1130;
+export const CLASS_REGISTRATIONS_COUNT = 1137;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
