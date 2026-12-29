@@ -986,6 +986,12 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
   public readonly DriverClass = 'GmailOAuth';
   public readonly Capabilities: InboxChannelCapabilities = {
     Shape: 'Mail',
+    ConversationModel: 'email-threaded',
+    SupportedReplyModes: ['reply', 'reply-all', 'forward'],
+    SupportsRecipientEditing: true,
+    SupportsSubjectEditing: true,
+    ReactionPalette: [],
+    SupportsQuoteReply: true,
     SupportsRichHtml: true,
     SupportsThreads: true,
     ReadState: { Granularity: 'Message', Bidirectional: true },

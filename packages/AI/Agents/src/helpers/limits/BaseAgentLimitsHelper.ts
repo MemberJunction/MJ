@@ -171,9 +171,18 @@ export class BaseAgentLimitsHelper {
     public HasExceededAgentRunGuardrails(
         _ctx: AgentRunContext,
         _params: ExecuteAgentParams,
-        _agentRun: MJAIAgentRunEntityExtended
+        _agentRun: MJAIAgentRunEntityExtended,
+        _currentPayload?: unknown
     ): Promise<GuardrailVerdict> {
         throw new Error('BaseAgentLimitsHelper.HasExceededAgentRunGuardrails must be implemented by a registered subclass.');
+    }
+
+    public CheckPayloadSizeGuardrail(
+        _ctx: AgentRunContext,
+        _params: ExecuteAgentParams,
+        _currentPayload?: unknown
+    ): GuardrailVerdict {
+        throw new Error('BaseAgentLimitsHelper.CheckPayloadSizeGuardrail must be implemented by a registered subclass.');
     }
 
     // --- Progress evaluation, checkpoints, cooperative pause & fast-judge accounting ---

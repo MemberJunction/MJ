@@ -5,6 +5,11 @@
  */
 
 import { MountSemanticEmailFrame, type SemanticEmailMentions } from './semantic-email-frame-bridge.js';
+import {
+  IsChatConversationModel,
+  ResolveThreadCapabilities,
+} from '../engines/channel-capabilities.engine.js';
+import { IsUuidIdentifier } from '../engines/compose-reply.engine.js';
 import { LiftDarkModeHtmlColors } from '../engines/email-dark-mode.engine.js';
 import {
   AddNoReferrerToEmailImages,
@@ -21,6 +26,7 @@ import {
 import type {
   InboxAccountModel,
   InboxChannelTypeModel,
+  InboxParticipantModel,
   InboxPromotionSinkModel,
   InboxProviderActionDescriptorModel,
   InboxSourceChannelKind,
@@ -1236,6 +1242,171 @@ export function AttachLazyAvatarPhoto(
     .catch(() => {
       // Keep deterministic initials fallback silently.
     });
+}
+
+/**
+ * Extract deduplicated non-self participants from a thread (using `Participants`, `AudienceRecipients`,
+ * and committed messages) for 1:1 DM avatar photos and 2/3/4-quadrant composite group avatars.
+ */
+export function ResolveThreadNonSelfParticipants(
+  thread: Pick<
+    InboxThreadModel,
+    'Participants' | 'AudienceRecipients' | 'Messages' | 'SenderName' | 'SenderAddress'
+  >,
+  currentUserAddresses?: ReadonlyArray<string>,
+): InboxParticipantModel[] {
+  const selfSet = new Set<string>();
+  for (const addr of currentUserAddresses ?? []) {
+    const cleaned = addr.trim().toLowerCase();
+    if (cleaned) selfSet.add(cleaned);
+  }
+  for (const p of thread.Participants ?? []) {
+    if (p.IsSelf && p.Address?.trim()) selfSet.add(p.Address.trim().toLowerCase());
+  }
+
+  const out: InboxParticipantModel[] = [];
+  const seenKeys = new Set<string>();
+  const addCandidate = (p: InboxParticipantModel): void => {
+    if (p.IsSelf || p.Role === 'BCC') return;
+    const rawAddr = (p.Address ?? '').trim();
+    const isUuidAddr = IsUuidIdentifier(rawAddr);
+    const cleanAddr = rawAddr && !isUuidAddr ? rawAddr : '';
+    const cleanUid = (p.ExternalUserID ?? '').trim() || (isUuidAddr ? rawAddr : '');
+    const cleanName = (p.Name && !IsUuidIdentifier(p.Name) ? p.Name.trim() : '') || cleanAddr;
+    if (!cleanName && !cleanAddr && !cleanUid) return;
+    if (cleanAddr && selfSet.has(cleanAddr.toLowerCase())) return;
+    const key = (cleanAddr || cleanUid || cleanName).toLowerCase();
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    out.push({
+      Name: cleanName || cleanAddr || 'Participant',
+      Address: cleanAddr,
+      ExternalUserID: cleanUid || null,
+      IsExternal: Boolean(p.IsExternal),
+    });
+  };
+
+  for (const p of thread.Participants ?? []) addCandidate(p);
+  for (const p of thread.AudienceRecipients ?? []) addCandidate(p);
+  for (const msg of thread.Messages ?? []) {
+    if (msg.Direction === 'Outbound' || msg.IsDraft) continue;
+    addCandidate({
+      Name: msg.SenderName,
+      Address: msg.SenderAddress,
+      ExternalUserID: msg.SenderExternalUserID ?? null,
+      IsExternal: Boolean(msg.IsExternalAudience),
+    });
+  }
+  return out;
+}
+
+/** Resolve the best lookup identifier (`email` or `ExternalUserID`) for fetching a participant's profile photo. */
+export function ResolveParticipantAvatarLookupId(
+  participant: Pick<InboxParticipantModel, 'Address' | 'ExternalUserID'>,
+): string | null {
+  const addr = (participant.Address ?? '').trim();
+  if (addr && !IsUuidIdentifier(addr) && addr.includes('@')) {
+    return addr;
+  }
+  const uid = (participant.ExternalUserID ?? '').trim();
+  return uid || null;
+}
+
+/**
+ * Build a rich thread avatar element for the thread list and chat header:
+ * - Explicit `ChannelIconUrl` when provided by the channel
+ * - 1:1 chat DMs: the other participant's actual avatar photo (with crisp initials fallback)
+ * - Multi-person chat groups (2, 3, or 4+ non-self peers): Teams-style 2-, 3-, or 4-quadrant composite avatar
+ * - Standard email threads: sender's avatar photo (with initials fallback)
+ */
+export function BuildThreadAvatarElement(
+  doc: Document,
+  thread: InboxThreadModel,
+  resolver?: (accountID: string, userIdentifier: string) => Promise<string | null>,
+  options?: {
+    CurrentUserAddresses?: ReadonlyArray<string>;
+    ChannelTypes?: ReadonlyArray<InboxChannelTypeModel>;
+    Size?: 'list' | 'header';
+  },
+): HTMLElement {
+  const size = options?.Size ?? 'list';
+  const rawIconUrl = (thread.ChannelIconUrl ?? '').trim();
+  if (
+    rawIconUrl &&
+    (/^https:\/\//i.test(rawIconUrl) || /^data:image\/(jpeg|jpg|png|gif|webp|avif);base64,/i.test(rawIconUrl))
+  ) {
+    const iconAvatar = CreateEl(doc, 'span', 'mj-inbox-avatar mj-inbox-channel-icon-avatar');
+    iconAvatar.dataset['hasPhoto'] = 'true';
+    iconAvatar.dataset['size'] = size;
+    iconAvatar.dataset['testid'] = 'inbox-thread-channel-icon-avatar';
+    iconAvatar.setAttribute('aria-hidden', 'true');
+    const img = doc.createElement('img');
+    img.className = 'mj-inbox-avatar-img';
+    img.src = rawIconUrl;
+    img.alt = thread.Subject || thread.SenderName;
+    img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
+    iconAvatar.appendChild(img);
+    return iconAvatar;
+  }
+
+  const caps = ResolveThreadCapabilities(thread, options?.ChannelTypes);
+  const isChatLike = IsChatConversationModel(caps);
+
+  if (isChatLike) {
+    const peers = ResolveThreadNonSelfParticipants(thread, options?.CurrentUserAddresses);
+    if (peers.length >= 2) {
+      const shown = peers.slice(0, 4);
+      const count = shown.length;
+      const composite = CreateEl(doc, 'span', 'mj-inbox-composite-avatar');
+      composite.dataset['count'] = String(count);
+      composite.dataset['size'] = size;
+      composite.dataset['testid'] = 'inbox-composite-avatar';
+      composite.setAttribute('aria-hidden', 'true');
+      for (const peer of shown) {
+        const cell = CreateEl(
+          doc,
+          'span',
+          'mj-inbox-composite-avatar-cell',
+          ExtractInitials(peer.Name || peer.Address),
+        );
+        cell.dataset['tone'] = String(ResolveAvatarToneIndex(peer.Address || peer.ExternalUserID || peer.Name));
+        const lookupId = ResolveParticipantAvatarLookupId(peer);
+        AttachLazyAvatarPhoto(cell, thread.AccountID, lookupId, resolver, peer.Name);
+        composite.appendChild(cell);
+      }
+      return composite;
+    }
+
+    if (peers.length === 1) {
+      const peer = peers[0]!;
+      const dmAvatar = CreateEl(doc, 'span', 'mj-inbox-avatar', ExtractInitials(peer.Name || peer.Address));
+      dmAvatar.dataset['tone'] = String(ResolveAvatarToneIndex(peer.Address || peer.ExternalUserID || peer.Name));
+      dmAvatar.dataset['avatarMode'] = 'dm-photo';
+      dmAvatar.dataset['size'] = size;
+      dmAvatar.dataset['testid'] = 'inbox-dm-avatar';
+      dmAvatar.setAttribute('aria-hidden', 'true');
+      const lookupId = ResolveParticipantAvatarLookupId(peer);
+      AttachLazyAvatarPhoto(dmAvatar, thread.AccountID, lookupId, resolver, peer.Name);
+      return dmAvatar;
+    }
+  }
+
+  // Standard email or single-sender fallback
+  const fallbackSenderLabel = thread.SenderName || thread.SenderAddress || thread.Subject || '';
+  const avatar = CreateEl(doc, 'span', 'mj-inbox-avatar', ExtractInitials(fallbackSenderLabel));
+  avatar.dataset['tone'] = String(ResolveAvatarToneIndex(thread.SenderAddress || fallbackSenderLabel));
+  avatar.dataset['size'] = size;
+  avatar.setAttribute('aria-hidden', 'true');
+  const senderLookupId =
+    (thread.SenderAddress && !IsUuidIdentifier(thread.SenderAddress) && thread.SenderAddress.includes('@')
+      ? thread.SenderAddress
+      : null) ??
+    thread.Participants.find((pt) => pt.Name === thread.SenderName && (pt.Address || pt.ExternalUserID))?.Address ??
+    thread.Participants.find((pt) => pt.Name === thread.SenderName && pt.ExternalUserID)?.ExternalUserID ??
+    null;
+  AttachLazyAvatarPhoto(avatar, thread.AccountID, senderLookupId, resolver, fallbackSenderLabel);
+  return avatar;
 }
 
 /** Format a compact singular/plural label for cross-system discrepancy counts in the thread header pill. */

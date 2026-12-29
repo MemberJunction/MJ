@@ -43,6 +43,7 @@ import { BuildPipelineToolDocsAsync, type PipelineExecutionResult, type Pipeline
 import { ApplyScopedPromptConfig, ScopedPromptConfigResolver } from '../../scoped-prompt-config-resolver';
 import { DeliverPipelineResult } from '../actions/NativeStepToolAnswer';
 import type { AgentRunContext } from '../AgentRunContext';
+import { BuildPayloadGuardrailFailureStep, EvaluateContextPayloadGuardrail } from '../limits/PayloadGuardrailHelper';
 import { AgentMessagingHelper } from '../messaging/AgentMessagingHelper';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
 import { AgentNativeToolsAndPrefixCacheHelper } from './AgentNativeToolsAndPrefixCacheHelper';
@@ -874,6 +875,12 @@ export class AgentPromptExecutionHelper {
                         },
                     }),
             };
+
+            const pGuard = EvaluateContextPayloadGuardrail(ctx, params, finalPayload);
+            if (pGuard.Exceeded) {
+                await ctx.Hooks.FinalizeStepEntity(stepEntity, false, pGuard.Reason ?? 'Maximum payload size limit exceeded', outputData);
+                return BuildPayloadGuardrailFailureStep(updatedNextStep, pGuard.Reason);
+            }
 
             if (stepEntity && finalPayload) {
                 const canReuseStartPayload =
