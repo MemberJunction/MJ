@@ -21,17 +21,20 @@ import {
   MJBrandKitEntity,
   MJConversationDetailEntity,
   MJConversationEntity,
+  type ResolvedBrandKit,
 } from '@memberjunction/core-entities';
 import {
   BuildCanonicalMediaSuggestionRecord,
   CompareOrderKeys,
   ComputeMediaMasterTimeline,
   ExtractAnchoredCommentMentions,
+  FormatTTSSelectionSummary,
   GenerateOrderKeyBetween,
   MEDIA_TICKS_PER_SECOND,
   NormalizeMediaSuggestion,
   ParseSuggestionsFromConfiguration,
   RecomputeTimelineAnchorSeconds,
+  ResolveEffectiveTTSSettings,
   ResolveMediaBrandKitPolicy,
   SortByOrderKey,
   ValidateMediaImageRegionAnchor,
@@ -51,6 +54,7 @@ import {
   type MediaBeatSpec,
   type MediaBrandKitCandidate,
   type MediaBrandKitPolicyResult,
+  type MediaBrandKitTTSDefaults,
   type MediaImageRegionAnchor,
   type MediaMasterTimeline,
   type MediaNarrationLineMeta,
@@ -59,6 +63,7 @@ import {
   type MediaSourceRef,
   type MediaSpeakerSpec,
   type MediaTimelineRangeAnchor,
+  type MediaTTSSettings,
   type MediaVideoFormat,
   type NormalizedMediaSuggestion,
   type VideoMediaProjectSpec,
@@ -363,6 +368,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
 
   // Video Production state
   public readonly VideoBriefFormats: readonly MediaVideoFormat[] = ['16:9', '9:16', '1:1'];
+  public readonly VideoCaptionModes: ReadonlyArray<VideoMediaProjectSpec['Video']['CaptionsMode']> = ['Burned', 'Sidecar', 'None'];
   public AvailableVideoFormats: MediaVideoFormat[] = [];
   public SelectedVideoFormat: MediaVideoFormat = '16:9';
   public BeatStripItems: VideoBeatStripItem[] = [];
@@ -596,6 +602,69 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     }
     if (this.VideoSpec?.Video.Brief.BrandConstraints?.VoiceTone) {
       return this.VideoSpec.Video.Brief.BrandConstraints.VoiceTone;
+    }
+    return null;
+  }
+
+  public get BrandKitTTSDefaults(): MediaBrandKitTTSDefaults | null {
+    const policy = this.BrandKitPolicy;
+    if (!policy || (policy.Mode !== 'pinned' && policy.Mode !== 'auto-applied')) {
+      return this.BrandKitVoiceTone ? { VoiceTone: this.BrandKitVoiceTone } : null;
+    }
+    const resolvedKit = policy.BrandKit as Partial<ResolvedBrandKit>;
+    const voice = resolvedKit.Voice;
+    const settings = voice?.Settings;
+    const readNum = (key: string): number | undefined => {
+      const val = settings?.[key];
+      return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
+    };
+    const readBool = (key: string): boolean | undefined => {
+      const val = settings?.[key];
+      return typeof val === 'boolean' ? val : undefined;
+    };
+    const rawInstructions = settings?.['instructions'];
+    const similarityBoost = readNum('similarity_boost') ?? readNum('similarityBoost');
+    const useSpeakerBoost = readBool('use_speaker_boost') ?? readBool('useSpeakerBoost');
+    return {
+      BrandKitID: policy.BrandKit.BrandKit.ID,
+      BrandKitName: policy.BrandKit.BrandKit.Name || undefined,
+      ...(voice?.Provider ? { Provider: voice.Provider, TTSVendorName: voice.Provider } : {}),
+      ...(voice?.VoiceID ? { VoiceID: voice.VoiceID } : {}),
+      ...(readNum('speed') !== undefined ? { Speed: readNum('speed') } : {}),
+      ...(readNum('stability') !== undefined ? { Stability: readNum('stability') } : {}),
+      ...(similarityBoost !== undefined ? { SimilarityBoost: similarityBoost } : {}),
+      ...(readNum('style') !== undefined ? { Style: readNum('style') } : {}),
+      ...(useSpeakerBoost !== undefined ? { UseSpeakerBoost: useSpeakerBoost } : {}),
+      ...(typeof rawInstructions === 'string' && rawInstructions.trim()
+        ? { Instructions: rawInstructions.trim() }
+        : {}),
+      ...(this.BrandKitVoiceTone ? { VoiceTone: this.BrandKitVoiceTone } : {}),
+    };
+  }
+
+  public get ActiveTTSSettings(): MediaTTSSettings | null {
+    if (this.AudioSpec) {
+      return this.AudioSpec.Audio.NarrationSettings ?? null;
+    }
+    if (this.VideoSpec) {
+      return this.VideoSpec.Video.NarrationSettings ?? null;
+    }
+    return null;
+  }
+
+  public get HeaderVoiceSummary(): string | null {
+    if (this.MediaKind === 'image') {
+      return null;
+    }
+    const settings = this.ActiveTTSSettings;
+    if (settings && (settings.TTSModelName || settings.VoiceName || settings.VoiceID)) {
+      return FormatTTSSelectionSummary(
+        ResolveEffectiveTTSSettings(settings, this.BrandKitTTSDefaults, []),
+      );
+    }
+    if (this.AudioSpec && this.AudioSpeakers.length > 0) {
+      const primary = this.AudioSpeakers[0];
+      return `${primary.TTSModelName || primary.Provider || 'TTS'} · ${primary.VoiceName || primary.VoiceID}`;
     }
     return null;
   }
@@ -1947,16 +2016,111 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     if (!aSpec || this._readonly || !this.NewSpeakerName.trim()) {
       return;
     }
+    const ns = aSpec.Audio.NarrationSettings;
     const speakerId = `spk-${Date.now().toString(36)}`;
     aSpec.Audio.SpeakersById[speakerId] = {
       SpeakerID: speakerId,
       Name: this.NewSpeakerName.trim(),
       Role: 'Host',
-      Provider: 'ElevenLabs',
-      VoiceID: this.NewSpeakerVoiceID.trim() || 'default-voice',
+      Provider: ns?.TTSVendorName?.trim() || 'OpenAI',
+      VoiceID: this.NewSpeakerVoiceID.trim() || ns?.VoiceID?.trim() || 'coral',
+      ...(ns?.TTSModelID ? { TTSModelID: ns.TTSModelID } : {}),
+      ...(ns?.TTSModelName ? { TTSModelName: ns.TTSModelName } : {}),
+      ...(ns?.TTSVendorID ? { TTSVendorID: ns.TTSVendorID } : {}),
+      ...(ns?.TTSVendorName ? { TTSVendorName: ns.TTSVendorName } : {}),
     };
     this.NewSpeakerName = '';
     this.NewSpeakerVoiceID = '';
+    this.commitCurrentSpec();
+    this.cdr.markForCheck();
+  }
+
+  public OnVideoNarrationToggleChange(event: Event): void {
+    const input = event.target as HTMLInputElement | null;
+    if (input) {
+      this.ToggleVideoNarrationEnabled(input.checked);
+    }
+  }
+
+  public ToggleVideoNarrationEnabled(enabled: boolean): void {
+    const vSpec = this.VideoSpec;
+    if (!vSpec || this._readonly) {
+      return;
+    }
+    vSpec.Video.NarrationEnabled = enabled;
+    this.commitCurrentSpec();
+    this.cdr.markForCheck();
+  }
+
+  public UpdateVideoCaptionsMode(mode: VideoMediaProjectSpec['Video']['CaptionsMode']): void {
+    const vSpec = this.VideoSpec;
+    if (!vSpec || this._readonly) {
+      return;
+    }
+    vSpec.Video.CaptionsMode = mode;
+    this.commitCurrentSpec();
+    this.cdr.markForCheck();
+  }
+
+  public OnVideoTTSSettingsChange(next: MediaTTSSettings): void {
+    const vSpec = this.VideoSpec;
+    if (!vSpec || this._readonly) {
+      return;
+    }
+    vSpec.Video.NarrationSettings = { ...next };
+    const existingSpeaker =
+      vSpec.Video.SpeakersById['narrator-primary'] ??
+      Object.values(vSpec.Video.SpeakersById).find((s) => s && IsMediaRecordActive(s.DeletedAt));
+    const speakerId = existingSpeaker?.SpeakerID ?? 'narrator-primary';
+    vSpec.Video.SpeakersById[speakerId] = {
+      ...(existingSpeaker ?? { SpeakerID: speakerId, Name: 'Primary Narrator', Role: 'Narrator' }),
+      Provider: next.TTSVendorName?.trim() || existingSpeaker?.Provider || '',
+      VoiceID: next.VoiceID?.trim() || existingSpeaker?.VoiceID || '',
+      ...(next.VoiceName ? { VoiceName: next.VoiceName } : {}),
+      ...(next.TTSModelID ? { TTSModelID: next.TTSModelID } : {}),
+      ...(next.TTSModelName ? { TTSModelName: next.TTSModelName } : {}),
+      ...(next.TTSVendorID ? { TTSVendorID: next.TTSVendorID } : {}),
+      ...(next.TTSVendorName ? { TTSVendorName: next.TTSVendorName } : {}),
+      ...(typeof next.Speed === 'number' ? { SpeakingRate: next.Speed } : {}),
+      ...(typeof next.Stability === 'number' ? { Stability: next.Stability } : {}),
+      ...(typeof next.SimilarityBoost === 'number' ? { SimilarityBoost: next.SimilarityBoost } : {}),
+      ...(typeof next.Style === 'number' ? { Style: next.Style } : {}),
+      ...(typeof next.UseSpeakerBoost === 'boolean' ? { UseSpeakerBoost: next.UseSpeakerBoost } : {}),
+      ...(next.Instructions !== undefined ? { Instructions: next.Instructions } : {}),
+    };
+    this.commitCurrentSpec();
+    this.cdr.markForCheck();
+  }
+
+  public OnAudioTTSSettingsChange(next: MediaTTSSettings): void {
+    const aSpec = this.AudioSpec;
+    if (!aSpec || this._readonly) {
+      return;
+    }
+    aSpec.Audio.NarrationSettings = { ...next };
+    this.commitCurrentSpec();
+    this.cdr.markForCheck();
+  }
+
+  public OnAudioSpeakersChange(nextSpeakers: MediaSpeakerSpec[]): void {
+    const aSpec = this.AudioSpec;
+    if (!aSpec || this._readonly) {
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const nextIds = new Set(nextSpeakers.map((s) => s.SpeakerID));
+    for (const [id, existing] of Object.entries(aSpec.Audio.SpeakersById)) {
+      if (existing && IsMediaRecordActive(existing.DeletedAt) && !nextIds.has(id)) {
+        existing.DeletedAt = nowIso;
+      }
+    }
+    for (const spk of nextSpeakers) {
+      aSpec.Audio.SpeakersById[spk.SpeakerID] = {
+        ...spk,
+        DeletedAt: null,
+      };
+    }
+    this.rebuildTimelineAndDerivedViews();
     this.commitCurrentSpec();
     this.cdr.markForCheck();
   }

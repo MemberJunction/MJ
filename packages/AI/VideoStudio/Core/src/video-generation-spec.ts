@@ -567,10 +567,34 @@ export interface NarrationLine {
 export interface VideoNarrationSpec {
     /** Whether voiceover narration is enabled for this production (defaults to true when omitted). */
     Enabled?: boolean;
+    /** When `true`, inherits voice/provider/tuning from the active Brand Kit unless overridden below. */
+    InheritFromBrandKit?: boolean;
+    /** Optional `MJ: AI Models.ID` pinning the TTS model from the active catalog. */
+    ModelID?: string;
+    /** Optional human-readable TTS model display name matching `ModelID`. */
+    ModelName?: string;
+    /** Optional `MJ: AI Vendors.ID` pinning the preferred vendor when multiple vendors serve the model. */
+    VendorID?: string;
+    /** Optional vendor display name matching `VendorID`. */
+    VendorName?: string;
     /** Provider voice identifier (from brand kit `IBrandVoice` or brief override). */
     VoiceID: string;
-    /** TTS provider name (e.g., 'ElevenLabs', 'OpenAI'). */
+    /** Optional human-readable voice display name matching `VoiceID`. */
+    VoiceName?: string;
+    /** TTS provider name (e.g., 'ElevenLabs', 'OpenAI', 'Google'). */
     Provider: string;
+    /** Optional speaking rate multiplier (`0.5` to `2.0`). */
+    Speed?: number;
+    /** Optional provider stability setting (`0` to `1`, e.g., ElevenLabs). */
+    Stability?: number;
+    /** Optional provider similarity boost setting (`0` to `1`, e.g., ElevenLabs). */
+    SimilarityBoost?: number;
+    /** Optional provider style exaggeration setting (`0` to `1`, e.g., ElevenLabs). */
+    Style?: number;
+    /** Optional provider speaker boost toggle (e.g., ElevenLabs). */
+    UseSpeakerBoost?: boolean;
+    /** Optional delivery/tone instructions for instruction-capable TTS models (e.g., `gpt-4o-mini-tts`, Gemini TTS). */
+    Instructions?: string;
     /** Ordered narration lines, typically one per beat. */
     Script: NarrationLine[];
 }

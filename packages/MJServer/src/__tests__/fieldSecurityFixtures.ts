@@ -60,6 +60,23 @@ export function EmployeeEntity(withFls = true): EntityInfo {
     return new EntityInfo(EmployeeEntityInit(withFls));
 }
 
+/** `Employees` without field security whose `Notes` is encrypted; `decryptInAPI` says whether the API may decrypt it. */
+export function EncryptedNotesEntityInit(decryptInAPI = false): Record<string, unknown> {
+    const init = EmployeeEntityInit(false);
+    const fields = (init.Fields as Record<string, unknown>[]).map((f) =>
+        f.Name === 'Notes' ? { ...f, Encrypt: true, EncryptionKeyID: 'key-1', AllowDecryptInAPI: decryptInAPI } : f);
+    return { ...init, Fields: fields };
+}
+
+/** An entity that extends `Employees` and holds only its own key: whatever it hides, it inherits. */
+export function ManagerEntityInit(): Record<string, unknown> {
+    const id = 'entity-managers';
+    return {
+        ...EmployeeEntityInit(false), ID: id, ParentID: EMPLOYEES_ENTITY_ID, Name: 'Managers', BaseTable: 'Manager', BaseView: 'vwManagers',
+        Fields: [{ ID: 'f-manager-id', EntityID: id, Sequence: 1, Name: 'ID', Entity: 'Managers', Type: 'uniqueidentifier', IsPrimaryKey: true }],
+    };
+}
+
 export function BuildUser(roleIds: string[], id = 'user-1'): UserInfo {
     const u = new UserInfo();
     u.ID = id;

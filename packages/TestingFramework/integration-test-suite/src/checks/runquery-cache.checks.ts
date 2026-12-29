@@ -876,7 +876,7 @@ export const RunQueryCacheChecks: NamedCheck[] = [
     },
     {
         Id: 'runquery-cache.Q22',
-        Name: 'Q22: BREAK ATTEMPT (#7528) — cross-table view CacheLocal isolation, ambient user, and no-user TTL close',
+        Name: 'Q22: BREAK ATTEMPT (#7528) — cross-table view CacheLocal isolation, ambient user, and no-user refusal',
         Fn: async (ctx): Promise<void> => {
             const { Category } = requireFixtures(ctx);
             const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
@@ -952,6 +952,12 @@ export const RunQueryCacheChecks: NamedCheck[] = [
                     }
                 }
                 Assert(unstampedRes.CacheHit !== true, 'SECURITY (#7528): unstamped RunQuery (RunWithoutUser) hit a warmed CacheLocal slot!');
+                // Nor may it run uncached: with no user there is nothing to check permissions or
+                // field-level security against, so the run is refused, as RunView refuses.
+                Assert(
+                    !unstampedRes.Success && /no contextUser provided to RunQuery\(\)/.test(unstampedRes.ErrorMessage ?? ''),
+                    `SECURITY: a RunQuery with no user must be refused, got Success=${unstampedRes.Success}: ${unstampedRes.ErrorMessage ?? ''}`
+                );
             } finally {
                 if (gdpProvider && prevStamping !== undefined) {
                     gdpProvider.EnableRLSSessionStamping = prevStamping;

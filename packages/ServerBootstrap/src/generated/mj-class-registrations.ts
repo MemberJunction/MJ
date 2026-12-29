@@ -68,8 +68,9 @@ import {
     CohereReranker,
 } from '@memberjunction/ai-cohere';
 
-// @memberjunction/ai-gemini (6 classes)
+// @memberjunction/ai-gemini (7 classes)
 import {
+    GeminiAudioGenerator,
     GeminiDecision,
     GeminiEmbedding,
     GeminiImageGenerator,
@@ -1899,7 +1900,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (172 classes)
+// @memberjunction/core-entities-server (173 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1981,6 +1982,7 @@ import {
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
+    MJEntityFieldEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
@@ -2182,10 +2184,12 @@ import {
     ToursRecordEventsServerOperation,
 } from '@memberjunction/tours-server';
 
-// @memberjunction/video-studio (11 classes)
+// @memberjunction/video-studio (13 classes)
 import {
     DockerRenderDriver,
     LocalWorkerRenderDriver,
+    MediaStudioGetTTSCatalogServerOperation,
+    MediaStudioPreviewTTSVoiceServerOperation,
     ProduceVideoAction,
     RemoteRenderDriver,
     VideoStudioAgent,
@@ -2732,6 +2736,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     CloudflareDecision,
     CohereEmbedding,
     CohereReranker,
+    GeminiAudioGenerator,
     GeminiDecision,
     GeminiEmbedding,
     GeminiImageGenerator,
@@ -2914,11 +2919,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentLearningCycleEntity,
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentLearningCycleProposalSourceEntity,
-    MJAIAgentModalityEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAIAgentModalityEntity,
     MJAIAgentModelEntity,
     MJAIAgentNoteEntity,
     MJAIAgentNoteSourceEntity,
@@ -3118,11 +3123,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJConversationDetailSourceTypeEntity,
     MJConversationEntity,
     MJConversationSkillEntity,
-    MJConversationTypeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJConversationTypeEntity,
     MJConversationWidgetInstanceEntity,
     MJCountryEntity,
     MJCredentialCategoryEntity,
@@ -3322,11 +3327,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJOAuthAuthServerMetadataCacheEntity,
     MJOAuthAuthorizationStateEntity,
     MJOAuthClientRegistrationEntity,
-    MJOAuthTokenEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJOAuthTokenEntity,
     MJOpenAppDependencyEntity,
     MJOpenAppEntity,
     MJOpenAppInstallHistoryEntity,
@@ -3526,11 +3531,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
     NoteLineageEdgeProvider,
-    ParentArtifactPermissionDelegate,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    ParentArtifactPermissionDelegate,
     ProposalLineageEdgeProvider,
     QueryCanonMemberAdapter,
     QueryEdgeProvider,
@@ -3730,11 +3735,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     PostgresExternalDataSourceDriver,
     SnowflakeExternalDataSourceDriver,
     SQLServerExternalDataSourceDriver,
-    MJFeaturePipelineVersionEntityExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    MJFeaturePipelineVersionEntityExtended,
     MJRecordProcessEntityExtended,
     GeocodioGeocodingProvider,
     GoogleGeocodingProvider,
@@ -3934,11 +3939,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GenericBinaryToolLibrary,
     GmailSurface,
     GoogleCalendarSurface,
-    GoogleChatSurface,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    GoogleChatSurface,
     HandoffStepHandler,
     IdentityVerificationChannelServer,
     InteractiveComponentChannelServer,
@@ -4138,11 +4143,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentLearningCycleProposalEntityServer,
     MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
-    MJAIAgentNoteEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
@@ -4207,6 +4212,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
+    MJEntityFieldEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
@@ -4341,12 +4347,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioModelDevAgent,
     PredictiveStudioModelMonitoringJobDriver,
     PredictiveStudioPipelineBuilderAgent,
-    PredictiveStudioPredictionRetentionJobDriver,
-    PredictiveStudioPromoteModelAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    PredictiveStudioPredictionRetentionJobDriver,
+    PredictiveStudioPromoteModelAction,
     PredictiveStudioPromoteModelServerOperation,
     PredictiveStudioPromptHelper,
     PredictiveStudioRegistryCheckJobDriver,
@@ -4380,6 +4386,8 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ToursRecordEventsServerOperation,
     DockerRenderDriver,
     LocalWorkerRenderDriver,
+    MediaStudioGetTTSCatalogServerOperation,
+    MediaStudioPreviewTTSVoiceServerOperation,
     ProduceVideoAction,
     RemoteRenderDriver,
     VideoStudioAgent,
@@ -4543,14 +4551,14 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GitHubSearchIssuesAndPRsAction,
     GitHubSubmitPullRequestReviewAction,
     GoogleCustomSearchAction,
-    GovernanceFinalizeArtifactApprovalWorkflowAction,
-    GovernanceLoadPendingArtifactAction,
-    GovernanceRouteNonAuthorApprovalGateAction,
-    GovernanceRunArtifactApprovalWorkflowAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    GovernanceFinalizeArtifactApprovalWorkflowAction,
+    GovernanceLoadPendingArtifactAction,
+    GovernanceRouteNonAuthorApprovalGateAction,
+    GovernanceRunArtifactApprovalWorkflowAction,
     GovernanceRunArtifactPreReviewAction,
     GraphQLQueryAction,
     HTTPRequestAction,
@@ -4747,14 +4755,14 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxSaveGovernancePolicyServerOperation,
     InboxSaveRuleServerOperation,
     InboxSaveUserViewServerOperation,
-    InboxSearchRecipientsServerOperation,
-    InboxSearchServerOperation,
-    InboxSendDraftServerOperation,
-    InboxSendMessageServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    InboxSearchRecipientsServerOperation,
+    InboxSearchServerOperation,
+    InboxSendDraftServerOperation,
+    InboxSendMessageServerOperation,
     InboxSetStarredServerOperation,
     InboxSetThreadTagsServerOperation,
     InboxSimulateTriagePlanServerOperation,
@@ -4891,7 +4899,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2115;
+export const CLASS_REGISTRATIONS_COUNT = 2119;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
