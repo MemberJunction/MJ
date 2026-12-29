@@ -401,7 +401,7 @@ export interface InboxAttachmentContentResult {
   SizeBytes?: number;
   /** Strictly validated `https://` URL when the attachment is a cloud reference (e.g. Teams SharePoint/OneDrive). */
   ExternalUrl?: string;
-  /** Informative non-fatal explanation surfaced when inline bytes couldn't be proxied (e.g. missing Files.Read scope). */
+  /** Informative non-fatal explanation surfaced when inline bytes couldn't be proxied (e.g. missing Files.Read.All scope). */
   FallbackReason?: string | null;
   /** Original MIME type when the server converted an Office document to PDF for inline preview. */
   PreviewConvertedFrom?: string | null;

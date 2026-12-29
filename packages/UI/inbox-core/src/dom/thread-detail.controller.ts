@@ -204,6 +204,10 @@ export interface InboxThreadDetailControllerOptions {
   ActivePreviewAttachmentKey?: string | null;
   /** Optional host callback opening the shared L1 Attachment Preview Pane/Modal when an attachment card is clicked. */
   OnPreviewAttachment?: (message: InboxMessageModel, attachment: InboxAttachmentModel) => void;
+  /** Invoked when the user clicks inline Undo on a Queued message's status banner. */
+  OnCancelQueuedMessage?: (messageID: string) => Promise<void> | void;
+  /** Message IDs currently cancelling in-flight so inline Undo buttons stay disabled cleanly. */
+  CancellingOutboxMessageIDs?: ReadonlyArray<string>;
   /** Message IDs whose text was restored into a composer/compose modal via Undo and should stay hidden. */
   HiddenUndoneMessageIDs?: ReadonlyArray<string>;
   /** Invoked when the user clicks Edit on a Cancelled ('Not sent') message card. */
@@ -542,6 +546,9 @@ export class MJInboxThreadDetailController {
     const hiddenIds = (this.options.HiddenUndoneMessageIDs ?? [])
       .map((id) => id.trim().toLowerCase())
       .sort();
+    const cancellingIds = (this.options.CancellingOutboxMessageIDs ?? [])
+      .map((id) => id.trim().toLowerCase())
+      .sort();
     const isDarkTheme = this.container ? IsDocumentDarkTheme(this.container.ownerDocument) : false;
     const localDayKey = new Date().toDateString();
     return JSON.stringify([
@@ -559,6 +566,8 @@ export class MJInboxThreadDetailController {
       Boolean(this.options.InspectorCollapsed),
       this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
       hiddenIds,
+      Boolean(this.options.OnCancelQueuedMessage),
+      cancellingIds,
       Boolean(this.options.OnTriageThread),
       Boolean(this.options.OnOpenAttachModal),
       Boolean(this.options.OnReplyToMessage),
@@ -4812,6 +4821,26 @@ export class MJInboxThreadDetailController {
     const body = CreateEl(doc, 'div', 'mj-inbox-not-sent-body');
     body.append(CreateEl(doc, 'strong', undefined, title), CreateEl(doc, 'span', undefined, detail));
     banner.appendChild(body);
+
+    if (message.OutboxState === 'Queued' && this.options.OnCancelQueuedMessage) {
+      const isCancelling = (this.options.CancellingOutboxMessageIDs ?? []).some((id) =>
+        InboxIdsEqual(id, message.ID),
+      );
+      const actions = CreateEl(doc, 'div', 'mj-inbox-not-sent-actions');
+      const undoBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-primary mj-inbox-pending-undo-btn',
+        isCancelling ? 'Cancelling…' : 'Undo',
+        `inbox-queued-undo-${message.ID}`,
+      );
+      undoBtn.disabled = isCancelling;
+      this.listeners.Add(undoBtn, 'click', (evt) => {
+        evt.stopPropagation();
+        void this.options.OnCancelQueuedMessage?.(message.ID);
+      });
+      actions.appendChild(undoBtn);
+      banner.appendChild(actions);
+    }
     return banner;
   }
 

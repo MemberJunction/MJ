@@ -2498,4 +2498,78 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     expect(parsed.Privacy?.TrustedImageSenders).toEqual(['elena@partner-dairy.test']);
     fixture.destroy();
   });
+
+  it('⌘K deep-link ApplyNavigationState fetches an off-page thread, renders it in the list, and scrolls it into view', async () => {
+    const scrollSpy = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrollSpy;
+    const provider = createWorkspaceProvider();
+    const deepLinkThreadId = '99999999-9999-4999-8999-999999999999';
+    const baseRoute = (provider as unknown as { RouteOperation: ReturnType<typeof vi.fn> }).RouteOperation;
+    const wrappedRoute = vi.fn(async (key: string, input: Record<string, unknown>) => {
+      if (key === 'Inbox.GetThread' && String(input?.['ThreadID'] ?? '').toLowerCase() === deepLinkThreadId) {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: deepLinkThreadId,
+              AccountID: '22222222-2222-2222-2222-222222222222',
+              Subject: 'Deep-Linked ICF Board Charter',
+              Snippet: 'Charter approved unanimously.',
+              LastMessageAt: '2026-12-20T09:00:00.000Z',
+              Status: 'Open',
+              IsRead: true,
+              IsStarred: false,
+              NeedsReply: false,
+              IsExternalAudience: false,
+              MessageCount: 1,
+            }),
+            MessagesJSON: JSON.stringify([
+              {
+                ID: '99999999-9999-4999-8999-999999999991',
+                ThreadID: deepLinkThreadId,
+                MessageKind: 'Original',
+                Direction: 'Inbound',
+                SenderName: 'Sofia Mendez',
+                SenderAddress: 'sofia.mendez@icf.org',
+                RecipientsJSON: JSON.stringify([{ Name: 'Claire Dupont', Address: 'claire.dupont@icf.org', Role: 'To', IsExternal: false }]),
+                Subject: 'Deep-Linked ICF Board Charter',
+                BodyPlainText: 'Charter approved unanimously.',
+                SentOrReceivedAt: '2026-12-20T09:00:00.000Z',
+                IsExternalAudience: false,
+              },
+            ]),
+            LinksJSON: '[]',
+            ReanchoredLinksJSON: '[]',
+            TagsJSON: '[]',
+            AudienceHash: 'hmac-deep',
+          },
+        };
+      }
+      return baseRoute(key, input);
+    });
+    (provider as unknown as { RouteOperation: typeof wrappedRoute }).RouteOperation = wrappedRoute;
+
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    fixture.detectChanges();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    scrollSpy.mockClear();
+    comp.ApplyNavigationState({ SelectedThreadID: deepLinkThreadId });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const targetRow = el.querySelector<HTMLButtonElement>(`[data-testid="inbox-thread-row-${deepLinkThreadId}"]`);
+    expect(targetRow).not.toBeNull();
+    expect(targetRow?.getAttribute('aria-selected')).toBe('true');
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
+    fixture.destroy();
+  });
 });

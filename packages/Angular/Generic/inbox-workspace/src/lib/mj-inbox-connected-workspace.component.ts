@@ -883,6 +883,15 @@ export class MJInboxConnectedWorkspaceComponent
     if (viewOrChannelChanged && nextView !== this.activeView) {
       this.activeUserViewID = null;
     }
+    // Deep-linking to an explicit thread outside the currently active custom User View must
+    // release the custom view filter so FetchThreadByID can load and reveal the target thread.
+    if (
+      state.SelectedThreadID &&
+      this.activeUserViewID &&
+      !this.WorkspaceData.Threads.some((t) => UUIDsEqual(t.ID, state.SelectedThreadID))
+    ) {
+      this.activeUserViewID = null;
+    }
     this.activeView = nextView;
     this.activeChannelID = nextChannel;
     if (state.SelectedThreadID !== undefined) {
