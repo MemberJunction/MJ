@@ -226,7 +226,7 @@ function canUserAccessInboxAccountRow(
   if (account.AccountScope === 'Personal') {
     return false;
   }
-  if (user.Type === 'Owner') {
+  if (user.IsOwner) {
     return true;
   }
   const policy = parsePolicyJson(account.SyncPolicyJSON);

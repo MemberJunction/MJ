@@ -776,7 +776,7 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
       totalUsers: this.Users.length,
       activeUsers: this.Users.filter(u => u.IsActive).length,
       inactiveUsers: this.Users.filter(u => !u.IsActive).length,
-      adminUsers: this.Users.filter(u => u.Type === 'Owner').length  // Using Owner as admin type
+      adminUsers: this.Users.filter(u => (u.Type ?? '').trim().toLowerCase() === 'owner').length  // Using Owner as admin type
     };
   }
   

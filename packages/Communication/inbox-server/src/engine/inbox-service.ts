@@ -39,6 +39,7 @@ import {
   RenderInboxMarkdownToSafeHtml,
   UNSUPPORTED_REACTION_CAPABILITIES,
   ValidateReactionAgainstCapabilities,
+  ValidateSafeHttpsUrl,
   type InboxChannelType,
   type InboxReactionCapabilities,
 } from '@memberjunction/inbox-core';
@@ -108,9 +109,11 @@ import {
   BaseInboxChannelProvider,
   BuildCanonicalReplyAudience,
   ClassifyProviderFailureKind,
+  BeginLocalReadStatePush,
   ClassifyRecipientsServerSide,
   ComputeMergedSourceTags,
   DeriveSourceChannelKind,
+  EndLocalReadStatePush,
   InboxAudienceMismatchError,
   InboxChannelError,
   InboxChannelRegistry,
@@ -126,6 +129,7 @@ import {
   type ProviderActionDescriptor,
   type ProviderActionSemanticAlias,
   type InboxAttachmentContentResult,
+  type PersistedInboxAttachmentMetadata,
   type InboxCalendarRsvpResponse,
   type InboxChannelProviderContext,
   type InboxComposeTarget,
@@ -902,6 +906,14 @@ export interface InboxThreadSummary {
   ThreadID: string;
   SenderName: string;
   SenderAddress: string;
+  /** Direction of the latest non-draft message driving `Snippet` (`'Inbound' | 'Outbound'`). */
+  LastMessageDirection?: MJInboxMessageEntity['Direction'];
+  /** Sender display name of the latest non-draft message driving `Snippet`. */
+  LastMessageSenderName?: string;
+  /** Sender address/UPN of the latest non-draft message driving `Snippet`. */
+  LastMessageSenderAddress?: string;
+  /** Whether the latest committed message was sent by the signed-in user (aware of `Org Shared` accounts). */
+  LastMessageIsCurrentUser?: boolean;
   Participants: InboxRecipient[];
   HasSentMessage: boolean;
   MessagesPerHour: number;
@@ -1777,7 +1789,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
       return await driver.GetAttachmentContent(
         this.buildChannelContext(provider, user, channelType, account, resolvedPolicy.EffectivePolicy.InternalDomains),
-        { ProviderMessageID: msg.ProviderMessageID, AttachmentID: matched.AttachmentKey },
+        {
+          ProviderMessageID: msg.ProviderMessageID,
+          AttachmentID: matched.AttachmentKey,
+          Attachment: matched.Metadata,
+          MetadataJSON: msg.MetadataJSON ?? null,
+        },
       );
     } catch (err) {
       return {
@@ -1789,12 +1806,24 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
   private parsePersistedAttachments(
     rawJson: string | null | undefined,
-  ): Array<{ AttachmentKey: string; FileName: string; ContentType: string; SizeBytes: number }> {
+  ): Array<{
+    AttachmentKey: string;
+    FileName: string;
+    ContentType: string;
+    SizeBytes: number;
+    Metadata: PersistedInboxAttachmentMetadata;
+  }> {
     if (!rawJson || !rawJson.trim()) return [];
     try {
       const parsed: unknown = JSON.parse(rawJson);
       if (!Array.isArray(parsed)) return [];
-      const out: Array<{ AttachmentKey: string; FileName: string; ContentType: string; SizeBytes: number }> = [];
+      const out: Array<{
+        AttachmentKey: string;
+        FileName: string;
+        ContentType: string;
+        SizeBytes: number;
+        Metadata: PersistedInboxAttachmentMetadata;
+      }> = [];
       for (const item of parsed) {
         if (!item || typeof item !== 'object') continue;
         const rec = item as Record<string, unknown>;
@@ -1808,21 +1837,54 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
                 ? rec['name']
                 : '';
         if (!key || !name) continue;
+        const contentType =
+          typeof rec['ContentType'] === 'string'
+            ? rec['ContentType']
+            : typeof rec['contentType'] === 'string'
+              ? rec['contentType']
+              : 'application/octet-stream';
+        const sizeBytes =
+          typeof rec['SizeBytes'] === 'number'
+            ? rec['SizeBytes']
+            : typeof rec['size'] === 'number'
+              ? rec['size']
+              : 0;
+        const rawExternalUrl =
+          typeof rec['ExternalUrl'] === 'string'
+            ? rec['ExternalUrl']
+            : typeof rec['contentUrl'] === 'string'
+              ? rec['contentUrl']
+              : undefined;
+        const safeExternalUrl = ValidateSafeHttpsUrl(rawExternalUrl);
+        const safeThumbnailUrl = ValidateSafeHttpsUrl(
+          typeof rec['ThumbnailUrl'] === 'string' ? rec['ThumbnailUrl'] : rec['thumbnailUrl'],
+        );
+        const rawKind = rec['AttachmentKind'];
+        const attachmentKind: PersistedInboxAttachmentMetadata['AttachmentKind'] =
+          rawKind === 'File' || rawKind === 'Reference' || rawKind === 'HostedImage' || rawKind === 'Card'
+            ? rawKind
+            : undefined;
+        const sourceLabel =
+          typeof rec['SourceLabel'] === 'string' && rec['SourceLabel'].trim()
+            ? rec['SourceLabel'].trim()
+            : undefined;
+        const metadata: PersistedInboxAttachmentMetadata = {
+          ID: key,
+          FileName: name,
+          ContentType: contentType,
+          SizeBytes: sizeBytes,
+          ...(typeof rec['IsInline'] === 'boolean' ? { IsInline: rec['IsInline'] } : {}),
+          ...(safeExternalUrl ? { ExternalUrl: safeExternalUrl } : {}),
+          ...(safeThumbnailUrl ? { ThumbnailUrl: safeThumbnailUrl } : {}),
+          ...(attachmentKind ? { AttachmentKind: attachmentKind } : {}),
+          ...(sourceLabel ? { SourceLabel: sourceLabel } : {}),
+        };
         out.push({
           AttachmentKey: key,
           FileName: name,
-          ContentType:
-            typeof rec['ContentType'] === 'string'
-              ? rec['ContentType']
-              : typeof rec['contentType'] === 'string'
-                ? rec['contentType']
-                : 'application/octet-stream',
-          SizeBytes:
-            typeof rec['SizeBytes'] === 'number'
-              ? rec['SizeBytes']
-              : typeof rec['size'] === 'number'
-                ? rec['size']
-                : 0,
+          ContentType: contentType,
+          SizeBytes: sizeBytes,
+          Metadata: metadata,
         });
       }
       return out;
@@ -13430,26 +13492,123 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     };
 
     const isNonOwner = isSharedNonOwnerThread(thread, user.ID, IsSharedGrant);
-    let writeOutcome: { Success: boolean; ErrorMessage?: string };
-    if (isNonOwner || IsSharedGrant) {
-      writeOutcome = await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
-    } else {
-      applyPatch(thread);
-      writeOutcome = (await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))
-        ? { Success: true }
-        : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to update thread.' };
-    }
+    const localReadPushToken = patch.IsRead !== undefined ? BeginLocalReadStatePush(thread.ID) : null;
+    try {
+      let writeOutcome: { Success: boolean; ErrorMessage?: string };
+      if (isNonOwner || IsSharedGrant) {
+        writeOutcome = await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
+      } else {
+        applyPatch(thread);
+        writeOutcome = (await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))
+          ? { Success: true }
+          : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to update thread.' };
+      }
 
-    if (writeOutcome.Success) {
-      await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
-        IsRead: patch.IsRead,
-        Status: patch.Status,
-        IsArchived: patch.IsArchived,
-        IsStarred: patch.IsStarred,
-        SnoozedUntil: normalizedSnoozedUntil,
-      });
+      if (writeOutcome.Success) {
+        if (patch.IsRead !== undefined) {
+          await this.syncThreadMessagesReadState(provider, user, thread.ID, IsSharedGrant, patch.IsRead);
+        }
+        await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
+          IsRead: patch.IsRead,
+          Status: patch.Status,
+          IsArchived: patch.IsArchived,
+          IsStarred: patch.IsStarred,
+          SnoozedUntil: normalizedSnoozedUntil,
+        });
+      }
+      return writeOutcome;
+    } finally {
+      if (localReadPushToken !== null) {
+        EndLocalReadStatePush(thread.ID, localReadPushToken);
+      }
     }
-    return writeOutcome;
+  }
+
+  /**
+   * Keep `MJ: Inbox Messages.IsRead` aligned with local thread-level `MarkRead` / `MarkUnread`
+   * actions so subsequent sync read-state recalculations never resurrect stale unread counts.
+   */
+  private async syncThreadMessagesReadState(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+    isSharedGrant: boolean,
+    isRead: boolean,
+  ): Promise<void> {
+    try {
+      const writeUser = isSharedGrant
+        ? await WellKnownUserSource.Instance.GetSystemUserOr(provider, user)
+        : user;
+      const rv = RunView.FromMetadataProvider(provider);
+      const msgsRes = await rv.RunView<MJInboxMessageEntity>(
+        {
+          EntityName: 'MJ: Inbox Messages',
+          ExtraFilter: `ThreadID = '${EscapeSQLString(threadId)}'`,
+          IgnoreMaxRows: true,
+          BypassCache: true,
+          ResultType: 'entity_object',
+        },
+        writeUser,
+      );
+      if (!msgsRes.Success || msgsRes.Results.length === 0) {
+        return;
+      }
+      const eligible = msgsRes.Results.filter(
+        (m) => !m.IsDraft && m.OutboxState !== 'Cancelled' && m.OutboxState !== 'Failed',
+      );
+      if (eligible.length === 0) {
+        return;
+      }
+
+      if (isRead) {
+        for (const msg of eligible) {
+          if (msg.IsRead) continue;
+          msg.IsRead = true;
+          const saved = await RunInInboxServerWriteScope(
+            writeUser.ID,
+            ['MJ: Inbox Messages'],
+            () => msg.Save(),
+          );
+          if (!saved) {
+            LogError(
+              `InboxService.syncThreadMessagesReadState failed to mark message '${msg.ID}' read: ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+          }
+        }
+        return;
+      }
+
+      // MarkUnread: ensure at least the latest inbound (or latest non-draft) message is marked unread.
+      const hasUnread = eligible.some((m) => m.Direction !== 'Outbound' && !m.IsRead);
+      if (hasUnread) {
+        return;
+      }
+      const sortNewestFirst = (a: MJInboxMessageEntity, b: MJInboxMessageEntity): number => {
+        const ta = a.ReceivedAt ? new Date(a.ReceivedAt).getTime() : a.SentAt ? new Date(a.SentAt).getTime() : 0;
+        const tb = b.ReceivedAt ? new Date(b.ReceivedAt).getTime() : b.SentAt ? new Date(b.SentAt).getTime() : 0;
+        return tb - ta;
+      };
+      const inbound = eligible.filter((m) => m.Direction !== 'Outbound').sort(sortNewestFirst);
+      const target = inbound[0] ?? [...eligible].sort(sortNewestFirst)[0];
+      if (!target) {
+        return;
+      }
+      target.IsRead = false;
+      const saved = await RunInInboxServerWriteScope(
+        writeUser.ID,
+        ['MJ: Inbox Messages'],
+        () => target.Save(),
+      );
+      if (!saved) {
+        LogError(
+          `InboxService.syncThreadMessagesReadState failed to mark message '${target.ID}' unread: ${target.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+        );
+      }
+    } catch (err) {
+      LogError(
+        `InboxService.syncThreadMessagesReadState warning for thread '${threadId}' (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /**
@@ -13515,6 +13674,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ChannelType: channelType,
       });
       const readCursorTimestamp = computeSyncedThreadCursorTimestamp(syncedMessages, sourceKind);
+      const unreadCursorTimestamp =
+        sourceKind === 'Teams' ? computeTeamsUnreadCursorTimestamp(syncedMessages) : null;
       const channelCtx = this.buildChannelContext(provider, user, channelType, account);
 
       for (const act of actions) {
@@ -13524,7 +13685,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           ProviderMessageIDs: providerMsgIds,
           SourceChannelKind: sourceKind,
           SnoozedUntil: act.SnoozedUntil,
-          CursorTimestamp: act.Action === 'MarkRead' ? readCursorTimestamp : undefined,
+          CursorTimestamp:
+            act.Action === 'MarkRead'
+              ? readCursorTimestamp
+              : act.Action === 'MarkUnread'
+                ? unreadCursorTimestamp
+                : undefined,
         });
       }
     } catch (err) {
@@ -17029,6 +17195,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       | 'SourceChannelKind'
       | 'SenderName'
       | 'SenderAddress'
+      | 'SendAuthorizedByUserID'
       | 'RecipientsJSON'
       | 'MetadataJSON'
       | 'BodyPlainText'
@@ -17046,6 +17213,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       'SourceChannelKind',
       'SenderName',
       'SenderAddress',
+      'SendAuthorizedByUserID',
       'RecipientsJSON',
       'MetadataJSON',
       ...(canReadBody ? (['BodyPlainText'] as const) : []),
@@ -17129,6 +17297,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       );
       const latestInbound = [...eligibleMsgs].reverse().find((m) => m.Direction === 'Inbound');
       const latestAny = eligibleMsgs[eligibleMsgs.length - 1] ?? nonDrafts[nonDrafts.length - 1] ?? msgs[msgs.length - 1];
+      const latestCommitted = eligibleMsgs[eligibleMsgs.length - 1] ?? latestInbound ?? latestAny;
       const primary = latestInbound ?? latestAny;
 
       const participantsMap = new Map<string, InboxRecipient>();
@@ -17195,6 +17364,29 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             }
           : null,
       });
+      const isOrgShared = sharedSet.Has(thread.AccountID) || provenance?.AccountScope === 'Org Shared';
+      const selfAddressesLower = new Set<string>();
+      if (!isOrgShared && provenance?.AccountAddress) {
+        selfAddressesLower.add(provenance.AccountAddress.toLowerCase());
+      }
+      if (user.Email?.trim()) selfAddressesLower.add(user.Email.trim().toLowerCase());
+      const latestSenderAddr = (latestCommitted?.SenderAddress ?? '').trim();
+      const latestSenderMatchesSelf =
+        latestSenderAddr.length > 0 && selfAddressesLower.has(latestSenderAddr.toLowerCase());
+      const latestDirection: MJInboxMessageEntity['Direction'] | undefined = latestCommitted
+        ? latestCommitted.Direction === 'Outbound' || latestSenderMatchesSelf
+          ? 'Outbound'
+          : latestCommitted.Direction
+        : undefined;
+      const latestIsCurrentUser: boolean | undefined = latestCommitted
+        ? isOrgShared
+          ? latestDirection === 'Outbound' &&
+            (Boolean(latestCommitted.SendAuthorizedByUserID && UUIDsEqual(latestCommitted.SendAuthorizedByUserID, user.ID)) ||
+              (Boolean(user.Email?.trim()) && latestSenderAddr.toLowerCase() === user.Email.trim().toLowerCase()))
+          : latestDirection === 'Outbound'
+        : undefined;
+      const latestSenderName =
+        (latestCommitted?.SenderName ?? '').trim() || latestSenderAddr || undefined;
       const reactionCapabilities = provenance
         ? this.ResolveReactionCapabilitiesForDriver(provenance.ChannelDriverClass, sourceChannelKind)
         : { ...UNSUPPORTED_REACTION_CAPABILITIES };
@@ -17202,6 +17394,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ThreadID: thread.ID,
         SenderName: (primary?.SenderName ?? '').trim() || (primary?.SenderAddress ?? '').trim(),
         SenderAddress: (primary?.SenderAddress ?? '').trim(),
+        ...(latestDirection ? { LastMessageDirection: latestDirection } : {}),
+        ...(latestSenderName ? { LastMessageSenderName: latestSenderName } : {}),
+        ...(latestSenderAddr ? { LastMessageSenderAddress: latestSenderAddr } : {}),
+        ...(latestIsCurrentUser !== undefined ? { LastMessageIsCurrentUser: latestIsCurrentUser } : {}),
         Participants: [...participantsMap.values()],
         HasSentMessage: hasSent,
         MessagesPerHour: recentCount,
@@ -17234,6 +17430,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ChannelDriverClass: string;
       ChannelCategory: MJInboxChannelTypeEntity['Category'];
       ChannelShape: 'Mail' | 'Conversation' | 'Ticket';
+      AccountAddress: string;
+      AccountScope: MJInboxAccountEntity['AccountScope'];
     }>
   > {
     const out = new UUIDMap<{
@@ -17242,6 +17440,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ChannelDriverClass: string;
       ChannelCategory: MJInboxChannelTypeEntity['Category'];
       ChannelShape: 'Mail' | 'Conversation' | 'Ticket';
+      AccountAddress: string;
+      AccountScope: MJInboxAccountEntity['AccountScope'];
     }>();
     const ownAccountIds = new UUIDSet();
     const sharedAccountIds = new UUIDSet();
@@ -17254,7 +17454,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
     }
 
-    type AccountProvenanceRow = Pick<MJInboxAccountEntity, 'ID' | 'ChannelTypeID' | 'ChannelType'>;
+    type AccountProvenanceRow = Pick<
+      MJInboxAccountEntity,
+      'ID' | 'ChannelTypeID' | 'ChannelType' | 'AddressOrHandle' | 'AccountScope'
+    >;
     type ChannelProvenanceRow = Pick<
       MJInboxChannelTypeEntity,
       'ID' | 'Name' | 'DisplayName' | 'DriverClass' | 'Category' | 'CapabilitiesJSON'
@@ -17267,7 +17470,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const res = await rv.RunView<AccountProvenanceRow>(
         {
           EntityName: 'MJ: Inbox Accounts',
-          Fields: ['ID', 'ChannelTypeID', 'ChannelType'],
+          Fields: ['ID', 'ChannelTypeID', 'ChannelType', 'AddressOrHandle', 'AccountScope'],
           ExtraFilter: `ID IN (${ownIds})`,
           ResultType: 'simple',
         },
@@ -17281,7 +17484,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const res = await rv.RunView<AccountProvenanceRow>(
         {
           EntityName: 'MJ: Inbox Accounts',
-          Fields: ['ID', 'ChannelTypeID', 'ChannelType'],
+          Fields: ['ID', 'ChannelTypeID', 'ChannelType', 'AddressOrHandle', 'AccountScope'],
           ExtraFilter: `ID IN (${sharedIds})`,
           ResultType: 'simple',
         },
@@ -17326,6 +17529,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ChannelDriverClass: (ch?.DriverClass || '').trim(),
         ChannelCategory: ch?.Category ?? 'Custom',
         ChannelShape: shape,
+        AccountAddress: (acct.AddressOrHandle ?? '').trim(),
+        AccountScope: acct.AccountScope ?? 'Personal',
       });
     }
     return out;
@@ -19318,6 +19523,31 @@ function computeSyncedThreadCursorTimestamp(
   return null;
 }
 
+const TEAMS_UNREAD_CURSOR_STEP_MS = 1000; // 1 second before latest message so Graph markChatUnreadForUser leaves it strictly unread
+
+function computeTeamsUnreadCursorTimestamp(
+  syncedMessages: ReadonlyArray<Pick<MJInboxMessageEntity, 'Direction' | 'ReceivedAt' | 'SentAt'>>,
+): string | null {
+  if (syncedMessages.length === 0) {
+    return null;
+  }
+  const inbound = syncedMessages.filter((m) => m.Direction !== 'Outbound');
+  const pool = inbound.length > 0 ? inbound : syncedMessages;
+  let latestMs: number | null = null;
+  for (const msg of pool) {
+    const rawTime = msg.ReceivedAt ?? msg.SentAt;
+    if (!rawTime) continue;
+    const ms = new Date(rawTime).getTime();
+    if (Number.isFinite(ms) && (latestMs === null || ms > latestMs)) {
+      latestMs = ms;
+    }
+  }
+  if (latestMs === null) {
+    return null;
+  }
+  return new Date(Math.max(0, latestMs - TEAMS_UNREAD_CURSOR_STEP_MS)).toISOString();
+}
+
 function parseJsonObject(raw: string | null | undefined): Record<string, unknown> {
   if (!raw || !raw.trim()) return {};
   try {
@@ -20325,6 +20555,8 @@ function applyDispatchFieldsToThread(
     target.Snippet = fields.Snippet;
     target.IsExternalAudience = fields.HasExternal;
     target.LastMessageAt = fields.SentAt;
+    target.IsRead = true;
+    target.UnreadCount = 0;
     return;
   }
   if (fields.HasExternal && !target.IsExternalAudience) {
@@ -20333,6 +20565,8 @@ function applyDispatchFieldsToThread(
   if (shouldAdvanceLastMessageAt(target.LastMessageAt, fields.SentAt)) {
     target.LastMessageAt = fields.SentAt;
     target.Snippet = fields.Snippet;
+    target.IsRead = true;
+    target.UnreadCount = 0;
   }
 }
 

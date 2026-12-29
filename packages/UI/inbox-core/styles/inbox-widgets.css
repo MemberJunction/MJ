@@ -3,6 +3,7 @@
 
 @layer inbox {
   .mj-inbox-root {
+    --mj-inbox-font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, 'Helvetica Neue', Arial, sans-serif;
     display: flex;
     flex-direction: column;
     width: 100%;
@@ -11,8 +12,12 @@
     background: var(--mj-inbox-bg-surface);
     color: var(--mj-inbox-text-primary);
     font-family: var(--mj-inbox-font-sans);
-    font-size: 13.5px;
+    font-size: 0.875rem;
     line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    font-feature-settings: normal;
     overflow: hidden;
     position: relative;
   }
@@ -156,6 +161,7 @@
     color: var(--mj-inbox-accent-on);
     font-size: 12.5px;
     font-weight: 600;
+    text-decoration: none;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -165,6 +171,11 @@
 
   .mj-inbox-btn-primary:hover:not(:disabled) {
     background: var(--mj-inbox-accent-hover);
+  }
+
+  .mj-inbox-btn-primary:focus-visible {
+    outline: 2px solid var(--mj-inbox-accent);
+    outline-offset: 2px;
   }
 
   .mj-inbox-btn-primary:disabled {
@@ -181,6 +192,7 @@
     color: var(--mj-inbox-text-primary);
     font-size: 12.5px;
     font-weight: 500;
+    text-decoration: none;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -190,6 +202,11 @@
 
   .mj-inbox-btn-secondary:hover:not(:disabled) {
     background: var(--mj-inbox-bg-hover);
+  }
+
+  .mj-inbox-btn-secondary:focus-visible {
+    outline: 2px solid var(--mj-inbox-accent);
+    outline-offset: 2px;
   }
 
   .mj-inbox-btn-secondary:disabled {
@@ -206,11 +223,17 @@
     color: var(--mj-inbox-text-secondary);
     font-size: 12px;
     font-weight: 500;
+    text-decoration: none;
     display: inline-flex;
     align-items: center;
     gap: 6px;
     white-space: nowrap;
     transition: background var(--mj-inbox-transition-ms) ease, color var(--mj-inbox-transition-ms) ease, border-color var(--mj-inbox-transition-ms) ease;
+  }
+
+  .mj-inbox-btn-subtle:focus-visible {
+    outline: 2px solid var(--mj-inbox-accent);
+    outline-offset: 2px;
   }
 
   .mj-inbox-btn-subtle:hover:not(:disabled) {
@@ -560,15 +583,17 @@
   }
 
   .mj-inbox-stream-title {
-    font-size: 13.5px;
+    font-size: 1rem;
     font-weight: 600;
-    letter-spacing: -0.01em;
+    letter-spacing: -0.015em;
+    line-height: 1.3;
     margin: 0;
     white-space: nowrap;
   }
 
   .mj-inbox-stream-count {
-    font-size: 11.5px;
+    font-size: 0.8125rem;
+    font-weight: 500;
     font-variant-numeric: tabular-nums;
     color: var(--mj-inbox-text-muted);
     flex-shrink: 0;
@@ -730,6 +755,10 @@
     color: var(--mj-inbox-text-secondary);
   }
 
+  .mj-inbox-snippet-speaker[data-self='true'] {
+    color: var(--mj-inbox-text-primary);
+  }
+
   .mj-inbox-thread-time {
     font-size: 11px;
     font-variant-numeric: tabular-nums;
@@ -857,12 +886,12 @@
 
   .mj-inbox-reader-subject {
     margin: 0;
-    font-size: 18px;
+    font-size: 1.0625rem;
     overflow-wrap: anywhere;
     font-weight: 600;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.015em;
     color: var(--mj-inbox-text-primary);
-    line-height: 1.35;
+    line-height: 1.3;
   }
 
   .mj-inbox-reader-actions {
@@ -1524,22 +1553,31 @@
   .mj-inbox-attachment-chip {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 10px;
     max-width: 100%;
-    padding: 6px 10px;
+    padding: 8px 11px;
     border-radius: var(--mj-inbox-radius-md);
     border: 1px solid var(--mj-inbox-border-hairline);
     background: var(--mj-inbox-bg-rail);
     color: var(--mj-inbox-text-primary);
     font-size: 12px;
     font-weight: 500;
-    transition: background var(--mj-inbox-transition-ms) ease, border-color var(--mj-inbox-transition-ms) ease, color var(--mj-inbox-transition-ms) ease;
+    text-align: left;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background var(--mj-inbox-transition-ms) ease, border-color var(--mj-inbox-transition-ms) ease, color var(--mj-inbox-transition-ms) ease, box-shadow var(--mj-inbox-transition-ms) ease;
   }
 
   .mj-inbox-attachment-chip:hover:not(:disabled) {
     background: var(--mj-inbox-bg-hover);
     border-color: var(--mj-inbox-accent-border);
-    color: var(--mj-inbox-accent);
+    color: var(--mj-inbox-text-primary);
+    box-shadow: var(--mj-inbox-shadow-sm);
+  }
+
+  .mj-inbox-attachment-chip:focus-visible {
+    outline: 2px solid var(--mj-inbox-border-focus);
+    outline-offset: 2px;
   }
 
   .mj-inbox-attachment-chip:disabled {
@@ -1547,17 +1585,93 @@
     cursor: default;
   }
 
+  .mj-inbox-attachment-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 34px;
+    height: 26px;
+    padding: 0 6px;
+    border-radius: var(--mj-inbox-radius-sm);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    flex-shrink: 0;
+    border: 1px solid var(--mj-inbox-border-hairline);
+    background: var(--mj-inbox-bg-subtle);
+    color: var(--mj-inbox-text-secondary);
+  }
+
+  .mj-inbox-attachment-badge[data-file-tone='pdf'] {
+    background: var(--mj-inbox-danger-soft);
+    border-color: var(--mj-inbox-danger-border);
+    color: var(--mj-inbox-danger);
+  }
+
+  .mj-inbox-attachment-badge[data-file-tone='doc'] {
+    background: var(--mj-inbox-info-soft);
+    border-color: var(--mj-inbox-info-border);
+    color: var(--mj-inbox-info);
+  }
+
+  .mj-inbox-attachment-badge[data-file-tone='xls'] {
+    background: var(--mj-inbox-success-soft);
+    border-color: var(--mj-inbox-success-border);
+    color: var(--mj-inbox-success);
+  }
+
+  .mj-inbox-attachment-badge[data-file-tone='ppt'] {
+    background: var(--mj-inbox-warning-soft);
+    border-color: var(--mj-inbox-warning-border);
+    color: var(--mj-inbox-warning);
+  }
+
+  .mj-inbox-attachment-badge[data-file-tone='img'] {
+    background: var(--mj-inbox-agent-soft);
+    border-color: var(--mj-inbox-agent-border);
+    color: var(--mj-inbox-agent);
+  }
+
+  .mj-inbox-attachment-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 1px;
+  }
+
   .mj-inbox-attachment-name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     max-width: 240px;
+    color: var(--mj-inbox-text-primary);
+    font-weight: 500;
+    line-height: 1.3;
   }
 
   .mj-inbox-attachment-meta {
     font-size: 11px;
     color: var(--mj-inbox-text-muted);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.25;
+  }
+
+  .mj-inbox-attachment-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 2px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--mj-inbox-accent);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .mj-inbox-attachment-action-label {
+    font-size: 11px;
   }
 
   /* =========================================================================
@@ -4933,4 +5047,222 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ============================================================================
+   Unlayered Native UI & Reading Typography Shield
+   Protects .mj-inbox-root from unlayered host display typography (e.g. Explorer
+   global h1/h2 font-weight: 200 / 300 geometric fonts, p/a font-size: 1rem).
+   100% semantic --mj-* tokens — Light & Dark safe, zero hardcoded colors.
+   ============================================================================ */
+
+.mj-inbox-root {
+  --mj-inbox-font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, 'Helvetica Neue', Arial, sans-serif;
+  font-family: var(--mj-inbox-font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-feature-settings: normal;
+}
+
+.mj-inbox-root :is(h1, h2, h3, h4, h5, h6) {
+  font-family: var(--mj-inbox-font-sans);
+  font-feature-settings: normal;
+}
+
+.mj-inbox-root .mj-inbox-stream-title {
+  font-family: var(--mj-inbox-font-sans);
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+  margin: 0;
+}
+
+.mj-inbox-root .mj-inbox-stream-count {
+  font-family: var(--mj-inbox-font-sans);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.mj-inbox-root .mj-inbox-reader-subject {
+  font-family: var(--mj-inbox-font-sans);
+  font-size: 1.0625rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+  margin: 0;
+}
+
+.mj-inbox-root .mj-inbox-detail[data-thread-mode='chat'] .mj-inbox-reader-subject {
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.28;
+}
+
+.mj-inbox-root .mj-inbox-onboarding-title {
+  font-size: 1.125rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+}
+
+.mj-inbox-root :is(.mj-inbox-modal-title, .mj-inbox-att-preview-title) {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  margin: 0;
+}
+
+.mj-inbox-root :is(.mj-inbox-records-heading h3, .mj-inbox-views-section-head h3, .mj-inbox-settings-section-title) {
+  font-size: 0.875rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+  margin: 0;
+}
+
+.mj-inbox-root :is(.mj-inbox-suggested-actions-title, .mj-inbox-views-editor h4) {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  line-height: 1.35;
+  margin: 0;
+}
+
+.mj-inbox-root :is(.mj-inbox-msg-body, .mj-inbox-chat-body) :is(h1, h2, h3, h4, h5, h6) {
+  font-family: var(--mj-inbox-font-sans);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.mj-inbox-root :is(.mj-inbox-msg-body, .mj-inbox-chat-body) h1 {
+  font-size: 1.25rem;
+}
+
+.mj-inbox-root :is(.mj-inbox-msg-body, .mj-inbox-chat-body) h2 {
+  font-size: 1.125rem;
+}
+
+.mj-inbox-root :is(.mj-inbox-msg-body, .mj-inbox-chat-body) h3 {
+  font-size: 1rem;
+}
+
+.mj-inbox-root :is(.mj-inbox-msg-body, .mj-inbox-chat-body) :is(h4, h5, h6) {
+  font-size: 0.9375rem;
+}
+
+.mj-inbox-root .mj-he {
+  font-family: var(--mj-inbox-font-sans);
+}
+
+.mj-inbox-root :is(.mj-inbox-chat-bubble, .mj-inbox-chat-body, .mj-inbox-chat-body p) {
+  font-family: var(--mj-inbox-font-sans);
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.48;
+}
+
+.mj-inbox-root :is(.mj-inbox-msg-body, .mj-inbox-msg-body p) {
+  font-family: var(--mj-inbox-font-sans);
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.55;
+}
+
+.mj-inbox-root :is(.mj-inbox-chat-link, .mj-inbox-plain-link, .mj-inbox-msg-body a, .mj-inbox-chat-body a) {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.mj-inbox-root :is(.mj-inbox-thread-time, .mj-inbox-chat-time, .mj-inbox-chat-grouped-time) {
+  font-size: 0.71875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.mj-inbox-root .mj-inbox-thread-snippet {
+  font-family: var(--mj-inbox-font-sans);
+  font-size: 0.78125rem;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+/* ============================================================================
+   Unlayered Expanded Composer Full-Height Flex Fill (Chat & Email)
+   Overrides unlayered html-editor.css .mj-he-host/.mj-he-surface sizing so the
+   expanded composer fills 100% height with actions docked in a bottom footer.
+   ============================================================================ */
+
+.mj-inbox-reader-pane[data-composer-expanded='true'] .mj-inbox-reply-dock {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  height: 100%;
+  overflow: hidden;
+  padding-top: 14px;
+}
+
+.mj-inbox-reader-pane[data-composer-expanded='true'] .mj-inbox-composer-card {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+}
+
+.mj-inbox-reader-pane[data-composer-expanded='true'] .mj-inbox-chat-composer-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 0;
+  padding: 0;
+}
+
+.mj-inbox-reader-pane[data-composer-expanded='true'] :is(
+  .mj-inbox-composer-editor-slot,
+  .mj-inbox-chat-editor-slot,
+  .mj-inbox-rich-editor,
+  .mj-inbox-rich-editor .mj-he-host,
+  .mj-inbox-rich-editor .mj-he
+) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.mj-inbox-reader-pane[data-composer-expanded='true'] .mj-inbox-rich-editor .mj-he-surface {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+}
+
+.mj-inbox-reader-pane[data-composer-expanded='true'] .mj-inbox-textarea {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  resize: none;
+  overflow-y: auto;
+}
+
+.mj-inbox-reader-pane[data-composer-expanded='true'] .mj-inbox-chat-composer-actions {
+  flex-shrink: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--mj-inbox-border-hairline);
+  background: var(--mj-inbox-bg-surface);
+}
+
+.mj-inbox-reader-pane[data-composer-expanded='true'] .mj-inbox-composer-footer {
+  flex-shrink: 0;
 }

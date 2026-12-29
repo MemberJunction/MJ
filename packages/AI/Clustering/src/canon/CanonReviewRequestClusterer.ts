@@ -484,7 +484,7 @@ async function assembleReadableQueueItems(
 
     const readableCache = new UUIDMap<boolean>();
     const approvableCache = new UUIDMap<boolean>();
-    const isOwner = (viewerUser.Type ?? '').toLowerCase() === 'owner';
+    const isOwner = viewerUser.IsOwner;
     const [globalGraphApproveCheck] = EvaluateAuthorizationChecks(['Graph: Approve Edges'], viewerUser, provider.Authorizations ?? []);
     const isGlobalGraphApprover = isOwner || Boolean(globalGraphApproveCheck && !globalGraphApproveCheck.Unknown && globalGraphApproveCheck.Allowed);
     const items: CanonReviewQueueItem[] = [];
