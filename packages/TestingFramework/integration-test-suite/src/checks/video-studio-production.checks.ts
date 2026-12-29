@@ -71,6 +71,7 @@ import {
 import { ResolvePromptRunIdsForAgentRuns, UserTurn } from './agent-live-shared';
 import { CollectRunTree, DeepDeleteRunTrees, DeleteMatching } from './_it-live-agent-harness';
 import {
+    DeleteTrackedFixtureFiles,
     UseFakeRenderDriver,
     RegisterFakeVideoGenerator,
     RegisterFakeTextToSpeech,
@@ -761,6 +762,26 @@ export const VideoStudioProductionChecks: NamedCheck[] = [
             f.VideoGen.Driver.ResetSubmits();
             f.Tts.Driver.CallCount = 0;
 
+            // Clear cached narration stems created by VSP1/VSP2 in this fixture's memory storage
+            // provider so VSP3 exercises a fresh cold TTS synthesis run (FakeTextToSpeech CallCount >= 1).
+            const stemProviderId = f.Storage.Provider?.ID?.trim();
+            if (stemProviderId) {
+                const stemRv = RunView.FromMetadataProvider(ctx.Provider);
+                const stemRes = await stemRv.RunView<{ ID: string }>(
+                    {
+                        EntityName: 'MJ: Files',
+                        ExtraFilter: `ProviderID='${EscapeSQLString(stemProviderId)}' AND Name LIKE 'narration-stem-%'`,
+                        Fields: ['ID'],
+                        ResultType: 'simple',
+                    },
+                    ctx.User,
+                );
+                const stemIds = (stemRes.Results ?? []).map((r) => r.ID).filter(Boolean);
+                if (stemIds.length > 0) {
+                    await DeleteTrackedFixtureFiles(ctx, stemIds);
+                }
+            }
+
             armScriptFromFiles(f, [
                 '01-root-to-director.json',
                 '02-director-action.json',
@@ -1296,6 +1317,9 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
             return;
         }
 
+        // Combined Teardown (no ResourceTeardown / SupportsPreserveData): fake drivers, API key
+        // locks, and the active MJITMemoryStorage-* provider & account MUST always be restored
+        // even under noTeardown so they never leak into subsequent bundles.
         f.Llm.Reset();
         f.Llm.SetDefaultOutcome({
             kind: 'fail',
@@ -1309,121 +1333,110 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
 
         const rv = RunView.FromMetadataProvider(ctx.Provider);
 
-        // 1. Collect all agent run IDs in the run trees so we can delete MJ: AI Agent Requests first
-        const allRunIds = new Set<string>();
-        for (const rootId of f.RootRunIDs) {
-            try {
-                for (const id of await CollectRunTree(ctx.Provider, ctx.User, rootId)) {
-                    allRunIds.add(id);
+        try {
+            // 1. Collect all agent run IDs in the run trees so we can delete MJ: AI Agent Requests first
+            const allRunIds = new Set<string>();
+            for (const rootId of f.RootRunIDs) {
+                try {
+                    for (const id of await CollectRunTree(ctx.Provider, ctx.User, rootId)) {
+                        allRunIds.add(id);
+                    }
+                } catch {
+                    allRunIds.add(rootId);
                 }
-            } catch {
-                allRunIds.add(rootId);
             }
-        }
-        if (allRunIds.size > 0) {
-            const quoted = [...allRunIds].map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            await DeleteMatching(
-                ctx.Provider,
-                ctx.User,
-                'MJ: AI Agent Requests',
-                `OriginatingAgentRunID IN (${quoted}) OR ResumingAgentRunID IN (${quoted})`,
-            );
-        }
-
-        // 2. Delete agent run trees (steps -> prompt runs -> runs)
-        await DeepDeleteRunTrees(ctx.Provider, ctx.User, f.RootRunIDs);
-
-        // 3. Delete any extra prompt runs created by Pre-Production (video gen / TTS) or stage agents during the window
-        const uniquePromptRuns = [...new Set(f.ExtraPromptRunIDs)];
-        if (uniquePromptRuns.length > 0) {
-            const quotedPr = uniquePromptRuns.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            await DeleteMatching(ctx.Provider, ctx.User, 'MJ: AI Prompt Runs', `ID IN (${quotedPr})`);
-        }
-        const stageAgentIds = AIEngine.Instance.Agents
-            .filter((a) => VIDEO_STUDIO_STAGE_AGENT_NAMES.includes(a.Name?.trim() ?? ''))
-            .map((a) => `'${EscapeSQLString(a.ID)}'`);
-        if (stageAgentIds.length > 0 && f.SetupStartedAtIso) {
-            await DeleteMatching(
-                ctx.Provider,
-                ctx.User,
-                'MJ: AI Prompt Runs',
-                `AgentID IN (${stageAgentIds.join(',')}) AND __mj_CreatedAt >= '${EscapeSQLString(f.SetupStartedAtIso)}'`,
-            );
-        }
-
-        // 4. Delete artifact version attributes, artifact versions, permissions, and artifacts created in VSP3 / VSP4
-        const versionFilters: string[] = [];
-        if (f.ArtifactVersionIDs.length > 0) {
-            const quotedVers = [...new Set(f.ArtifactVersionIDs)].map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            versionFilters.push(`ID IN (${quotedVers})`);
-        }
-        if (f.ArtifactIDs.length > 0) {
-            const quotedArts = [...new Set(f.ArtifactIDs)].map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            versionFilters.push(`ArtifactID IN (${quotedArts})`);
-        }
-        if (versionFilters.length > 0) {
-            const versionsRes = await rv.RunView<{ ID: string }>({
-                EntityName: 'MJ: Artifact Versions',
-                ExtraFilter: versionFilters.join(' OR '),
-                Fields: ['ID'],
-                ResultType: 'simple',
-                BypassCache: true,
-            }, ctx.User);
-            const allVersionIds = new Set<string>([
-                ...f.ArtifactVersionIDs,
-                ...(versionsRes.Success ? versionsRes.Results.map((r) => r.ID) : []),
-            ]);
-            if (allVersionIds.size > 0) {
-                const quotedAllVers = [...allVersionIds].map((id) => `'${EscapeSQLString(id)}'`).join(',');
+            if (allRunIds.size > 0) {
+                const quoted = [...allRunIds].map((id) => `'${EscapeSQLString(id)}'`).join(',');
                 await DeleteMatching(
                     ctx.Provider,
                     ctx.User,
-                    'MJ: Artifact Version Attributes',
-                    `ArtifactVersionID IN (${quotedAllVers})`,
+                    'MJ: AI Agent Requests',
+                    `OriginatingAgentRunID IN (${quoted}) OR ResumingAgentRunID IN (${quoted})`,
                 );
+            }
+
+            // 2. Delete agent run trees (steps -> prompt runs -> runs)
+            await DeepDeleteRunTrees(ctx.Provider, ctx.User, f.RootRunIDs);
+
+            // 3. Delete any extra prompt runs created by Pre-Production (video gen / TTS) or stage agents during the window
+            const uniquePromptRuns = [...new Set(f.ExtraPromptRunIDs)];
+            if (uniquePromptRuns.length > 0) {
+                const quotedPr = uniquePromptRuns.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+                await DeleteMatching(ctx.Provider, ctx.User, 'MJ: AI Prompt Runs', `ID IN (${quotedPr})`);
+            }
+            const stageAgentIds = AIEngine.Instance.Agents
+                .filter((a) => VIDEO_STUDIO_STAGE_AGENT_NAMES.includes(a.Name?.trim() ?? ''))
+                .map((a) => `'${EscapeSQLString(a.ID)}'`);
+            if (stageAgentIds.length > 0 && f.SetupStartedAtIso) {
                 await DeleteMatching(
                     ctx.Provider,
                     ctx.User,
-                    'MJ: Artifact Versions',
-                    `ID IN (${quotedAllVers})`,
+                    'MJ: AI Prompt Runs',
+                    `AgentID IN (${stageAgentIds.join(',')}) AND __mj_CreatedAt >= '${EscapeSQLString(f.SetupStartedAtIso)}'`,
                 );
             }
-        }
-        for (const artifactId of f.ArtifactIDs) {
-            await DeleteMatching(ctx.Provider, ctx.User, 'MJ: Artifact Versions', `ArtifactID='${EscapeSQLString(artifactId)}'`);
-            await DeleteMatching(ctx.Provider, ctx.User, 'MJ: Artifact Permissions', `ArtifactID='${EscapeSQLString(artifactId)}'`);
-            await DeleteMatching(ctx.Provider, ctx.User, 'MJ: Artifacts', `ID='${EscapeSQLString(artifactId)}'`);
-        }
 
-        // 5. Delete any created MJ: Files rows (by FileIDs or in-memory ProviderKey) before restoring storage
-        const fileFilters: string[] = [];
-        const uniqueFiles = [...new Set(f.FileIDs)];
-        if (uniqueFiles.length > 0) {
-            const quotedFiles = uniqueFiles.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            fileFilters.push(`ID IN (${quotedFiles})`);
-        }
-        const storageKeys = f.Storage?.Driver.Keys ?? [];
-        if (storageKeys.length > 0) {
-            const quotedKeys = storageKeys.map((k) => `'${EscapeSQLString(k)}'`).join(',');
-            fileFilters.push(`ProviderKey IN (${quotedKeys})`);
-        }
-        if (fileFilters.length > 0) {
-            await DeleteMatching(ctx.Provider, ctx.User, 'MJ: Files', fileFilters.join(' OR '));
-        }
+            // 4. Delete artifact version attributes, artifact versions, permissions, and artifacts created in VSP3 / VSP4
+            const versionFilters: string[] = [];
+            if (f.ArtifactVersionIDs.length > 0) {
+                const quotedVers = [...new Set(f.ArtifactVersionIDs)].map((id) => `'${EscapeSQLString(id)}'`).join(',');
+                versionFilters.push(`ID IN (${quotedVers})`);
+            }
+            if (f.ArtifactIDs.length > 0) {
+                const quotedArts = [...new Set(f.ArtifactIDs)].map((id) => `'${EscapeSQLString(id)}'`).join(',');
+                versionFilters.push(`ArtifactID IN (${quotedArts})`);
+            }
+            if (versionFilters.length > 0) {
+                const versionsRes = await rv.RunView<{ ID: string }>({
+                    EntityName: 'MJ: Artifact Versions',
+                    ExtraFilter: versionFilters.join(' OR '),
+                    Fields: ['ID'],
+                    ResultType: 'simple',
+                    BypassCache: true,
+                }, ctx.User);
+                const allVersionIds = new Set<string>([
+                    ...f.ArtifactVersionIDs,
+                    ...(versionsRes.Success ? versionsRes.Results.map((r) => r.ID) : []),
+                ]);
+                if (allVersionIds.size > 0) {
+                    const quotedAllVers = [...allVersionIds].map((id) => `'${EscapeSQLString(id)}'`).join(',');
+                    await DeleteMatching(
+                        ctx.Provider,
+                        ctx.User,
+                        'MJ: Artifact Version Attributes',
+                        `ArtifactVersionID IN (${quotedAllVers})`,
+                    );
+                    await DeleteMatching(
+                        ctx.Provider,
+                        ctx.User,
+                        'MJ: Artifact Versions',
+                        `ID IN (${quotedAllVers})`,
+                    );
+                }
+            }
+            for (const artifactId of f.ArtifactIDs) {
+                await DeleteMatching(ctx.Provider, ctx.User, 'MJ: Artifact Versions', `ArtifactID='${EscapeSQLString(artifactId)}'`);
+                await DeleteMatching(ctx.Provider, ctx.User, 'MJ: Artifact Permissions', `ArtifactID='${EscapeSQLString(artifactId)}'`);
+                await DeleteMatching(ctx.Provider, ctx.User, 'MJ: Artifacts', `ID='${EscapeSQLString(artifactId)}'`);
+            }
 
-        // 6. Delete runtime relationship row if created
-        if (f.RuntimeRelationshipID) {
-            await DeleteMatching(
-                ctx.Provider,
-                ctx.User,
-                'MJ: AI Agent Relationships',
-                `ID='${EscapeSQLString(f.RuntimeRelationshipID)}'`,
-            );
-            await AIEngine.Instance.Config(true, ctx.User).catch(() => undefined);
-            await AIEngineBase.Instance.Config(true, ctx.User).catch(() => undefined);
-        }
+            // 5. Delete any created MJ: Files rows (by FileIDs or fixture-scoped ProviderKey) before restoring storage
+            await DeleteTrackedFixtureFiles(ctx, f.FileIDs, f.Storage);
 
-        // 7. Restore storage (deletes temporary MJ: File Storage Accounts)
-        await f.Storage?.restore();
+            // 6. Delete runtime relationship row if created
+            if (f.RuntimeRelationshipID) {
+                await DeleteMatching(
+                    ctx.Provider,
+                    ctx.User,
+                    'MJ: AI Agent Relationships',
+                    `ID='${EscapeSQLString(f.RuntimeRelationshipID)}'`,
+                );
+                await AIEngine.Instance.Config(true, ctx.User).catch(() => undefined);
+                await AIEngineBase.Instance.Config(true, ctx.User).catch(() => undefined);
+            }
+        } finally {
+            // 7. Restore storage (deletes temporary MJ: File Storage Accounts & unregisters high-priority fixture driver)
+            await f.Storage?.restore();
+        }
     },
 });

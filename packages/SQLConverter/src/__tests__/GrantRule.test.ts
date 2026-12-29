@@ -230,3 +230,80 @@ describe('GrantRule', () => {
     });
   });
 });
+
+describe('GrantRule — guarded grants (issue #5567)', () => {
+  it('converts a principal-guarded sp_executesql GRANT to a pg_roles-guarded DO block', () => {
+    const out = convert(`IF EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'cdp_UI')
+    EXEC sp_executesql N'GRANT SELECT ON [dbo].[vwFoo] TO [cdp_UI]'`);
+    expect(out).toBe([
+      'DO $$',
+      'BEGIN',
+      "    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cdp_UI') THEN",
+      '        GRANT SELECT ON dbo."vwFoo" TO "cdp_UI";',
+      '    END IF;',
+      'END $$;',
+      '',
+    ].join('\n'));
+  });
+
+  it('converts CodeGen\'s OBJECT_ID-guarded layered-view grant to a to_regclass guard', () => {
+    const out = convert(`IF OBJECT_ID('[app].[vwOrganizations]', 'V') IS NOT NULL
+BEGIN
+    EXEC sp_executesql N'GRANT SELECT ON [app].[vwOrganizations] TO [cdp_UI], [cdp_Developer]';
+END;`);
+    expect(out).toContain(`IF to_regclass('app."vwOrganizations"') IS NOT NULL THEN`);
+    expect(out).toContain('GRANT SELECT ON app."vwOrganizations" TO "cdp_UI", "cdp_Developer";');
+    expect(out).not.toMatch(/sp_executesql|OBJECT_ID/i);
+  });
+
+  it('reports a guard or body it cannot read as a NEEDS HAND AUTHORING gap', () => {
+    expect(convert(`IF EXISTS (SELECT 1 FROM sys.objects WHERE name = 'x')
+    EXEC sp_executesql N'GRANT SELECT ON [dbo].[x] TO [r]'`)).toMatch(/^-- NEEDS HAND AUTHORING: GUARDED GRANT/);
+    expect(convert(`IF OBJECT_ID('[dbo].[spX]', 'P') IS NOT NULL
+    EXEC sp_executesql N'GRANT EXECUTE ON [dbo].[spX] TO [r]'`)).toMatch(/^-- NEEDS HAND AUTHORING: GUARDED GRANT/);
+    expect(convert(`IF OBJECT_ID('[dbo].[vwX]', 'V') IS NOT NULL
+BEGIN
+    EXEC sp_executesql N'GRANT SELECT ON [dbo].[vwX] TO [r]';
+    DROP VIEW [dbo].[vwY];
+END`)).toMatch(/^-- NEEDS HAND AUTHORING: GUARDED GRANT/);
+  });
+
+  it('leaves a plain GRANT unchanged in shape', () => {
+    expect(convert('GRANT SELECT ON [__mj].[vwFoo] TO [cdp_UI]')).toBe('GRANT SELECT ON __mj."vwFoo" TO "cdp_UI";\n');
+  });
+});
+
+describe('GrantRule — EXEC shorthand, REVOKE FROM, placeholders, unbracketed names (#3345 item 3)', () => {
+  it('converts GRANT EXEC ON (shorthand) to GRANT EXECUTE ON FUNCTION', () => {
+    expect(convert('GRANT EXEC ON [__mj].[spCreateList] TO [cdp_UI]')).toBe(
+      'GRANT EXECUTE ON FUNCTION __mj."spCreateList" TO "cdp_UI";\n'
+    );
+    expect(convert('GRANT EXEC ON __mj.spCreateList TO cdp_UI')).toBe(
+      'GRANT EXECUTE ON FUNCTION __mj."spCreateList" TO cdp_UI;\n'
+    );
+  });
+
+  it('quotes unbracketed mixed-case function names in GRANT EXECUTE and REVOKE EXECUTE ... FROM', () => {
+    expect(convert('GRANT EXECUTE ON __mj.spCreateList TO cdp_UI')).toBe(
+      'GRANT EXECUTE ON FUNCTION __mj."spCreateList" TO cdp_UI;\n'
+    );
+    expect(convert('REVOKE EXECUTE ON __mj.spCreateList FROM cdp_UI')).toBe(
+      'REVOKE EXECUTE ON FUNCTION __mj."spCreateList" FROM cdp_UI;\n'
+    );
+  });
+
+  it('supports ${flyway:defaultSchema} and ${mjSchema} schema placeholders', () => {
+    expect(convert('GRANT EXECUTE ON ${flyway:defaultSchema}.spCreateList TO [cdp_UI]')).toBe(
+      'GRANT EXECUTE ON FUNCTION ${flyway:defaultSchema}."spCreateList" TO "cdp_UI";\n'
+    );
+    expect(convert('REVOKE EXEC ON ${flyway:defaultSchema}.spCreateList FROM [cdp_UI]')).toBe(
+      'REVOKE EXECUTE ON FUNCTION ${flyway:defaultSchema}."spCreateList" FROM "cdp_UI";\n'
+    );
+    expect(convert('GRANT SELECT ON ${mjSchema}.vwEntities TO [cdp_UI]')).toBe(
+      'GRANT SELECT ON ${mjSchema}."vwEntities" TO "cdp_UI";\n'
+    );
+    expect(convert('REVOKE SELECT ON SCHEMA::${flyway:defaultSchema} FROM PUBLIC')).toBe(
+      'REVOKE SELECT ON ALL TABLES IN SCHEMA ${flyway:defaultSchema} FROM PUBLIC;\n'
+    );
+  });
+});

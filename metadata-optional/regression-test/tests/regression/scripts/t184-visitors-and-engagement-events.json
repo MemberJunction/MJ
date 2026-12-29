@@ -1,0 +1,238 @@
+{
+  "TestId": "379A0E8B-B295-4925-AEC8-357703F63CDC",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "28f4df68",
+  "RecordedAt": "2026-12-27T00:08:05.832Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "A Welcome to MemberJunction tour modal is covering the Visitors grid. I will click 'Not now' to dismiss it.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Visitors",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Visitors"
+      }
+    },
+    {
+      "Instruction": "The Welcome modal is dismissed and we are on the Visitors grid (0 records). Because the grid is empty, column headers are not rendered in the empty state. I will click 'Configure view settings' to ins",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Visitors",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Configure view settings — New: Expandable Master-Detail Rows!",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 440,
+            "YMin": 116,
+            "XMax": 472,
+            "YMax": 148
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Visitors"
+      }
+    },
+    {
+      "Instruction": "We are in the Personal Default Layout panel for Visitors. It shows 2 visible columns (Visitor Key Hash, Principal Record ID) and a button '+ Add Columns (17)'. I will click '+ Add Columns (17)' (read-",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Visitors",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Browse and add available fields to this view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[2]/div[1]/div[1]/div[1]/div[1]/div[3]/button[2]",
+          "BoundingBox": {
+            "XMin": 1080,
+            "YMin": 253,
+            "XMax": 1235,
+            "YMax": 283
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Visitors"
+      }
+    },
+    {
+      "Instruction": "From the Add Columns list for MJ: Visitors, I can confirm that 'First Seen At' ([90]) and 'Last Seen At' ([91]) are present among the available columns (along with Visitor Key Hash, Principal Record I",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Visitors",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 1107,
+            "YMin": 673,
+            "XMax": 1188,
+            "YMax": 708
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Visitors"
+      }
+    },
+    {
+      "Instruction": "From the Add Columns list for MJ: Visitors, I can confirm that 'First Seen At' ([90]) and 'Last Seen At' ([91]) are present among the available columns (along with Visitor Key Hash, Principal Record I",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Visitors",
+      "Action": {
+        "Method": "navigate",
+        "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events"
+      }
+    },
+    {
+      "Instruction": "We have navigated to MJ: Engagement Events and it shows '0 records' / 'No records to display.' There is a 'Make Home Yours' guided tour popup. I will dismiss it by clicking 'Not now' ([76]), then open",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events"
+      }
+    },
+    {
+      "Instruction": "Following the feedback, I will click the 'Configure view settings' button ([47]) in the Engagement Events toolbar so I can visually confirm the visible and available columns ('Event Type', 'Channel', ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Configure view settings — New: Expandable Master-Detail Rows!",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 440,
+            "YMin": 116,
+            "XMax": 472,
+            "YMax": 148
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events"
+      }
+    },
+    {
+      "Instruction": "The Configure view settings panel for Engagement Events is open and clearly shows 'Event Type' as a visible column (along with 'Principal Record ID'). I will click '+ Add Columns (25)' ([69]) to verif",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Browse and add available fields to this view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[2]/div[1]/div[1]/div[1]/div[1]/div[3]/button[2]",
+          "BoundingBox": {
+            "XMin": 1080,
+            "YMin": 253,
+            "XMax": 1235,
+            "YMax": 283
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events"
+      }
+    },
+    {
+      "Instruction": "From the Configure View / Add Columns panel for MJ: Engagement Events, I can confirm 'Event Type' is a visible column and 'Channel' and 'Campaign Code' (plus ID, Visitor ID, Principal Entity ID, etc.)",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 1107,
+            "YMin": 673,
+            "XMax": 1188,
+            "YMax": 708
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

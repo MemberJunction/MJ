@@ -6,13 +6,14 @@
  * the listModels RunView mapping and the score Remote-Op marshalling without a live backend.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Metadata, RunView } from '@memberjunction/core';
 
 // Hoisted so the `vi.mock` factories (which are themselves hoisted above the imports) can
 // safely reference these without a "before initialization" error.
 const { MockGraphQLDataProvider, mockProviderInstance, mockRunView, mockScoreExecute } = vi.hoisted(() => {
   class MockGraphQLDataProvider {}
   return {
-    // Mock the GraphQL provider so `BaseEntity.Provider instanceof GraphQLDataProvider` is true.
+    // Default provider used when the component does not specify a scoped provider.
     MockGraphQLDataProvider,
     mockProviderInstance: new MockGraphQLDataProvider(),
     // Controllable RunView mock.
@@ -27,7 +28,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
   return {
     ...actual,
     LogError: vi.fn(),
-    BaseEntity: { Provider: mockProviderInstance },
+    BaseEntity: { get Provider() { throw new Error('Unexpected global entity provider access'); } },
     // RuntimeUtilities now reads through a provider rather than constructing a global RunView,
     // so the mock has to answer the static factory and the global-provider fallback.
     Metadata: Object.assign(
@@ -42,7 +43,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         RunView = mockRunView;
         RunViews = vi.fn();
       },
-      { FromMetadataProvider: () => ({ RunView: mockRunView, RunViews: vi.fn() }) },
+      { FromMetadataProvider: vi.fn(() => ({ RunView: mockRunView, RunViews: vi.fn() })) },
     ),
     RunQuery: class {
       RunQuery = vi.fn();
@@ -86,6 +87,20 @@ describe('RuntimeUtilities — SimpleMLTools', () => {
     expect(u.ml).toBeDefined();
     expect(typeof u.ml!.listModels).toBe('function');
     expect(typeof u.ml!.score).toBe('function');
+  });
+
+  it('keeps model reads and scoring on their original provider when the builder is reused', async () => {
+    const runtime = new RuntimeUtilities();
+    const provider = { ...Metadata.Provider, RouteOperation: vi.fn() };
+    const scoped = runtime.BuildUtilities(false, provider);
+    runtime.BuildUtilities();
+    mockRunView.mockResolvedValue({ Success: true, Results: [] });
+    mockScoreExecute.mockResolvedValue({ Success: true, Output: { total: 1 } });
+
+    await scoped.ml!.listModels();
+    expect(RunView.FromMetadataProvider).toHaveBeenLastCalledWith(provider);
+    await scoped.ml!.score('M1', ['R1']);
+    expect(mockScoreExecute.mock.calls[0][1].provider).toBe(provider);
   });
 
   it('listModels maps MJ: ML Models rows and parses JSON metrics', async () => {
@@ -140,17 +155,21 @@ describe('RuntimeUtilities — SimpleMLTools', () => {
     expect(models).toEqual([]);
   });
 
-  it('score normalizes record keys, requests ephemeral predictions, and maps the result', async () => {
+  it('score normalizes record keys, scores with no binding (nothing written), and maps the completed run', async () => {
     mockScoreExecute.mockResolvedValue({
       Success: true,
       Output: {
-        scored: 2,
-        failed: 0,
-        skipped: 1,
-        wroteBack: false,
+        status: 'completed',
+        scoringRunId: 'run-1',
+        modelId: 'M1',
+        modelVersion: 1,
+        artifactSha256: 'a'.repeat(64),
+        total: 2,
+        written: 0,
+        dryRun: false,
         predictions: [
-          { recordId: 'R1', score: 0.8, class: 'Yes' },
-          { recordId: 'R2', score: 0.2, class: 'No' }
+          { recordId: 'R1', score: 0.8, class: 'Yes', inTraining: false },
+          { recordId: 'R2', score: 0.2, class: 'No', inTraining: false }
         ]
       }
     });
@@ -162,13 +181,13 @@ describe('RuntimeUtilities — SimpleMLTools', () => {
     const [input, ctx] = mockScoreExecute.mock.calls[0];
     expect(input.modelId).toBe('M1');
     expect(input.scope).toEqual({ records: ['R1', 'R2'] }); // Other-keyed object dropped (no ID)
-    expect(input.writeBack).toBeUndefined(); // ephemeral
+    expect(input.bindingId).toBeUndefined(); // no binding: nothing is written
     expect(ctx.provider).toBe(mockProviderInstance);
 
     expect(result).toEqual({
       scoredCount: 2,
       failedCount: 0,
-      skippedCount: 1,
+      skippedCount: 0,
       predictions: [
         { recordId: 'R1', score: 0.8, class: 'Yes' },
         { recordId: 'R2', score: 0.2, class: 'No' }

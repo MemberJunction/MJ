@@ -286,7 +286,7 @@ describe('AgentRunWatchdog stop relay (cancellation poll)', () => {
         expect(params.ExtraFilter).not.toContain(`'${RUN_A}'`);
         // Through the entity, not a hand-built SELECT: the named fields, no cache, no row cap.
         expect(params.EntityName).toBe('MJ: AI Agent Runs');
-        expect(params.Fields).toEqual(['ID', 'CancellationReason']);
+        expect(params.Fields).toEqual(['ID', 'Status', 'CancellationReason', 'ErrorMessage']);
         expect(params.BypassCache).toBe(true);
         expect(params.IgnoreMaxRows).toBe(true);
         expect(p.ExecuteSQL.mock.calls.some(c => /SELECT/i.test(String(c[0])))).toBe(false);
@@ -362,6 +362,172 @@ describe('AgentRunWatchdog stop relay (cancellation poll)', () => {
 
         expect(controller.signal.aborted).toBe(false);
         expect(wd.TrackedCount).toBe(1);
+    });
+});
+
+describe('AgentRunWatchdog force-failed runs still running here (#4883)', () => {
+    const SWEEP_MESSAGE = '[watchdog] Run force-failed: no liveness heartbeat for over 5 minute(s) (owning process presumed dead)';
+
+    beforeEach(() => {
+        resetSingletons();
+        vi.useFakeTimers();
+    });
+    afterEach(() => {
+        vi.clearAllTimers();
+        vi.useRealTimers();
+    });
+
+    /** A provider whose poll/prune terminal check returns `pollRows` plus `failedRows`. */
+    function providerWith(pollRows: Array<Record<string, string | null>>, failedRows: Array<{ ID: string; ErrorMessage: string | null }> = []): MockProvider {
+        const p = makeProvider();
+        p.RunView.mockImplementation(async (params: ReadParams) => {
+            if (isPoll(params)) {
+                return {
+                    Success: true,
+                    Results: [
+                        ...pollRows,
+                        ...failedRows.map((row) => ({ Status: 'Failed', CancellationReason: null, ...row })),
+                    ],
+                };
+            }
+            if (/^\(Status='Failed'\)/.test(params.ExtraFilter)) {
+                return { Success: true, Results: failedRows };
+            }
+            return { Success: true, Results: [] };
+        });
+        return p;
+    }
+
+    it('the poll aborts a tracked run the watchdog force-failed, passing the row message as the reason', async () => {
+        const p = providerWith([{ ID: RUN_A, Status: 'Failed', CancellationReason: null, ErrorMessage: SWEEP_MESSAGE }]);
+        const controller = new AbortController();
+        const wd = AgentRunWatchdog.Instance;
+        wd.Track(RUN_A, asProvider(p), mockUser, controller);
+
+        await vi.advanceTimersByTimeAsync(3_000);
+
+        expect(controller.signal.aborted).toBe(true);
+        expect(controller.signal.reason).toBe(SWEEP_MESSAGE);
+        expect(AgentRunWatchdog.IsForceFailedAbortReason(controller.signal.reason as string)).toBe(true);
+        expect(wd.TrackedCount).toBe(0);
+        const poll = p.RunView.mock.calls.map(c => c[0] as ReadParams).find(isPoll);
+        expect(poll!.ExtraFilter).toContain("Status='Failed'");
+    });
+
+    it('the poll leaves alone a run whose row the agent itself finished Failed', async () => {
+        const p = providerWith([{ ID: RUN_A, Status: 'Failed', CancellationReason: null, ErrorMessage: 'Agent repeated the same failing While step 3 times' }]);
+        const controller = new AbortController();
+        AgentRunWatchdog.Instance.Track(RUN_A, asProvider(p), mockUser, controller);
+
+        await vi.advanceTimersByTimeAsync(3_000);
+
+        expect(controller.signal.aborted).toBe(false);
+    });
+
+    it('the prune aborts a force-failed run before dropping it, instead of forgetting its controller', async () => {
+        const wd = AgentRunWatchdog.Instance;
+        // The poll is pushed out past the sweep, so only the prune can see the force-fail.
+        wd.Configure({ cancellationPollIntervalMs: 60 * 60_000, sweepIntervalMs: 60_000 });
+        const p = providerWith([], [{ ID: RUN_A, ErrorMessage: SWEEP_MESSAGE }]);
+        const controller = new AbortController();
+        wd.Track(RUN_A, asProvider(p), mockUser, controller);
+
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(controller.signal.aborted).toBe(true);
+        expect(controller.signal.reason).toBe(SWEEP_MESSAGE);
+        expect(wd.TrackedCount).toBe(0);
+    });
+
+    it('the prune drops a run that completed normally without aborting it', async () => {
+        const wd = AgentRunWatchdog.Instance;
+        wd.Configure({ cancellationPollIntervalMs: 60 * 60_000, sweepIntervalMs: 60_000 });
+        const p = providerWith([], []);
+        const controller = new AbortController();
+        wd.Track(RUN_A, asProvider(p), mockUser, controller);
+
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(controller.signal.aborted).toBe(false);
+        expect(wd.TrackedCount).toBe(0);
+        expect(wd.IsStoppable(RUN_A)).toBe(false);
+    });
+
+    it('a Failed row with no watchdog prefix is not a force-fail', () => {
+        expect(AgentRunWatchdog.IsForceFailedAbortReason(SWEEP_MESSAGE)).toBe(true);
+        expect(AgentRunWatchdog.IsForceFailedAbortReason('Agent failed')).toBe(false);
+        expect(AgentRunWatchdog.IsForceFailedAbortReason(null)).toBe(false);
+    });
+
+    it('the prune aborts a tracked run externally marked Cancelled before dropping its controller', async () => {
+        const wd = AgentRunWatchdog.Instance;
+        // Push the cancellation poll far out so pruneTerminalRuns (via sweep and heartbeat) runs first.
+        wd.Configure({ cancellationPollIntervalMs: 60 * 60_000, sweepIntervalMs: 60_000 });
+        const p = makeProvider();
+        p.RunView.mockImplementation(async (params: ReadParams) => {
+            if (/Status='Running'/.test(params.ExtraFilter)) {
+                return { Success: true, Results: [] };
+            }
+            if (/Status='Cancelled'/.test(params.ExtraFilter)) {
+                return {
+                    Success: true,
+                    Results: [{ ID: RUN_A, Status: 'Cancelled', CancellationReason: 'User Request', ErrorMessage: null }],
+                };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const controller = new AbortController();
+        wd.Track(RUN_A, asProvider(p), mockUser, controller);
+
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(controller.signal.aborted).toBe(true);
+        expect(controller.signal.reason).toBe(AgentRunWatchdog.UserCancelAbortReason);
+        expect(wd.TrackedCount).toBe(0);
+        expect(wd.IsStoppable(RUN_A)).toBe(false);
+    });
+
+    it('the prune does not abort or untrack a run re-tracked with a newer AbortController while prune awaits', async () => {
+        const wd = AgentRunWatchdog.Instance;
+        wd.Configure({ cancellationPollIntervalMs: 60 * 60_000, sweepIntervalMs: 60_000 });
+
+        let releaseRunningQuery!: (value: { Success: boolean; Results: Array<{ ID: string }> }) => void;
+        let markRunningQueryEntered!: () => void;
+        const runningQueryEntered = new Promise<void>((resolve) => {
+            markRunningQueryEntered = resolve;
+        });
+        const p = makeProvider();
+        p.RunView.mockImplementation((params: ReadParams) => {
+            if (/Status='Running'/.test(params.ExtraFilter)) {
+                return new Promise((resolve) => {
+                    releaseRunningQuery = resolve;
+                    markRunningQueryEntered();
+                });
+            }
+            return Promise.resolve({ Success: true, Results: [] });
+        });
+
+        const oldController = new AbortController();
+        const resumedController = new AbortController();
+        wd.Track(RUN_A, asProvider(p), mockUser, oldController);
+
+        // Start sweep -> pruneTerminalRuns enters and awaits the Status='Running' RunView
+        const tickPromise = vi.advanceTimersByTimeAsync(60_000);
+        await runningQueryEntered;
+
+        // While prune is awaiting, the run resumes and re-tracks under the same ID with a fresh controller
+        wd.Track(RUN_A, asProvider(p), mockUser, resumedController);
+
+        // Resolve the stale Running query claiming RUN_A was not running at snapshot time
+        releaseRunningQuery({ Success: true, Results: [] });
+        await tickPromise;
+
+        expect(resumedController.signal.aborted).toBe(false);
+        expect(wd.TrackedCount).toBe(1);
+        expect(wd.IsStoppable(RUN_A)).toBe(true);
+        expect(wd.RequestCancel(RUN_A)).toBe(true);
+        expect(resumedController.signal.aborted).toBe(true);
     });
 });
 

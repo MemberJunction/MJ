@@ -38,6 +38,11 @@ import { AnalysisOrchestrator } from '../core/AnalysisOrchestrator.js';
 import { StateManager } from '../state/StateManager.js';
 import { SQLGenerator } from '../generators/SQLGenerator.js';
 import { MarkdownGenerator } from '../generators/MarkdownGenerator.js';
+import {
+  ResolveExportProvider,
+  ResolveSQLGeneratorProvider,
+  type ExportProvider
+} from '../utils/provider-resolution.js';
 import { DBAutoDocConfig, DatabaseConfig, AIConfig, AnalysisConfig } from '../types/config.js';
 import { DatabaseDocumentation, AnalysisSummary } from '../types/state.js';
 
@@ -376,6 +381,71 @@ export class DBAutoDocAPI {
   }
 
   /**
+   * Run incremental database analysis against a prior state.json baseline.
+   *
+   * Introspects the live database, computes structural schema diffs against `baseStateFile`,
+   * reuses statistics/keys/descriptions/normalizations for unchanged tables, and runs
+   * bidirectional PK/FK discovery + affected-subgraph analysis on changed and newly
+   * related tables.
+   */
+  public async AnalyzeIncremental(
+    baseStateFile: string,
+    config: DBAutoDocAPIConfig & { onProgress?: ProgressCallback }
+  ): Promise<AnalysisExecutionResult> {
+    try {
+      const onProgress = config.onProgress || (() => {});
+      const stateManager = new StateManager(baseStateFile);
+      const priorState = await stateManager.load();
+      if (!priorState) {
+        return this.failedIncrementalResult(baseStateFile, `Baseline state file not found: ${baseStateFile}`);
+      }
+
+      const fullConfig = this.buildFullConfig(config);
+      const orchestrator = new AnalysisOrchestrator({
+        config: fullConfig,
+        incrementalFromState: baseStateFile,
+        incrementalBaselineState: priorState,
+        onProgress
+      });
+
+      onProgress('Starting incremental analysis', { baseStateFile });
+      const result = await orchestrator.Execute();
+      return {
+        success: result.success,
+        outputFolder: result.outputFolder,
+        stateFile: result.outputFolder ? path.join(result.outputFolder, 'state.json') : '',
+        summary: result.state.summary,
+        message: result.message
+      };
+    } catch (error) {
+      return this.failedIncrementalResult(baseStateFile, (error as Error).message);
+    }
+  }
+
+  private failedIncrementalResult(baseStateFile: string, message: string): AnalysisExecutionResult {
+    const now = new Date().toISOString();
+    return {
+      success: false,
+      outputFolder: path.dirname(baseStateFile),
+      stateFile: baseStateFile,
+      summary: {
+        createdAt: now,
+        lastModified: now,
+        totalIterations: 0,
+        totalPromptsRun: 0,
+        totalInputTokens: 0,
+        totalOutputTokens: 0,
+        totalTokens: 0,
+        estimatedCost: 0,
+        totalSchemas: 0,
+        totalTables: 0,
+        totalColumns: 0
+      },
+      message
+    };
+  }
+
+  /**
    * Export analysis results as SQL and/or Markdown
    *
    * Generates SQL extended properties script and/or Markdown documentation
@@ -417,6 +487,9 @@ export class DBAutoDocAPI {
 
       /** Minimum confidence threshold for inclusion (0-1, default: 0) */
       confidenceThreshold?: number;
+
+      /** Target database platform override for dialect-specific SQL output (defaults to state.database.provider, then 'sqlserver') */
+      provider?: ExportProvider;
     }
   ): Promise<ExportResult> {
     try {
@@ -443,10 +516,12 @@ export class DBAutoDocAPI {
 
       // Generate SQL
       if (generateSQL) {
+        const provider = ResolveExportProvider(options?.provider, state.database.provider);
         const sqlGen = new SQLGenerator();
-        const sql = sqlGen.generate(state, {
+        const sql = sqlGen.Generate(state, {
           approvedOnly: options?.approvedOnly || false,
-          confidenceThreshold: options?.confidenceThreshold || 0
+          confidenceThreshold: options?.confidenceThreshold || 0,
+          provider: ResolveSQLGeneratorProvider(provider)
         });
 
         const sqlPath = path.join(outputDir, 'extended-props.sql');
@@ -491,6 +566,9 @@ export class DBAutoDocAPI {
 
       /** Minimum confidence threshold for inclusion (0-1, default: 0) */
       confidenceThreshold?: number;
+
+      /** Target database platform override for dialect-specific SQL output (defaults to state.database.provider, then 'sqlserver') */
+      provider?: ExportProvider;
     }
   ): Promise<ExportResult> {
     return this.Export(stateFile, options);

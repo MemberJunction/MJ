@@ -29,6 +29,7 @@ import {
     MJDialogActionsComponent,
     MJButtonDirective
 } from '@memberjunction/ng-ui-components';
+import { MJBadgeComponent, MJCardComponent } from '@memberjunction/ui-primitives-core/angular';
 
 // Main Component
 import { DashboardViewerComponent } from './dashboard-viewer/dashboard-viewer.component';
@@ -69,6 +70,17 @@ import { DashboardLayoutPreviewNodeComponent } from './layout-preview/dashboard-
 
 // Dashboard Card (one dashboard: picture, name, owner, Shared marker, favorite star)
 import { DashboardCardComponent } from './dashboard-card/dashboard-card.component';
+
+// Namespace-aware Widget Picker & Studio Palette (standalone L2 component)
+import { WidgetNamespaceBrowserComponent } from './widget-namespace-browser/widget-namespace-browser.component';
+import {
+    MJ_DASHBOARD_DETAIL_CATALOG_PROVIDER,
+    MJ_GRID_DASHBOARD_DETAIL_RENDERER,
+} from '@memberjunction/ng-data-viewer';
+import {
+    AngularGridDashboardDetailDriver,
+    LoadAngularGridDashboardDetailDriver,
+} from './detail-bridge/angular-grid-dashboard-detail.driver';
 
 @NgModule({
     declarations: [
@@ -125,7 +137,10 @@ import { DashboardCardComponent } from './dashboard-card/dashboard-card.componen
         MJAccordionModule,
         MJDialogComponent,
         MJDialogActionsComponent,
-        MJButtonDirective
+        MJButtonDirective,
+        MJBadgeComponent,
+        MJCardComponent,
+        WidgetNamespaceBrowserComponent
     ],
     exports: [
         // Main Component
@@ -163,7 +178,18 @@ import { DashboardCardComponent } from './dashboard-card/dashboard-card.componen
         ViewPartComponent,
         QueryPartComponent,
         ArtifactPartComponent,
-        ComponentPartComponent
+        ComponentPartComponent,
+
+        // Namespace-aware Widget Picker & Studio Palette
+        WidgetNamespaceBrowserComponent
+    ],
+    providers: [
+        { provide: MJ_GRID_DASHBOARD_DETAIL_RENDERER, useExisting: AngularGridDashboardDetailDriver },
+        { provide: MJ_DASHBOARD_DETAIL_CATALOG_PROVIDER, useExisting: AngularGridDashboardDetailDriver },
     ]
 })
-export class DashboardViewerModule { }
+export class DashboardViewerModule {
+    constructor() {
+        LoadAngularGridDashboardDetailDriver();
+    }
+}

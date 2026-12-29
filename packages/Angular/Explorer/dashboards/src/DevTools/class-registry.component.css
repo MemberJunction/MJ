@@ -216,7 +216,7 @@
     flex-shrink: 0;
 }
 
-@media (max-width: 700px) {
+@media (max-width: 768px) {
     .cr-stats-row { grid-template-columns: repeat(2, 1fr); }
     .cr-stat--inline { grid-column: 1 / -1; }
     .cr-search-wrap { max-width: 100%; }

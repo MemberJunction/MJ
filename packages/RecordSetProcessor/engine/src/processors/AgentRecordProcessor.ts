@@ -22,21 +22,39 @@ export class AgentRecordProcessor implements IRecordProcessor {
      * @param agentID - ID of the Agent to run (must be top-level + `ExposeAsAction`).
      * @param inputMapping - Optional mapping config resolved against `{ record, recordId, entityId }`
      *   to build the agent's `data`. When omitted, the whole record is passed as `data`.
+     * @param defaultData - Optional process-level default keys (for example `PrimaryScopeEntityName` and
+     *   `PrimaryScopeRecordID`) merged underneath mapped/default per-record `data`. Explicit keys from
+     *   `inputMapping` override `defaultData`.
      */
-    constructor(private readonly agentID: string, private readonly inputMapping?: Record<string, string>) {}
+    constructor(
+        private readonly agentID: string,
+        private readonly inputMapping?: Record<string, string>,
+        private readonly defaultData?: Record<string, unknown>,
+    ) {}
 
-    /** Builds the agent `data` payload from the record + optional input mapping. */
-    public static BuildData(inputMapping: Record<string, string> | undefined, record: RecordRef): Record<string, unknown> {
-        if (!inputMapping) {
-            return { record: record.Record ?? {}, recordId: record.RecordID, entityId: record.EntityID };
-        }
-        const sources = { record: record.Record ?? {}, recordId: record.RecordID, entityId: record.EntityID };
-        return resolveValueMapping<Record<string, unknown>>(inputMapping, sources);
+    /** Builds the agent `data` payload from the record + optional input mapping and process-level defaults. */
+    public static BuildData(
+        inputMapping: Record<string, string> | undefined,
+        record: RecordRef,
+        defaultData?: Record<string, unknown>,
+    ): Record<string, unknown> {
+        const mapped = !inputMapping
+            ? { record: record.Record ?? {}, recordId: record.RecordID, entityId: record.EntityID }
+            : resolveValueMapping<Record<string, unknown>>(inputMapping, {
+                record: record.Record ?? {},
+                recordId: record.RecordID,
+                entityId: record.EntityID,
+            });
+        return defaultData ? { ...defaultData, ...mapped } : mapped;
     }
 
     /** @deprecated Use {@link BuildData}. */
-    public static buildData(inputMapping: Record<string, string> | undefined, record: RecordRef): Record<string, unknown> {
-        return this.BuildData(inputMapping, record);
+    public static buildData(
+        inputMapping: Record<string, string> | undefined,
+        record: RecordRef,
+        defaultData?: Record<string, unknown>,
+    ): Record<string, unknown> {
+        return this.BuildData(inputMapping, record, defaultData);
     }
 
     public async ProcessRecord(record: RecordRef, context: RecordProcessorContext): Promise<RecordResult> {
@@ -51,7 +69,7 @@ export class AgentRecordProcessor implements IRecordProcessor {
             agent,
             conversationMessages: [],
             contextUser: context.ContextUser,
-            data: AgentRecordProcessor.buildData(this.inputMapping, record),
+            data: AgentRecordProcessor.BuildData(this.inputMapping, record, this.defaultData),
             // `data` is built on the server from the Record Process's admin-configured input mapping, so its reserved
             // keys (a per-record tenant mapped into PrimaryScopeRecordID, say) are honoured rather than stripped.
             TrustReservedRunData: true,

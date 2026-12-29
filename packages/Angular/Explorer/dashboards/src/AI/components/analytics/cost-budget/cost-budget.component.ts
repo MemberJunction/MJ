@@ -100,39 +100,41 @@ function CostBudgetUTCDayKey(d: Date): string {
             </div>
         } @else {
             <!-- Cost KPI Row -->
-            <div class="kpi-row">
-                @for (kpi of CostKpis; track kpi.Label) {
-                    <div class="kpi-card" [class.kpi-card--highlighted]="kpi.Highlighted">
-                        <div class="kpi-icon">
-                            <i [class]="kpi.Icon"></i>
-                        </div>
-                        <div class="kpi-content">
-                            <div class="kpi-label">{{ kpi.Label }}</div>
-                            <div class="kpi-value-row">
-                                <div class="kpi-value">{{ kpi.Value }}</div>
-                                @if (kpi.IsUnpriced) {
-                                    <span class="unpriced-chip">unpriced</span>
+            <mj-surface class="kpi-strip" Level="bare" [Frameless]="true" Padding="none">
+                <div class="kpi-row">
+                    @for (kpi of CostKpis; track kpi.Label) {
+                        <mj-card class="kpi-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm" [class.kpi-card--highlighted]="kpi.Highlighted">
+                            <div class="kpi-icon">
+                                <i [class]="kpi.Icon"></i>
+                            </div>
+                            <div class="kpi-content">
+                                <div class="kpi-label">{{ kpi.Label }}</div>
+                                <div class="kpi-value-row">
+                                    <div class="kpi-value">{{ kpi.Value }}</div>
+                                    @if (kpi.IsUnpriced) {
+                                        <mj-badge class="unpriced-chip" Tone="warning" Variant="subtle" Size="xs" Pill>unpriced</mj-badge>
+                                    }
+                                </div>
+                                @if (kpi.Subtitle) {
+                                    <div class="kpi-subtitle">{{ kpi.Subtitle }}</div>
+                                }
+                                @if (kpi.Delta != null) {
+                                    <div class="kpi-delta"
+                                         [class.kpi-delta--up]="kpi.DeltaDirection === 'up'"
+                                         [class.kpi-delta--down]="kpi.DeltaDirection === 'down'">
+                                        @if (kpi.DeltaDirection === 'up') {
+                                            <i class="fa-solid fa-arrow-up"></i>
+                                        } @else if (kpi.DeltaDirection === 'down') {
+                                            <i class="fa-solid fa-arrow-down"></i>
+                                        }
+                                        {{ kpi.Delta | number:'1.1-1' }}% vs prev
+                                    </div>
                                 }
                             </div>
-                            @if (kpi.Subtitle) {
-                                <div class="kpi-subtitle">{{ kpi.Subtitle }}</div>
-                            }
-                            @if (kpi.Delta != null) {
-                                <div class="kpi-delta"
-                                     [class.kpi-delta--up]="kpi.DeltaDirection === 'up'"
-                                     [class.kpi-delta--down]="kpi.DeltaDirection === 'down'">
-                                    @if (kpi.DeltaDirection === 'up') {
-                                        <i class="fa-solid fa-arrow-up"></i>
-                                    } @else if (kpi.DeltaDirection === 'down') {
-                                        <i class="fa-solid fa-arrow-down"></i>
-                                    }
-                                    {{ kpi.Delta | number:'1.1-1' }}% vs prev
-                                </div>
-                            }
-                        </div>
-                    </div>
-                }
-            </div>
+                        </mj-card>
+                    }
+                </div>
+            </mj-surface>
 
             <!-- Two-Column Layout -->
             <div class="two-col">
@@ -255,6 +257,12 @@ function CostBudgetUTCDayKey(d: Date): string {
                             }
                         </tbody>
                     </table>
+                </div>
+                <div class="cost-caveat-note" role="note">
+                    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                    <span>
+                        Costs reflect base-tier rates from MJ: AI Model Costs; long-context thresholds, batch discounts, and regional surcharges are not yet modeled as separate cost tiers. Token counts and $/1K token rates are not normalized across tokenizer generations (e.g., Claude 4.7+ uses ~30% more tokens for the same text than Claude 4.6 and earlier).
+                    </span>
                 </div>
             </div>
         }
@@ -631,6 +639,24 @@ function CostBudgetUTCDayKey(d: Date): string {
             text-align: center;
             color: var(--mj-text-disabled);
             padding: 24px;
+        }
+
+        .cost-caveat-note {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+            padding: 10px 14px;
+            font-size: 12px;
+            line-height: 1.4;
+            color: var(--mj-text-muted);
+            background: var(--mj-bg-surface-card);
+            border-top: 1px solid var(--mj-border-subtle);
+        }
+
+        .cost-caveat-note i {
+            margin-top: 2px;
+            color: var(--mj-status-info);
+            flex-shrink: 0;
         }
 
         /* ── Responsive ── */

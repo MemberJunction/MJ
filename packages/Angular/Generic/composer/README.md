@@ -96,3 +96,9 @@ export class MyModule {}
 - `@memberjunction/ng-user-routines` — the routine editor's "Message sent on each run" field (discovery mode, `agent-mentions` excluded)
 - `@memberjunction/ng-explorer-core` — the Chat resource wrapper
 - `@memberjunction/ng-dashboards` — Component Studio AI assistant (types only)
+
+## Related Guides
+
+- [Conversations UX Stack Guide](../../../../guides/CONVERSATIONS_UX_STACK_GUIDE.md)
+- [Chat Extensibility Guide](../../../../guides/CHAT_EXTENSIBILITY_GUIDE.md)
+- [UI Layering Guide](../../../../guides/UI_LAYERING_GUIDE.md)

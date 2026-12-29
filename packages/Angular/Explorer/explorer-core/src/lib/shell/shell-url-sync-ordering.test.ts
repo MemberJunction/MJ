@@ -364,6 +364,71 @@ describe('ResourceResolver.Resolve on app/:appName/record/:param1/:param2 (route
                 Configuration: expect.objectContaining({
                     Entity: 'MJ_BizApps_Common: People',
                     recordId: 'ID|4FF5A9B0-008A-57E4-9DF6-002290210A26',
+                    appName: 'Data Explorer',
+                }),
+            })
+        );
+    });
+
+    it('passes the application display Name (not raw lowercase URL slug) for /app/:appName/:navItemName', async () => {
+        const resolver = Object.create(ResourceResolver.prototype) as ResourceResolver;
+        const openTab = vi.fn();
+
+        const open = resolver as unknown as Record<string, unknown>;
+        open['loggedInPromise'] = Promise.resolve();
+        open['processedUrls'] = new Map<string, number>();
+        open['URL_DEBOUNCE_MS'] = 100;
+        open['tabService'] = {
+            ShouldSuppressResolve: () => false,
+            ClearSuppressFlag: vi.fn(),
+            OpenTab: openTab,
+        };
+        open['appManager'] = {
+            CheckAppAccess: () => ({ status: 'accessible' }),
+            GetAppByPath: () => ({ ID: 'app-data-explorer', Name: 'Data Explorer', Path: 'data-explorer' }),
+            GetAppByName: () => null,
+        };
+        open['_provider'] = {
+            Applications: [
+                {
+                    ID: 'app-data-explorer',
+                    Name: 'Data Explorer',
+                    Path: 'data-explorer',
+                    DefaultNavItems: JSON.stringify([
+                        {
+                            Label: 'Data',
+                            Route: 'data',
+                            ResourceType: 'Custom',
+                            DriverClass: 'DataExplorerResource',
+                        },
+                    ]),
+                },
+            ],
+        };
+
+        const route = {
+            params: {
+                appName: 'data-explorer',
+                navItemName: 'Data',
+            },
+            data: {},
+            queryParams: {},
+            url: [],
+        } as unknown as ActivatedRouteSnapshot;
+        const state = {
+            url: '/app/data-explorer/Data',
+        } as unknown as RouterStateSnapshot;
+
+        await resolver.Resolve(route, state);
+
+        expect(openTab).toHaveBeenCalledTimes(1);
+        expect(openTab).toHaveBeenCalledWith(
+            expect.objectContaining({
+                ApplicationId: 'app-data-explorer',
+                Title: 'Data',
+                Configuration: expect.objectContaining({
+                    appName: 'Data Explorer',
+                    navItemName: 'Data',
                 }),
             })
         );
@@ -478,5 +543,122 @@ describe('ShellComponent bad URL & NavigationError recovery', () => {
 
         expect(resolved).toBe(false);
         expect(openEntityRecord).not.toHaveBeenCalled();
+    });
+});
+
+describe('syncUrlWithWorkspace — post-await staleness guard', () => {
+    function createUrlSyncHarness() {
+        const shell = Object.create(ShellComponent.prototype) as ShellComponent;
+        const navigateByUrl = vi.fn();
+        const suppressNextResolve = vi.fn();
+        const consumeRecordUrlReplacement = vi.fn(() => false);
+
+        const open = shell as unknown as Record<string, unknown>;
+        open['urlBasedNavigation'] = false;
+        open['latestSyncedConfig'] = null;
+        open['router'] = {
+            url: '/app/sales/tab-a',
+            navigateByUrl,
+        };
+        open['tabService'] = {
+            SuppressNextResolve: suppressNextResolve,
+            ConsumeRecordUrlReplacement: consumeRecordUrlReplacement,
+        };
+
+        const run = shell as unknown as {
+            syncUrlWithWorkspace(config: Config): Promise<void>;
+        };
+
+        return {
+            open,
+            run,
+            navigateByUrl,
+            suppressNextResolve,
+            consumeRecordUrlReplacement,
+        };
+    }
+
+    it('drops stale navigation when latestSyncedConfig advances while buildResourceUrl is awaiting', async () => {
+        const h = createUrlSyncHarness();
+        const config1: Config = {
+            tabs: [{ id: 'tab-a' }, { id: 'tab-b' }],
+            activeTabId: 'tab-b',
+        };
+        const config2: Config = {
+            tabs: [{ id: 'tab-a' }, { id: 'tab-b' }],
+            activeTabId: 'tab-a',
+        };
+
+        let resolveUrl1!: (url: string) => void;
+        h.open['buildResourceUrl'] = vi.fn(
+            () => new Promise<string>(resolve => {
+                resolveUrl1 = resolve;
+            })
+        );
+        h.open['latestSyncedConfig'] = config1;
+
+        const sync1 = h.run.syncUrlWithWorkspace(config1);
+
+        // User activates tab A before config1's buildResourceUrl resolves
+        h.open['latestSyncedConfig'] = config2;
+
+        resolveUrl1('/app/sales/tab-b');
+        await sync1;
+
+        expect(h.suppressNextResolve).not.toHaveBeenCalled();
+        expect(h.consumeRecordUrlReplacement).not.toHaveBeenCalled();
+        expect(h.navigateByUrl).not.toHaveBeenCalled();
+    });
+
+    it('drops navigation if urlBasedNavigation flips true while buildResourceUrl is awaiting', async () => {
+        const h = createUrlSyncHarness();
+        const config1: Config = {
+            tabs: [{ id: 'tab-b' }],
+            activeTabId: 'tab-b',
+        };
+
+        let resolveUrl!: (url: string) => void;
+        h.open['buildResourceUrl'] = vi.fn(
+            () => new Promise<string>(resolve => {
+                resolveUrl = resolve;
+            })
+        );
+        h.open['latestSyncedConfig'] = config1;
+
+        const sync1 = h.run.syncUrlWithWorkspace(config1);
+        h.open['urlBasedNavigation'] = true;
+
+        resolveUrl('/app/sales/tab-b');
+        await sync1;
+
+        expect(h.suppressNextResolve).not.toHaveBeenCalled();
+        expect(h.navigateByUrl).not.toHaveBeenCalled();
+    });
+
+    it('navigates normally when config remains current (both subscription and startup null cases)', async () => {
+        const h = createUrlSyncHarness();
+        const config1: Config = {
+            tabs: [{ id: 'tab-b' }],
+            activeTabId: 'tab-b',
+        };
+
+        h.open['buildResourceUrl'] = vi.fn(async () => '/app/sales/tab-b');
+        // Startup fallback case: latestSyncedConfig is still null
+        h.open['latestSyncedConfig'] = null;
+
+        await h.run.syncUrlWithWorkspace(config1);
+
+        expect(h.suppressNextResolve).toHaveBeenCalledTimes(1);
+        expect(h.navigateByUrl).toHaveBeenCalledWith('/app/sales/tab-b', { replaceUrl: false });
+
+        // Normal subscription case: latestSyncedConfig === config1
+        h.suppressNextResolve.mockClear();
+        h.navigateByUrl.mockClear();
+        h.open['latestSyncedConfig'] = config1;
+
+        await h.run.syncUrlWithWorkspace(config1);
+
+        expect(h.suppressNextResolve).toHaveBeenCalledTimes(1);
+        expect(h.navigateByUrl).toHaveBeenCalledWith('/app/sales/tab-b', { replaceUrl: false });
     });
 });

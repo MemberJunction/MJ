@@ -6,14 +6,12 @@
 }
 
 .dc-card {
+    --mj-card-bg: var(--mj-bg-surface);
     position: relative;
-    display: flex;
-    flex-direction: column;
+    min-height: 0;
     height: 100%;
-    background: var(--mj-bg-surface);
-    border: 1px solid var(--mj-border-default);
-    border-radius: var(--mj-radius-lg);
-    box-shadow: var(--mj-shadow-sm);
+    padding: 0;
+    gap: 0;
     overflow: hidden;
     cursor: pointer;
     transition:
@@ -84,7 +82,7 @@
 .dc-not-set-up {
     font-size: 12px;
     font-weight: 600;
-    color: var(--mj-text-muted);
+    color: var(--mj-text-secondary);
 }
 
 /* Selection checkbox, top left */
@@ -217,25 +215,10 @@
 }
 
 .dc-owner,
-.dc-shared,
 .dc-updated {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-}
-
-.dc-shared {
-    padding: 1px 8px;
-    border-radius: var(--mj-radius-full);
-    font-weight: 600;
-    color: var(--mj-brand-primary);
-    background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
-}
-
-.dc-category {
-    padding: 2px 8px;
-    border-radius: var(--mj-radius-full);
-    background: var(--mj-bg-surface-sunken);
 }
 
 /* Search marks come from innerHTML and get no _ngcontent attribute, so they are reached through ::ng-deep under the host */

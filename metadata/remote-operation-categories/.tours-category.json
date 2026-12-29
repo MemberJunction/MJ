@@ -1,0 +1,16 @@
+[
+  {
+    "fields": {
+      "Name": "Guided Tours",
+      "Description": "Operations for Guided Tours: batched run and step telemetry recording, server predicate evaluation, embed-surface tour delivery, guest run claiming on sign-in, and version snapshotting.",
+      "ParentID": null
+    },
+    "primaryKey": {
+      "ID": "F6E02450-5542-446E-A404-700237CA00C1"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:25.176Z",
+      "checksum": "b2953f8128ab3ffff9a6a2a88ac7cc9d881a266410ef560d4dc50196a9cabf8f"
+    }
+  }
+]

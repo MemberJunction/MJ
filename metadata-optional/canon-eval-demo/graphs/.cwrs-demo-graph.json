@@ -1,0 +1,14 @@
+[
+  {
+    "fields": {
+      "Name": "CWRS Wildlife Rescue Canon",
+      "Description": "Optional demonstration Canon graph (Decisions D51, D61, D75) built from the Cascadia Wildlife Rescue & Sanctuary (CWRS) fictional organization documents and CC BY-SA 4.0 Wikipedia reference articles. Not seeded by default metadata/; push metadata-optional/canon-eval-demo explicitly when running Canon evaluation or demonstrations.",
+      "GraphTypeID": "@lookup:MJ: Graph Types.Name=Canon",
+      "LoadMode": "Preload",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "D7500001-C4B0-4F1A-8E2B-100000000001"
+    }
+  }
+]

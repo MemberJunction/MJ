@@ -1,6 +1,7 @@
-import { BaseSingleton, GetGlobalObjectStore, WarningManager } from '@memberjunction/global';
+import { BaseSingleton, GetClassName, GetGlobalObjectStore, WarningManager } from '@memberjunction/global';
 import { LogError } from './logging';
 import { BaseEntity } from './baseEntity';
+import { CompositeFilter } from './filters/compositeFilter';
 // Type-only import — avoids a runtime circular dependency with baseEngine.ts
 // (which imports BaseEngineRegistry). Erased at compile time.
 import type { BaseEnginePropertyConfig } from './baseEngine';
@@ -115,6 +116,7 @@ export interface CachedEntityMatch<T extends BaseEntity = BaseEntity> {
  * ```
  */
 export class BaseEngineRegistry extends BaseSingleton<BaseEngineRegistry> {
+    private static readonly MAX_NAME_COLLISIONS = 1000;
     private _engines: Map<string, EngineRegistrationInfo> = new Map();
 
     /**
@@ -150,7 +152,8 @@ export class BaseEngineRegistry extends BaseSingleton<BaseEngineRegistry> {
         const g = GetGlobalObjectStore();
         if (g) {
             g.__MJ_ENGINE_REGISTRY__ = {
-                GetEntityLoadTracking: () => this.GetEntityLoadTrackingMap()
+                GetEntityLoadTracking: () => this.GetEntityLoadTrackingMap(),
+                GetEnginesLoadingEntity: (entityName: string) => this.GetEnginesLoadingEntity(entityName)
             };
         }
     }
@@ -175,7 +178,7 @@ export class BaseEngineRegistry extends BaseSingleton<BaseEngineRegistry> {
      * @param className - Optional class name override (uses constructor name by default)
      */
     public RegisterEngine(engine: unknown, className?: string): void {
-        const name = className || (engine as object).constructor.name;
+        const name = className || this.registrationKeyFor(engine as object);
 
         const existingInfo = this._engines.get(name);
         if (existingInfo) {
@@ -200,13 +203,43 @@ export class BaseEngineRegistry extends BaseSingleton<BaseEngineRegistry> {
     }
 
     /**
-     * Unregister an engine from the registry
+     * Resolves the registry key for an engine instance. Returns the engine's existing key if
+     * already registered, otherwise allocates the first unused `Name` or `Name#N` slot.
+     */
+    private registrationKeyFor(engine: object): string {
+        for (const [key, info] of this._engines) {
+            if (info.instance === engine) {
+                return key;
+            }
+        }
+        const name = GetClassName(engine.constructor);
+        for (let n = 1; n <= BaseEngineRegistry.MAX_NAME_COLLISIONS; n++) {
+            const key = n === 1 ? name : `${name}#${n}`;
+            if (!this._engines.has(key)) {
+                return key;
+            }
+        }
+        throw new Error(`BaseEngineRegistry: more than ${BaseEngineRegistry.MAX_NAME_COLLISIONS} engine classes share the name '${name}'`);
+    }
+
+    /**
+     * Returns the registry key currently assigned to the exact engine instance, or null if not registered.
+     */
+    public GetRegistrationKey(engine: unknown): string | null {
+        for (const [key, info] of this._engines) {
+            if (info.instance === engine) {
+                return key;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Unregister an engine instance from the registry.
      *
      * @param engine - The engine instance to unregister
      */
     public UnregisterEngine(engine: unknown): void {
-        const name = (engine as object).constructor.name;
-        this._engines.delete(name);
         for (const [k, v] of this._engines) {
             if (v.instance === engine) {
                 this._engines.delete(k);
@@ -251,7 +284,7 @@ export class BaseEngineRegistry extends BaseSingleton<BaseEngineRegistry> {
      */
     public GetMemoryStats(): EngineMemoryStats {
         // Update all engine stats first
-        for (const [name, info] of this._engines) {
+        for (const info of this._engines.values()) {
             info.isLoaded = this.checkEngineLoaded(info.instance);
             info.estimatedMemoryBytes = this.estimateEngineMemory(info.instance);
             info.itemCount = this.countEngineItems(info.instance);
@@ -273,15 +306,20 @@ export class BaseEngineRegistry extends BaseSingleton<BaseEngineRegistry> {
      * @returns Number of engines refreshed
      */
     public async RefreshAllEngines(): Promise<number> {
+        const snapshot = Array.from(this._engines.entries());
         let refreshed = 0;
 
-        for (const [name, info] of this._engines) {
-            if (info.isLoaded && this.hasRefreshMethod(info.instance)) {
+        for (const [name, info] of snapshot) {
+            if (this.checkEngineLoaded(info.instance) && this.hasRefreshMethod(info.instance)) {
                 try {
                     await (info.instance as { RefreshAllItems: () => Promise<void> }).RefreshAllItems();
-                    info.lastLoadedAt = new Date();
-                    info.estimatedMemoryBytes = this.estimateEngineMemory(info.instance);
-                    info.itemCount = this.countEngineItems(info.instance);
+                    const currentInfo = this._engines.get(name);
+                    if (currentInfo && currentInfo.instance === info.instance) {
+                        currentInfo.lastLoadedAt = new Date();
+                        currentInfo.isLoaded = this.checkEngineLoaded(info.instance);
+                        currentInfo.estimatedMemoryBytes = this.estimateEngineMemory(info.instance);
+                        currentInfo.itemCount = this.countEngineItems(info.instance);
+                    }
                     refreshed++;
                 } catch (error) {
                     LogError(`Failed to refresh engine ${name}: ${error}`);
@@ -298,7 +336,7 @@ export class BaseEngineRegistry extends BaseSingleton<BaseEngineRegistry> {
      * @param engine - The engine that was loaded
      */
     public NotifyEngineLoaded(engine: unknown): void {
-        const name = (engine as object).constructor.name;
+        const name = this.registrationKeyFor(engine as object);
         const info = this._engines.get(name);
         if (info) {
             info.lastLoadedAt = new Date();
@@ -330,6 +368,9 @@ export class BaseEngineRegistry extends BaseSingleton<BaseEngineRegistry> {
      */
     public Reset(): void {
         this._engines.clear();
+        this._entitySizeCache.clear();
+        this._entityLoadTracking.clear();
+        this._recordedEngineInstances = new WeakSet();
     }
 
     /**
@@ -395,7 +436,7 @@ export class BaseEngineRegistry extends BaseSingleton<BaseEngineRegistry> {
         if ('_dataMap' in engineObj) {
             const dataMap = engineObj._dataMap as Map<string, { data: unknown[] }>;
             if (dataMap && dataMap instanceof Map) {
-                for (const [key, value] of dataMap) {
+                for (const value of dataMap.values()) {
                     if (value && Array.isArray(value.data)) {
                         totalBytes += this.estimateArraySize(value.data);
                     }
@@ -433,7 +474,7 @@ export class BaseEngineRegistry extends BaseSingleton<BaseEngineRegistry> {
         if ('_dataMap' in engineObj) {
             const dataMap = engineObj._dataMap as Map<string, { data: unknown[] }>;
             if (dataMap && dataMap instanceof Map) {
-                for (const [key, value] of dataMap) {
+                for (const value of dataMap.values()) {
                     if (value && Array.isArray(value.data)) {
                         totalItems += value.data.length;
                     }
@@ -604,7 +645,7 @@ export class BaseEngineRegistry extends BaseSingleton<BaseEngineRegistry> {
         }
         this._recordedEngineInstances.add(engine);
 
-        const engineClassName = engine.constructor.name;
+        const engineClassName = this.registrationKeyFor(engine);
         for (const entityName of entityNames) {
             this.RecordEntityLoad(engineClassName, entityName);
         }
@@ -642,6 +683,7 @@ export class BaseEngineRegistry extends BaseSingleton<BaseEngineRegistry> {
      */
     public ClearEntityLoadTracking(): void {
         this._entityLoadTracking.clear();
+        this._recordedEngineInstances = new WeakSet();
     }
 
     // ========================================================================
@@ -712,27 +754,41 @@ export class BaseEngineRegistry extends BaseSingleton<BaseEngineRegistry> {
             // one whose load failed) holds `[]`, which must never be served as the full table.
             const tracksPropertyState = typeof engineObj['IsPropertyLoaded'] === 'function';
 
+            const dataMap = engineObj['_dataMap'] instanceof Map
+                ? (engineObj['_dataMap'] as Map<string, { loadedConfig?: Readonly<BaseEnginePropertyConfig> }>)
+                : null;
+
             for (const cfg of configs) {
                 const hasData = tracksPropertyState
                     ? this.checkEnginePropertyLoaded(engineObj, cfg.PropertyName)
                     : engineLoaded;
                 if (!hasData) continue;
 
+                const effectiveCfg = (cfg.PropertyName ? dataMap?.get(cfg.PropertyName)?.loadedConfig : undefined) ?? cfg;
+
                 // Only entity configs (Type defaults to 'entity') with a matching EntityName.
-                if ((cfg.Type ?? 'entity') !== 'entity') continue;
-                if (!cfg.EntityName || cfg.EntityName.trim().toLowerCase() !== target) continue;
+                if ((effectiveCfg.Type ?? 'entity') !== 'entity') continue;
+                if (!effectiveCfg.EntityName || effectiveCfg.EntityName.trim().toLowerCase() !== target) continue;
 
                 const records = cfg.PropertyName ? engineObj[cfg.PropertyName] : undefined;
                 if (!Array.isArray(records)) continue;
 
-                const unfiltered = (!cfg.Filter || cfg.Filter.trim().length === 0)
-                    && (!cfg.AlternateBaseView || cfg.AlternateBaseView.trim().length === 0);
+                const hasFilter =
+                    typeof effectiveCfg.Filter === 'string'
+                        ? effectiveCfg.Filter.trim().length > 0
+                        : effectiveCfg.Filter != null &&
+                          !(effectiveCfg.Filter instanceof CompositeFilter
+                              ? effectiveCfg.Filter
+                              : CompositeFilter.FromDescriptor(effectiveCfg.Filter)
+                          ).IsEmpty;
+                const unfiltered = !hasFilter
+                    && (!effectiveCfg.AlternateBaseView || effectiveCfg.AlternateBaseView.trim().length === 0);
                 if (options?.unfilteredOnly && !unfiltered) continue;
 
                 matches.push({
                     engineClassName: className,
                     engine,
-                    config: cfg,
+                    config: effectiveCfg,
                     records: records as T[],
                     unfiltered,
                 });

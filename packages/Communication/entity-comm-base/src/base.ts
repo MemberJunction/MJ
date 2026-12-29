@@ -31,6 +31,11 @@ export class EntityCommunicationParams {
      * process's default provider.
      */
     Provider?: IMetadataProvider & IRunViewProvider
+    /**
+     * Explicit opt-in to route this entity communication through the compliance-gated send pipeline.
+     * Defaults to `false` so existing direct-send callers retain their current behavior.
+     */
+    UseCompliancePipeline?: boolean = false
 }
 export class EntityCommunicationResultItem {
     RecipientData: any

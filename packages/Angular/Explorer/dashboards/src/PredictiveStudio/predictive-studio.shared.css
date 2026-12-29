@@ -150,7 +150,7 @@
   display: grid; place-items: center; font-size: 11px;
 }
 .ps-step.done { color: var(--mj-status-success-text); }
-.ps-step.done .pip { background: var(--mj-status-success); border-color: var(--mj-status-success); color: var(--mj-text-inverse); }
+.ps-step.done .pip { background: var(--mj-status-success); border-color: var(--mj-status-success); color: var(--mj-status-on-success); }
 .ps-step.curr { color: var(--mj-brand-primary); }
 .ps-step.curr .pip { border-color: var(--mj-brand-primary); color: var(--mj-brand-primary); }
 .ps-step .ln { width: 26px; height: 2px; background: var(--mj-border-strong); }

@@ -55,7 +55,8 @@ These are the most-common lint failures. The Designer's validator pre-lints for 
 2. **The function name in `code` MUST equal `Spec.name`** — `function MembersDemo(...)` ↔ `name: "MembersDemo"`.
 3. **No top-level `import` statements.** All dependencies are injected via the function's arguments — `utilities`, `components`, `libraries`, `callbacks`, `styles`, etc.
 4. **React is a runtime-injected global.** Use `React.useState(...)` directly. There is **no `utilities.React`**.
-5. **Valid `utilities` properties are exactly**: `rv` (RunView), `rq` (RunQuery), `md` (Metadata), `ai` (AI Tools). Anything else fails `utilities-api-validation`.
+5. **Valid `utilities` properties are**: `rv` (RunView), `rq` (RunQuery), `md` (Metadata), `ai` (AI Tools), `views` (User Views execution/listing and viewing helpers: `GetView`, `ListViewsForEntity`, `ExecuteView`, `BuildFilterPills`, `RemoveFilterPill`, `GroupForKanban`, `AggregateForPivot`, `GenerateCardTemplate`, `FormatFieldValue`). Anything outside documented `utilities` properties fails `utilities-api-validation`.
+5a. **Viewing & Pure-TS Utilities**: Reusable viewing components under `Generic/Viewing` include `UserViewViewer`, `FilterPillBar`, `RecordCardGrid`, `KanbanBoard`, and `PivotMatrix`, alongside `EntityDataGrid` (`viewId`, `viewName`, `viewMode`, `showFilterPills`, `compositeFilter`). Call `callbacks.OpenUserView?.({ viewId, viewName, entityName })` to navigate to a saved view. Shared non-UI TypeScript helper parts use `language: "ts"`, `type: "utility"`.
 6. **`utilities.rv.RunView(...)` filters**: use `ExtraFilter: '<SQL fragment>'` (a string). NOT `Filters: [...]`, NOT `Filter: '...'`.
 7. **Libraries live on the `libraries` prop**, NOT on `components`. `const ApexCharts = libraries.ApexCharts;`. `components.X` is reserved for child components in `dependencies`.
 8. **No `window.*` access.** Forms must be self-contained.

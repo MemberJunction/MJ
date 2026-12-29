@@ -1,0 +1,97 @@
+.mpub-modal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mj-space-3-5);
+  padding: var(--mj-space-2) 0;
+}
+
+.mpub-kind-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--mj-space-2);
+}
+
+.mpub-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mj-space-1-5);
+}
+
+.mpub-label {
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-semibold);
+  color: var(--mj-text-secondary);
+}
+
+.mpub-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--mj-space-2) var(--mj-space-3);
+  border-radius: var(--mj-radius-sm);
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  font-size: var(--mj-text-sm);
+  font-family: inherit;
+}
+
+.mpub-input:focus-visible {
+  outline: none;
+  border-color: var(--mj-border-focus);
+  box-shadow: var(--mj-focus-ring);
+}
+
+.mpub-governance {
+  margin: 0;
+  padding: var(--mj-space-3);
+  border-radius: var(--mj-radius-md);
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-card);
+  display: flex;
+  flex-direction: column;
+  gap: var(--mj-space-2);
+}
+
+.mpub-governance__row {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: var(--mj-space-2-5);
+  font-size: var(--mj-text-xs);
+  padding-bottom: var(--mj-space-2);
+  border-bottom: 1px solid var(--mj-border-subtle);
+}
+
+.mpub-governance__row:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.mpub-governance__row dt {
+  margin: 0;
+  font-weight: var(--mj-font-semibold);
+  color: var(--mj-text-secondary);
+}
+
+.mpub-governance__row dd {
+  margin: 0;
+  color: var(--mj-text-primary);
+  word-break: break-word;
+}
+
+.mpub-governance-retry-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mj-space-2-5);
+  flex-wrap: wrap;
+}
+
+.mpub-page-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--mj-space-2);
+  padding-top: var(--mj-space-3);
+  border-top: 1px solid var(--mj-border-subtle);
+  color: var(--mj-text-primary);
+  font-weight: var(--mj-font-semibold);
+}

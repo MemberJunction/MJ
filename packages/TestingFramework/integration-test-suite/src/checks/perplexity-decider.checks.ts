@@ -17,8 +17,8 @@
  *   PX4  a real `API Key` credential, created through `CredentialEngine` and bound to the Decider's
  *        Perplexity row, sends its token, not its JSON, as the bearer.
  *   PX5  `Default Decision`'s selection is unchanged: with no Perplexity credential its candidates are
- *        Jev, then LLM Decision, then the fallbacks, the Decider among them; with a Perplexity credential
- *        bound to the Decider's row, the Decider is a credentialed candidate that still comes after both,
+ *        Gemini Decision 2, Jev, LLM Decision, then the fallbacks, the Decider among them; with a Perplexity
+ *        credential bound to the Decider's row, the Decider is a credentialed candidate that still comes after all three,
  *        and the selection does not change; and with every other decision driver unavailable, the run
  *        fails over from model to model and the Decider answers with the bound token.
  *
@@ -63,6 +63,7 @@ import {
     RequireInferenceRowID,
     UnavailableDecision,
     type DecisionDriverClass,
+    ExpectedSelection,
 } from './decision-fixtures';
 
 // ─── Constants ───────────────────────────────────────────────────────────────────────────────────
@@ -388,23 +389,16 @@ function isDecider(candidate: ModelVendorCandidate): boolean {
     return candidate.model.Name === MODEL_NAME && candidate.vendorName === VENDOR_NAME;
 }
 
-/** The Decider's candidate, asserted to be a power-matched fallback behind Jev and LLM Decision. */
+/** The Decider's candidate, asserted to be a power-matched fallback behind the bound models. */
 function requireDeciderBehindBoundModels(candidates: ModelVendorCandidate[], label: string): ModelVendorCandidate {
-    AssertEqual(candidates[0] ? describeCandidate(candidates[0]) : 'none', 'Jev / OpenRouter / OpenRouterDecision', `${label}: first candidate`);
-    AssertEqual(candidates[1] ? describeCandidate(candidates[1]) : 'none', 'LLM Decision / MemberJunction / LLMDecision', `${label}: second candidate`);
-    AssertEqual(candidates[0].source, 'prompt-model', `${label}: Jev's source`);
-    AssertEqual(candidates[1].source, 'prompt-model', `${label}: LLM Decision's source`);
+    AssertEqual(candidates.slice(0, 3).map(describeCandidate).join(', '),
+        'Gemini Decision 2 / Google / GeminiDecision, Jev / OpenRouter / OpenRouterDecision, LLM Decision / MemberJunction / LLMDecision', `${label}: the bound candidates`);
+    AssertEqual(candidates.slice(0, 3).map(c => c.source).join(', '), 'prompt-model, prompt-model, prompt-model', `${label}: the bound candidates' sources`);
     const decider = candidates.find(isDecider);
     Assert(!!decider, `${label}: the Decider on Perplexity is not a candidate, so the check would prove nothing`);
-    Assert(candidates.indexOf(decider!) > 1, `${label}: the Decider is ahead of Jev or LLM Decision`);
+    Assert(candidates.indexOf(decider!) > 2, `${label}: the Decider is ahead of a bound model`);
     AssertEqual(decider!.source, 'power-match-fallback', `${label}: the Decider's source`);
     return decider!;
-}
-
-/** The first of Jev and LLM Decision the runner has a credential for: what Default Decision selects. */
-function expectedSelection(probe: DecisionRunnerProbe, candidates: ModelVendorCandidate[], prompt: MJAIPromptEntityExtended, params: AIDecisionParams): string {
-    const first = candidates.slice(0, 2).find(c => probe.HasCredentials(c, prompt, params));
-    return first ? first.model.Name : 'none';
 }
 
 /** Runs Default Decision through the scripted driver; returns the result after checking it selected `expected`. */
@@ -416,7 +410,7 @@ async function assertSelects(ctx: IntegrationCheckContext, probe: DecisionRunner
     return result;
 }
 
-/** PX5 with no Perplexity credential: the Decider is a fallback, and Jev or LLM Decision is selected. */
+/** PX5 with no Perplexity credential: the Decider is a fallback, and a bound model is selected. */
 async function assertSelectionWithoutCredential(
     ctx: IntegrationCheckContext,
     probe: DecisionRunnerProbe,
@@ -430,13 +424,13 @@ async function assertSelectionWithoutCredential(
     if (probe.HasCredentials(decider, prompt, params)) {
         console.warn(`  ⚠ ${label}: this host already has a Perplexity key, so the unbound leg cannot show the Decider without one`);
     }
-    const expected = expectedSelection(probe, candidates, prompt, params);
-    Assert(expected === 'Jev' || expected === 'LLM Decision', `${label}: neither Jev nor LLM Decision has a credential (LLM Decision needs none): ${expected}`);
+    const expected = ExpectedSelection(probe, candidates, prompt, params);
+    Assert(['Gemini Decision 2', 'Jev', 'LLM Decision'].includes(expected), `${label}: no bound model has a credential (LLM Decision needs none): ${expected}`);
     await assertSelects(ctx, probe, fixtures, expected, label);
     return { Candidates: candidates, Selected: expected };
 }
 
-/** PX5 with a Perplexity credential bound to the Decider's row: credentialed, still behind both, not selected. */
+/** PX5 with a Perplexity credential bound to the Decider's row: credentialed, still behind the bound models, not selected. */
 async function assertSelectionWithBoundDecider(
     ctx: IntegrationCheckContext,
     probe: DecisionRunnerProbe,
@@ -477,11 +471,15 @@ async function assertFailoverReachesBoundDecider(ctx: IntegrationCheckContext, p
 
     const restores = UNAVAILABLE_DRIVER_CLASSES.map(name => RegisterDecisionStandIn(name, UnavailableDecision));
     const before = perplexity.Requests.length;
+    // With a Google key, two Gemini candidates sit ahead of LLM Decision, past the default of 3 attempts.
+    const maxAttempts = prompt.FailoverMaxAttempts;
+    prompt.FailoverMaxAttempts = candidates.indexOf(decider) + 1;
     const attemptsBefore = probe.Attempts.length;
     let result: AIDecisionRunResult;
     try {
         result = await withGuardArmed(() => runDecision(probe, quickstartParams(ctx, prompt), fixtures));
     } finally {
+        prompt.FailoverMaxAttempts = maxAttempts;
         for (const restore of restores.reverse()) {
             restore();
         }
@@ -523,7 +521,7 @@ async function checkDefaultDecisionSelection(ctx: IntegrationCheckContext): Prom
             decider.Disarm();
             restoreScripted();
         }
-        AssertEqual(perplexity.Requests.length - before, 0, 'PX5: requests to the Decisions API while Jev or LLM Decision was selected');
+        AssertEqual(perplexity.Requests.length - before, 0, 'PX5: requests to the Decisions API while a bound model was selected');
         await assertFailoverReachesBoundDecider(ctx, probe, fixtures, prompt, params);
     } finally {
         await fixtures.Cleanup();
@@ -560,7 +558,7 @@ export const PerplexityDeciderChecks: NamedCheck[] = [
     },
     {
         Id: 'perplexity-decider.PX5',
-        Name: "PX5: Default Decision's candidates and selection are unchanged with a Perplexity credential bound: the Decider stays a fallback behind Jev and LLM Decision, and is reached only by failing over from both",
+        Name: "PX5: Default Decision's candidates and selection are unchanged with a Perplexity credential bound: the Decider stays a fallback behind Gemini Decision 2, Jev and LLM Decision, and is reached only by failing over from them",
         Fn: checkDefaultDecisionSelection,
     },
 ];

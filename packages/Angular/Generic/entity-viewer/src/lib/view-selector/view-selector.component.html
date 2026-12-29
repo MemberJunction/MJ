@@ -89,7 +89,14 @@
                 <span>My Views</span>
                 <span class="vs-section-count">{{ FilteredMyViews.length }}</span>
               </div>
-              @for (view of FilteredMyViews; track view.id) {
+              @for (group of GroupedMyViews; track group.categoryId ?? '__uncategorized__') {
+                @if (HasCategorizedViews) {
+                  <div class="vs-category-header" data-testid="vs-category-header">
+                    <i class="fa-solid fa-folder-open"></i>
+                    <span>{{ group.categoryName }}</span>
+                  </div>
+                }
+                @for (view of group.views; track view.id) {
                 <div
                   class="vs-card"
                   [class.active]="SelectedViewID === view.id"
@@ -109,6 +116,9 @@
                       }
                       @if (view.isShared) {
                         <span class="vs-shared-badge">Shared</span>
+                      }
+                      @if (view.categoryName) {
+                        <span class="vs-category-badge">{{ view.categoryName }}</span>
                       }
                     </div>
                     @if (view.entity.Description) {
@@ -161,6 +171,7 @@
                     }
                   </div>
                 </div>
+                }
               }
             </div>
           }
@@ -173,7 +184,14 @@
                 <span>Shared With Me</span>
                 <span class="vs-section-count">{{ FilteredSharedViews.length }}</span>
               </div>
-              @for (view of FilteredSharedViews; track view.id) {
+              @for (group of GroupedSharedViews; track group.categoryId ?? '__uncategorized__') {
+                @if (HasCategorizedViews) {
+                  <div class="vs-category-header" data-testid="vs-category-header">
+                    <i class="fa-solid fa-folder-open"></i>
+                    <span>{{ group.categoryName }}</span>
+                  </div>
+                }
+                @for (view of group.views; track view.id) {
                 <div
                   class="vs-card"
                   [class.active]="SelectedViewID === view.id"
@@ -188,6 +206,9 @@
                         <span class="vs-shared-badge">View Only</span>
                       } @else {
                         <span class="vs-shared-badge editable">Can Edit</span>
+                      }
+                      @if (view.categoryName) {
+                        <span class="vs-category-badge">{{ view.categoryName }}</span>
                       }
                     </div>
                     @if (view.entity.Description) {
@@ -239,6 +260,7 @@
                     }
                   </div>
                 </div>
+                }
               }
             </div>
           }
@@ -302,10 +324,14 @@
 
   <!-- Configure View Button -->
   <button
-    class="vs-icon-btn"
+    class="vs-icon-btn vs-config-btn"
+    data-testid="view-selector-configure-btn"
     (click)="OnConfigureView()"
-    title="Configure view settings (columns, filters, sorting)">
+    [title]="ShowConfigDiscoveryDot ? 'Configure view settings — New: Expandable Master-Detail Rows!' : 'Configure view settings (columns, filters, sorting)'">
     <i class="fa-solid fa-sliders-h"></i>
+    @if (ShowConfigDiscoveryDot) {
+      <span class="vs-discovery-dot" data-testid="config-discovery-dot" aria-hidden="true"></span>
+    }
   </button>
 
   <!-- Create New Record Button -->

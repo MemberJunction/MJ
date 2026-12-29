@@ -103,6 +103,37 @@ describe('LocalCacheManager schema mismatch on a shared store', () => {
         resetLocalCacheManager();
     });
 
+    it('keeps the original ordered UTF-16 fingerprints including separators and wide names', async () => {
+        const manager = await newManager(storage);
+        const names = ['ID', 'a|b', '', '🌐', '地域', ...Array.from({ length: 250 }, (_, i) => 'Column ' + i)];
+        const metadata = { ...OLD_METADATA, Fields: names.map(Name => ({ Name, __mj_UpdatedAt: new Date() })) };
+        for (const order of [names, names.slice().reverse()]) {
+            const joined = order.join('|');
+            let legacy = 5381;
+            for (let i = 0; i < joined.length; i++) legacy = ((legacy << 5) + legacy) + joined.charCodeAt(i);
+            expect(hashOf(manager, metadata)).toBe((legacy >>> 0).toString(16));
+            metadata.Fields.reverse();
+        }
+    });
+
+    it('reads field timestamps on writes and mismatches, never on a matching read or hash-only request', async () => {
+        const manager = await newManager(storage);
+        const stamp = vi.fn(() => new Date('2026-02-01T00:00:00Z'));
+        const metadata = { ...OLD_METADATA, Fields: [
+            ...OLD_METADATA.Fields, { Name: 'Other', get __mj_UpdatedAt() { return stamp(); } },
+        ] };
+        useMetadata(metadata);
+        await manager.SetRunViewResult(FP, PARAMS, ROWS, '');
+        expect(stamp).toHaveBeenCalled();
+        stamp.mockClear();
+        expect(manager.ComputeSchemaHash(undefined, ENTITY)).toBe(storedSlot(storage)?.schemaHash);
+        expect(await manager.GetRunViewResult(FP)).toBeTruthy();
+        expect(stamp).not.toHaveBeenCalled();
+        metadata.Fields.reverse();
+        expect(await manager.GetRunViewResult(FP)).toBeNull();
+        expect(stamp).toHaveBeenCalled();
+    });
+
     it('stores the schema stamp alongside the hash', async () => {
         const manager = await newManager(storage);
         useMetadata(NEW_METADATA);

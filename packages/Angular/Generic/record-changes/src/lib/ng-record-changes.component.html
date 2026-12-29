@@ -1,12 +1,21 @@
-<mj-slide-panel
-  [Mode]="'slide'"
-  [Title]="'Record Changes History'"
-  [Visible]="IsVisible"
-  [Resizable]="true"
-  [MinWidthPx]="400"
-  [MaxWidthRatio]="0.6"
-  (Closed)="OnClose()">
+@if (Embedded) {
+  <div class="rc-embedded-shell" data-embedded-history="true">
+    <ng-container *ngTemplateOutlet="recordChangesBody"></ng-container>
+  </div>
+} @else {
+  <mj-slide-panel
+    [Mode]="'slide'"
+    [Title]="'Record Changes History'"
+    [Visible]="IsVisible"
+    [Resizable]="true"
+    [MinWidthPx]="400"
+    [MaxWidthRatio]="0.6"
+    (Closed)="OnClose()">
+    <ng-container *ngTemplateOutlet="recordChangesBody"></ng-container>
+  </mj-slide-panel>
+}
 
+<ng-template #recordChangesBody>
   @if (IsLoading) {
     <mj-loading text="Loading history..." size="medium"></mj-loading>
   }
@@ -560,15 +569,17 @@
     </div>
   }
 
-  <!-- Restore preview slide-in (reusable component) -->
-  <mj-restore-preview-panel
-    [Visible]="RestorePreviewVisible"
-    [Mode]="'live'"
-    [RecordChange]="RestorePreviewChange"
-    [LiveRecord]="record"
-    (RestoreConfirmed)="OnRestorePanelConfirmed($event)"
-    (RestoreCancelled)="OnRestorePanelCancelled()">
-  </mj-restore-preview-panel>
+  <!-- Restore preview slide-in (reusable component) — mounted only when previewing a restore -->
+  @if (RestorePreviewVisible) {
+    <mj-restore-preview-panel
+      [Visible]="RestorePreviewVisible"
+      [Mode]="'live'"
+      [RecordChange]="RestorePreviewChange"
+      [LiveRecord]="record"
+      (RestoreConfirmed)="OnRestorePanelConfirmed($event)"
+      (RestoreCancelled)="OnRestorePanelCancelled()">
+    </mj-restore-preview-panel>
+  }
 
   @if (ShowCreateWizard) {
     <div class="rc-wizard-overlay" (click)="OnLabelCreateCancelled()">
@@ -582,4 +593,4 @@
       </div>
     </div>
   }
-</mj-slide-panel>
+</ng-template>

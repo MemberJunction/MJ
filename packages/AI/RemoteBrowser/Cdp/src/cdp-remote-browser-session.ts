@@ -39,6 +39,31 @@ import { WrapAdapterWithContext } from './context-injection';
 const PAGE_TEXT_MAX_CHARS = 20000;
 
 /**
+ * Caps a requested viewport size proportionally to fit within `maxWidth × maxHeight` (defaulting to
+ * the CDP screencast stream's `1280 × 800` ceiling). Preserving the aspect ratio ensures a maximized
+ * pane that exceeds the stream limit still fills the drawer edge-to-edge without letterboxing or distortion.
+ *
+ * Returns `null` when either dimension is non-positive or non-finite.
+ */
+export function ClampViewportToScreencastBounds(
+  width: number,
+  height: number,
+  maxWidth: number = 1280,
+  maxHeight: number = 800,
+): { Width: number; Height: number } | null {
+  const rawWidth = Math.floor(width);
+  const rawHeight = Math.floor(height);
+  if (!Number.isFinite(rawWidth) || !Number.isFinite(rawHeight) || rawWidth <= 0 || rawHeight <= 0) {
+    return null;
+  }
+  const scale = Math.min(1, maxWidth / rawWidth, maxHeight / rawHeight);
+  return {
+    Width: Math.max(1, Math.round(rawWidth * scale)),
+    Height: Math.max(1, Math.round(rawHeight * scale)),
+  };
+}
+
+/**
  * The shared, CDP-backed live remote-browser session. Constructed by
  * {@link import('./base-cdp-remote-browser-provider').BaseCdpRemoteBrowserProvider.Connect} with an
  * already-launched (CDP-attached) {@link PlaywrightBrowserAdapter}, the CDP endpoint string, the
@@ -315,6 +340,24 @@ export class CdpRemoteBrowserSession implements IRemoteBrowserSession {
   /**
    * @inheritdoc
    *
+   * Caps the requested viewport proportionally to {@link SCREENCAST_OPTIONS} (`1280 × 800`), resizes the
+   * open Playwright page in place without navigating or reloading, and pushes an immediate screencast frame
+   * so the reflowed page appears right away.
+   */
+  public async ResizeViewport(width: number, height: number): Promise<void> {
+    const maxWidth = CdpRemoteBrowserSession.SCREENCAST_OPTIONS.MaxWidth ?? 1280;
+    const maxHeight = CdpRemoteBrowserSession.SCREENCAST_OPTIONS.MaxHeight ?? 800;
+    const clamped = ClampViewportToScreencastBounds(width, height, maxWidth, maxHeight);
+    if (!clamped) {
+      return;
+    }
+    await this.adapter.SetViewportSize?.(clamped.Width, clamped.Height);
+    await this.pushImmediateFrame();
+  }
+
+  /**
+   * @inheritdoc
+   *
    * Gated by BACKEND IMPLEMENTATION (v1): if the driver's {@link ICdpSessionBackend} provides no
    * `StartAudioCapture` hook, this throws {@link RemoteBrowserCapabilityNotSupportedError} — the same
    * shape as a non-streaming backend rejecting {@link StartScreencast}. Otherwise it delegates to the
@@ -406,7 +449,7 @@ export class CdpRemoteBrowserSession implements IRemoteBrowserSession {
     // Model-blind credential/context injection: when a Context is supplied, drive a proxy adapter that
     // resolves `{{label}}` tokens to real values at the CDP boundary — neither model ever sees the value.
     const adapter = options?.Context ? WrapAdapterWithContext(this.adapter, options.Context) : this.adapter;
-    engine.SetBrowserAdapter(adapter);
+    engine.SetBrowserAdapter(adapter, 'borrowed');
     if (options?.OnProgress) {
       engine.OnProgress = (p) => options.OnProgress?.({ Step: p.Step, Message: p.Message, Url: p.Url });
     }
@@ -425,7 +468,7 @@ export class CdpRemoteBrowserSession implements IRemoteBrowserSession {
     options?.Signal?.addEventListener('abort', onAbort, { once: true });
     try {
       // Build via the class so defaulted required fields (e.g. MaxSteps) are present; override only what we have.
-      const params = Object.assign(new RunComputerUseParams(), { Goal: goal });
+      const params = Object.assign(new RunComputerUseParams(), { Goal: goal, ElementGrounding: true });
       if (options?.StartUrl) {
         params.StartUrl = options.StartUrl;
       }

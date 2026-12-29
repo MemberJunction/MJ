@@ -49,6 +49,7 @@ import { PUSH_STATUS_UPDATES_TOPIC } from '../generic/PushStatusResolver.js';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AIPromptParams } from '@memberjunction/ai-core-plus';
+import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 
 /** Entity name for turn-based text conversations that scope a live Remote Browser session. */
 const CONVERSATION_ENTITY = 'MJ: Conversations';
@@ -274,6 +275,7 @@ interface VisualInterpreterPayload {
  */
 const MAX_STREAM_ENTRY_AGE_MS = 4 * 60 * 60 * 1000; // 4 hours — generous vs. SessionJanitor's 15-minute idle threshold
 
+@RefuseScopeLimitedPrincipals()
 @Resolver()
 export class RemoteBrowserActionResolver extends ResolverBase {
   constructor() {
@@ -407,10 +409,16 @@ export class RemoteBrowserActionResolver extends ResolverBase {
         ProviderName: providerName,
       });
       if (recovered) {
-        // Retrying is safe precisely BECAUSE the handle was dead: the action never reached a browser,
-        // so it cannot run twice. A `navigate` therefore heals in place; a click or a type truthfully
-        // reports that its selector is missing on the replacement's blank page, which is the answer
-        // the agent needs to re-navigate — and either way the surface is live again for the next call.
+        // G14: only safe read/navigation actions may auto-retry after dead-browser recovery.
+        // Mutating actions (click, type, fill, press_key, etc.) may have committed before the
+        // transport dropped, so we refuse to re-dispatch them on the replacement browser.
+        const safeRetryKinds = new Set(['navigate', 'inspect', 'screenshot', 'wait', 'scroll']);
+        if (!safeRetryKinds.has(action.Kind)) {
+          return {
+            Success: false,
+            Detail: `The browser disconnected after '${action.Kind}' was sent and was replaced. Refusing to resubmit an uncertain write; inspect the target state before taking further action.`,
+          };
+        }
         try {
           const retried = await recovered.ExecuteAction(action);
           return {
@@ -917,6 +925,49 @@ export class RemoteBrowserActionResolver extends ResolverBase {
       }
       const message = err instanceof Error ? err.message : String(err);
       LogError(`RelayRemoteBrowserHumanInput failed (kind='${kind}'): ${message}`);
+      return false;
+    }
+  }
+
+  /**
+   * Resizes the already-open remote browser page's viewport in place to match the client drawer's usable
+   * area, then pushes a fresh screencast frame. Ownership-gated.
+   *
+   * Never navigates, reloads, or launches a new browser: when no browser is currently open for the scope
+   * (or the dimensions are non-positive), resolves `false`.
+   *
+   * @param agentSessionID The `AIAgentSession` id or `Conversation` id the browser is bound to.
+   * @param width Target viewport width in CSS pixels.
+   * @param height Target viewport height in CSS pixels.
+   * @param instanceKey Optional multi-tab instance key.
+   * @returns `true` when an open browser session was resized, else `false`.
+   */
+  @Mutation(() => Boolean)
+  async ResizeRemoteBrowserViewport(
+    @Arg('agentSessionID', () => String) agentSessionID: string,
+    @Arg('width', () => Int) width: number,
+    @Arg('height', () => Int) height: number,
+    @Ctx() { userPayload, providers }: AppContext,
+    @Arg('instanceKey', () => String, { nullable: true }) instanceKey?: string,
+  ): Promise<boolean> {
+    const { contextUser, provider } = this.requireUserAndProvider(userPayload, providers);
+    await this.loadOwnedSession(agentSessionID, contextUser, provider, instanceKey);
+
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      return false;
+    }
+
+    const liveSession = RemoteBrowserEngine.Instance.GetSessionForAgentSession(agentSessionID, instanceKey);
+    if (!liveSession || !liveSession.ResizeViewport) {
+      return false;
+    }
+
+    try {
+      await liveSession.ResizeViewport(width, height);
+      return true;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      LogError(`ResizeRemoteBrowserViewport failed (${width}x${height}): ${message}`);
       return false;
     }
   }

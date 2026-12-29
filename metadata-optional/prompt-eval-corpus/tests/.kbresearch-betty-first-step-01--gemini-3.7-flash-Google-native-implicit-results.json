@@ -19,7 +19,7 @@
         "kind": "action",
         "actions": [
           {
-            "name": "Betty"
+            "name": "Scoped Search"
           }
         ],
         "allowAdditionalActions": false
@@ -45,7 +45,7 @@
             "kind": "action",
             "actions": [
               {
-                "name": "Betty"
+                "name": "Scoped Search"
               }
             ],
             "allowAdditionalActions": false

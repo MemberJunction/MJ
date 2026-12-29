@@ -179,3 +179,14 @@ In **MJ Explorer**, `@memberjunction/ng-explorer-core` mounts a thin `OfficeConn
 Any Angular application using `packages/Angular/Generic/` components can serve `/office/connect` without importing `@memberjunction/ng-explorer-core`:
 1. Mount a public (un-guarded, shell-free) route at `OFFICE_CONNECT_ROUTE_PATH` (`'office/connect'`) that renders `<mj-office-connect-panel [QueryParams]="queryParams" (SignInRequested)="onSignIn()">` from `@memberjunction/ng-export-service`.
 2. Set `ExcelAddinServerExtension` `Settings.ExplorerUrl` in `mj.config.cjs` to that application's origin.
+
+---
+
+## Related Guides & Package References
+
+- [Building Applications on MemberJunction](BUILDING_APPS_ON_MJ.md) — Core platform concepts behind the add-in
+- [External Data Sources Guide](EXTERNAL_DATA_SOURCES_GUIDE.md) — Working with external data alongside MJ entities
+- [Transport-Layer Architecture Guide](TRANSPORT_LAYER_ARCHITECTURE_GUIDE.md) — How the Excel client communicates with MJAPI
+- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — FLS enforcement for exported/editable cells
+- [`packages/OfficeAddins/Excel/README.md`](../packages/OfficeAddins/Excel/README.md) — Excel add-in client package
+- [`packages/OfficeAddins/ExcelServer/README.md`](../packages/OfficeAddins/ExcelServer/README.md) — Excel add-in server endpoints

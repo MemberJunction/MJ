@@ -9,7 +9,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BaseEntity, EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { Metadata, TransactionItem } from '@memberjunction/core';
+import { DoomedTransactionError } from '@memberjunction/generic-database-provider';
 import { PostgreSQLDataProvider } from '../PostgreSQLDataProvider.js';
+import { PostgreSQLTransactionGroup } from '../PostgreSQLTransactionGroup.js';
 
 vi.mock('pg', () => ({
     default: {
@@ -157,6 +159,42 @@ describe('PostgreSQLTransactionGroup — provider-scoped transaction lifecycle',
         ]);
     });
 
+    it('runs a pre-submit check on the group client before any write, and rolls back without writing when it rejects', async () => {
+        const rejecting = await provider.CreateTransactionGroup();
+        const rejected = makeItem('SELECT * FROM sp_update_widget($1)');
+        rejected.CheckBeforeSubmit = async () => {
+            await provider.ExecuteSQL(`SELECT "Name" FROM "public"."Widget" WHERE "ID"='w-1' FOR UPDATE`);
+            return false;
+        };
+        rejecting.AddTransaction(rejected);
+
+        expect(await rejecting.Submit()).toBe(false);
+        expect(client.queries).toEqual([
+            'BEGIN',
+            `SELECT "Name" FROM "public"."Widget" WHERE "ID"='w-1' FOR UPDATE`,
+            'ROLLBACK',
+        ]);
+        expect(pool.queries).toEqual([]);
+
+        client.queries.length = 0;
+        const passing = await provider.CreateTransactionGroup();
+        const passed = makeItem('SELECT * FROM sp_update_widget($1)');
+        passed.CheckBeforeSubmit = async () => {
+            await provider.ExecuteSQL(`SELECT "Name" FROM "public"."Widget" WHERE "ID"='w-1' FOR UPDATE`);
+            return true;
+        };
+        passing.AddTransaction(passed);
+
+        expect(await passing.Submit()).toBe(true);
+        expect(client.queries).toEqual([
+            'BEGIN',
+            `SELECT "Name" FROM "public"."Widget" WHERE "ID"='w-1' FOR UPDATE`,
+            'SELECT * FROM sp_update_widget($1)',
+            'COMMIT',
+        ]);
+        expect(pool.queries).toEqual([]);
+    });
+
     it('shares the single active PoolClient via SAVEPOINT when nested inside provider.BeginTransaction() and recovers cleanly on group failure', async () => {
         const fired: string[] = [];
         await provider.BeginTransaction();
@@ -222,5 +260,104 @@ describe('PostgreSQLTransactionGroup — provider-scoped transaction lifecycle',
             'RELEASE SAVEPOINT mj_sp_2',
             'COMMIT',
         ]);
+    });
+});
+
+describe('PostgreSQLTransactionGroup — standalone fallback lifecycle', () => {
+    let previousGlobalProvider: IMetadataProvider | undefined;
+
+    beforeEach(() => {
+        previousGlobalProvider = Metadata.Provider;
+        Metadata.Provider = {
+            ProcessEntityRows: vi.fn(async (rows: Record<string, unknown>[]) => rows),
+        } as unknown as IMetadataProvider;
+    });
+
+    afterEach(() => {
+        Metadata.Provider = previousGlobalProvider as IMetadataProvider;
+    });
+
+    function makeStandaloneItem(pool: { connect: ReturnType<typeof vi.fn> }, sql: string): TransactionItem {
+        const fakeEntity = {
+            EntityInfo: { Name: 'Widgets' },
+            ContextCurrentUser: { ID: 'u-1' },
+        } as object as BaseEntity;
+        return new TransactionItem(
+            fakeEntity,
+            'Create',
+            sql,
+            null,
+            { dataSource: pool, entityName: 'Widgets', parameters: [] },
+            async () => undefined,
+        );
+    }
+
+    it('destroys the PoolClient via client.release(err) when standalone ROLLBACK fails', async () => {
+        const rollbackErr = new Error('connection terminated during ROLLBACK');
+        const releaseSpy = vi.fn();
+        const fakeClient = {
+            query: vi.fn(async (sql: string) => {
+                if (sql === 'BEGIN') return { rows: [], command: 'BEGIN' };
+                if (sql === 'ROLLBACK') throw rollbackErr;
+                throw new Error('statement failed');
+            }),
+            release: releaseSpy,
+        };
+        const fakePool = { connect: vi.fn(async () => fakeClient) };
+
+        const tg = new PostgreSQLTransactionGroup();
+        tg.AddTransaction(makeStandaloneItem(fakePool, 'SELECT * FROM sp_failing()'));
+
+        expect(await tg.Submit()).toBe(false);
+        expect(releaseSpy).toHaveBeenCalledTimes(1);
+        expect(releaseSpy).toHaveBeenCalledWith(rollbackErr);
+    });
+
+    it('throws DoomedTransactionError when standalone COMMIT returns command ROLLBACK', async () => {
+        const releaseSpy = vi.fn();
+        const fakeClient = {
+            query: vi.fn(async (sql: string) => {
+                if (sql === 'BEGIN') return { rows: [], command: 'BEGIN' };
+                if (sql === 'COMMIT') return { rows: [], command: 'ROLLBACK' };
+                return { rows: [{ ID: 'row-1' }], command: 'SELECT' };
+            }),
+            release: releaseSpy,
+        };
+        const fakePool = { connect: vi.fn(async () => fakeClient) };
+
+        const tg = new PostgreSQLTransactionGroup();
+        tg.AddTransaction(makeStandaloneItem(fakePool, 'SELECT * FROM sp_create_widget()'));
+
+        const handleSubmit = (tg as unknown as { HandleSubmit: () => Promise<unknown> }).HandleSubmit.bind(tg);
+        await expect(handleSubmit()).rejects.toBeInstanceOf(DoomedTransactionError);
+        expect(releaseSpy).toHaveBeenCalledTimes(1);
+        expect(releaseSpy).toHaveBeenCalledWith();
+    });
+
+    it('attempts ROLLBACK and destroys the client when standalone COMMIT and ROLLBACK both reject', async () => {
+        const commitErr = new Error('deferred constraint or network failure on COMMIT');
+        const rollbackErr = new Error('socket closed on ROLLBACK');
+        const queries: string[] = [];
+        const releaseSpy = vi.fn();
+        const fakeClient = {
+            query: vi.fn(async (sql: string) => {
+                queries.push(sql);
+                if (sql === 'BEGIN') return { rows: [], command: 'BEGIN' };
+                if (sql === 'COMMIT') throw commitErr;
+                if (sql === 'ROLLBACK') throw rollbackErr;
+                return { rows: [{ ID: 'row-1' }], command: 'SELECT' };
+            }),
+            release: releaseSpy,
+        };
+        const fakePool = { connect: vi.fn(async () => fakeClient) };
+
+        const tg = new PostgreSQLTransactionGroup();
+        tg.AddTransaction(makeStandaloneItem(fakePool, 'SELECT * FROM sp_create_widget()'));
+
+        const handleSubmit = (tg as unknown as { HandleSubmit: () => Promise<unknown> }).HandleSubmit.bind(tg);
+        await expect(handleSubmit()).rejects.toBe(commitErr);
+        expect(queries).toEqual(['BEGIN', 'SELECT * FROM sp_create_widget()', 'COMMIT', 'ROLLBACK']);
+        expect(releaseSpy).toHaveBeenCalledTimes(1);
+        expect(releaseSpy).toHaveBeenCalledWith(rollbackErr);
     });
 });

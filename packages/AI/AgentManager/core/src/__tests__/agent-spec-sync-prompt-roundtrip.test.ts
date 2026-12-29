@@ -11,6 +11,7 @@
  * supply `Metadata.Provider` and `RunView.FromMetadataProvider`, and capture every
  * TemplateText assignment.
  */
+import type { UserInfo } from '@memberjunction/core';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const { templateTextWrites, mockGetEntityObject, mockRunView, mockRunViews } = vi.hoisted(() => {
@@ -43,9 +44,11 @@ const { templateTextWrites, mockGetEntityObject, mockRunView, mockRunViews } = v
     };
 });
 
-vi.mock('@memberjunction/core', () => {
+vi.mock('@memberjunction/core', async (original) => {
+    const { RunInEntityTransaction } = await original<typeof import('@memberjunction/core')>();
     const rvInstance = { RunView: mockRunView, RunViews: mockRunViews };
     return {
+        RunInEntityTransaction,
         Metadata: Object.assign(
             vi.fn().mockImplementation(() => ({ GetEntityObject: mockGetEntityObject })),
             { Provider: { GetEntityObject: mockGetEntityObject } }
@@ -76,7 +79,7 @@ vi.mock('@memberjunction/ai-core-plus', () => ({
 import { AgentSpecSync } from '../agent-spec-sync';
 
 describe('AgentSpecSync prompt round-trip', () => {
-    const mockUser = { ID: 'user-1', Email: 'test@test.com' } as never;
+    const mockUser = { ID: 'user-1', Name: 'Claire Dubois' } as UserInfo;
 
     beforeEach(() => {
         vi.clearAllMocks();
@@ -89,7 +92,8 @@ describe('AgentSpecSync prompt round-trip', () => {
             {
                 ID: 'agent-1',
                 Name: 'Round Trip Agent',
-                Prompts: [{ PromptText: fullPrompt, PromptRole: 'System', PromptPosition: 'First' }],
+                Prompts: [{ ID: '', PromptID: '', PromptName: 'ICF', PromptDescription: '', PromptTypeID: '',
+                    PromptText: fullPrompt, PromptRole: 'System', PromptPosition: 'First' }],
             },
             mockUser
         );

@@ -1,0 +1,68 @@
+{
+  "name": "@memberjunction/inbox-core",
+  "version": "6.3.0-edge.7",
+  "description": "Pure L0 headless Unified Inbox state engines & semantic CSS tokens plus L1 framework-agnostic Vanilla DOM controllers (@memberjunction/inbox-core/dom). Zero Angular, React, or MJ runtime dependencies.",
+  "type": "module",
+  "mjUILayer": "L0",
+  "mjUILayerExports": {
+    ".": "L0",
+    "./dom": "L1"
+  },
+  "sideEffects": [
+    "*.css"
+  ],
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "/dist",
+    "/styles",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./dom": {
+      "types": "./dist/dom/index.d.ts",
+      "default": "./dist/dom/index.js"
+    },
+    "./inbox-tokens.css": "./styles/inbox-tokens.css",
+    "./inbox-widgets.css": "./styles/inbox-widgets.css",
+    "./styles/*": "./styles/*"
+  },
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "pnpm run clean && tsc && tsc -p tsconfig.dom.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc --noEmit && tsc --noEmit -p tsconfig.dom.json"
+  },
+  "keywords": [
+    "MemberJunction",
+    "Inbox",
+    "UnifiedInbox",
+    "UI",
+    "L0",
+    "L1"
+  ],
+  "author": "MemberJunction.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {
+    "@memberjunction/html-editor-core": "6.3.0-edge.7",
+    "@memberjunction/record-preview-core": "6.3.0-edge.7",
+    "pdfjs-dist": "^4.10.38",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.11",
+    "jsdom": "^26.1.0",
+    "rimraf": "^5.0.10",
+    "typescript": "5.9.3",
+    "vitest": "^4.0.18"
+  }
+}

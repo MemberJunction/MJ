@@ -49,11 +49,18 @@ describe('tab destinations', () => {
 
     it('no drill-down screen sits on the root stack where it would cover the bar', () => {
         // Modes belong at the root (the voice call, login, full-screen previews). PLACES do not.
+        // Expo Router special hooks (`_layout.tsx`, `+native-intent.tsx`, `+not-found.tsx`) are not root screens.
         const rootScreens = readdirSync(APP, { withFileTypes: true })
-            .filter((e) => e.name !== '_layout.tsx' && !e.name.startsWith('('))
+            .filter(
+                (e) =>
+                    e.name !== '_layout.tsx' &&
+                    e.name !== '+native-intent.tsx' &&
+                    e.name !== '+not-found.tsx' &&
+                    !e.name.startsWith('('),
+            )
             .map((e) => e.name.replace(/\.tsx$/, ''));
         expect(rootScreens.sort()).toEqual(
-            ['devchat', 'interactive-demo', 'login', 'markdown-preview', 'new-conversation', 'voice-mode'].sort(),
+            ['devchat', 'interactive-demo', 'login', 'markdown-preview', 'new-conversation', 'notetaker', 'voice-mode'].sort(),
         );
     });
 
@@ -107,19 +114,19 @@ describe('reachability', () => {
  * The greeting.
  *
  * MJ accounts frequently carry the login address in `Name`, and the first render of Home said
- * "Good evening, da-robot-tester@bluecypress.io" — long enough to wrap the heading and reading as
+ * "Good evening, alex.rivera@northstar-demo.example" — long enough to wrap the heading and reading as
  * a system reciting a column rather than greeting anyone.
  */
 describe('Greeting', () => {
     const at = (hour: number) => new Date(2026, 8, 18, hour, 0);
 
     it('uses a real first name', () => {
-        expect(Greeting('Amith', at(9))).toBe('Good morning, Amith');
-        expect(Greeting('Amith Nagarajan', at(14))).toBe('Good afternoon, Amith');
+        expect(Greeting('Alex', at(9))).toBe('Good morning, Alex');
+        expect(Greeting('Alex Rivera', at(14))).toBe('Good afternoon, Alex');
     });
 
     it('says nothing rather than greeting an email address', () => {
-        expect(Greeting('da-robot-tester@bluecypress.io', at(20))).toBe('Good evening');
+        expect(Greeting('alex.rivera@northstar-demo.example', at(20))).toBe('Good evening');
     });
 
     it('says nothing rather than wrapping the heading', () => {

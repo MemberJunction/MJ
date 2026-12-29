@@ -1,7 +1,7 @@
-import type { SQLDialect } from '@memberjunction/sql-dialect';
+import type { RowCapForm, SQLDialect } from '@memberjunction/sql-dialect';
 import {
     AnalyzePagingShape, AnalyzeTopLevelOrderBy, HoistCTEs, IsKeyword, LexSQL, RenameCTE, SignificantTokens, SplitLeadingCTEs,
-    SqlDocument, StripOrderBy,
+    SqlDocument, SqlTokens, StripOrderBy,
 } from '@memberjunction/sql-parser';
 import type { EditSet, QueryExpression } from '@memberjunction/sql-parser';
 import { SymbolTable } from '../symbolTable.js';
@@ -42,6 +42,13 @@ interface StatementParts {
  *   (only the declaration and the references the scope analysis binds to it). Its top-level ORDER
  *   BY is removed when the dialect forbids one in a CTE and it has no TOP / OFFSET / FETCH / FOR
  *   XML or JSON of its own. Its query hints move to the outer statement; semicolons are trimmed.
+ *   Where the dialect has the keywords, the instance CTE is marked to stay inline (PostgreSQL's
+ *   `NOT MATERIALIZED`), so an instance read more than once is still filtered through its tables'
+ *   indexes instead of being computed in full first. An instance whose own SQL caps rows anywhere
+ *   (`LIMIT`, `OFFSET`, `FETCH`, `TOP`) and that is read more than once, counting reads through the
+ *   instances that wrap it, or that sits in a recursive statement, is marked to be computed once
+ *   (`MATERIALIZED`) instead, so every read sees the same rows when its ORDER BY has ties. Hoisted
+ *   CTEs keep their own text.
  * - One WITH clause: instances dependencies first, then the outer query's own CTEs, opened with
  *   the dialect's recursive keyword when any CTE needs it.
  * - A statement the structural parser cannot read completely (T-SQL `JOIN … JOIN … ON … ON`,
@@ -52,22 +59,87 @@ export class CompositionAssembler {
         const symbols = new SymbolTable(dialect);
         instances.forEach(i => symbols.Seed(canonicalName(i.CTEName)));
         leadingCTENames(outerSQL, dialect).forEach(n => symbols.Seed(n));
-        const definitions: string[] = [];
-        const hints: string[] = [];
-        const assembled: AssembledInstance[] = [];
-        let recursive = false;
-        for (const instance of instances) {
-            const renamed = renameCollisions(withoutStatementSemicolons(instance.RenderedSQL, dialect), dialect, symbols);
-            const parts = splitStatement(renamed, dialect, { TakeHints: true, StripOrderBy: !dialect.AllowsOrderByInCTE, Label: instance.Path.FullPath });
-            definitions.push(...parts.Definitions, `${instance.CTEName} AS (\n${parts.Body}\n)`);
-            hints.push(...parts.Hints);
-            recursive = recursive || parts.Recursive;
-            assembled.push({ Instance: instance, OrderByStripped: parts.OrderByStripped, InnerCTEsHoisted: parts.Definitions.length });
-        }
-        const outer = outerParts(withoutLeadingSemicolons(outerSQL, dialect), distinctHints(hints), dialect);
-        const keyword = (recursive || outer.Recursive) && dialect.Grammar.RecursiveKeyword ? `WITH ${dialect.Grammar.RecursiveKeyword}` : 'WITH';
+        const prepared = instances.map(instance => prepareInstance(instance, dialect, symbols));
+        const outer = outerParts(withoutLeadingSemicolons(outerSQL, dialect), distinctHints(prepared.flatMap(p => p.Parts.Hints)), dialect);
+        const recursive = outer.Recursive || prepared.some(p => p.Parts.Recursive);
+        const reads = readsPerInstance(prepared, outerSQL, dialect);
+        const definitions = prepared.flatMap((p, i) => [...p.Parts.Definitions, instanceDefinition(p, recursive || reads[i] !== 1, dialect)]);
+        const keyword = recursive && dialect.Grammar.RecursiveKeyword ? `WITH ${dialect.Grammar.RecursiveKeyword}` : 'WITH';
+        const assembled = prepared.map(p => ({ Instance: p.Instance, OrderByStripped: p.Parts.OrderByStripped, InnerCTEsHoisted: p.Parts.Definitions.length }));
         return { SQL: `${keyword} ${[...definitions, ...outer.Definitions].join(',\n')}\n${outer.Main}`, Instances: assembled };
     }
+}
+
+/** An instance ready to be written as a CTE. */
+interface PreparedInstance {
+    readonly Instance: CompositionInstance;
+    /** Its rendered SQL with semicolons trimmed and colliding CTE names renamed. */
+    readonly Text: string;
+    readonly Parts: StatementParts;
+    /** Whether its own SQL caps rows anywhere. */
+    readonly Capped: boolean;
+}
+
+function prepareInstance(instance: CompositionInstance, dialect: SQLDialect, symbols: SymbolTable): PreparedInstance {
+    const text = renameCollisions(withoutStatementSemicolons(instance.RenderedSQL, dialect), dialect, symbols);
+    const parts = splitStatement(text, dialect, { TakeHints: true, StripOrderBy: !dialect.AllowsOrderByInCTE, Label: instance.Path.FullPath });
+    return { Instance: instance, Text: text, Parts: parts, Capped: capsRowsAnywhere(text, dialect) };
+}
+
+/**
+ * An instance's CTE definition. Where the dialect has the keywords, it is marked to stay inline so
+ * the outer query's filters reach its tables. An instance that caps rows and may run more than once
+ * is marked to be computed once instead: run once per read, a capped query can pick different tied
+ * rows each time. Read once, it is inlined like any other, since it cannot disagree with itself.
+ */
+function instanceDefinition(prepared: PreparedInstance, mayRunMoreThanOnce: boolean, dialect: SQLDialect): string {
+    const materialize = prepared.Capped && mayRunMoreThanOnce;
+    const keyword = materialize ? dialect.Grammar.MaterializeCTEKeyword : dialect.Grammar.InlineCTEKeyword;
+    return `${prepared.Instance.CTEName} AS ${keyword ? `${keyword} ` : ''}(\n${prepared.Parts.Body}\n)`;
+}
+
+/**
+ * How many times each instance's CTE is read when the statement runs: its references in the outer
+ * statement, plus, for each instance that reads it, that instance's reads times its references
+ * there (a wrapper read twice reads what it wraps twice). Instances come dependencies first, so
+ * every reader is counted before what it reads. `0` means no reference was found.
+ */
+function readsPerInstance(prepared: readonly PreparedInstance[], outerSQL: string, dialect: SQLDialect): number[] {
+    const names = prepared.map(p => canonicalName(p.Instance.CTEName).toLowerCase());
+    const outerNames = referencedNames(outerSQL, dialect);
+    const reads = names.map(name => countOf(outerNames, name));
+    for (let reader = prepared.length - 1; reader > 0; reader--) {
+        const readerNames = referencedNames(prepared[reader].Text, dialect);
+        for (let read = 0; read < reader; read++) reads[read] += reads[reader] * countOf(readerNames, names[read]);
+    }
+    return reads;
+}
+
+/** Every name a statement mentions outside comments and literals, unquoted and lower case. */
+function referencedNames(sql: string, dialect: SQLDialect): string[] {
+    return SqlTokens.Lex(sql, dialect).Significant()
+        .filter(t => t.Kind === 'Word' || t.Kind === 'QuotedIdentifier')
+        .map(t => canonicalName(t.Text).toLowerCase());
+}
+
+function countOf(names: readonly string[], name: string): number {
+    return names.filter(n => n === name).length;
+}
+
+/** The keywords each row-cap form is written with. */
+const ROW_CAP_KEYWORDS: Readonly<Record<RowCapForm, readonly string[]>> = {
+    'top': ['TOP'],
+    'limit-offset': ['LIMIT', 'OFFSET'],
+    'offset-fetch': ['OFFSET', 'FETCH'],
+};
+
+/**
+ * Whether a statement caps rows anywhere, at any depth (its body, its own CTEs, derived tables and
+ * correlated subqueries), with a row-cap keyword of the dialect. Comments and literals do not count.
+ */
+function capsRowsAnywhere(text: string, dialect: SQLDialect): boolean {
+    const keywords = new Set(dialect.Grammar.RowCapForms.flatMap(form => ROW_CAP_KEYWORDS[form]));
+    return SqlTokens.Lex(text, dialect).Significant().some(t => t.Kind === 'Word' && keywords.has(t.Text.toUpperCase()));
 }
 
 /** The outer statement split for assembly, with the instances' hints merged into it. */

@@ -56,7 +56,14 @@ export function CreateRealtimeSdpBrokerRouter(): Router {
                 `RealtimeSdpBrokerHandler: processing ticket '${ticketId}' for user '${entry.UserID ?? 'anonymous'}', driver '${entry.DriverClass ?? 'OpenAILiveRealtime'}'`
             );
 
-            const body = req.body as { sdp?: string } | undefined;
+            const body = req.body as
+                | {
+                      sdp?: string;
+                      instantConnect?: boolean;
+                      refreshTicketId?: string;
+                      appMetadata?: Record<string, unknown>;
+                  }
+                | undefined;
             const sdp = body?.sdp;
             if (!sdp || typeof sdp !== 'string') {
                 res.status(400).json({ error: 'Missing or invalid sdp in request body' });
@@ -70,6 +77,8 @@ export function CreateRealtimeSdpBrokerRouter(): Router {
                 return;
             }
 
+            res.setHeader('Cache-Control', 'private, no-store');
+
             try {
                 const driverClass = entry.DriverClass || 'OpenAILiveRealtime';
                 const driver = MJGlobal.Instance.ClassFactory.CreateInstance<BaseRealtimeModel>(
@@ -78,6 +87,42 @@ export function CreateRealtimeSdpBrokerRouter(): Router {
                     apiKey,
                     entry.UpstreamUrl
                 );
+
+                if (body?.refreshTicketId && typeof body.refreshTicketId === 'string') {
+                    if (!driver?.RefreshInstantConnectTicket) {
+                        LogError(`RealtimeSdpBrokerHandler: driver '${driverClass}' does not support RefreshInstantConnectTicket`);
+                        res.status(501).json({ error: `Driver '${driverClass}' does not support Instant Connect ticket refresh` });
+                        return;
+                    }
+                    const refreshed = await driver.RefreshInstantConnectTicket(
+                        body.refreshTicketId,
+                        sdp,
+                        entry.SessionConfig,
+                        body.appMetadata
+                    );
+                    res.status(refreshed.Status === 'replaced' ? 201 : 200).json({
+                        status: refreshed.Status,
+                        id: refreshed.TicketId,
+                        expires_at: refreshed.ExpiresAt,
+                        ...(refreshed.AnswerSdp ? { transport: { type: 'webrtc', sdp: refreshed.AnswerSdp } } : {}),
+                    });
+                    return;
+                }
+
+                if (body?.instantConnect === true) {
+                    if (!driver?.CreateInstantConnectTicket) {
+                        LogError(`RealtimeSdpBrokerHandler: driver '${driverClass}' does not support CreateInstantConnectTicket`);
+                        res.status(501).json({ error: `Driver '${driverClass}' does not support Instant Connect` });
+                        return;
+                    }
+                    const ticket = await driver.CreateInstantConnectTicket(sdp, entry.SessionConfig, body.appMetadata);
+                    res.status(201).json({
+                        id: ticket.TicketId,
+                        expires_at: ticket.ExpiresAt,
+                        transport: { type: 'webrtc', sdp: ticket.AnswerSdp },
+                    });
+                    return;
+                }
 
                 if (!driver || !driver.ExchangeWebRtcSdp) {
                     LogError(`RealtimeSdpBrokerHandler: driver '${driverClass}' does not support ExchangeWebRtcSdp`);

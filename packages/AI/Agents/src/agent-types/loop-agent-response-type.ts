@@ -1,10 +1,11 @@
 import { AgentPayloadChangeRequest, ForEachOperation, WhileOperation, AgentResponseForm, ActionableCommand, AutomaticCommand, AgentScratchpad, AgentPipelineRequest, TaskGraphSpec, AgentDecisionRequest, AgentFinishIf, AgentHandoffRequest, ArtifactDirective } from "@memberjunction/ai-core-plus";
 import { ArtifactToolCall } from "../ArtifactToolManager";
 import { ConversationToolCall } from "../ConversationToolManager";
+import { MemoryToolCall } from "../MemoryToolManager";
 import { MemoryWriteRequest } from "../MemoryWriteManager";
 
 // Re-export universal types for backward compatibility
-export type { ForEachOperation, WhileOperation, ArtifactToolCall, ConversationToolCall, MemoryWriteRequest, ArtifactDirective };
+export type { ForEachOperation, WhileOperation, ArtifactToolCall, ConversationToolCall, MemoryToolCall, MemoryWriteRequest, ArtifactDirective };
 
 /**
  * Every value `nextStep.type` may take, in the canonical casing the dispatcher switches on.
@@ -112,6 +113,13 @@ export interface LoopAgentResponse<P = any> {
      * the next turn. Only honored when the run has a conversationId.
      */
     conversationToolCalls?: ConversationToolCall[];
+
+    /**
+     * In-flight memory search & graph expansion tool invocations. Processed inline
+     * on the same turn (zero turn cost); results are injected into the next turn's
+     * context. Only honored when the agent has `AllowInFlightMemorySearch` enabled.
+     */
+    memoryToolCalls?: MemoryToolCall[];
 
     /**
      * Durable memory writes — record facts/preferences that persist across

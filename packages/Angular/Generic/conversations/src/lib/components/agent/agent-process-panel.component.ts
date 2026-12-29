@@ -78,11 +78,11 @@ interface AgentProcess extends AgentWithStatus {
                     }
                     <div class="process-actions">
                       @if (process.run.Status === 'Running' || process.run.Status === 'Paused') {
-                        <button class="btn-action btn-cancel" (click)="onCancelProcess(process)">
+                        <button type="button" mjButton variant="danger" size="sm" class="btn-action btn-cancel" (click)="onCancelProcess(process)">
                           <i class="fas fa-stop"></i> Cancel
                         </button>
                       }
-                      <button class="btn-action" (click)="onViewDetails(process)">
+                      <button type="button" mjButton variant="primary" size="sm" class="btn-action" (click)="onViewDetails(process)">
                         <i class="fas fa-external-link-alt"></i> View Details
                       </button>
                     </div>
@@ -102,7 +102,7 @@ interface AgentProcess extends AgentWithStatus {
       right: 24px;
       width: 450px;
       max-height: 600px;
-      background: white;
+      background: var(--mj-bg-surface);
       border-radius: 12px;
       box-shadow: 0 8px 32px rgba(0,0,0,0.12);
       z-index: 1000;
@@ -113,11 +113,11 @@ interface AgentProcess extends AgentWithStatus {
 
     .panel-header {
       padding: 16px 20px;
-      border-bottom: 1px solid #E5E7EB;
+      border-bottom: 1px solid var(--mj-border-default);
       display: flex;
       justify-content: space-between;
       align-items: center;
-      background: linear-gradient(135deg, #F9FAFB, #F3F4F6);
+      background: var(--mj-bg-surface-card);
       border-radius: 12px 12px 0 0;
     }
     .panel-header h3 {
@@ -127,7 +127,7 @@ interface AgentProcess extends AgentWithStatus {
       display: flex;
       align-items: center;
       gap: 10px;
-      color: #111827;
+      color: var(--mj-text-primary);
     }
     .header-actions { display: flex; gap: 4px; }
     .header-btn {
@@ -136,10 +136,10 @@ interface AgentProcess extends AgentWithStatus {
       border: none;
       cursor: pointer;
       border-radius: 6px;
-      color: #6B7280;
+      color: var(--mj-text-muted);
       transition: all 150ms ease;
     }
-    .header-btn:hover { background: rgba(0,0,0,0.08); color: #111827; }
+    .header-btn:hover { background: var(--mj-bg-surface-hover); color: var(--mj-text-primary); }
 
     .panel-content {
       max-height: 500px;
@@ -148,11 +148,11 @@ interface AgentProcess extends AgentWithStatus {
     }
 
     .process-item {
-      border-bottom: 1px solid #F3F4F6;
+      border-bottom: 1px solid var(--mj-border-subtle);
       transition: background 150ms ease;
     }
     .process-item:last-child { border-bottom: none; }
-    .process-item:hover { background: #FAFAFA; }
+    .process-item:hover { background: var(--mj-bg-surface-hover); }
 
     .process-header {
       padding: 14px 20px;
@@ -180,15 +180,15 @@ interface AgentProcess extends AgentWithStatus {
       align-items: center;
       justify-content: center;
       font-size: 14px;
-      color: white;
+      color: var(--mj-brand-on-primary);
       flex-shrink: 0;
     }
 
-    .agent-avatar-small.status-acknowledging { background: linear-gradient(135deg, #3B82F6, #2563EB); }
-    .agent-avatar-small.status-working { background: linear-gradient(135deg, #F59E0B, #D97706); }
-    .agent-avatar-small.status-completing { background: linear-gradient(135deg, #10B981, #059669); }
-    .agent-avatar-small.status-completed { background: linear-gradient(135deg, #6B7280, #4B5563); opacity: 0.6; }
-    .agent-avatar-small.status-error { background: linear-gradient(135deg, #EF4444, #DC2626); }
+    .agent-avatar-small.status-acknowledging { background: linear-gradient(135deg, var(--mj-status-info), var(--mj-brand-primary)); }
+    .agent-avatar-small.status-working { background: linear-gradient(135deg, var(--mj-status-warning), var(--mj-status-warning-hover)); }
+    .agent-avatar-small.status-completing { background: linear-gradient(135deg, var(--mj-status-success), var(--mj-status-success-hover)); }
+    .agent-avatar-small.status-completed { background: var(--mj-text-muted); opacity: 0.6; }
+    .agent-avatar-small.status-error { background: linear-gradient(135deg, var(--mj-status-error), var(--mj-status-error-hover)); }
 
     .pulse-dot {
       position: absolute;
@@ -197,7 +197,7 @@ interface AgentProcess extends AgentWithStatus {
       width: 10px;
       height: 10px;
       border-radius: 50%;
-      background: #10B981;
+      background: var(--mj-status-success);
       animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
     }
 
@@ -217,7 +217,7 @@ interface AgentProcess extends AgentWithStatus {
     .process-name {
       font-size: 14px;
       font-weight: 500;
-      color: #111827;
+      color: var(--mj-text-primary);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -234,22 +234,22 @@ interface AgentProcess extends AgentWithStatus {
       width: fit-content;
     }
 
-    .status-acknowledging { background: #DBEAFE; color: #1E40AF; }
-    .status-working { background: #FEF3C7; color: #B45309; }
-    .status-completing { background: #D1FAE5; color: #065F46; }
-    .status-completed { background: #F3F4F6; color: #6B7280; }
-    .status-error { background: #FEE2E2; color: #991B1B; }
+    .status-acknowledging { background: var(--mj-status-info-bg); color: var(--mj-status-info-text); }
+    .status-working { background: var(--mj-status-warning-bg); color: var(--mj-status-warning-text); }
+    .status-completing { background: var(--mj-status-success-bg); color: var(--mj-status-success-text); }
+    .status-completed { background: var(--mj-bg-surface-sunken); color: var(--mj-text-muted); }
+    .status-error { background: var(--mj-status-error-bg); color: var(--mj-status-error-text); }
 
     .confidence-indicator {
       display: flex;
       align-items: center;
       gap: 4px;
       padding: 4px 8px;
-      background: #F3F4F6;
+      background: var(--mj-bg-surface-sunken);
       border-radius: 6px;
       font-size: 11px;
       font-weight: 600;
-      color: #374151;
+      color: var(--mj-text-primary);
       flex-shrink: 0;
     }
 
@@ -269,11 +269,11 @@ interface AgentProcess extends AgentWithStatus {
       gap: 10px;
       padding: 6px 0;
       font-size: 13px;
-      color: #6B7280;
+      color: var(--mj-text-muted);
     }
     .detail-row i {
       width: 16px;
-      color: #9CA3AF;
+      color: var(--mj-text-disabled);
       text-align: center;
     }
 
@@ -282,13 +282,13 @@ interface AgentProcess extends AgentWithStatus {
       gap: 8px;
       margin-top: 12px;
       padding-top: 12px;
-      border-top: 1px solid #F3F4F6;
+      border-top: 1px solid var(--mj-border-subtle);
     }
 
     .btn-action {
       padding: 8px 14px;
-      background: #3B82F6;
-      color: white;
+      background: var(--mj-brand-primary);
+      color: var(--mj-brand-on-primary);
       border: none;
       border-radius: 6px;
       cursor: pointer;
@@ -300,17 +300,17 @@ interface AgentProcess extends AgentWithStatus {
       transition: all 150ms ease;
     }
     .btn-action:hover {
-      background: #2563EB;
+      background: var(--mj-brand-primary-hover);
       transform: translateY(-1px);
-      box-shadow: 0 2px 4px rgba(59, 130, 246, 0.3);
+      box-shadow: 0 2px 4px color-mix(in srgb, var(--mj-brand-primary) 30%, transparent);
     }
 
     .btn-cancel {
-      background: #EF4444;
+      background: var(--mj-status-error);
     }
     .btn-cancel:hover {
-      background: #DC2626;
-      box-shadow: 0 2px 4px rgba(239, 68, 68, 0.3);
+      background: var(--mj-status-error-hover);
+      box-shadow: 0 2px 4px color-mix(in srgb, var(--mj-status-error) 30%, transparent);
     }
   `]
 })

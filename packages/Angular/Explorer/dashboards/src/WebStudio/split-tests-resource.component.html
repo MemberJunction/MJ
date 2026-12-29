@@ -1,0 +1,52 @@
+<mj-page-layout>
+  <mj-page-header Title="Split Tests" Icon="fa-solid fa-flask"
+    Subtitle="Bayesian A/B results computed from real assignments, exposures and goal events">
+    <div meta>
+      @if (SelectedTest) {
+        <mj-stat-badge data-testid="st-status" Icon="fa-solid fa-circle" [Label]="SelectedTest.Status" [Variant]="StatusVariant" />
+        <span class="st-target" data-testid="st-target">
+          MJ: Split Tests · Target: {{ SelectedTest.TargetKind }} <code>{{ TargetSlug }}</code>
+          @if (SelectedTest.StartedAt) { · started {{ SelectedTest.StartedAt | date: 'MMM d, y' }} }
+          @if (Analytics?.DayNumber) { · day {{ Analytics?.DayNumber }} }
+        </span>
+      }
+    </div>
+    <div actions>
+      @if (Tests.length > 0) {
+        <mj-dropdown class="st-picker" data-testid="st-picker" AriaLabel="Split test" [Data]="TestOptions" TextField="Name" ValueField="ID"
+          [ValuePrimitive]="true" [ngModel]="SelectedTestID" (ValueChange)="OnTestSelected($event)" />
+      }
+      <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData()"></mj-refresh-button>
+      <button mjButton Variant="secondary" Size="sm" data-testid="st-open-test" [disabled]="!SelectedTest" (click)="OpenTestRecord()">
+        <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Open test
+      </button>
+      @if (CanTogglePause) {
+        <button mjButton Variant="secondary" Size="sm" data-testid="st-pause" [disabled]="IsSaving" (click)="TogglePause()">
+          @if (SelectedTest?.Status === 'Running') {
+            <i class="fa-solid fa-pause" aria-hidden="true"></i> Pause
+          } @else {
+            <i class="fa-solid fa-play" aria-hidden="true"></i> Resume
+          }
+        </button>
+      }
+      @if (CanPromote) {
+        <button mjButton Variant="primary" Size="sm" data-testid="st-promote" [disabled]="IsSaving" (click)="PromoteWinner()">
+          <i class="fa-solid fa-trophy" aria-hidden="true"></i> Promote {{ Analytics?.RecommendedWinner?.VariantKey }}
+        </button>
+      }
+    </div>
+  </mj-page-header>
+
+  <mj-page-body>
+    @if (!IsLoading && !ErrorMessage && Tests.length === 0) {
+      <mj-empty-state Icon="fa-solid fa-flask" Title="No split tests yet"
+        Message="Split tests appear here once a page, email or prompt starts testing variants." />
+    } @else {
+      <mj-split-test-analytics [Test]="SelectedTest" [Analytics]="Analytics" [Loading]="IsLoading" [ErrorMessage]="ErrorMessage"
+        [Provider]="ProviderToUse" (RetryRequested)="LoadData()"
+        [ChartLayout]="ChartLayout" (ChartLayoutChange)="OnChartLayoutChange($event)"
+        [CollapsedPanels]="CollapsedPanels" (CollapsedPanelsChange)="OnCollapsedPanelsChange($event)"
+        [CanManageVariants]="CanManageVariants" (DropVariant)="OnDropVariant($event)" (RestoreVariant)="OnRestoreVariant($event)" />
+    }
+  </mj-page-body>
+</mj-page-layout>

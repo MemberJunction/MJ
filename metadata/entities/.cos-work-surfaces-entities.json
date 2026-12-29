@@ -1,0 +1,38 @@
+[
+  {
+    "_comments": [
+      "User-scoped sensitive entities must never be cached in shared server caches."
+    ],
+    "fields": {
+      "Name": "MJ: User Work Surface Preferences",
+      "AllowCaching": false,
+      "TrustServerCacheCompletely": false,
+      "TrackRecordChanges": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Work Surface Preferences"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:58.610Z",
+      "checksum": "738d34d202fc3885849d2011645f7c4a778ed268b59c31956093a4b8c04939ca"
+    }
+  },
+  {
+    "_comments": [
+      "Owner-only observed work activity references must never be cached in shared server caches."
+    ],
+    "fields": {
+      "Name": "MJ: Work Activities",
+      "AllowCaching": false,
+      "TrustServerCacheCompletely": false,
+      "TrackRecordChanges": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Work Activities"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:58.612Z",
+      "checksum": "99d919da97ac96758549499f81d3cc9fb5df285d2eef97f00c230a97965b1d74"
+    }
+  }
+]

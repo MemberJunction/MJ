@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            line-height: 1.6;
+            color: #333;
+            margin: 0;
+            padding: 0;
+            background-color: #f5f5f5;
+        }
+        .container {
+            max-width: 600px;
+            margin: 20px auto;
+            background: white;
+            border-radius: 8px;
+            overflow: hidden;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .header {
+            background: #264FAF;
+            color: white;
+            padding: 30px 20px;
+            text-align: center;
+        }
+        .header h2 {
+            margin: 0;
+            font-size: 22px;
+            font-weight: 600;
+        }
+        .header .icon {
+            font-size: 40px;
+            margin-bottom: 10px;
+        }
+        .content {
+            padding: 30px 20px;
+        }
+        .content p {
+            margin: 0 0 15px 0;
+            font-size: 16px;
+        }
+        .resource-info {
+            background: #f9f9f9;
+            border-left: 4px solid #264FAF;
+            padding: 15px;
+            margin: 20px 0;
+        }
+        .resource-info .title {
+            font-weight: 600;
+            font-size: 16px;
+            color: #333;
+            margin-bottom: 4px;
+        }
+        .resource-info .meta {
+            color: #666;
+            font-size: 13px;
+        }
+        .comment-preview {
+            margin: 18px 0;
+            padding: 14px 18px;
+            background: #f4f7fc;
+            border-left: 4px solid #264FAF;
+            border-radius: 0 4px 4px 0;
+            color: #222;
+            font-size: 15px;
+            line-height: 1.5;
+        }
+        .button {
+            display: inline-block;
+            background: #264FAF;
+            color: white;
+            padding: 12px 30px;
+            text-decoration: none;
+            border-radius: 4px;
+            margin-top: 12px;
+            font-weight: 600;
+        }
+        .button:hover {
+            background: #1d3e8a;
+        }
+        .footer {
+            text-align: center;
+            color: #666;
+            font-size: 12px;
+            padding: 20px;
+            background: #f9f9f9;
+            border-top: 1px solid #eee;
+        }
+        .footer a {
+            color: #264FAF;
+            text-decoration: none;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <div class="icon">@</div>
+            <h2>{{ authorName }} mentioned you {% if isAnchored %}on {{ resourceName }}{% else %}in {{ resourceName }}{% endif %}</h2>
+        </div>
+        <div class="content">
+            <p>
+                <strong>{{ authorName }}</strong> mentioned you
+                {% if isAnchored %}
+                in a comment on <strong>{{ resourceName }}</strong>{% if anchorLabel %} ({{ anchorLabel }}){% endif %}.
+                {% else %}
+                in <strong>{{ resourceName }}</strong>.
+                {% endif %}
+            </p>
+
+            {% if isAnchored %}
+            <div class="resource-info">
+                <div class="title">{{ resourceName }}</div>
+                {% if anchorLabel %}
+                <div class="meta">Anchor: {{ anchorLabel }}</div>
+                {% endif %}
+            </div>
+            {% endif %}
+
+            {% if commentPreview %}
+            <blockquote class="comment-preview">{{ commentPreview }}</blockquote>
+            {% endif %}
+
+            {% if resourceUrl %}
+            <p>Click the button below to jump directly to the comment:</p>
+            <a href="{{ resourceUrl }}" class="button">{% if isAnchored %}View Comment{% else %}Open Conversation{% endif %}</a>
+            {% endif %}
+        </div>
+        <div class="footer">
+            <p>This is an automated notification from MemberJunction</p>
+            <p>You can adjust how you receive mention notifications in your <a href="#">preferences</a>.</p>
+        </div>
+    </div>
+</body>
+</html>

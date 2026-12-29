@@ -1,199 +1,224 @@
+import { Component } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { describe, it, expect } from 'vitest';
-import { ComponentFixture } from '@angular/core/testing';
-import { renderComponentFixture, queryAll, capture } from '@memberjunction/ng-test-utils';
+import { renderComponentFixture, query, queryAll, capture } from '@memberjunction/ng-test-utils';
 import { MjKanbanBoardComponent } from './kanban-board.component';
-import { KanbanCardData, KanbanColumnDef } from '../models/kanban.models';
+import {
+    ComputeKanbanSelection,
+    KanbanCardData,
+    KanbanColumnDef,
+    KanbanSwimlaneDefinition,
+} from '../models/kanban.models';
 
-/**
- * DOM-level spec for <mj-kanban-board> — column/card rendering from inputs,
- * @if gating (empty-column / subtitle / badge / footer), conditional classes,
- * draggable attr gated on ReadOnly, and the CardClicked / CardMoved @Outputs.
- *
- * Drag-and-drop is exercised via synthetic drag-typed Events (see `dragEvent`
- * helper below) — the component drives its own state from the handlers and only
- * optionally touches `dataTransfer`, so no real HTML5 DnD engine is required.
- */
-describe('MjKanbanBoardComponent (DOM)', () => {
-  const COLUMNS: KanbanColumnDef[] = [
-    { Key: 'todo', Label: 'To Do', Color: '#ff0000' },
-    { Key: 'done', Label: 'Done' },
-  ];
+interface TestPayload {
+    Amount: number;
+    Owner: string;
+}
 
-  const CARDS: KanbanCardData[] = [
-    { ID: 'c1', Title: 'First', Subtitle: 'sub one', ColumnKey: 'todo', BadgeText: 'High', BadgeColor: '#123456', FooterText: 'due soon' },
-    { ID: 'c2', Title: 'Second', ColumnKey: 'todo' },
-  ];
+@Component({
+    standalone: true,
+    imports: [MjKanbanBoardComponent],
+    template: `
+        <mj-kanban-board
+            [Columns]="Columns"
+            [Cards]="Cards"
+            [EnableQuickAdd]="false">
+            <ng-template #columnHeaderTemplate let-col let-count="count">
+                <span class="custom-col-head">{{ col.Label }} ({{ count }})</span>
+            </ng-template>
+            <ng-template #cardTemplate let-card let-col="column">
+                <div class="custom-card-body" [attr.data-col]="col.Key">{{ card.Title }} :: {{ card.Data?.Owner }}</div>
+            </ng-template>
+            <ng-template #columnFooterTemplate let-col>
+                <div class="custom-col-footer">Footer: {{ col.Key }}</div>
+            </ng-template>
+            <ng-template #emptyColumnTemplate let-col>
+                <div class="custom-empty">Nothing in {{ col.Label }}</div>
+            </ng-template>
+        </mj-kanban-board>
+    `,
+})
+class SlottedHostComponent {
+    public Columns: KanbanColumnDef[] = [
+        { Key: 'todo', Label: 'To Do' },
+        { Key: 'done', Label: 'Done' },
+    ];
+    public Cards: KanbanCardData<TestPayload>[] = [
+        { ID: 'c1', Title: 'Slotted Card', ColumnKey: 'todo', Data: { Amount: 100, Owner: 'Maya' } },
+    ];
+}
 
-  const render = (inputs: Record<string, unknown>): ComponentFixture<MjKanbanBoardComponent> => renderComponentFixture(MjKanbanBoardComponent, { inputs });
+describe('MjKanbanBoardComponent (DOM — L1A Pure Containment)', () => {
+    const COLUMNS: KanbanColumnDef[] = [
+        { Key: 'todo', Label: 'To Do', Color: 'var(--mj-viz-1)', WipLimit: 3 },
+        { Key: 'done', Label: 'Done', Color: 'var(--mj-viz-2)' },
+    ];
 
-  // jsdom does not implement the HTML5 DnD `DragEvent` constructor. The component's
-  // handlers only call event.preventDefault() and OPTIONALLY touch event.dataTransfer
-  // (via `?.`), so a plain Event with the drag event type drives the exact same code
-  // path the template wires up (dragstart/dragover/dragleave/drop/dragend).
-  const dragEvent = (type: string): Event => new Event(type, { bubbles: true, cancelable: true });
+    const CARDS: KanbanCardData[] = [
+        {
+            ID: 'c1',
+            Title: 'First',
+            Subtitle: 'sub one',
+            ColumnKey: 'todo',
+            BadgeText: 'High',
+            FooterText: 'due soon',
+        },
+        { ID: 'c2', Title: 'Second', ColumnKey: 'todo' },
+    ];
 
-  // --- column rendering ---------------------------------------------------
+    const render = (inputs: Record<string, unknown>): ComponentFixture<MjKanbanBoardComponent<unknown>> =>
+        renderComponentFixture(MjKanbanBoardComponent, { inputs });
 
-  it('renders one column per Columns entry with its label', () => {
-    const f = render({ Columns: COLUMNS, Cards: [] });
-    const cols = queryAll(f, '.mj-kanban-column');
-    expect(cols.length).toBe(2);
-    const titles = queryAll(f, '.column-title').map((el) => el.textContent?.trim());
-    expect(titles).toEqual(['To Do', 'Done']);
-  });
+    it('mounts MJKanbanController into .mj-ng-l1-host and destroys cleanly on unmount', () => {
+        const f = render({ Columns: COLUMNS, Cards: CARDS });
+        const ctrl = f.componentInstance.Controller;
+        expect(ctrl).not.toBeNull();
+        expect(ctrl?.IsMounted).toBe(true);
+        expect(query(f, '[data-mj-kanban="true"]')).not.toBeNull();
 
-  it('renders no columns when Columns is empty', () => {
-    const f = render({ Columns: [], Cards: CARDS });
-    expect(queryAll(f, '.mj-kanban-column').length).toBe(0);
-  });
+        f.destroy();
+        expect(ctrl?.IsDestroyed).toBe(true);
+        expect(f.componentInstance.Controller).toBeNull();
+    });
 
-  it('shows the per-column card count', () => {
-    const f = render({ Columns: COLUMNS, Cards: CARDS });
-    const counts = queryAll(f, '.column-count').map((el) => el.textContent?.trim());
-    expect(counts).toEqual(['2', '0']); // both cards are in todo
-  });
+    it('renders one L1 column per Columns entry with synced Labels and card counts', () => {
+        const f = render({ Columns: COLUMNS, Cards: CARDS });
+        const cols = queryAll(f, '.mj-kb-col');
+        expect(cols.length).toBe(2);
+        const titles = queryAll(f, '.mj-kb-col-title').map((el) => el.textContent?.trim());
+        expect(titles).toEqual(['To Do', 'Done']);
+        const counts = queryAll(f, '[data-mj-col-count="true"]').map((el) => el.textContent?.trim());
+        expect(counts[0]).toContain('2');
+        expect(counts[1]).toBe('0');
+    });
 
-  // --- card rendering -----------------------------------------------------
+    it('renders cards inside their matching L1 column', () => {
+        const f = render({ Columns: COLUMNS, Cards: CARDS });
+        const todoCol = queryAll(f, '.mj-kb-col')[0];
+        const doneCol = queryAll(f, '.mj-kb-col')[1];
+        expect(todoCol.querySelectorAll('[data-card-id]').length).toBe(2);
+        expect(doneCol.querySelectorAll('[data-card-id]').length).toBe(0);
+    });
 
-  it('renders cards in their matching column only', () => {
-    const f = render({ Columns: COLUMNS, Cards: CARDS });
-    const todoCol = queryAll(f, '.mj-kanban-column')[0];
-    const doneCol = queryAll(f, '.mj-kanban-column')[1];
-    expect(todoCol.querySelectorAll('.mj-kanban-card').length).toBe(2);
-    expect(doneCol.querySelectorAll('.mj-kanban-card').length).toBe(0);
-  });
+    it('renders horizontal swimlanes when Swimlanes input is supplied', () => {
+        const lanes: KanbanSwimlaneDefinition[] = [
+            { Key: 'web', Label: 'Web' },
+            { Key: 'api', Label: 'API' },
+        ];
+        const laneCards: KanbanCardData[] = [
+            { ID: 'c1', Title: 'UI', ColumnKey: 'todo', SwimlaneKey: 'web' },
+            { ID: 'c2', Title: 'REST', ColumnKey: 'done', SwimlaneKey: 'api' },
+        ];
+        const f = render({ Columns: COLUMNS, Cards: laneCards, Swimlanes: lanes });
+        expect(queryAll(f, '.mj-kb-swimlane').length).toBe(2);
+    });
 
-  it('renders the card title and subtitle', () => {
-    const f = render({ Columns: COLUMNS, Cards: CARDS });
-    const firstCard = queryAll(f, '.mj-kanban-card')[0];
-    expect(firstCard.querySelector('.card-title')?.textContent?.trim()).toBe('First');
-    expect(firstCard.querySelector('.card-subtitle')?.textContent?.trim()).toBe('sub one');
-  });
+    it('emits CardClicked on card click and CardDoubleClicked on double-click', () => {
+        const f = render({ Columns: COLUMNS, Cards: CARDS });
+        const clicks = capture(f.componentInstance.CardClicked);
+        const dblClicks = capture(f.componentInstance.CardDoubleClicked);
 
-  it('omits the subtitle element when card has no Subtitle (@if gating)', () => {
-    const f = render({ Columns: COLUMNS, Cards: CARDS });
-    const secondCard = queryAll(f, '.mj-kanban-card')[1];
-    expect(secondCard.querySelector('.card-subtitle')).toBeNull();
-  });
+        const cardEl = query(f, '[data-card-id="c1"]') as HTMLElement;
+        expect(cardEl).not.toBeNull();
+        cardEl.click();
+        cardEl.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
 
-  it('renders badge text and footer text when present, omits them when absent', () => {
-    const f = render({ Columns: COLUMNS, Cards: CARDS });
-    const [first, second] = queryAll(f, '.mj-kanban-card');
-    expect(first.querySelector('.card-badge')?.textContent?.trim()).toBe('High');
-    expect(first.querySelector('.card-footer-text')?.textContent?.trim()).toBe('due soon');
-    expect(second.querySelector('.card-badge')).toBeNull();
-    expect(second.querySelector('.card-footer-text')).toBeNull();
-  });
+        expect(clicks.length).toBe(1);
+        expect(clicks[0].ID).toBe('c1');
+        expect(dblClicks.length).toBe(1);
+        expect(dblClicks[0].ID).toBe('c1');
+    });
 
-  // --- empty column @if/@else --------------------------------------------
+    it('supports cancelable BeforeCardMove veto and AfterCardMove + CardMoved emission', async () => {
+        const { MJCancellableEventArgs } = await import('@memberjunction/display-core');
+        const f = render({ Columns: COLUMNS, Cards: CARDS });
+        const afterMoves = capture(f.componentInstance.AfterCardMove);
+        const legacyMoves = capture(f.componentInstance.CardMoved);
 
-  it('shows "Drop here" in an empty column when editable', () => {
-    const f = render({ Columns: COLUMNS, Cards: CARDS, ReadOnly: false });
-    const doneCol = queryAll(f, '.mj-kanban-column')[1];
-    expect(doneCol.querySelector('.empty-column')?.textContent?.trim()).toBe('Drop here');
-  });
+        const sub = f.componentInstance.BeforeCardMove.subscribe((e) => {
+            expect(e).toBeInstanceOf(MJCancellableEventArgs);
+            e.Cancel = true;
+            e.CancelReason = 'Blocked';
+        });
+        expect(f.componentInstance.MoveCard('c1', 'done')).toBe(false);
+        expect(afterMoves).toHaveLength(0);
+        sub.unsubscribe();
 
-  it('shows "No items" in an empty column when read-only', () => {
-    const f = render({ Columns: COLUMNS, Cards: CARDS, ReadOnly: true });
-    const doneCol = queryAll(f, '.mj-kanban-column')[1];
-    expect(doneCol.querySelector('.empty-column')?.textContent?.trim()).toBe('No items');
-  });
+        expect(f.componentInstance.MoveCard('c1', 'done')).toBe(true);
+        expect(afterMoves).toHaveLength(1);
+        expect(afterMoves[0].Card.ID).toBe('c1');
+        expect(afterMoves[0].FromColumn).toBe('todo');
+        expect(afterMoves[0].ToColumn).toBe('done');
+        expect(legacyMoves).toHaveLength(1);
+        expect(f.componentInstance.LiveAnnouncement).toContain('Moved First');
+    });
 
-  it('does not render an empty-column placeholder when the column has cards', () => {
-    const f = render({ Columns: COLUMNS, Cards: CARDS });
-    const todoCol = queryAll(f, '.mj-kanban-column')[0];
-    expect(todoCol.querySelector('.empty-column')).toBeNull();
-  });
+    it('supports cancelable BeforeColumnCollapse and column toggle via L1 controller', async () => {
+        const { MJCancellableEventArgs } = await import('@memberjunction/display-core');
+        const f = render({ Columns: COLUMNS, Cards: CARDS });
 
-  // --- ReadOnly -> draggable attribute -----------------------------------
+        const sub = f.componentInstance.BeforeColumnCollapse.subscribe((e) => {
+            expect(e).toBeInstanceOf(MJCancellableEventArgs);
+            e.Cancel = true;
+        });
+        f.componentInstance.ToggleColumnCollapsed('done');
+        expect(f.componentInstance.CollapsedColumns).toEqual([]);
+        sub.unsubscribe();
 
-  it('marks cards draggable when editable', () => {
-    const f = render({ Columns: COLUMNS, Cards: CARDS, ReadOnly: false });
-    expect((queryAll(f, '.mj-kanban-card')[0] as HTMLElement).getAttribute('draggable')).toBe('true');
-  });
+        f.componentInstance.ToggleColumnCollapsed('done');
+        expect(f.componentInstance.CollapsedColumns).toEqual(['done']);
+    });
 
-  it('marks cards not draggable when read-only', () => {
-    const f = render({ Columns: COLUMNS, Cards: CARDS, ReadOnly: true });
-    expect((queryAll(f, '.mj-kanban-card')[0] as HTMLElement).getAttribute('draggable')).toBe('false');
-  });
+    it('supports inline quick-add with BeforeQuickAdd / AfterQuickAdd / QuickAdd', () => {
+        const f = render({ Columns: COLUMNS, Cards: CARDS, EnableQuickAdd: true });
+        const quickAdds = capture(f.componentInstance.QuickAdd);
+        const afterAdds = capture(f.componentInstance.AfterQuickAdd);
 
-  // --- CardClicked @Output -----------------------------------------------
+        const trigger = query(f, '.mj-kb-quick-add-btn') as HTMLButtonElement;
+        expect(trigger).not.toBeNull();
+        trigger.click();
 
-  it('emits CardClicked with the card when a card is clicked', () => {
-    const f = render({ Columns: COLUMNS, Cards: CARDS });
-    const clicks = capture(f.componentInstance.CardClicked);
-    (queryAll(f, '.mj-kanban-card')[0] as HTMLElement).click();
-    expect(clicks.length).toBe(1);
-    expect(clicks[0].ID).toBe('c1');
-  });
+        const input = query(f, '.mj-kb-quick-add-input') as HTMLInputElement;
+        expect(input).not.toBeNull();
+        input.value = '  New Cold-Chain Order  ';
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
 
-  it('emits CardDoubleClicked with the card when a card is double-clicked', () => {
-    const f = render({ Columns: COLUMNS, Cards: CARDS });
-    const dbl = capture(f.componentInstance.CardDoubleClicked);
-    (queryAll(f, '.mj-kanban-card')[0] as HTMLElement).dispatchEvent(
-      new MouseEvent('dblclick', { bubbles: true }),
-    );
-    expect(dbl.length).toBe(1);
-    expect(dbl[0].ID).toBe('c1');
-  });
+        expect(quickAdds).toEqual([{ ColumnKey: 'todo', Title: 'New Cold-Chain Order' }]);
+        expect(afterAdds).toEqual([{ ColumnKey: 'todo', Title: 'New Cold-Chain Order' }]);
+    });
 
-  // --- drag state: drag-over class ---------------------------------------
+    it('projects #cardTemplate, #columnHeaderTemplate, #columnFooterTemplate, and #emptyColumnTemplate via ViewContainerRef', () => {
+        TestBed.configureTestingModule({ imports: [SlottedHostComponent] });
+        const f = TestBed.createComponent(SlottedHostComponent);
+        f.detectChanges();
 
-  it('applies the drag-over class to a column on dragover and removes it on dragleave', () => {
-    const f = render({ Columns: COLUMNS, Cards: CARDS });
-    const doneCol = queryAll(f, '.mj-kanban-column')[1] as HTMLElement;
+        expect(queryAll(f, '.custom-col-head').map((el) => el.textContent?.trim())).toEqual([
+            'To Do (1)',
+            'Done (0)',
+        ]);
+        expect(query(f, '.custom-card-body')?.textContent?.trim()).toBe('Slotted Card :: Maya');
+        expect(queryAll(f, '.custom-col-footer')).toHaveLength(2);
+        expect(query(f, '.custom-empty')?.textContent?.trim()).toBe('Nothing in Done');
+    });
 
-    doneCol.dispatchEvent(dragEvent('dragover'));
-    f.detectChanges();
-    expect(doneCol.classList.contains('drag-over')).toBe(true);
+    it('supports imperative SelectCards, ExpandAll/CollapseAll, GetState/ApplyState, and ComputeKanbanSelection', () => {
+        const f = render({ Columns: COLUMNS, Cards: CARDS, EnableSelection: true });
+        f.componentInstance.SelectCards(['c1']);
+        f.componentInstance.CollapseAll();
+        const state = f.componentInstance.GetState();
+        expect(state.SelectedIDs).toEqual(['c1']);
+        expect(state.CollapsedColumns).toEqual(['todo', 'done']);
 
-    doneCol.dispatchEvent(dragEvent('dragleave'));
-    f.detectChanges();
-    expect(doneCol.classList.contains('drag-over')).toBe(false);
-  });
+        f.componentInstance.ClearSelection();
+        f.componentInstance.ExpandAll();
+        expect(f.componentInstance.SelectedIDs).toEqual([]);
+        expect(f.componentInstance.CollapsedColumns).toEqual([]);
 
-  // --- CardMoved @Output (full drag -> drop across columns) --------------
+        f.componentInstance.ApplyState(state);
+        expect(f.componentInstance.SelectedIDs).toEqual(['c1']);
+        expect(f.componentInstance.CollapsedColumns).toEqual(['todo', 'done']);
 
-  it('emits CardMoved when a card is dragged from one column and dropped on another', () => {
-    const f = render({ Columns: COLUMNS, Cards: CARDS });
-    const moves = capture(f.componentInstance.CardMoved);
-
-    const firstCard = queryAll(f, '.mj-kanban-card')[0] as HTMLElement;
-    const doneCol = queryAll(f, '.mj-kanban-column')[1] as HTMLElement;
-
-    firstCard.dispatchEvent(dragEvent('dragstart'));
-    doneCol.dispatchEvent(dragEvent('drop'));
-    f.detectChanges();
-
-    expect(moves.length).toBe(1);
-    expect(moves[0].Card.ID).toBe('c1');
-    expect(moves[0].FromColumn).toBe('todo');
-    expect(moves[0].ToColumn).toBe('done');
-  });
-
-  it('does NOT emit CardMoved when a card is dropped on its own column', () => {
-    const f = render({ Columns: COLUMNS, Cards: CARDS });
-    const moves = capture(f.componentInstance.CardMoved);
-
-    const firstCard = queryAll(f, '.mj-kanban-card')[0] as HTMLElement;
-    const todoCol = queryAll(f, '.mj-kanban-column')[0] as HTMLElement;
-
-    firstCard.dispatchEvent(dragEvent('dragstart'));
-    todoCol.dispatchEvent(dragEvent('drop'));
-    f.detectChanges();
-
-    expect(moves.length).toBe(0);
-  });
-
-  it('applies the dragging class to the card being dragged', () => {
-    const f = render({ Columns: COLUMNS, Cards: CARDS });
-    const firstCard = queryAll(f, '.mj-kanban-card')[0] as HTMLElement;
-    firstCard.dispatchEvent(dragEvent('dragstart'));
-    f.detectChanges();
-    expect(firstCard.classList.contains('dragging')).toBe(true);
-
-    firstCard.dispatchEvent(dragEvent('dragend'));
-    f.detectChanges();
-    expect(firstCard.classList.contains('dragging')).toBe(false);
-  });
+        const sel = ComputeKanbanSelection(['c1', 'c2'], ['c1'], 'c1', 'c2', { ShiftKey: true });
+        expect(sel.SelectedIDs).toEqual(['c1', 'c2']);
+    });
 });

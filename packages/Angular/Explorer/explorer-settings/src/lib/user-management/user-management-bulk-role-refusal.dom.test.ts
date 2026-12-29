@@ -20,7 +20,7 @@
  *
  * Stub style mirrors `user-dialog-role-refusal.dom.test.ts` — the component is exercised through
  * its prototype, because the behaviour under test is the method's own control flow. Note
- * `executeBulkRoleAssign` catches its own errors and assigns `this.error`, which the template
+ * `executeBulkRoleAssign` catches its own errors and assigns `this.ActionError`, which the template
  * renders verbatim, so that field IS the user-visible string and is what these assert on.
  */
 import { describe, it, expect, vi } from 'vitest';
@@ -32,7 +32,9 @@ interface BulkAssignHost {
   selectedUserIds: Set<string>;
   userRoleMap: Map<string, string[]>;
   users: unknown[];
-  error: string;
+  Roles: unknown[];
+  ActionError: string | null;
+  ActionNotice: string | null;
   Provider: unknown;
   ClearSelection(): void;
   LoadInitialData(): Promise<void>;
@@ -66,7 +68,9 @@ function makeComponent(opts: {
     { ID: 'u1', Email: 'ada@example.test', Name: 'Ada Lovelace' },
     { ID: 'u2', Email: 'grace@example.test', Name: 'Grace Hopper' },
   ];
-  c.error = '';
+  c.Roles = [{ ID: 'role-integration', Name: 'Integration' }];
+  c.ActionError = null;
+  c.ActionNotice = null;
   c.Provider = {
     CreateTransactionGroup: vi.fn().mockResolvedValue(tg),
     GetEntityObject: vi.fn().mockImplementation(async () => queue.shift()),
@@ -96,7 +100,7 @@ describe('UserManagementComponent.executeBulkRoleAssign — a SERVER refusal mus
 
     await c.executeBulkRoleAssign();
 
-    expect(c.error).toMatch(/hold yourself/);
+    expect(c.ActionError).toMatch(/hold yourself/);
   });
 
   it('names WHICH user was refused, so a bulk operation is diagnosable', async () => {
@@ -107,7 +111,7 @@ describe('UserManagementComponent.executeBulkRoleAssign — a SERVER refusal mus
 
     await c.executeBulkRoleAssign();
 
-    expect(c.error).toMatch(/ada@example\.test/);
+    expect(c.ActionError).toMatch(/ada@example\.test/);
   });
 
   it('reports every refused row in a multi-user batch, not just the first', async () => {
@@ -122,8 +126,8 @@ describe('UserManagementComponent.executeBulkRoleAssign — a SERVER refusal mus
 
     await c.executeBulkRoleAssign();
 
-    expect(c.error).toMatch(/ada@example\.test/);
-    expect(c.error).toMatch(/grace@example\.test/);
+    expect(c.ActionError).toMatch(/ada@example\.test/);
+    expect(c.ActionError).toMatch(/grace@example\.test/);
   });
 
   it('does NOT clear the selection when the assignment failed — the operator retries from it', async () => {
@@ -142,7 +146,7 @@ describe('UserManagementComponent.executeBulkRoleAssign — a SERVER refusal mus
 
     await c.executeBulkRoleAssign();
 
-    expect(c.error).toMatch(/all changes have been rolled back/);
+    expect(c.ActionError).toMatch(/all changes have been rolled back/);
   });
 
   it("does NOT echo the provider's own placeholder as if it were a reason", async () => {
@@ -156,8 +160,8 @@ describe('UserManagementComponent.executeBulkRoleAssign — a SERVER refusal mus
 
     await c.executeBulkRoleAssign();
 
-    expect(c.error).toMatch(/all changes have been rolled back/);
-    expect(c.error).not.toMatch(/ada@example\.test/);
+    expect(c.ActionError).toMatch(/all changes have been rolled back/);
+    expect(c.ActionError).not.toMatch(/ada@example\.test/);
   });
 
   it('still succeeds when the server accepts everything — the Owner path is untouched', async () => {
@@ -166,7 +170,8 @@ describe('UserManagementComponent.executeBulkRoleAssign — a SERVER refusal mus
     await c.executeBulkRoleAssign();
 
     expect(tg.Submit).toHaveBeenCalledOnce();
-    expect(c.error).toBe('');
+    expect(c.ActionError).toBeNull();
+    expect(c.ActionNotice).toBe('Assigned Integration to 1 user.');
     expect(c.ClearSelection).toHaveBeenCalledOnce();
   });
 
@@ -175,7 +180,7 @@ describe('UserManagementComponent.executeBulkRoleAssign — a SERVER refusal mus
 
     await c.executeBulkRoleAssign();
 
-    expect(c.error).toMatch(/Permission denied/);
+    expect(c.ActionError).toMatch(/Permission denied/);
     expect(tg.Submit).not.toHaveBeenCalled();
   });
 });

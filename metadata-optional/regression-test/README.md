@@ -18,11 +18,14 @@ The `Computer Use` TestType row itself stays in the normal `metadata/test-types/
 # Run the full suite via Docker
 mj test regression up
 
+# Run only some tests of the suite via Docker (exact names; repeat --test)
+mj test regression up --test "T001 - Login Smoke" --test "T002 - Data Explorer Open Record"
+
 # Compare the two most recent runs
 mj test regression compare
 
-# Validate test definitions without executing
-mj test validate --dir=metadata-optional/regression-test/tests
+# Check the test files and suite members (no database)
+pnpm run check:regression-suite
 
 # Run a single test (against your local DB / dev stack)
 mj test run --name "T001 - Login Smoke"
@@ -74,15 +77,14 @@ Every test file has the same top-level shape (system fields like `primaryKey` an
 {
   "goal": "Plain-English description the LLM controller follows.",
   "startUrl": "http://localhost:4200",
-  "allowedDomains": ["localhost", "*.auth0.com"],
+  "allowedDomains": ["localhost"],
   "auth": {
     "bindings": [{
-      "domains": ["localhost", "*.auth0.com"],
+      "domains": ["localhost"],
       "method": {
-        "Type": "Basic",
-        "Username": "{{authUsername}}",
-        "Password": "{{authPassword}}",
-        "Strategy": "FormLogin"
+        "Type": "APIKey",
+        "Key": "cu-t001@regression.test",
+        "HeaderName": "X-MJ-Dev-User"
       }
     }]
   }
@@ -91,8 +93,8 @@ Every test file has the same top-level shape (system fields like `primaryKey` an
 
 - **`goal`**: the prompt the controller LLM follows. Be specific about the success state (e.g. "verify the dashboard renders with the user's apps visible") rather than the steps to take. The controller decides the steps.
 - **`startUrl`**: where the browser opens.
-- **`allowedDomains`**: hostnames the controller is allowed to navigate to (other domains get blocked). Always include `localhost` and `*.auth0.com` for login.
-- **`auth.bindings`**: how to handle login pages. The `FormLogin` strategy fills `input[name=username]` / `input[name=password]` and clicks submit when it sees the configured domain.
+- **`allowedDomains`**: hostnames the controller is allowed to navigate to (other domains get blocked).
+- **`auth.bindings`**: the test's own user. The stack logs the browser in as the user whose email is the `Key` (`cu-t###@regression.test` for `T###` tests, or `cu-reg-mj-####@regression.test` for `REG-MJ-####` tests), with MJ's local dev login. `db-setup` creates the user. See "Test users and login" in [`docker/regression/REGRESSION_TESTING.md`](../../docker/regression/REGRESSION_TESTING.md).
 
 ### `ExpectedOutcomes` — what counts as success
 
@@ -145,6 +147,17 @@ Every test file has the same top-level shape (system fields like `primaryKey` an
 - **`judgeFrequency`**: how often the LLM judge re-evaluates progress. `EveryNSteps:3` runs the judge on steps 3, 6, 9, etc. Use `EveryStep` for short tests; `OnStagnation:N` for long ones.
 - **`oracles`**: scoring functions. The three built-in ones (`goal-completion`, `url-match`, `step-count`) are usually enough.
 
+## Test ID Families
+
+Two naming families coexist in `tests/regression/` (numbers are tracked separately per family, and all IDs are append-only):
+
+| Family | File pattern | `Name` prefix | Dev-login email |
+|---|---|---|---|
+| `T###` | `.T###-kebab-title.json` | `T### - Title` | `cu-t###@regression.test` |
+| `REG-MJ-####` | `.REG-MJ-####-kebab-title.json` | `REG-MJ-#### - Title` | `cu-reg-mj-####@regression.test` |
+
+The shared pattern helpers live in [`docker/regression/scripts/lib/test-names.cjs`](../../docker/regression/scripts/lib/test-names.cjs) and are used by per-test user provisioning, diagnostics sessions, lane file discovery, refusal/browser-error log parsers, HTML reporting, and the `author-regression-test` skill.
+
 ## Tags & Priority
 
 Tags drive reporting and (eventually) release-gating logic. The convention:
@@ -160,34 +173,35 @@ Always add `regression` as a tag too. Other useful tags: `smoke`, `crud`, `auth`
 
 ## Adding a New Test
 
-1. **Pick the next free test number** (T001–T155 are taken; start at T156).
-2. **Copy the closest existing test** that does something similar — it's almost always faster than starting from scratch.
+The `author-regression-test` Claude skill runs these steps from your branch's UI changes: it lists
+the related tests, proposes new ones, and scaffolds them.
+
+A PR does not run the regression suite. A test runs only when you invoke a skill:
+`/author-regression-test` can run the new test and record its first replay script, and
+`/regression-replay-pr` runs the suite for a branch. Without either, the next harvest records the
+new test's script.
+
+1. **Scaffold it.** The command picks the next free number, writes the test file, adds the suite member, and runs the parity check. It does not touch a database.
    ```bash
-   cp metadata-optional/regression-test/tests/regression/.T041-entity-form-edit-mode-dirty-field-banner.json \
-      metadata-optional/regression-test/tests/regression/.T156-my-new-test.json
+   pnpm mj test regression new --name "My new test" --priority P1 --tags my-area \
+     --start-path /app/my-app --goal "What success looks like on screen." \
+     --criteria "First visible proof" --criteria "Second visible proof"
    ```
-3. **Edit the new file**:
-   - Change `Name` (must be unique across all tests).
-   - Rewrite `Description`, `InputDefinition.goal`, and `ExpectedOutcomes.judgeValidationCriteria`.
-   - Update `finalUrlPattern` to match where the test should end up.
-   - Tune `maxSteps` based on a manual estimate (5 for a simple click, 15+ for multi-step workflows).
-   - Update `Tags` (priority + workflow area).
-   - Remove any copied `primaryKey` / `sync` blocks — `mj sync push` assigns them.
-4. **Add to the suite** — open `test-suites/.regression-suite.json` and append a `MJ: Test Suite Tests` entry under `relatedEntities` with the new `Sequence` number and `TestID`.
-5. **Validate locally**: `mj test validate --dir=metadata-optional/regression-test/tests`
-6. **Smoke test single-run**: `mj test run --name "T156 - My New Test"`
-7. **Push to DB**: `mj sync push --dir=metadata-optional/regression-test`
+   Add `--from T041` to copy the `Configuration` of a similar test (its replay scripts are not copied), and `--dry-run` to preview.
+   A test of a core screen uses records of MJ core entities and needs no app, so it runs on every stack. A test that needs an Open App names it with `--apps mj-committees` (one `app:<name>` tag for each app in `Tags`; the names are in `open-apps.json` of this folder). A stack runs such a test only when that app is installed.
+2. **Read the new file** and sharpen `goal`, `judgeValidationCriteria`, `finalUrlPattern`, and `maxSteps` (5 for a simple click, 15+ for multi-step workflows). Keep the generated `primaryKey`: every record needs one.
+3. **Check the suite**: `pnpm run check:regression-suite`. CI runs the same check on every PR.
+4. **If another PR takes the same number first**, the parity check fails after you rebase. Renumber the file, its `Name`, and its suite member.
 
 ## Replay Scripts
 
 A passing run records the actions it took as a **replay script**, so a later run can re-drive the
 test deterministically instead of paying for an LLM to rediscover the same path.
 
-**No scripts are committed on this branch yet.** `regression/scripts/` does not exist, so every
-test runs on the LLM tier and records nothing durable; the wiring below is in place for when the
-recordings are reviewed and landed.
+A test with no script runs on the LLM tier. See [What makes a test hard to script](#what-makes-a-test-hard-to-script)
+for the reasons a passing run records no script, or records one that does not replay.
 
-Once recorded, scripts live in `regression/scripts/`, one file per test, referenced from the test's
+Scripts live in `regression/scripts/`, one file per test, referenced from the test's
 `Configuration`:
 
 ```json
@@ -221,11 +235,83 @@ Three things worth knowing:
   properties entirely, so those test definitions stay byte-identical.
 - **A re-derived script lands in `PendingReplayScript`, not `ReplayScript`.** Once a test has a
   promoted script, a run that produces a different one parks it in the review slot rather than
-  silently rewriting how the suite drives the app. Use `mj test scripts` to see the drift, then
-  `--promote` or `--discard`.
+  silently rewriting how the suite drives the app. A model run that takes over after a failed
+  replay records nothing, because the replay changed saved settings and data first; run the test
+  with `CU_FORCE_TIER=llm` on a clean database to record it again. Use `mj test scripts` to see the drift, then
+  `--promote` or `--discard`. `mj test scripts --format=md --output=drift.md` writes the drift
+  report as markdown for a PR body (`--format=json` for scripts).
 - **Pulling without those `externalizeFields` entries inlines every script.** Externalization is
   driven by the config, not by what the file already contains — so a pull with the entries removed
   writes the scripts into the test JSONs and orphans the files.
+
+**Getting scripts into git.** The `regression-replay-pr` Claude skill (type `/regression-replay-pr`;
+an agent does not start it on its own) runs the suite on your machine for any branch (usually `next`), pulls the scripts back into these files, checks that only script
+files and their `ReplayScript`/`PendingReplayScript` references changed, and opens a PR. It does not
+promote a pending script by itself: the PR body lists each pending script with its drift report,
+for a person to promote or discard.
+
+### Pending Live Replay Recordings (`F-7` Waiver)
+
+No fabricated replay traces are committed for unrecorded tests. The following tests remain on the
+LLM tier pending live recording on the booted `:4095`/`:4295` regression stack:
+
+- **7 missing replay scripts** (no `Configuration.ReplayScript` yet):
+  - `T171` — MJ Meet Diagnostics Drawer, E2EE Banner, and Keyboard Shortcuts
+  - `T175` — MJ Meet Instant Meet Now, External Guest `/meet/:code`, Waiting Room and Moderation
+  - `T177` — MJ Meet Meeting Controls, Hand Raise, and Agent State Flow
+  - `T178` — MJ Meet Green Room, Paginated Gallery, Host Spotlight, and Floating PiP
+  - `T179` — MJ Meet Screen Share Audio Policy Zoom Fit and Annotations
+  - `T180` — MJ Meet Chat, Raise Hand, Reactions, Live Captions and Whiteboard
+  - `T190` — Tab Reuse Return Same Query Params
+- **8 `not-scriptable.json` entries** (coordinate-click gaps awaiting live re-recording):
+  - `T013` — Entity Form Delete Record
+  - `T027` — Employee Edit Workflow
+  - `T037` — AI Prompt Record Loads
+  - `T047` — Query Create/Edit Drawer
+  - `T078` — Admin ERD Viewer
+  - `T081` — Admin Developer Tools
+  - `T181` — MJ Pages Draft Page And Domain Records
+  - `T182` — Split Tests Experiment And Variants
+- **31 new `REG-MJ` tests** (no `Configuration.ReplayScript` yet; run on the LLM tier until recorded live on the booted stack):
+  - `REG-MJ-0194`–`REG-MJ-0211` and `REG-MJ-0213`–`REG-MJ-0225`
+
+## What makes a test hard to script
+
+A run records a script only when each step can be done again with no model. Write the goal so
+that the run stays inside these limits.
+
+### The recorder refuses the run
+
+The run passes but saves no script. The log line `Not recording trace: …` gives the step and the
+reason.
+
+| Gap | Examples | What to do |
+|---|---|---|
+| A click on a position with no page element under it | A row checkbox in a grid, an expand arrow, a card or title that is clickable but has no button or link role, an empty area | Name a control that has a role and a label ("click the 'Open' button on the card"). If the app has none, the test stays on the LLM tier until the control gets a role. |
+| A drag | Resize a panel, move a card, reorder rows | Do not ask for a drag. Use a button or a keyboard path, or leave the behavior out. |
+| Text typed with no field in focus | Typing before any click | Ask for a click on the field first, then the text. |
+| A tool call | A step that uses a tool and not the browser | Keep tools out of regression goals. |
+
+### The script is saved but does not replay
+
+| Gap | Examples | What to do |
+|---|---|---|
+| Two or more actions in one step when the first changes the page | Open a popover and click inside it; clear an editor and type into it; click 'Create' and then a control on the page that opens | Ask for the first action "as the only action of that step" and the second "on the next step". Each step then records the page as it is at that time. |
+| A page whose address changes after a delay | A dialog 'Create' button that goes to the new record a moment later (T050) | No goal wording corrects this at present. The script stores the address at the start of each step, and replay can see a different one. Keep such a flow short, or start the test on a page that already has the record. |
+| A target whose label is its content | A code editor, a text area that shows a template | Empty or set the field in one step and type in the next step. |
+| A target whose position comes from a layout | A node in a diagram, a card on a board that sorts by time | Reach the item through a search box or a list, not through its place on the canvas. |
+| A control that shows only on hover | Row action icons, message action rows | Ask for a click on the row first, or use a menu that stays open. |
+| Data that changes between runs | The test's own run in a review queue, counts, "today" | Name seeded records only. Do not make a step depend on a value the run itself makes. |
+| A state that is gone at the end | A panel that collapses again, a selection that is cleared | Set the checkpoint while the state shows, and say so in the goal ("set the checkpoint WHILE the item is expanded"). |
+| A goal with two accepted results | "the record saves OR the form shows a validation message" | Give one result. The script follows the path of the recording run, and the end check must agree with it. |
+| State from a different test | A record that another test made | Put the steps in one tour test. Each test has its own user and starts from the same database. |
+
+### Other rules
+
+- A change to the goal text makes the script invalid. The next LLM run records a new one.
+- A browser-native dropdown (`<select>`) is scriptable: the agent chooses the option by its label.
+  A custom dropdown is two clicks; ask for them in two steps.
+- A test that fails with the model has no script. Correct the product defect or the goal first.
 
 ## Tuning Failing Tests
 
@@ -254,6 +340,8 @@ A `latest` symlink in `test-results/` always points at the most recent run. Runs
 
 ## Related Docs
 
+- [guides/testing-framework/computer-use-and-regression-testing.md](../../guides/testing-framework/computer-use-and-regression-testing.md) — Flagship guide covering `ComputerUseTestDriver`, replay scripts, Docker/CI runs, and authoring OpenApp browser regression tests
+- [guides/testing-framework/README.md](../../guides/testing-framework/README.md) — Full MemberJunction Testing Framework hub guide
 - [docker/regression/REGRESSION_TESTING.md](../../docker/regression/REGRESSION_TESTING.md) — running and debugging the Docker stack
 - [docker/CLAUDE.md](../../docker/CLAUDE.md) — Docker environment overview (workbench + regression)
 - [plans/regression-testing/plan.md](../../plans/regression-testing/plan.md) — original design doc

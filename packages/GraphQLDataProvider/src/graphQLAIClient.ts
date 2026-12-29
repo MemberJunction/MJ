@@ -992,6 +992,8 @@ export class GraphQLAIClient {
             EntityName: 'MJ: AI Agent Runs',
             ExtraFilter: filter,
             OrderBy: '__mj_CreatedAt DESC', // newest run wins if a conversation detail was retried
+            MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'entity_object',
             BypassCache: true, // true DB state — server wrote this via a different provider
         });

@@ -30,15 +30,15 @@
  */
 
 import {
+  BaseRemotableOperation,
   Metadata,
   RunView,
   RunQuery,
   RunViewParams,
   RunQueryParams,
   LogError,
-  BaseEntity,
-  IEntityDataProvider,
   IMetadataProvider,
+  IRemoteOperationProvider,
   IRunQueryProvider,
   UserInfo
 } from '@memberjunction/core';
@@ -47,6 +47,9 @@ import { MJGlobal, RegisterClass } from '@memberjunction/global';
 import { GeoDataEngine } from '@memberjunction/core-entities';
 import {
   ComponentUtilities,
+  IsValidOperationKey,
+  JsonObject,
+  JsonValue,
   SimpleAITools,
   SimpleGeoDataEngine,
   SimpleMetadata,
@@ -54,20 +57,45 @@ import {
   SimpleMLModelInfo,
   SimpleMLListModelsFilter,
   SimpleMLScoreResult,
+  SimpleOperationExecuteResult,
+  SimpleQueryUtilities,
+  SimpleRemoteOperations,
   SimpleRunQuery,
   SimpleRunView,
+  SimpleViewingUtilities,
   SimpleExecutePromptParams,
   SimpleExecutePromptResult,
   SimpleEmbedTextParams,
-  SimpleEmbedTextResult
+  SimpleEmbedTextResult,
+  SimpleDecideParams,
+  SimpleDecideResult
 } from '@memberjunction/interactive-component-types';
-import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
+import { CreateInRealmViewingTransport, CreateViewingUtilities } from './viewing-utilities';
+import { CreateInRealmQueryingTransport, CreateQueryingUtilities } from './querying-utilities';
+import type { GraphQLAIClient } from '@memberjunction/graphql-dataprovider';
 import { SimpleVectorService } from '@memberjunction/ai-vectors-memory';
 import {
   MJMLModelEntity,
   PredictiveStudioScoreRecordSetOperation,
   PredictiveStudioScoreRecordSetInput
 } from '@memberjunction/core-entities';
+
+// Hosts may load a different copy of the provider package. Check only the requested method
+// when called, so rendering a data-only component never initializes an optional AI client.
+type RuntimeProvider = IMetadataProvider & {
+  readonly AI?: Partial<Pick<GraphQLAIClient, 'ExecuteSimplePrompt' | 'EmbedText' | 'RunDecision'>>;
+};
+
+/**
+ * Optional configuration controlling policy-gated `utilities.ops` execution
+ * for in-realm hosts (default-deny when `AllowedOperations` is omitted).
+ */
+export interface RuntimeUtilitiesOptions {
+  /** Exact allowlisted `BaseRemotableOperation` keys permitted on `utilities.ops.Execute`. */
+  AllowedOperations?: readonly string[];
+  /** Optional custom executor overriding `MJGlobal.Instance.ClassFactory` lookup. */
+  OperationExecutor?: (operationKey: string, input: JsonObject) => Promise<SimpleOperationExecuteResult>;
+}
 
 /**
  * Base class for providing runtime utilities to React components in Angular.
@@ -78,13 +106,6 @@ import {
 export class RuntimeUtilities {
   private debug: boolean = false;
   /**
-   * The provider every read in the built utilities goes through. Always set by
-   * {@link buildUtilities} before use — falls back to the global provider there
-   * (`provider ?? Metadata.Provider`) when the host doesn't supply one.
-   */
-  private provider!: IMetadataProvider;
-
-  /**
    * Builds the complete utilities object for React components
    * This is the main method that components will use
    *
@@ -92,50 +113,160 @@ export class RuntimeUtilities {
    *        passes its own `ProviderToUse`; omitting it falls back to the global default, named
    *        explicitly rather than reached for via `new Metadata()`.
    */
-  public BuildUtilities(debug: boolean = false, provider?: IMetadataProvider): ComponentUtilities {
+  public BuildUtilities(
+    debug: boolean = false,
+    provider?: IMetadataProvider,
+    options?: RuntimeUtilitiesOptions
+  ): ComponentUtilities {
     this.debug = debug;
-    this.provider = provider ?? Metadata.Provider;
-    return this.setupUtilities(this.provider);
+    return this.setupUtilities(provider ?? Metadata.Provider, options);
   }
 
   /** @deprecated Use {@link BuildUtilities}. */
-  public buildUtilities(debug: boolean = false, provider?: IMetadataProvider): ComponentUtilities {
-    return this.BuildUtilities(debug, provider);
+  public buildUtilities(
+    debug: boolean = false,
+    provider?: IMetadataProvider,
+    options?: RuntimeUtilitiesOptions
+  ): ComponentUtilities {
+    return this.BuildUtilities(debug, provider, options);
   }
 
   /**
    * Sets up the utilities object - copied from skip-chat implementation
    */
-  private setupUtilities(md: IMetadataProvider): ComponentUtilities {
+  private setupUtilities(md: IMetadataProvider, options?: RuntimeUtilitiesOptions): ComponentUtilities {
     const rv = RunView.FromMetadataProvider(md);
     const rq = new RunQuery(md as unknown as IRunQueryProvider);
     const u: ComponentUtilities = {
       md: this.createSimpleMetadata(md),
       rv: this.createSimpleRunView(rv),
       rq: this.createSimpleRunQuery(rq),
-      ai: this.createSimpleAITools(),
+      ai: this.createSimpleAITools(md),
       geoDataEngine: this.createSimpleGeoDataEngine(),
-      ml: this.createSimpleMLTools()
+      ml: this.createSimpleMLTools(md),
+      views: this.createSimpleViewingUtilities(md, rv),
+      queries: this.createSimpleQueryingUtilities(md, rq),
+      ops: this.createSimpleRemoteOperations(md, options)
     };
     return u;
   }
 
-  private createSimpleAITools(): SimpleAITools {
-    // Get the GraphQL provider - it's the same as the BaseEntity provider
-    const provider = BaseEntity.Provider;
-    
-    // Check if it's a GraphQLDataProvider
-    if (!(provider instanceof GraphQLDataProvider)) {
-      throw new Error('Current data provider is not a GraphQLDataProvider. AI tools require GraphQL provider.');
-    }
+  private createSimpleViewingUtilities(md: IMetadataProvider, rv: RunView): SimpleViewingUtilities {
+    const transport = CreateInRealmViewingTransport(md, rv);
+    return CreateViewingUtilities(transport, md.CurrentUser);
+  }
 
-    const graphQLProvider = provider as GraphQLDataProvider;
-    
+  private createSimpleQueryingUtilities(md: IMetadataProvider, rq: RunQuery): SimpleQueryUtilities {
+    const transport = CreateInRealmQueryingTransport(md, rq);
+    return CreateQueryingUtilities(transport);
+  }
+
+  private createSimpleRemoteOperations(
+    provider: IMetadataProvider,
+    options?: RuntimeUtilitiesOptions
+  ): SimpleRemoteOperations {
+    const allowlist = new Set<string>(
+      (options?.AllowedOperations ?? []).filter((key) => IsValidOperationKey(key))
+    );
+
+    return {
+      Execute: async <TInput extends JsonObject = JsonObject, TOutput extends JsonValue = JsonValue>(
+        operationKey: string,
+        input: TInput
+      ): Promise<SimpleOperationExecuteResult<TOutput>> => {
+        if (!IsValidOperationKey(operationKey)) {
+          return {
+            Success: false,
+            ResultCode: 'OPERATION_INVALID_KEY',
+            ErrorMessage: `Invalid operationKey "${operationKey}": wildcards and empty keys are rejected.`
+          };
+        }
+        if (!allowlist.has(operationKey)) {
+          return {
+            Success: false,
+            ResultCode: 'OPERATION_NOT_ALLOWED',
+            ErrorMessage: `Operation "${operationKey}" is not declared in component dataRequirements.operations.`
+          };
+        }
+        if (options?.OperationExecutor) {
+          const outcome = await options.OperationExecutor(operationKey, input);
+          return outcome as SimpleOperationExecuteResult<TOutput>;
+        }
+        const started = Date.now();
+        try {
+          const registration = MJGlobal.Instance.ClassFactory.GetRegistration(BaseRemotableOperation, operationKey);
+          if (!registration) {
+            const remoteProvider =
+              provider &&
+              typeof provider === 'object' &&
+              'RouteOperation' in provider &&
+              typeof (provider as { RouteOperation?: unknown }).RouteOperation === 'function'
+                ? (provider as IMetadataProvider & IRemoteOperationProvider)
+                : null;
+            if (remoteProvider) {
+              const routed = await remoteProvider.RouteOperation<JsonObject, TOutput>(operationKey, input, {
+                provider,
+                user: provider.CurrentUser
+              });
+              return {
+                Success: routed.Success,
+                ResultCode: routed.ResultCode ?? (routed.Success ? 'SUCCESS' : 'EXECUTION_ERROR'),
+                ErrorMessage: routed.ErrorMessage,
+                Output: routed.Output,
+                Handle: routed.Handle,
+                ExecutionTimeMs: Date.now() - started
+              };
+            }
+            return {
+              Success: false,
+              ResultCode: 'UNKNOWN_OPERATION',
+              ErrorMessage: `No BaseRemotableOperation registered for key "${operationKey}".`,
+              ExecutionTimeMs: Date.now() - started
+            };
+          }
+          const op = MJGlobal.Instance.ClassFactory.CreateInstance<BaseRemotableOperation<JsonObject, JsonValue>>(
+            BaseRemotableOperation,
+            operationKey
+          );
+          if (!op) {
+            return {
+              Success: false,
+              ResultCode: 'OPERATION_INSTANTIATION_FAILED',
+              ErrorMessage: `Failed to instantiate BaseRemotableOperation "${operationKey}".`,
+              ExecutionTimeMs: Date.now() - started
+            };
+          }
+          const result = await op.Execute(input, { provider, user: provider.CurrentUser });
+          return {
+            Success: result.Success,
+            ResultCode: result.ResultCode ?? (result.Success ? 'SUCCESS' : 'EXECUTION_ERROR'),
+            ErrorMessage: result.ErrorMessage,
+            Output: result.Output as TOutput | undefined,
+            Handle: result.Handle,
+            ExecutionTimeMs: Date.now() - started
+          };
+        } catch (error) {
+          LogError(error);
+          return {
+            Success: false,
+            ResultCode: 'EXECUTION_ERROR',
+            ErrorMessage: error instanceof Error ? error.message : String(error),
+            ExecutionTimeMs: Date.now() - started
+          };
+        }
+      }
+    };
+  }
+
+  private createSimpleAITools(provider: RuntimeProvider): SimpleAITools {
     return {
       ExecutePrompt: async (params: SimpleExecutePromptParams): Promise<SimpleExecutePromptResult> => {
         try {
-          // Use the AI client from GraphQLDataProvider to execute simple prompt
-          const result = await graphQLProvider.AI.ExecuteSimplePrompt({
+          const ai = provider.AI;
+          if (typeof ai?.ExecuteSimplePrompt !== 'function') {
+            throw new Error('The current provider does not support ExecuteSimplePrompt.');
+          }
+          const result = await ai.ExecuteSimplePrompt({
             systemPrompt: params.systemPrompt,
             messages: params.messages,
             preferredModels: params.preferredModels,
@@ -166,8 +297,11 @@ export class RuntimeUtilities {
       
       EmbedText: async (params: SimpleEmbedTextParams): Promise<SimpleEmbedTextResult> => {
         try {
-          // Use the AI client from GraphQLDataProvider to generate embeddings
-          const result = await graphQLProvider.AI.EmbedText({
+          const ai = provider.AI;
+          if (typeof ai?.EmbedText !== 'function') {
+            throw new Error('The current provider does not support EmbedText.');
+          }
+          const result = await ai.EmbedText({
             textToEmbed: params.textToEmbed,
             modelSize: params.modelSize,
             inputType: params.inputType
@@ -194,34 +328,66 @@ export class RuntimeUtilities {
         }
       },
       
+      Decide: (params: SimpleDecideParams): Promise<SimpleDecideResult> => this.runDecide(provider, params),
+
       VectorService: new SimpleVectorService()
     };
   }
 
   /**
+   * Runs a typed decision through the `RunDecision` mutation. Never throws: a failure, including a
+   * transport error, comes back as `Success: false` with empty answers, so a component never acts on
+   * a partial result.
+   */
+  private async runDecide(provider: RuntimeProvider, params: SimpleDecideParams): Promise<SimpleDecideResult> {
+    try {
+      const ai = provider.AI;
+      if (typeof ai?.RunDecision !== 'function') {
+        throw new Error('The current provider does not support RunDecision.');
+      }
+      const result = await ai.RunDecision({
+        State: params.State,
+        Questions: params.Questions,
+        PromptName: params.PromptName,
+        TimeoutMS: params.TimeoutMS
+      });
+      if (this.debug) {
+        console.log('🤖  Decide', { params, result });
+      }
+      return {
+        Success: result.Success,
+        ErrorMessage: result.ErrorMessage,
+        Answers: result.Success ? result.Answers : {},
+        ModelName: result.ModelName,
+        ResolvedModel: result.ResolvedModel,
+        ExecutionTimeMs: result.ExecutionTimeMs
+      };
+    } catch (error) {
+      LogError(error);
+      return {
+        Success: false,
+        ErrorMessage: 'Failed to run decision: ' + (error instanceof Error ? error.message : String(error)),
+        Answers: {}
+      };
+    }
+  }
+
+  /**
    * Creates the ML tools surface for components — listing trained models and scoring records.
    * `listModels` reads the `MJ: ML Models` catalog via RunView; `score` marshals the
-   * `PredictiveStudio.ScoreRecordSet` Remote Operation over GraphQL to the server engine (the
-   * Python sidecar lives server-side and cannot run in the browser). Returns `undefined` when no
-   * GraphQL provider is available, so the `ml` capability degrades cleanly.
+   * `PredictiveStudio.ScoreRecordSet` Remote Operation through that same provider. The operation
+   * checks RouteOperation at execution time and returns NO_PROVIDER when routing is unavailable.
    */
-  private createSimpleMLTools(): SimpleMLTools | undefined {
-    const provider = BaseEntity.Provider;
-    // Scoring requires a GraphQL provider to route the Remote Operation to the server engine.
-    if (!(provider instanceof GraphQLDataProvider)) {
-      return undefined;
-    }
-    const graphQLProvider = provider as GraphQLDataProvider;
-
+  private createSimpleMLTools(provider: IMetadataProvider): SimpleMLTools {
     return {
       listModels: (filter?: SimpleMLListModelsFilter, contextUser?: UserInfo): Promise<SimpleMLModelInfo[]> =>
-        this.listMLModels(filter, contextUser),
+        this.listMLModels(provider, filter, contextUser),
 
       score: (
         modelId: string,
         records: Array<Record<string, unknown> | string>,
         options?: { primaryKeyField?: string; contextUser?: UserInfo }
-      ): Promise<SimpleMLScoreResult> => this.scoreMLRecords(graphQLProvider, modelId, records, options)
+      ): Promise<SimpleMLScoreResult> => this.scoreMLRecords(provider, modelId, records, options)
     };
   }
 
@@ -229,9 +395,9 @@ export class RuntimeUtilities {
    * Loads the trained-model catalog from `MJ: ML Models`, newest version first, mapping each row
    * to a {@link SimpleMLModelInfo}. Resilient — logs and returns `[]` on any failure.
    */
-  private async listMLModels(filter?: SimpleMLListModelsFilter, contextUser?: UserInfo): Promise<SimpleMLModelInfo[]> {
+  private async listMLModels(provider: IMetadataProvider, filter?: SimpleMLListModelsFilter, contextUser?: UserInfo): Promise<SimpleMLModelInfo[]> {
     try {
-      const rv = RunView.FromMetadataProvider(this.provider);
+      const rv = RunView.FromMetadataProvider(provider);
       const result = await rv.RunView<MJMLModelEntity>(
         {
           EntityName: 'MJ: ML Models',
@@ -271,7 +437,7 @@ export class RuntimeUtilities {
   private mapMLModel(m: MJMLModelEntity): SimpleMLModelInfo {
     return {
       id: m.ID,
-      pipeline: m.Pipeline,
+      pipeline: m.Pipeline ?? '',
       version: m.Version,
       targetVariable: m.TargetVariable,
       problemType: m.ProblemType,
@@ -296,12 +462,13 @@ export class RuntimeUtilities {
 
   /**
    * Scores records with a trained model by invoking the `PredictiveStudio.ScoreRecordSet` Remote
-   * Operation. Normalizes `records` to primary-key strings, requests ephemeral predictions (no
-   * write-back), and maps the result. Resilient — logs and returns a zeroed result with the input
-   * records counted as failed on any error.
+   * Operation. Normalizes `records` to primary-key strings, scores them with no binding (the model
+   * predicts and nothing is written), and maps the completed run: every record in its scope scored.
+   * Resilient — logs and returns a zeroed result with the input records counted as failed on a
+   * refused or failed run (its code and message name the refusal and the scoring run) or any error.
    */
   private async scoreMLRecords(
-    provider: GraphQLDataProvider,
+    provider: IMetadataProvider,
     modelId: string,
     records: Array<Record<string, unknown> | string>,
     options?: { primaryKeyField?: string; contextUser?: UserInfo }
@@ -311,19 +478,19 @@ export class RuntimeUtilities {
       const input: PredictiveStudioScoreRecordSetInput = {
         modelId,
         scope: { records: keys }
-        // No writeBack → predictions are returned ephemerally.
+        // No bindingId → the model predicts; the predictions are returned and nothing is written.
       };
       const op = new PredictiveStudioScoreRecordSetOperation();
       const result = await op.Execute(input, { provider, user: options?.contextUser });
       if (!result.Success || !result.Output) {
-        console.error(`❌ score failed for model ${modelId}: ${result.ErrorMessage}`);
+        console.error(`❌ score failed for model ${modelId} (${result.ResultCode}): ${result.ErrorMessage}`);
         return { scoredCount: 0, failedCount: keys.length, skippedCount: 0, predictions: [] };
       }
       const out = result.Output;
       return {
-        scoredCount: out.scored,
-        failedCount: out.failed,
-        skippedCount: out.skipped,
+        scoredCount: out.total,
+        failedCount: 0,
+        skippedCount: 0,
         predictions: (out.predictions ?? []).map((p) => ({
           recordId: p.recordId,
           score: p.score,

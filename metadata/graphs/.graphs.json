@@ -1,0 +1,326 @@
+[
+  {
+    "fields": {
+      "Name": "MJ Canon",
+      "Description": "Curated graph over MemberJunction's canon: entities, fields, alternate base views, queries and the governed concepts they define, measure or describe. Its structural edges come from metadata providers; its concept edges are stored and reviewed.",
+      "GraphTypeID": "@lookup:MJ: Graph Types.Name=Canon",
+      "LoadMode": "Preload",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44"
+    },
+    "relatedEntities": {
+      "MJ: Graph Edge Providers": [
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Entity Metadata",
+            "Description": "References (foreign keys), Is A (IS-A parents) and Field Of edges projected from loaded entity metadata, with no database queries.",
+            "DriverClass": "EntityMetadataEdgeProvider",
+            "Configuration": {
+              "Include": [
+                "References",
+                "IsA",
+                "FieldOf"
+              ]
+            },
+            "Sequence": 10,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "E1A2C0A2-3052-49FB-A6A4-23426D340107"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:22.464Z",
+            "checksum": "65a617311eabbcf9977a64089a09f23590c71309b2e7516fc81b90d8c256bb56"
+          }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Query Metadata",
+            "Description": "Reads (query to entity or alternate base view) and Composes (query to query) edges projected from the cached query catalog, with no database queries.",
+            "DriverClass": "QueryMetadataEdgeProvider",
+            "Configuration": {
+              "Include": [
+                "Reads",
+                "Composes"
+              ]
+            },
+            "Sequence": 20,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "B9E71D8B-09F6-42B3-985F-7AF4200FF753"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:22.486Z",
+            "checksum": "5c8b30aca3edf4f87b9923de3c10da94d405540d9452a024cf78732839b3c737"
+          }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Alternate Base Views",
+            "Description": "Subsets edges from each alternate base view to the entity (and parent view) whose rows it narrows.",
+            "DriverClass": "AlternateBaseViewEdgeProvider",
+            "Configuration": null,
+            "Sequence": 30,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "5853A7F8-B770-46A5-986D-DF47FA9509BF"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:22.509Z",
+            "checksum": "492a50e7aa6a0cbe9c9cacb4d68b07fb687ee42275cde8cb99f21e1f70d5d241"
+          }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Component Metadata",
+            "Description": "Reads (component to entity or approved query) and Composes (component to dependency component) edges projected from approved MJ: Components specifications.",
+            "DriverClass": "ComponentMetadataEdgeProvider",
+            "Configuration": {
+              "Include": [
+                "Reads",
+                "Composes"
+              ]
+            },
+            "Sequence": 40,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "D2100001-0000-4000-B000-000000000001"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:39.709Z",
+            "checksum": "4f5a19d5061aa43c3ee9deb5b094c4bc7e9f1450d33fcc57bc060837007696f7"
+          }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Action Metadata",
+            "Description": "DependsOn edges from approved MJ: Actions (active hand-written actions and active code-approved generated actions per D53) to entities via MJ: Entity Actions and to parent/compensation actions.",
+            "DriverClass": "ActionMetadataEdgeProvider",
+            "Configuration": {
+              "Include": [
+                "EntityActions",
+                "ActionLinks"
+              ]
+            },
+            "Sequence": 50,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "D2100002-0000-4000-B000-000000000002"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:39.724Z",
+            "checksum": "feaffa066e3203f4bd86dce8fb20a796fddec3532a2232d8c0f3592fca29fec9"
+          }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "AI Skill Metadata",
+            "Description": "DependsOn edges connecting active MJ: AI Skills with their approved actions, active sub-agents, and active agent skill grants.",
+            "DriverClass": "AISkillMetadataEdgeProvider",
+            "Configuration": {
+              "Include": [
+                "Actions",
+                "SubAgents",
+                "AgentSkills"
+              ]
+            },
+            "Sequence": 60,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "D2100003-0000-4000-B000-000000000003"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:39.743Z",
+            "checksum": "991b2ade48823499aff1857d0d2a482f7aa86712aa25ce2d1175b36de83ad07a"
+          }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Flow Agent Metadata",
+            "Description": "Composes edges from active saved Flow AI Agents (FlowAgentType) to their approved actions and active sub-agents via MJ: AI Agent Steps and MJ: AI Agent Actions.",
+            "DriverClass": "FlowAgentEdgeProvider",
+            "Configuration": {
+              "Include": [
+                "Steps",
+                "Actions"
+              ]
+            },
+            "Sequence": 70,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "D2100004-0000-4000-B000-000000000004"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:39.761Z",
+            "checksum": "b443ee8ce8137bd30a55efe26a61904ed53f30e765a95475d0df05075763dd55"
+          }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Tag Links",
+            "Description": "Derived Tagged edges from MJ: Tagged Items to active MJ: Tags (D22: never stored, and tags are never Canon members).",
+            "DriverClass": "TagEdgeProvider",
+            "Configuration": null,
+            "Sequence": 80,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "D2100005-0000-4000-B000-000000000005"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:39.785Z",
+            "checksum": "6a18b6febfc17a70d6f00ca4418abe1222c370f2b63aa06da63aaa8ad4fd375b"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-11-10T23:41:22.400Z",
+      "checksum": "c4c7629e469272e3dd8e9126a5a0c55740d0b179130596a273e6d4c9153f5e86"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Library Knowledge",
+      "Description": "Knowledge graph over the documents people write in MJ Docs. The Content Pipeline synthesizes concepts from their text; [[Name]] links and shared concepts relate documents to each other. Every node is visible only to people who can open the document it came from.",
+      "GraphTypeID": "@lookup:MJ: Graph Types.Name=Knowledge",
+      "LoadMode": "OnDemand",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "F38FAED7-250E-4A27-ABD5-70A633FA063A"
+    },
+    "relatedEntities": {
+      "MJ: Graph Edge Providers": [
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Document Links",
+            "Description": "LinksTo edges from the [[Name]] references in a document, recorded as MJ: Record Links by the artifact graph indexer.",
+            "DriverClass": "RecordLinkEdgeProvider",
+            "Configuration": {
+              "LinkTypes": [
+                "LinksTo"
+              ],
+              "EdgeType": "LinksTo",
+              "DefaultWeight": 0.8
+            },
+            "Sequence": 10,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "607AA7B2-1E8C-45C7-AE97-373683763E56"
+          },
+          "sync": {
+            "lastModified": "2026-11-24T20:26:48.304Z",
+            "checksum": "e127b2979035117debb6b8c75a15aaad2583b28f5a0df5e6a1a59f4f75f3dd8f"
+          }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Shared Concepts",
+            "Description": "SharesConceptWith edges between documents that were sources of the same synthesized concept, derived on read and weighted by how many concepts they share.",
+            "DriverClass": "SharedConceptEdgeProvider",
+            "Configuration": {
+              "EntityNames": [
+                "MJ: Artifacts"
+              ],
+              "MinSharedConcepts": 1
+            },
+            "Sequence": 20,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "431D637F-5121-40D6-830B-129A93B14638"
+          },
+          "sync": {
+            "lastModified": "2026-11-24T20:26:48.321Z",
+            "checksum": "612ce604c9ff3d23b05ee5cb2237736f6620b3ed6e4328c2ef6f3c2f653b31fc"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-11-24T20:26:48.239Z",
+      "checksum": "99cfe339c2795a0d2e1e2a95322aa8dbfac85cd2dc24fa907a9f4fe9fb6d31ed"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ Schema",
+      "Description": "Active schema graph over MemberJunction entities, foreign-key references (with live index and cardinality metadata), and alternate base views. Non-Canon graph used for weighted schema path ranking (MJ #6956, D45).",
+      "GraphTypeID": "@lookup:MJ: Graph Types.Name=Knowledge",
+      "LoadMode": "OnDemand",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "D2400001-0000-4000-B000-000000000001"
+    },
+    "relatedEntities": {
+      "MJ: Graph Edge Providers": [
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Schema Entity Metadata",
+            "Description": "References (foreign keys with index/cardinality attributes) and Is A edges projected from loaded entity metadata, with no database queries.",
+            "DriverClass": "EntityMetadataEdgeProvider",
+            "Configuration": {
+              "Include": [
+                "References",
+                "IsA"
+              ]
+            },
+            "Sequence": 10,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "D2400002-0000-4000-B000-000000000002"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:39.803Z",
+            "checksum": "911339b06ac9241f3390391468ab284b0aa05ad863d24f0c11f1c3991293ad85"
+          }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Schema Alternate Base Views",
+            "Description": "Subsets edges from each alternate base view to the entity (and parent view) whose rows it narrows.",
+            "DriverClass": "AlternateBaseViewEdgeProvider",
+            "Configuration": null,
+            "Sequence": 20,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "D2400003-0000-4000-B000-000000000003"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:39.818Z",
+            "checksum": "970499d3d80ca3d5e30bee08ca93d63b4ec3ad433adbbdb645bf44a6fa927942"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:39.646Z",
+      "checksum": "691d4369cbc9b1fe936a6803912d0801d09fa86681f1f95ed0cd76aff32b02f1"
+    }
+  }
+]

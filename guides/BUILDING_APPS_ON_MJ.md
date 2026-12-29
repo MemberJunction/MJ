@@ -437,7 +437,7 @@ Security isn't an add-on you wire up per screen — it's generated into the data
 
 - **Row-level security & field permissions** — defined in metadata, baked into generated views/stored procedures, enforced at the data layer regardless of tier.
 - **Audit trail / Record Changes** — every `BaseEntity.Save()` and `Delete()` is tracked automatically. You get built-in version history without writing any of it. See *Entity Version Control* in [`.claude/rules/data-access.md`](../.claude/rules/data-access.md).
-- **Authentication** — Auth0, Azure AD (MSAL), and Okta supported out of the box via [auth-services](../packages/Angular/Explorer/auth-services/README.md) on the client and [MJServer](../packages/MJServer/README.md) on the server.
+- **Authentication** — Auth0, Azure AD (MSAL), and Okta supported out of the box via [auth-services](../packages/Angular/Generic/auth-services/README.md) on the client and [MJServer](../packages/MJServer/README.md) on the server.
 - **API authorization** — [APIKeys README](../packages/APIKeys/README.md) for scoped, key-based access.
 - **Field-level encryption** — [Encryption README](../packages/Encryption/README.md) for AES-256 encryption of sensitive columns.
 
@@ -458,7 +458,7 @@ So the UI story is: a great default app (Explorer) + reusable Angular components
 - **[Angular CLAUDE.md](../packages/Angular/CLAUDE.md)** — Conventions: standalone vs NgModule, change detection, custom forms, naming, the MJ UI components.
 - **[Explorer README](../packages/Angular/Explorer/README.md)** — The Explorer application: shell, routing, generated entity forms, custom forms, lists, dashboards.
 - **[MJExplorer README](../packages/MJExplorer/README.md)** — The runnable Explorer app itself.
-- **[Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md)** — Building dashboards the MJ way: page chrome, state management, engine classes, permissions.
+- **[Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md)** — Building dashboards and composable dashboard parts the MJ way: the unified 1-Platform / 2-Canvas dashboard platform (`Card Grid` + `Golden Layout`), publishing app parts into the Central `MJ: Components` Part Registry (`metadata/applications/` `relatedEntities["MJ: Components"]`) so they appear in the Unified Part Gallery, `MJ: Dashboard User States` layering, page chrome, state management, engine classes, and permissions.
 - **[Navigation and Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md)** — URL state, deep links, sub-navigation.
 - **[Lazy Loading Guide](LAZY_LOADING_GUIDE.md)** — Code-split your dashboards/features for fast startup.
 - **[Theming](THEMING.md)** & **[App Color Architecture](APP_COLOR_ARCHITECTURE.md)** — Design tokens, dark mode, white-labeling. No hardcoded colors.
@@ -628,3 +628,17 @@ These apply no matter which layer you're working in. The **[guides/ index](READM
 They're the same platform. The data you brought in is the foundation; everything in this guide is what you build on top of it — and the fact that you build it *once* and run it *everywhere* is what makes MJ fast.
 
 For the bird's-eye view of all 175 packages, see the **[packages/ directory overview](../packages/README.md)** and the package directory in the root **[README](../README.md)**.
+
+---
+
+## Related Guides & Package References
+
+- [Naming Conventions Guide](NAMING_CONVENTIONS_GUIDE.md) — Repo-wide TypeScript, entity, and package naming rules
+- [Schema and Code Authoring Guide](SCHEMA_AND_CODE_AUTHORING_GUIDE.md) — Authoring tables, migrations, metadata, and generated entities
+- [Diagnostic Bundles Guide](DIAGNOSTIC_BUNDLES_GUIDE.md) — Capturing and analyzing `.mjdiag` bundles in production
+- [External Data Sources Guide](EXTERNAL_DATA_SOURCES_GUIDE.md) — Connecting external data stores alongside MemberJunction entities
+- [Excel Add-in Guide](EXCEL_ADDIN_GUIDE.md) — Surfacing MJ entities inside Microsoft Excel
+- [UI Layering Guide](UI_LAYERING_GUIDE.md) — L0–L3 UI architecture across generic and Explorer packages
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — Core metadata, `RunView`, and `BaseEntity` API
+- [`packages/MJServer/README.md`](../packages/MJServer/README.md) — GraphQL API server configuration and runtime
+- [`packages/MJExplorer/README.md`](../packages/MJExplorer/README.md) — Angular Explorer web application

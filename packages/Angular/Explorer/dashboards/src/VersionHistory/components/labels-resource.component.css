@@ -238,7 +238,7 @@
 
 .step.completed .step-number {
     background: var(--mj-status-success);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-success);
 }
 
 .step-label {

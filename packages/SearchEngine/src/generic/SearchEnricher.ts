@@ -14,7 +14,8 @@ import {
     RunView,
     UserInfo,
     EntityRecordNameInput,
-    CompositeKey
+    CompositeKey,
+    EntityInfo,
 } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
@@ -38,17 +39,25 @@ export class SearchEnricher {
     }
 
     /**
-     * Apply full enrichment to search results: entity icons, record names, and tags.
+     * Apply enrichment to search results: entity icons, entity display names, and
+     * (unless `options.SkipNameEnrichment` is true) batched record name resolution.
      *
      * @param results - The search results to enrich (mutated in place)
      * @param contextUser - The user performing the search
+     * @param options - Optional enrichment flags
      */
-    public async Enrich(results: SearchResultItem[], contextUser: UserInfo): Promise<void> {
+    public async Enrich(
+        results: SearchResultItem[],
+        contextUser: UserInfo,
+        options?: { SkipNameEnrichment?: boolean; AudienceReaders?: readonly UserInfo[] }
+    ): Promise<void> {
         if (results.length === 0) return;
 
         const md = this.Provider;
         this.addEntityMetadata(results, md);
-        await this.resolveRecordNames(results, md, contextUser);
+        if (!options?.SkipNameEnrichment) {
+            await this.resolveRecordNames(results, md, contextUser, options?.AudienceReaders);
+        }
     }
 
     /**
@@ -130,7 +139,9 @@ export class SearchEnricher {
         const unpromotableItemIDs = new Set<string>();
 
         // Step 1: Check if RawMetadata on vector results already specifies Entity and RecordID,
-        // or identifies an entity source
+        // or identifies an entity source. Non-Entity sources (such as Upload-sourced items) can
+        // still carry an EntityRecordDocumentID and must keep the DB lookup whenever vector
+        // metadata does not already settle the origin record.
         const itemsNeedingDbLookup: string[] = [];
 
         for (const r of contentItemResults) {
@@ -276,23 +287,38 @@ export class SearchEnricher {
         }
     }
 
+    /** Heuristic title columns checked when an entity has no IsNameField. */
+    private static readonly FALLBACK_TITLE_FIELDS: readonly string[] = [
+        'Name', 'Title', 'Subject', 'Label', 'DisplayName',
+        'SenderName', 'DisplayLabel', 'AddressOrHandle', 'SenderAddress',
+    ];
+
+    /** Structured context columns used to title link/join entities (e.g. Space Items). */
+    private static readonly FALLBACK_CONTEXT_FIELDS: readonly string[] = [
+        'Folder', 'Space', 'Entity', 'Band',
+    ];
+
+    /** Heuristic snippet columns checked when hydrating results whose snippet is blank/generic. */
+    private static readonly FALLBACK_SNIPPET_FIELDS: readonly string[] = [
+        'Snippet', 'TriageSummary', 'Description', 'Summary',
+        'BodyPlainText', 'Body', 'Content', 'Text', 'Notes',
+    ];
+
+    /** Maximum length of a hydrated fallback snippet. */
+    private static readonly MAX_FALLBACK_SNIPPET_LENGTH = 200; // Matches VectorSearchProvider & EntitySearchProvider snippet cap
+
     /**
      * Resolve record names for results that don't already have them.
      * Vector results from enriched metadata should already have names;
-     * this handles FTS, tag, and entity results.
+     * this handles FTS, tag, entity, and nameless-entity results.
      */
     private async resolveRecordNames(
         results: SearchResultItem[],
         md: IMetadataProvider,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        audienceReaders?: readonly UserInfo[]
     ): Promise<void> {
-        const needsName = results.filter(r =>
-            !r.RecordName ||
-            r.RecordName === `${r.EntityName} Record` ||
-            (r.EntityDisplayName && r.RecordName === `${r.EntityDisplayName} Record`) ||
-            r.Title === `${r.EntityName} Record` ||
-            (r.EntityDisplayName && r.Title === `${r.EntityDisplayName} Record`)
-        );
+        const needsName = results.filter(r => this.isPlaceholderTitleOrName(r));
         if (needsName.length === 0) return;
 
         try {
@@ -304,23 +330,268 @@ export class SearchEnricher {
                 contextUser
             );
 
+            const unresolvedIndices: number[] = [];
             for (let i = 0; i < names.length; i++) {
                 const resultIndex = indexedInputs[i].ResultIndex;
-                if (names[i].RecordName) {
-                    results[resultIndex].RecordName = names[i].RecordName;
-                    results[resultIndex].Title = names[i].RecordName;
+                const item = results[resultIndex];
+                if (names[i]?.RecordName) {
+                    item.RecordName = names[i].RecordName;
+                    item.Title = names[i].RecordName;
                 } else {
-                    // Fallback if record name could not be resolved from DB: ensure Title doesn't use the raw schema-qualified name
-                    const entityDisplayName = results[resultIndex].EntityDisplayName || results[resultIndex].EntityName;
-                    if (results[resultIndex].Title === `${results[resultIndex].EntityName} Record`) {
-                        results[resultIndex].Title = `${entityDisplayName} Record`;
+                    // Normalize BOTH Title and RecordName so the raw schema-qualified sentinel
+                    // (`${EntityName} Record`) never leaks into dropdowns reading `RecordName || Title`.
+                    const entityDisplayName = item.EntityDisplayName || item.EntityName;
+                    const friendlyFallback = `${entityDisplayName} Record`;
+                    if (item.Title === `${item.EntityName} Record` || !item.Title) {
+                        item.Title = friendlyFallback;
                     }
+                    if (item.RecordName === `${item.EntityName} Record`) {
+                        item.RecordName = friendlyFallback;
+                    }
+                    unresolvedIndices.push(resultIndex);
                 }
+            }
+
+            if (unresolvedIndices.length > 0) {
+                const principals = audienceReaders && audienceReaders.length > 0
+                    ? [contextUser, ...audienceReaders]
+                    : [contextUser];
+                await this.hydrateFallbackTitlesAndSnippets(results, unresolvedIndices, md, contextUser, principals);
             }
         } catch (error) {
             LogError(`SearchEnricher: Error resolving record names: ${error}`);
             // Non-fatal - results still usable without names
         }
+    }
+
+    /** True when a result's Title or RecordName is missing or still a placeholder sentinel. */
+    private isPlaceholderTitleOrName(r: SearchResultItem): boolean {
+        return !r.RecordName ||
+            r.RecordName === `${r.EntityName} Record` ||
+            (Boolean(r.EntityDisplayName) && r.RecordName === `${r.EntityDisplayName} Record`) ||
+            r.Title === `${r.EntityName} Record` ||
+            (Boolean(r.EntityDisplayName) && r.Title === `${r.EntityDisplayName} Record`);
+    }
+
+    /**
+     * For entities without `IsNameField` (where `GetEntityRecordNames` returns null),
+     * batch-reads a narrow set of display/snippet columns via `RunView` as `contextUser`
+     * (strictly preserving RLS and FLS) and synthesizes a human-readable Title, RecordName,
+     * and Snippet.
+     */
+    private async hydrateFallbackTitlesAndSnippets(
+        results: SearchResultItem[],
+        unresolvedIndices: number[],
+        md: IMetadataProvider,
+        contextUser: UserInfo,
+        principals: readonly UserInfo[]
+    ): Promise<void> {
+        const byEntity = new Map<string, number[]>();
+        for (const idx of unresolvedIndices) {
+            const name = results[idx].EntityName;
+            const list = byEntity.get(name) ?? [];
+            list.push(idx);
+            byEntity.set(name, list);
+        }
+
+        await Promise.all(Array.from(byEntity.entries()).map(([entityName, indices]) =>
+            this.hydrateEntityFallbackRows(entityName, results, indices, md, contextUser, principals)
+        ));
+    }
+
+    /** Hydrate fallback titles/snippets for one entity's unresolved result rows. */
+    private async hydrateEntityFallbackRows(
+        entityName: string,
+        results: SearchResultItem[],
+        indices: number[],
+        md: IMetadataProvider,
+        contextUser: UserInfo,
+        principals: readonly UserInfo[]
+    ): Promise<void> {
+        const entity = md.EntityByName(entityName);
+        if (!entity || !Array.isArray(entity.Fields) || entity.Fields.length === 0) {
+            return;
+        }
+        // Only hydrate fallback columns for entities that declare NO IsNameField / NameField at all
+        // (e.g. Inbox Threads/Messages, Space Items). If an entity DOES declare a name field and
+        // GetEntityRecordNames returned empty, Field-Level Security may have withheld the name —
+        // never substitute another column in its place (FLS24).
+        if (entity.NameField || entity.Fields.some(f => f.IsNameField)) {
+            return;
+        }
+        const pkFields = entity.PrimaryKeys ?? [];
+        if (pkFields.length === 0) {
+            return;
+        }
+
+        const candidateFields = this.selectHydrationFields(entity, pkFields.map(pk => pk.Name), principals);
+        if (candidateFields.length <= pkFields.length) {
+            return;
+        }
+
+        const whereClause = this.buildPrimaryKeyWhereClause(entity, results, indices);
+        if (!whereClause) {
+            return;
+        }
+
+        try {
+            const rv = new RunView();
+            const res = await rv.RunView<Record<string, unknown>>({
+                EntityName: entity.Name,
+                Fields: candidateFields,
+                ExtraFilter: whereClause,
+                ResultType: 'simple',
+            }, contextUser);
+            if (!res.Success || !res.Results?.length) {
+                return;
+            }
+            this.applyHydratedRows(entity, results, indices, res.Results);
+        } catch (error) {
+            LogError(`SearchEnricher: Fallback hydration failed for "${entityName}": ${error}`);
+        }
+    }
+
+    /**
+     * Pick PK columns plus existing display/context/snippet fields on `entity`, excluding any
+     * column denied by Field-Level Security to ANY principal in `[contextUser, ...audienceReaders]`.
+     */
+    private selectHydrationFields(
+        entity: EntityInfo,
+        pkNames: string[],
+        principals: readonly UserInfo[]
+    ): string[] {
+        const deniedAcrossAudience = new Set<string>();
+        if (typeof entity.GetDeniedReadFields === 'function') {
+            for (const principal of principals) {
+                const denied = entity.GetDeniedReadFields(principal);
+                if (denied) {
+                    for (const fieldName of denied) {
+                        deniedAcrossAudience.add(fieldName.trim().toLowerCase());
+                    }
+                }
+            }
+        }
+
+        const desired = new Set<string>([
+            ...SearchEnricher.FALLBACK_TITLE_FIELDS,
+            ...SearchEnricher.FALLBACK_CONTEXT_FIELDS,
+            ...SearchEnricher.FALLBACK_SNIPPET_FIELDS,
+        ].map(f => f.toLowerCase()));
+
+        const selected = new Set<string>(pkNames);
+        for (const field of entity.Fields) {
+            const lower = field.Name.toLowerCase();
+            if (desired.has(lower) && !deniedAcrossAudience.has(lower)) {
+                selected.add(field.Name);
+            }
+        }
+        return Array.from(selected);
+    }
+
+    /** Build a safe, deduplicated primary-key filter clause covering single and composite primary keys. */
+    private buildPrimaryKeyWhereClause(
+        entity: EntityInfo,
+        results: SearchResultItem[],
+        indices: number[]
+    ): string {
+        const clauses: string[] = [];
+        const seen = new Set<string>();
+        for (const idx of indices) {
+            try {
+                const key = CompositeKey.FromURLSegment(entity, results[idx].RecordID);
+                if (key.KeyValuePairs.length === 0) continue;
+                const clause = key.ToWhereClause();
+                if (clause && !seen.has(clause)) {
+                    seen.add(clause);
+                    clauses.push(`(${clause})`);
+                }
+            } catch {
+                // Skip malformed record IDs rather than aborting hydration for valid sibling hits
+            }
+        }
+        return clauses.join(' OR ');
+    }
+
+    /** Match fetched rows back to their SearchResultItem and populate Title, RecordName, Snippet. */
+    private applyHydratedRows(
+        entity: EntityInfo,
+        results: SearchResultItem[],
+        indices: number[],
+        rows: Record<string, unknown>[]
+    ): void {
+        const rowByKey = new Map<string, Record<string, unknown>>();
+        for (const row of rows) {
+            const key = CompositeKey.FromEntityRecord(entity, row).ToCompactURLSegment();
+            if (key) {
+                rowByKey.set(key.toLowerCase(), row);
+            }
+        }
+
+        for (const idx of indices) {
+            const item = results[idx];
+            const row = rowByKey.get(item.RecordID.toLowerCase());
+            if (!row) continue;
+
+            const title = this.synthesizeFallbackTitle(row);
+            if (title) {
+                item.Title = title;
+                item.RecordName = title;
+            }
+            if (this.isGenericOrEmptySnippet(item.Snippet)) {
+                const snippet = this.synthesizeFallbackSnippet(row, title ?? item.Title);
+                if (snippet) {
+                    item.Snippet = snippet;
+                }
+            }
+        }
+    }
+
+    /** Synthesize a clean title from heuristic title fields or structured link context fields. */
+    private synthesizeFallbackTitle(row: Record<string, unknown>): string | null {
+        for (const field of SearchEnricher.FALLBACK_TITLE_FIELDS) {
+            const raw = row[field];
+            if (typeof raw === 'string' && raw.trim().length > 0) {
+                return raw.trim();
+            }
+        }
+        const contextParts: string[] = [];
+        for (const field of SearchEnricher.FALLBACK_CONTEXT_FIELDS) {
+            const raw = row[field];
+            if (typeof raw === 'string' && raw.trim().length > 0 && !contextParts.includes(raw.trim())) {
+                contextParts.push(raw.trim());
+            }
+            if (contextParts.length >= 2) break;
+        }
+        return contextParts.length > 0 ? contextParts.join(' · ') : null;
+    }
+
+    /** Synthesize a clean snippet from heuristic snippet fields or structured context fields. */
+    private synthesizeFallbackSnippet(row: Record<string, unknown>, title: string): string | null {
+        for (const field of SearchEnricher.FALLBACK_SNIPPET_FIELDS) {
+            const raw = row[field];
+            if (typeof raw === 'string') {
+                const collapsed = raw.replace(/\s+/g, ' ').trim();
+                if (collapsed.length > 0 && collapsed.toLowerCase() !== title.toLowerCase()) {
+                    const max = SearchEnricher.MAX_FALLBACK_SNIPPET_LENGTH;
+                    return collapsed.length > max ? collapsed.substring(0, max) + '...' : collapsed;
+                }
+            }
+        }
+        const extraParts: string[] = [];
+        for (const field of SearchEnricher.FALLBACK_CONTEXT_FIELDS) {
+            const raw = row[field];
+            if (typeof raw === 'string' && raw.trim().length > 0 && !title.includes(raw.trim())) {
+                extraParts.push(raw.trim());
+            }
+        }
+        return extraParts.length > 0 ? extraParts.join(' · ') : null;
+    }
+
+    /** True when a snippet is empty or one of the generic placeholder strings. */
+    private isGenericOrEmptySnippet(snippet: string | undefined): boolean {
+        if (!snippet || snippet.trim().length === 0) return true;
+        const trimmed = snippet.trim();
+        return trimmed.startsWith('Matched from index ') || trimmed.startsWith('Matched in ');
     }
 
     /**

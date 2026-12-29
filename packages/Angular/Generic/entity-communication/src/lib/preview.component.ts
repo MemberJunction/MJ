@@ -175,7 +175,7 @@ export class EntityCommunicationsPreviewComponent extends BaseAngularComponent i
     this.Loading = true;
 
     const msg: Message = new Message();
-    msg.From = "amith@bluecypress.io"
+    msg.From = this.ProviderToUse?.CurrentUser?.Email || 'sender@example.com';
     msg.Subject = "Test Subject";
 
     const sendGrid = CommunicationEngineBase.Instance.Providers.find(p => p.Name === "SendGrid")

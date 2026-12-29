@@ -1,0 +1,216 @@
+name: Desktop Release
+
+on:
+  push:
+    tags:
+      - 'desktop-v*'
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: 'Code-sign (macOS Developer ID + Notarize, Windows Azure Trusted Signing)'
+        required: false
+        type: boolean
+        default: false
+      publish:
+        description: 'Publish installers and latest*.yml update manifests to the configured release target'
+        required: false
+        type: boolean
+        default: false
+      update_channel:
+        description: 'Auto-updater channel name (e.g. latest, edge, beta)'
+        required: false
+        type: string
+        default: 'latest'
+      desktop_feed_url:
+        description: 'Optional generic auto-updater feed URL override (defaults to GitHub Releases)'
+        required: false
+        type: string
+        default: ''
+      mac_arch:
+        description: 'macOS target architecture list (universal, arm64, x64, or arm64,x64)'
+        required: false
+        type: string
+        default: 'universal'
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-package:
+    name: Package Desktop (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS
+            os: macos-latest
+            platform: mac
+            dist_script: dist:mac
+          - label: Windows
+            os: windows-latest
+            platform: win
+            dist_script: dist:win
+          - label: Linux
+            os: ubuntu-latest
+            platform: linux
+            dist_script: dist:linux
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm, Node, and dependencies
+        uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Build DesktopApp workspace dependencies
+        run: npx turbo run build --filter=@memberjunction/desktop-app^...
+
+      - name: Build, typecheck, and unit-test DesktopApp
+        working-directory: packages/DesktopApp
+        run: |
+          pnpm run build
+          pnpm run typecheck
+          pnpm test
+
+      - name: Resolve release packaging flags
+        id: flags
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_SIGN: ${{ inputs.sign }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_UPDATE_CHANNEL: ${{ inputs.update_channel }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            SIGN_MODE="true"
+            PUBLISH_MODE="always"
+          else
+            SIGN_MODE="${INPUT_SIGN:-false}"
+            if [ "${INPUT_PUBLISH:-false}" = "true" ]; then
+              PUBLISH_MODE="always"
+            else
+              PUBLISH_MODE="never"
+            fi
+          fi
+
+          DESKTOP_VERSION=""
+          UPDATE_CHANNEL="${INPUT_UPDATE_CHANNEL:-latest}"
+          if [ "$REF_TYPE" = "tag" ] && [[ "$REF_NAME" == desktop-v* ]]; then
+            DESKTOP_VERSION="${REF_NAME#desktop-v}"
+            if [[ ! "$DESKTOP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+              echo "ERROR: Tag '$REF_NAME' does not contain a valid SemVer version after 'desktop-v'." >&2
+              exit 1
+            fi
+            # Derive prerelease channel (e.g. desktop-v6.4.0-edge.1 -> edge) when not explicitly set
+            if [ -z "${INPUT_UPDATE_CHANNEL:-}" ] && [[ "$DESKTOP_VERSION" == *-* ]]; then
+              PRERELEASE_PART="${DESKTOP_VERSION#*-}"
+              PRERELEASE_HEAD="${PRERELEASE_PART%%.*}"
+              if [[ "$PRERELEASE_HEAD" =~ ^[A-Za-z][A-Za-z0-9-]*$ ]]; then
+                UPDATE_CHANNEL="$PRERELEASE_HEAD"
+              fi
+            fi
+          fi
+
+          echo "sign=$SIGN_MODE" >> "$GITHUB_OUTPUT"
+          echo "publish=$PUBLISH_MODE" >> "$GITHUB_OUTPUT"
+          echo "version=$DESKTOP_VERSION" >> "$GITHUB_OUTPUT"
+          echo "update_channel=$UPDATE_CHANNEL" >> "$GITHUB_OUTPUT"
+
+      - name: Package macOS installers (.dmg & .zip)
+        if: matrix.platform == 'mac'
+        working-directory: packages/DesktopApp
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_LINK: ${{ steps.flags.outputs.sign == 'true' && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ steps.flags.outputs.sign == 'true' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ steps.flags.outputs.sign == 'true' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ steps.flags.outputs.sign == 'true' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ steps.flags.outputs.sign == 'true' && secrets.APPLE_TEAM_ID || '' }}
+          MJ_DESKTOP_SKIP_NOTARIZE: ${{ steps.flags.outputs.sign == 'true' && '0' || '1' }}
+          MJ_DESKTOP_MAC_ARCH: ${{ inputs.mac_arch || 'universal' }}
+          MJ_DESKTOP_FEED_URL: ${{ inputs.desktop_feed_url || '' }}
+          MJ_DESKTOP_UPDATE_CHANNEL: ${{ steps.flags.outputs.update_channel }}
+          MJ_DESKTOP_VERSION: ${{ steps.flags.outputs.version }}
+          MJ_DESKTOP_GITHUB_TAG_PREFIX: desktop-v
+        run: |
+          if [ "${{ steps.flags.outputs.sign }}" = "true" ] && [ -n "$CSC_LINK" ]; then
+            pnpm run dist:mac -- --publish "${{ steps.flags.outputs.publish }}"
+          else
+            pnpm run dist:mac -- --config.mac.identity=null --publish "${{ steps.flags.outputs.publish }}"
+          fi
+
+      - name: Package Windows installers (NSIS .exe & .blockmap)
+        if: matrix.platform == 'win'
+        working-directory: packages/DesktopApp
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ steps.flags.outputs.sign == 'true' && secrets.AZURE_TRUSTED_SIGNING_ENDPOINT || '' }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ steps.flags.outputs.sign == 'true' && secrets.AZURE_TRUSTED_SIGNING_ACCOUNT || '' }}
+          AZURE_TRUSTED_SIGNING_CERT_PROFILE: ${{ steps.flags.outputs.sign == 'true' && secrets.AZURE_TRUSTED_SIGNING_CERT_PROFILE || '' }}
+          AZURE_TRUSTED_SIGNING_PUBLISHER: ${{ steps.flags.outputs.sign == 'true' && secrets.AZURE_TRUSTED_SIGNING_PUBLISHER || '' }}
+          AZURE_TENANT_ID: ${{ steps.flags.outputs.sign == 'true' && secrets.AZURE_TENANT_ID || '' }}
+          AZURE_CLIENT_ID: ${{ steps.flags.outputs.sign == 'true' && secrets.AZURE_CLIENT_ID || '' }}
+          AZURE_CLIENT_SECRET: ${{ steps.flags.outputs.sign == 'true' && secrets.AZURE_CLIENT_SECRET || '' }}
+          MJ_DESKTOP_FEED_URL: ${{ inputs.desktop_feed_url || '' }}
+          MJ_DESKTOP_UPDATE_CHANNEL: ${{ steps.flags.outputs.update_channel }}
+          MJ_DESKTOP_VERSION: ${{ steps.flags.outputs.version }}
+          MJ_DESKTOP_GITHUB_TAG_PREFIX: desktop-v
+        run: |
+          pnpm run dist:win -- --publish "${{ steps.flags.outputs.publish }}"
+
+      - name: Package Linux installers (AppImage & .deb)
+        if: matrix.platform == 'linux'
+        working-directory: packages/DesktopApp
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MJ_DESKTOP_FEED_URL: ${{ inputs.desktop_feed_url || '' }}
+          MJ_DESKTOP_UPDATE_CHANNEL: ${{ steps.flags.outputs.update_channel }}
+          MJ_DESKTOP_VERSION: ${{ steps.flags.outputs.version }}
+          MJ_DESKTOP_GITHUB_TAG_PREFIX: desktop-v
+        run: |
+          pnpm run dist:linux -- --publish "${{ steps.flags.outputs.publish }}"
+
+      - name: List packaged release artifacts
+        working-directory: packages/DesktopApp
+        shell: bash
+        run: |
+          ls -lh release/
+          if [ ! -d release ] || [ -z "$(ls -A release)" ]; then
+            echo "ERROR: No packaged desktop artifacts found in packages/DesktopApp/release/" >&2
+            exit 1
+          fi
+
+      - name: Upload desktop release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-release-${{ matrix.platform }}
+          path: |
+            packages/DesktopApp/release/*.dmg
+            packages/DesktopApp/release/*.zip
+            packages/DesktopApp/release/*.exe
+            packages/DesktopApp/release/*.blockmap
+            packages/DesktopApp/release/*.AppImage
+            packages/DesktopApp/release/*.deb
+            packages/DesktopApp/release/*.yml
+          if-no-files-found: error
+          retention-days: 14

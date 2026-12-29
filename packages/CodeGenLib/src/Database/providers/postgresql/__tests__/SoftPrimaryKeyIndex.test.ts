@@ -9,6 +9,8 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { EntityInfo } from '@memberjunction/core';
 import { PostgreSQLCodeGenProvider } from '../PostgreSQLCodeGenProvider';
+import { SQLCodeGenBase } from '../../../sql_codegen';
+import type { CodeGenConnection } from '../../../codeGenDatabaseProvider';
 
 function createMockEntity(
     overrides: Record<string, unknown> = {},
@@ -85,6 +87,16 @@ describe('PostgreSQLCodeGenProvider — soft primary key index', () => {
         expect(sql).not.toMatch(/CREATE\s+UNIQUE/i);
     });
 
+    it('skips the index when another non-partial index leads with the key columns, in order (#6466)', () => {
+        const sql = provider.generateSoftPrimaryKeyIndex(
+            createMockEntity({}, [softPKField('user_id', 2), softPKField('course_id', 1)])
+        )[0];
+
+        expect(sql).toContain('ix.indnkeyatts >= 2');
+        expect(sql).toContain("ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'course_id')");
+        expect(sql).toContain("ix.indkey[1] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'user_id')");
+    });
+
     it('truncates the index name to 63 characters', () => {
         const long = 'very_long_table_name_segment_padding_to_force_truncation_of_identifier';
         const entity = createMockEntity({ BaseTable: long, BaseTableCodeName: long }, [
@@ -131,5 +143,20 @@ describe('PostgreSQLCodeGenProvider — soft primary key index', () => {
         ]);
 
         expect(provider.generateSoftPrimaryKeyIndex(entity)).toEqual([]);
+    });
+});
+
+describe('soft-PK index reaches the PostgreSQL phased executor (#5217)', () => {
+    it('is among the statements ExecuteEntityInPhases hands to the index phase', () => {
+        const provider = new PostgreSQLCodeGenProvider();
+        const codeGen = new SQLCodeGenBase();
+        codeGen.DBProvider = provider;
+        const entity = createMockEntity({}, [softPKField('userid', 1), softPKField('courseid', 2)]);
+
+        const statements = codeGen.BuildEntityIndexStatements({} as CodeGenConnection, entity);
+        const softPKStatement = provider.GenerateSoftPrimaryKeyIndex(entity).join('\n\n');
+
+        expect(softPKStatement).toContain('CREATE INDEX IF NOT EXISTS');
+        expect(statements).toContain(softPKStatement);
     });
 });

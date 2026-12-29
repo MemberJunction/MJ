@@ -38,6 +38,23 @@ export interface RenderedSQLCheckResult {
 }
 
 /**
+ * The `QueryEngine` a query's related metadata (fields, parameters, entities, permissions,
+ * dependencies, categories, platform SQL) is read from: the engine bound to the connection of the
+ * provider the query was loaded through, so a query from one database never reads another's rows.
+ * On a single-database process that is the global engine (per-request providers share its
+ * connection). Falls back to the global engine while the bound one is not loaded, or when the
+ * query has no provider.
+ */
+function queryEngineOf(query: MJQueryEntityExtended): QueryEngine {
+    const provider = query.ProviderToUse as unknown as IMetadataProvider | undefined;
+    if (!provider) {
+        return QueryEngine.Instance;
+    }
+    const bound = QueryEngine.GetProviderInstance(provider, QueryEngine) as QueryEngine;
+    return bound.Loaded ? bound : QueryEngine.Instance;
+}
+
+/**
  * Extended query entity with child-relationship getters and business logic.
  * All child data reads through `QueryEngine`'s event-driven cache — always
  * fresh, no `provider.Refresh()` needed.
@@ -98,11 +115,27 @@ export class MJQueryEntityExtended extends MJQueryEntity {
         OnRemove: 'delete',
     });
 
+    /**
+     * A new query is owned by the current user. The server sets the owner of every query it creates
+     * from the user saving it anyway; this default lets a client read it before the save.
+     */
+    public override NewRecord(): boolean {
+        const result = super.NewRecord();
+        if (result) {
+            const currentUserID = this.ActiveUser?.ID;
+            if (currentUserID) {
+                this.OwnerUserID = currentUserID;
+                this.GetFieldByName('OwnerUserID')?.ResetNeverSetFlag();
+            }
+        }
+        return result;
+    }
+
     // ─── Child Relationship Getters (read-through from QueryEngine) ─────────────
 
     /** All field definitions for this query */
     public get QueryFields(): MJQueryFieldEntity[] {
-        return QueryEngine.Instance.GetQueryFields(this.ID);
+        return queryEngineOf(this).GetQueryFields(this.ID);
     }
 
     /**
@@ -131,27 +164,27 @@ export class MJQueryEntityExtended extends MJQueryEntity {
 
     /** All parameter definitions for this query */
     public get QueryParameters(): MJQueryParameterEntity[] {
-        return QueryEngine.Instance.GetQueryParameters(this.ID);
+        return queryEngineOf(this).GetQueryParameters(this.ID);
     }
 
     /** All entity associations for this query */
     public get QueryEntities(): MJQueryEntityEntity[] {
-        return QueryEngine.Instance.QueryEntities.filter(e => UUIDsEqual(e.QueryID, this.ID));
+        return queryEngineOf(this).QueryEntities.filter(e => UUIDsEqual(e.QueryID, this.ID));
     }
 
     /** All permission records for this query */
     public get QueryPermissions(): MJQueryPermissionEntity[] {
-        return QueryEngine.Instance.GetQueryPermissions(this.ID);
+        return queryEngineOf(this).GetQueryPermissions(this.ID);
     }
 
     /** All composition dependency records (queries this query references via {{query:"..."}} syntax) */
     public get QueryDependencies(): MJQueryDependencyEntity[] {
-        return QueryEngine.Instance.Dependencies.filter(d => UUIDsEqual(d.QueryID, this.ID));
+        return queryEngineOf(this).Dependencies.filter(d => UUIDsEqual(d.QueryID, this.ID));
     }
 
     /** Queries that depend on (reference) this query via {{query:"..."}} syntax */
     public get QueryDependents(): MJQueryDependencyEntity[] {
-        return QueryEngine.Instance.Dependencies.filter(d => UUIDsEqual(d.DependsOnQueryID, this.ID));
+        return queryEngineOf(this).Dependencies.filter(d => UUIDsEqual(d.DependsOnQueryID, this.ID));
     }
 
     // ─── Category Navigation ────────────────────────────────────────────────────
@@ -159,7 +192,7 @@ export class MJQueryEntityExtended extends MJQueryEntity {
     /** Gets the category entity for this query, or undefined if uncategorized */
     public get CategoryEntity(): MJQueryCategoryEntity | undefined {
         if (!this.CategoryID) return undefined;
-        return QueryEngine.Instance.Categories.find(c => UUIDsEqual(c.ID, this.CategoryID));
+        return queryEngineOf(this).Categories.find(c => UUIDsEqual(c.ID, this.CategoryID));
     }
 
     private _categoryPath: string | null = null;
@@ -181,7 +214,7 @@ export class MJQueryEntityExtended extends MJQueryEntity {
     public BuildCategoryPath(categoryID: string): string {
         if (!categoryID) return '';
 
-        const categories = QueryEngine.Instance.Categories;
+        const categories = queryEngineOf(this).Categories;
         const segments: string[] = [];
         let currentID: string | null = categoryID;
 
@@ -296,7 +329,7 @@ export class MJQueryEntityExtended extends MJQueryEntity {
         // Step 4: Recursively check composition dependencies
         const dependencies = this.QueryDependencies;
         if (dependencies && dependencies.length > 0) {
-            const allQueries = QueryEngine.Instance.Queries;
+            const allQueries = queryEngineOf(this).Queries;
             for (const dep of dependencies) {
                 const depQuery = allQueries.find(q => UUIDsEqual(q.ID, dep.DependsOnQueryID));
                 if (!depQuery) continue;  // Dependency not found — skip
@@ -323,14 +356,18 @@ export class MJQueryEntityExtended extends MJQueryEntity {
      *    not apply to it.
      * 2. Otherwise every entity whose base view or base table the SQL reads as a relation must be
      *    readable by the user ({@link FieldSecuritySQLGate.RelationEntities}). These come from the
-     *    SQL, so a query whose `QueryEntities` rows are missing or stale is still checked. SQL that
-     *    cannot be read is refused for a user who cannot read every entity in the catalog.
+     *    SQL, so a query whose `QueryEntities` rows are missing or stale is still checked. A view
+     *    or table function declared with `RegisterDeclaredQueryRelation` counts as a read of the
+     *    entities its declaration names. SQL that cannot be read is refused for a user who cannot
+     *    read every entity in the catalog.
      * 3. The SQL must not name a field the user is denied anywhere: the select list, WHERE, JOIN,
      *    GROUP BY, ORDER BY or HAVING, inside expressions and aggregates, through a CTE. A
      *    whole-row construct (`DISTINCT *`, set operations, `FOR JSON`, `row_to_json`, `NATURAL
      *    JOIN`, …) over an entity the user is denied a field on, and SQL that cannot be read, are
      *    refused too ({@link FieldSecuritySQLGate.FindViolation}). So is a relation that is not a
-     *    CTE or a catalog entity's base view or base table, whose reads cannot be checked. A user
+     *    CTE or a catalog entity's base view or base table, whose reads cannot be checked; a
+     *    declared view or table function is allowed only when the user is denied no field on the
+     *    entities it reads, because it can return a denied column under another name. A user
      *    denied no field on any entity is not scanned.
      * 4. A plain `*` or `alias.*` that a structural reading of the statement has shown reaches the
      *    caller only as output columns (`options.ProjectionStarOffsets`) is not refused. The result
@@ -357,7 +394,8 @@ export class MJQueryEntityExtended extends MJQueryEntity {
         if (permissions && permissions.length > 0) {
             return { canRun: this.UserHasRunPermissions(user), deniedEntities: [] };
         }
-        const read = FieldSecuritySQLGate.RelationEntities(renderedSQL, catalog, dialect);
+        // A declared view or table function reads entities its name does not show (#7624).
+        const read = FieldSecuritySQLGate.RelationEntities(renderedSQL, catalog, dialect, { IncludeDeclaredRelations: true });
         if (read === null && catalog.some(e => !e.GetUserPermisions(user)?.CanRead)) {
             const unreadable: FieldSecurityViolation = { Kind: 'Unresolvable', Reference: 'the SQL could not be read', Entity: null };
             return { canRun: false, deniedEntities: [], fieldSecurityViolation: unreadable };
@@ -374,6 +412,7 @@ export class MJQueryEntityExtended extends MJQueryEntity {
             Catalog: catalog,
             ReadEntities: readEntities,
             RefuseUnknownRelations: true,
+            AllowDeclaredRelations: true,
             ProjectionStarOffsets: stars,
         });
         if (violation) {
@@ -420,7 +459,7 @@ export class MJQueryEntityExtended extends MJQueryEntity {
      *   2. Base SQL property (the query's primary SQL)
      */
     public GetPlatformSQL(platform: DatabasePlatform): string {
-        const qe = QueryEngine.Instance;
+        const qe = queryEngineOf(this);
 
         const dialect = qe.SQLDialects.find(d => d.PlatformKey === platform);
         if (dialect) {
@@ -468,7 +507,7 @@ export class MJQueryEntityExtended extends MJQueryEntity {
     }
 
     private getInheritedCacheConfig(): QueryCacheConfig | null {
-        const categories = QueryEngine.Instance.Categories;
+        const categories = queryEngineOf(this).Categories;
         let catID = this.CategoryID;
 
         while (catID) {

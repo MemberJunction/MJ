@@ -11,7 +11,7 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import type { ExecuteAgentParams, ExecuteAgentResult } from '@memberjunction/ai-core-plus';
+import type { ExecuteAgentParams, ExecuteAgentResult, InputArtifact } from '@memberjunction/ai-core-plus';
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
@@ -36,7 +36,7 @@ vi.mock('@memberjunction/aiengine', () => ({
 
 import { AgentRunner } from '../AgentRunner';
 
-const USER = { ID: 'user-1', Email: 'it@example.com' } as unknown as UserInfo;
+const USER = { ID: 'user-1', Name: 'Claire Dubois' } as UserInfo;
 const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
 
 /** What reached the "database" for a detail, and the in-memory record the runner edits. */
@@ -106,6 +106,14 @@ interface RunAgentStub {
     gatherConversationArtifacts(conversationId: string, contextUser: UserInfo): Promise<unknown[]>;
 }
 
+function spyOnArtifactScan(runner: object) {
+    function canScan(value: object): value is Pick<RunAgentStub, 'gatherConversationArtifacts'> {
+        return typeof Reflect.get(value, 'gatherConversationArtifacts') === 'function';
+    }
+    if (!canScan(runner)) throw new Error('Missing conversation artifact scan');
+    return vi.spyOn(runner, 'gatherConversationArtifacts');
+}
+
 describe('AgentRunner.RunAgentInConversation — a progress save still committing does not swallow the final status', () => {
     afterEach(() => {
         vi.restoreAllMocks();
@@ -130,6 +138,40 @@ describe('AgentRunner.RunAgentInConversation — a progress save still committin
         expect(agentDetail.Persisted).toEqual({ Status: 'Complete', Message: 'All done' });
     });
 
+    it('calls originalOnProgress immediately while the detail.Save() is still in flight', async () => {
+        const events: string[] = [];
+        const agentDetail = makeRacyDetail('agent-detail');
+        const origSave = agentDetail.Save;
+        agentDetail.Save = async () => {
+            events.push('save:start');
+            await delay(10);
+            events.push('save:finish');
+            return origSave();
+        };
+
+        const runner = new AgentRunner(makeProvider([makeRacyDetail('user-detail'), agentDetail]));
+        vi.spyOn(runner as unknown as RunAgentStub, 'RunAgent').mockImplementation(async (params: ExecuteAgentParams) => {
+            events.length = 0; // clear initial In-Progress detail creation save
+            await params.onProgress?.({ step: 'prompt_execution', percentage: 50, message: 'midway' } as never);
+            return { success: true, agentRun: { Message: 'done' } } as unknown as ExecuteAgentResult;
+        });
+
+        const onProgress = vi.fn(async () => {
+            events.push('onProgress:called');
+        });
+
+        await runner.RunAgentInConversation({
+            agent: { ID: 'agent-1', Name: 'IT: Progress Immediate' },
+            conversationMessages: [],
+            contextUser: USER,
+            onProgress,
+        } as unknown as ExecuteAgentParams, { conversationId: 'conv-1', userMessage: 'hi' });
+
+        expect(events[0]).toBe('onProgress:called');
+        expect(events[1]).toBe('save:start');
+        expect(events[2]).toBe('save:finish');
+    });
+
     it('runs generateConversationName in parallel with RunAgent and skips artifact queries on a brand-new conversation', async () => {
         const events: string[] = [];
         const convEntity = makeRacyDetail('conv-new');
@@ -141,15 +183,22 @@ describe('AgentRunner.RunAgentInConversation — a progress save still committin
         const runner = new AgentRunner(makeProvider([convEntity, userDetail, agentDetail]));
         const gatherSpy = vi.spyOn(runner as unknown as RunAgentStub, 'gatherConversationArtifacts');
 
+        let markRunAgentStarted: () => void = () => {};
+        const runAgentStarted = new Promise<void>((resolve) => {
+            markRunAgentStarted = resolve;
+        });
+
         vi.spyOn(runner as unknown as RunAgentStub, 'generateConversationName').mockImplementation(async () => {
             events.push('rename:start');
-            await delay(80);
+            await Promise.race([runAgentStarted, delay(500)]);
+            await delay(10);
             events.push('rename:done');
             return { name: 'Smart Title', description: 'Smart Description' };
         });
 
         vi.spyOn(runner as unknown as RunAgentStub, 'RunAgent').mockImplementation(async (params: ExecuteAgentParams) => {
             events.push('runAgent:start');
+            markRunAgentStarted();
             expect(params.inputArtifacts).toEqual([]);
             await delay(10);
             events.push('runAgent:done');
@@ -157,17 +206,20 @@ describe('AgentRunner.RunAgentInConversation — a progress save still committin
         });
 
         await runner.RunAgentInConversation({
-            agent: { ID: 'agent-1', Name: 'Betty' },
+            agent: { ID: 'agent-1', Name: 'ICF' },
+            piiPolicy: 'Pseudonymize',
             conversationMessages: [],
             contextUser: USER,
         } as unknown as ExecuteAgentParams, { userMessage: 'What are the membership tiers?' });
 
+        const [, , , namingScope] = vi.mocked(runner['generateConversationName']).mock.calls[0];
+        expect(namingScope).toMatchObject({ piiPolicy: 'Pseudonymize', conversationId: convEntity.ID });
         // RunAgent starts before generateConversationName finishes (parallel execution)
         expect(events.indexOf('runAgent:start')).toBeLessThan(events.indexOf('rename:done'));
         // Brand-new conversation skips gatherConversationArtifacts DB queries
         expect(gatherSpy).not.toHaveBeenCalled();
         // Conversation name & description are saved before RunAgentInConversation returns
-        expect(savedNames).toEqual(['Chat with Betty', 'Smart Title']);
+        expect(savedNames).toEqual(['Chat with ICF', 'Smart Title']);
         expect(convEntity.Description).toBe('Smart Description');
         // Newly created agentResponseDetail is not redundantly reloaded before final Save
         expect(loadSpy).not.toHaveBeenCalled();
@@ -181,7 +233,7 @@ describe('AgentRunner.RunAgentInConversation — a progress save still committin
         vi.spyOn(runner as unknown as RunAgentStub, 'RunAgent').mockRejectedValue(new Error('model down'));
 
         await expect(runner.RunAgentInConversation({
-            agent: { ID: 'agent-1', Name: 'Betty' },
+            agent: { ID: 'agent-1', Name: 'ICF' },
             conversationMessages: [],
             contextUser: USER,
         } as unknown as ExecuteAgentParams, { userMessage: 'What are the membership tiers?' })).rejects.toThrow('model down');
@@ -189,8 +241,9 @@ describe('AgentRunner.RunAgentInConversation — a progress save still committin
         expect(savedNames.at(-1)).toBe('Smart Title');
     });
 
-    const runInConversation = (runner: AgentRunner, options: Record<string, unknown>) => runner.RunAgentInConversation({
-        agent: { ID: 'agent-1', Name: 'Betty' },
+    const runInConversation = (runner: AgentRunner, options: Record<string, unknown>, inputArtifacts?: InputArtifact[]) => runner.RunAgentInConversation({
+        inputArtifacts,
+        agent: { ID: 'agent-1', Name: 'ICF' },
         conversationMessages: [],
         contextUser: USER,
     } as unknown as ExecuteAgentParams, { userMessage: 'What are the membership tiers?', ...options });
@@ -217,7 +270,7 @@ describe('AgentRunner.RunAgentInConversation — a progress save still committin
         vi.spyOn(runner as unknown as RunAgentStub, 'RunAgent').mockResolvedValue(reply);
 
         await expect(runInConversation(runner, {})).resolves.toBeDefined();
-        expect(savedNames).toEqual(['Chat with Betty']);
+        expect(savedNames).toEqual(['Chat with ICF']);
     });
 
     it('returns the run result when naming never finishes, after the naming cap', async () => {
@@ -231,7 +284,7 @@ describe('AgentRunner.RunAgentInConversation — a progress save still committin
             vi.spyOn(runner as unknown as RunAgentStub, 'RunAgent').mockResolvedValue(reply);
 
             await expect(runInConversation(runner, {})).resolves.toBeDefined();
-            expect(savedNames).toEqual(['Chat with Betty']);
+            expect(savedNames).toEqual(['Chat with ICF']);
         } finally {
             Reflect.set(AgentRunner, 'NAMING_WAIT_MS', cap);
         }
@@ -245,7 +298,7 @@ describe('AgentRunner.RunAgentInConversation — a progress save still committin
         vi.spyOn(runner as unknown as RunAgentStub, 'generateConversationName').mockResolvedValue({ name: 'Smart Title', description: '' });
         vi.spyOn(runner as unknown as RunAgentStub, 'RunAgent').mockResolvedValue(reply);
         await runInConversation(runner, {});
-        expect(renamedSaves).toEqual(['Chat with Betty']);
+        expect(renamedSaves).toEqual(['Chat with ICF']);
         expect([renamed.Name, renamed.Status]).toEqual(['My Custom Title', 'Archived']);
 
         const archived = makeRacyDetail('conv-new');
@@ -271,7 +324,7 @@ describe('AgentRunner.RunAgentInConversation — a progress save still committin
         const result = await runInConversation(runner, {});
 
         expect(result.agentResult).toBe(reply);
-        expect(savedNames).toEqual(['Chat with Betty']);
+        expect(savedNames).toEqual(['Chat with ICF']);
     });
 
     it('saves the generated name after the run\'s own writes', async () => {
@@ -290,6 +343,32 @@ describe('AgentRunner.RunAgentInConversation — a progress save still committin
 
         expect(events.indexOf('conv:Smart Title')).toBeGreaterThan(events.lastIndexOf('reply:Complete'));
         expect(events.lastIndexOf('reply:Complete')).toBeGreaterThan(-1);
+    });
+
+    const draft: InputArtifact = {
+        name: 'ICF review', typeName: 'Workflow', content: '{}', artifactId: 'D44DE30C-E241-43C5-8917-4230CA1469ED',
+        versionId: 'D65018B0-2967-4FA5-87EA-204CCCB344CA', deliveryMode: 'ToolsOnly',
+    };
+
+    it('keeps the caller’s authorized workflow on the first turn without scanning history', async () => {
+        const runner = new AgentRunner(makeProvider([makeRacyDetail('conv-new'), makeRacyDetail('user'), makeRacyDetail('reply')]));
+        const gather = spyOnArtifactScan(runner);
+        const run = vi.spyOn(runner, 'RunAgent').mockResolvedValue(reply);
+        const previous = { ...draft, versionId: '710AD144-B8E4-46A2-B71E-EBF7F06A05CA' };
+        await runInConversation(runner, { conversationName: 'ICF' }, [draft, previous]);
+        expect(gather).not.toHaveBeenCalled();
+        expect(run.mock.calls[0][0].inputArtifacts).toEqual([draft, previous]);
+    });
+
+    it('retains the pinned version and merges other artifacts from the selected branch', async () => {
+        const runner = new AgentRunner(makeProvider([makeRacyDetail('user'), makeRacyDetail('reply')]));
+        const other = { name: 'ICF summary', typeName: 'Text', content: 'ICF' };
+        spyOnArtifactScan(runner).mockResolvedValue([
+            { ...draft, artifactId: draft.artifactId?.toLowerCase(), versionId: undefined }, other,
+        ]);
+        const run = vi.spyOn(runner, 'RunAgent').mockResolvedValue(reply);
+        await runInConversation(runner, { conversationId: 'conv-1' }, [draft]);
+        expect(run.mock.calls[0][0].inputArtifacts).toEqual([draft, other]);
     });
 
     it('still gathers artifacts for an existing conversation', async () => {

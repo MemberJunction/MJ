@@ -46,6 +46,9 @@ export interface AppClientToolRegistration {
     InputSchema?: Record<string, unknown>;
     /** Grouping label. */
     Category?: string;
+    /** Include the tool's name and description in read-only surface snapshots while registered.
+     * Used for short-lived grants on transports that cannot receive mid-call context notes. */
+    IncludeInSurfaceSnapshot?: boolean;
 }
 
 /** The owner key used by the single-argument `RegisterAppClientTools(tools)` form. */

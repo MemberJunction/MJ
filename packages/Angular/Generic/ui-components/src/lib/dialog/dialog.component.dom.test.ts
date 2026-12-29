@@ -9,7 +9,7 @@ import { MJFilterPopoverComponent } from '../filter-popover/filter-popover.compo
 
 /**
  * DOM coverage for the mj-dialog family (dialog.component.ts) — the native-<dialog>-based modal that
- * replaced kendo-dialog (~54× across the app via its projected footer). Covers the main
+ * is used across the app via its projected footer. Covers the main
  * MJDialogComponent behavior (Visible gating, title, close button / backdrop / escape → Close, the
  * Closeable gate, the Role aria attribute, size→width resolution, focus entry / trap / return, and
  * AriaLabel when there is no Title) plus the two projection wrappers (mj-dialog-actions footer,
@@ -666,6 +666,24 @@ describe('MJDialogComponent tab stops (DOM)', () => {
     expect(wrap.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(editor);
     expect(document.activeElement).not.toBe(query(f, '.frozen'));
+  });
+
+  it('omits aria-describedby by default when AriaDescribedBy is not set', async () => {
+    const f = await renderTemplate(
+      `<mj-dialog [Visible]="true" [Title]="'Plain'"><p>Body</p></mj-dialog>`,
+      { imports: [MJDialogComponent] },
+    );
+    expect(query(f, '.mj-dialog-container')?.getAttribute('aria-describedby')).toBeNull();
+  });
+
+  it('forwards AriaDescribedBy onto the dialog container when provided', async () => {
+    const f = await renderTemplate(
+      `<mj-dialog [Visible]="true" [Role]="'alertdialog'" [Title]="'Reset?'" [AriaDescribedBy]="'alert-desc'"><p id="alert-desc">Resets layout.</p></mj-dialog>`,
+      { imports: [MJDialogComponent] },
+    );
+    const container = query(f, '.mj-dialog-container');
+    expect(container?.getAttribute('role')).toBe('alertdialog');
+    expect(container?.getAttribute('aria-describedby')).toBe('alert-desc');
   });
 });
 

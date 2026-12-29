@@ -11,7 +11,28 @@
       "QualityRank": 9,
       "ExecutionCostRank": 3,
       "UsesTemplate": true,
-      "IsMaterialized": false
+      "IsMaterialized": false,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Chart",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Chart",
+            "config": {
+              "chartType": "combo",
+              "categoryField": "HourBucket",
+              "valueField": "Runs",
+              "op": "sum",
+              "secondaryValueField": "LatencyP95",
+              "secondaryOp": "avg",
+              "secondaryLabel": "P95 Latency (ms)",
+              "sortBy": "category",
+              "showDataLabels": false,
+              "legendPosition": "bottom",
+              "valueFormat": "integer"
+            }
+          }
+        ]
+      }
     },
     "relatedEntities": {
       "MJ: Query SQLs": [

@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const { launch } = vi.hoisted(() => ({ launch: vi.fn() }));
@@ -5,12 +6,13 @@ vi.mock('playwright', () => ({ chromium: { launch, connect: vi.fn(), connectOver
 
 import { chromium } from 'playwright';
 import { PlaywrightBrowserAdapter } from '../browser/PlaywrightBrowserAdapter.js';
+import { ComputerUseEngine } from '../engine/ComputerUseEngine.js';
 import { NavigationGuard } from '../browser/NavigationGuard.js';
 import { BrowserConfig, NavigateAction } from '../types/browser.js';
 
 type RouteHandler = (route: { request: () => { url: () => string }; abort: (code: string) => Promise<void>; continue: () => Promise<void> }) => Promise<void>;
 
-type FrameListener = (frame: { url: () => string }) => void;
+let events: EventEmitter;
 const mainFrame = { url: () => currentUrl };
 let currentUrl = 'about:blank';
 /** Whether a navigation is in flight: a second one started meanwhile collides with it, as in Chromium. */
@@ -18,13 +20,14 @@ let inFlight = false;
 /** Where a goto to each URL lands, standing in for a server's redirect. */
 let redirects: Record<string, string> = {};
 let page: {
-    goto: ReturnType<typeof vi.fn>; route: ReturnType<typeof vi.fn>; on: ReturnType<typeof vi.fn>; mainFrame: () => typeof mainFrame;
+    goto: ReturnType<typeof vi.fn>; route: ReturnType<typeof vi.fn>; on: EventEmitter['on']; off: EventEmitter['off']; mainFrame: () => typeof mainFrame;
     url: () => string; close: () => Promise<void>; setDefaultNavigationTimeout: () => void; setDefaultTimeout: () => void;
 };
 
 let context: { newPage: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; addCookies: ReturnType<typeof vi.fn>; route: ReturnType<typeof vi.fn> };
 
 beforeEach(() => {
+    events = new EventEmitter();
     currentUrl = 'about:blank';
     inFlight = false;
     redirects = {};
@@ -40,23 +43,20 @@ beforeEach(() => {
             inFlight = false;
             const landed = redirects[url] ?? url;
             currentUrl = landed;
-            for (const call of page.on.mock.calls) {
-                if (call[0] === 'framenavigated') {
-                    (call[1] as FrameListener)(mainFrame);
-                }
-            }
+            events.emit('framenavigated', mainFrame);
             return landed === 'about:blank' ? null : { url: () => landed };
         }),
         route: vi.fn().mockResolvedValue(undefined),
-        on: vi.fn(),
+        on: events.on.bind(events),
+        off: events.off.bind(events),
         mainFrame: () => mainFrame,
         url: () => currentUrl,
-        close: async () => undefined,
+        close: async () => { events.emit('close'); },
         setDefaultNavigationTimeout: () => undefined,
         setDefaultTimeout: () => undefined,
     };
-    context = { newPage: vi.fn().mockResolvedValue(page), close: vi.fn(), addCookies: vi.fn(), route: vi.fn().mockResolvedValue(undefined) };
-    launch.mockResolvedValue({ newContext: vi.fn().mockResolvedValue(context), contexts: () => [], close: vi.fn(), isConnected: () => true });
+    context = { newPage: vi.fn().mockResolvedValue(page), close: vi.fn().mockResolvedValue(undefined), addCookies: vi.fn(), route: vi.fn().mockResolvedValue(undefined) };
+    launch.mockResolvedValue({ newContext: vi.fn().mockResolvedValue(context), contexts: () => [], close: vi.fn().mockResolvedValue(undefined), isConnected: () => true });
 });
 
 async function launched(): Promise<PlaywrightBrowserAdapter> {
@@ -87,11 +87,85 @@ describe('NavigationGuard.IsPrivateNetworkHost', () => {
     });
 });
 
+describe('PlaywrightBrowserAdapter data requests', () => {
+    it('ages out a stuck fetch so repeated replay waits return immediately', async () => {
+        const adapter = await launched();
+        const engine = new ComputerUseEngine();
+        engine.SetBrowserAdapter(adapter);
+        vi.useFakeTimers();
+        try {
+            events.emit('request', { resourceType: () => 'fetch' });
+            vi.advanceTimersByTime(29_999); // Just before the 30-second stale-request threshold.
+            expect(adapter.IsNetworkQuiet).toBe(false);
+            vi.advanceTimersByTime(1);
+            expect(adapter.IsNetworkQuiet).toBe(true);
+            const start = performance.now();
+            for (const budget of [500, 1_000]) {
+                const wait = engine['waitForReplayNetwork'](budget);
+                await vi.runAllTimersAsync();
+                await wait;
+            }
+            expect(performance.now()).toBe(start);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('clears pending requests on main-frame navigation only and detaches listeners on close', async () => {
+        const adapter = await launched();
+        const request = { resourceType: () => 'xhr' };
+        events.emit('request', request);
+        events.emit('framenavigated', { url: () => 'https://example.org/frame' });
+        expect(adapter.IsNetworkQuiet).toBe(false);
+        events.emit('framenavigated', mainFrame);
+        events.emit('requestfailed', request);
+        expect(adapter.IsNetworkQuiet).toBe(true);
+        await adapter.Close();
+        expect(events.eventNames()).toEqual([]);
+    });
+
+    it('tracks overlapping fetch and XHR requests through failures and chained responses', async () => {
+        const adapter = await launched();
+        const emit = events.emit.bind(events);
+        const fetch = { resourceType: () => 'fetch' };
+        const xhr = { resourceType: () => 'xhr' };
+        vi.useFakeTimers();
+        try {
+            emit('request', { resourceType: () => 'image' });
+            expect(adapter.IsNetworkQuiet).toBe(true);
+            emit('request', fetch);
+            emit('request', xhr);
+            emit('requestfinished', fetch);
+            vi.advanceTimersByTime(500); // The other request still blocks quiet after the paint window.
+            expect(adapter.IsNetworkQuiet).toBe(false);
+            emit('requestfailed', xhr);
+            expect(adapter.IsNetworkQuiet).toBe(false);
+            vi.advanceTimersByTime(500); // A failed request must release its slot too.
+            expect(adapter.IsNetworkQuiet).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});
+
 describe('PlaywrightBrowserAdapter.RestrictNavigation', () => {
     it('leaves an unrestricted adapter as it was', async () => {
         const adapter = await launched();
         await adapter.Navigate('file:///tmp/x.html');
-        expect(page.goto).toHaveBeenCalledWith('file:///tmp/x.html', { waitUntil: 'load' });
+        expect(page.goto).toHaveBeenCalledWith('file:///tmp/x.html', { waitUntil: 'load', timeout: 60_000 });
+    });
+
+    it('uses the configured navigation budget for both the start URL and replayed navigation', async () => {
+        const adapter = new PlaywrightBrowserAdapter();
+        const config = new BrowserConfig();
+        config.NavigationTimeoutMs = 75_000; // Distinct from both the default navigation and action budgets.
+        await adapter.Launch(config);
+        await adapter.Navigate('https://example.com/');
+        await adapter.ExecuteAction(Object.assign(new NavigateAction(), { Url: 'https://example.com/next' }));
+        expect(page.goto.mock.calls.map(call => call[1])).toEqual([
+            { waitUntil: 'load', timeout: config.NavigationTimeoutMs },
+            { waitUntil: 'load', timeout: config.NavigationTimeoutMs },
+        ]);
     });
 
     it('opens only http(s) and about:blank, through Navigate and through a Navigate action alike', async () => {
@@ -164,18 +238,16 @@ describe('PlaywrightBrowserAdapter.RestrictNavigation', () => {
         await adapter.RestrictNavigation([]);
         redirects['https://example.com/go'] = 'data:text/html,<h1>x</h1>';
         await expect(adapter.Navigate('https://example.com/go')).rejects.toThrow('redirected to a data: page');
-        const onNavigated = page.on.mock.calls.find((c) => c[0] === 'framenavigated')![1] as FrameListener;
         currentUrl = 'blob:https://example.com/123';
-        onNavigated(mainFrame);
+        events.emit('framenavigated', mainFrame);
         expect(page.goto).toHaveBeenLastCalledWith('about:blank');
     });
 
     it('sends the page back when a main-frame navigation it did not start (a followed link) lands on a private host', async () => {
         const adapter = await launched();
         await adapter.RestrictNavigation([]);
-        const onNavigated = page.on.mock.calls.find((c) => c[0] === 'framenavigated')![1] as FrameListener;
         currentUrl = 'http://localhost:4000/graphql';
-        onNavigated(mainFrame);
+        events.emit('framenavigated', mainFrame);
         expect(page.goto).toHaveBeenLastCalledWith('about:blank');
     });
 });

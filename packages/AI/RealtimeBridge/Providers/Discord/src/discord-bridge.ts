@@ -159,31 +159,45 @@ export class DiscordBridge extends BaseRealtimeBridge {
      * @returns The bot user + voice-channel (external connection) identifiers, persisted by the engine.
      */
     public async Connect(ctx: RealtimeBridgeContext): Promise<BridgeConnectResult> {
-        this.applyContext(ctx);
-        this.RequireFeature('AudioIn'); // a Discord voice bridge requires bidirectional audio at minimum
-        this.RequireFeature('AudioOut');
+        const generation = this.beginConnectAttempt();
+        try {
+            this.applyContext(ctx);
+            this.RequireFeature('AudioIn'); // a Discord voice bridge requires bidirectional audio at minimum
+            this.RequireFeature('AudioOut');
 
-        this.sdk = this.sdkFactory(ctx.Configuration);
-        this.wireInboundAudio(this.sdk);
-        this.sdk.onDisconnect(() => this.handleDisconnected());
+            const sdk = this.sdkFactory(ctx.Configuration);
+            this.sdk = sdk;
+            this.wireInboundAudio(sdk);
+            sdk.onDisconnect(() => this.handleDisconnected());
 
-        // Roster diarization is optional per provider; only stand up the Meeting Controls source when the
-        // platform advertises it (the engine also gates participant tracking on this flag).
-        if (this.features.SpeakerDiarization === true) {
-            this.meetingControls = new DiscordMeetingControlsEventSource(this.sdk);
+            // Roster diarization is optional per provider; only stand up the Meeting Controls source when the
+            // platform advertises it (the engine also gates participant tracking on this flag).
+            if (this.features.SpeakerDiarization === true) {
+                this.meetingControls = new DiscordMeetingControlsEventSource(sdk);
+            }
+            // The driver owns the single SDK subscription set and fans out to BOTH its own roster handler and
+            // the Meeting Controls source (the SDK seam is latest-handler-wins, so there is one owner).
+            // NOTE: no hand-raise subscription — Discord voice channels surface no hand-raise signal.
+            this.wireRoster(sdk);
+
+            const result = await sdk.joinVoiceChannel(this.buildJoinArgs(ctx));
+            if (this.sdk !== sdk || !this.isCurrentConnectAttempt(generation)) {
+                throw new Error('DiscordBridge connection attempt was superseded by disconnect');
+            }
+            this.botUserId = result.BotUserId;
+
+            // Seed the initial roster now that the bot has joined.
+            await this.refreshRoster(sdk);
+            if (this.sdk !== sdk || !this.completeConnectAttempt(generation)) {
+                throw new Error('DiscordBridge connection attempt was superseded by disconnect');
+            }
+
+            return { BotParticipantId: result.BotUserId, ExternalConnectionId: result.VoiceChannelId };
+        } catch (err) {
+            const error = err instanceof Error ? err : new Error(String(err));
+            this.endConnectAttempt(error, generation);
+            throw err;
         }
-        // The driver owns the single SDK subscription set and fans out to BOTH its own roster handler and
-        // the Meeting Controls source (the SDK seam is latest-handler-wins, so there is one owner).
-        // NOTE: no hand-raise subscription — Discord voice channels surface no hand-raise signal.
-        this.wireRoster(this.sdk);
-
-        const result = await this.sdk.joinVoiceChannel(this.buildJoinArgs(ctx));
-        this.botUserId = result.BotUserId;
-
-        // Seed the initial roster now that the bot has joined.
-        await this.refreshRoster(this.sdk);
-
-        return { BotParticipantId: result.BotUserId, ExternalConnectionId: result.VoiceChannelId };
     }
 
     /**
@@ -192,6 +206,9 @@ export class DiscordBridge extends BaseRealtimeBridge {
      * @param _reason Why the disconnect happened (Discord teardown is uniform; the bot simply leaves).
      */
     public async Disconnect(_reason: BridgeDisconnectReason): Promise<void> {
+        this.endConnectAttempt(
+            this.IsReady ? 'DiscordBridge disconnected' : 'DiscordBridge disconnected before becoming ready',
+        );
         const sdk = this.sdk;
         this.sdk = null;
         this.botUserId = null;
@@ -352,8 +369,11 @@ export class DiscordBridge extends BaseRealtimeBridge {
         }
     }
 
-    /** Handles the SDK's disconnect signal: surface an empty roster so the engine sees everyone gone. */
+    /** Handles the SDK's disconnect signal: update readiness and surface an empty roster so the engine sees everyone gone. */
     private handleDisconnected(): void {
+        this.endConnectAttempt(
+            this.IsReady ? 'DiscordBridge disconnected' : 'DiscordBridge disconnected before becoming ready',
+        );
         this.participantHandler?.([]);
         this.meetingControls?.IngestRoster([]);
     }

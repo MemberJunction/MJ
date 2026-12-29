@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT233 - RLS Transaction Speed and Cold-Compile Regression Guards",
+    "Description": "Permanent live dual-database (SQL Server & PostgreSQL) transaction-speed, I/O, plan-cache reuse, and cold-compile regression gate under active sensitive DB RLS across Conversation, ConversationDetail (incl. sequence trigger), ConversationDetailArtifacts/Ratings IN(...) fan-out, AIAgentRun/Step/AIPromptRun pipeline, and ArtifactVersion/File views.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All 6 TPG1-TPG6 transaction latency, logical-read/buffer, plan-cache reuse, zero Msg 8623, and cold-compile time/memory checks pass on both SQL Server and PostgreSQL with full cleanup."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "rls-transaction-perf-guards"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "2E5D581F-4BEF-4EB8-B6E1-F73434D834B0"
+  }
+}

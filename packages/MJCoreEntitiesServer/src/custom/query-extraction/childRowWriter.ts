@@ -197,7 +197,7 @@ async function fieldWrites(context: ChildRowWriteContext, stored: MJQueryFieldEn
         const nullabilityChanged = row.IsSaved && (row.IsNullable ?? null) !== (fact.IsNullable ?? null);
         ApplyFieldFacts(row, fact);
         writes.push(...saveIfDirty(row, summary, fieldLabel(row), nullabilityChanged ? ['IsNullable'] : []));
-        if (isEmpty(row.Description)) summary.FieldsWithoutDescription.push(row.Name);
+        if (isEmpty(row.Description) && row.DetectionMethod !== 'Manual') summary.FieldsWithoutDescription.push(row.Name);
     }
     return [...writes, ...deleteRows([...existing.values()], summary, fieldLabel)];
 }
@@ -207,11 +207,12 @@ function newField(row: MJQueryFieldEntity, queryID: string, fact: QueryFieldFact
     row.Description = fact.DocDescription ?? fact.SourceDescription;
     row.IsSummary = false;
     row.DetectionMethod = 'Database';
+    row.InAllBranchVariants = fact.InAllBranchVariants ?? true;
 }
 
 /**
- * Sets a field row's facts (name casing, sequence, types, nullability, computed flag, source) from
- * the extracted fact, leaving its annotations alone.
+ * Sets a field row's facts (name casing, sequence, types, nullability, computed flag, source,
+ * branch-variant presence) from the extracted fact, leaving its annotations alone.
  */
 export function ApplyFieldFacts(row: MJQueryFieldEntity, fact: QueryFieldFact): void {
     row.Name = fact.Name;
@@ -224,6 +225,10 @@ export function ApplyFieldFacts(row: MJQueryFieldEntity, fact: QueryFieldFact): 
     row.SourceEntityFieldID = fact.SourceEntityFieldID;
     row.SourceFieldName = fact.SourceFieldName;
     row.SourceObjectName = fact.SourceObjectName;
+    const inAllBranches = fact.InAllBranchVariants ?? true;
+    if (!row.IsSaved || row.InAllBranchVariants !== null || !inAllBranches) {
+        row.InAllBranchVariants = inAllBranches;
+    }
 }
 
 /** A stored field's description and detection method: authored ones kept, a doc comment applied. */
@@ -246,7 +251,7 @@ async function parameterWrites(context: ChildRowWriteContext, stored: MJQueryPar
         else applyParameterAnnotations(row, fact);
         row.Name = fact.Name;
         writes.push(...saveIfDirty(row, summary, parameterLabel(row)));
-        if (isEmpty(row.Description)) summary.ParametersWithoutDescription.push(row.Name);
+        if (isEmpty(row.Description) && row.DetectionMethod !== 'Manual') summary.ParametersWithoutDescription.push(row.Name);
     }
     const leftover = [...existing.values()];
     summary.FlaggedParameters.push(...leftover.filter(row => row.DetectionMethod === 'Manual').map(row => row.Name));

@@ -6,7 +6,8 @@ publish, or navigate, so they work in Explorer, in an application, or in a dialo
 `RubricScoring` from `@memberjunction/rubrics-base`; there is no second copy of the math.
 
 > **Start with the [Rubrics Guide](../../../../guides/RUBRICS_GUIDE.md)** for the model and the tasks these
-> widgets serve. This README is the component reference.
+> widgets serve. This README is the component reference.  
+> **Testing Workbench Integration:** Embedded across `MJ: Tests`, `MJ: Test Suites`, `MJ: Rubrics`, and `Review & Judges` alongside [`@memberjunction/ng-testing`](../Testing/README.md) — see the [Testing Workbench & UI Tour](../../../../guides/testing-framework/workbench-and-ui.md).
 
 ```mermaid
 graph LR

@@ -15,7 +15,7 @@ const SETTING_KEY = 'mj.form.conversations.headerCollapsed';
         slot: 'before-fields',
         presentation: 'bare',
         contributionKey: 'conversations:header',
-        sortKey: 20,
+        sortKey: 300,
     },
 })
 @Component({

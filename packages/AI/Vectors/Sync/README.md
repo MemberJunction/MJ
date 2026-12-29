@@ -252,6 +252,10 @@ dropping a record into `.entity-documents.json` (+ a `.njk` template) and pushin
 `mj sync push` — the job picks it up on the next run. With no Active Search documents, the
 job is a clean no-op rather than an error.
 
+One document that fails makes the whole run `Failed`, though the others are still vectorized, so
+every Active `Search` document needs a vector index. A document whose vectors another subsystem
+writes must have its own type, as Canon's documents do (`Canon`).
+
 The daily job does **not** refresh `Record Duplicate` documents. To keep a duplicate-detection
 document's vectors current, schedule `Vectorize Entity` a second time with
 `EntityDocumentType="Record Duplicate"` (the action's default), or vectorize before a detection run —

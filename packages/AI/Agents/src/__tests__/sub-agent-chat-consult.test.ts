@@ -273,6 +273,8 @@ class ConsultLoopHarness {
             }
             throw new Error(`ConsultLoopHarness: unexpected GetEntityObject('${entityName}')`);
         },
+        RunView: async () => ({ Success: true, Results: [] }),
+        RunViews: async () => [],
     };
 }
 
@@ -1146,9 +1148,9 @@ describe('VS-CON-2: Sub-Agent Consult flow in BaseAgent.Execute()', () => {
         expect(openConsults.has(consultRunIdA)).toBe(true);
         expect(openConsults.has(consultRunIdB)).toBe(true);
 
-        // Without Consult: question line appears and run behaves as today (terminateAfter: true ends parent)
+        // Without Consult under Retry: question line appears without Child run ID and parent continues to turn 2
         harness = new ConsultLoopHarness();
-        harness.agent.ChatHandlingOption = null;
+        harness.agent.ChatHandlingOption = 'Retry';
         const childNoConsult = registerChildSubAgent({
             ID: 'bbbbbbbb-0000-4000-8000-000000000012',
             Name: 'NoConsultSubAgent',
@@ -1188,6 +1190,42 @@ describe('VS-CON-2: Sub-Agent Consult flow in BaseAgent.Execute()', () => {
         ) as { content: string } | undefined;
         expect(noConsultSummary?.content).toContain('* Question: Unconsulted parallel question?');
         expect(noConsultSummary?.content).not.toContain('Child run ID:');
+
+        // Without Consult under null: Chat propagates via ValidateChatNextStep (AwaitingFeedback) instead of being swallowed
+        harness = new ConsultLoopHarness();
+        harness.agent.ChatHandlingOption = null;
+        const childPropagate = registerChildSubAgent({
+            ID: 'bbbbbbbb-0000-4000-8000-000000000013',
+            Name: 'PropagateSubAgent',
+        });
+        harness.executeSubAgentHandler = async () =>
+            makeSubAgentChatResult({
+                runId: 'bbbbbbbb-2222-4000-8000-000000000030',
+                agentId: childPropagate.ID,
+                agentName: childPropagate.Name,
+                message: 'Propagated parallel question?',
+            });
+
+        const { agent: agentPropagate, runner: runnerPropagate, flushSteps: flushPropagate } = makeAgent([
+            () =>
+                llmEnvelope({
+                    taskComplete: false,
+                    message: 'Running parallel with null option',
+                    nextStep: {
+                        type: 'Sub-Agent',
+                        subAgents: [
+                            { name: 'PropagateSubAgent', message: 'Do work', terminateAfter: true },
+                        ],
+                    },
+                }),
+        ]);
+        const resultPropagate = await agentPropagate.Execute(makeParams());
+        await flushPropagate();
+        expect(runnerPropagate.Calls).toHaveLength(1);
+        expect(resultPropagate.success).toBe(true);
+        expect(resultPropagate.agentRun.FinalStep).toBe('Chat');
+        expect(resultPropagate.agentRun.Status).toBe('AwaitingFeedback');
+        expect(resultPropagate.agentRun.Message).toBe('Propagated parallel question?');
     });
 
     it('Case 8 (Native): with sendResultsNatively and a toolCallId, consult answers the call as a tool-result turn with no user turn between call and result', async () => {

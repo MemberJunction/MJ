@@ -295,7 +295,7 @@ related-entity grids. At runtime, registered `BaseFormPanel`s can:
 - **replace some fields of one section** (`replacesFieldNames`) — at the top or bottom of that section (`sectionPosition`)
 - **sit inside a section** (`inSectionKey` + `sectionPosition`) — at its top or bottom, replacing nothing
 
-Discovery is `GetAllRegistrationsByMetadata`. Last-wins is ClassFactory `Priority` per `contributionKey`. Plan: [`/plans/form-contributions.md`](../plans/form-contributions.md). Authoring: [PANELS.md](../packages/Angular/Generic/base-forms/PANELS.md).
+Discovery is `GetAllRegistrationsByMetadata`. Last-wins is ClassFactory `Priority` per `contributionKey`. Plan: [`/plans/complete/form-contributions.md`](../plans/complete/form-contributions.md). Authoring: [PANELS.md](../packages/Angular/Generic/base-forms/PANELS.md).
 
 `replacesSectionKey` is the CodeGen `SectionKey` on the baked `<mj-collapsible-panel>` (camelCase of the section name — look at the generated form HTML). Must name a concrete `entity`, not `'*'`.
 
@@ -903,6 +903,71 @@ The `<mj-record-changes>` history drawer and `<mj-record-form-container>` work t
 - **Interactive Scrubber & Changed-Field Jump Chips**: The top scrubber bar provides `◀ Prev` / `Next ▶` version stepping, clickable changed-field diff chips (which scroll to and highlight the modified field in the form), a `"Timeline"` button to pop the `<mj-record-changes>` drawer back open with the active version highlighted, `"Restore This Version"`, and `"Exit Preview"`.
 - **Burst-Aware Cluster Strip (`<mj-burst-cluster-strip>`) & Multi-Year Semantic Zoom**: `<mj-record-changes>` embeds `<mj-burst-cluster-strip>` from `@memberjunction/ng-ui-components` to group irregular change histories into active editing sessions separated by non-linear quiet-gap connectors (`⋯ 11 mos quiet ⋯`), automatically coalescing multi-year histories into zoomable calendar eras (`Year` → `Month` → `Session Burst`).
 
+### 7h. Folded IS-A Subtype Sections (`<mj-folded-subtype-section>`) & "Notes & suggestions" UI Drivers (`FieldSuggestionCardComponent`)
+
+Two metadata-driven extension mechanisms in `@memberjunction/ng-base-forms` connect generated forms to `MJ: Entities.SubtypeSelector` and `MJ: Comment Types`:
+
+1. **Opt-In Folded IS-A Subtype Sections (`SubtypeSelector.FoldIntoForm = true`)**:
+   - When a parent entity opts into `FoldIntoForm: true` (for example `MJ_BizApps_Tasks: Tasks` with `Path: "TypeID.ExtensionEntity"`), `<mj-record-form-container>` mounts `<mj-folded-subtype-section>` directly inside the form's field area.
+   - As soon as a user picks a type — **even on a brand-new record before its first save** — `<mj-folded-subtype-section>` calls `Record.ReconcileISAChild()` and renders the subtype's own fields inside an `<mj-collapsible-panel>` (or dynamically mounts a custom `EntitySubtypeUIDriverBase` component if the type row names a `SubtypeSelector.UIDriver`).
+   - `BaseFormComponent` folds the attached IS-A child into dirty tracking (`hasFoldedSubtypeDirtyState()`), `Validate()`, and `CancelEdit()` revert, while `<mj-isa-related-panel>` suppresses duplicate subtype cards so extension fields appear cleanly in one place.
+2. **"Notes & suggestions" Drawer, Per-Type Field Badges & `FieldSuggestionCardComponent`**:
+   - `<mj-record-comments>` and `RecordCommentsToolbarAction` expose the **Notes & suggestions** drawer and field popover, supporting type filter pills (`All`, `Notes`, `Suggestions`, plus custom `MJ: Comment Types`) when an entity enables multiple `AllowedCommentTypes` in `Configuration.Comments`.
+   - `<mj-form-field>` renders separate badges for open plain notes and pending `MJ: Field Suggestions`, opening the popover pre-filtered to that comment type.
+   - `<mj-comment-card-driver-host>` resolves `CommentType.UIDriverClass` via `MJGlobal.Instance.ClassFactory` (`EntitySubtypeUIDriverBase`), mounting `FieldSuggestionCardComponent` for `FIELD_SUGGESTION` threads (showing current vs. suggested ghost value, confidence/source badges, **Accept**, **Reject**, and on-demand **Discuss**) while keeping plain comments unchanged. See the [Anchored Conversations, Typed Record Comments & Field Suggestions Guide](ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md).
+
+### 7i. Tabbed Record Inspector Drawer (`RichRecordInspectorDrawerComponent`) & Embedded Panels
+
+To let data grids and entity viewers inspect, quick-edit, discuss, audit, and tag records without creating a circular package dependency between `@memberjunction/ng-entity-viewer` and `@memberjunction/ng-base-forms`, `@memberjunction/ng-base-forms` registers `RichRecordInspectorDrawerComponent` (`<mj-rich-record-inspector-drawer>`) via `@RegisterClass(BaseRecordDrawerDriver, RECORD_DRAWER_DRIVER_KEY)` (retained from tree-shaking by `LoadRichRecordInspectorDrawer()`):
+
+- **Hydration & Keyboard Navigation**: Hydrates records via `BaseEntity.InnerLoad(BuildCompositeKey(...))`, supports Prev/Next and `j`/`k` row stepping across the host grid's row list, and propagates Quick Edit saves and accepted `MJ: Field Suggestions` back via `RecordMutated`.
+- **Zero-Nested-Overlay Embedded Tabs**: Renders four `role="tablist"` tabs without nested `<mj-slide-panel>` overlays:
+  1. **Summary & Quick Edit**: FLS- and permission-gated `<mj-form-field>` summary fields.
+  2. **Comments & Field Suggestions**: `<mj-record-comments Mode="inline">` (`FormRecordCommentsCoordinatorService`).
+  3. **History**: `<mj-record-changes [Embedded]="true">` from `@memberjunction/ng-record-changes`.
+  4. **Tags**: `<mj-record-tags [Embedded]="true">` from `@memberjunction/ng-record-tags`.
+
+### 7j. Cross-Framework `L0 → L5` Forms Stack (Angular, React & Svelte) & Grid Master-Detail Form Contributions
+
+MemberJunction now shares **one framework-agnostic Forms Kernel** across Angular, React, Svelte, and Grid Master-Detail row expandos — with **zero breaking changes** for all **562+ generated Angular forms**, **174 custom `*Extended` forms**, and **~100 compiled `BaseFormPanel` Form Contributions**:
+
+```mermaid
+flowchart TD
+    L0["L0: @memberjunction/forms-core (Pure MJ-Free TS)\nIFormLayoutSchema · Form Events · Chrome Placement · Declarative Contributions"]
+    L2["L2: @memberjunction/entity-forms-core (MJ-Aware Headless TS)\nMJFormController · MJFieldController · MJFormChromeController\nZero-CodeGen MJFormSchemaAdapter · MJFormContributionEngine"]
+
+    L0 --> L2
+    L2 --> L3A["L3A: @memberjunction/ng-base-forms\n(562+ Gen Forms · 174 Custom Forms · ~100 BaseFormPanels · BaseFormDetailContributionDriver)"]
+    L2 --> L2R["L2R: @memberjunction/forms-react\n(<EntityForm/> · <FormSection/> · <FormField/> · React Showcase Live Forms)"]
+    L2 --> L2S["L2S: @memberjunction/forms-svelte\n(Svelte 5 EntityForm.svelte · CreateMJFormState · CreateMJFieldState)"]
+    L2 --> MD["Grid Master-Detail Composer (L2A / L2R)\nLive Form Contributions Inside Expanded Grid Rows (Views & Queries!)"]
+```
+
+#### Zero-CodeGen Forms in React & Svelte on Day 1 (`MJFormSchemaAdapter`)
+
+`MJFormSchemaAdapter` (`@memberjunction/entity-forms-core`) synthesizes a full `IFormLayoutSchema` directly from live `EntityInfo` metadata — categorized field sections, foreign-key link pills, value-list selects, read-only system metadata, and related-entity counts — so React (`@memberjunction/forms-react`) and Svelte (`@memberjunction/forms-svelte`) render **every entity in your database immediately with zero generated files**:
+
+![Zero-CodeGen Live React EntityForm on More Cheese Order Headers — Left-Nav rail, clickable FK pill, live related-entity counts, and Edit/Delete toolbar](assets/viewing-and-queries/react-entity-form-morecheese-orders.png)
+
+Toggle **DEV-only 10px Nested Layer X-Ray (`Ctrl+Shift+L`)** to inspect the exact `L5 EntityFormDrawer → L2R EntityForm → L1R FormSection → L1R FormField` boundaries live:
+
+![10px Nested Layer X-Ray over React EntityFormDrawer and DataGrid — L5 to L2R to L1R to L1 with Legend HUD](assets/viewing-and-queries/react-entity-form-layer-xray.png)
+
+#### Hybrid `L1` Strategy & Four Cross-Framework Contribution Runtimes
+
+- **Hybrid `L1` Controls:** Standard inputs (text, number, currency, date, select, checkbox, sections, Left-Nav rail) stay thin native `L1A`/`L1R`/`L1S` components backed 100% by `MJFieldController` and `@memberjunction/ui-primitives-core` CSS (preserving native focus, IME, tab order, and SSR), while heavy specialized editors share vanilla `L1` DOM controllers.
+- **Four Contribution Runtimes Under One Registry:**
+  1. **`declarative`** (`KpiStripContribution`, `FieldGroupContribution`, `RelatedViewContribution`, `EmbeddedDisplayContribution` in `@memberjunction/forms-core`) — works natively in **Angular, React, Svelte, and Grid Detail**.
+  2. **`metadata-react`** (`MJ: Entity Form Contributions` + `FormPanelHostProps`) — renders natively in React and via `<mj-react-component>` in Angular.
+  3. **`dom-controller`** (vanilla `L1` `{ mount, update, validate, destroy }`) — works everywhere.
+  4. **`framework-native`** (`angular` / `react` / `svelte`) — all ~100 existing Angular `BaseFormPanel`s keep working 100% unchanged in Angular forms and Grid Master-Detail.
+
+#### Mounting Form Contributions Inside Grid Master-Detail Rows (Views & Queries!)
+
+Through the decoupled **`BaseFormDetailContributionDriver`** (`@memberjunction/viewing-core` ← registered by `@memberjunction/ng-base-forms`), **any Form Contribution can mount directly inside an expanded Grid row** on a User View *or* an `entityAnchor`-keyed Query — forwarding `OnFormNavigate` to open full records and `SetSectionRowCount` straight into detail tab badges:
+
+![Live BizApps Form Contribution Inside a Grid Row — Franek Abreu expanded to MoreCheese Membership Form Panel](assets/viewing-and-queries/master-detail-form-contribution.png)
+
 ---
 
 ## 8. Navigation from inside a dialog / slide-in
@@ -972,3 +1037,23 @@ That keeps the Generic stack routing-free and lets each consumer pick the UX.
 - **Panels:** [PANELS.md](../packages/Angular/Generic/base-forms/PANELS.md)
 - **Custom forms + toolbar pattern:** [packages/Angular/CLAUDE.md](../packages/Angular/CLAUDE.md)
 - **Slide-in primitive:** `MjSlidePanelComponent` in `@memberjunction/ng-ui-components`
+
+---
+
+## Related Guides & Package References
+
+- [Optimistic UI Save Pattern](OPTIMISTIC_UI_SAVE_PATTERN.md) — Fast form save feedback without waiting for server round-trips
+- [MJ Docs, Comments, and Notes Guide](MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md) — Attaching collaborative docs, notes, and comments to record forms
+- [Anchored Conversations and Record Comments Guide](ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md) — Record comment sidebars and mention tokens
+- [UI Layering Guide](UI_LAYERING_GUIDE.md) — L1–L3 component hierarchy behind entity forms
+- [Conversations UX Stack Guide](CONVERSATIONS_UX_STACK_GUIDE.md) — Interactive agent response forms inside chat
+- [Navigation and Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md) — Opening entity records and deep-linking tabs
+- **[User Views & Data Explorer Architecture Guide](USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md)** — `L0 → L5` Viewing System, Grid Master-Detail Form Contributions, and Layer X-Ray
+- **[Queries, Query Builder & Bidirectional View ↔ Query Display Guide](QUERIES_AND_DISPLAY_GUIDE.md)** — Mounting Form Contributions inside Query rows via `entityAnchor`
+- [`packages/UI/forms-core/README.md`](../packages/UI/forms-core/README.md) — L0 Pure MJ-free Forms schema, layout & declarative contributions
+- [`packages/UI/entity-forms-core/README.md`](../packages/UI/entity-forms-core/README.md) — L2 Headless `MJFormController`, `MJFieldController` & zero-CodeGen `MJFormSchemaAdapter`
+- [`packages/UI/forms-react/README.md`](../packages/UI/forms-react/README.md) — L2R React `<EntityForm />` & hooks
+- [`packages/UI/forms-svelte/README.md`](../packages/UI/forms-svelte/README.md) — L2S Svelte 5 `EntityForm.svelte`
+- [`packages/Angular/Generic/base-forms/README.md`](../packages/Angular/Generic/base-forms/README.md) — L3A `BaseFormComponent`, `BaseFormDetailContributionDriver`, and panel infrastructure
+- [`packages/Angular/Generic/ui-components/README.md`](../packages/Angular/Generic/ui-components/README.md) — `MjSlidePanelComponent` and shared form primitives
+- [`packages/Angular/Generic/record-changes/README.md`](../packages/Angular/Generic/record-changes/README.md) — Built-in version history panel for records

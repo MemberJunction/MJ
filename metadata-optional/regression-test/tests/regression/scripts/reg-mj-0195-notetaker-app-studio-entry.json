@@ -1,0 +1,47 @@
+{
+  "TestId": "42798A72-15B3-4BF7-AB79-CD04EFE6E630",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "17d3e18d",
+  "RecordedAt": "2026-12-27T00:04:05.236Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "We are already on the Notetaker application URL and both the Studio and Recordings tabs are visible in the blurred background. I will click 'Not now' on the Welcome tour dialog to dismiss it so I can ",
+      "UrlBefore": "http://localhost:4200/app/notetaker/Studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/notetaker/Studio"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/notetaker/Studio",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

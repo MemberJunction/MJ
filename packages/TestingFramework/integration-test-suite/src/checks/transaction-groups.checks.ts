@@ -311,6 +311,7 @@ export const TransactionGroupsChecks: NamedCheck[] = [
                 const controlTg = await ctx.Provider.CreateTransactionGroup();
                 const control = await queueCreate(ctx, controlTg, 'scope-control');
                 Assert(await controlTg.Submit(), 'control: the same Create-in-a-group must succeed on the system channel');
+                control.TransactionGroup = null; // the group is complete; delete directly instead of queueing into it
                 Assert(await control.Delete(), `control row cleanup failed: ${control.LatestResult?.CompleteMessage}`);
 
                 // ---- THE ATTACK: raw ExecuteTransactionGroup with the restricted key.

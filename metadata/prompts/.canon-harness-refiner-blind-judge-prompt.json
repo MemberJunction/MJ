@@ -1,0 +1,99 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Harness Refiner Blind Judge",
+      "Description": "Position-debiased blind A/B judge for CanonHarnessRefinerService (Wave 6 / Slice 6.3 / D33). Always executed on a model strictly distinct from the proposing model to compare Option A vs Option B in both CandidateFirst and BaselineFirst orders.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/canon-harness-refiner-blind-judge.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "SelectionStrategy": "Specific",
+      "RequireSpecificModels": true,
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 2,
+      "RetryDelayMS": 1000,
+      "RetryStrategy": "Fixed",
+      "PromptRole": "User",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 4o-mini",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C7794CDF-3AF3-4847-AC75-161631B0281E"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:10.309Z",
+            "checksum": "53e948198c7e9a5e037a796edf428ba3421a8780982d6abbfb8345545db7f9e7"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 15,
+            "EffortLevel": 80,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1118FCB8-1978-4DA7-8CB3-10EDC8BC0BDF"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:10.322Z",
+            "checksum": "a2f0d7974d0266840bc40b2be43ca270d4139cb07e16a8d44898a7551e630d2d"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT-6.2 Sol",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "FA93396D-508B-4B1F-BD0C-2DC918B6F228"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:10.333Z",
+            "checksum": "41a046a44d674697b1ef54a2eca0951dffc9a5999afc54476da1d4de453a2c47"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 5,
+            "EffortLevel": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "84DD97B0-E1C9-4FDE-8388-2FCB66ED68AC"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:10.349Z",
+            "checksum": "e9646d3e7de9c25565a320ba0082a55aeef229cd2fe8c9b7cbc15f77309a8ce8"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "886E814D-3577-4722-87BE-07A1DD2A3218"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:04:10.297Z",
+      "checksum": "4f5465ee80274333113a395717059ba9d7b8bc7ff5783de809b86411269cb735"
+    }
+  }
+]

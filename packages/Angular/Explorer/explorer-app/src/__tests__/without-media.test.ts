@@ -2,7 +2,7 @@
 // packages ship partial declarations whose static initializers need the compiler facade.
 import '@angular/compiler';
 import { describe, it, expect } from 'vitest';
-import { WithoutMedia } from '../lib/explorer-app.component';
+import { WithoutMedia } from '../lib/explorer-client-tools';
 
 /**
  * The realtime session gets a surface tool's result without its images: a voice model reads tool

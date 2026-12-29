@@ -20,6 +20,9 @@
  * @since 2.131.0
  */
 
+import { CALIBRATED_DECISION_PROMPT_NAME } from '@memberjunction/ai-core-plus';
+import { CODE_FALLBACK_LIMITS } from '@memberjunction/core';
+
 
 
 /**
@@ -383,6 +386,15 @@ export interface LoopAgentTypePromptParams {
     includeScratchpadDocs?: boolean;
 
     /**
+     * When `true`, appends a compact state-only `## Runtime Meter` readout (turn number,
+     * current conversation context tokens, cumulative tree tokens, cumulative workflow/run
+     * cost, remaining effective cost budget, and elapsed wall-clock seconds) to the trailing
+     * `<mj-runtime-state>` fragment.
+     * @default false
+     */
+    includeRuntimeMeter?: boolean;
+
+    /**
      * Where the child prompt goes: `'auto'` relocates it into the trailing runtime-state message only
      * when its template is volatile; `'systemPrompt'` never; `'trailingMessage'` always.
      * See {@link SpecializationPlacement}.
@@ -486,10 +498,20 @@ export interface LoopAgentTypePromptParams {
     decisionsMaxCallsPerTurn?: number;
 
     /**
-     * Name of the decision prompt used for evaluating decisions.
+     * Name of the decision prompt used for evaluating decisions. It does not drive agent discovery or
+     * the Memory Manager note gate, which act on fitted calibrations: see
+     * `calibratedDecisionPromptName`.
      * @default 'Default Decision'
      */
     decisionPromptName?: string;
+
+    /**
+     * Name of the decision prompt for the decisions that act on a fitted calibration: agent discovery
+     * and the Memory Manager note gate. It must bind only models with fits for those uses.
+     * `decisionPromptName` does not affect them.
+     * @default 'Calibrated Decision'
+     */
+    calibratedDecisionPromptName?: string;
 
     /**
      * Whether this agent writes finishIf gates, and whether they act. See {@link FinishIfMode}.
@@ -568,6 +590,17 @@ export interface LoopAgentTypePromptParams {
      */
     enableHandoff?: boolean;
 
+    /**
+     * Allow this agent to emit `request:binding` {@link ActionableCommand} cards asking the user
+     * to connect an account or grant OAuth scopes inline, and enable deterministic tool-error
+     * upgrade to `request:binding` cards.
+     *
+     * Defaults to `false` (opt-in capability gate). Enabled for Chief of Staff (inherited by
+     * derived personal agents such as Pepper via `BaseAgentID`) and Sage.
+     * @default false
+     */
+    enableBindingRequests?: boolean;
+
     // === Content Limiting ===
 
     /**
@@ -606,6 +639,26 @@ export interface LoopAgentTypePromptParams {
     maxActionsInPrompt?: number;
 
     /**
+     * Dedicated catalog limit for skills injected into the system prompt.
+     * - When omitted (`undefined`), falls back to `maxActionsInPrompt`.
+     * - When set to `-1` or `0`, disables skill narrowing even when `maxActionsInPrompt > 0`.
+     * - When set to a positive integer `N` and the agent has more than `N` available skills,
+     *   runs two-stage hybrid skill prioritization (Stage 1 hybrid query-fit + agent frequency +
+     *   recency pre-filter followed by Stage 2 `AgentDecisionService` narrowing when `decisionsEnabled`
+     *   is true, or direct top-N hybrid selection when `decisionsEnabled` is false).
+     * Explicitly assigned agent skills (`MJ: AI Agent Skills`) are always pinned.
+     */
+    maxSkillsInPrompt?: number;
+
+    /**
+     * Maximum number of unpinned skill candidates sent to `AgentDecisionService` after Stage 1
+     * hybrid pre-ranking (`RankSkillsByHybridRelevance`). Prevents prompt bloat when an agent
+     * has access to hundreds or thousands of auto-activatable skills.
+     * @default 30
+     */
+    maxSkillDecisionCandidates?: number;
+
+    /**
      * Character cap for one client tool result in the conversation. -1 (the default) or 0 keeps
      * the whole result. A positive N keeps the first N characters and adds a note saying how much
      * was cut. Compaction and expiration still apply either way.
@@ -628,6 +681,15 @@ export interface LoopAgentTypePromptParams {
      * @default false
      */
     decisionDiscovery?: boolean;
+
+    /**
+     * Optional timeout in milliseconds for pre-execution decision discovery. Clamped to
+     * `[1, MAX_DECISION_DISCOVERY_TIMEOUT_MS]` (60000ms), falling back to
+     * `DECISION_DISCOVERY_TIMEOUT_MS` (4000ms) when unset or not a positive finite number.
+     * Note: offline Decision Evals (`DecisionEvalDriver` and scorecard) evaluate against the
+     * global `DECISION_DISCOVERY_TIMEOUT_MS` constant rather than per-agent overrides.
+     */
+    decisionDiscoveryTimeoutMS?: number;
 
     /**
      * Action names whose outputs should be classified as `'Untrusted'` for this agent, overriding
@@ -658,7 +720,7 @@ export interface LoopAgentTypePromptParams {
  * it. Each request can itself make up to `decisionsMaxItems` calls through `forEachItemIn`, so the
  * total number of calls is bounded separately, by {@link MAX_DECISION_CALLS_PER_TURN}.
  */
-export const MAX_DECISION_REQUESTS_PER_TURN = 8;
+export const MAX_DECISION_REQUESTS_PER_TURN = CODE_FALLBACK_LIMITS.ResourceGuards.MaxDecisionRequestsPerTurn;
 
 /**
  * The most decision calls one agent turn's requests make in total, counting every `forEachItemIn`
@@ -666,7 +728,7 @@ export const MAX_DECISION_REQUESTS_PER_TURN = 8;
  * could send 800 calls, each with its own step and prompt run, before the run's cost guardrails
  * (checked between steps) could stop them.
  */
-export const MAX_DECISION_CALLS_PER_TURN = 100;
+export const MAX_DECISION_CALLS_PER_TURN = CODE_FALLBACK_LIMITS.ResourceGuards.MaxDecisionCallsPerTurn;
 
 /** Every {@link FinishIfMode}, for validation. Mode names are case-sensitive. */
 export const FINISH_IF_MODES: readonly FinishIfMode[] = ['off', 'shadow', 'on'];
@@ -688,6 +750,21 @@ export function ResolveFinishIfMode(value: unknown): FinishIfMode {
 }
 
 /**
+ * Default timeout in milliseconds for pre-execution decision discovery.
+ * Raised from 1500ms to 4000ms so live `Calibrated Decision` / `LLM Decision` calls complete
+ * reliably without stalling every opening turn for 10s on a slow/hung decision model.
+ * Agents that need a different budget can set `decisionDiscoveryTimeoutMS` explicitly.
+ */
+export const DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS = 4000;
+
+/**
+ * Hard upper bound in milliseconds for per-agent `decisionDiscoveryTimeoutMS` overrides.
+ * Prevents both unbounded multi-minute opening-turn stalls and Node.js 32-bit timer overflow
+ * (`> 2147483647ms`, which otherwise coerces to 1ms with `TimeoutOverflowWarning`).
+ */
+export const MAX_DECISION_DISCOVERY_TIMEOUT_MS = 60_000;
+
+/**
  * Default values for LoopAgentTypePromptParams.
  * Section flags default to true (include) and the prompt-content limits to -1 (include all); the
  * TSDoc on each property gives its own default.
@@ -703,19 +780,21 @@ export const DEFAULT_LOOP_AGENT_PROMPT_PARAMS: Required<LoopAgentTypePromptParam
     includePayloadInPrompt: true,
     includeDateTimeInPrompt: true,
     includeScratchpadDocs: true,
+    includeRuntimeMeter: false,
     specializationPlacement: 'auto',
     trailingStateMode: 'auto',
-    scratchpadMaxTasks: 50,
+    scratchpadMaxTasks: CODE_FALLBACK_LIMITS.Tuning.ScratchpadMaxTasks,
     includeArtifactToolsDocs: true,
     includeConversationToolsDocs: true,
     includePipelineDocs: true,
     // Off: the master switch for decision-model use. Every automatic use of a decision model needs it.
     decisionsEnabled: false,
     includeDecisionsDocs: false,
-    decisionsMaxItems: 100,
+    decisionsMaxItems: CODE_FALLBACK_LIMITS.Tuning.DecisionsMaxItems,
     decisionsMaxRequests: MAX_DECISION_REQUESTS_PER_TURN,
     decisionsMaxCallsPerTurn: MAX_DECISION_CALLS_PER_TURN,
     decisionPromptName: 'Default Decision',
+    calibratedDecisionPromptName: CALIBRATED_DECISION_PROMPT_NAME,
     finishIfMode: 'off',
     includeFinishIfDocs: true,
     finishIfThreshold: 0.9,
@@ -724,10 +803,14 @@ export const DEFAULT_LOOP_AGENT_PROMPT_PARAMS: Required<LoopAgentTypePromptParam
     // Deliberately false — capability gates, not token-savings flags (D3, D14).
     enableTaskGraphs: false,
     enableHandoff: false,
+    enableBindingRequests: false,
     maxSubAgentsInPrompt: -1,
     maxActionsInPrompt: -1,
+    maxSkillsInPrompt: -1,
+    maxSkillDecisionCandidates: CODE_FALLBACK_LIMITS.Tuning.MaxSkillDecisionCandidates,
     clientToolResultMaxChars: -1,
     decisionDiscovery: false,
+    decisionDiscoveryTimeoutMS: DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS,
     untrustedActionNames: [],
     trustedActionNames: [],
     actionTrustLevels: {}

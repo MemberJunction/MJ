@@ -1,0 +1,174 @@
+[
+  {
+    "fields": {
+      "EdgeTypeID": "8DB67056-D702-46E4-82ED-A7E2A11D15CA",
+      "Side": "Source",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entity Alternate Base Views"
+    },
+    "primaryKey": {
+      "ID": "C4E9A342-8B65-448B-9A3C-07D8F1C1CECD"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "8DB67056-D702-46E4-82ED-A7E2A11D15CA",
+      "Side": "Source",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Queries"
+    },
+    "primaryKey": {
+      "ID": "308CB0FF-196C-43A9-A3FC-F71AB6F7E384"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "8DB67056-D702-46E4-82ED-A7E2A11D15CA",
+      "Side": "Target",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Concepts"
+    },
+    "primaryKey": {
+      "ID": "40595AA3-D1A8-47AF-B809-1AC7F023A18E"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "8FE3F834-989C-44F6-9F86-45848284CC68",
+      "Side": "Source",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entities"
+    },
+    "primaryKey": {
+      "ID": "233C19F4-A4AD-481A-92DE-DE4A56CE4147"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "8FE3F834-989C-44F6-9F86-45848284CC68",
+      "Side": "Source",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entity Fields"
+    },
+    "primaryKey": {
+      "ID": "348F7D6E-327F-4200-8B63-F7CC9CD7D60F"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "8FE3F834-989C-44F6-9F86-45848284CC68",
+      "Side": "Target",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Concepts"
+    },
+    "primaryKey": {
+      "ID": "5AD6D404-B11B-4AC5-9AEE-AD1301714DDE"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "57EC0A4D-B9FD-4C63-ADB1-8D5C3A70A3DA",
+      "Side": "Source",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Queries"
+    },
+    "primaryKey": {
+      "ID": "F44A6A33-1D03-4681-AFE2-CDEFE10031C4"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "57EC0A4D-B9FD-4C63-ADB1-8D5C3A70A3DA",
+      "Side": "Source",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entity Alternate Base Views"
+    },
+    "primaryKey": {
+      "ID": "5ACF7D92-CCC9-4BD8-B72A-0D42243F4ED2"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "57EC0A4D-B9FD-4C63-ADB1-8D5C3A70A3DA",
+      "Side": "Target",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Concepts"
+    },
+    "primaryKey": {
+      "ID": "B9BCDFF8-A569-4760-99E5-49F737AA48E1"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "F38FBF6D-95F2-4775-A370-DC47A5DFB069",
+      "Side": "Source",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Actions"
+    },
+    "primaryKey": {
+      "ID": "E0B31C96-645A-40AD-B6C4-61ED873E8D19"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "F38FBF6D-95F2-4775-A370-DC47A5DFB069",
+      "Side": "Source",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Skills"
+    },
+    "primaryKey": {
+      "ID": "F4E7A2A6-7F60-4048-A94D-B011C3E5C319"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "F38FBF6D-95F2-4775-A370-DC47A5DFB069",
+      "Side": "Source",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agents"
+    },
+    "primaryKey": {
+      "ID": "96F6BF5B-42BC-422B-89A0-F0F218C8E26F"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "F38FBF6D-95F2-4775-A370-DC47A5DFB069",
+      "Side": "Target",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Concepts"
+    },
+    "primaryKey": {
+      "ID": "04426A0D-07DC-485C-A60D-0479CEAB4CF8"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "3C4E0BA3-1EEB-4C9E-B1E5-52BC12F0E2D5",
+      "Side": "Source",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Content Sources"
+    },
+    "primaryKey": {
+      "ID": "C4CFC1A9-E767-4B7B-84ED-41562A3F8E4B"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:39.501Z",
+      "checksum": "1ea1a0d06e97ad2b0fb67314bc335d46e0e9f99b5a3f764198aca042e10505f5"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "3C4E0BA3-1EEB-4C9E-B1E5-52BC12F0E2D5",
+      "Side": "Source",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Content Items"
+    },
+    "primaryKey": {
+      "ID": "2865DF55-C1A4-4E9F-9B68-439DA76913E3"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:39.520Z",
+      "checksum": "407ddb49df81cc5d49000cdbe8f3a9c646b7b839d70faad5c56a6543c260528d"
+    }
+  },
+  {
+    "fields": {
+      "EdgeTypeID": "3C4E0BA3-1EEB-4C9E-B1E5-52BC12F0E2D5",
+      "Side": "Target",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Concepts"
+    },
+    "primaryKey": {
+      "ID": "0E9BD2AA-A6D1-4B4F-9388-150755633A6B"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:39.538Z",
+      "checksum": "b0db991175b57847abf07dcceaebc4e8f06b4d4a3ff1fdf223dcbb7420f1269c"
+    }
+  }
+]

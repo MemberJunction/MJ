@@ -1,0 +1,75 @@
+{
+  "TestId": "EC3C635F-1B65-48C1-955F-8699A6509E7B",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "f8272239",
+  "RecordedAt": "2026-12-26T23:51:04.612Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "We are on the Rubrics application, and a Welcome to MemberJunction tour modal is blocking the view. I will click 'Not now' to dismiss it, then click the Scales tab.",
+      "UrlBefore": "http://localhost:4200/app/rubrics/Catalog",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/rubrics/Catalog"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed and we are in the Rubrics application. I will click the Scales navigation tab to view scoring scales.",
+      "UrlBefore": "http://localhost:4200/app/rubrics/Catalog",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Scales",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 374,
+            "YMin": 13,
+            "XMax": 475,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/rubrics/Catalog"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/rubrics/Scales"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/rubrics/Scales",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

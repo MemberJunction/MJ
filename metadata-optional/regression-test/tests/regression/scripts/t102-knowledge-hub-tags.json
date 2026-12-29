@@ -1,0 +1,514 @@
+{
+  "TestId": "5AD5D62C-DED0-413B-A96B-77B529F58A99",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "087281b7",
+  "RecordedAt": "2026-12-26T23:34:47.498Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "There is a Welcome to MemberJunction tour modal blocking the page. I will click 'Not now' to dismiss it before switching to Knowledge Hub.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal has been dismissed. Now I will click the application switcher dropdown next to the logo to switch to the Knowledge Hub app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher is open and Knowledge Hub is visible as link [16]. I will click it to switch to the Knowledge Hub app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Knowledge Hub",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[11]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 502,
+            "YMin": 468,
+            "XMax": 778,
+            "YMax": 547
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Classify"
+      }
+    },
+    {
+      "Instruction": "We are now in Knowledge Hub (Classify). Next, I will click 'Tags' in the top navigation bar (element [5]) to open the Tags section.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Classify",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Tags",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 432,
+            "YMin": 13,
+            "XMax": 523,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Classify"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags"
+      }
+    },
+    {
+      "Instruction": "We are now on Knowledge Hub -> Tags (Overview). I will dismiss the 'Working with a Record' tour prompt and click 'Taxonomy' in the left sidebar to begin checkpoint (1) taxonomy-tree.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags"
+      }
+    },
+    {
+      "Instruction": "We are now on Knowledge Hub -> Tags (Overview). I will dismiss the 'Working with a Record' tour prompt and click 'Taxonomy' in the left sidebar to begin checkpoint (1) taxonomy-tree.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Taxonomy",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav[1]/aside[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 189,
+            "XMax": 231,
+            "YMax": 224
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy"
+      }
+    },
+    {
+      "Instruction": "The Taxonomy Tree View has loaded with 9 tags, and 'follow-up' is selected. The right details panel shows its stats (Items Tagged, Avg Weight, Children, Depth) and action toolbar (+ Add Child, Rename,",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 360,
+        "PointX": 896,
+        "PointY": 504
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy"
+      }
+    },
+    {
+      "Instruction": "The previous evaluation asked me to show the tag stats (Items Tagged, Avg Weight, Children, Depth) and action toolbar (Add Child / Rename / Move / Merge Into) clearly for the taxonomy-tree checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Sentiment\n(0)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]/div[1]/div[2]/div[3]",
+          "BoundingBox": {
+            "XMin": 261,
+            "YMin": 442,
+            "XMax": 659,
+            "YMax": 474
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy"
+      },
+      "CheckpointsSeen": [
+        "taxonomy-tree"
+      ]
+    },
+    {
+      "Instruction": "The previous evaluation asked me to show the tag stats (Items Tagged, Avg Weight, Children, Depth) and action toolbar (Add Child / Rename / Move / Merge Into) clearly for the taxonomy-tree checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": -360,
+        "PointX": 960,
+        "PointY": 432
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Taxonomy Tree View now clearly displays the selected 'Sentiment' tag's stats (Items Tagged: 0, Avg Weight: 0.00, Children: 5, Depth: 0) and its action toolbar (+ Add Child, Rename, Move, Merge Int",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432,
+        "PointX": 896,
+        "PointY": 504
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy"
+      }
+    },
+    {
+      "Instruction": "The Synonyms section is now visible at the bottom of the right details panel. I will type 'genai-test' into the synonym input field (element [37]) and click the '+ Add' button (element [39]) to add th",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy",
+      "Action": {
+        "Method": "type",
+        "Text": "genai-test",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "e.g. \"GenAI\"",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]/div[2]/div[7]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 684,
+            "YMin": 675,
+            "XMax": 920,
+            "YMax": 708
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy"
+      }
+    },
+    {
+      "Instruction": "The Synonyms section is now visible at the bottom of the right details panel. I will type 'genai-test' into the synonym input field (element [37]) and click the '+ Add' button (element [39]) to add th",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "+ Add",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]/div[2]/div[7]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1173,
+            "YMin": 675,
+            "XMax": 1235,
+            "YMax": 708
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The previous step actually succeeded in adding 'genai-test' as a synonym — we can see in the interactive elements list that element [59] is a new `span \"Remove\"` and the synonym input [37] is empty ag",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 216,
+        "PointX": 896,
+        "PointY": 504
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy"
+      }
+    },
+    {
+      "Instruction": "The synonym 'genai-test' is now clearly visible in the Synonyms list. I will click its Remove control (element [59]) using ClickElement to avoid the floating chat widget, confirming it disappears to c",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "span",
+          "Name": "Remove",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]/div[2]/div[7]/div[3]/span[2]",
+          "BoundingBox": {
+            "XMin": 1200,
+            "YMin": 663,
+            "XMax": 1224,
+            "YMax": 686
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy"
+      }
+    },
+    {
+      "Instruction": "Clicking the Remove control opened a confirmation dialog: 'Remove synonym \"genai-test\"?'. I will click the red 'Remove' button (element [41]) to confirm the removal.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Remove",
+          "Selector": "xpath=/html/body[1]/mj-confirm-dialog[1]/mj-dialog[1]/div[1]/div[1]/mj-dialog-actions[1]/div[1]/button[1]",
+          "Scope": "alertdialog:Remove Synonym",
+          "BoundingBox": {
+            "XMin": 460,
+            "YMin": 404,
+            "XMax": 562,
+            "YMax": 448
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy"
+      }
+    },
+    {
+      "Instruction": "The 'genai-test' synonym has been removed and the Synonyms section now clearly shows 'No synonyms yet.' This completes the 'synonym-round-trip' checkpoint. Now I will click 'Health' in the left sideba",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Health",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav[1]/aside[1]/button[4]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 266,
+            "XMax": 231,
+            "YMax": 302
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags?tab=taxonomy"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags?tab=health"
+      },
+      "CheckpointsSeen": [
+        "synonym-round-trip"
+      ]
+    },
+    {
+      "Instruction": "I am now on the Health section of Tags. I will click the 'Rebuild stale embeddings' button (element [18]) to trigger the rebuild and verify the 'rebuild-embeddings' checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags?tab=health",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Rebuild stale embeddings",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 902,
+            "YMin": 176,
+            "XMax": 1130,
+            "YMax": 210
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags?tab=health"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Rebuild stale embeddings' opened a confirmation dialog. I will click 'Confirm' (element [29]) to trigger the rebuild and verify the 'rebuild-embeddings' checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags?tab=health",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Confirm",
+          "Selector": "xpath=/html/body[1]/mj-confirm-dialog[1]/mj-dialog[1]/div[1]/div[1]/mj-dialog-actions[1]/div[1]/button[1]",
+          "Scope": "alertdialog:Rebuild embeddings",
+          "BoundingBox": {
+            "XMin": 460,
+            "YMin": 427,
+            "XMax": 561,
+            "YMax": 471
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags?tab=health"
+      },
+      "CheckpointsSeen": [
+        "rebuild-embeddings"
+      ]
+    },
+    {
+      "Instruction": "The previous screenshot confirmed that clicking Confirm on 'Rebuild embeddings' caused the button to enter the disabled 'Rebuilding...' state with a spinner, and it has now returned to 'Rebuild stale ",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags?tab=health",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Overview\n0",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav[1]/aside[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 149,
+            "XMax": 231,
+            "YMax": 187
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags?tab=health"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags"
+      }
+    },
+    {
+      "Instruction": "I am now on the Overview section of Tags. It shows '0 unique tags across all content sources' and a 'No tags yet' empty state in the Tag Cloud. I will type 'test' into the 'Search tags...' box (elemen",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags",
+      "Action": {
+        "Method": "type",
+        "Text": "test",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search tags...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 1047,
+            "YMin": 241,
+            "XMax": 1247,
+            "YMax": 272
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags"
+      },
+      "CheckpointsSeen": [
+        "library-search-drilldown"
+      ]
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

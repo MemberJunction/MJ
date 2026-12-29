@@ -33,13 +33,27 @@ describe('BrandKitAssetsPanelComponent (DOM)', () => {
       declarations: [BrandKitAssetsPanelComponent],
     });
     const fixture = TestBed.createComponent(BrandKitAssetsPanelComponent);
-    fixture.componentRef.setInput('Record', { ID: 'KIT-1', Name: 'Studio Kit' } as unknown as MJBrandKitEntity);
+    fixture.componentRef.setInput('Record', { ID: 'KIT-1', Name: 'Studio Kit', IsSaved: true } as unknown as MJBrandKitEntity);
     fixture.componentRef.setInput('FormComponent', { ProviderToUse: { ID: 'PROV' } } as unknown as BaseFormComponent);
     fixture.detectChanges();
 
     const editor = fixture.nativeElement.querySelector('[data-testid="stub-assets-editor"]');
     expect(editor).not.toBeNull();
     expect(editor.textContent).toContain('Studio Kit');
+  });
+
+  it('does not mount the assets editor (or query assets) for an unsaved kit', () => {
+    TestBed.configureTestingModule({
+      imports: [CollapsiblePanelStub, AssetsEditorStub],
+      declarations: [BrandKitAssetsPanelComponent],
+    });
+    const fixture = TestBed.createComponent(BrandKitAssetsPanelComponent);
+    fixture.componentRef.setInput('Record', { ID: 'KIT-NEW', Name: 'Draft Kit', IsSaved: false } as unknown as MJBrandKitEntity);
+    fixture.componentRef.setInput('FormComponent', { ProviderToUse: { ID: 'PROV' } } as unknown as BaseFormComponent);
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('[data-testid="stub-assets-editor"]')).toBeNull();
+    expect(fixture.nativeElement.querySelector('[data-testid="bkap-unsaved"]')).not.toBeNull();
   });
 
   it('forwards FormComponent.ProviderToUse via HostProvider getter', () => {

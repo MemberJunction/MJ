@@ -41,6 +41,8 @@ describe('DeleteOptionsInput wire shape', () => {
         const fields = input.getFields();
         expect(String(fields['SkipRecordChanges'].type)).toBe('Boolean');
         expect(fields['SkipRecordChanges'].defaultValue).toBe(false);
+        expect(String(fields['IsChildCascadeDelete'].type)).toBe('Boolean');
+        expect(fields['IsChildCascadeDelete'].defaultValue).toBe(false);
         for (const required of ['SkipEntityAIActions', 'SkipEntityActions', 'ReplayOnly', 'IsParentEntityDelete']) {
             expect(String(fields[required].type), required).toBe('Boolean!');
             expect(fields[required].defaultValue, required).toBeUndefined();

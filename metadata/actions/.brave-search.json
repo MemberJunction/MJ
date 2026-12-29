@@ -3,7 +3,8 @@
     "fields": {
       "Name": "Brave Search",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       },
       "Description": "Web search through the Brave Search API. Returns ranked title/url/snippet results from Brave's own independent index rather than reselling Google's or Bing's, so it does not share a failure mode with the Google Custom Search action (discontinued 2027-01-01) or with SERP-proxy vendors.",
       "DriverClass": "Brave Search",
@@ -404,8 +405,8 @@
       "ID": "01DA2F20-7433-462F-B7F5-6DB7953DFCFA"
     },
     "sync": {
-      "lastModified": "2026-11-03T23:46:07.446Z",
-      "checksum": "b37face7011c4464f0fb6890cb36499b83c465835d21a4d1e44478d110bc1736"
+      "lastModified": "2026-12-10T03:03:42.399Z",
+      "checksum": "2e68af3b2814bc89f01afff38c5ec187e61b48946737bef1e6e83d1478724b73"
     }
   }
 ]

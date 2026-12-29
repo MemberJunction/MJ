@@ -11,9 +11,43 @@
       "QualityRank": 8,
       "ExecutionCostRank": 2,
       "Reusable": true,
-      "UsesTemplate": true
+      "UsesTemplate": true,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=TagCloud",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=TagCloud",
+            "config": {
+              "sourceMode": "field",
+              "fieldName": "TagDisplayName",
+              "weightField": "RecordCount",
+              "weightOp": "sum",
+              "maxTags": 50,
+              "minFrequency": 1,
+              "colorScheme": "brand"
+            }
+          }
+        ]
+      }
     },
-    "relatedEntities": {},
+    "relatedEntities": {
+      "MJ: Query SQLs": [
+        {
+          "fields": {
+            "QueryID": "@parent:ID",
+            "SQLDialectID": "@lookup:MJ: SQL Dialects.PlatformKey=postgresql",
+            "SQL": "@file:SQL/tag-distribution-for-entity.pg.sql"
+          },
+          "primaryKey": {
+            "ID": "DA812B0E-FA8A-484B-9392-65E287D695D8"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:15.557Z",
+            "checksum": "947b9871f7d5d0efcd92ce457cded2ac7e3723d7ac8f4dcd90aee3c9261d1df9"
+          }
+        }
+      ]
+    },
     "collections": {
       "Parameters": [
         {

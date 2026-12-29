@@ -2,7 +2,9 @@
  * @memberjunction/ng-filter-builder
  *
  * A modern, intuitive filter builder component for Angular applications.
- * Creates complex boolean filter expressions with Kendo-compatible JSON output.
+ * Creates complex boolean filter expressions. The filter payload shapes
+ * (`CompositeFilterDescriptor` et al.) come from `@memberjunction/core` — import them
+ * from there; this package exports only the builder and its UI-facing types.
  *
  * @packageDocumentation
  */
@@ -17,20 +19,32 @@ export { FilterRuleComponent } from './lib/filter-rule/filter-rule.component';
 
 // Types
 export {
-  FilterOperator,
-  FilterLogic,
   FilterFieldType,
-  FilterDescriptor,
-  CompositeFilterDescriptor,
   FilterFieldInfo,
   FilterValueOption,
   FilterBuilderConfig,
   FilterSource,
-  IsCompositeFilter,
-  IsSimpleFilter,
+  FilterRelatedOption,
+  FilterListOption,
   CreateEmptyFilter,
-  CreateFilterRule
+  CreateFilterRule,
+  CreateRelatedFilter,
+  CreateListFilter,
+  RelatedOptionKey,
+  ResolveRelatedOptionFields,
+  ResolveNestedRelatedOptions
 } from './lib/types/filter.types';
+
+// Events
+export {
+  BeforeFilterChangeEventArgs,
+  AfterFilterChangeEventArgs,
+  BeforeFilterApplyEventArgs,
+  AfterFilterApplyEventArgs,
+  BeforeFilterClearEventArgs,
+  AfterFilterClearEventArgs,
+  FilterBuilderViewState
+} from './lib/types/filter-events';
 
 // Operators
 export {

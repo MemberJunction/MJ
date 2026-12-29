@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { extractBaseEntityRegistrations, parseManifestImports, stripComments } from '../check-manifest-registrations.mjs';
+import {
+   extractBaseEntityRegistrations,
+   extractMonitoredRegistrations,
+   findManifestIntegrityIssues,
+   parseManifestImports,
+   stripComments,
+} from '../check-manifest-registrations.mjs';
 
 const SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'check-manifest-registrations.mjs');
 
@@ -144,11 +150,73 @@ describe('parseManifestImports', () => {
          `import { MJUserEntity, MJRoleEntity } from '@memberjunction/core-entities';`,
          `import { SomeServerEntity as Aliased } from '@memberjunction/core-entities-server';`,
       ].join('\n');
-      const { identifiers, packages } = parseManifestImports(src);
+      const { identifiers, packages, byPackage } = parseManifestImports(src);
       expect(identifiers.get('MJUserEntity')).toBe('@memberjunction/core-entities');
       expect(identifiers.get('MJRoleEntity')).toBe('@memberjunction/core-entities');
       expect(identifiers.get('SomeServerEntity')).toBe('@memberjunction/core-entities-server');
       expect([...packages].sort()).toEqual(['@memberjunction/core-entities', '@memberjunction/core-entities-server']);
+      expect(byPackage.get('@memberjunction/core-entities')?.has('MJUserEntity')).toBe(true);
+      expect(byPackage.get('@memberjunction/core-entities-server')?.has('SomeServerEntity')).toBe(true);
+   });
+
+   it('tracks colliding class names imported from distinct packages without overwriting', () => {
+      const src = [
+         `import { CreateUserAction } from '@memberjunction/actions-bizapps-lms';`,
+         `import { CreateUserAction as CoreCreateUserAction } from '@memberjunction/core-actions';`,
+      ].join('\n');
+      const { byPackage } = parseManifestImports(src);
+      expect(byPackage.get('@memberjunction/actions-bizapps-lms')?.has('CreateUserAction')).toBe(true);
+      expect(byPackage.get('@memberjunction/core-actions')?.has('CreateUserAction')).toBe(true);
+   });
+});
+
+describe('extractMonitoredRegistrations', () => {
+   it('captures concrete BaseRealtimeChannelServer/Client, BaseArtifactToolLibrary, and BaseArtifactViewerPluginComponent while skipping non-BaseEntity abstracts', () => {
+      const src = [
+         `@RegisterClass(BaseRealtimeChannelServer, 'ChanSrv')`,
+         `export class MyChannelServer extends BaseRealtimeChannelServer {}`,
+         `@RegisterClass(BaseArtifactToolLibrary, 'AbsTool')`,
+         `export abstract class AbstractToolLib extends BaseArtifactToolLibrary {}`,
+         `@RegisterClass(BaseArtifactToolLibrary, 'ToolLib')`,
+         `export class MyToolLib extends BaseArtifactToolLibrary {}`,
+         `@RegisterClass(BaseArtifactViewerPluginComponent, 'Viewer')`,
+         `export class MyViewerPlugin extends BaseArtifactViewerPluginComponent {}`,
+      ].join('\n');
+      const hits = extractMonitoredRegistrations(src);
+      expect(hits.map((h) => [h.className, h.baseClass])).toEqual([
+         ['MyChannelServer', 'BaseRealtimeChannelServer'],
+         ['MyToolLib', 'BaseArtifactToolLibrary'],
+         ['MyViewerPlugin', 'BaseArtifactViewerPluginComponent'],
+      ]);
+   });
+
+   it('captures concrete BaseAction, BaseAgent, BaseLLM, BaseRemotableOperation, and BaseScheduledJob classes while skipping excluded non-bootstrap families', () => {
+      const src = [
+         `@RegisterClass(BaseAction, 'Send Alert')`,
+         `export class SendAlertAction extends BaseAction {}`,
+         `@RegisterClass(BaseAction, 'Abstract Base')`,
+         `export abstract class BaseCustomAction extends BaseAction {}`,
+         `@RegisterClass(BaseAgent, 'Planner')`,
+         `export class PlannerAgent extends BaseAgent {}`,
+         `@RegisterClass(BaseLLM, 'CustomLLM')`,
+         `export class CustomLLM extends BaseLLM {}`,
+         `@RegisterClass(BaseRemotableOperation, 'MyOp')`,
+         `export class MyRemoteOp extends BaseRemotableOperation {}`,
+         `@RegisterClass(BaseScheduledJob, 'MyJob')`,
+         `export class MyScheduledJob extends BaseScheduledJob {}`,
+         `@RegisterClass(BaseLintRule, 'no-foo')`,
+         `export class NoFooRule extends BaseLintRule {}`,
+         `@RegisterClass(BaseFormComponent, 'Users')`,
+         `export class UsersFormComponent extends BaseFormComponent {}`,
+      ].join('\n');
+      const hits = extractMonitoredRegistrations(src);
+      expect(hits.map((h) => [h.className, h.baseClass])).toEqual([
+         ['SendAlertAction', 'BaseAction'],
+         ['PlannerAgent', 'BaseAgent'],
+         ['CustomLLM', 'BaseLLM'],
+         ['MyRemoteOp', 'BaseRemotableOperation'],
+         ['MyScheduledJob', 'BaseScheduledJob'],
+      ]);
    });
 });
 
@@ -274,5 +342,83 @@ describe('the gate end to end', () => {
       } finally {
          rmSync(root, { recursive: true, force: true });
       }
+   });
+
+   it('detects sibling parity drift between ServerBootstrap and ServerBootstrapLite on shared packages while ignoring excluded packages', () => {
+      const root = fixtureRepo({ listed: true });
+      try {
+         writeFileSync(
+            join(root, 'packages', 'ServerBootstrap', 'src', 'generated', 'mj-class-registrations.ts'),
+            [
+               `import { MJThingEntity } from '@acme/core-entities';`,
+               `import { MyAction, ExtraAction } from '@acme/core-actions';`,
+               `import { ExcludedPkgClass } from '@acme/excluded-only';`,
+               `export const COUNT = 4;`,
+            ].join('\n')
+         );
+         const liteDir = join(root, 'packages', 'ServerBootstrapLite', 'src', 'generated');
+         mkdirSync(liteDir, { recursive: true });
+         writeFileSync(join(root, 'packages', 'ServerBootstrapLite', 'package.json'), JSON.stringify({ name: '@acme/server-bootstrap-lite' }));
+         writeFileSync(
+            join(liteDir, 'mj-class-registrations.ts'),
+            [
+               `import { MJThingEntity } from '@acme/core-entities';`,
+               `import { MyAction } from '@acme/core-actions';`,
+               `export const COUNT = 2;`,
+            ].join('\n')
+         );
+         const r = run(root);
+         expect(r.status).toBe(1);
+         expect(r.stderr).toContain('ExtraAction');
+         expect(r.stderr).toContain('ServerBootstrapLite');
+         expect(r.stderr).not.toContain('ExcludedPkgClass');
+      } finally {
+         rmSync(root, { recursive: true, force: true });
+      }
+   });
+
+   it('detects duplicate class entries across chunks, duplicate/omitted chunk spreads, and runtime CLASS_REGISTRATIONS_COUNT mismatches', () => {
+      const broken = [
+         `const CLASS_REGISTRATIONS_1 = [FooAction, BarAction, FooAction];`,
+         `const CLASS_REGISTRATIONS_2 = [BarAction, BazAction];`,
+         `export const CLASS_REGISTRATIONS = [...CLASS_REGISTRATIONS_1, ...CLASS_REGISTRATIONS_2, ...CLASS_REGISTRATIONS_1];`,
+         `export const CLASS_REGISTRATIONS_COUNT = 3;`,
+      ].join('\n');
+      const res = findManifestIntegrityIssues(broken);
+      expect(res.duplicateClasses).toEqual([
+         { name: 'FooAction', count: 4 },
+         { name: 'BarAction', count: 3 },
+      ]);
+      expect(res.duplicateSpreads).toEqual([{ name: 'CLASS_REGISTRATIONS_1', count: 2 }]);
+      expect(res.omittedChunks).toEqual([]);
+      expect(res.unknownSpreads).toEqual([]);
+      expect(res.countMismatch).toEqual({ declared: 3, actual: 8 });
+
+      const omittedSpread = [
+         `const CLASS_REGISTRATIONS_1 = [FooAction, BarAction];`,
+         `const CLASS_REGISTRATIONS_2 = [BazAction, QuxAction];`,
+         `export const CLASS_REGISTRATIONS = [...CLASS_REGISTRATIONS_1];`,
+         `export const CLASS_REGISTRATIONS_COUNT = 4;`,
+      ].join('\n');
+      expect(findManifestIntegrityIssues(omittedSpread)).toEqual({
+         duplicateClasses: [],
+         duplicateSpreads: [],
+         omittedChunks: ['CLASS_REGISTRATIONS_2'],
+         unknownSpreads: [],
+         countMismatch: { declared: 4, actual: 2 },
+      });
+
+      const clean = [
+         `const CLASS_REGISTRATIONS_1 = [FooAction, BarAction];`,
+         `export const CLASS_REGISTRATIONS = [...CLASS_REGISTRATIONS_1];`,
+         `export const CLASS_REGISTRATIONS_COUNT = 2;`,
+      ].join('\n');
+      expect(findManifestIntegrityIssues(clean)).toEqual({
+         duplicateClasses: [],
+         duplicateSpreads: [],
+         omittedChunks: [],
+         unknownSpreads: [],
+         countMismatch: null,
+      });
    });
 });

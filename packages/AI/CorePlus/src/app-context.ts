@@ -38,6 +38,45 @@ export interface AppContextAgentRef {
 }
 
 /**
+ * Summary of the user's currently active Guided Tour session, if any.
+ * Matches `TourActiveContextSnapshot['ActiveTour']` from `@memberjunction/tours-runtime`.
+ */
+export interface ActiveTourContextSnapshot {
+    /** Stable namespaced key of the running tour (e.g. "sales.close-won") */
+    TourKey: string;
+    /** Display name of the running tour */
+    Name: string;
+    /** Stable key of the current step */
+    StepKey: string;
+    /** Title of the current step */
+    StepTitle: string;
+    /** Zero-based index of the current step */
+    StepIndex: number;
+    /** Total number of steps in the tour */
+    StepCount: number;
+    /** Guidance mode for the session (e.g. "Visual", "Chat", "Voice") */
+    Mode: 'Visual' | 'Chat' | 'Voice' | string;
+    /** Active director ClassFactory key */
+    DirectorType: string;
+    /** ISO-8601 timestamp when the run started */
+    StartedAt: string;
+}
+
+/**
+ * Concise summary of an eligible Guided Tour available at the user's current location.
+ */
+export interface AvailableTourSummary {
+    /** Stable namespaced key of the tour */
+    TourKey: string;
+    /** Display name of the tour */
+    Name: string;
+    /** Brief description of what the tour covers */
+    Description: string;
+    /** Optional estimated duration in minutes */
+    EstimatedMinutes?: number;
+}
+
+/**
  * Snapshot of the user's current application context.
  * Injected into agent system prompts via the `{{ appContext }}` template variable.
  *
@@ -111,6 +150,16 @@ export interface AppContextSnapshot {
         /** Currently-valid `invoke_agent` delegation targets. */
         Agents?: AppContextAgentRef[];
     };
+
+    /**
+     * Active Guided Tour session state, if a tour is currently running.
+     */
+    ActiveTour?: ActiveTourContextSnapshot | null;
+
+    /**
+     * Up to 3 eligible Guided Tours relevant to the user's current location.
+     */
+    AvailableTours?: AvailableTourSummary[];
 }
 
 /**
@@ -130,6 +179,8 @@ export interface AppContextSnapshotInputs {
     AdditionalContext?: Record<string, unknown>;
     View?: AppContextSnapshot['View'];
     Capabilities?: AppContextSnapshot['Capabilities'];
+    ActiveTour?: ActiveTourContextSnapshot | null;
+    AvailableTours?: ReadonlyArray<AvailableTourSummary>;
 }
 
 /**
@@ -189,6 +240,17 @@ export function BuildAppContextSnapshot(inputs: AppContextSnapshotInputs): AppCo
     }
     if (inputs.Capabilities) {
         snap.Capabilities = inputs.Capabilities;
+    }
+    if (inputs.ActiveTour !== undefined) {
+        snap.ActiveTour = inputs.ActiveTour;
+    }
+    if (inputs.AvailableTours && inputs.AvailableTours.length > 0) {
+        snap.AvailableTours = inputs.AvailableTours.map(t => ({
+            TourKey: t.TourKey,
+            Name: t.Name,
+            Description: t.Description,
+            EstimatedMinutes: t.EstimatedMinutes,
+        }));
     }
     return snap;
 }
@@ -253,6 +315,193 @@ function formatToolSignature(tool: ClientToolMetadata): string {
     return `${tool.Name}(${params})${desc}`;
 }
 
+function formatAgentSignature(agent: AppContextAgentRef): string {
+    return `${agent.Name}${agent.Description ? ` — ${agent.Description}` : ''}`;
+}
+
+function formatViewLines(view: AppContextSnapshot['View'] | undefined): string[] {
+    if (!view) {
+        return [];
+    }
+    const lines: string[] = [];
+    if (view.VisibleEntities && view.VisibleEntities.length > 0) {
+        lines.push(`viewing: ${view.VisibleEntities.join(', ')}`);
+    }
+    if (view.Selection && view.Selection.RecordIDs && view.Selection.RecordIDs.length > 0) {
+        const ent = view.Selection.EntityName ? `${view.Selection.EntityName} ` : '';
+        lines.push(`selected: ${ent}${view.Selection.RecordIDs.length} record(s)`);
+    }
+    if (view.FreeText) {
+        const trimmed = view.FreeText.trim();
+        if (trimmed.length > 0) {
+            lines.push(trimmed);
+        }
+    }
+    return lines;
+}
+
+function canonicalSectionKey(snapshot: AppContextSnapshot): string {
+    const names = new Set<string>();
+    const activeName = snapshot.ActiveNavItem?.Name?.trim();
+    if (activeName && activeName !== '(none)' && activeName !== 'Unknown') {
+        names.add(activeName);
+    }
+    for (const item of snapshot.OtherNavItems ?? []) {
+        const name = item.Name?.trim();
+        if (name) {
+            names.add(name);
+        }
+    }
+    return Array.from(names).sort().join('\u0000');
+}
+
+function canonicalAppKey(snapshot: AppContextSnapshot): string {
+    const names = new Set<string>();
+    const appName = snapshot.App?.Name?.trim();
+    if (appName) {
+        names.add(appName);
+    }
+    for (const app of snapshot.NavigableApps ?? []) {
+        const name = app.Name?.trim();
+        if (name) {
+            names.add(name);
+        }
+    }
+    return Array.from(names).sort().join('\u0000');
+}
+
+function formatActiveTourKey(tour: ActiveTourContextSnapshot | null | undefined): string {
+    if (!tour) {
+        return '';
+    }
+    return `${tour.TourKey}\u0000${tour.Name}\u0000${tour.StepKey}\u0000${tour.StepTitle}\u0000${tour.StepIndex}\u0000${tour.StepCount}\u0000${tour.Mode}\u0000${tour.DirectorType}`;
+}
+
+function formatAvailableToursKey(tours: ReadonlyArray<AvailableTourSummary> | undefined): string {
+    if (!tours || tours.length === 0) {
+        return '';
+    }
+    return tours.map(t => `${t.TourKey}\u0000${t.Name}\u0000${t.EstimatedMinutes ?? ''}`).join('\n');
+}
+
+/**
+ * Computes the minimal {@link Partial} {@link AppContextSnapshot} delta between `previous` and `next`
+ * for live wire streaming via {@link FormatAppContextNote}.
+ *
+ * - Returns `next` when `previous` is `null` or `undefined`.
+ * - Returns `null` when nothing visible in {@link FormatAppContextNote} changed.
+ * - Suppresses unchanged static lists (`OtherNavItems` across intra-app tab switches, `NavigableApps`
+ *   across app switches within the same app catalog, and unchanged `Capabilities.Tools` / `Agents`)
+ *   so live screen updates stay ~150-300 chars instead of repeating a ~2,000-char manifest.
+ */
+export function DiffAppContextSnapshot(
+    previous: AppContextSnapshot | null | undefined,
+    next: AppContextSnapshot
+): Partial<AppContextSnapshot> | null {
+    if (!previous) {
+        return next;
+    }
+
+    const appChanged = (previous.App?.Name ?? '') !== (next.App?.Name ?? '');
+    const navChanged =
+        (previous.ActiveNavItem?.Name ?? '') !== (next.ActiveNavItem?.Name ?? '') ||
+        (previous.ActiveNavItem?.ResourceType ?? '') !== (next.ActiveNavItem?.ResourceType ?? '');
+    const locationChanged = appChanged || navChanged;
+
+    const prevViewLines = formatViewLines(previous.View);
+    const nextViewLines = formatViewLines(next.View);
+    const viewChanged = prevViewLines.join('\n') !== nextViewLines.join('\n');
+    const viewCleared = prevViewLines.length > 0 && nextViewLines.length === 0;
+
+    const prevCtxLines = previous.AdditionalContext ? formatAdditionalContext(previous.AdditionalContext) : [];
+    const nextCtxLines = next.AdditionalContext ? formatAdditionalContext(next.AdditionalContext) : [];
+    const ctxChanged = prevCtxLines.join('\n') !== nextCtxLines.join('\n');
+    const ctxCleared = prevCtxLines.length > 0 && nextCtxLines.length === 0;
+
+    const otherNavItemsChanged = appChanged
+        ? (next.OtherNavItems?.length ?? 0) > 0
+        : ((previous.OtherNavItems?.length ?? 0) === 0 && (next.OtherNavItems?.length ?? 0) > 0) ||
+          canonicalSectionKey(previous) !== canonicalSectionKey(next);
+
+    const navigableAppsChanged =
+        ((previous.NavigableApps?.length ?? 0) === 0 && (next.NavigableApps?.length ?? 0) > 0) ||
+        canonicalAppKey(previous) !== canonicalAppKey(next);
+
+    const prevToolSigs = (previous.Capabilities?.Tools ?? []).map(formatToolSignature);
+    const nextToolSigs = (next.Capabilities?.Tools ?? []).map(formatToolSignature);
+    const toolsChanged = prevToolSigs.join('\n') !== nextToolSigs.join('\n');
+    const toolsCleared = prevToolSigs.length > 0 && nextToolSigs.length === 0;
+
+    const prevAgentSigs = (previous.Capabilities?.Agents ?? []).map(formatAgentSignature);
+    const nextAgentSigs = (next.Capabilities?.Agents ?? []).map(formatAgentSignature);
+    const agentsChanged = prevAgentSigs.join('\n') !== nextAgentSigs.join('\n');
+    const agentsCleared = prevAgentSigs.length > 0 && nextAgentSigs.length === 0;
+
+    const prevTourKey = formatActiveTourKey(previous.ActiveTour);
+    const nextTourKey = formatActiveTourKey(next.ActiveTour);
+    const activeTourChanged = prevTourKey !== nextTourKey;
+    const activeTourCleared = prevTourKey.length > 0 && nextTourKey.length === 0;
+
+    const prevAvailableToursKey = formatAvailableToursKey(previous.AvailableTours);
+    const nextAvailableToursKey = formatAvailableToursKey(next.AvailableTours);
+    const availableToursChanged = prevAvailableToursKey !== nextAvailableToursKey;
+    const availableToursCleared = prevAvailableToursKey.length > 0 && nextAvailableToursKey.length === 0;
+
+    if (
+        !locationChanged &&
+        !viewChanged &&
+        !ctxChanged &&
+        !otherNavItemsChanged &&
+        !navigableAppsChanged &&
+        !toolsChanged &&
+        !agentsChanged &&
+        !activeTourChanged &&
+        !availableToursChanged
+    ) {
+        return null;
+    }
+
+    const delta: Partial<AppContextSnapshot> = {};
+    if (
+        locationChanged ||
+        viewCleared ||
+        ctxCleared ||
+        toolsCleared ||
+        agentsCleared ||
+        activeTourCleared ||
+        availableToursCleared
+    ) {
+        delta.App = next.App;
+        delta.ActiveNavItem = next.ActiveNavItem;
+    }
+    if (viewChanged && nextViewLines.length > 0) {
+        delta.View = next.View;
+    }
+    if (ctxChanged && nextCtxLines.length > 0) {
+        delta.AdditionalContext = next.AdditionalContext;
+    }
+    if (otherNavItemsChanged && next.OtherNavItems && next.OtherNavItems.length > 0) {
+        delta.OtherNavItems = next.OtherNavItems;
+    }
+    if (navigableAppsChanged && next.NavigableApps && next.NavigableApps.length > 0) {
+        delta.NavigableApps = next.NavigableApps;
+    }
+    if ((toolsChanged && nextToolSigs.length > 0) || (agentsChanged && nextAgentSigs.length > 0)) {
+        delta.Capabilities = {
+            ...(toolsChanged && next.Capabilities?.Tools ? { Tools: next.Capabilities.Tools } : {}),
+            ...(agentsChanged && next.Capabilities?.Agents ? { Agents: next.Capabilities.Agents } : {}),
+        };
+    }
+    if (activeTourChanged && next.ActiveTour) {
+        delta.ActiveTour = next.ActiveTour;
+    }
+    if (availableToursChanged && next.AvailableTours && next.AvailableTours.length > 0) {
+        delta.AvailableTours = next.AvailableTours;
+    }
+
+    return FormatAppContextNote(delta).length > 0 ? delta : null;
+}
+
 /**
  * Serialize an {@link AppContextSnapshot} (or a partial delta) to the text form sent to a realtime
  * model via `SendContextNote`. The model reads this as live background context — it is the co-agent's
@@ -276,18 +525,27 @@ export function FormatAppContextNote(snapshot: Partial<AppContextSnapshot>): str
     }
 
     // WHAT the user sees (structured View)
-    const view = snapshot.View;
-    if (view) {
-        if (view.VisibleEntities && view.VisibleEntities.length > 0) {
-            lines.push(`viewing: ${view.VisibleEntities.join(', ')}`);
+    lines.push(...formatViewLines(snapshot.View));
+
+    // ACTIVE GUIDED TOUR state (if a tour is running) and eligible tours at this location
+    if (snapshot.ActiveTour) {
+        const tour = snapshot.ActiveTour;
+        const stepNumber = tour.StepCount > 0
+            ? Math.min(Math.max(1, tour.StepIndex + 1), tour.StepCount)
+            : tour.StepIndex + 1;
+        lines.push(`User is on step ${stepNumber} of ${tour.StepCount} of the tour *${tour.Name}* (${tour.Mode})`);
+        if (tour.StepTitle || tour.StepKey) {
+            const stepDesc = tour.StepTitle
+                ? `${tour.StepTitle}${tour.StepKey ? ` (${tour.StepKey})` : ''}`
+                : tour.StepKey;
+            lines.push(`active tour step: ${stepDesc}, director: ${tour.DirectorType}`);
         }
-        if (view.Selection && view.Selection.RecordIDs && view.Selection.RecordIDs.length > 0) {
-            const ent = view.Selection.EntityName ? `${view.Selection.EntityName} ` : '';
-            lines.push(`selected: ${ent}${view.Selection.RecordIDs.length} record(s)`);
-        }
-        if (view.FreeText) {
-            lines.push(view.FreeText);
-        }
+    }
+    if (snapshot.AvailableTours && snapshot.AvailableTours.length > 0) {
+        const tourList = snapshot.AvailableTours
+            .map(t => `${t.Name} [${t.TourKey}]${t.EstimatedMinutes ? ` (~${t.EstimatedMinutes}m)` : ''}`)
+            .join(', ');
+        lines.push(`available tours (StartTour TourKey): ${tourList}`);
     }
 
     // The rich state the active surface published (counts, filters, selected items, available views/queries/etc.)
@@ -319,7 +577,7 @@ export function FormatAppContextNote(snapshot: Partial<AppContextSnapshot>): str
         if (caps.Agents && caps.Agents.length > 0) {
             lines.push('specialists you can delegate to (invoke-target-agent):');
             for (const a of caps.Agents) {
-                lines.push(`  - ${a.Name}${a.Description ? ` — ${a.Description}` : ''}`);
+                lines.push(`  - ${formatAgentSignature(a)}`);
             }
         }
     }

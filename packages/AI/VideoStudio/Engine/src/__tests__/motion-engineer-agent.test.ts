@@ -96,6 +96,7 @@ import type {
     VideoGenerationSpec,
 } from '@memberjunction/video-studio-core';
 import {
+    ApplySlottedBeatEditsWithoutLlm,
     FormatLintIssue,
     LoadVideoStudioMotionEngineerAgent,
     MAX_LINT_ATTEMPTS,
@@ -103,6 +104,7 @@ import {
     type MotionEngineerLintFixOutput,
     VideoStudioMotionEngineerAgent,
 } from '../agents/motion-engineer-agent.js';
+import { BuildRenderBundle } from '../render/bundle.js';
 import * as dataSnapshotModule from '../data/data-snapshot.js';
 import { FakeRenderDriver } from '../render/fake-render-driver.js';
 import { VideoRenderEngine } from '../render/video-render-engine.js';
@@ -1063,53 +1065,21 @@ describe('VideoStudioMotionEngineerAgent (VS-AGT-4)', () => {
         expect(promptFinalizations.every((f) => f.success === false)).toBe(true);
     });
 
-    it('restores dotted filenames (index.html) from payloadChangeRequest when PayloadManager drops dotted keys from newPayload', async () => {
-        const agent = new VideoStudioMotionEngineerAgent() as unknown as TestableMotionEngineerAgent;
-        const validSpec = makeSpec(['16:9']);
-        const authoredSource = structuredClone(validSpec.Output!.Source!);
-
-        // Simulate PayloadManager.applyAgentChangeRequest dropping dotted 'index.html' key on newPayload
-        const corruptedSpec = makeSpec(['16:9']);
-        corruptedSpec.Output!.Source!['16:9']!.Files = {} as Record<string, string>;
-
-        const outcome = await agent.validateSuccessNextStep(
-            { contextUser: MOCK_USER } as ExecuteAgentParams,
-            {
-                step: 'Success',
-                terminate: true,
-                newPayload: corruptedSpec,
-                payloadChangeRequest: {
-                    updateElements: {
-                        Output: {
-                            Source: authoredSource,
-                        },
-                    },
-                },
-            } as unknown as BaseAgentNextStep<VideoGenerationSpec>,
-            corruptedSpec,
-            {} as MJAIAgentRunEntityExtended,
-            {} as MJAIAgentRunStepEntityExtended,
-        );
-
-        expect(outcome.step).toBe('Success');
-        expect(outcome.newPayload?.Output?.Source?.['16:9']?.Files?.['index.html']).toBe(
-            authoredSource['16:9']!.Files['index.html'],
-        );
-    });
-
-    it('restores format keys stripped by real JSONValidator.CleanValidationSyntax on payloadChangeRequest and newPayload', async () => {
+    it('preserves dotted filenames (index.html) and aspect-ratio keys (16:9) through real JSONValidator.CleanValidationSyntax and PayloadManager.ApplyAgentChangeRequest without workarounds', async () => {
+        const { PayloadManager } = await import('@memberjunction/ai-agents');
         const agent = new VideoStudioMotionEngineerAgent() as unknown as TestableMotionEngineerAgent;
         const validSpec = makeSpec(['16:9']);
         const authoredHtml = validSpec.Output!.Source!['16:9']!.Files['index.html'];
 
-        // Run the raw change request through the real JSONValidator.CleanValidationSyntax
-        // (which strips ':9' from '16:9' -> '16')
+        const baseSpec = makeSpec(['16:9']);
+        baseSpec.Output!.Source = {};
+
         const rawChangeRequest = {
             newElements: {
                 Output: {
                     Source: {
                         '16:9': {
-                            Format: '16:9',
+                            Format: '16:9' as const,
                             EntryFile: 'index.html',
                             AssetKeys: [],
                             Files: {
@@ -1123,31 +1093,23 @@ describe('VideoStudioMotionEngineerAgent (VS-AGT-4)', () => {
         const cleanedChangeRequest = new JSONValidator().CleanValidationSyntax<typeof rawChangeRequest>(
             rawChangeRequest,
         );
-        expect(Object.keys(cleanedChangeRequest.newElements.Output.Source)).toEqual(['16']);
+        expect(Object.keys(cleanedChangeRequest.newElements.Output.Source)).toEqual(['16:9']);
 
-        // Simulate newPayload after BaseAgent.validateSuccessNextStep ran ApplyAgentChangeRequest
-        // on the cleaned change request (stripped format key '16' and corrupted dotted 'index.html' -> { index: {} })
-        const corruptedSpec = makeSpec(['16:9']);
-        corruptedSpec.Output!.Source = {
-            '16': {
-                Format: '16:9',
-                EntryFile: 'index.html',
-                AssetKeys: [],
-                Files: {
-                    index: {},
-                },
-            },
-        } as unknown as NonNullable<VideoGenerationSpec['Output']>['Source'];
+        const applied = new PayloadManager().ApplyAgentChangeRequest<VideoGenerationSpec>(
+            baseSpec,
+            cleanedChangeRequest,
+            { allowedPaths: ['Output.Source.*', 'StateList.*'] },
+        );
 
         const outcome = await agent.validateSuccessNextStep(
             { contextUser: MOCK_USER } as ExecuteAgentParams,
             {
                 step: 'Success',
                 terminate: true,
-                newPayload: corruptedSpec,
+                newPayload: applied.result,
                 payloadChangeRequest: cleanedChangeRequest,
             } as unknown as BaseAgentNextStep<VideoGenerationSpec>,
-            corruptedSpec,
+            applied.result,
             {} as MJAIAgentRunEntityExtended,
             {} as MJAIAgentRunStepEntityExtended,
         );
@@ -1155,6 +1117,215 @@ describe('VideoStudioMotionEngineerAgent (VS-AGT-4)', () => {
         expect(outcome.step).toBe('Success');
         expect(Object.keys(outcome.newPayload?.Output?.Source ?? {})).toEqual(['16:9']);
         expect(outcome.newPayload?.Output?.Source?.['16:9']?.Files?.['index.html']).toBe(authoredHtml);
+    });
+
+    it('recovers from GEOMETRY_MISMATCH thrown by driver.Check by running Lint Fix with exact expected root attributes', async () => {
+        const { VideoRenderError } = await import('../render/video-render-driver-base.js');
+        const agent = new VideoStudioMotionEngineerAgent() as unknown as TestableMotionEngineerAgent;
+
+        let checkCall = 0;
+        vi.spyOn(driver, 'Check').mockImplementation(async (req: CheckRequest): Promise<CheckResult> => {
+            checkCall += 1;
+            if (checkCall === 1) {
+                throw new VideoRenderError(
+                    'GEOMETRY_MISMATCH',
+                    'Entry HTML data-width (1280) does not match request Width (1920).',
+                );
+            }
+            const html = req.Bundle.Files.find((f) => f.Path === 'index.html')?.Content ?? '';
+            expect(html).toContain('data-composition-id="root"');
+            expect(html).toContain('data-width="2560"');
+            expect(html).toContain('data-height="1440"');
+            return { Passed: true, BlockRender: false, Issues: [] };
+        });
+
+        let capturedIssues = '';
+        const executePromptMock = vi.fn(async (promptParams: AIPromptParams) => {
+            capturedIssues = String((promptParams.data as Record<string, unknown>).issues ?? '');
+            return {
+                success: true,
+                result: {
+                    Files: [
+                        {
+                            Path: 'index.html',
+                            Content:
+                                '<!doctype html><html><body><div data-composition-id="root" data-width="2560" data-height="1440" data-fps="30" data-duration="5">fixed</div></body></html>',
+                        },
+                    ],
+                },
+                promptRun: { ID: 'prompt-run-geometry-fix' },
+            };
+        });
+        vi.spyOn(agent, 'CreatePromptRunner').mockReturnValue({
+            ExecutePrompt: executePromptMock,
+        } as unknown as AIPromptRunner);
+
+        const initialSpec = makeSpec(['16:9']);
+        initialSpec.Render = { Renderer: 'HyperFrames', RendererVersion: '0.1.0', Quality: 'high', Fps: 30, Seed: 1 };
+        initialSpec.Beats = [
+            { Key: 'intro', Role: 'Hook', Title: 'Intro', StartSeconds: 0, EndSeconds: 5, VisualIntent: 'Opening' },
+        ] as unknown as VideoGenerationSpec['Beats'];
+
+        const outcome = await agent.validateSuccessNextStep(
+            { contextUser: MOCK_USER } as ExecuteAgentParams,
+            {
+                step: 'Success',
+                terminate: true,
+                newPayload: initialSpec,
+                previousPayload: initialSpec,
+            },
+            initialSpec,
+            {} as MJAIAgentRunEntityExtended,
+            {} as MJAIAgentRunStepEntityExtended,
+        );
+
+        expect(outcome.step).toBe('Success');
+        expect(checkCall).toBe(2);
+        expect(executePromptMock).toHaveBeenCalledTimes(1);
+        expect(capturedIssues).toContain('[Layout] GEOMETRY_MISMATCH:');
+        expect(capturedIssues).toContain('data-composition-id="root" data-width="2560" data-height="1440" data-fps="30" data-duration="5"');
+        expect(outcome.newPayload?.Output?.Source?.['16:9']?.Files?.['index.html']).toContain('data-width="2560"');
+    });
+
+    it('uses unified VideoStudioSettings fallback for BuildCheckRequest and GEOMETRY_MISMATCH data-fps when Render.Quality and Render.Fps are unset (Finding 1279)', async () => {
+        const { VideoRenderError } = await import('../render/video-render-driver-base.js');
+        vi.spyOn(AIEngine, 'Instance', 'get').mockReturnValue({
+            Prompts: [
+                {
+                    ID: LINT_FIX_PROMPT_ID,
+                    Name: MOTION_ENGINEER_LINT_FIX_PROMPT_NAME,
+                },
+            ] as unknown as MJAIPromptEntityExtended[],
+            GetConfigurationParamsWithInheritance: (id: string) =>
+                id === 'cfg-draft-24'
+                    ? [
+                          { Name: 'VideoStudio.RenderQuality', Value: 'draft' },
+                          { Name: 'VideoStudio.Fps', Value: '24' },
+                      ]
+                    : [],
+        } as unknown as AIEngine);
+
+        const agent = new VideoStudioMotionEngineerAgent() as unknown as TestableMotionEngineerAgent;
+        let seenRequest: CheckRequest | undefined;
+        let checkCall = 0;
+        vi.spyOn(driver, 'Check').mockImplementation(async (req: CheckRequest): Promise<CheckResult> => {
+            checkCall += 1;
+            if (checkCall === 1) {
+                seenRequest = req;
+                throw new VideoRenderError(
+                    'GEOMETRY_MISMATCH',
+                    'Entry HTML dimensions mismatch.',
+                );
+            }
+            return { Passed: true, BlockRender: false, Issues: [] };
+        });
+
+        let capturedIssues = '';
+        vi.spyOn(agent, 'CreatePromptRunner').mockReturnValue({
+            ExecutePrompt: vi.fn(async (promptParams: AIPromptParams) => {
+                capturedIssues = String((promptParams.data as Record<string, unknown>).issues ?? '');
+                return {
+                    success: true,
+                    result: {
+                        Files: [
+                            {
+                                Path: 'index.html',
+                                Content: '<!doctype html><html><body><div data-composition-id="root" data-width="1280" data-height="720" data-fps="24" data-duration="5">ok</div></body></html>',
+                            },
+                        ],
+                    },
+                    promptRun: { ID: 'prompt-run-settings-fallback' },
+                };
+            }),
+        } as unknown as AIPromptRunner);
+
+        const initialSpec = makeSpec(['16:9']);
+        delete initialSpec.Render;
+        initialSpec.Beats = [
+            { Key: 'intro', Role: 'Hook', Title: 'Intro', StartSeconds: 0, EndSeconds: 5, VisualIntent: 'Opening' },
+        ] as unknown as VideoGenerationSpec['Beats'];
+
+        const outcome = await agent.validateSuccessNextStep(
+            { contextUser: MOCK_USER, configurationId: 'cfg-draft-24' } as ExecuteAgentParams,
+            {
+                step: 'Success',
+                terminate: true,
+                newPayload: initialSpec,
+                previousPayload: initialSpec,
+            },
+            initialSpec,
+            {} as MJAIAgentRunEntityExtended,
+            {} as MJAIAgentRunStepEntityExtended,
+        );
+
+        expect(outcome.step).toBe('Success');
+        expect(seenRequest?.Width).toBe(1280);
+        expect(seenRequest?.Height).toBe(720);
+        expect(capturedIssues).toContain('data-composition-id="root" data-width="1280" data-height="720" data-fps="24" data-duration="5"');
+    });
+
+    it('preserves {{slot:Key}} template tokens across a Motion Engineer pass so subsequent human edits hydrate cleanly at bundle time (F-1)', async () => {
+        const checkedBundles: CheckRequest[] = [];
+        vi.spyOn(driver, 'Check').mockImplementation(async (req: CheckRequest): Promise<CheckResult> => {
+            checkedBundles.push(req);
+            return { Passed: true, BlockRender: false, Issues: [] };
+        });
+
+        const agent = new VideoStudioMotionEngineerAgent() as unknown as TestableMotionEngineerAgent;
+        const spec = makeSpec(['16:9']);
+        spec.Output!.Source!['16:9']!.Files['beats/beat-1.html'] = '<h1>{{slot:headline}}</h1>';
+        spec.MediaExtensions = {
+            SlottedModulesById: {
+                'mod-1': {
+                    ModuleID: 'mod-1',
+                    BeatKey: 'beat-1',
+                    Name: 'Hero Title',
+                    EntryFile: 'beats/beat-1.html',
+                    SlotSchema: [{ Key: 'headline', Label: 'Headline', Type: 'text', Required: true }],
+                    SlotValues: { headline: 'Initial' },
+                },
+            },
+        };
+
+        const outcome = await agent.validateSuccessNextStep(
+            { contextUser: MOCK_USER } as ExecuteAgentParams,
+            {
+                step: 'Success',
+                terminate: true,
+                newPayload: spec,
+                previousPayload: spec,
+            },
+            spec,
+            {} as MJAIAgentRunEntityExtended,
+            {} as MJAIAgentRunStepEntityExtended,
+        );
+
+        expect(outcome.step).toBe('Success');
+        // During the Motion Engineer lint check, the bundle received the hydrated 'Initial' value
+        expect(checkedBundles).toHaveLength(1);
+        expect(checkedBundles[0].Bundle.Files.find((f) => f.Path === 'beats/beat-1.html')?.Content).toBe('<h1>Initial</h1>');
+
+        // Output.Source on the post-Motion-Engineer spec retains {{slot:headline}} untouched!
+        const postMotionSpec = outcome.newPayload as VideoGenerationSpec;
+        expect(postMotionSpec.Output!.Source!['16:9']!.Files['beats/beat-1.html']).toBe('<h1>{{slot:headline}}</h1>');
+
+        // First human edit after Motion Engineer pass => BuildRenderBundle produces 'Second'
+        const afterEdit1 = ApplySlottedBeatEditsWithoutLlm(postMotionSpec, [
+            { BeatKey: 'beat-1', SlotValues: { headline: 'Second' } },
+        ]);
+        expect(afterEdit1.LlmCalls).toBe(0);
+        expect(afterEdit1.EditResult.Valid).toBe(true);
+        const bundleAfterEdit1 = await BuildRenderBundle(afterEdit1.Spec, '16:9', { ContextUser: MOCK_USER });
+        expect(bundleAfterEdit1.Files.find((f) => f.Path === 'beats/beat-1.html')?.Content).toBe('<h1>Second</h1>');
+
+        // Second successive human edit => BuildRenderBundle produces 'Third'
+        const afterEdit2 = ApplySlottedBeatEditsWithoutLlm(afterEdit1.Spec, [
+            { BeatKey: 'beat-1', SlotValues: { headline: 'Third' } },
+        ]);
+        expect(afterEdit2.LlmCalls).toBe(0);
+        expect(afterEdit2.EditResult.Valid).toBe(true);
+        const bundleAfterEdit2 = await BuildRenderBundle(afterEdit2.Spec, '16:9', { ContextUser: MOCK_USER });
+        expect(bundleAfterEdit2.Files.find((f) => f.Path === 'beats/beat-1.html')?.Content).toBe('<h1>Third</h1>');
     });
 });
 

@@ -1,0 +1,203 @@
+{
+  "TestId": "D6A19751-4E9E-447D-938D-14D3C461F578",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "144b188a",
+  "RecordedAt": "2026-12-26T23:18:13.963Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "Dismiss the Welcome to MemberJunction tour modal by clicking 'Not now'.",
+      "UrlBefore": "http://localhost:4200/app/ai/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Overview"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I am in the AI app Overview. I will click 'More navigation items' (More 6) in the top bar to find the MCP section.",
+      "UrlBefore": "http://localhost:4200/app/ai/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 619,
+            "YMin": 13,
+            "XMax": 737,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Overview"
+      }
+    },
+    {
+      "Instruction": "The 'More 6' navigation dropdown is open and shows the 'MCP' link at index 10. I will click it to open the MCP section.",
+      "UrlBefore": "http://localhost:4200/app/ai/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "MCP",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 573,
+            "YMin": 136,
+            "XMax": 771,
+            "YMax": 174
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/MCP"
+      }
+    },
+    {
+      "Instruction": "The MCP Dashboard has finished loading and is on the Servers tab showing the 'No MCP servers configured' empty state, which satisfies checkpoint 'server-card-expand'. Now I will click 'Add Server' (in",
+      "UrlBefore": "http://localhost:4200/app/ai/MCP",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add Server",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-mcp-resource[1]/mj-mcp-dashboard[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1135,
+            "YMin": 89,
+            "XMax": 1256,
+            "YMax": 123
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/MCP"
+      },
+      "CheckpointsSeen": [
+        "server-card-expand"
+      ]
+    },
+    {
+      "Instruction": "The Add MCP Server dialog is open with 'Transport Type' currently set to 'Streamable HTTP', showing the 'Server URL' field. I will change 'Transport Type' (index 24) to 'Standard I/O' to confirm the f",
+      "UrlBefore": "http://localhost:4200/app/ai/MCP",
+      "Action": {
+        "Method": "select",
+        "Text": "Standard I/O",
+        "Target": {
+          "Role": "combobox",
+          "Name": "Streamable HTTP\nServer-Sent Events\nStandard I/O\nWebSocket",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-mcp-resource[1]/mj-mcp-dashboard[1]/div[1]/div[1]/div[2]/div[3]/select[1]",
+          "BoundingBox": {
+            "XMin": 360,
+            "YMin": 339,
+            "XMax": 920,
+            "YMax": 377
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/MCP"
+      }
+    },
+    {
+      "Instruction": "The previous feedback asked me to change the 'Transport Type' dropdown from 'Standard I/O' to an HTTP-based transport (e.g., Streamable HTTP) and verify that the 'Command' field changes to a 'Server U",
+      "UrlBefore": "http://localhost:4200/app/ai/MCP",
+      "Action": {
+        "Method": "select",
+        "Text": "Streamable HTTP",
+        "Target": {
+          "Role": "combobox",
+          "Name": "Streamable HTTP\nServer-Sent Events\nStandard I/O\nWebSocket",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-mcp-resource[1]/mj-mcp-dashboard[1]/div[1]/div[1]/div[2]/div[3]/select[1]",
+          "BoundingBox": {
+            "XMin": 360,
+            "YMin": 339,
+            "XMax": 920,
+            "YMax": 377
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/MCP"
+      }
+    },
+    {
+      "Instruction": "The previous action successfully switched Transport Type back to 'Streamable HTTP' showing the 'Server URL' field. Following the feedback, I will select 'Standard I/O' on the Transport Type dropdown (",
+      "UrlBefore": "http://localhost:4200/app/ai/MCP",
+      "Action": {
+        "Method": "select",
+        "Text": "Standard I/O",
+        "Target": {
+          "Role": "combobox",
+          "Name": "Streamable HTTP\nServer-Sent Events\nStandard I/O\nWebSocket",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-mcp-resource[1]/mj-mcp-dashboard[1]/div[1]/div[1]/div[2]/div[3]/select[1]",
+          "BoundingBox": {
+            "XMin": 360,
+            "YMin": 339,
+            "XMax": 920,
+            "YMax": 377
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/MCP"
+      },
+      "CheckpointsSeen": [
+        "add-server-transport"
+      ]
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/ai/MCP",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

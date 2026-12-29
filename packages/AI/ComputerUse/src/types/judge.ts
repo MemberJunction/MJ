@@ -36,6 +36,12 @@ export class JudgeContext {
     public CurrentScreenshotHash: string = '';
     /** Recent screenshots as base64 PNGs (bounded by ScreenshotHistoryDepth) */
     public ScreenshotHistory: string[] = [];
+    /**
+     * When true, the judge prompt gets the history frames as images, not only the
+     * current frame. A replay sets this for its end-state judge call, which is the
+     * only chance to see states that were on screen in the middle of the run.
+     */
+    public IncludeScreenshotHistory: boolean = false;
     /** History of all steps executed so far */
     public StepHistory: StepRecord[] = [];
     /** Current step number (1-indexed) */
@@ -188,6 +194,10 @@ export class StepRecord {
      * any — telemetry, and the trigger for a scoped judge call this step.
      */
     public CheckpointReached?: string;
+    /** The one tour checkpoint this step's judge call asked about; undefined when the call covered all pending criteria. */
+    public JudgedCheckpoint?: string;
+    /** Names of the tour checkpoints whose visual criteria the judge confirmed on this step. */
+    public CheckpointsConfirmed?: string[];
     /** Total duration of this step in milliseconds */
     public DurationMs: number = 0;
     /** Error that occurred during this step (if applicable) */
@@ -214,12 +224,18 @@ export class StepRecord {
  /** Browser diagnostics captured during this step (console errors, failed requests, crashes). */
     public Diagnostics: BrowserDiagnosticEvent[] = [];
     /**
-     * Interactive elements the extractor found this step when element grounding
-     * is on — role/name/selector/bbox for each. Empty when grounding is
-     * off. The raw material that makes ClickElement/TypeIntoElement traces
-     * replayable and self-healable.
+     * Pre-action elements observed by the controller or replay engine. Resolve
+     * action indices and click coordinates against this snapshot only, since
+     * an action can remove an element or change the meaning of its index.
+     * Empty when element grounding is off.
      */
     public InteractiveElements: InteractiveElement[] = [];
+    /**
+     * Elements observed after this step's actions for checkpoints, goal
+     * postconditions and DOM assertions. Fall back to {@link InteractiveElements}
+     * only when no refresh was captured. An empty array is a valid end state.
+     */
+    public PostActionInteractiveElements?: InteractiveElement[];
     /**
      * Set when a multi-action batch stopped before running every requested action
      * — e.g. "executed 3/5 actions, stopped: url-changed". Surfaced to the

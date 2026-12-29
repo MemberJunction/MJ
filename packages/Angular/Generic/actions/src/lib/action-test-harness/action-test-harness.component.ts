@@ -19,6 +19,67 @@ export interface ActionResult {
     ResultData?: unknown;
 }
 
+/** One output parameter as RunAction returns it in ResultData. */
+interface ResultDataParam {
+    Name: string;
+    Value?: unknown;
+}
+
+function isResultDataParam(value: unknown): value is ResultDataParam {
+    return typeof value === 'object' && value !== null && typeof (value as { Name?: unknown }).Name === 'string';
+}
+
+/** ResultData parsed when it is a JSON string; anything else is returned unchanged, and unparseable text as null. */
+function parseResultData(data: unknown): unknown {
+    if (typeof data !== 'string') return data;
+    try {
+        return JSON.parse(data);
+    } catch {
+        return null;
+    }
+}
+
+/** Exact name first, then the name without regard to case. */
+function findByName(params: ResultDataParam[], paramName: string): ResultDataParam | undefined {
+    const lower = paramName.toLowerCase();
+    return params.find(p => p.Name === paramName) ?? params.find(p => p.Name.toLowerCase() === lower);
+}
+
+function hasOwn(record: object, key: string): boolean {
+    return Object.prototype.hasOwnProperty.call(record, key);
+}
+
+/** The record's own key for the name: exact first, then without regard to case. Never an inherited property. */
+function findOwnKey(record: Record<string, unknown>, paramName: string): string | undefined {
+    if (hasOwn(record, paramName)) return paramName;
+    const lower = paramName.toLowerCase();
+    return Object.keys(record).find(k => k.toLowerCase() === lower);
+}
+
+/**
+ * Finds an output parameter's value in parsed ResultData. Undefined when it is not there. Shapes, in order:
+ * - an array of params;
+ * - an object keyed only by index (0, 1, ...): RunAction's list of params after CopyScalarsAndArrays;
+ * - a chat-receipt result, { ChatReceipt, Params: [...] };
+ * - a name-keyed object, { ParamName: value }, whose values may themselves carry a Name field.
+ */
+function findOutputParamValue(data: unknown, paramName: string): unknown {
+    if (Array.isArray(data)) return data.every(isResultDataParam) ? findByName(data, paramName)?.Value : undefined;
+    if (typeof data !== 'object' || data === null) return undefined;
+    const record = data as Record<string, unknown>;
+    const keys = Object.keys(record);
+    if (keys.length > 0 && keys.every(k => /^\d+$/.test(k))) {
+        const entries = Object.values(record);
+        if (entries.every(isResultDataParam)) return findByName(entries, paramName)?.Value;
+    }
+    const wrapped = record['Params'];
+    if (hasOwn(record, 'ChatReceipt') && Array.isArray(wrapped) && wrapped.every(isResultDataParam)) {
+        return findByName(wrapped, paramName)?.Value;
+    }
+    const key = findOwnKey(record, paramName);
+    return key === undefined ? undefined : record[key];
+}
+
 @Component({
   standalone: false,
     selector: 'mj-action-test-harness',
@@ -471,10 +532,29 @@ export class ActionTestHarnessComponent extends BaseAngularComponent implements 
         return this._actionParams.filter(p => p.Type === 'Output' || p.Type === 'Both');
     }
 
+    /**
+     * The value an output parameter came back with, for the Formatted View. RunAction sends ResultData as a JSON
+     * string; the output params in it are a list of {Name, Value, Type} (an object keyed by index once the server's
+     * CopyScalarsAndArrays has copied it), or that list under Params when the action returns a chat receipt. A
+     * name-keyed object is read too. ResultData itself is left as received for Raw JSON, Copy and ExecutionComplete.
+     */
     public GetOutputParamValue(paramName: string): string {
         if (!this.ExecutionResult?.ResultData) return 'null';
-        const data = this.ExecutionResult.ResultData as Record<string, unknown>;
-        return this.FormatResultData(data[paramName]);
+        return this.FormatResultData(findOutputParamValue(this.getParsedResultData(), paramName));
+    }
+
+    // The template calls GetOutputParamValue once per output param on every change detection, so the parse of
+    // ResultData is kept until ResultData itself changes.
+    private parsedResultDataSource: unknown = undefined;
+    private parsedResultData: unknown = undefined;
+
+    private getParsedResultData(): unknown {
+        const raw = this.ExecutionResult?.ResultData;
+        if (raw !== this.parsedResultDataSource) {
+            this.parsedResultDataSource = raw;
+            this.parsedResultData = parseResultData(raw);
+        }
+        return this.parsedResultData;
     }
 
     public FormatResultData(data: unknown): string {

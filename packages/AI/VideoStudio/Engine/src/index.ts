@@ -6,7 +6,9 @@ export const PACKAGE_NAME = '@memberjunction/video-studio' as const;
 export * from './storage.js';
 export * from './narration/narration-timeline.js';
 export * from './narration/captions.js';
+export * from './narration/narration-stem-cache.js';
 export * from './narration/narration-pipeline.js';
+export * from './narration/pronunciation.js';
 export * from './data/data-snapshot.js';
 export * from './validate-spec-async.js';
 export * from './settings.js';
@@ -32,9 +34,12 @@ export {
     DEFAULT_RENDER_STARTUP_TIMEOUT_MS,
     DEFAULT_RENDER_TIMEOUT_MS,
     DEFAULT_VIDEO_RENDER_DRIVER,
+    BuildDefaultAudioSettings,
+    ReadAudioSettings,
     ReadVideoRenderSettings,
     ReadVideoStudioOutputSettings,
     VIDEO_STUDIO_INLINE_MAX_BYTES,
+    type VideoRenderAudioSettings,
     type VideoRenderDockerSettings,
     type VideoRenderLocalSettings,
     type VideoRenderRemoteSettings,
@@ -107,12 +112,15 @@ export {
 
 export {
     BuildCheckRequest,
+    BuildRenderAudioMix,
     BuildRenderBundle,
     CheckProductionRules,
+    FormatRootCompositionAttributes,
     FrameSizeFor,
     MAX_STILL_POINTS,
     ReadAssetBytes,
     ResolveDeliverableFormats,
+    ResolveRenderParameters,
     SanitizeStageKey,
     StillPointsFor,
     type BuildRenderBundleContext,
@@ -124,8 +132,11 @@ export {
 } from './agents/pre-production-agent.js';
 
 export {
+    CollectRenderedAudioIssues,
     FormatCheckIssue,
     LoadVideoStudioRenderAgent,
+    SpecExpectsAudio,
+    SummarizeRenderedAudio,
     NO_STORAGE_ACCOUNT_ERROR_MESSAGE,
     VideoStudioRenderAgent,
 } from './agents/render-agent.js';
@@ -136,12 +147,14 @@ export {
 } from './agents/video-studio-agent-base.js';
 
 export {
+    ApplySlottedBeatEditsWithoutLlm,
     FormatLintIssue,
     LoadVideoStudioMotionEngineerAgent,
     MAX_LINT_ATTEMPTS,
     MOTION_ENGINEER_LINT_FIX_PROMPT_NAME,
     VideoStudioMotionEngineerAgent,
     type MotionEngineerLintFixOutput,
+    type SlottedBeatEditWithoutLlmResult,
 } from './agents/motion-engineer-agent.js';
 
 export {
@@ -191,6 +204,9 @@ export {
 export * from './generation/generation-policy.js';
 export * from './generation/generation-screen.js';
 export * from './generation/generate-assets.js';
+export * from './image/image-production-engine.js';
+export * from './media/media-restricted-data.js';
+export * from './media/media-tool-runtime-host.js';
 
 export {
     DEFAULT_SETUP_HEALTH_RENDER_TIMEOUT_MS,
