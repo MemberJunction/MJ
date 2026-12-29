@@ -7,7 +7,7 @@
       "Comments": "Global default MJ Flow workflow invoked by EvaluateSampledAgentRunsDriver for nightly sampled agent rubric evaluations and regression drift triage. Accepts an MJ: AI Agents UUID or Agent Name (case-insensitive) resolving to an Active Flow agent. Set to 'disabled', 'none', or 'off' to opt out cleanly. Deployments wanting custom regression thresholds, AI root-cause diff prompts, or #ai-ops Slack/Task alerts can clone or customize this Flow in Workflow Studio and update this setting."
     },
     "primaryKey": {
-      "ID": "a1ec6444-ffb5-4591-be85-8f5cc257ae2d"
+      "ID": "A1EC6444-FFB5-4591-BE85-8F5CC257AE2D"
     }
   }
 ]

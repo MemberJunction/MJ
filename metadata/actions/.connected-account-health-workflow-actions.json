@@ -11,23 +11,166 @@
     },
     "relatedEntities": {
       "MJ: Action Params": [
-        { "fields": { "ActionID": "@parent:ID", "Name": "ExpiryWindowHours", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "72", "Description": "Look-ahead horizon in hours for expiring OAuth accounts." }, "primaryKey": { "ID": "96b052bc-019c-4750-aee3-ced0276db03b" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "BoundOnly", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "When true, restricts scanning to accounts with active MJ: User Connected Account Bindings." }, "primaryKey": { "ID": "3a32eafe-e3c2-4ee5-9738-23187d3b5fe7" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "When true, suppresses silent OAuth refreshes and owner reconnect nudges." }, "primaryKey": { "ID": "140b9d6f-dad8-461d-949a-3c14c28f0b6c" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "RefreshedCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Number of expiring accounts silently refreshed." }, "primaryKey": { "ID": "2a4486c3-daca-4667-bae2-d0f0007b62b0" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "NudgedOwnerCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Distinct account owners nudged for reconnect remediation." }, "primaryKey": { "ID": "f53710d2-1e8e-45f1-8aa4-986cbe77b5ed" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "PausedBindingCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Number of dependent bindings paused after grace period." }, "primaryKey": { "ID": "38035b83-e24e-449a-aa5e-0593a8c3a1d5" } }
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiryWindowHours",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "72",
+            "Description": "Look-ahead horizon in hours for expiring OAuth accounts."
+          },
+          "primaryKey": {
+            "ID": "96B052BC-019C-4750-AEE3-CED0276DB03B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BoundOnly",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "When true, restricts scanning to accounts with active MJ: User Connected Account Bindings."
+          },
+          "primaryKey": {
+            "ID": "3A32EAFE-E3C2-4EE5-9738-23187D3B5FE7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "When true, suppresses silent OAuth refreshes and owner reconnect nudges."
+          },
+          "primaryKey": {
+            "ID": "140B9D6F-DAD8-461D-949A-3C14C28F0B6C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RefreshedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Number of expiring accounts silently refreshed."
+          },
+          "primaryKey": {
+            "ID": "2A4486C3-DACA-4667-BAE2-D0F0007B62B0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NudgedOwnerCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Distinct account owners nudged for reconnect remediation."
+          },
+          "primaryKey": {
+            "ID": "F53710D2-1E8E-45F1-8AA4-986CBE77B5ED"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PausedBindingCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Number of dependent bindings paused after grace period."
+          },
+          "primaryKey": {
+            "ID": "38035B83-E24E-449A-AA5E-0593A8C3A1D5"
+          }
+        }
       ],
       "MJ: Action Result Codes": [
-        { "fields": { "ActionID": "@parent:ID", "ResultCode": "SUCCESS", "IsSuccess": true, "Description": "Connected account health check workflow completed." }, "primaryKey": { "ID": "47c507f8-bfb0-4b5f-a29c-2faac1ed46c2" } },
-        { "fields": { "ActionID": "@parent:ID", "ResultCode": "DISABLED_BY_SETTING", "IsSuccess": true, "Description": "Workflow explicitly disabled via Auth.ConnectedAccountHealthWorkflow." }, "primaryKey": { "ID": "ca40fa68-228e-41f4-8507-12de742f9377" } },
-        { "fields": { "ActionID": "@parent:ID", "ResultCode": "MISCONFIGURED_WORKFLOW", "IsSuccess": false, "Description": "Configured workflow is missing, inactive, or not a Flow agent." }, "primaryKey": { "ID": "78fcb4a1-d6f3-408e-9cc1-1e68d3c148e1" } },
-        { "fields": { "ActionID": "@parent:ID", "ResultCode": "WORKFLOW_BLOCKED", "IsSuccess": false, "Description": "Workflow halted on a blocked stage." }, "primaryKey": { "ID": "79ae4cc6-ea11-40df-85c3-1b72aebbe99e" } },
-        { "fields": { "ActionID": "@parent:ID", "ResultCode": "WORKFLOW_INCOMPLETE", "IsSuccess": false, "Description": "Canonical workflow ended without finalizing." }, "primaryKey": { "ID": "bc68b74f-dd6d-4b05-9948-c7e0e0304e2c" } },
-        { "fields": { "ActionID": "@parent:ID", "ResultCode": "PARTIAL_FAILURE", "IsSuccess": false, "Description": "Owner remediation reported a partial failure." }, "primaryKey": { "ID": "2451c2ed-b130-4b40-b448-aa5de12f2026" } }
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Connected account health check workflow completed."
+          },
+          "primaryKey": {
+            "ID": "47C507F8-BFB0-4B5F-A29C-2FAAC1ED46C2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "DISABLED_BY_SETTING",
+            "IsSuccess": true,
+            "Description": "Workflow explicitly disabled via Auth.ConnectedAccountHealthWorkflow."
+          },
+          "primaryKey": {
+            "ID": "CA40FA68-228E-41F4-8507-12DE742F9377"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISCONFIGURED_WORKFLOW",
+            "IsSuccess": false,
+            "Description": "Configured workflow is missing, inactive, or not a Flow agent."
+          },
+          "primaryKey": {
+            "ID": "78FCB4A1-D6F3-408E-9CC1-1E68D3C148E1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "WORKFLOW_BLOCKED",
+            "IsSuccess": false,
+            "Description": "Workflow halted on a blocked stage."
+          },
+          "primaryKey": {
+            "ID": "79AE4CC6-EA11-40DF-85C3-1B72AEBBE99E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "WORKFLOW_INCOMPLETE",
+            "IsSuccess": false,
+            "Description": "Canonical workflow ended without finalizing."
+          },
+          "primaryKey": {
+            "ID": "BC68B74F-DD6D-4B05-9948-C7E0E0304E2C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PARTIAL_FAILURE",
+            "IsSuccess": false,
+            "Description": "Owner remediation reported a partial failure."
+          },
+          "primaryKey": {
+            "ID": "2451C2ED-B130-4B40-B448-AA5DE12F2026"
+          }
+        }
       ]
     },
-    "primaryKey": { "ID": "6fa81ab2-9557-48db-bf89-1c74bcb07003" }
+    "primaryKey": {
+      "ID": "6FA81AB2-9557-48DB-BF89-1C74BCB07003"
+    }
   },
   {
     "fields": {
@@ -41,17 +184,125 @@
     },
     "relatedEntities": {
       "MJ: Action Params": [
-        { "fields": { "ActionID": "@parent:ID", "Name": "ExpiryWindowHours", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "72", "Description": "Expiry horizon in hours." }, "primaryKey": { "ID": "d64b1009-744a-4c30-b0df-47cd0629bec1" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "BoundOnly", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Only consider accounts with active bindings." }, "primaryKey": { "ID": "f7c85f5b-dc37-4f05-9481-f358e41b8125" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "ScanCompleted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when scan completed." }, "primaryKey": { "ID": "499be3f5-ad94-4a87-a8fa-4cee74411792" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "ScanBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when scan halted on a hard block." }, "primaryKey": { "ID": "51e881e4-5254-4817-a55b-7effa9aaf58e" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "ScannedAccountCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Total non-disconnected accounts inspected." }, "primaryKey": { "ID": "67f259a8-f56a-43bb-b237-778ef66ef496" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "RefreshableCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Accounts eligible for silent OAuth refresh." }, "primaryKey": { "ID": "4ec70dd5-eb4a-4ecc-9b7e-96d22c71ad42" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "UnresolvedAccountCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Accounts in Error or Revoked state requiring owner remediation." }, "primaryKey": { "ID": "04a2514f-54cf-4083-88a6-deb4acc566d8" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "BoundAccountCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Flagged accounts bound to active workflows or agents." }, "primaryKey": { "ID": "2cf807be-7c87-42c8-8590-f9a72bf555be" } }
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiryWindowHours",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "72",
+            "Description": "Expiry horizon in hours."
+          },
+          "primaryKey": {
+            "ID": "D64B1009-744A-4C30-B0DF-47CD0629BEC1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BoundOnly",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "Only consider accounts with active bindings."
+          },
+          "primaryKey": {
+            "ID": "F7C85F5B-DC37-4F05-9481-F358E41B8125"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ScanCompleted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when scan completed."
+          },
+          "primaryKey": {
+            "ID": "499BE3F5-AD94-4A87-A8FA-4CEE74411792"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ScanBlocked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when scan halted on a hard block."
+          },
+          "primaryKey": {
+            "ID": "51E881E4-5254-4817-A55B-7EFFA9AAF58E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ScannedAccountCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Total non-disconnected accounts inspected."
+          },
+          "primaryKey": {
+            "ID": "67F259A8-F56A-43BB-B237-778EF66EF496"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RefreshableCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Accounts eligible for silent OAuth refresh."
+          },
+          "primaryKey": {
+            "ID": "4EC70DD5-EB4A-4ECC-9B7E-96D22C71AD42"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UnresolvedAccountCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Accounts in Error or Revoked state requiring owner remediation."
+          },
+          "primaryKey": {
+            "ID": "04A2514F-54CF-4083-88A6-DEB4ACC566D8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BoundAccountCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Flagged accounts bound to active workflows or agents."
+          },
+          "primaryKey": {
+            "ID": "2CF807BE-7C87-42C8-8590-F9A72BF555BE"
+          }
+        }
       ]
     },
-    "primaryKey": { "ID": "7d8a52dc-2340-41e9-a0fb-91cbba47dce4" }
+    "primaryKey": {
+      "ID": "7D8A52DC-2340-41E9-A0FB-91CBBA47DCE4"
+    }
   },
   {
     "fields": {
@@ -65,18 +316,141 @@
     },
     "relatedEntities": {
       "MJ: Action Params": [
-        { "fields": { "ActionID": "@parent:ID", "Name": "ExpiryWindowHours", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "72", "Description": "Expiry horizon in hours." }, "primaryKey": { "ID": "4155e250-b7c4-4bd1-8aaa-553a793153cb" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "BoundOnly", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Only consider bound accounts." }, "primaryKey": { "ID": "768b33a7-8844-49cd-be35-4fc278b9905c" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "UnresolvedAccountCount", "Type": "Both", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0", "Description": "Unresolved account count incremented by any failed silent refreshes." }, "primaryKey": { "ID": "b3523f35-edfe-45d1-abf8-f8c5e2534fb6" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Suppresses OAuth token refresh calls when true." }, "primaryKey": { "ID": "3d12f73d-a4fe-4f34-8a1f-ee425fb440a8" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "RefreshCompleted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when refresh pass finished." }, "primaryKey": { "ID": "ab390128-11f1-4cfa-8f0d-0c02bf20fe56" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "RefreshBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when refresh halted on a hard block." }, "primaryKey": { "ID": "29b15b40-fb35-409d-84b5-5c18e495f6a5" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "RefreshPartialFailure", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when one or more accounts failed silent refresh." }, "primaryKey": { "ID": "f68e1739-94df-4fff-b0d3-c161b97d7263" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "RefreshedCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Refreshed account count." }, "primaryKey": { "ID": "6bfd566b-6d24-4ca8-805f-852291c6f4c0" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "FailedRefreshCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Failed silent refresh count." }, "primaryKey": { "ID": "eadf41c9-840b-4db7-acbf-b316f252f132" } }
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiryWindowHours",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "72",
+            "Description": "Expiry horizon in hours."
+          },
+          "primaryKey": {
+            "ID": "4155E250-B7C4-4BD1-8AAA-553A793153CB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BoundOnly",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "Only consider bound accounts."
+          },
+          "primaryKey": {
+            "ID": "768B33A7-8844-49CD-BE35-4FC278B9905C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UnresolvedAccountCount",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Unresolved account count incremented by any failed silent refreshes."
+          },
+          "primaryKey": {
+            "ID": "B3523F35-EDFE-45D1-ABF8-F8C5E2534FB6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "Suppresses OAuth token refresh calls when true."
+          },
+          "primaryKey": {
+            "ID": "3D12F73D-A4FE-4F34-8A1F-EE425FB440A8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RefreshCompleted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when refresh pass finished."
+          },
+          "primaryKey": {
+            "ID": "AB390128-11F1-4CFA-8F0D-0C02BF20FE56"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RefreshBlocked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when refresh halted on a hard block."
+          },
+          "primaryKey": {
+            "ID": "29B15B40-FB35-409D-84B5-5C18E495F6A5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RefreshPartialFailure",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when one or more accounts failed silent refresh."
+          },
+          "primaryKey": {
+            "ID": "F68E1739-94DF-4FFF-B0D3-C161B97D7263"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RefreshedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Refreshed account count."
+          },
+          "primaryKey": {
+            "ID": "6BFD566B-6D24-4CA8-805F-852291C6F4C0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FailedRefreshCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Failed silent refresh count."
+          },
+          "primaryKey": {
+            "ID": "EADF41C9-840B-4DB7-ACBF-B316F252F132"
+          }
+        }
       ]
     },
-    "primaryKey": { "ID": "95ed16ed-8daa-4472-89cc-ceb9028f36db" }
+    "primaryKey": {
+      "ID": "95ED16ED-8DAA-4472-89CC-CEB9028F36DB"
+    }
   },
   {
     "fields": {
@@ -90,18 +464,141 @@
     },
     "relatedEntities": {
       "MJ: Action Params": [
-        { "fields": { "ActionID": "@parent:ID", "Name": "ExpiryWindowHours", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "72", "Description": "Expiry horizon in hours." }, "primaryKey": { "ID": "7851fe5a-fa7a-4075-a7ef-cdb9180562af" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "BoundOnly", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Only consider bound accounts." }, "primaryKey": { "ID": "e27833f6-4efd-47f4-84f2-f3cadcc1ceea" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "UnresolvedAccountCount", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0", "Description": "Unresolved account count awaiting owner reconnect." }, "primaryKey": { "ID": "3fee4f02-cba7-42ab-98dd-86ea37f5a1d9" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Suppresses owner notifications when true." }, "primaryKey": { "ID": "5ce83854-b7de-422d-aec2-a9a767c5cbfc" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "RemediationCompleted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when remediation step finished." }, "primaryKey": { "ID": "0e12069d-41cb-41b8-a4a5-af9614eed6ad" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "RemediationBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when remediation halted on a hard block." }, "primaryKey": { "ID": "796cb075-210b-4c28-a4a7-fb90327e2d94" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "RemediationPartialFailure", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True on non-blocking dispatch errors." }, "primaryKey": { "ID": "9d6f8798-bd16-4d08-acf3-946d6b268993" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "NudgedOwnerCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Distinct owner count nudged." }, "primaryKey": { "ID": "7f117c6d-3d27-4e6a-a263-a6669ee0f17d" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "PausedBindingCount", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Count of paused dependent bindings." }, "primaryKey": { "ID": "6d66f656-842a-421a-a1eb-4660a8806baa" } }
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExpiryWindowHours",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "72",
+            "Description": "Expiry horizon in hours."
+          },
+          "primaryKey": {
+            "ID": "7851FE5A-FA7A-4075-A7EF-CDB9180562AF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BoundOnly",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "Only consider bound accounts."
+          },
+          "primaryKey": {
+            "ID": "E27833F6-4EFD-47F4-84F2-F3CADCC1CEEA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UnresolvedAccountCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Unresolved account count awaiting owner reconnect."
+          },
+          "primaryKey": {
+            "ID": "3FEE4F02-CBA7-42AB-98DD-86EA37F5A1D9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "Suppresses owner notifications when true."
+          },
+          "primaryKey": {
+            "ID": "5CE83854-B7DE-422D-AEC2-A9A767C5CBFC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RemediationCompleted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when remediation step finished."
+          },
+          "primaryKey": {
+            "ID": "0E12069D-41CB-41B8-A4A5-AF9614EED6AD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RemediationBlocked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when remediation halted on a hard block."
+          },
+          "primaryKey": {
+            "ID": "796CB075-210B-4C28-A4A7-FB90327E2D94"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RemediationPartialFailure",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True on non-blocking dispatch errors."
+          },
+          "primaryKey": {
+            "ID": "9D6F8798-BD16-4D08-ACF3-946D6B268993"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NudgedOwnerCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Distinct owner count nudged."
+          },
+          "primaryKey": {
+            "ID": "7F117C6D-3D27-4E6A-A263-A6669EE0F17D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PausedBindingCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Count of paused dependent bindings."
+          },
+          "primaryKey": {
+            "ID": "6D66F656-842A-421A-A1EB-4660A8806BAA"
+          }
+        }
       ]
     },
-    "primaryKey": { "ID": "d77429e6-a1e6-4574-81c9-48ce1ebead7d" }
+    "primaryKey": {
+      "ID": "D77429E6-A1E6-4574-81C9-48CE1EBEAD7D"
+    }
   },
   {
     "fields": {
@@ -115,15 +612,113 @@
     },
     "relatedEntities": {
       "MJ: Action Params": [
-        { "fields": { "ActionID": "@parent:ID", "Name": "RefreshedCount", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0", "Description": "Refreshed account count." }, "primaryKey": { "ID": "c2fae208-1b5a-4546-91c3-94db2cd9aac2" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "FailedRefreshCount", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0", "Description": "Failed silent refresh count." }, "primaryKey": { "ID": "c35d3fba-4a24-4456-91ed-601b9fb0db95" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "NudgedOwnerCount", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0", "Description": "Nudged owner count." }, "primaryKey": { "ID": "68ad6e01-88ed-43dd-8f05-5809374cab7c" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "PausedBindingCount", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "0", "Description": "Paused binding count." }, "primaryKey": { "ID": "48b7bab8-15e5-4b0a-88c3-1e959f13b509" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "RemediationPartialFailure", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Partial failure indicator." }, "primaryKey": { "ID": "6224a685-335d-4392-b306-b12931c0e551" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "HealthCheckFinalized", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when health check finalized." }, "primaryKey": { "ID": "a2fe92bc-da0f-488a-a664-3484105a88a9" } },
-        { "fields": { "ActionID": "@parent:ID", "Name": "OverallSuccess", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when remediation completed without partial failures." }, "primaryKey": { "ID": "0a5b8adb-ff29-4004-9102-ed55f0cc72fc" } }
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RefreshedCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Refreshed account count."
+          },
+          "primaryKey": {
+            "ID": "C2FAE208-1B5A-4546-91C3-94DB2CD9AAC2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FailedRefreshCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Failed silent refresh count."
+          },
+          "primaryKey": {
+            "ID": "C35D3FBA-4A24-4456-91ED-601B9FB0DB95"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NudgedOwnerCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Nudged owner count."
+          },
+          "primaryKey": {
+            "ID": "68AD6E01-88ED-43DD-8F05-5809374CAB7C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PausedBindingCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Paused binding count."
+          },
+          "primaryKey": {
+            "ID": "48B7BAB8-15E5-4B0A-88C3-1E959F13B509"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RemediationPartialFailure",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "Partial failure indicator."
+          },
+          "primaryKey": {
+            "ID": "6224A685-335D-4392-B306-B12931C0E551"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HealthCheckFinalized",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when health check finalized."
+          },
+          "primaryKey": {
+            "ID": "A2FE92BC-DA0F-488A-A664-3484105A88A9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OverallSuccess",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when remediation completed without partial failures."
+          },
+          "primaryKey": {
+            "ID": "0A5B8ADB-FF29-4004-9102-ED55F0CC72FC"
+          }
+        }
       ]
     },
-    "primaryKey": { "ID": "60fecc1e-68c1-4f51-84c6-1faf8948b1d3" }
+    "primaryKey": {
+      "ID": "60FECC1E-68C1-4F51-84C6-1FAF8948B1D3"
+    }
   }
 ]

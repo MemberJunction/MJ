@@ -39,7 +39,7 @@
             "Height": 80
           },
           "primaryKey": {
-            "ID": "477fd00b-79b0-4d21-914d-8a1baa8caf79"
+            "ID": "477FD00B-79B0-4D21-914D-8A1BAA8CAF79"
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -52,7 +52,7 @@
                   "Description": "Proceed to security and performance pre-review once Pending status and AuthorUserID are verified."
                 },
                 "primaryKey": {
-                  "ID": "c2be9269-e7f6-4ecf-9c52-62278d205712"
+                  "ID": "C2BE9269-E7F6-4ECF-9C52-62278D205712"
                 }
               }
             ]
@@ -84,7 +84,7 @@
             "Height": 80
           },
           "primaryKey": {
-            "ID": "a7e818c6-a6d2-429a-bb6b-8535286d6930"
+            "ID": "A7E818C6-A6D2-429A-BB6B-8535286D6930"
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -97,7 +97,7 @@
                   "Description": "Route artifact to non-author DB/Platform Admin approval unless pre-review halted on a hard block."
                 },
                 "primaryKey": {
-                  "ID": "550d0868-1d32-44e2-aeac-5f33b34ed5d1"
+                  "ID": "550D0868-1D32-44E2-AEAC-5F33B34ED5D1"
                 }
               }
             ]
@@ -133,7 +133,7 @@
             "Height": 80
           },
           "primaryKey": {
-            "ID": "b514780d-0b82-42b7-9e05-9bcc798e10e1"
+            "ID": "B514780D-0B82-42B7-9E05-9BCC798E10E1"
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -146,7 +146,7 @@
                   "Description": "Finalize governance approval routing unless blocked (e.g., self-approval attempt)."
                 },
                 "primaryKey": {
-                  "ID": "400bda3e-255f-4e06-85fc-ee65a28a8d3c"
+                  "ID": "400BDA3E-255F-4E06-85FC-EE65A28A8D3C"
                 }
               }
             ]
@@ -179,13 +179,13 @@
             "Height": 80
           },
           "primaryKey": {
-            "ID": "c87ffc25-71fe-4393-b36b-65d1dd719fba"
+            "ID": "C87FFC25-71FE-4393-B36B-65D1DD719FBA"
           }
         }
       ]
     },
     "primaryKey": {
-      "ID": "ce329b5c-accc-401c-a036-c7f6ae2c5c8e"
+      "ID": "CE329B5C-ACCC-401C-A036-C7F6AE2C5C8E"
     }
   }
 ]

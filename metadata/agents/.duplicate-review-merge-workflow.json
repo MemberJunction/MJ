@@ -43,7 +43,7 @@
             "Height": 80
           },
           "primaryKey": {
-            "ID": "51912355-52fd-4cd2-a9b9-df8cd19f2c33"
+            "ID": "51912355-52FD-4CD2-A9B9-DF8CD19F2C33"
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -56,7 +56,7 @@
                   "Description": "Execute compiled transactional merges for verified high-confidence candidates when AllowAutoMerge is explicitly enabled."
                 },
                 "primaryKey": {
-                  "ID": "ddb85832-d25a-429b-9813-5e8a9c9bda00"
+                  "ID": "DDB85832-D25A-429B-9813-5E8A9C9BDA00"
                 }
               },
               {
@@ -68,7 +68,7 @@
                   "Description": "Route medium-confidence or uncertain candidates straight to steward review when auto-merge is skipped."
                 },
                 "primaryKey": {
-                  "ID": "c3bff3cf-3459-4dca-a3a7-0b6765ba83ce"
+                  "ID": "C3BFF3CF-3459-4DCA-A3A7-0B6765BA83CE"
                 }
               },
               {
@@ -80,7 +80,7 @@
                   "Description": "Finalize immediately when no candidates require automatic merging or steward review."
                 },
                 "primaryKey": {
-                  "ID": "dce79de3-a293-4780-b555-1071e3c0173f"
+                  "ID": "DCE79DE3-A293-4780-B555-1071E3C0173F"
                 }
               }
             ]
@@ -117,7 +117,7 @@
             "Height": 80
           },
           "primaryKey": {
-            "ID": "3d89bb10-6352-463a-93a5-d1b2596956b4"
+            "ID": "3D89BB10-6352-463A-93A5-D1B2596956B4"
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -130,7 +130,7 @@
                   "Description": "Proceed to steward review routing when medium-confidence candidates remain."
                 },
                 "primaryKey": {
-                  "ID": "15fe2898-4814-4ff8-92a3-f3203e676f8d"
+                  "ID": "15FE2898-4814-4FF8-92A3-F3203E676F8D"
                 }
               },
               {
@@ -142,7 +142,7 @@
                   "Description": "Proceed straight to finalization when no steward review candidates remain."
                 },
                 "primaryKey": {
-                  "ID": "6e73d6ee-049e-4548-ae85-c49d24725e1d"
+                  "ID": "6E73D6EE-049E-4548-AE85-C49D24725E1D"
                 }
               }
             ]
@@ -174,7 +174,7 @@
             "Height": 80
           },
           "primaryKey": {
-            "ID": "1306bdbe-7489-4fa9-bcbe-131f6337bc6e"
+            "ID": "1306BDBE-7489-4FA9-BCBE-131F6337BC6E"
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -187,7 +187,7 @@
                   "Description": "Proceed to finalization unless steward review routing halted on a hard block."
                 },
                 "primaryKey": {
-                  "ID": "3017dea8-9214-4508-8065-592fbbb62d50"
+                  "ID": "3017DEA8-9214-4508-8065-592FBBB62D50"
                 }
               }
             ]
@@ -220,13 +220,13 @@
             "Height": 80
           },
           "primaryKey": {
-            "ID": "9dcb4441-78f4-4df2-98e1-ef4bf3fc2f6e"
+            "ID": "9DCB4441-78F4-4DF2-98E1-EF4BF3FC2F6E"
           }
         }
       ]
     },
     "primaryKey": {
-      "ID": "63b46b48-46b4-4c77-a9a8-90858281dcfc"
+      "ID": "63B46B48-46B4-4C77-A9A8-90858281DCFC"
     }
   }
 ]

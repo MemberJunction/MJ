@@ -41,7 +41,7 @@
             "Height": 80
           },
           "primaryKey": {
-            "ID": "f4f6d535-f517-4f5d-8a21-f5e386215b3b"
+            "ID": "F4F6D535-F517-4F5D-8A21-F5E386215B3B"
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -54,7 +54,7 @@
                   "Description": "Attempt compiled server-side silent OAuth refresh for expiring or expired accounts."
                 },
                 "primaryKey": {
-                  "ID": "f0c4f90d-a089-4781-921d-6492e6eb01f9"
+                  "ID": "F0C4F90D-A089-4781-921D-6492E6EB01F9"
                 }
               },
               {
@@ -66,7 +66,7 @@
                   "Description": "Proceed directly to owner reconnect nudges when accounts are in Error or Revoked state."
                 },
                 "primaryKey": {
-                  "ID": "721258d8-1a26-4aae-b054-490705a9274d"
+                  "ID": "721258D8-1A26-4AAE-B054-490705A9274D"
                 }
               },
               {
@@ -78,7 +78,7 @@
                   "Description": "Finalize immediately when all connected accounts are healthy."
                 },
                 "primaryKey": {
-                  "ID": "d127d2e7-3f8a-4955-8646-78cd363986b9"
+                  "ID": "D127D2E7-3F8A-4955-8646-78CD363986B9"
                 }
               }
             ]
@@ -113,7 +113,7 @@
             "Height": 80
           },
           "primaryKey": {
-            "ID": "702b4f60-8015-403e-b9a0-ff20a1ca7b43"
+            "ID": "702B4F60-8015-403E-B9A0-FF20A1CA7B43"
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -126,7 +126,7 @@
                   "Description": "Route failed silent refreshes and errored/revoked accounts to owner reconnect nudges."
                 },
                 "primaryKey": {
-                  "ID": "98da8c9b-4f25-4d51-8e5c-c169209decea"
+                  "ID": "98DA8C9B-4F25-4D51-8E5C-C169209DECEA"
                 }
               },
               {
@@ -138,7 +138,7 @@
                   "Description": "Finalize immediately when every expiring account silently refreshed."
                 },
                 "primaryKey": {
-                  "ID": "7af02d73-3562-4cfc-a81d-63c90baa9e49"
+                  "ID": "7AF02D73-3562-4CFC-A81D-63C90BAA9E49"
                 }
               }
             ]
@@ -172,7 +172,7 @@
             "Height": 80
           },
           "primaryKey": {
-            "ID": "dd0b8562-79a0-4c08-90d2-89b608cc5ef3"
+            "ID": "DD0B8562-79A0-4C08-90D2-89B608CC5EF3"
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -185,7 +185,7 @@
                   "Description": "Finalize connected account health check after owner nudges complete."
                 },
                 "primaryKey": {
-                  "ID": "1a6a425b-f1fa-4a33-92bf-14738f55860d"
+                  "ID": "1A6A425B-F1FA-4A33-92BF-14738F55860D"
                 }
               }
             ]
@@ -217,13 +217,13 @@
             "Height": 80
           },
           "primaryKey": {
-            "ID": "2821ab1b-f68f-4c16-9a9c-aa7390e5abc1"
+            "ID": "2821AB1B-F68F-4C16-9A9C-AA7390E5ABC1"
           }
         }
       ]
     },
     "primaryKey": {
-      "ID": "8b22c644-b55c-4e0f-a119-34e7654266cc"
+      "ID": "8B22C644-B55C-4E0F-A119-34E7654266CC"
     }
   }
 ]

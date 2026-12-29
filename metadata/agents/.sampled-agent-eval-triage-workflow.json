@@ -39,7 +39,7 @@
             "Height": 80
           },
           "primaryKey": {
-            "ID": "27c7c87d-8948-4c75-929e-e4a8e35a0abb"
+            "ID": "27C7C87D-8948-4C75-929E-E4A8E35A0ABB"
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -52,7 +52,7 @@
                   "Description": "Proceed to rubric drift and critical gate failure analysis once sampling finishes."
                 },
                 "primaryKey": {
-                  "ID": "4d04fd15-3687-49c0-989f-921ffc62cb24"
+                  "ID": "4D04FD15-3687-49C0-989F-921FFC62CB24"
                 }
               }
             ]
@@ -86,7 +86,7 @@
             "Height": 80
           },
           "primaryKey": {
-            "ID": "72d0b696-10eb-474e-9fb7-7ffc5cfadf6b"
+            "ID": "72D0B696-10EB-474E-9FB7-7FFC5CFADF6B"
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -99,7 +99,7 @@
                   "Description": "Dispatch regression triage and ops alerts whenever score drift, critical gate failures, or sampling failures are detected."
                 },
                 "primaryKey": {
-                  "ID": "2171f553-9455-4006-abf2-7e95da47619d"
+                  "ID": "2171F553-9455-4006-ABF2-7E95DA47619D"
                 }
               },
               {
@@ -111,7 +111,7 @@
                   "Description": "Finalize immediately when no rubric regressions or critical failures occurred."
                 },
                 "primaryKey": {
-                  "ID": "56b121ee-4ea7-4b8d-9d33-4ecfd07c9809"
+                  "ID": "56B121EE-4EA7-4B8D-9D33-4ECFD07C9809"
                 }
               }
             ]
@@ -145,7 +145,7 @@
             "Height": 80
           },
           "primaryKey": {
-            "ID": "e362967f-78ba-4121-9e43-d82b2d82766b"
+            "ID": "E362967F-78BA-4121-9E43-D82B2D82766B"
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -158,7 +158,7 @@
                   "Description": "Finalize eval triage cycle after alert dispatch completes."
                 },
                 "primaryKey": {
-                  "ID": "0c4635b1-3c19-4291-a617-bc8ae0eb9520"
+                  "ID": "0C4635B1-3C19-4291-A617-BC8AE0EB9520"
                 }
               }
             ]
@@ -191,13 +191,13 @@
             "Height": 80
           },
           "primaryKey": {
-            "ID": "ccef19d7-14f9-4649-8ad2-e9f71cfca979"
+            "ID": "CCEF19D7-14F9-4649-8AD2-E9F71CFCA979"
           }
         }
       ]
     },
     "primaryKey": {
-      "ID": "3268d65e-7082-4b85-8d75-d90a4ebe5a29"
+      "ID": "3268D65E-7082-4B85-8D75-D90A4EBE5A29"
     }
   }
 ]
