@@ -11,7 +11,8 @@ import {
     type QueryListItem, type DashboardArtifactOption,
 } from '@/data/services/explorer';
 import { useMJ } from '@/providers/mj-provider';
-import { Colors, Radius, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * Compose a dashboard from saved queries.
@@ -53,6 +54,8 @@ type PickedPanel = {
 
 /** The kind chip. `Interactive` gets its own colour because it behaves differently — it runs. */
 function KindChip({ Kind }: { Kind: PickedPanel['Kind'] }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const tint = Kind === 'Interactive'
         ? { bg: Colors.brandSoft, fg: Colors.brand }
         : Kind === 'Artifact'
@@ -66,6 +69,8 @@ function KindChip({ Kind }: { Kind: PickedPanel['Kind'] }) {
 }
 
 export default function NewDashboardScreen() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { status } = useMJ();
     const [name, setName] = useState('');
     const [search, setSearch] = useState('');
@@ -283,7 +288,7 @@ export default function NewDashboardScreen() {
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
     header: {
         height: 56, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14,

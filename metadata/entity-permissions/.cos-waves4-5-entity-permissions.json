@@ -1,0 +1,117 @@
+[
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent User Policy Communication Channels",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent User Policy Communication Channels - Own Policy Rows Only",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent User Policy Communication Channels - Own Policy Rows Only",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent User Policy Communication Channels - Own Policy Rows Only",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent User Policy Communication Channels - Own Policy Rows Only"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent User Policy Communication Channels&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Detail Source Types",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Detail Source Types&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Communication Subscriptions",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Subscriptions&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Communication Logs",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Logs&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Communication Logs",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": false,
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Non-System: Communication Logs - Sending Direction Only",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Non-System: Communication Logs - Sending Direction Only"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Logs&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:18.431Z",
+      "checksum": "cd4404dcba1586deef9403bb33db2499beb5cc4ecb813bd8f0702750b650e55a"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Communication Logs",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Non-System: Communication Logs - Sending Direction Only",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Non-System: Communication Logs - Sending Direction Only",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Non-System: Communication Logs - Sending Direction Only"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Logs&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:18.444Z",
+      "checksum": "25f3a0adb7dea1975d44311ed72f2c9a59d01bf143cfb611afa3d2fc896f94a3"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Communication Logs",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Logs&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    }
+  }
+]

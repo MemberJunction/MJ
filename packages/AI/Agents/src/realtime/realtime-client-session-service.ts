@@ -31,13 +31,22 @@
  */
 
 import { UserInfo, IMetadataProvider, LogError, LogStatus, RunView, DatabaseProviderBase } from '@memberjunction/core';
-import { MJAIAgentRunStepEntity, MJArtifactEntity, MJApplicationEntity, MJConversationEntity, MJActionParamEntity } from '@memberjunction/core-entities';
-import { MJGlobal, MJLruCache, UUIDsEqual, EscapeSQLString, NormalizeUUID } from '@memberjunction/global';
+import { ArtifactMetadataEngine, MJAIAgentRunStepEntity, MJAIAgentSessionEntity, MJArtifactEntity, MJApplicationEntity, MJConversationEntity, MJActionParamEntity } from '@memberjunction/core-entities';
+import { BaseSingleton, MJGlobal, MJLruCache, UUIDsEqual, EscapeSQLString, NormalizeUUID } from '@memberjunction/global';
 import { ActionEngineServer } from '@memberjunction/actions';
-import { ActionParam, MJActionEntityExtended, RunActionParams } from '@memberjunction/actions-base';
+import {
+    ActionParam,
+    IsReadOnlyAction,
+    MJActionEntityExtended,
+    ResolveActionSideEffectLevel,
+    RunActionParams,
+    type ActionRunScope,
+} from '@memberjunction/actions-base';
 import {
     BaseRealtimeModel,
+    BuildRealtimeRelayUrl,
     ChatMessage,
+    ClientRealtimeCredentialRefreshResult,
     ClientRealtimeSessionConfig,
     GetAIAPIKey,
     AIAPIKey,
@@ -47,30 +56,47 @@ import {
     IRealtimeSession,
     IsZeroDataRetention,
     JSONObject,
+    MinRealtimeOutputMode,
+    REALTIME_RELAY_MAX_CONNECTIONS,
+    REALTIME_RELAY_PATH,
+    REALTIME_RELAY_SESSION_LIFETIME_SECONDS,
     RealtimeAvatarStatus,
+    RealtimeProxyRegistry,
     RealtimeSessionParams,
     RealtimeToolCall,
-    RealtimeToolDefinition
+    RealtimeToolDefinition,
+    ResolveRealtimeProxyBaseWsUrl,
+    ResolveRealtimeTiming,
+    type RealtimeListenOnlyOptions,
+    type RealtimeOutputMode,
 } from '@memberjunction/ai';
 import {
+    AgentUserPolicyEngine,
     MJAIAgentEntityExtended,
     MJAIModelEntityExtended,
     MJAIAgentRunEntityExtended,
     MJAIPromptRunEntityExtended,
     AgentExecutionProgressCallback,
     ExecuteAgentResult,
+    type ExecuteAgentParams,
+    type InputArtifact,
     AppContextSnapshot,
     FormatAppContextNote,
     ResolvePromptRunUserID,
+    GetPromptRunLogEntityObject,
     ClientToolMetadataFromDefinition,
     ParseAgentSettings,
     ResolveAppClientToolMetadata,
     ResolveClientTools,
+    MinRealtimeToolPolicy,
+    NormalizeRealtimeHostNarrowing,
     type ClientToolMetadata,
     type IAgentSettings,
     type RealtimeChannelCandidate,
+    type RealtimeHostNarrowing,
     type RealtimeSessionClientPolicy,
-    type RealtimeSessionClientTools
+    type RealtimeSessionClientTools,
+    type RealtimeToolPolicy,
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
@@ -85,15 +111,39 @@ import { ChooseRealtimeVendorForAvatar, ReadRealtimeVideoOutputRow, RealtimeMode
 
 import { AgentMemoryContextBuilder } from '../agent-memory-context-builder';
 import { AgentRunner } from '../AgentRunner';
+import { GovernedArtifactService } from '../GovernedArtifactService';
 import { AgentRunWatchdog } from '../agent-run-watchdog';
 import { DelegationNarrator } from './realtime-delegation-narrator';
 import { FilterAllowedAgentsByCanRun } from './realtime-coagent-resolution';
 import { BridgeRealtimeUsageRecorder } from './bridge-realtime-usage-recorder';
+import { RealtimeSessionProvenanceRegistry } from './realtime-session-provenance';
+import {
+    CollectDelegatedRunArtifacts,
+    ExtractDirectActionArtifacts,
+} from './realtime-artifact-helpers';
+import {
+    ExtractRelayTicketId,
+    InstanceBoundMintSnapshotKind,
+    RealtimeMintSnapshotRegistry,
+    ToPersistedMintSnapshot,
+    type InMemoryRealtimeMintSnapshot,
+    type PersistedRealtimeMintSnapshot,
+    type RefreshClientSessionCredentialInput,
+    type RefreshClientSessionCredentialResult,
+} from './realtime-mint-snapshot';
+export {
+    RealtimeMintSnapshotRegistry,
+    type InMemoryRealtimeMintSnapshot,
+    type PersistedRealtimeMintSnapshot,
+    type RefreshClientSessionCredentialInput,
+    type RefreshClientSessionCredentialResult,
+};
 import {
     RealtimeToolBroker,
     RealtimeToolBrokerDeps,
     INVOKE_TARGET_AGENT_TOOL_NAME,
     INVOKE_TARGET_AGENT_DESCRIPTION,
+    BuildInteractiveSurfaceFraming,
     BuildRealtimeAgentFraming,
     RealtimeColleague,
     DelegateToTargetRequest,
@@ -106,6 +156,18 @@ import {
     LEGACY_NARRATION_PROMPT_NAME,
     ResolveNarrationInstructionsTemplate
 } from './realtime-narration';
+import {
+    RenderConversationArtifactsFramingFromMetadata,
+    RenderMeetingFramingFromMetadata,
+    ResolveDesktopControlNoteTemplate,
+} from './realtime-prompts';
+import {
+    CombineRealtimeAbortSignals,
+    MintSessionWithParallelObservability,
+    ParseRealtimeDelegateRequestText,
+    RenderCoAgentPromptText,
+    SessionIncludesWhiteboard,
+} from './realtime-session-startup-helpers';
 import {
     BuildVoiceMannerSection,
     BuildAppRealtimeOverridesJson,
@@ -126,10 +188,21 @@ import {
     GetDirectActionsConfig,
     IsActionAllowedForDirectInvocation
 } from './realtime-coagent-config';
-import { ListRealtimeVendorsForModel, SelectRealtimeVendorForModel, RealtimeVendorSelection, RealtimeKeyFixHint } from './realtime-vendor-resolution';
+import {
+    ListRealtimeVendorsForModel,
+    RankRealtimeModelsForOutputMode,
+    SelectRealtimeVendorForModel,
+    RealtimeVendorSelection,
+    RealtimeKeyFixHint,
+} from './realtime-vendor-resolution';
 import { RealtimePlatformCredentials, ResolveRealtimePlatformCredentials } from './realtime-platform-credentials';
 import { AIEngineBase, MergeRealtimeUsageRecord, type RealtimeUsageMergeResult, type RealtimeUsageRecord } from '@memberjunction/ai-engine-base';
 import { BuildSessionChannelPolicy, type RealtimeChannelRegistryRow } from './realtime-channel-policy';
+import {
+    IsNotetakerEnabledByOrg,
+    IsNotetakerLiveCallAgentEnabledByOrg,
+    IsNotetakerLiveCallAgentMintTarget,
+} from '../notetaker/notetaker-org-governance';
 
 /**
  * How many seconds of avatar video a run may store beyond its elapsed time: usage is client-reported, so the stored
@@ -176,6 +249,33 @@ export interface RealtimeHostToolsResolutionContext {
  */
 export type RealtimeHostToolsResolver = (resolved: RealtimeHostToolsResolutionContext) => RealtimeToolDefinition[] | undefined;
 
+/** Recursive JSON value type used inside realtime config/payload parsing (avoids `any`/`unknown`). */
+type RealtimeJsonScalar = string | number | boolean | null | undefined;
+type RealtimeJsonValue = RealtimeJsonScalar | RealtimeJsonValue[] | { [key: string]: RealtimeJsonValue };
+type RealtimeJsonObject = Record<string, RealtimeJsonValue>;
+
+interface RunActionParamsWithProvider extends RunActionParams {
+    Provider?: IMetadataProvider;
+}
+
+/**
+ * Compact descriptor of an artifact already created or referenced in the conversation,
+ * injected into the co-agent's system prompt so a voice call started mid-thread can
+ * open or revise existing Docs, Sheets, Slides, or Components by ID instead of recreating them.
+ */
+export interface ConversationArtifactSummary {
+    /** Canonical `MJ: Artifacts.ID` UUID. */
+    ArtifactID: string;
+    /** Display name of the artifact. */
+    Name: string;
+    /** Canonical artifact type name (e.g. `Markdown Document`, `Excel Spreadsheet`, `Presentation`). */
+    Type?: string;
+    /** Latest saved `MJ: Artifact Versions.ID` on the conversation branch, if known. */
+    LatestVersionID?: string;
+    /** Latest saved version number on the conversation branch, if known. */
+    LatestVersionNumber?: number;
+}
+
 /**
  * Input for {@link RealtimeClientSessionService.PrepareClientSession}.
  *
@@ -204,6 +304,16 @@ export interface PrepareClientSessionInput {
      * environment key) is consulted. Absent ⇒ `'Any'`.
      */
     CredentialScope?: AICredentialScope;
+    /**
+     * The scope of the agent run that prepares the session (`BaseAgent.StartBridgeRealtimeSession` passes the run's
+     * validated scope, as every action call in that run is handed it). Direct tool calls and delegated target-agent
+     * runs carry it (#5624). Set only by server code from a run's validated scope, never from the session's
+     * owner-editable `Config`. Absent ⇒ the session is an unscoped run: direct tool calls still carry a `RunScope`,
+     * with every field null, so an action that scopes by tenant refuses one the model names.
+     */
+    RunScope?: ActionRunScope;
+    /** The skills active in the run that prepares the session, carried with {@link RunScope}. Absent ⇒ none. */
+    ActiveSkillIDs?: string[];
     /** The Realtime Co-Agent entity. Provide this OR {@link PrepareClientSessionInput.CoAgentID}. */
     CoAgent?: MJAIAgentEntityExtended;
     /** The Realtime Co-Agent id (resolved from cached metadata). Provide this OR {@link PrepareClientSessionInput.CoAgent}. */
@@ -239,6 +349,11 @@ export interface PrepareClientSessionInput {
     AppContext?: AppContextSnapshot;
     /** Prior conversation history to seed the model's context. Optional. */
     ConversationMessages?: ChatMessage[];
+    /**
+     * Artifacts already created or attached in the conversation before this call started,
+     * surfaced so the co-agent can open or update existing artifacts by ID without recreating them.
+     */
+    ConversationArtifacts?: ConversationArtifactSummary[];
     /**
      * Tools the HOST (not the co-agent runtime) declares AND executes — e.g. a phone call's `transfer_call`,
      * `send_dtmf` and `end_call`. They are added to the session's tool set but, unlike {@link ExtraTools}, are
@@ -347,6 +462,16 @@ export interface PrepareClientSessionInput {
      * session's relays run none. Set for callers that may not run actions directly.
      */
     ExcludeDirectActions?: boolean;
+    /** Optional output modality override (`'listen-only'` disables audio synthesis & playback). Monotonic. */
+    OutputMode?: RealtimeOutputMode;
+    /** Optional listen-only turn cadence options when `OutputMode === 'listen-only'`. */
+    ListenOnly?: RealtimeListenOnlyOptions;
+    /** Optional server-enforced tool-policy ceiling (`'read-only'` blocks all mutations). Monotonic. */
+    ToolPolicy?: RealtimeToolPolicy;
+    /** Optional host surface narrowing constraints (`Channels`, `OutputMode`, `ToolPolicy`). Monotonic. */
+    HostNarrowing?: RealtimeHostNarrowing;
+    /** `true` only when the host explicitly supports opt-in OS desktop control (default `false`). */
+    SupportsDesktopControl?: boolean;
 }
 
 /**
@@ -420,6 +545,12 @@ export interface RealtimeClientSessionPrepResult {
      */
     NarrationInstructionsTemplate?: string;
     /**
+     * The DB-driven desktop-control session note (`Realtime Co-Agent - Desktop Control Note`
+     * prompt's `TemplateText`). `undefined` when that prompt is not present in metadata —
+     * Electron desktop clients fall back to their concise built-in note.
+     */
+    DesktopControlNoteTemplate?: string;
+    /**
      * The RESOLVED effective realtime configuration for this session (type defaults ← agent
      * config ← runtime overrides, deep-merged + normalized). Present on success — `{}` when no
      * layer configured anything. Surfaced so the transport layer can echo it to the client
@@ -446,6 +577,19 @@ export interface RealtimeClientSessionPrepResult {
      * off). The transport layer returns it in the mint result, so the call can say why it shows no avatar.
      */
     AvatarStatus?: RealtimeAvatarStatus;
+    /**
+     * The mint snapshot to persist for a credential refresh on another instance (`RefreshRealtimeClientSessionToken`).
+     * The transport layer persists this under the server-protected `realtimeMintSnapshot` key on
+     * `MJ: AI Agent Sessions.Config_` inside `RunWithTrustedSessionConfigWrites`. The session owner can read that row,
+     * so this is the owner-safe copy ({@link PersistedRealtimeMintSnapshot}), not the full one this instance keeps.
+     */
+    MintSnapshot?: PersistedRealtimeMintSnapshot;
+    /** Server-resolved effective output modality (`'audio-and-text'` or `'listen-only'`). */
+    OutputMode?: RealtimeOutputMode;
+    /** Server-resolved effective tool policy ceiling (`'full'` or `'read-only'`). */
+    ToolPolicy?: RealtimeToolPolicy;
+    /** Server-normalized host narrowing persisted for refresh parity. */
+    HostNarrowing?: RealtimeHostNarrowing;
 }
 
 /**
@@ -492,6 +636,15 @@ export interface ExecuteRelayedToolInput {
      * from server-side state, never from a client-writable source such as a session's `Config`.
      */
     DirectActions?: RealtimeDirectActionsConfig;
+    /**
+     * The session's run scope ({@link PrepareClientSessionInput.RunScope}), passed to direct tool calls as
+     * `RunActionParams.RunScope` and to delegated target-agent runs as their scope (#5624). Pass it only from
+     * server-side state, never from a client-writable source such as a session's `Config`. Absent ⇒ an unscoped
+     * run: direct tool calls carry a `RunScope` with every field null.
+     */
+    RunScope?: ActionRunScope;
+    /** The session's active skills, passed with {@link RunScope}. Absent ⇒ none. */
+    ActiveSkillIDs?: string[];
     /** The tool call the browser relayed from the provider. */
     Call: RealtimeToolCall;
     /**
@@ -515,6 +668,13 @@ export interface ExecuteRelayedToolInput {
      */
     ResumeRunID?: string;
     /**
+     * Server-enforced tool policy ceiling read from protected session config (`'read-only'` blocks
+     * non-read direct actions and stamps `ToolPolicy: 'read-only'` onto every delegated agent run).
+     */
+    ToolPolicy?: RealtimeToolPolicy;
+    /** When `true` (e.g. multi-party call audio), stamps `UntrustedExternalSender: true` onto delegated runs. */
+    UntrustedExternalSender?: boolean;
+    /**
      * The browser's GraphQL session id. Lets the delegated run execute client tools the surface
      * registered, because the client-tool request channel is keyed on this id.
      */
@@ -534,6 +694,12 @@ export interface ExecuteRelayedToolInput {
      * which is correct for every non-elevated caller.
      */
     AttributionUserID?: string;
+    /** Server-only pre-elevation principal owning client-tool sessions/requests (never elevated system user). */
+    ClientToolOwnerUser?: UserInfo;
+    /** Optional conversation id associated with this voice session so delegated agents can access conversation artifacts. */
+    ConversationID?: string;
+    /** Optional artifact ledger passed by the host (merged with the live session ledger) for delegated target-agent runs. */
+    ConversationArtifacts?: ConversationArtifactSummary[];
 }
 
 /**
@@ -588,6 +754,12 @@ export interface RealtimeSessionParamsPrep {
      * params carry the request itself (`SessionParams.Avatar`); this keeps the reason for the call's avatar status.
      */
     AvatarResolution?: RealtimeAvatarResolution;
+    /** Server-resolved effective output modality (`'audio-and-text'` or `'listen-only'`). */
+    OutputMode?: RealtimeOutputMode;
+    /** Server-resolved effective tool policy ceiling (`'full'` or `'read-only'`). */
+    ToolPolicy?: RealtimeToolPolicy;
+    /** Server-normalized host narrowing constraints. */
+    HostNarrowing?: RealtimeHostNarrowing;
 }
 
 /**
@@ -713,7 +885,7 @@ async function closeBridgedSessionWithin(close: () => Promise<void>, waitMs: num
                 `[Bridged usage] ${label}: the model session took more than ${waitMs} ms to close; its runs are finalized ` +
                     `without waiting, so usage it reports while closing is not stored.`,
             );
-            closing.catch((error: unknown) =>
+            closing.catch((error: Error | string | number | boolean | object | null | undefined) =>
                 LogError(`[Bridged usage] ${label}: closing the model session failed: ${error instanceof Error ? error.message : String(error)}`),
             );
         }
@@ -839,6 +1011,77 @@ export class RealtimeClientSessionService {
         ttlMs: 4 * 60 * 60 * 1000,
     });
 
+    /** Maps session id -> live accumulated artifacts touched, created, or seeded during the voice session. */
+    protected readonly sessionArtifacts = new MJLruCache<string, ConversationArtifactSummary[]>({
+        maxSize: 5_000,
+        ttlMs: 4 * 60 * 60 * 1000,
+    });
+
+    /** Maps session id -> associated ConversationID recorded during session prep. */
+    protected readonly sessionConversationIds = new MJLruCache<string, string>({
+        maxSize: 5_000,
+        ttlMs: 4 * 60 * 60 * 1000,
+    });
+
+    /** Records/merges artifacts into the live session ledger, deduplicating by normalized ArtifactID. */
+    public RecordSessionArtifacts(
+        agentSessionID: string | undefined,
+        items?: ReadonlyArray<ConversationArtifactSummary | DelegatedRunArtifact>,
+    ): ConversationArtifactSummary[] {
+        const key = agentSessionID?.trim();
+        if (!key) {
+            return [];
+        }
+        const existing = this.sessionArtifacts.Get(key) ?? [];
+        const byNormId = new Map<string, ConversationArtifactSummary>();
+        for (const item of existing) {
+            const norm = NormalizeUUID((item.ArtifactID ?? '').trim());
+            if (norm) {
+                byNormId.set(norm, item);
+            }
+        }
+        for (const item of items ?? []) {
+            const rawId = (item.ArtifactID ?? '').trim();
+            const norm = NormalizeUUID(rawId);
+            if (!norm) {
+                continue;
+            }
+            const prior = byNormId.get(norm);
+            const isSummary = 'LatestVersionID' in item || 'LatestVersionNumber' in item || 'Type' in item;
+            const summaryItem = isSummary ? (item as ConversationArtifactSummary) : undefined;
+            const delegatedItem = !isSummary ? (item as DelegatedRunArtifact) : undefined;
+            const hasNewerPriorVersion =
+                prior?.LatestVersionNumber !== undefined &&
+                (summaryItem?.LatestVersionNumber === undefined
+                    ? isSummary
+                    : summaryItem.LatestVersionNumber < prior.LatestVersionNumber);
+            const merged: ConversationArtifactSummary = {
+                ArtifactID: rawId,
+                Name: item.Name?.trim() || prior?.Name || 'Untitled Artifact',
+                Type: summaryItem?.Type ?? delegatedItem?.ArtifactTypeName ?? prior?.Type,
+                LatestVersionID: hasNewerPriorVersion
+                    ? prior?.LatestVersionID
+                    : summaryItem?.LatestVersionID ?? (delegatedItem?.ArtifactVersionID || undefined) ?? prior?.LatestVersionID,
+                LatestVersionNumber: hasNewerPriorVersion
+                    ? prior?.LatestVersionNumber
+                    : summaryItem?.LatestVersionNumber ?? prior?.LatestVersionNumber,
+            };
+            byNormId.set(norm, merged);
+        }
+        const mergedList = Array.from(byNormId.values());
+        this.sessionArtifacts.Set(key, mergedList);
+        return mergedList;
+    }
+
+    /** Returns the live deduplicated artifact ledger for the given voice session. */
+    public GetSessionArtifacts(agentSessionID: string | undefined): ConversationArtifactSummary[] {
+        const key = agentSessionID?.trim();
+        if (!key) {
+            return [];
+        }
+        return [...(this.sessionArtifacts.Get(key) ?? [])];
+    }
+
     /**
      * Builds a wire-name to action map from candidate actions, sanitizing each
      * action's name and deduplicating collisions (first action wins).
@@ -923,7 +1166,7 @@ export class RealtimeClientSessionService {
      * never explicitly removed — the TTL/maxSize eviction here is what keeps that scenario bounded
      * instead of an unbounded per-process leak.
      */
-    private readonly promptRunWriteChains = new MJLruCache<string, Promise<unknown>>({
+    private readonly promptRunWriteChains = new MJLruCache<string, Promise<void>>({
         maxSize: 5_000,
         ttlMs: 4 * 60 * 60 * 1000, // 4h backstop — generous vs. any realistic session duration
     });
@@ -957,6 +1200,14 @@ export class RealtimeClientSessionService {
         contextUser: UserInfo,
         provider: IMetadataProvider
     ): Promise<RealtimeClientSessionPrepResult> {
+        if (IsNotetakerLiveCallAgentMintTarget(input.ApplicationID)) {
+            if (!(await IsNotetakerEnabledByOrg(provider, contextUser))) {
+                return { Success: false, ErrorMessage: 'Notetaker is disabled for this organization.' };
+            }
+            if (!(await IsNotetakerLiveCallAgentEnabledByOrg(provider, contextUser))) {
+                return { Success: false, ErrorMessage: 'Live Call Agent is disabled for this organization.' };
+            }
+        }
         // Build the canonical session params via the ONE shared producer (identity + cascade + tools +
         // voice + memory) — then do the client-direct-specific bits: SupportsClientDirect gate, mint, obs.
         const prep = await this.PrepareRealtimeSessionParams(input, contextUser, provider);
@@ -972,24 +1223,33 @@ export class RealtimeClientSessionService {
             };
         }
 
-        let clientConfig: ClientRealtimeSessionConfig;
-        try {
-            clientConfig = await resolution.Model.CreateClientSession(sessionParams);
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            return { Success: false, ErrorMessage: `Failed to mint client realtime session: ${message}` };
+        const promptID = this.resolveCoAgentSystemPrompt(coAgent).PromptID;
+        const mintResult = await MintSessionWithParallelObservability({
+            Mint: () => resolution.Model.CreateClientSession(sessionParams),
+            CreateObservability: () => this.createCoAgentObservabilityRun(
+                coAgent, promptID, resolution.ModelID, resolution.VendorID,
+                input.UserID || contextUser?.ID, input.AgentSessionID,
+                contextUser, provider, input.ConversationID,
+            ),
+            OnMintFailedWithObs: (failedObs, errorMessage) => this.FinalizeCoAgentRun(
+                failedObs.CoAgentRunID!, failedObs.PromptRunID ?? null,
+                contextUser, provider, false, failedObs.CoAgentRunStepID ?? null, errorMessage,
+            ).then(() => undefined),
+        });
+        if (!mintResult.Ok || !mintResult.ClientConfig) {
+            return { Success: false, ErrorMessage: mintResult.ErrorMessage ?? 'Failed to mint client realtime session.' };
         }
+        const clientConfig = mintResult.ClientConfig;
+        const obs = mintResult.Obs ?? null;
+        this.stampClientConfigTiming(clientConfig, sessionParams, resolution.Model);
         const avatarStatus = this.resolveMintedAvatarStatus(prep, clientConfig);
 
-        // Best-effort observability: create a server-side co-agent run (+ prompt run) so the voice
-        // session is visible in the agent-run timeline and delegated runs can nest under it. A
-        // failure here never fails the prepare — we just omit the ids.
-        const promptID = this.resolveCoAgentSystemPrompt(coAgent).PromptID;
-        const obs = await this.createCoAgentObservabilityRun(
-            coAgent, promptID, resolution.ModelID, resolution.VendorID,
-            input.UserID || contextUser?.ID, input.AgentSessionID,
-            contextUser, provider, input.ConversationID,
-        );
+        const mintSnapshot = this.buildMintSnapshot(input, coAgent.ID, resolution, sessionParams, clientConfig);
+        if (input.AgentSessionID?.trim()) {
+            RealtimeMintSnapshotRegistry.Instance.Set(input.AgentSessionID, mintSnapshot);
+        }
+
+        // Best-effort observability log when no prompt run was created (ran in parallel with CreateClientSession above).
         this.logMissingCoAgentObservability(coAgent, promptID, obs, input.AgentSessionID, 'PrepareClientSession');
 
         return {
@@ -1003,11 +1263,402 @@ export class RealtimeClientSessionService {
             ModelName: resolution.ModelName,
             DriverClass: resolution.DriverClass,
             NarrationInstructionsTemplate: this.resolveNarrationInstructionsTemplate() ?? undefined,
+            DesktopControlNoteTemplate: this.resolveDesktopControlNoteTemplate() ?? undefined,
             EffectiveConfig: effectiveConfig,
             ClientPolicy: clientPolicy,
             NarrationPaceMs: GetNarrationPaceMs(effectiveConfig) ?? undefined,
             ...(avatarStatus ? { AvatarStatus: avatarStatus } : {}),
+            MintSnapshot: ToPersistedMintSnapshot(mintSnapshot, resolution.Model),
+            OutputMode: prep.OutputMode,
+            ToolPolicy: prep.ToolPolicy,
+            ...(prep.HostNarrowing ? { HostNarrowing: prep.HostNarrowing } : {}),
         };
+    }
+
+    /** The full mint snapshot this instance keeps for a session: what a refresh needs to re-mint it or extend its relay. */
+    private buildMintSnapshot(
+        input: PrepareClientSessionInput,
+        coAgentID: string,
+        resolution: RealtimeModelResolution,
+        sessionParams: RealtimeSessionParams,
+        clientConfig: ClientRealtimeSessionConfig,
+    ): InMemoryRealtimeMintSnapshot {
+        const sessionConfig = clientConfig.SessionConfig;
+        const relayTicketId = ExtractRelayTicketId(clientConfig.RelayUrl);
+        return {
+            coAgentID,
+            targetAgentID: input.TargetAgentID,
+            modelID: resolution.ModelID,
+            vendorID: resolution.VendorID,
+            modelVendorID: resolution.ModelVendorID,
+            driverClass: resolution.DriverClass ?? resolution.Model.constructor.name,
+            credentialScope: input.CredentialScope ?? 'Any',
+            ...(clientConfig.ConnectionMaxSeconds !== undefined ? { connectionMaxSeconds: clientConfig.ConnectionMaxSeconds } : {}),
+            ...(clientConfig.Transport === 'relay' ? { transport: 'relay' as const } : {}),
+            ...(clientConfig.ServerHeldConfig === true ? { serverHeld: true as const } : {}),
+            ...(sessionParams.OutputMode === 'listen-only' ? { outputMode: 'listen-only' as const } : {}),
+            ...(MinRealtimeToolPolicy(input.ToolPolicy, input.HostNarrowing?.ToolPolicy) === 'read-only'
+                ? { toolPolicy: 'read-only' as const }
+                : {}),
+            ...(input.HostNarrowing ? { hostNarrowing: NormalizeRealtimeHostNarrowing(input.HostNarrowing) } : {}),
+            sessionParams,
+            ...(sessionConfig && typeof sessionConfig === 'object' && !Array.isArray(sessionConfig)
+                ? { existingSessionConfig: { ...sessionConfig } }
+                : {}),
+            ...(relayTicketId ? { relayTicketId } : {}),
+            ...(clientConfig.RelayUrl ? { relayUrl: clientConfig.RelayUrl } : {}),
+        };
+    }
+
+    /**
+     * Stamps `ConnectionMaxSeconds`, `SessionMaxSeconds`, `ReconnectBufferSeconds`, and
+     * `TrustNativeResumption` onto the typed `ClientRealtimeSessionConfig` fields using
+     * {@link ResolveRealtimeTiming} and {@link BaseRealtimeModel.ClientSessionTrustsNativeResumption}.
+     * Never writes framework keys into `clientConfig.SessionConfig`, so provider payloads remain clean.
+     */
+    private stampClientConfigTiming(
+        clientConfig: ClientRealtimeSessionConfig,
+        sessionParams: RealtimeSessionParams,
+        model: BaseRealtimeModel,
+    ): void {
+        const timing = ResolveRealtimeTiming({
+            Config: sessionParams.Config,
+            DriverDefaultConnectionSeconds: clientConfig.ConnectionMaxSeconds ?? model.DefaultCallDurationSeconds,
+            DefaultTrustNativeResumption:
+                clientConfig.TrustNativeResumption ??
+                model.ClientSessionTrustsNativeResumption(clientConfig.Transport ?? 'direct'),
+        });
+
+        if (timing.ConnectionMaxSeconds !== undefined) {
+            clientConfig.ConnectionMaxSeconds =
+                clientConfig.ConnectionMaxSeconds !== undefined
+                    ? Math.min(clientConfig.ConnectionMaxSeconds, timing.ConnectionMaxSeconds)
+                    : timing.ConnectionMaxSeconds;
+        }
+        if (timing.SessionMaxSeconds !== undefined && clientConfig.SessionMaxSeconds === undefined) {
+            clientConfig.SessionMaxSeconds = timing.SessionMaxSeconds;
+        }
+        if (clientConfig.ReconnectBufferSeconds === undefined) {
+            clientConfig.ReconnectBufferSeconds = timing.ReconnectBufferSeconds;
+        }
+        if (sessionParams.ZeroDataRetention === true) {
+            clientConfig.TrustNativeResumption = false;
+        } else if (clientConfig.TrustNativeResumption === undefined) {
+            clientConfig.TrustNativeResumption = timing.TrustNativeResumption;
+        }
+    }
+
+    /**
+     * Refreshes the browser-facing credential for an active client-direct realtime session without
+     * re-running the companion prompt / memory / tool cascade.
+     *
+     * - If the session is a relay session whose ticket is still live in `RealtimeProxyRegistry`,
+     *   extends the relay session in place (`ExtendRelaySession`) so existing forwarded resumption
+     *   handles remain valid, and returns `Kind: 'relay'`.
+     * - Otherwise re-mints via `Model.RefreshClientSessionCredential(clampedParams, snapshot.existingSessionConfig)`
+     *   using the mint snapshot from `RealtimeMintSnapshotRegistry` (falling back to the server-protected
+     *   `realtimeMintSnapshot` on `MJ: AI Agent Sessions.Config_` for cross-instance failover of a direct session).
+     */
+    public async RefreshClientSessionCredential(
+        input: RefreshClientSessionCredentialInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<RefreshClientSessionCredentialResult> {
+        await this.configureEngine(contextUser, provider);
+        const sessionID = input.AgentSessionID?.trim();
+        if (!sessionID) {
+            return { Success: false, ErrorMessage: 'AgentSessionID is required to refresh a client realtime session credential.' };
+        }
+
+        const found = await this.findMintSnapshot(sessionID, input, contextUser, provider);
+        if (!found.Snapshot) {
+            return { Success: false, ErrorMessage: found.ErrorMessage };
+        }
+        const snapshot = found.Snapshot;
+
+        const lockedOutputMode = MinRealtimeOutputMode(
+            snapshot.outputMode,
+            snapshot.hostNarrowing?.OutputMode,
+            snapshot.sessionParams.OutputMode,
+        );
+        const clampedParams: RealtimeSessionParams = {
+            ...snapshot.sessionParams,
+            ...(lockedOutputMode === 'listen-only' ? { OutputMode: 'listen-only' as const } : {}),
+            ...(input.RemainingSessionSeconds !== undefined
+                ? {
+                      MaxSessionSeconds:
+                          snapshot.sessionParams.MaxSessionSeconds !== undefined
+                              ? Math.min(snapshot.sessionParams.MaxSessionSeconds, input.RemainingSessionSeconds)
+                              : input.RemainingSessionSeconds,
+                  }
+                : {}),
+        };
+
+        if (snapshot.relayTicketId) {
+            const additionalSeconds = clampedParams.MaxSessionSeconds ?? REALTIME_RELAY_SESSION_LIFETIME_SECONDS;
+            const extended = RealtimeProxyRegistry.Instance.ExtendRelaySession(
+                snapshot.relayTicketId,
+                additionalSeconds,
+                REALTIME_RELAY_MAX_CONNECTIONS,
+                { AllowFreshReopen: input.AllowFreshReopen === true },
+            );
+            if (extended) {
+                // Stored again so the registry's TTL counts from this refresh: a relay session lives only here.
+                RealtimeMintSnapshotRegistry.Instance.Set(sessionID, snapshot);
+                const baseWs = ResolveRealtimeProxyBaseWsUrl(clampedParams);
+                const relayUrl = snapshot.relayUrl ?? BuildRealtimeRelayUrl(baseWs, snapshot.relayTicketId);
+                return {
+                    Success: true,
+                    Kind: 'relay',
+                    Credential: {
+                        Kind: 'relay',
+                        ExpiresAt: extended.ExpiresAt,
+                        RelayUrl: relayUrl,
+                    },
+                    ExpiresAt: extended.ExpiresAt,
+                    RelayUrl: relayUrl,
+                };
+            }
+        }
+
+        const coAgent = this.resolveCoAgent({
+            CoAgent: input.CoAgent,
+            CoAgentID: input.CoAgentID ?? snapshot.coAgentID,
+            TargetAgentID: '',
+            AgentSessionID: sessionID,
+        });
+        if (!coAgent) {
+            return {
+                Success: false,
+                ErrorMessage: `Co-agent '${input.CoAgentID ?? snapshot.coAgentID ?? 'unknown'}' could not be resolved for credential refresh.`,
+            };
+        }
+
+        const resolution = await this.resolveModelFromSnapshot(snapshot, coAgent, input.APIKeys, contextUser);
+        if (!resolution) {
+            return {
+                Success: false,
+                ErrorMessage: `Could not resolve realtime model '${snapshot.modelID}' (${snapshot.driverClass}) for credential refresh.`,
+            };
+        }
+
+        try {
+            const clientConfig = await resolution.Model.RefreshClientSessionCredential(
+                clampedParams,
+                snapshot.existingSessionConfig,
+            );
+            this.stampClientConfigTiming(clientConfig, clampedParams, resolution.Model);
+            const newRelayTicketId = ExtractRelayTicketId(clientConfig.RelayUrl);
+            if (newRelayTicketId) {
+                snapshot.relayTicketId = newRelayTicketId;
+                snapshot.relayUrl = clientConfig.RelayUrl;
+            }
+            RealtimeMintSnapshotRegistry.Instance.Set(sessionID, snapshot);
+            const isRelay = clientConfig.Transport === 'relay' || Boolean(clientConfig.RelayUrl && !clientConfig.EphemeralToken);
+            const credential: ClientRealtimeCredentialRefreshResult = isRelay
+                ? {
+                      Kind: 'relay',
+                      ExpiresAt: clientConfig.ExpiresAt,
+                      RelayUrl: clientConfig.RelayUrl,
+                  }
+                : {
+                      Kind: 'token',
+                      EphemeralToken: clientConfig.EphemeralToken,
+                      ExpiresAt: clientConfig.ExpiresAt,
+                  };
+            return {
+                Success: true,
+                Kind: credential.Kind,
+                Credential: credential,
+                EphemeralToken: clientConfig.EphemeralToken,
+                ExpiresAt: clientConfig.ExpiresAt,
+                RelayUrl: clientConfig.RelayUrl,
+                SessionConfigJson: JSON.stringify(clientConfig.SessionConfig),
+                ConnectionMaxSeconds: clientConfig.ConnectionMaxSeconds,
+                SessionMaxSeconds: clientConfig.SessionMaxSeconds,
+                ReconnectBufferSeconds: clientConfig.ReconnectBufferSeconds,
+                TrustNativeResumption: clientConfig.TrustNativeResumption,
+            };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return { Success: false, ErrorMessage: `Failed to refresh client realtime session credential: ${message}` };
+        }
+    }
+
+    private async resolveModelFromSnapshot(
+        snapshot: InMemoryRealtimeMintSnapshot,
+        coAgent: MJAIAgentEntityExtended,
+        apiKeys: AIAPIKey[] | undefined,
+        contextUser: UserInfo,
+    ): Promise<RealtimeModelResolution | null> {
+        if (snapshot.credentialScope !== 'Any' && snapshot.credentialScope !== 'RuntimeOnly') {
+            LogError(`RealtimeClientSessionService.resolveModelFromSnapshot refused invalid credentialScope '${String(snapshot.credentialScope)}'.`);
+            return null;
+        }
+        const scope: AICredentialScope = snapshot.credentialScope;
+        const resolveRunKey = this.buildRunKeyResolver(apiKeys);
+        const platform = await this.resolvePlatformCredentials(scope, coAgent, snapshot.modelID, contextUser);
+        const resolveKey = this.buildKeyChain(resolveRunKey, scope, platform, snapshot.modelID);
+
+        const cachedModels = AIEngine.Instance.Models ?? [];
+        if (cachedModels.length > 0) {
+            const model = this.findModelByID(snapshot.modelID);
+            if (!model || !model.IsActive || !this.isRealtimeModel(model)) {
+                LogError(`RealtimeClientSessionService.resolveModelFromSnapshot refused inactive or non-realtime model '${snapshot.modelID}'.`);
+                return null;
+            }
+            const vendors = ListRealtimeVendorsForModel(model.ID);
+            if (vendors.length > 0) {
+                const matchedVendor = vendors.find(
+                    (v) =>
+                        v.DriverClass === snapshot.driverClass &&
+                        (!snapshot.modelVendorID || UUIDsEqual(v.ModelVendorID, snapshot.modelVendorID)),
+                );
+                if (!matchedVendor) {
+                    LogError(
+                        `RealtimeClientSessionService.resolveModelFromSnapshot refused driver '${snapshot.driverClass}' not bound to model '${model.Name}'.`,
+                    );
+                    return null;
+                }
+                return this.instantiateRealtimeVendor(model, matchedVendor, resolveKey);
+            }
+            const apiKey = resolveKey(snapshot.driverClass);
+            if (apiKey) {
+                const instance = this.createModelInstance(snapshot.driverClass, apiKey);
+                if (instance) {
+                    return {
+                        Model: instance,
+                        ModelID: model.ID,
+                        VendorID: snapshot.vendorID ?? '',
+                        ModelVendorID: snapshot.modelVendorID,
+                        APIName: snapshot.sessionParams.Model,
+                        ModelName: model.Name,
+                        DriverClass: snapshot.driverClass,
+                    };
+                }
+            }
+            return null;
+        }
+
+        const apiKey = resolveKey(snapshot.driverClass);
+        if (apiKey) {
+            const instance = this.createModelInstance(snapshot.driverClass, apiKey);
+            if (instance) {
+                return {
+                    Model: instance,
+                    ModelID: snapshot.modelID,
+                    VendorID: snapshot.vendorID ?? '',
+                    ModelVendorID: snapshot.modelVendorID,
+                    APIName: snapshot.sessionParams.Model,
+                    DriverClass: snapshot.driverClass,
+                };
+            }
+        }
+        const fallback = await this.resolveRealtimeModel(coAgent, resolveRunKey, scope, false, platform);
+        if (fallback && (UUIDsEqual(fallback.ModelID, snapshot.modelID) || !fallback.DriverClass || fallback.DriverClass === snapshot.driverClass)) {
+            return fallback;
+        }
+        return null;
+    }
+
+    private validatePersistedMintSnapshot(
+        candidate: PersistedRealtimeMintSnapshot | RealtimeJsonValue | object | undefined,
+        expectedCoAgentID?: string,
+    ): InMemoryRealtimeMintSnapshot | null {
+        if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+            return null;
+        }
+        const parsed = candidate as Partial<PersistedRealtimeMintSnapshot>;
+        if (
+            typeof parsed.modelID !== 'string' ||
+            parsed.modelID.trim().length === 0 ||
+            typeof parsed.driverClass !== 'string' ||
+            parsed.driverClass.trim().length === 0 ||
+            (parsed.credentialScope !== 'Any' && parsed.credentialScope !== 'RuntimeOnly') ||
+            !parsed.sessionParams ||
+            typeof parsed.sessionParams !== 'object' ||
+            Array.isArray(parsed.sessionParams) ||
+            typeof parsed.sessionParams.Model !== 'string'
+        ) {
+            return null;
+        }
+        if (
+            expectedCoAgentID &&
+            typeof parsed.coAgentID === 'string' &&
+            parsed.coAgentID.trim().length > 0 &&
+            !UUIDsEqual(parsed.coAgentID, expectedCoAgentID)
+        ) {
+            LogError(
+                `RealtimeClientSessionService.validatePersistedMintSnapshot refused snapshot whose coAgentID '${parsed.coAgentID}' does not match session coAgentID '${expectedCoAgentID}'.`,
+            );
+            return null;
+        }
+        return {
+            coAgentID: typeof parsed.coAgentID === 'string' ? parsed.coAgentID : expectedCoAgentID,
+            ...(typeof parsed.targetAgentID === 'string' ? { targetAgentID: parsed.targetAgentID } : {}),
+            modelID: parsed.modelID,
+            vendorID: typeof parsed.vendorID === 'string' ? parsed.vendorID : undefined,
+            modelVendorID: typeof parsed.modelVendorID === 'string' ? parsed.modelVendorID : undefined,
+            driverClass: parsed.driverClass,
+            credentialScope: parsed.credentialScope,
+            ...(typeof parsed.connectionMaxSeconds === 'number' ? { connectionMaxSeconds: parsed.connectionMaxSeconds } : {}),
+            sessionParams: parsed.sessionParams,
+            ...(parsed.existingSessionConfig && typeof parsed.existingSessionConfig === 'object' && !Array.isArray(parsed.existingSessionConfig)
+                ? { existingSessionConfig: parsed.existingSessionConfig }
+                : {}),
+        };
+    }
+
+    /**
+     * The session's mint snapshot: this instance's copy, else the persisted copy (the one the caller passed, else the one
+     * read from the session row), validated and then kept here. A relay session's persisted copy holds no session params,
+     * so on any instance but the one that minted it the lookup fails with a reason the caller can show.
+     */
+    private async findMintSnapshot(
+        sessionID: string,
+        input: RefreshClientSessionCredentialInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<{ Snapshot?: InMemoryRealtimeMintSnapshot; ErrorMessage?: string }> {
+        const cached = RealtimeMintSnapshotRegistry.Instance.Get(sessionID);
+        if (cached) {
+            return { Snapshot: cached };
+        }
+        let snapshot = this.validatePersistedMintSnapshot(input.PersistedMintSnapshot, input.CoAgentID);
+        let boundKind = InstanceBoundMintSnapshotKind(input.PersistedMintSnapshot);
+        if (!snapshot && !boundKind) {
+            const stored = await this.loadPersistedMintSnapshot(sessionID, contextUser, provider);
+            boundKind = InstanceBoundMintSnapshotKind(stored?.Snapshot);
+            snapshot = stored ? this.validatePersistedMintSnapshot(stored.Snapshot, input.CoAgentID ?? stored.AgentID) : null;
+        }
+        if (!snapshot) {
+            return {
+                ErrorMessage: boundKind
+                    ? `Realtime session '${sessionID}' is a ${boundKind} session: only the MJAPI instance that minted it can refresh its credential.`
+                    : `No valid mint snapshot found for realtime session '${sessionID}'.`,
+            };
+        }
+        RealtimeMintSnapshotRegistry.Instance.Set(sessionID, snapshot);
+        return { Snapshot: snapshot };
+    }
+
+    /** The `realtimeMintSnapshot` stored on the session row, not yet validated, with the row's co-agent; null when absent. */
+    private async loadPersistedMintSnapshot(
+        agentSessionID: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<{ Snapshot: PersistedRealtimeMintSnapshot | RealtimeJsonValue; AgentID: string } | null> {
+        try {
+            const session = await provider.GetEntityObject<MJAIAgentSessionEntity>('MJ: AI Agent Sessions', contextUser);
+            if (!(await session.Load(agentSessionID)) || !session.Config_) {
+                return null;
+            }
+            const configObj = JSON.parse(session.Config_) as { realtimeMintSnapshot?: PersistedRealtimeMintSnapshot | RealtimeJsonValue };
+            return { Snapshot: configObj.realtimeMintSnapshot, AgentID: session.AgentID };
+        } catch (error) {
+            LogError(`RealtimeClientSessionService.loadPersistedMintSnapshot failed: ${error instanceof Error ? error.message : String(error)}`);
+            return null;
+        }
     }
 
     /**
@@ -1217,6 +1868,9 @@ export class RealtimeClientSessionService {
                             TargetAgentID: wiring.Input.TargetAgentID,
                             AllowedAgents: wiring.AllowedAgents,
                             DirectActions: wiring.Prep.EffectiveConfig?.realtime?.directActions,
+                            // The preparing run's scope and skills, from the server-built prep input.
+                            RunScope: wiring.Input.RunScope,
+                            ActiveSkillIDs: wiring.Input.ActiveSkillIDs,
                             OnProgress: (progress) => wiring.Narrator.HandleProgress(progress),
                             Call: call,
                         },
@@ -1314,6 +1968,17 @@ export class RealtimeClientSessionService {
     ): Promise<RealtimeSessionParamsPrep> {
         await this.configureEngine(contextUser, provider);
 
+        const sessionKey = input.AgentSessionID?.trim();
+        if (sessionKey) {
+            if (input.ConversationID?.trim()) {
+                this.sessionConversationIds.Set(sessionKey, input.ConversationID.trim());
+            }
+            if (input.ConversationArtifacts?.length) {
+                this.RecordSessionArtifacts(sessionKey, input.ConversationArtifacts);
+            }
+            RealtimeSessionProvenanceRegistry.Instance.RecordSessionOpenProvenance(sessionKey, input.ConversationArtifacts, input.AppContext);
+        }
+
         const coAgent = this.resolveCoAgent(input);
         if (!coAgent) {
             return { Success: false, ErrorMessage: 'The Realtime Co-Agent could not be resolved from the supplied id or entity.' };
@@ -1322,20 +1987,35 @@ export class RealtimeClientSessionService {
         // Effective config via the surface-agnostic cascade: type DefaultConfiguration < co-agent
         // TypeConfiguration < TARGET agent TypeConfiguration < APP (Application.AgentSettings.Realtime) <
         // runtime overrides (authorization-gated upstream). This is the identical precedence on every host.
+        // Memoize `loadAppAgentSettings` across this prepare call so `resolveAppRealtimeOverrides` and
+        // `resolveSessionClientToolTiers` share a single `MJ: Applications` read, and start memory
+        // assembly in parallel with model resolution + channel scoping.
+        const appSettingsCache = new Map<string, Promise<IAgentSettings | null>>();
         const targetAgent = this.resolveTargetAgent(input.TargetAgentID);
-        const appSettingsJson = await this.resolveAppRealtimeOverrides(input.ApplicationID, contextUser, provider);
+        const memoryPromise = this.assembleMemoryContext(input, coAgent, contextUser, provider).catch(() => '');
+        const appSettingsJson = await this.resolveAppRealtimeOverrides(input.ApplicationID, contextUser, provider, appSettingsCache);
         const effectiveConfig = this.resolveEffectiveConfig(coAgent, input.ConfigOverridesJson, targetAgent, appSettingsJson);
         this.logDeprecatedVideoKeys(effectiveConfig, coAgent, targetAgent);
 
-        const outcome = await this.resolveModelForSession(input, coAgent, effectiveConfig, contextUser);
+        const normalizedNarrowing = NormalizeRealtimeHostNarrowing(input.HostNarrowing);
+        const effectiveOutputMode = MinRealtimeOutputMode(input.OutputMode, normalizedNarrowing?.OutputMode);
+        const effectiveToolPolicy = MinRealtimeToolPolicy(input.ToolPolicy, normalizedNarrowing?.ToolPolicy);
+        const policyNormalizedInput: PrepareClientSessionInput = {
+            ...input,
+            OutputMode: effectiveOutputMode,
+            ToolPolicy: effectiveToolPolicy,
+            ...(normalizedNarrowing ? { HostNarrowing: normalizedNarrowing } : {}),
+        };
+
+        const outcome = await this.resolveModelForSession(policyNormalizedInput, coAgent, effectiveConfig, contextUser);
         if (!outcome.Resolution) {
             return { Success: false, ErrorMessage: outcome.ErrorMessage ?? this.noModelMessage(input.CredentialScope) };
         }
         const resolution = outcome.Resolution;
 
-        let hostTools = input.HostTools;
-        if (input.ResolveHostTools) {
-            const dynamicHostTools = input.ResolveHostTools({
+        let hostTools = policyNormalizedInput.HostTools;
+        if (policyNormalizedInput.ResolveHostTools) {
+            const dynamicHostTools = policyNormalizedInput.ResolveHostTools({
                 ModelID: resolution.ModelID,
                 ModelVendorID: resolution.ModelVendorID,
                 DriverClass: resolution.DriverClass,
@@ -1345,31 +2025,42 @@ export class RealtimeClientSessionService {
             }
         }
 
-        const effectiveInput = hostTools !== input.HostTools ? { ...input, HostTools: hostTools } : input;
+        const effectiveInput = hostTools !== policyNormalizedInput.HostTools ? { ...policyNormalizedInput, HostTools: hostTools } : policyNormalizedInput;
         // One answer for the whole session: it lowers channel exposure here and keeps the driver from
         // turning on provider features that store session data (Gemini session resumption).
         const zeroDataRetention = this.modelHasZeroDataRetention(resolution.ModelID, resolution.ModelVendorID);
         // Channel scoping + client-tool tiers: narrows the declared tools to the scope's decision and
         // folds the app tier into the capability manifest the prompt renders. The scoped input is what
         // the prompt/tool builders see, so a vetoed channel is absent from the framing as well as the tools.
-        const scoped = await this.scopeSessionInput(effectiveInput, effectiveConfig, contextUser, provider, zeroDataRetention);
-        // A session nobody would see an avatar in (a phone call, an app without agent video) asks the driver for none
+        const [scoped, preloadedMemory] = await Promise.all([
+            this.scopeSessionInput(effectiveInput, effectiveConfig, contextUser, provider, zeroDataRetention, appSettingsCache),
+            memoryPromise,
+        ]);
+        // A session nobody would see an avatar in (a phone call, an app without agent video, or listen-only) asks the driver for none
         // and keeps the persona's voice.
-        const avatar = WithoutUnseenAvatar(
-            this.ResolveSessionAvatar(scoped.Input, coAgent, effectiveConfig, resolution.ModelID, resolution.ModelVendorID),
-            scoped.Input,
-        );
+        const avatar =
+            effectiveOutputMode === 'listen-only'
+                ? {}
+                : WithoutUnseenAvatar(
+                      this.ResolveSessionAvatar(scoped.Input, coAgent, effectiveConfig, resolution.ModelID, resolution.ModelVendorID),
+                      scoped.Input,
+                  );
         const sessionParams: RealtimeSessionParams = {
             ...(await this.buildSessionParams(
                 scoped.Input, coAgent, resolution.APIName, contextUser, provider, effectiveConfig, resolution.DriverClass,
-                resolution.ModelID, resolution.ModelVendorID, avatar,
+                resolution.ModelID, resolution.ModelVendorID, avatar, preloadedMemory, scoped.ClientPolicy,
             )),
             ZeroDataRetention: zeroDataRetention,
+            OutputMode: effectiveOutputMode,
+            ...(scoped.Input.ListenOnly ? { ListenOnly: scoped.Input.ListenOnly } : {}),
         };
 
         return {
             Success: true, CoAgent: coAgent, Resolution: resolution, EffectiveConfig: effectiveConfig, SessionParams: sessionParams,
             ClientPolicy: scoped.ClientPolicy, AvatarResolution: avatar,
+            OutputMode: effectiveOutputMode,
+            ToolPolicy: effectiveToolPolicy,
+            ...(normalizedNarrowing ? { HostNarrowing: normalizedNarrowing } : {}),
         };
     }
 
@@ -1395,10 +2086,27 @@ export class RealtimeClientSessionService {
         effectiveConfig: RealtimeCoAgentConfig,
         contextUser: UserInfo,
         provider: IMetadataProvider,
-        modelHasZeroDataRetention = false
+        modelHasZeroDataRetention = false,
+        appSettingsCache?: Map<string, Promise<IAgentSettings | null>>
     ): Promise<{ Input: PrepareClientSessionInput; ClientPolicy?: RealtimeSessionClientPolicy }> {
-        const tiers = await this.resolveSessionClientToolTiers(input.ApplicationID, input.TargetAgentID, contextUser);
-        const appContext = this.withAppToolTier(input.AppContext, tiers.App, input.TargetAgentID);
+        const isReadOnly = MinRealtimeToolPolicy(input.ToolPolicy, input.HostNarrowing?.ToolPolicy) === 'read-only';
+        const rawTiers = await this.resolveSessionClientToolTiers(input.ApplicationID, input.TargetAgentID, contextUser, appSettingsCache);
+        const tiers: RealtimeSessionClientTools = isReadOnly
+            ? {
+                  ...(rawTiers.App ? { App: rawTiers.App.filter(t => t.ReadOnly === true) } : {}),
+                  ...(rawTiers.Static ? { Static: rawTiers.Static.filter(t => t.ReadOnly === true) } : {}),
+              }
+            : rawTiers;
+        const baseAppContext = isReadOnly && input.AppContext?.Capabilities?.Tools
+            ? {
+                  ...input.AppContext,
+                  Capabilities: {
+                      ...input.AppContext.Capabilities,
+                      Tools: input.AppContext.Capabilities.Tools.filter(t => t.ReadOnly === true),
+                  },
+              }
+            : input.AppContext;
+        const appContext = this.withAppToolTier(baseAppContext, tiers.App, input.TargetAgentID);
         const candidates = input.ChannelCandidates ?? [];
         if (candidates.length === 0) {
             return { Input: appContext === input.AppContext ? input : { ...input, AppContext: appContext } };
@@ -1410,6 +2118,7 @@ export class RealtimeClientSessionService {
             ClientTools: input.ExtraTools,
             ClientToolTiers: tiers,
             ModelHasZeroDataRetention: modelHasZeroDataRetention,
+            HostNarrowing: input.HostNarrowing?.Channels ?? null,
         });
         return {
             Input: { ...input, ExtraTools: outcome.ClientTools, AppContext: appContext },
@@ -1484,11 +2193,12 @@ export class RealtimeClientSessionService {
     protected async resolveSessionClientToolTiers(
         applicationId: string | undefined,
         targetAgentId: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        appSettingsCache?: Map<string, Promise<IAgentSettings | null>>
     ): Promise<RealtimeSessionClientTools> {
         const tiers: RealtimeSessionClientTools = {};
         try {
-            const settings = await this.loadAppAgentSettings(applicationId, contextUser);
+            const settings = await this.loadAppAgentSettingsCached(applicationId, contextUser, appSettingsCache);
             const definitions = AIEngine.Instance.ClientToolDefinitions ?? [];
             const app = ResolveAppClientToolMetadata(settings?.ClientTools, definitions, ref =>
                 LogStatus(`RealtimeClientSessionService: the app's client tool '${ref.Name ?? ref.ClientToolDefinitionID}' matches no tool definition — skipping it.`));
@@ -1575,9 +2285,10 @@ export class RealtimeClientSessionService {
         applicationId: string | undefined,
         contextUser: UserInfo,
         // eslint-disable-next-line @typescript-eslint/no-unused-vars
-        provider: IMetadataProvider
+        provider: IMetadataProvider,
+        appSettingsCache?: Map<string, Promise<IAgentSettings | null>>
     ): Promise<string | null> {
-        const settings = await this.loadAppAgentSettings(applicationId, contextUser);
+        const settings = await this.loadAppAgentSettingsCached(applicationId, contextUser, appSettingsCache);
         if (!settings) {
             return null;
         }
@@ -1592,6 +2303,25 @@ export class RealtimeClientSessionService {
             return entry;
         });
         return BuildAppRealtimeOverridesJson(settings.Realtime ?? null, relevantAgents);
+    }
+
+    /** Per-prepare memoization around {@link loadAppAgentSettings} so one session mint hits `MJ: Applications` at most once. */
+    private loadAppAgentSettingsCached(
+        applicationId: string | undefined,
+        contextUser: UserInfo,
+        cache?: Map<string, Promise<IAgentSettings | null>>
+    ): Promise<IAgentSettings | null> {
+        const key = applicationId?.trim() ?? '';
+        if (!cache || !key) {
+            return this.loadAppAgentSettings(applicationId, contextUser);
+        }
+        const existing = cache.get(key);
+        if (existing) {
+            return existing;
+        }
+        const pending = this.loadAppAgentSettings(applicationId, contextUser);
+        cache.set(key, pending);
+        return pending;
     }
 
     /**
@@ -1678,7 +2408,7 @@ export class RealtimeClientSessionService {
         if (!coAgentRunID) {
             return null;
         }
-        const promptRunID = await this.createCoAgentPromptRun(coAgent, promptID, modelID, vendorID, coAgentRunID, contextUser, provider);
+        const promptRunID = await this.createCoAgentPromptRun(coAgent, promptID, modelID, vendorID, coAgentRunID, contextUser, provider, userID);
         const runStepID = await this.createCoAgentRunStep(coAgentRunID, promptID, promptRunID, contextUser, provider);
         return { CoAgentRunID: coAgentRunID, PromptRunID: promptRunID ?? undefined, CoAgentRunStepID: runStepID ?? undefined };
     }
@@ -1777,42 +2507,43 @@ export class RealtimeClientSessionService {
     }
 
     /**
-     * Creates the co-agent `AIPromptRun` row (Status `Running`) linked to the co-agent run via
-     * `AgentRunID` AND to the co-agent itself via `AgentID` — so the run shows up both on the
-     * prompt's run history (`PromptID`) and in agent-scoped prompt-run views. Returns its id, or
-     * `null` when `promptID` is absent (skipped) or the save fails (logged).
+     * Creates the co-agent `AIPromptRun` row (Status `Running`) via {@link GetPromptRunLogEntityObject} so
+     * INSERT + read-back succeed under sensitive RLS before `createCoAgentRunStep` links `TargetLogID`,
+     * while preserving `UserID` attribution via {@link ResolvePromptRunUserID}. Returns `null` on skip/error.
      */
     private async createCoAgentPromptRun(
         coAgent: MJAIAgentEntityExtended,
         promptID: string | null,
         modelID: string,
         vendorID: string,
-        coAgentRunID: string,
+        _coAgentRunID: string,
         contextUser: UserInfo,
         provider: IMetadataProvider,
+        userID?: string,
     ): Promise<string | null> {
         if (!promptID) {
             return null;
         }
-        const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
-        promptRun.NewRecord();
-        promptRun.PromptID = promptID;
-        promptRun.ModelID = modelID;
-        // VendorID is required on AIPromptRun ("Vendor cannot be null") — without it the prompt run
-        // save fails and the whole co-agent observability chain (transcript/tool-turn/usage) is dropped.
-        if (vendorID) {
-            promptRun.VendorID = vendorID;
+        try {
+            const promptRun = await GetPromptRunLogEntityObject(provider, contextUser);
+            promptRun.NewRecord();
+            promptRun.PromptID = promptID;
+            promptRun.ModelID = modelID;
+            if (vendorID) promptRun.VendorID = vendorID; // Required on AIPromptRun
+            promptRun.AgentID = coAgent.ID;
+            promptRun.UserID = ResolvePromptRunUserID({ UserID: userID, ContextUser: contextUser });
+            promptRun.RunAt = new Date();
+            promptRun.RunType = 'Single';
+            promptRun.Status = 'Running';
+            if (await promptRun.Save()) {
+                return promptRun.ID;
+            }
+            LogError(`RealtimeClientSessionService.createCoAgentPromptRun save failed: ${promptRun.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            return null;
+        } catch (error) {
+            LogError(`RealtimeClientSessionService.createCoAgentPromptRun failed: ${error instanceof Error ? error.message : String(error)}`);
+            return null;
         }
-        promptRun.AgentID = coAgent.ID;
-        promptRun.UserID = ResolvePromptRunUserID({ ContextUser: contextUser });
-        promptRun.RunAt = new Date();
-        promptRun.RunType = 'Single';
-        promptRun.Status = 'Running';
-        if (await promptRun.Save()) {
-            return promptRun.ID;
-        }
-        LogError(`RealtimeClientSessionService.createCoAgentPromptRun save failed: ${promptRun.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-        return null;
     }
 
     /**
@@ -1916,6 +2647,8 @@ export class RealtimeClientSessionService {
             return;
         }
         try {
+            // Only the creator writes as System; this run is already linked to the caller's agent run, so its filter admits it.
+            // prompt-run-writer-ok: a caller-supplied ID keeps the caller's identity, so RLS refuses runs it does not own (IT68 SA5).
             const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
             const run = await provider.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs', contextUser);
             if (!(await promptRun.Load(promptRunID)) || !(await run.Load(coAgentRunID))) {
@@ -2113,6 +2846,8 @@ export class RealtimeClientSessionService {
         // Serialize the finalize against any in-flight message/usage writes so it can't race them — and so a
         // late usage flush queued behind it sees the run already Completed.
         await this.serializePromptRunWrite(promptRunID, async () => {
+            // Only the creator writes as System; this run is already linked to the caller's agent run, so its filter admits it.
+            // prompt-run-writer-ok: a caller-supplied ID keeps the caller's identity, so RLS refuses runs it does not own (IT68 SA5).
             const run = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
             if (!(await run.Load(promptRunID)) || run.Status !== 'Running') {
                 return false;
@@ -2162,6 +2897,8 @@ export class RealtimeClientSessionService {
         // the Messages we write here (and vice-versa). See promptRunWriteChains.
         return this.serializePromptRunWrite(promptRunID, async () => {
             try {
+                // Only the creator writes as System; this run is already linked to the caller's agent run, so its filter admits it.
+                // prompt-run-writer-ok: a caller-supplied ID keeps the caller's identity, so RLS refuses runs it does not own (IT68 SA5).
                 const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
                 if (!(await promptRun.Load(promptRunID))) {
                     LogError(`AppendPromptRunMessage: co-agent prompt run ${promptRunID} not found — transcript turn dropped.`);
@@ -2215,6 +2952,8 @@ export class RealtimeClientSessionService {
     ): Promise<boolean> {
         return this.serializePromptRunWrite(promptRunID, async () => {
             try {
+                // Only the creator writes as System; this run is already linked to the caller's agent run, so its filter admits it.
+                // prompt-run-writer-ok: a caller-supplied ID keeps the caller's identity, so RLS refuses runs it does not own (IT68 SA5).
                 const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
                 if (!(await promptRun.Load(promptRunID))) {
                     LogError(`AccumulatePromptRunUsage: co-agent prompt run ${promptRunID} not found — usage delta dropped.`);
@@ -2281,7 +3020,7 @@ export class RealtimeClientSessionService {
             return [];
         }
         try {
-            const parsed: unknown = JSON.parse(raw);
+            const parsed = JSON.parse(raw) as RealtimeJsonValue;
             return Array.isArray(parsed) ? (parsed as Array<{ role: string; content: string }>) : [];
         } catch {
             return [];
@@ -2483,7 +3222,11 @@ export class RealtimeClientSessionService {
         // MJ Credential resolution is async and vendor selection is not, so every candidate vendor's
         // credential is resolved here, once, before any branch selects.
         const platform = await this.resolvePlatformCredentials(input.CredentialScope, coAgent, input.PreferredModelID, contextUser);
-        const preferAvatar = effectiveConfig?.realtime?.video?.enabled === true && RealtimeSessionCanShowAvatar(input);
+        const preferAvatar =
+            input.OutputMode !== 'listen-only' &&
+            effectiveConfig?.realtime?.video?.enabled === true &&
+            RealtimeSessionCanShowAvatar(input);
+        const preferTextOnly = input.OutputMode === 'listen-only';
         if (input.PreferredModelID) {
             return this.resolvePreferredRealtimeModel(input.PreferredModelID, resolveRunKey, scope, preferAvatar, platform);
         }
@@ -2491,7 +3234,7 @@ export class RealtimeClientSessionService {
         if (fromConfig) {
             return { Resolution: fromConfig };
         }
-        const resolution = await this.resolveDefaultRealtimeModel(coAgent, preferAvatar, resolveRunKey, scope, platform);
+        const resolution = await this.resolveDefaultRealtimeModel(coAgent, preferAvatar, resolveRunKey, scope, platform, preferTextOnly);
         return resolution ? { Resolution: resolution } : { ErrorMessage: this.noModelMessage(scope) };
     }
 
@@ -2533,12 +3276,13 @@ export class RealtimeClientSessionService {
         resolve: AIAPIKeyResolver,
         credentialScope: AICredentialScope,
         platform: RealtimePlatformCredentials,
+        preferTextOnly = false,
     ): Promise<RealtimeModelResolution | null> {
         const withAvatar = preferAvatar ? this.ResolveAvatarRealtimeModel(coAgent, resolve, credentialScope, platform) : null;
         if (withAvatar) {
             return withAvatar;
         }
-        const resolution = await this.resolveRealtimeModel(coAgent, resolve, credentialScope, preferAvatar, platform);
+        const resolution = await this.resolveRealtimeModel(coAgent, resolve, credentialScope, preferAvatar, platform, preferTextOnly);
         if (preferAvatar && resolution) {
             LogStatus(
                 '[RealtimeCoAgent] Video is on, but no realtime model with a usable key shows an avatar (its Video/Output row ' +
@@ -2743,13 +3487,19 @@ export class RealtimeClientSessionService {
         credentialScope: AICredentialScope = 'Any',
         showsAvatar = false,
         platform: RealtimePlatformCredentials = RealtimePlatformCredentials.None,
+        preferTextOnly = false,
     ): Promise<RealtimeModelResolution | null> {
         // Walk candidates in descending PowerRank, returning the FIRST that fully resolves to a usable
         // client-direct driver (active vendor + API key + ClassFactory driver + SupportsClientDirect).
-        // Single-pick dead-ended whenever the highest-power model lacked a key or client-direct support
-        // — e.g. a newly-seeded provider (Grok/Inworld) with no env key outranking GPT Realtime — and
-        // surfaced "No usable Realtime model" instead of falling through to a model that works.
-        const candidates = this.selectRealtimeModelCandidates(coAgent);
+        // When `preferTextOnly` is true (`OutputMode === 'listen-only'`), stably rank models whose keyed
+        // vendor declares `SupportsTrueTextOnlyOutput: true` ahead of audio-forced models.
+        const rawCandidates = this.selectRealtimeModelCandidates(coAgent);
+        const candidates = preferTextOnly
+            ? RankRealtimeModelsForOutputMode(rawCandidates, 'listen-only', (driverClass) => {
+                  const chain = this.buildKeyChain(resolve, credentialScope, platform);
+                  return chain(driverClass);
+              })
+            : rawCandidates;
         for (const model of candidates) {
             const resolution = this.resolveVendorAndInstantiate(model, resolve, credentialScope, showsAvatar, platform);
             if (resolution && resolution.Model.SupportsClientDirect) {
@@ -2922,6 +3672,14 @@ export class RealtimeClientSessionService {
     }
 
     /**
+     * Resolves the DB-driven desktop-control context note (`Realtime Co-Agent - Desktop Control
+     * Note`) from cached metadata. Overridable test seam mirroring {@link resolveNarrationInstructionsTemplate}.
+     */
+    protected resolveDesktopControlNoteTemplate(): string | null {
+        return ResolveDesktopControlNoteTemplate();
+    }
+
+    /**
      * Builds the {@link RealtimeSessionParams} for the client-direct session: the companion system
      * prompt plus the registered realtime tool set.
      *
@@ -2947,12 +3705,16 @@ export class RealtimeClientSessionService {
         driverClass?: string,
         modelID?: string,
         modelVendorID?: string,
-        resolvedAvatar?: RealtimeAvatarResolution
+        resolvedAvatar?: RealtimeAvatarResolution,
+        preloadedMemoryContext?: string,
+        clientPolicy?: RealtimeSessionClientPolicy
     ): Promise<RealtimeSessionParams> {
         const directTools = this.projectDirectActions(input, effectiveConfig, driverClass);
         const hasDirectTools = directTools.length > 0 || (input.ExtraTools != null && input.ExtraTools.length > 0);
-        const memoryContext = await this.assembleMemoryContext(input, coAgent, contextUser, provider);
-        const systemPrompt = await this.buildCompanionSystemPrompt(input, coAgent, contextUser, provider, effectiveConfig, hasDirectTools, memoryContext);
+        const memoryContext = preloadedMemoryContext ?? await this.assembleMemoryContext(input, coAgent, contextUser, provider);
+        const systemPrompt = await this.buildCompanionSystemPrompt(
+            input, coAgent, contextUser, provider, effectiveConfig, hasDirectTools, memoryContext, clientPolicy,
+        );
         const combinedExtra = directTools.length > 0
             ? [...(input.ExtraTools ?? []), ...directTools]
             : input.ExtraTools;
@@ -3131,29 +3893,39 @@ export class RealtimeClientSessionService {
         provider: IMetadataProvider,
         effectiveConfig?: RealtimeCoAgentConfig,
         hasDirectTools = false,
-        memoryContext?: string
+        memoryContext?: string,
+        clientPolicy?: RealtimeSessionClientPolicy
     ): Promise<string> {
         const target = this.resolveTargetAgent(input.TargetAgentID);
         const targetName = target?.Name ?? 'the configured target agent';
 
-        // Identity framing comes from the ONE shared producer (see BuildRealtimeAgentFraming) so the agent
-        // is the same agent on every host. The interactive-surface clause is host-specific (native chat's
-        // browser/whiteboard); bridges pass none. Colleagues come from the effective allowed-agent union
-        // (Move 4) so the lead knows who it can delegate to and how to narrate each handoff.
+        // Identity framing comes from BuildRealtimeAgentFraming; interactive-surface clause is host-specific.
         const colleagues = this.buildColleaguesFromConfig(effectiveConfig, input.TargetAgentID);
-        const framing = BuildRealtimeAgentFraming(targetName, this.buildInteractiveSurfaceFraming(input.ExtraTools), colleagues, hasDirectTools);
+        const hasActiveTour = Boolean(input.AppContext?.ActiveTour);
+        const framing = BuildRealtimeAgentFraming(
+            targetName,
+            this.buildInteractiveSurfaceFraming(input.ExtraTools, input.SupportsDesktopControl === true),
+            colleagues,
+            hasDirectTools,
+            hasActiveTour
+        );
 
         const meetingFraming = this.buildMeetingFraming(input);
         const hostFraming = input.HostFraming?.trim() ?? '';
-        const coAgentPrompt = this.getCoAgentSystemPromptText(coAgent);
+        const desktopControlNote = input.SupportsDesktopControl === true
+            ? (this.resolveDesktopControlNoteTemplate()?.trim() ?? '')
+            : '';
+        const hasWhiteboard = SessionIncludesWhiteboard(input.ExtraTools, clientPolicy, input.ChannelCandidates);
+        const coAgentPrompt = RenderCoAgentPromptText(this.getCoAgentSystemPromptText(coAgent), hasWhiteboard);
         const voiceManner = BuildVoiceMannerSection(effectiveConfig);
         const targetIdentity = this.formatTargetIdentity(target);
         const appContextSection = this.buildAppContextSection(input.AppContext);
         const priorTranscript = this.formatPriorTranscript(input.PriorTranscript);
         const history = this.formatConversationHistory(input.ConversationMessages);
+        const artifacts = this.formatConversationArtifacts(input.ConversationArtifacts);
         const memory = memoryContext ?? await this.assembleMemoryContext(input, coAgent, contextUser, provider);
 
-        return [framing, meetingFraming, hostFraming, coAgentPrompt, voiceManner, targetIdentity, appContextSection, priorTranscript, history, memory]
+        return [framing, meetingFraming, hostFraming, desktopControlNote, coAgentPrompt, voiceManner, targetIdentity, appContextSection, priorTranscript, history, artifacts, memory]
             .filter(part => part && part.trim().length > 0)
             .join('\n\n');
     }
@@ -3235,6 +4007,10 @@ export class RealtimeClientSessionService {
             return '';
         }
         const names = (input.SelfNames ?? []).map(n => n.trim()).filter(n => n.length > 0);
+        const rendered = RenderMeetingFramingFromMetadata(names);
+        if (rendered) {
+            return rendered;
+        }
         const addressed = names.length > 0
             ? `You are addressed when someone says your name (${names.join(', ')}) or clearly directs a question at you.`
             : `You are addressed when someone clearly directs a question at you.`;
@@ -3246,54 +4022,9 @@ export class RealtimeClientSessionService {
         );
     }
 
-    /**
-     * Builds the "interactive-surface tools" exception clause appended to the co-agent framing when
-     * the client supplied channel tools (browser_*, Whiteboard_*, …) as ExtraTools. Without it the
-     * co-agent — told to route ALL work through invoke-target-agent — delegates browser/whiteboard
-     * requests to the target agent (which has no live channel of its own) instead of driving the
-     * surface itself, then hallucinates a "missing session id". The tools ARE already in its set
-     * ({@link buildStableToolSet} merges `[invokeTarget, ...extraTools]`); this clause tells the model
-     * to USE them directly. Returns empty for pure-voice sessions (no ExtraTools), keeping that
-     * framing untouched. Generic by design — it names browser_ and Whiteboard_ tools only as
-     * examples, so any future client channel is covered automatically.
-     *
-     * @param extraTools The client-supplied channel tools, when any.
-     * @returns The exception clause (leading space included), or '' when there are no extra tools.
-     */
-    protected buildInteractiveSurfaceFraming(extraTools?: RealtimeToolDefinition[]): string {
-        if (!extraTools || extraTools.length === 0) {
-            return '';
-        }
-        const hasContextTool = extraTools.some(t => t.Name === 'ContextTool');
-        const otherSurfaces = extraTools.filter(t => t.Name !== 'ContextTool');
-        let clause = '';
-
-        if (otherSurfaces.length > 0) {
-            clause += ` ONE EXCEPTION: besides '${INVOKE_TARGET_AGENT_TOOL_NAME}' you have been given ` +
-                `interactive-surface tools (for example 'browser_*' to drive a LIVE web browser the user can ` +
-                `watch, or 'Whiteboard_*' to draw on a shared board). Those surfaces are operated by YOU, ` +
-                `directly — when the user asks to use one (e.g. "open/show a browser", "go to a site", "add ` +
-                `to the whiteboard"), call the matching tool yourself immediately and narrate what you're ` +
-                `doing. NEVER route an interactive-surface request through '${INVOKE_TARGET_AGENT_TOOL_NAME}', ` +
-                `and never claim you lack a session — calling the tool is all that's needed.`;
-        }
-
-        if (hasContextTool) {
-            clause += ` You ALSO have a 'ContextTool' that lets you ACT IN THE APPLICATION the user is currently ` +
-                `in — navigate to apps and records, switch tabs/views, and run the actions available on the ` +
-                `current screen. The set of actions available RIGHT NOW (their names + what they do) is given to you ` +
-                `in your CURRENT APP CONTEXT and updated as the user moves around. To use one, call 'ContextTool' ` +
-                `with { "action": "<action name>", "params": { ... } } — it runs in the user's browser IMMEDIATELY. ` +
-                `Use 'ContextTool' YOURSELF for anything that navigates or acts in the app (e.g. "take me to ` +
-                `Knowledge Hub" → ContextTool with action 'NavigateToApp'; "open this record"; "switch to the X tab"). ` +
-                `Do NOT route in-app navigation/actions through '${INVOKE_TARGET_AGENT_TOOL_NAME}', and NEVER say you ` +
-                `need an active session id or a screen snapshot to do them — calling 'ContextTool' is all that's ` +
-                `needed. Reserve '${INVOKE_TARGET_AGENT_TOOL_NAME}' for actual analysis / data work, not navigation. ` +
-                `When a channel note lists interactive channels you can use, 'ContextTool' also addresses ONE of ` +
-                `them: add "target": { "channel": "<channel name>" } and use that channel's action names.`;
-        }
-
-        return clause;
+    /** Appends interactive-surface tool guidance (omits empty clause for pure-voice sessions). */
+    protected buildInteractiveSurfaceFraming(extraTools?: RealtimeToolDefinition[], supportsDesktopControl = false): string {
+        return BuildInteractiveSurfaceFraming(extraTools, supportsDesktopControl);
     }
 
     /**
@@ -3313,7 +4044,10 @@ export class RealtimeClientSessionService {
         }
         return (
             'Earlier in this conversation (a previous live session that you are now resuming), ' +
-            'you and the user discussed the following. Treat it as shared context you both remember:\n' +
+            'you and the user discussed the following. Treat it as shared context you both remember — ' +
+            'pick up naturally mid-conversation without giving a fresh cold introduction or asking the ' +
+            'user to repeat what was already covered, and refer to restored Workspace/Whiteboard/Browser/Media ' +
+            'surfaces when helpful:\n' +
             text
         );
     }
@@ -3353,9 +4087,13 @@ export class RealtimeClientSessionService {
      */
     protected resolveCoAgentSystemPrompt(coAgent: MJAIAgentEntityExtended): CoAgentSystemPromptResolution {
         const engine = AIEngine.Instance;
-        const agentPrompt = (engine.AgentPrompts ?? [])
-            .filter(ap => UUIDsEqual(ap.AgentID, coAgent.ID) && ap.Status === 'Active')
-            .sort((a, b) => a.ExecutionOrder - b.ExecutionOrder)[0];
+        const effectivePrompts =
+            typeof engine.GetEffectiveAgentPrompts === 'function'
+                ? engine.GetEffectiveAgentPrompts(coAgent.ID, 'Active')
+                : (engine.AgentPrompts ?? [])
+                      .filter(ap => UUIDsEqual(ap.AgentID, coAgent.ID) && ap.Status === 'Active')
+                      .sort((a, b) => a.ExecutionOrder - b.ExecutionOrder);
+        const agentPrompt = effectivePrompts[0];
         if (!agentPrompt) {
             return { Text: '', PromptID: null };
         }
@@ -3397,6 +4135,43 @@ export class RealtimeClientSessionService {
     }
 
     /**
+     * Formats artifacts already created or attached in the conversation before this call started
+     * so the co-agent can open or revise them by ID rather than duplicating them.
+     *
+     * @param artifacts The deduplicated conversation artifact summaries, or undefined.
+     * @returns The formatted section, or empty string when none exist.
+     */
+    private formatConversationArtifacts(artifacts?: ConversationArtifactSummary[]): string {
+        if (!artifacts || artifacts.length === 0) {
+            return '';
+        }
+        const lines = artifacts
+            .filter(a => a.ArtifactID && a.Name)
+            .map(a => {
+                const typePart = a.Type ? `, Type: ${a.Type}` : '';
+                const verPart = typeof a.LatestVersionNumber === 'number' ? `, LatestVersion: v${a.LatestVersionNumber}` : '';
+                return `- "${a.Name}" (ArtifactID: ${a.ArtifactID}${typePart}${verPart})`;
+            });
+        if (lines.length === 0) {
+            return '';
+        }
+        const artifactLines = lines.join('\n');
+        const rendered = RenderConversationArtifactsFramingFromMetadata(artifactLines);
+        if (rendered) {
+            return rendered;
+        }
+        return (
+            'Artifacts already in this conversation (to display a Doc, Spreadsheet, or Presentation in the workspace use ContextTool with ' +
+            'target={ "channel": "ArtifactWorkspace" }, action="open", params={ "artifactId": "<ArtifactID>" }; ' +
+            'to jump the viewer to a specific section, cell range, or slide use action="navigate_to_anchor" with ' +
+            'params={ "artifactId"?: "<ArtifactID>", "sheet"?: "<sheet>", "range"?: "<A1:D10>", "heading"?: "<heading>", "blockId"?: "<id>", "slideNumber"?: <1-based n>, "elementId"?: "<id>", "highlightMs"?: <ms> }; ' +
+            'to change mode use action="set_view_mode" with params={ "artifactId"?: "<ArtifactID>", "mode": "edit" | "suggest" | "diff" | "present" }; ' +
+            'to revise an existing artifact via invoke-target-agent, include its ArtifactID so the agent updates it instead of creating a duplicate):\n' +
+            artifactLines
+        );
+    }
+
+    /**
      * Assembles the same memory/context block a loop agent injects, reusing
      * {@link AgentMemoryContextBuilder} so there is no duplicated retrieval logic. The builder
      * unshifts a system message onto a throwaway array, which we pull back out as plain text.
@@ -3433,7 +4208,11 @@ export class RealtimeClientSessionService {
             scope?.entityId,
             scope?.recordId,
             undefined,
-            null
+            null,
+            undefined,
+            undefined,
+            undefined,
+            provider
         );
 
         return scratch
@@ -3565,7 +4344,9 @@ export class RealtimeClientSessionService {
     ): RealtimeToolBroker {
         const deps: RealtimeToolBrokerDeps = {
             DelegateToTarget: (request) => this.delegateToTarget(input, request, contextUser, provider),
-            ExecuteTool: (call) => this.executeNonTargetTool(call, input, contextUser)
+            ExecuteTool: (call) => this.executeNonTargetTool(call, input, contextUser, provider),
+            ...(input.ToolPolicy ? { ToolPolicy: input.ToolPolicy } : {}),
+            ...(input.UntrustedExternalSender === true ? { UntrustedExternalSender: true } : {}),
         };
         return new RealtimeToolBroker(deps);
     }
@@ -3600,8 +4381,19 @@ export class RealtimeClientSessionService {
         }
 
         try {
+            if (input.AgentSessionID?.trim() && input.AppContext) {
+                RealtimeSessionProvenanceRegistry.Instance.RecordFromAppContext(input.AgentSessionID, input.AppContext);
+            }
             const result = await this.runDelegatedAgent(input, request, resolution.Agent, contextUser, provider);
             const artifacts = await this.createDelegatedRunArtifacts(result, contextUser, provider);
+            if (artifacts?.length && input.AgentSessionID?.trim()) {
+                this.RecordSessionArtifacts(input.AgentSessionID, artifacts);
+            }
+            RealtimeSessionProvenanceRegistry.Instance.RecordDelegationOutcomeProvenance(
+                input.AgentSessionID,
+                artifacts,
+                [result.payload, result.agentRun?.FinalPayload, result.agentRun?.Message],
+            );
             return this.buildDelegatedResult(request.CallID, result, artifacts);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -3678,7 +4470,7 @@ export class RealtimeClientSessionService {
     /** Parses the optional `agent` (colleague name) from an `invoke-target-agent` call's arguments JSON. */
     private parseDelegateAgentName(argumentsJson: string): string | undefined {
         try {
-            const parsed = JSON.parse(argumentsJson) as { agent?: unknown };
+            const parsed = JSON.parse(argumentsJson) as { agent?: RealtimeJsonValue };
             if (typeof parsed.agent === 'string' && parsed.agent.trim().length > 0) {
                 return parsed.agent.trim();
             }
@@ -3714,9 +4506,10 @@ export class RealtimeClientSessionService {
         provider: IMetadataProvider
     ): Promise<DelegatedRunArtifact[] | undefined> {
         const paused = result.agentRun?.Status === 'AwaitingFeedback';
-        const payload = result.payload as Record<string, unknown> | null | undefined;
-        const hasPayload = payload != null && Object.keys(payload).length > 0;
-        if (!result.success || paused || !hasPayload) {
+        const payload = result.payload;
+        const hasPayload = payload != null && typeof payload === 'object' && Object.keys(payload).length > 0;
+        const hasTouched = (result.touchedArtifacts?.length ?? 0) > 0;
+        if (!hasTouched && (!result.success || paused || !hasPayload)) {
             return undefined;
         }
         try {
@@ -3729,39 +4522,30 @@ export class RealtimeClientSessionService {
     }
 
     /**
-     * The DB-backed artifact-creation seam: runs `AgentRunner.ProcessAgentArtifacts` WITHOUT a
-     * conversation detail (the voice path has none — the artifact + version are created and the
-     * junction link is skipped), then loads the artifact header for its display name.
-     *
-     * Artifacts whose Visibility resolved to `System Only` (the agent's ArtifactCreationMode) are
-     * created but NOT surfaced to the overlay — matching how chat hides them from users.
-     *
-     * **Overridable seam** so tests can exercise {@link createDelegatedRunArtifacts}' eligibility
-     * guards without a DB.
-     *
-     * @param result The delegated agent execution result (payload + agentRun).
-     * @param contextUser The calling user.
-     * @param provider The request-scoped metadata provider.
-     * @returns The produced artifact descriptor(s), or `undefined`.
+     * The DB-backed artifact-creation seam: surfaces collaborative artifacts touched during the run
+     * (`result.touchedArtifacts`) plus any payload artifact created by `AgentRunner.ProcessAgentArtifacts`
+     * (without a conversation detail on voice paths). Payload artifacts are created only on completed,
+     * successful runs (paused/failed runs still surface touched governed artifacts).
      */
     protected async processRunArtifacts(
         result: ExecuteAgentResult,
         contextUser: UserInfo,
         provider: IMetadataProvider
     ): Promise<DelegatedRunArtifact[] | undefined> {
+        const paused = result.agentRun?.Status === 'AwaitingFeedback';
+        const canProcessPayload = result.success && !paused;
         const runner = new AgentRunner(provider);
-        const info = await runner.ProcessAgentArtifacts(result, undefined, undefined, contextUser, provider);
-        if (!info) {
-            return undefined;
-        }
-        const artifact = await provider.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', contextUser);
-        if (!(await artifact.Load(info.artifactId))) {
-            return undefined;
-        }
-        if (artifact.Visibility === 'System Only') {
-            return undefined; // created for system purposes, never user-surfaced
-        }
-        return [{ ArtifactID: info.artifactId, ArtifactVersionID: info.versionId, Name: artifact.Name }];
+        return CollectDelegatedRunArtifacts({
+            Result: result,
+            ContextUser: contextUser,
+            Provider: provider,
+            ...(canProcessPayload
+                ? {
+                    ProcessPayloadArtifacts: (r) =>
+                        runner.ProcessAgentArtifacts(r, undefined, undefined, contextUser, provider),
+                }
+                : {}),
+        });
     }
 
     /**
@@ -3791,6 +4575,49 @@ export class RealtimeClientSessionService {
         const parentRun = await this.loadParentRun(input.ParentRunID, contextUser, provider);
         const runner = new AgentRunner(provider);
         const combined = this.combineSignals(request.AbortSignal, input.AbortSignal);
+
+        const sessionKey = input.AgentSessionID?.trim();
+        const sessionSummaries = sessionKey
+            ? this.RecordSessionArtifacts(sessionKey, input.ConversationArtifacts)
+            : (input.ConversationArtifacts ?? []);
+        const effectiveConversationId =
+            input.ConversationID?.trim() || (sessionKey ? this.sessionConversationIds.Get(sessionKey) : undefined);
+
+        const resolvedInputArtifacts: InputArtifact[] = [];
+        for (const summary of sessionSummaries) {
+            try {
+                const loaded = await GovernedArtifactService.Instance.LoadReadableArtifactState(
+                    provider,
+                    contextUser,
+                    summary.ArtifactID,
+                );
+                if (loaded.state) {
+                    const st = loaded.state;
+                    resolvedInputArtifacts.push({
+                        name: st.name,
+                        typeName: st.typeName,
+                        content: st.content,
+                        artifactId: st.artifactId,
+                        ...(st.versionId ? { versionId: st.versionId } : {}),
+                        versionNumber: st.versionNumber,
+                        ...(st.description ? { description: st.description } : {}),
+                        ...(st.mimeType ? { mimeType: st.mimeType } : {}),
+                        ...(st.toolLibraryClass ? { toolLibraryClass: st.toolLibraryClass } : {}),
+                    });
+                }
+            } catch {
+                // Non-fatal: individual unreadable/evicted artifact does not abort delegated run
+            }
+        }
+
+        const runData: Record<string, RealtimeJsonValue | AppContextSnapshot | ConversationArtifactSummary[]> = {};
+        if (input.AppContext) {
+            runData.appContext = input.AppContext;
+        }
+        if (sessionSummaries.length > 0) {
+            runData.conversationArtifacts = sessionSummaries;
+        }
+
         try {
             return await runner.RunAgent({
                 agent: target,
@@ -3800,19 +4627,49 @@ export class RealtimeClientSessionService {
                 // see `ExecuteRelayedToolInput.AttributionUserID`. Undefined ⇒ base-agent falls back to
                 // `contextUser.ID`, preserving today's behavior for every non-elevated caller.
                 userId: input.AttributionUserID,
+                ...(input.ClientToolOwnerUser ? { clientToolOwnerUser: input.ClientToolOwnerUser } : {}),
                 provider,
                 cancellationToken: combined.Signal,
                 parentRun: parentRun ?? undefined,
                 agentSessionID: input.AgentSessionID,
                 sessionID: input.BrowserSessionID,
-                data: input.AppContext ? { appContext: input.AppContext } : undefined,
+                ...(effectiveConversationId ? { conversationId: effectiveConversationId } : {}),
+                ...(resolvedInputArtifacts.length > 0 ? { inputArtifacts: resolvedInputArtifacts } : {}),
+                data: Object.keys(runData).length > 0 ? runData : undefined,
                 onProgress: input.OnProgress,
                 lastRunId: input.ResumeRunID,
-                autoPopulateLastRunPayload: input.ResumeRunID ? true : undefined
+                autoPopulateLastRunPayload: input.ResumeRunID ? true : undefined,
+                ...(input.ToolPolicy === 'read-only' || request.ToolPolicy === 'read-only'
+                    ? { ToolPolicy: 'read-only' as const }
+                    : {}),
+                ...(input.UntrustedExternalSender === true || request.UntrustedExternalSender === true
+                    ? { UntrustedExternalSender: true }
+                    : {}),
+                // The session's run scope and active skills (#5624), as BaseAgent hands a sub-agent its own.
+                ...this.delegatedRunScope(input)
             });
         } finally {
             combined.Dispose();
         }
+    }
+
+    /**
+     * The scope a delegated target-agent run starts with: the session's ({@link ExecuteRelayedToolInput.RunScope}) and
+     * its active skills, in the `ExecuteAgentParams` fields BaseAgent propagates to a sub-agent. Nothing for a session
+     * with no scope, so the delegated run is unscoped, as before.
+     */
+    private delegatedRunScope(input: ExecuteRelayedToolInput): Pick<
+        ExecuteAgentParams,
+        'PrimaryScopeEntityName' | 'PrimaryScopeRecordID' | 'SecondaryScopes' | 'SearchScopeIDs' | 'parentActivatedSkillIDs'
+    > {
+        const scope = input.RunScope;
+        return {
+            ...(scope?.PrimaryScopeEntityName ? { PrimaryScopeEntityName: scope.PrimaryScopeEntityName } : {}),
+            ...(scope?.PrimaryScopeRecordID ? { PrimaryScopeRecordID: scope.PrimaryScopeRecordID } : {}),
+            ...(scope?.SecondaryScopes ? { SecondaryScopes: { ...scope.SecondaryScopes } } : {}),
+            ...(scope?.SearchScopeIDs?.length ? { SearchScopeIDs: [...scope.SearchScopeIDs] } : {}),
+            ...(input.ActiveSkillIDs?.length ? { parentActivatedSkillIDs: [...input.ActiveSkillIDs] } : {}),
+        };
     }
 
     /**
@@ -3837,7 +4694,8 @@ export class RealtimeClientSessionService {
                 Success: true,
                 Output: `You need an answer from the user before you can continue this work. Ask them, in your own first-person voice: ${question}`,
                 PausedRunID: result.agentRun.ID,
-                RunID: result.agentRun.ID
+                RunID: result.agentRun.ID,
+                ...(artifacts ? { Artifacts: artifacts } : {}),
             };
         }
         return {
@@ -3845,7 +4703,7 @@ export class RealtimeClientSessionService {
             Success: result.success,
             Output: result.success
                 ? (result.agentRun?.Message || 'The delegated work is complete. Share the outcome with the user in your own first-person voice.')
-                : (result.agentRun?.ErrorMessage || 'The work could not be completed. Tell the user, in first person, that you hit a problem and offer a next step.'),
+                : (result.agentRun?.ErrorMessage || result.errorMessage || 'The work could not be completed. Tell the user, in first person, that you hit a problem and offer a next step.'),
             RunID: result.agentRun?.ID,
             Artifacts: artifacts
         };
@@ -3900,8 +4758,14 @@ export class RealtimeClientSessionService {
      */
     protected getTargetAgentActions(targetAgentID: string): MJActionEntityExtended[] {
         const activeActionIds = new Set<string>();
-        for (const aa of AIEngine.Instance.AgentActions ?? []) {
-            if (aa.Status === 'Active' && UUIDsEqual(aa.AgentID, targetAgentID) && aa.ActionID) {
+        const effectiveAgentActions =
+            typeof AIEngine.Instance.GetEffectiveAgentActions === 'function'
+                ? AIEngine.Instance.GetEffectiveAgentActions(targetAgentID)
+                : (AIEngine.Instance.AgentActions ?? []).filter(
+                      aa => aa.Status === 'Active' && UUIDsEqual(aa.AgentID, targetAgentID)
+                  );
+        for (const aa of effectiveAgentActions) {
+            if (aa.Status === 'Active' && aa.ActionID) {
                 activeActionIds.add(NormalizeUUID(aa.ActionID));
             }
         }
@@ -3926,7 +4790,8 @@ export class RealtimeClientSessionService {
             this.recordEmptyProjection(input.AgentSessionID);
             return [];
         }
-        return this.BuildDirectActionTools(input.TargetAgentID, effectiveConfig, driverClass, input.AgentSessionID);
+        const effectiveToolPolicy = MinRealtimeToolPolicy(input.ToolPolicy, input.HostNarrowing?.ToolPolicy);
+        return this.BuildDirectActionTools(input.TargetAgentID, effectiveConfig, driverClass, input.AgentSessionID, effectiveToolPolicy);
     }
 
     /**
@@ -3940,13 +4805,16 @@ export class RealtimeClientSessionService {
      * @param targetAgentID The target agent ID being voiced.
      * @param effectiveConfig The resolved effective configuration.
      * @param driverClass The resolved vendor's DriverClass.
+     * @param agentSessionID Optional session ID to record the wire projection under.
+     * @param toolPolicy Optional tool policy ceiling (`'read-only'` admits only `sideEffectLevel === 'read'` actions).
      * @returns The array of projected direct action tools (empty if unsupported or disabled).
      */
     public BuildDirectActionTools(
         targetAgentID: string | undefined,
         effectiveConfig?: RealtimeCoAgentConfig,
         driverClass?: string,
-        agentSessionID?: string
+        agentSessionID?: string,
+        toolPolicy?: RealtimeToolPolicy
     ): RealtimeToolDefinition[] {
         if (!targetAgentID || !this.driverSupportsDynamicToolSet(driverClass)) {
             this.recordEmptyProjection(agentSessionID);
@@ -3961,7 +4829,8 @@ export class RealtimeClientSessionService {
 
         const candidateActions = this.getTargetAgentActions(targetAgentID);
         const allowedActions = candidateActions.filter(action =>
-            IsActionAllowedForDirectInvocation(action.Name, directConfig)
+            IsActionAllowedForDirectInvocation(action.Name, directConfig) &&
+            (toolPolicy !== 'read-only' || IsReadOnlyAction(action))
         );
 
         const wireMap = this.BuildWireActionMap(allowedActions);
@@ -4026,8 +4895,32 @@ export class RealtimeClientSessionService {
             }
             const propSchema: JSONObject = {
                 type: schemaType,
-                description: p.Description || p.Name
+                ...(p.Description?.trim() ? { description: p.Description.trim() } : {})
             };
+            if (p.IsArray) {
+                const lowerName = p.Name.trim().toLowerCase();
+                if (lowerName === 'operations' || lowerName === 'initialoperations') {
+                    propSchema.items = {
+                        type: 'object',
+                        description: 'Single governed artifact tool invocation inside the array.',
+                        properties: {
+                            tool: {
+                                type: 'string',
+                                description: 'Exact artifact tool name, e.g. "write_cells", "insert_block_after", "add_slide".'
+                            },
+                            input: {
+                                type: 'object',
+                                description: 'JSON arguments object matching the selected tool\'s inputSchema.'
+                            }
+                        },
+                        required: ['tool']
+                    };
+                } else if (p.ValueType === 'Simple Object' || p.ValueType === 'BaseEntity Sub-Class') {
+                    propSchema.items = { type: 'object' };
+                } else {
+                    propSchema.items = { type: 'string' };
+                }
+            }
             properties[p.Name] = propSchema;
             if (p.IsRequired) {
                 required.push(p.Name);
@@ -4068,7 +4961,8 @@ export class RealtimeClientSessionService {
     protected async executeNonTargetTool(
         call: RealtimeToolCall,
         input?: ExecuteRelayedToolInput,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<ToolExecutionResult> {
         if (!input?.TargetAgentID) {
             return {
@@ -4111,6 +5005,15 @@ export class RealtimeClientSessionService {
             };
         }
 
+        if (input?.ToolPolicy === 'read-only' && !IsReadOnlyAction(action)) {
+            const sideEffect = ResolveActionSideEffectLevel(action);
+            return {
+                CallID: call.CallID,
+                Success: false,
+                Output: `Action '${action.Name}' is blocked (sideEffectLevel='${sideEffect}'): this realtime session is restricted to ToolPolicy 'read-only'.`,
+            };
+        }
+
         if (!contextUser) {
             return {
                 CallID: call.CallID,
@@ -4130,11 +5033,24 @@ export class RealtimeClientSessionService {
                 Type: 'Input'
             }));
 
-            const runParams = new RunActionParams();
+            const runParams: RunActionParamsWithProvider = new RunActionParams();
             runParams.Action = action;
             runParams.ContextUser = executingUser;
             runParams.Params = actionParams;
             runParams.Filters = [];
+            if (provider) {
+                runParams.Provider = provider;
+            }
+            // The session's run scope and active skills, as BaseAgent stamps them on every action call in a run
+            // (#5624). The arguments are model-written, so without them a Scoped Search here runs as a direct call
+            // and searches whatever tenant and skill the model names.
+            runParams.RunScope = this.directToolRunScope(input);
+            runParams.Context = {
+                AgentID: target.ID,
+                AgentName: target.Name,
+                ...(input.ParentRunID ? { AgentRunID: input.ParentRunID } : {}),
+                ActiveSkillIDs: [...(input.ActiveSkillIDs ?? [])]
+            };
 
             let timerHandle: ReturnType<typeof setTimeout> | undefined;
             const timeoutPromise = new Promise<never>((_, reject) => {
@@ -4147,7 +5063,9 @@ export class RealtimeClientSessionService {
             });
 
             const result = await Promise.race([
-                ActionEngineServer.Instance.RunAction(runParams),
+                AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(target.ID, () =>
+                    ActionEngineServer.Instance.RunAction(runParams)
+                ),
                 timeoutPromise
             ]).finally(() => {
                 if (timerHandle) {
@@ -4156,11 +5074,24 @@ export class RealtimeClientSessionService {
             });
 
             const outputText = result.Message || (result.Success ? 'Action completed successfully.' : 'Action failed.');
+            const actionArtifacts = ExtractDirectActionArtifacts(action.Name, result.Success, result.Params);
+            if (actionArtifacts?.length && input.AgentSessionID?.trim()) {
+                this.RecordSessionArtifacts(input.AgentSessionID, actionArtifacts);
+            }
+            RealtimeSessionProvenanceRegistry.Instance.RecordDirectActionOutcomeProvenance(
+                input.AgentSessionID,
+                actionArtifacts,
+                result.Success,
+                rawParams,
+                outputText,
+                result.Params,
+            );
 
             return {
                 CallID: call.CallID,
                 Success: result.Success,
-                Output: outputText
+                Output: outputText,
+                ...(actionArtifacts ? { Artifacts: actionArtifacts } : {})
             };
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -4170,6 +5101,22 @@ export class RealtimeClientSessionService {
                 Output: `Action '${action.Name}' failed: ${message}`
             };
         }
+    }
+
+    /**
+     * The `RunScope` a direct tool call carries: the session's ({@link ExecuteRelayedToolInput.RunScope}), copied so
+     * an action cannot change what the next call sees, or an unscoped run's (every field null) when the session has
+     * none. Never absent: an absent `RunScope` tells an action it is called outside any run.
+     */
+    private directToolRunScope(input: ExecuteRelayedToolInput): ActionRunScope {
+        const scope = input.RunScope;
+        if (!scope) {
+            return { PrimaryScopeEntityName: null, PrimaryScopeRecordID: null, SecondaryScopes: null };
+        }
+        const secondary = scope.SecondaryScopes
+            ? Object.fromEntries(Object.entries(scope.SecondaryScopes).map(([key, value]) => [key, Array.isArray(value) ? [...value] : value]))
+            : null;
+        return { ...scope, SecondaryScopes: secondary, ...(scope.SearchScopeIDs ? { SearchScopeIDs: [...scope.SearchScopeIDs] } : {}) };
     }
 
     /**
@@ -4223,72 +5170,32 @@ export class RealtimeClientSessionService {
      * @returns The parsed arguments record.
      * @throws ToolArgumentsError with actionable message when arguments are present but unparseable.
      */
-    protected parseActionParams(argumentsJson?: string): Record<string, unknown> {
+    protected parseActionParams(argumentsJson?: string): RealtimeJsonObject {
         if (!argumentsJson || argumentsJson.trim() === '') {
             return {};
         }
-        let parsed: unknown;
+        let parsed: RealtimeJsonValue;
         try {
-            parsed = JSON.parse(argumentsJson);
+            parsed = JSON.parse(argumentsJson) as RealtimeJsonValue;
         } catch (err) {
             const syntaxMsg = err instanceof Error ? err.message : String(err);
             throw new ToolArgumentsError(`Unparseable JSON arguments: ${syntaxMsg}. Please provide valid JSON formatted arguments.`);
         }
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            return parsed as Record<string, unknown>;
+            return parsed as RealtimeJsonObject;
         }
         throw new ToolArgumentsError(`Tool arguments must be a JSON object, but received ${Array.isArray(parsed) ? 'an array' : typeof parsed}. Please format arguments as a JSON object.`);
     }
 
-    /**
-     * Parses the natural-language request text out of an `invoke-target-agent` call's arguments.
-     * Falls back to the raw argument string when it is not the expected `{ request: string }` JSON.
-     *
-     * @param argumentsJson The raw arguments string emitted by the model.
-     * @returns The request text to hand to the target agent.
-     */
     private parseDelegateRequestText(argumentsJson: string): string {
-        try {
-            const parsed = JSON.parse(argumentsJson) as { request?: unknown };
-            if (typeof parsed.request === 'string') {
-                return parsed.request;
-            }
-        } catch {
-            /* not JSON — fall through to raw */
-        }
-        return argumentsJson;
+        return ParseRealtimeDelegateRequestText(argumentsJson);
     }
 
-    /**
-     * Combines the broker's per-call abort signal with an optional caller-supplied signal so either
-     * source can cancel the delegated run, paired with a `Dispose` callback that removes the
-     * forwarding listeners when the call finishes so a long-lived caller signal does not retain one
-     * closure per relayed tool call. Short-circuits when no distinct caller signal is present.
-     *
-     * @param brokerSignal The broker-owned per-call abort signal (always present).
-     * @param callerSignal An optional caller signal (e.g. a request-scoped or session-scoped barge-in).
-     * @returns The combined abort signal and a disposer that removes its forwarding listeners.
-     */
     private combineSignals(
         brokerSignal: AbortSignal,
         callerSignal?: AbortSignal
     ): { Signal: AbortSignal; Dispose: () => void } {
-        if (!callerSignal || callerSignal === brokerSignal) {
-            return { Signal: brokerSignal, Dispose: () => undefined };
-        }
-        const controller = new AbortController();
-        const abort = () => controller.abort();
-        if (brokerSignal.aborted || callerSignal.aborted) {
-            controller.abort();
-            return { Signal: controller.signal, Dispose: () => undefined };
-        }
-        brokerSignal.addEventListener('abort', abort, { once: true });
-        callerSignal.addEventListener('abort', abort, { once: true });
-        const dispose = () => {
-            brokerSignal.removeEventListener('abort', abort);
-            callerSignal.removeEventListener('abort', abort);
-        };
-        return { Signal: controller.signal, Dispose: dispose };
+        return CombineRealtimeAbortSignals(brokerSignal, callerSignal);
     }
 
     /**

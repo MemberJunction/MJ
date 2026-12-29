@@ -10,8 +10,9 @@ const state = vi.hoisted(() => ({
     /** Fires when the mocked runner actually runs, so ordering can be asserted honestly. */
     onProcessMessage: null as (() => void) | null,
     /** What `MentionAutocomplete.getAvailableAgents()` returns to the send path. */
-    agentRoster: [] as unknown[],
+    agentRoster: [] as Array<{ ID: string; Name: string; Description?: string | null }>,
     currentUser: { ID: 'user-1' } as { ID: string } | null,
+    defaultAgentResolveCalls: [] as Array<{ explicitAgentId?: string | null; contextUser?: unknown }>,
     parsedMentions: {
         mentions: [],
         agentMention: null,
@@ -29,38 +30,79 @@ const state = vi.hoisted(() => ({
     savedDetails: [] as Array<Record<string, unknown>>,
 }));
 
-// SendMessage now delegates orchestration to ConversationsRuntime. Mocking that boundary keeps
-// this suite about the part mobile still owns — framing a turn as two Conversation Detail rows —
-// and stops the real runtime (and the whole MJ entity layer behind it) loading under Node.
-vi.mock('@memberjunction/conversations-runtime', () => ({
-    // The send path asks the autocomplete engine for the permission-filtered agent roster so a
-    // hand-typed `@Name` can resolve; the parser mock below stands in for the resolution itself.
-    MentionAutocomplete: {
-        Instance: {
-            initialize: async () => undefined,
-            getAvailableAgents: () => state.agentRoster,
-        },
-    },
-    ConversationsRuntime: {
-        Instance: {
-            Config: async () => undefined,
-            Mentions: {
-                parseMentions: () => state.parsedMentions,
+// SendMessage and ResolveTargetAgent delegate orchestration and default-agent resolution to
+// ConversationsRuntime. Mocking that boundary keeps this suite fast and deterministic under Node.
+vi.mock('@memberjunction/conversations-runtime', () => {
+    class MockDefaultAgentResolver {
+        static readonly SETTING_NAME = 'Conversations.DefaultAgentID';
+        static readonly LEGACY_USER_SETTING_NAME = 'chat.defaultAgentId';
+        static readonly FALLBACK_AGENT_NAME = 'Sage';
+        async Resolve(options: { explicitAgentId?: string | null; contextUser?: unknown } = {}) {
+            state.defaultAgentResolveCalls.push(options);
+            if (options.explicitAgentId) {
+                const match = state.agentRoster.find(
+                    (a) => a.ID.toLowerCase() === options.explicitAgentId!.toLowerCase(),
+                );
+                if (match) return match;
+            }
+            const sage = state.agentRoster.find((a) => (a.Name ?? '').toLowerCase() === 'sage');
+            if (sage) return sage;
+            throw new Error('DefaultAgentResolver: no default agent configured');
+        }
+    }
+    const defaultAgent = new MockDefaultAgentResolver();
+    return {
+        DefaultAgentResolver: MockDefaultAgentResolver,
+        MentionAutocomplete: {
+            Instance: {
+                initialize: async () => undefined,
+                getAvailableAgents: () => state.agentRoster,
             },
-            AgentRunner: {
-                processMessage: async (input: { onReplyAccepted?: (reply: { ConversationDetailId: string; CreatedAt: Date }) => void }) => {
-                    state.onProcessMessage?.();
-                    state.lastProcessMessage = input;
-                    // The server accepts the run and names the reply row it created.
-                    input.onReplyAccepted?.({ ConversationDetailId: 'server-reply-1', CreatedAt: new Date('2026-10-12T10:00:00.000Z') });
-                    return state.processMessageResult;
+        },
+        ConversationsRuntime: {
+            Instance: {
+                Config: async () => undefined,
+                DefaultAgent: defaultAgent,
+                Mentions: {
+                    parseMentions: (
+                        text: string,
+                        roster: Array<{ ID: string; Name?: string }>,
+                    ) => {
+                        if (state.parsedMentions.agentMention || state.parsedMentions.skillMentions.length > 0) {
+                            return state.parsedMentions;
+                        }
+                        const match = text.match(/@([\w-]+)/);
+                        if (match) {
+                            const needle = match[1].toLowerCase();
+                            const found = roster.find((a) =>
+                                (a.Name ?? '').toLowerCase().replace(/\s+/g, '').includes(needle),
+                            );
+                            if (found) {
+                                return {
+                                    ...state.parsedMentions,
+                                    agentMention: { id: found.ID },
+                                };
+                            }
+                        }
+                        return state.parsedMentions;
+                    },
+                },
+                AgentRunner: {
+                    processMessage: async (input: { onReplyAccepted?: (reply: { ConversationDetailId: string; CreatedAt: Date }) => void }) => {
+                        state.onProcessMessage?.();
+                        state.lastProcessMessage = input;
+                        // The server accepts the run and names the reply row it created.
+                        input.onReplyAccepted?.({ ConversationDetailId: 'server-reply-1', CreatedAt: new Date('2026-10-12T10:00:00.000Z') });
+                        return state.processMessageResult;
+                    },
                 },
             },
         },
-    },
-}));
+    };
+});
 
-vi.mock('@memberjunction/core', () => {
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
     let seq = 0;
     class FakeDetail {
         ID = `detail-${++seq}`;
@@ -97,10 +139,10 @@ vi.mock('@memberjunction/core', () => {
             return state.runView();
         }
     }
-    return { Metadata, RunView };
+    return { ...actual, Metadata, RunView };
 });
 
-import { LoadAgents, ResolveTargetAgent, SendMessage } from '@/data/services/agents';
+import { LoadAgents, ResolveTargetAgent, SaveConversationNote, SendMessage } from '@/data/services/agents';
 
 function agentRows(...rows: Array<{ ID: string; Name: string; Description?: string | null }>): void {
     // `LoadAgents` now reads the permission-filtered roster from `MentionAutocomplete` rather than
@@ -113,6 +155,14 @@ function agentRows(...rows: Array<{ ID: string; Name: string; Description?: stri
 beforeEach(() => {
     state.runView = () => ({ Success: true, Results: [] });
     state.agentRoster = [];
+    state.defaultAgentResolveCalls = [];
+    state.parsedMentions = {
+        mentions: [],
+        agentMention: null,
+        userMentions: [],
+        entityMentions: [],
+        skillMentions: [],
+    };
     // Reset here too: the "no user signed in" test below sets this to null, and without a reset
     // every later test in this file would run as a signed-out user.
     state.currentUser = { ID: 'user-1' };
@@ -121,12 +171,12 @@ beforeEach(() => {
 describe('LoadAgents', () => {
     it('maps result rows into AgentOption shape', async () => {
         agentRows(
-            { ID: '1', Name: 'Skip', Description: 'default' },
+            { ID: '1', Name: 'Sage', Description: 'default' },
             { ID: '2', Name: 'Research Agent', Description: null },
         );
         const agents = await LoadAgents();
         expect(agents).toEqual([
-            { id: '1', name: 'Skip', description: 'default' },
+            { id: '1', name: 'Sage', description: 'default' },
             { id: '2', name: 'Research Agent', description: null },
         ]);
     });
@@ -341,5 +391,44 @@ describe('SendMessage', () => {
         // An empty array is not the same as absent — the runtime only forwards the field when set.
         await SendMessage({ conversationId: 'c', text: 'plain message' });
         expect(state.lastProcessMessage as Record<string, unknown>).not.toHaveProperty('requestedSkillIDs');
+    });
+});
+
+describe('SaveConversationNote (persist-only, no agent run)', () => {
+    beforeEach(() => {
+        state.savedDetails = [];
+        state.lastProcessMessage = null;
+        state.saveResult = true;
+        state.currentUser = { ID: 'user-1' };
+    });
+
+    it('persists a User/Complete row without calling AgentRunner even with @mentions and /skills (F-4)', async () => {
+        const result = await SaveConversationNote({
+            ConversationId: 'conv-notes',
+            Text: 'Discussed rollout with @sage /summarize later',
+        });
+        expect(result.Success).toBe(true);
+        expect(result.UserMessageId).toBe(state.savedDetails[0].ID);
+        expect(state.savedDetails).toHaveLength(1);
+        expect(state.savedDetails[0]).toMatchObject({
+            ConversationID: 'conv-notes',
+            Role: 'User',
+            Status: 'Complete',
+            UserID: 'user-1',
+            Message: 'Discussed rollout with @sage /summarize later',
+        });
+        expect(state.lastProcessMessage).toBeNull();
+    });
+
+    it('reports failure from Save() without running an agent', async () => {
+        state.saveResult = false;
+        const result = await SaveConversationNote({
+            ConversationId: 'conv-notes',
+            Text: 'Private meeting notes',
+        });
+        expect(result.Success).toBe(false);
+        expect(result.UserMessageId).toBe('');
+        expect(result.ErrorMessage).toBe('save blew up');
+        expect(state.lastProcessMessage).toBeNull();
     });
 });

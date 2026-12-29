@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { LayoutConfig } from 'golden-layout';
+import type { LayoutConfig, ResolvedLayoutConfig } from 'golden-layout';
 import {
   GoldenLayoutWrapperService,
   DASHBOARD_STACK_HEADER_HEIGHT,
@@ -26,13 +26,15 @@ interface ContainerDouble {
 /** What Golden Layout calls to bind a component: the service's bindComponentEventListener. */
 type BindComponent = (container: ContainerDouble, itemConfig: { componentState: Record<string, unknown> }) => { component: HTMLElement };
 
-const { setSizeCalls, bound, layoutHandlers, loadLayout } = vi.hoisted(() => ({
+const { setSizeCalls, bound, layoutHandlers, loadLayout, fromResolved } = vi.hoisted(() => ({
   setSizeCalls: [] as Array<[number, number]>,
   bound: { component: null as BindComponent | null },
   /** The handler the service gave Golden Layout for each layout event, by event name. */
   layoutHandlers: new Map<string, (arg: unknown) => void>(),
   /** Records each layout config the service loads. */
   loadLayout: vi.fn<(config: LayoutConfig) => void>(),
+  /** Spy for LayoutConfig.fromResolved so tests can verify when conversion runs vs is skipped. */
+  fromResolved: vi.fn((config: unknown) => config),
 }));
 
 vi.mock('golden-layout', () => {
@@ -56,7 +58,14 @@ vi.mock('golden-layout', () => {
     }
     public destroy(): void {}
   }
-  return { VirtualLayout, LayoutConfig: { fromResolved: (config: unknown) => config } };
+  return {
+    VirtualLayout,
+    LayoutConfig: {
+      fromResolved: (config: unknown) => fromResolved(config),
+      isResolved: (config: unknown): boolean =>
+        Boolean(config && typeof config === 'object' && (config as { resolved?: unknown }).resolved === true),
+    },
+  };
 });
 
 /** The container's layout size (offsetWidth / offsetHeight). */
@@ -373,5 +382,116 @@ describe('GoldenLayoutWrapperService: part buttons in stack headers', () => {
 
     expect(clicks).toHaveBeenCalledTimes(2);
     expect(presses.map(press => press.defaultPrevented)).toEqual([true, true, false]);
+  });
+});
+
+describe('GoldenLayoutWrapperService: resolved vs unresolved savedLayout handling', () => {
+  beforeEach(() => {
+    layoutHandlers.clear();
+    loadLayout.mockClear();
+    fromResolved.mockClear();
+  });
+
+  it('converts a ResolvedLayoutConfig (resolved: true) via LayoutConfig.fromResolved and merges base settings', () => {
+    const resolvedLayout = {
+      resolved: true,
+      root: {
+        type: 'row',
+        size: 1,
+        sizeUnit: 'fr',
+        minSize: undefined,
+        minSizeUnit: 'px',
+        id: '',
+        isClosable: true,
+        content: [
+          {
+            type: 'stack',
+            size: 100,
+            sizeUnit: '%',
+            minSize: undefined,
+            minSizeUnit: 'px',
+            id: '',
+            isClosable: true,
+            maximised: false,
+            activeItemIndex: 0,
+            header: undefined,
+            content: [],
+          },
+        ],
+      },
+      openPopouts: [],
+      settings: { responsiveMode: 'none' },
+      dimensions: { borderWidth: 6, headerHeight: 20 },
+      header: { show: 'top' },
+    } as unknown as ResolvedLayoutConfig;
+
+    const service = new GoldenLayoutWrapperService();
+    service.Initialize(scaledContainer(), resolvedLayout, () => undefined, true);
+
+    expect(fromResolved).toHaveBeenCalledTimes(1);
+    expect(fromResolved).toHaveBeenCalledWith(resolvedLayout);
+    const loaded = loadLayout.mock.calls[0]?.[0];
+    expect(loaded?.root).toBe(resolvedLayout.root);
+    expect(loaded?.settings?.reorderEnabled).toBe(true);
+    expect(loaded?.settings?.tabControlOffset).toBe(DASHBOARD_TAB_CONTROL_OFFSET);
+    expect(loaded?.dimensions?.headerHeight).toBe(DASHBOARD_STACK_HEADER_HEIGHT);
+    expect(loaded?.dimensions?.borderWidth).toBe(6);
+    expect(loaded?.header?.close).toBe('tab');
+  });
+
+  it('uses an unresolved LayoutConfig directly without calling LayoutConfig.fromResolved and merges base settings', () => {
+    const unresolvedLayout: LayoutConfig = {
+      root: {
+        type: 'column',
+        content: [
+          {
+            type: 'row',
+            size: '52%',
+            content: [
+              {
+                type: 'stack',
+                content: [
+                  {
+                    type: 'component',
+                    componentType: 'dashboard-panel',
+                    title: 'Top Panel',
+                    componentState: { id: 'p-1', title: 'Top Panel', partTypeId: 'pt-1', config: { type: 'Component' } },
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            type: 'row',
+            size: '48%',
+            content: [
+              {
+                type: 'stack',
+                content: [
+                  {
+                    type: 'component',
+                    componentType: 'dashboard-panel',
+                    title: 'Bottom Panel',
+                    componentState: { id: 'p-2', title: 'Bottom Panel', partTypeId: 'pt-1', config: { type: 'Component' } },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    const service = new GoldenLayoutWrapperService();
+    service.Initialize(scaledContainer(), unresolvedLayout, () => undefined, false);
+
+    expect(fromResolved).not.toHaveBeenCalled();
+    const loaded = loadLayout.mock.calls[0]?.[0];
+    expect(loaded?.root).toBe(unresolvedLayout.root);
+    expect(loaded?.settings?.reorderEnabled).toBe(false);
+    expect(loaded?.settings?.tabControlOffset).toBe(DASHBOARD_TAB_CONTROL_OFFSET);
+    expect(loaded?.dimensions?.headerHeight).toBe(DASHBOARD_STACK_HEADER_HEIGHT);
+    expect(loaded?.header?.show).toBe('top');
+    expect(loaded?.header?.close).toBe(false);
   });
 });

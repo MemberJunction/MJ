@@ -17,6 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { transformRepoMarkdown, buildFrontmatter } from './lib/markdown.mjs';
 import { compareReleasesDesc, guideSlug, labelFromSlug, packageSlug, relativeSiteLink, releaseSlug, releaseVersion } from './lib/site-map.mjs';
+import { copyStaticGuideFiles, discoverNestedGuideAssets, discoverNestedGuideEntries, discoverStaticHtmlGuides } from './lib/guides.mjs';
 import { fetchEcosystem } from './lib/ecosystem.mjs';
 import { GUIDE_SLUG, GUIDE_SOURCE, RELATED_GUIDES, buildCatalog } from './lib/bizapps-catalog.mjs';
 import { loadBizAppsSource } from './lib/bizapps-source.mjs';
@@ -26,6 +27,7 @@ import { documentedMajor } from '../src/lib/documented-line.mjs';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '../..');
 const CONTENT_ROOT = path.resolve(SCRIPT_DIR, '../src/content/docs');
+const PUBLIC_ROOT = path.resolve(SCRIPT_DIR, '../public');
 const EDIT_BASE = 'https://github.com/MemberJunction/MJ/edit/next/';
 const SKIP_DIRS = new Set(['node_modules', 'dist', '.turbo', '.angular', 'coverage', '.git']);
 
@@ -77,20 +79,30 @@ async function main() {
 
   cleanGeneratedPaths();
   const bizapps = await prepareBizApps(warn);
+  const guidesDir = path.join(REPO_ROOT, 'guides');
+  const htmlGuides = discoverStaticHtmlGuides(guidesDir);
+  const guideAssets = discoverNestedGuideAssets(guidesDir);
+  const staticFiles = new Map(htmlGuides.map((f) => [f.src, f.publicPath]));
+  const staticAssets = new Map(guideAssets.map((f) => [f.src, f.publicPath]));
+
   const entries = [...rootDocEntries(), ...guideEntries(bizapps), ...packageEntries(warn), ...releaseEntries(warn)];
   const siteMap = new Map(entries.map((e) => [e.src, e.slug]));
   // The live page is not a transformed repo file, but links to the guide must still land on it.
   if (bizapps.mode === 'live') siteMap.set(GUIDE_SOURCE, GUIDE_SLUG);
 
   const written = new Map();
-  for (const entry of entries) written.set(entry.slug, writeEntry(entry, siteMap, sha, warn));
+  for (const entry of entries) written.set(entry.slug, writeEntry(entry, siteMap, staticFiles, staticAssets, sha, warn));
+  const copiedHtml = copyStaticGuideFiles(REPO_ROOT, PUBLIC_ROOT, htmlGuides);
+  // Nested guide assets go into src/content/docs/ so Astro/Vite bundles & optimizes
+  // relative markdown image paths cleanly under any DOCS_BASE.
+  const copiedAssets = copyStaticGuideFiles(REPO_ROOT, CONTENT_ROOT, guideAssets);
   if (bizapps.mode === 'live') writeBizAppsPage(bizapps.catalog, siteMap);
   writePackagesIndex(entries.filter((e) => e.package));
   writeReleasesIndex(entries.filter((e) => e.release), written);
   writeSkillsPage(sha, warn);
   await writeEcosystemPage(warn, bizapps.mode === 'off' ? null : relativeSiteLink('ecosystem', GUIDE_SLUG));
 
-  report(entries.length, warnings);
+  report(entries.length, warnings, { copiedHtml, copiedAssets });
 }
 
 function resolveBuildSha(warn) {
@@ -107,6 +119,7 @@ function cleanGeneratedPaths() {
   for (const rel of GENERATED_PATHS) {
     rmSync(path.join(CONTENT_ROOT, rel), { recursive: true, force: true });
   }
+  rmSync(path.join(PUBLIC_ROOT, 'guides'), { recursive: true, force: true });
 }
 
 function rootDocEntries() {
@@ -132,6 +145,9 @@ function guideEntries(bizapps) {
       const slug = `guides/${guideSlug(name)}`;
       entries.push({ src: `guides/${name}`, slug, out: `${slug}.md`, fallbackTitle: labelFromSlug(slug), sidebarLabel: labelFromSlug(slug) });
     }
+  }
+  for (const nested of discoverNestedGuideEntries(guidesDir, { internalGuides: INTERNAL_GUIDES })) {
+    entries.push(nested);
   }
   return entries;
 }
@@ -214,9 +230,20 @@ function readPackageMeta(dirRel) {
   }
 }
 
-function writeEntry(entry, siteMap, sha, warn) {
+function writeEntry(entry, siteMap, staticFiles, staticAssets, sha, warn) {
   const source = readFileSync(path.join(REPO_ROOT, entry.src), 'utf8');
-  const ctx = { srcRepoPath: entry.src, currentSlug: entry.slug, siteMap, sha, fileKind: repoFileKind, warn };
+  const ctx = {
+    srcRepoPath: entry.src,
+    currentSlug: entry.slug,
+    currentOut: entry.out,
+    siteMap,
+    staticFiles,
+    staticAssets,
+    fallbackMissingImages: true,
+    sha,
+    fileKind: repoFileKind,
+    warn,
+  };
   const { title, description, body } = transformRepoMarkdown(source, ctx);
   const pageTitle = composeTitle(entry, title);
   const frontmatter = buildFrontmatter({
@@ -453,7 +480,7 @@ function writePage(rel, content) {
   writeFileSync(absolute, content);
 }
 
-function report(pageCount, warnings) {
+function report(pageCount, warnings, { copiedHtml = 0, copiedAssets = 0 } = {}) {
   for (const message of warnings) console.warn(`[ingest] WARN ${message}`);
-  console.log(`[ingest] generated ${pageCount} pages from repo markdown (+ packages index, skills, ecosystem); ${warnings.length} warning(s)`);
+  console.log(`[ingest] generated ${pageCount} pages from repo markdown (+ packages index, skills, ecosystem), copied ${copiedHtml} static HTML guide(s) and ${copiedAssets} guide asset(s); ${warnings.length} warning(s)`);
 }

@@ -1,0 +1,83 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Dreaming Synthesizer",
+      "Description": "Offline Canon dreaming cycle synthesizer (Wave 6 / Slice 6.3 / MJ 6213 Phase 2). Examines a sampled juxtaposition (distant note pair, graph bridge walk, or failed run cluster) and proposes structured candidate learning proposals for independent cold-falsifier verification and human review.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/canon-dreaming-synthesizer.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "SelectionStrategy": "Specific",
+      "RequireSpecificModels": true,
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 2,
+      "RetryDelayMS": 1000,
+      "RetryStrategy": "Fixed",
+      "PromptRole": "User",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 20,
+            "EffortLevel": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F5E5F95C-DB56-4098-81CB-E8E071D1FD84"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:09.195Z",
+            "checksum": "d05b6522d6735cf7762789ac4cf146b0e39ce8afe5529c3df109fd9bb29f39b5"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 10,
+            "EffortLevel": 80,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "2EB3009B-D666-457A-B932-F7F2FDA761B6"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:09.207Z",
+            "checksum": "c7a5a5b4a8a127bd852417be8bed9a30e22fd1f41e2eff3e7856c7206d972b79"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 4o-mini",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 5,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8D002C42-E522-4084-996E-1DC1CD196567"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:09.216Z",
+            "checksum": "95542887010acbf8eaee3059e0daad699dfe3b03421d81455158cb996e7896f9"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "20FFFC5B-C378-4F64-A19C-6F6361EC718E"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:04:09.184Z",
+      "checksum": "78cf5dcbcb28527d06cdcfe857bbc52cab8a3c142c7aaf8324f34493b05fae77"
+    }
+  }
+]

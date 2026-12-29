@@ -31,9 +31,8 @@ export class KeyedSerialTaskQueue {
     private tails = new WeakMap<object, Promise<void>>();
     /** Currently-running tasks (each removes itself on settle), for `flush()` to await. */
     private inFlight = new Set<Promise<void>>();
-    /** Failures/rejections since the last flush (counters, not a growing list — keeps memory bounded). */
-    private failures = 0;
-    private rejections = 0;
+    /** Epoch-scoped failure/rejection tally for tasks enqueued before the next `Flush()`. */
+    private currentTally: SerialTaskFlushResult = { failures: 0, rejections: 0 };
     private readonly onError?: (err: unknown, label?: string) => void;
 
     constructor(opts?: { onError?: (err: unknown, label?: string) => void }) {
@@ -64,28 +63,39 @@ export class KeyedSerialTaskQueue {
     public Enqueue<T>(key: object, task: () => Promise<T>, opts?: { label?: string; isOk?: (v: T) => boolean; after?: object; ready?: Promise<void> }): Promise<T | undefined> {
         const prior = this.tails.get(key) ?? Promise.resolve();
         const dependency = opts?.after ? (this.tails.get(opts.after) ?? Promise.resolve()) : Promise.resolve();
-
-        // Settle `ready` to a never-rejecting promise first. `prior` and `dependency` are tails, which never
-        // reject; a rejecting `ready` would make Promise.all settle early and start the task before its
-        // key's prior task finished, breaking the per-key order this class exists to guarantee.
         const ready = opts?.ready ? opts.ready.then(() => undefined, () => undefined) : Promise.resolve();
+        const tally = this.currentTally;
 
-        // Run the task exactly once, after `prior`, `dependency` AND `ready` settle, collapsing to a never-rejecting outcome.
-        const gate = Promise.all([prior, dependency, ready]);
-        const settled = gate.then(() => task(), () => task()).then(
-            (value) => ({ value: value as T | undefined, ok: opts?.isOk ? !!opts.isOk(value) : true, rejected: false, err: undefined as unknown }),
-            (err: unknown) => ({ value: undefined as T | undefined, ok: false, rejected: true, err }),
-        );
+        // Run the task once after `prior`, `dependency`, and `ready` all settle, collapsing to a never-rejecting outcome.
+        const gate = Promise.allSettled([prior, dependency, ready]);
+        const settled = gate
+            .then(() => task())
+            .then((value) => ({
+                value: value as T | undefined,
+                ok: opts?.isOk ? !!opts.isOk(value) : true,
+                rejected: false,
+                err: undefined as unknown,
+            }))
+            .catch((err: unknown) => ({
+                value: undefined as T | undefined,
+                ok: false,
+                rejected: true,
+                err,
+            }));
 
-        // Never-rejecting tail: tally failures + route to onError. Serves as the per-key chain link.
+        // Never-rejecting tail: tally failures into this task's flush epoch and route to onError.
         const tail: Promise<void> = settled.then((o) => {
             if (!o.ok) {
-                this.failures++;
+                tally.failures++;
                 if (o.rejected) {
-                    this.rejections++;
+                    tally.rejections++;
                 }
                 const err = o.rejected ? o.err : new Error(`task resolved not-ok${opts?.label ? `: ${opts.label}` : ''}`);
-                this.onError?.(err, opts?.label);
+                try {
+                    this.onError?.(err, opts?.label);
+                } catch {
+                    // Swallow callback errors so the per-key chain and Flush() never reject.
+                }
             }
         });
         this.tails.set(key, tail);
@@ -120,11 +130,11 @@ export class KeyedSerialTaskQueue {
      * the last flush. Tasks enqueued after this call begins are not awaited here.
      */
     public async Flush(): Promise<SerialTaskFlushResult> {
-        await Promise.all([...this.inFlight]);
-        const result: SerialTaskFlushResult = { failures: this.failures, rejections: this.rejections };
-        this.failures = 0;
-        this.rejections = 0;
-        return result;
+        const pending = [...this.inFlight];
+        const tally = this.currentTally;
+        this.currentTally = { failures: 0, rejections: 0 };
+        await Promise.allSettled(pending);
+        return { failures: tally.failures, rejections: tally.rejections };
     }
 
     /** @deprecated Use {@link Flush}. */

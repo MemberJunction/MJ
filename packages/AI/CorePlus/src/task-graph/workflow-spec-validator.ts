@@ -11,6 +11,7 @@
  *
  * @module @memberjunction/ai-core-plus
  */
+import { IsTaskGraphIsolationLevel, TASK_GRAPH_ISOLATION_LEVELS } from '@memberjunction/core';
 import { FormatValidationErrors, ValidateTaskGraphSpec } from './task-graph-validator';
 import {
     ENTITY_INVOCATION_TYPES,
@@ -23,7 +24,9 @@ import {
     type WorkflowSpecValidationError,
     type WorkflowSpecValidationResult,
 } from './workflow-spec';
-import { IsChangeFilterParseable } from '@memberjunction/actions-base';
+import { ValidateSafeTriggerFilter } from './workflow-trigger-filter';
+
+export { ValidateSafeTriggerFilter } from './workflow-trigger-filter';
 
 /**
  * Validates a workflow's structure and its triggers.
@@ -39,17 +42,28 @@ export function ValidateWorkflowSpec(spec: WorkflowSpec): WorkflowSpecValidation
         errors.push({ Code: 'MissingName', Message: 'A workflow needs a name.' });
     }
 
+    if (spec?.isolation !== undefined && !IsTaskGraphIsolationLevel(spec.isolation)) {
+        errors.push({
+            Code: 'InvalidIsolation',
+            Message: `Invalid workflow isolation level "${String(spec.isolation)}". Expected one of: ${TASK_GRAPH_ISOLATION_LEVELS.join(', ')}.`,
+        });
+    }
+
     if (!spec?.graph) {
         errors.push({ Code: 'MissingGraph', Message: 'A workflow needs a graph of steps.' });
     } else {
         const graph = ValidateTaskGraphSpec(spec.graph);
-        if (!graph.Valid) {
+        // A blank canvas can be saved as a draft. Every other validation still applies.
+        const blankDraft = spec.status === 'Draft' && Array.isArray(spec.graph.tasks) &&
+            spec.graph.tasks.length === 0 && !spec.graph.finallyTasks?.length;
+        const problems = graph.Errors.filter(error => !blankDraft || error.Code !== 'EmptyGraph');
+        if (problems.length) {
             // Carried across as one error with the graph's own messages inlined, rather than
             // flattened into peers: the caller needs to know the failure is in the graph, and the
             // graph's codes are already machine-readable for anyone who wants to branch on them.
             errors.push({
                 Code: 'InvalidGraph',
-                Message: `The workflow's steps are not valid:\n${FormatValidationErrors(graph.Errors)}`,
+                Message: `The workflow's steps are not valid:\n${FormatValidationErrors(problems)}`,
             });
         }
     }
@@ -59,7 +73,7 @@ export function ValidateWorkflowSpec(spec: WorkflowSpec): WorkflowSpecValidation
 
     triggers.forEach((trigger, index) => {
         switch (trigger.type) {
-            case 'EntityEvent':
+            case 'EntityEvent': {
                 if (!trigger.entityName?.trim()) {
                     errors.push({
                         Code: 'MissingEntityName',
@@ -98,21 +112,9 @@ export function ValidateWorkflowSpec(spec: WorkflowSpec): WorkflowSpecValidation
                         });
                     }
                 }
-                if (trigger.filter?.trim()) {
-                    // Checked here rather than at persist time on purpose. Filters fail closed at
-                    // runtime, so an expression that does not parse becomes a trigger that silently
-                    // never fires — indistinguishable, from the author's seat, from a workflow that
-                    // simply has nothing to do.
-                    const parse = IsChangeFilterParseable(trigger.filter);
-                    if (!parse.Parseable) {
-                        errors.push({
-                            Code: 'InvalidFilter',
-                            Message:
-                                `The trigger's filter is not a valid expression (${parse.Message}). It must be a JavaScript ` +
-                                `boolean expression — for example: DidFieldChangeToValue('Status', 'Approved').`,
-                            TriggerIndex: index,
-                        });
-                    }
+                const filter = ValidateSafeTriggerFilter(trigger.filter);
+                if (filter.Valid === false) {
+                    errors.push({ Code: 'InvalidFilter', Message: filter.Message, TriggerIndex: index });
                 }
                 if (trigger.scopeRecordID && !trigger.scopeEntityName) {
                     // A record ID without its entity is unresolvable — IDs are only unique within an
@@ -124,6 +126,7 @@ export function ValidateWorkflowSpec(spec: WorkflowSpec): WorkflowSpecValidation
                     });
                 }
                 break;
+            }
 
             case 'Schedule':
                 if (!trigger.cron?.trim()) {

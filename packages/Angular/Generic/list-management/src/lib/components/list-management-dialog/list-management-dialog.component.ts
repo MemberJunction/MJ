@@ -72,6 +72,7 @@ export class ListManagementDialogComponent extends BaseAngularComponent implemen
     if (value && !this._visible) {
       this._pendingInit = true;
     }
+    if (!value) this.loadVersion++;
     this._visible = value;
     this.tryInitialize();
   }
@@ -118,6 +119,8 @@ export class ListManagementDialogComponent extends BaseAngularComponent implemen
 
   // State
   Loading = false;
+  LoadFailed = false;
+  private loadVersion = 0;
 
   /** @deprecated Use {@link Loading}. */
   get loading() {
@@ -281,6 +284,7 @@ export class ListManagementDialogComponent extends BaseAngularComponent implemen
   }
 
   ngOnDestroy(): void {
+    this.loadVersion++;
     this.destroy$.next();
     this.destroy$.complete();
   }
@@ -406,42 +410,50 @@ export class ListManagementDialogComponent extends BaseAngularComponent implemen
     this.RemovedFromLists.clear();
     this.NewlyCreatedLists = [];
     this.originalMembership.clear();
+    this.AllLists = [];
+    this.FilteredLists = [];
   }
 
   /**
    * Load lists and membership data
    */
+  RetryLoad(): void {
+    if (this.Visible && !this.Loading) void this.initializeDialog();
+  }
+
   private async loadData(): Promise<void> {
     if (!this.config) return;
 
+    const version = ++this.loadVersion;
+    this.LoadFailed = false;
     this.Loading = true;
     this.cdr.detectChanges();
 
     try {
       const md = this.ProviderToUse;
 
-      // Load lists and membership in parallel
-      const [lists, membership, categories] = await Promise.all([
-        this.listService.getListsForEntity(
-          this.config.entityId,
-          md.CurrentUser.ID,
-          true // Force refresh
-        ),
-        this.listService.getRecordMembership(
-          this.config.entityId,
-          this.config.recordIds
-        ),
-        this.listService.getListCategories()
+      const config = this.config;
+      const userID = md.CurrentUser.ID;
+      const isCurrent = () => version === this.loadVersion && config === this.config &&
+        this.ProviderToUse === md && this.listService.Provider === md && UUIDsEqual(userID, md.CurrentUser.ID);
+      const [lists, categories] = await Promise.all([
+        this.listService.GetListsForEntity(config.entityId, userID, true),
+        this.listService.GetListCategories()
       ]);
+      if (!isCurrent()) {
+        if (version === this.loadVersion) this.LoadFailed = true;
+        return;
+      }
 
+      // Reuse these exact lists and their counts. Avoid an independent record-only
+      // query before we know whether this entity has any lists.
+      const models = await this.listService.BuildListViewModels(lists, config.recordIds);
+      if (!isCurrent()) {
+        if (version === this.loadVersion) this.LoadFailed = true;
+        return;
+      }
       this.Categories = categories;
-
-      // Build view models
-      this.AllLists = await this.listService.buildListViewModels(
-        lists,
-        this.config.recordIds,
-        membership
-      );
+      this.AllLists = models;
 
       // Store original membership state
       for (const vm of this.AllLists) {
@@ -461,10 +473,15 @@ export class ListManagementDialogComponent extends BaseAngularComponent implemen
 
       this.applyFilters();
     } catch (error) {
-      console.error('Error loading list data:', error);
+      if (version === this.loadVersion) {
+        this.LoadFailed = true;
+        console.error('Error loading list data:', error);
+      }
     } finally {
-      this.Loading = false;
-      this.cdr.detectChanges();
+      if (version === this.loadVersion) {
+        this.Loading = false;
+        this.cdr.detectChanges();
+      }
     }
   }
 

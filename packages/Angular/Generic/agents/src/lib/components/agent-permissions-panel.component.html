@@ -1,23 +1,65 @@
 <div class="ap-panel" [class.ap-loading]="IsLoading">
 
-  <!-- Open-to-everyone banner (when no permissions are set) -->
-  @if (!IsLoading && Rows.length === 0) {
-    <div class="ap-open-banner">
-      <div class="ap-open-banner-icon">
-        <i class="fa-solid fa-lock-open"></i>
+  <!-- Access banner: states what the agent's own permission rows (or their absence) mean -->
+  @if (!IsLoading) {
+    @if (LoadError) {
+      <div class="ap-banner ap-banner-error" role="alert">
+        <div class="ap-banner-icon">
+          <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        </div>
+        <div class="ap-banner-content">
+          <h4>Access couldn't be determined</h4>
+          <p>{{ LoadError }}</p>
+          <p class="ap-banner-hint">
+            Who can view or run this agent is unknown until its permissions load. Close and reopen this panel to retry.
+          </p>
+        </div>
       </div>
-      <div class="ap-open-banner-content">
-        <h4>Open to Everyone</h4>
-        <p>
-          No permission records are configured. All users can
-          <strong>view</strong> and <strong>run</strong> this agent.
-          Only the owner can edit or delete it.
-        </p>
-        <p class="ap-open-banner-hint">
-          Add a permission below to restrict access to specific users or roles.
-        </p>
+    } @else if (DefaultAccess === 'public') {
+      <div class="ap-banner ap-open-banner">
+        <div class="ap-banner-icon">
+          <i class="fa-solid fa-lock-open" aria-hidden="true"></i>
+        </div>
+        <div class="ap-banner-content">
+          <h4>Open to Everyone</h4>
+          <p>
+            No permission records are configured. All users can
+            <strong>view</strong> and <strong>run</strong> this agent.
+            Only the owner can edit or delete it.
+          </p>
+          <p class="ap-banner-hint">
+            Add a permission below to restrict access to specific users or roles.
+          </p>
+        </div>
       </div>
-    </div>
+    } @else if (DefaultAccess === 'owner-only') {
+      <div class="ap-banner ap-banner-private">
+        <div class="ap-banner-icon">
+          <i class="fa-solid fa-user-lock" aria-hidden="true"></i>
+        </div>
+        <div class="ap-banner-content">
+          <h4>Private — only the owner</h4>
+          <p>
+            No permission records are configured, and this agent is built on another agent, so only its owner{{ OwnerName ? ' (' + OwnerName + ')' : '' }}
+            can <strong>view</strong>, <strong>run</strong>, <strong>edit</strong> or <strong>delete</strong> it.
+          </p>
+          <p class="ap-banner-hint">
+            Add a permission below to share it with specific users or roles.
+          </p>
+        </div>
+      </div>
+    }
+    @if (!LoadError && AncestorNotice) {
+      <div class="ap-banner ap-banner-ancestor">
+        <div class="ap-banner-icon">
+          <i class="fa-solid fa-sitemap" aria-hidden="true"></i>
+        </div>
+        <div class="ap-banner-content">
+          <h4>Limited by the agents it's built on</h4>
+          <p>{{ AncestorNotice }}</p>
+        </div>
+      </div>
+    }
   }
 
   <!-- Owner badge -->
@@ -56,6 +98,11 @@
             @if (row.EffectiveCanRun) {
               <span class="ap-pill ap-pill-run" title="Can execute the agent">
                 <i class="fa-solid fa-play"></i> Run
+              </span>
+            }
+            @if (row.EffectiveCanInstantiate) {
+              <span class="ap-pill ap-pill-instantiate" title="Can instantiate derived child agents">
+                <i class="fa-solid fa-clone"></i> Instantiate
               </span>
             }
             @if (row.EffectiveCanEdit) {
@@ -144,10 +191,10 @@
         <div class="ap-perm-grid">
           <label class="ap-perm-card"
             [class.ap-perm-card-active]="FormCanView"
-            [class.ap-perm-card-implied]="FormCanRun || FormCanEdit || FormCanDelete">
+            [class.ap-perm-card-implied]="FormCanRun || FormCanInstantiate || FormCanEdit || FormCanDelete">
             <input type="checkbox"
               [(ngModel)]="FormCanView"
-              [disabled]="FormCanRun || FormCanEdit || FormCanDelete"
+              [disabled]="FormCanRun || FormCanInstantiate || FormCanEdit || FormCanDelete"
               class="ap-perm-checkbox" />
             <i class="fa-solid fa-eye ap-perm-icon"></i>
             <span class="ap-perm-name">View</span>
@@ -155,7 +202,7 @@
           </label>
           <label class="ap-perm-card"
             [class.ap-perm-card-active]="FormCanRun"
-            [class.ap-perm-card-implied]="FormCanEdit || FormCanDelete">
+            [class.ap-perm-card-implied]="FormCanInstantiate || FormCanEdit || FormCanDelete">
             <input type="checkbox"
               [(ngModel)]="FormCanRun"
               (ngModelChange)="OnPermToggle('run')"
@@ -164,6 +211,18 @@
             <i class="fa-solid fa-play ap-perm-icon"></i>
             <span class="ap-perm-name">Run</span>
             <span class="ap-perm-desc">Execute</span>
+          </label>
+          <label class="ap-perm-card"
+            [class.ap-perm-card-active]="FormCanInstantiate"
+            [class.ap-perm-card-implied]="FormCanEdit || FormCanDelete">
+            <input type="checkbox"
+              [(ngModel)]="FormCanInstantiate"
+              (ngModelChange)="OnPermToggle('instantiate')"
+              [disabled]="FormCanEdit || FormCanDelete"
+              class="ap-perm-checkbox" />
+            <i class="fa-solid fa-clone ap-perm-icon"></i>
+            <span class="ap-perm-name">Instantiate</span>
+            <span class="ap-perm-desc">Derive child</span>
           </label>
           <label class="ap-perm-card"
             [class.ap-perm-card-active]="FormCanEdit"
@@ -197,6 +256,33 @@
           placeholder="Why is this permission being granted?"
         rows="2"></textarea>
       </div>
+      <!-- Public-root lockdown safeguard warning (Scenario 7) -->
+      @if (IsLockingDownPublicRoot) {
+        <div class="ap-lockdown-banner" role="alert">
+          <div class="ap-lockdown-banner-icon">
+            <i class="fa-solid fa-triangle-exclamation"></i>
+          </div>
+          <div class="ap-lockdown-banner-content">
+            <h5>Converting Public Root Agent to RBAC-Scoped</h5>
+            <p>
+              Adding the first permission row removes open access for all other users. Derived org templates and personal instances require <strong>Run</strong> permission on every ancestor — users without a grant here will be locked out.
+            </p>
+            @if (HasUIRole) {
+              <label class="ap-lockdown-checkbox">
+                <input type="checkbox" [(ngModel)]="IncludeUIBaselineOnLockdown" />
+                <span>Also add a <strong>UI</strong> role baseline row (<code>View + Run</code>, <code>Instantiate = Off</code>) so existing derived templates and personal instances keep running while blocking direct root instantiation.</span>
+              </label>
+            }
+          </div>
+        </div>
+      }
+      <!-- Save error banner -->
+      @if (ErrorMessage) {
+        <div class="ap-error-banner" role="alert">
+          <i class="fa-solid fa-circle-exclamation ap-error-banner-icon" aria-hidden="true"></i>
+          <span>{{ ErrorMessage }}</span>
+        </div>
+      }
       <!-- Form actions -->
       <div class="ap-form-actions">
         <button class="ap-btn ap-btn-primary"

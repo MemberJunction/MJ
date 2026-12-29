@@ -182,8 +182,8 @@ The v5.39 release decoupled the poll loop from job execution to fix a bug where 
 
 The poll loop calls `DispatchScheduledJobs(contextUser)`, which:
 
-1. **Sweeps** stale in-flight entries (jobs whose DB lease has expired) — untracks them so their concurrency slot is freed, and fire-and-forget abandons their orphaned `Status='Running'` run records. The sweep is decoupled from `isJobDue` and from the cap; it runs unconditionally at the top of every poll.
-2. **Dispatches** each due job under a cap (`MaxConcurrentJobs`, default 5), atomically acquiring its lock via `spAcquireScheduledJobLock`. Dispatched jobs run in the background; the poll loop returns immediately so the next poll fires on schedule.
+1. **Sweeps** stale in-flight entries (jobs whose DB lease has expired) — untracks them so their concurrency slot is freed, counts the abandoned run as failed and moves the job to its next occurrence, and fire-and-forget abandons their orphaned `Status='Running'` run records. The sweep is decoupled from `isJobDue` and from the cap; it runs unconditionally at the top of every poll.
+2. **Dispatches** each due job under a cap (`MaxConcurrentJobs`, default 5), atomically acquiring its lock via `spAcquireScheduledJobLock`. A job this process is still running is skipped, whatever its entry says (see [Job-list refresh](#job-list-refresh)). Dispatched jobs run in the background; the poll loop returns immediately so the next poll fires on schedule.
 
 Jobs that legitimately fail (throw) still recover via the existing try/catch in `executeJobWithLock`. The lock release uses `spReleaseScheduledJobLockIfTokenMatches` — atomic and token-checked, so a stale holder's late settlement after lease expiry can't clobber a fresh holder's lock.
 
@@ -201,7 +201,7 @@ If you need a hard ceiling, set `MaxConcurrentJobs` slightly below your true lim
 
 - **Raise the cap** when scheduled work backs up despite plenty of headroom — many short, lightweight jobs.
 - **Lower the cap** on memory / DB connection / rate-limit pressure, or when each job spawns heavy work (agent runs, LLM calls).
-- **Shorten the lease** (`LeaseTimeoutMs` / `LeaseTimeoutMinutes`) to reduce the worst-case starvation window (see below), but never below the maximum runtime of any legitimate job — premature reclaim would re-dispatch healthy long jobs.
+- **Shorten the lease** (`LeaseTimeoutMs` / `LeaseTimeoutMinutes`) to reduce the worst-case starvation window (see below), but never below the maximum runtime of any legitimate job — premature reclaim counts a healthy long job as failed and lets its next occurrence start while it is still running.
 
 Configure via MJServer's `scheduledJobs` config block:
 
@@ -213,6 +213,7 @@ module.exports = {
         systemUserEmail: 'system@example.com',
         maxConcurrentJobs: 10,           // default 5
         defaultLockTimeout: 5 * 60_000,  // default 600000 (10 min)
+        missingDriverGraceMinutes: 720,  // default 360 (6 h); see "Jobs whose driver is missing"
     },
     // ...
 };
@@ -274,12 +275,28 @@ When the sweep reclaims a hung job's lease:
 3. Bounded by the count of distinct hanging jobs. Process restart on deploy clears them.
 4. **Operational signal**: each sweep emits a `[sweep] Untracking inflight job <name>` log line. A spike in these is a canary for a misbehaving plugin — wire to monitoring if hangs are a concern.
 5. **Orphaned run records are NOT leaked.** The sweep marks them `Status='Failed'` with an explanatory message via `abandonOrphanedRunRecords`. The DB litter pattern (phantom `Running` rows accumulating over months) is prevented going forward.
+6. **The job moves on.** The swept run counts as a failed run (`RunCount`, `FailureCount`) and the job's `NextRunAt` moves to its next occurrence, so the job is retried at its next scheduled time rather than re-dispatched by the tick that swept it (and every lease interval after). A run is counted once: if the hung execution settles later, its run record is updated as before but its statistics are not counted again, and a run that finished just as the sweep looked is not counted as failed.
 
 `Promise.race([plugin.Execute(), timeout])` does NOT solve the leak — `Promise.race` returns when the timeout wins, but the underlying `plugin.Execute()` promise is still alive. Same heap leak, different surface. Worker-thread isolation would let us terminate a hung plugin's execution context, but that's a multi-week design effort tracked separately.
 
+### Jobs whose driver is missing
+
+Job rows and the code that runs them arrive separately. An upgrade or an Open App install writes a new job type and an Active job to the database, and the server still running the previous build picks the job up before it has the driver class. In a fleet with mixed builds, the same is true of any server that is behind.
+
+A server runs only the jobs it has a driver for. It decides that before it touches the job:
+
+- **It leaves the job alone.** No lock, no run row, no queue record, and `NextRunAt` stays where it is, so a server that has the driver runs the job, and the job's `MissedRunPolicy` decides about the time in between. No manual step is needed after the deploy.
+- **It logs the job once**, with the missing `DriverClass` and the classes that are registered.
+- **After a grace period it records the problem once.** If the occurrence is still waiting after `scheduledJobs.missingDriverGraceMinutes` (default 6 hours), and no server has started a run for it, one `Failed` run is written with the reason, and the job's normal failure notification is sent. This is how a typo in `DriverClass` or a package missing from the build shows up. The run row is the record, so a restart or a second server does not write another. A job whose `EndAt` passes first is recorded at that point, before it expires.
+- **Run Now is refused** with the same reason. `MissingDriverReason(job)` answers the question for other callers.
+
+Known limit: in a fleet where only some servers have the driver, and that driver is work-gated (`NextWorkDueAt`), the job can wait longer than the grace period because it has nothing to do. A server without the driver cannot tell the difference and records it.
+
 ### Job-list refresh
 
-The engine loads the job list ONCE at `StartPolling` time. Runtime changes to the `MJ: Scheduled Jobs` table (adds, deletions, cron edits) are NOT picked up automatically by the engine. Callers must explicitly invoke `await engine.OnJobChanged(contextUser)` after making such changes. This is pre-existing behavior — not changed by v5.39 — but worth calling out because the per-poll `Config(false)` no-op was moved out of the poll path, making the explicit `OnJobChanged` trigger the only refresh mechanism.
+The engine loads the job list at `StartPolling` and again on every `MJ: Scheduled Jobs` change it hears about: a save in this process, a cache event from another server, or a message on the `mj-scheduled-jobs-changed` Redis channel. Every process publishes on that channel after a job save or delete commits, so a sleeping scheduler reloads and re-arms its timer at once. If the subscribe or the reload fails, the scheduler retries it after 5 seconds, then at doubling intervals up to 5 minutes. Rows written without an event (raw SQL, a script, another process without Redis) are found by a check that runs on polling ticks, at most every `JobReconcileIntervalMs` (default 5 minutes).
+
+A reload can land in the middle of a run: any `ScheduledJob` save (`advancePastMissedRuns`, `expireFinishedJobs`, a schedule toggle) fires `OnJobChanged` → `Config(true)`, which replaces the job entities with ones read from the database, still carrying the running job's pre-run `NextRunAt`. Two rules keep that from producing a second run. A job this process is still running is never dispatched again by it, whatever its entry says. And when the run finishes, its statistics and new `NextRunAt` are applied to the live `ScheduledJobs` entry as well as to the object the run started with (the stats sproc raises no entity event, so nothing else would correct the entry). If the cron or time zone was edited during the run, a future `NextRunAt` saved with that edit is kept, even when the job was also paused; otherwise the next occurrence of the new schedule is stored. An edited cron that is not valid falls back to the schedule the run started with.
 
 ### Graceful shutdown
 
@@ -305,3 +322,8 @@ The engine loads the job list ONCE at `StartPolling` time. Runtime changes to th
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../../LICENSE) for details.
+
+## Related Guides
+
+- [User Routines Guide](../../../guides/USER_ROUTINES_GUIDE.md)
+- [Work Queue Consumer Guide](../../../guides/WORK_QUEUE_CONSUMER_GUIDE.md)

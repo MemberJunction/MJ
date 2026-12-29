@@ -105,4 +105,26 @@ describe('PublishToSns', () => {
         expect(results.map((r) => r.Error?.Code ?? r.Status)).toEqual(['PayloadTooLarge', 'InvalidAttributes', 'Accepted']);
         expect(sns.Batches[0].Entries).toHaveLength(1);
     });
+
+    it('holds back FIFO tail messages of a key whose head fails precheck while publishing other keys', async () => {
+        const oversizedHead = TestMessage(1, { PartitionKey: 'k', Payload: 'x'.repeat(262_144) });
+        const tail = TestMessage(2, { PartitionKey: 'k' });
+        const otherKey = TestMessage(3, { PartitionKey: 'other' });
+        const results = await PublishToSns(sns, TestTopicBinding(true), [oversizedHead, tail, otherKey]);
+        expect(results.map((r) => r.Error?.Code ?? r.Status)).toEqual(['PayloadTooLarge', 'TransportUnavailable', 'Accepted']);
+        expect(results[1].Error).toMatchObject({ Code: 'TransportUnavailable', Retryable: true });
+        const sentGroups = sns.Batches.flatMap((batch) => batch.Entries.map((e) => e.MessageGroupId));
+        expect(sentGroups).toEqual(['other']);
+    });
+
+    it('holds back FIFO tail messages after an InvalidAttributes precheck failure without blocking earlier valid messages of the key', async () => {
+        const validHead = TestMessage(1, { PartitionKey: 'k' });
+        const badMid = TestMessage(2, { PartitionKey: 'k', Attributes: { eventType: '' } });
+        const tail = TestMessage(3, { PartitionKey: 'k' });
+        const results = await PublishToSns(sns, TestTopicBinding(true), [validHead, badMid, tail]);
+        expect(results.map((r) => r.Error?.Code ?? r.Status)).toEqual(['Accepted', 'InvalidAttributes', 'TransportUnavailable']);
+        expect(results[2].Error).toMatchObject({ Code: 'TransportUnavailable', Retryable: true });
+        const sentIds = sns.Batches.flatMap((batch) => batch.Entries.map((e) => e.MessageDeduplicationId));
+        expect(sentIds).toEqual([validHead.MessageID]);
+    });
 });

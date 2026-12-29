@@ -14,12 +14,12 @@
     <mj-collapsible-panel
         SectionKey="scopeConfiguration"
         SectionName="Scope Configuration"
-        Icon="fa fa-crosshairs"
+        Icon="fa-solid fa-crosshairs"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="false"
+            [ShowLabel]="true"
             FieldName="SearchScopeID"
             Type="textbox"
             [EditMode]="EditMode"
@@ -33,12 +33,12 @@
     <mj-collapsible-panel
         SectionKey="entityConfiguration"
         SectionName="Entity Configuration"
-        Icon="fa fa-database"
+        Icon="fa-solid fa-database"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="false"
+            [ShowLabel]="true"
             FieldName="EntityID"
             Type="textbox"
             [EditMode]="EditMode"
@@ -52,7 +52,7 @@
     <mj-collapsible-panel
         SectionKey="searchLogic"
         SectionName="Search Logic"
-        Icon="fa fa-code"
+        Icon="fa-solid fa-code"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -78,12 +78,12 @@
     <mj-collapsible-panel
         SectionKey="details"
         SectionName="Details"
-        Icon="fa fa-align-left"
+        Icon="fa-solid fa-align-left"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="false"
+            [ShowLabel]="true"
             FieldName="RequiredMetadataKeys"
             Type="textarea"
             [EditMode]="EditMode"
@@ -96,7 +96,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 

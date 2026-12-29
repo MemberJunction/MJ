@@ -20,12 +20,14 @@ const {
     mockResolveHandoffTarget,
     mockResolveConversationAgentPreset,
     mockBuildReplyOnBranchPathFilter,
+    mockBuildStoppedPredecessorFilter,
     mockLoadBranchesFresh,
     mockFromMetadataProvider,
 } = vi.hoisted(() => ({
     mockResolveHandoffTarget: vi.fn(),
     mockResolveConversationAgentPreset: vi.fn(),
     mockBuildReplyOnBranchPathFilter: vi.fn(),
+    mockBuildStoppedPredecessorFilter: vi.fn(),
     mockLoadBranchesFresh: vi.fn(),
     mockFromMetadataProvider: vi.fn(),
 }));
@@ -62,7 +64,10 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
 vi.mock('@memberjunction/aiengine', () => ({
     AIEngine: {
         get Instance() {
-            return { Config: vi.fn(async () => undefined), AgentTypes: [], Agents: [] };
+            return {
+                Config: vi.fn(async () => undefined), AgentTypes: [], Agents: [],
+                GetConfigurationChain: () => [{ DefaultRedactionModeID: 'handoff-mode' }]
+            };
         },
     },
 }));
@@ -81,8 +86,12 @@ vi.mock('@memberjunction/ai-core-plus', async (importOriginal) => {
         ...actual,
         MJAIAgentRunEntityExtended: {
             ...actual.MJAIAgentRunEntityExtended,
-            SettledStatuses: actual.MJAIAgentRunEntityExtended.SettledStatuses ?? ['Completed', 'Failed', 'Cancelled'],
+            SettledStatuses: actual.MJAIAgentRunEntityExtended.SettledStatuses ?? ['Completed', 'AwaitingFeedback'],
+            CancelledStatus: actual.MJAIAgentRunEntityExtended.CancelledStatus ?? 'Cancelled',
+            UserRequestCancellationReason: actual.MJAIAgentRunEntityExtended.UserRequestCancellationReason ?? 'User Request',
+            IsUserStopped: actual.MJAIAgentRunEntityExtended.IsUserStopped.bind(actual.MJAIAgentRunEntityExtended),
             BuildReplyOnBranchPathFilter: mockBuildReplyOnBranchPathFilter,
+            BuildStoppedPredecessorFilter: mockBuildStoppedPredecessorFilter,
         },
     };
 });
@@ -98,6 +107,13 @@ vi.mock('../handoff-target', async (importOriginal) => {
 import { AgentRunner, HandoffBriefMessage, type ConversationExecutionResult } from '../AgentRunner';
 import { BaseAgent } from '../base-agent';
 import { MJAIAgentRequestEntityServer } from '../MJAIAgentRequestEntityServer';
+
+/**
+ * Wall-clock ceiling for the pathological-input check. It guards against catastrophic or polynomial
+ * backtracking (seconds), not machine speed: tight millisecond bounds fail on shared CI runners
+ * (v6.3.0-edge.0's publish gate failed one at 211 ms vs 200 ms).
+ */
+const PATHOLOGICAL_INPUT_CEILING_MS = 2000;
 
 const USER = { ID: '00000000-0000-4000-8000-000000000001', Email: 'it@example.com' } as unknown as UserInfo;
 const CONV_ID = '00000000-0000-4000-8000-000000000010';
@@ -236,6 +252,12 @@ describe('VS-SAGE-3: Server-side Handoff Execution', () => {
         });
         mockLoadBranchesFresh.mockResolvedValue([]);
         mockBuildReplyOnBranchPathFilter.mockReturnValue("ConversationDetailID IN ('d1')");
+        mockBuildStoppedPredecessorFilter.mockImplementation(
+            (conversationId: string, agentId: string, branchId: string | null, branches: ReadonlyArray<unknown>) =>
+                `ConversationID='${conversationId}' AND ParentRunID IS NULL AND AgentID='${agentId}' ` +
+                `AND (Status IN ('Completed', 'AwaitingFeedback') OR (Status='Cancelled' AND CancellationReason='User Request')) ` +
+                `AND ${mockBuildReplyOnBranchPathFilter(conversationId, branchId, branches)}`
+        );
         mockFromMetadataProvider.mockReturnValue({
             RunView: vi.fn(async () => ({ Success: true, Results: [] })),
         });
@@ -421,6 +443,68 @@ describe('VS-SAGE-3: Server-side Handoff Execution', () => {
             expect(outcomes).toHaveLength(1);
             expect(outcomes[0].targetConversationDetailId).toBe('detail-target');
             expect(outcomes[0].artifactInfo?.artifactId).toBe('art-1');
+            expect(targetParams).not.toHaveProperty('clientToolOwnerUser');
+        });
+
+        it('propagates clientToolOwnerUser onto handoff target ExecuteAgentParams', async () => {
+            const sourceRow = makeDetail('detail-source-owner', BRANCH_1);
+            const targetRow = makeDetail('detail-target-owner', null, '');
+            const provider = makeProvider([sourceRow, targetRow]);
+            const runner = new AgentRunner(provider);
+            const handoffStep = makeHandoffStep({ targetAgentId: targetAgent.ID, brief: 'Continue as guest' });
+            const ownerUser = {
+                ID: '00000000-0000-4000-8000-0000000000aa',
+                Email: 'anonymous@magic-link.local',
+                IsMagicLinkAnonymous: true,
+                AnonymousVisitorID: 'visitor-handoff-1',
+                MagicLinkScope: { ResourceID: 'visitor-handoff-1' },
+            } as unknown as UserInfo;
+            const systemUser = {
+                ID: '00000000-0000-4000-8000-0000000000ff',
+                Email: 'system@example.com',
+            } as unknown as UserInfo;
+
+            const runInConvSpy = vi.spyOn(runner, 'RunAgentInConversation').mockResolvedValue({
+                agentResult: {
+                    success: true,
+                    agentRun: { ID: 'run-target-owner' } as unknown as MJAIAgentRunEntityExtended,
+                },
+                conversationId: CONV_ID,
+                agentResponseDetailId: targetRow.ID,
+            } as ConversationExecutionResult);
+
+            await runner.FollowHandoffs({
+                params: {
+                    agent: sourceAgent,
+                    conversationMessages: [{ role: 'user', content: 'Hand off' }],
+                    contextUser: systemUser,
+                    clientToolOwnerUser: ownerUser,
+                    handoffChain: [],
+                    provider,
+                },
+                sourceResult: {
+                    success: true,
+                    agentRun: {
+                        ID: 'run-source-owner',
+                        Steps: [handoffStep as unknown as MJAIAgentRunStepEntityExtended],
+                    } as unknown as MJAIAgentRunEntityExtended,
+                    handoff: {
+                        targetAgentId: targetAgent.ID,
+                        targetAgentName: targetAgent.Name!,
+                        sourceAgentId: sourceAgent.ID,
+                        brief: 'Continue as guest',
+                        runStepId: handoffStep.ID,
+                    },
+                },
+                conversationId: CONV_ID,
+                sourceConversationDetailId: sourceRow.ID,
+                createArtifacts: false,
+            });
+
+            expect(runInConvSpy).toHaveBeenCalledTimes(1);
+            const [targetParams] = runInConvSpy.mock.calls[0];
+            expect(targetParams.contextUser).toBe(systemUser);
+            expect(targetParams.clientToolOwnerUser).toBe(ownerUser);
         });
 
         it.each([
@@ -540,6 +624,7 @@ describe('VS-SAGE-3: Server-side Handoff Execution', () => {
             expect(targetParams.contextUser).toBe(USER);
             expect(targetParams.userId).toBe('u-1');
             expect(targetParams.companyId).toBe('c-1');
+            expect(targetParams.piiPolicy).toEqual({ RedactionModeID: 'handoff-mode' });
             expect(targetParams.PrimaryScopeEntityName).toBe('Projects');
             expect(targetParams.PrimaryScopeRecordID).toBe('proj-1');
             expect(targetParams.SecondaryScopes).toEqual([{ EntityName: 'Brands', RecordID: 'brand-1' }]);
@@ -574,11 +659,12 @@ describe('VS-SAGE-3: Server-side Handoff Execution', () => {
             const provider = makeProvider([sourceRow, targetRow]);
             const runner = new AgentRunner(provider);
 
+            const runViewMock = vi.fn(async () => ({
+                Success: true,
+                Results: [{ ID: 'target-prior-run-99', Status: 'Completed', CancellationReason: null }],
+            }));
             mockFromMetadataProvider.mockReturnValue({
-                RunView: vi.fn(async () => ({
-                    Success: true,
-                    Results: [{ ID: 'target-prior-run-99' }],
-                })),
+                RunView: runViewMock,
             });
 
             const runInConvSpy = vi.spyOn(runner, 'RunAgentInConversation').mockResolvedValue({
@@ -609,14 +695,70 @@ describe('VS-SAGE-3: Server-side Handoff Execution', () => {
             });
 
             expect(mockLoadBranchesFresh).toHaveBeenCalledWith(CONV_ID, USER, provider);
-            expect(mockBuildReplyOnBranchPathFilter).toHaveBeenCalledWith(
+            expect(mockBuildStoppedPredecessorFilter).toHaveBeenCalledWith(
                 CONV_ID,
+                targetAgent.ID,
                 BRANCH_1,
                 []
+            );
+            expect(runViewMock).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    EntityName: 'MJ: AI Agent Runs',
+                    BypassCache: true,
+                    OrderBy: '__mj_CreatedAt DESC',
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                }),
+                USER
             );
             const [targetParams] = runInConvSpy.mock.calls[0];
             expect(targetParams.lastRunId).toBe('target-prior-run-99');
             expect(targetParams.autoPopulateLastRunPayload).toBe(true);
+        });
+
+        it('does not chain lastRunId when the newest target predecessor run on the branch path was stopped by the user', async () => {
+            const sourceRow = makeDetail('detail-source', BRANCH_1);
+            const targetRow = makeDetail('detail-target', null);
+            const provider = makeProvider([sourceRow, targetRow]);
+            const runner = new AgentRunner(provider);
+
+            mockFromMetadataProvider.mockReturnValue({
+                RunView: vi.fn(async () => ({
+                    Success: true,
+                    Results: [{ ID: 'target-stopped-run-77', Status: 'Cancelled', CancellationReason: 'User Request' }],
+                })),
+            });
+
+            const runInConvSpy = vi.spyOn(runner, 'RunAgentInConversation').mockResolvedValue({
+                agentResult: { success: true } as ExecuteAgentResult,
+                conversationId: CONV_ID,
+                agentResponseDetailId: targetRow.ID,
+            });
+
+            await runner.FollowHandoffs({
+                params: {
+                    agent: sourceAgent,
+                    conversationMessages: [],
+                    contextUser: USER,
+                    handoffChain: [],
+                    provider,
+                },
+                sourceResult: {
+                    success: true,
+                    handoff: {
+                        targetAgentId: targetAgent.ID,
+                        targetAgentName: targetAgent.Name!,
+                        sourceAgentId: sourceAgent.ID,
+                        brief: 'Start fresh task',
+                    },
+                } as ExecuteAgentResult,
+                conversationId: CONV_ID,
+                sourceConversationDetailId: sourceRow.ID,
+            });
+
+            const [targetParams] = runInConvSpy.mock.calls[0];
+            expect(targetParams.lastRunId).toBeUndefined();
+            expect(targetParams.autoPopulateLastRunPayload).toBeUndefined();
         });
 
         it('follows a two-hop chain (A -> B -> C) and stops when the final run has no handoff', async () => {
@@ -1023,7 +1165,7 @@ describe('VS-SAGE-3: Server-side Handoff Execution', () => {
             });
             const elapsedMs = performance.now() - start;
 
-            expect(elapsedMs).toBeLessThan(200);
+            expect(elapsedMs).toBeLessThan(PATHOLOGICAL_INPUT_CEILING_MS);
             expect(sourceRow.Message).toContain(
                 `The current user does not have permission to run ${'.'.repeat(50_000)}x.`
             );
@@ -1161,7 +1303,7 @@ describe('VS-SAGE-3: Server-side Handoff Execution', () => {
             expect(followCall.sourceConversationDetailId).toBe('detail-resumed-1');
             expect(followCall.createArtifacts).toBe(true);
             expect(followCall.params.conversationMessages).toEqual([
-                { role: 'user', content: 'Approved.\n\nLooks good, go ahead.' },
+                { role: 'user', content: 'Approved (ConfirmedApprovalRequestID: req-1).\n\nLooks good, go ahead.' },
             ]);
         });
     });

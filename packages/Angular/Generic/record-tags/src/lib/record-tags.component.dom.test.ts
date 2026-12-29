@@ -193,4 +193,11 @@ describe('RecordTagsComponent (DOM, data-bound)', () => {
     f.componentInstance.OnClose();
     expect(closed).toHaveLength(1);
   });
+
+  it('omits <mj-slide-panel> when Embedded is true while rendering tag pills inline', async () => {
+    const f = await renderWithTags(TAGS, { Embedded: true });
+    expect(query(f, 'mj-slide-panel')).toBeNull();
+    expect(query(f, '[data-embedded-tags="true"]')).not.toBeNull();
+    expect(queryAll(f, '.mj-record-tag-pill')).toHaveLength(3);
+  });
 });

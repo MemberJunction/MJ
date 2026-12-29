@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ---------------------------------------------------------------------------
 // Mock dependencies before importing the module under test
@@ -42,6 +42,10 @@ const runViewHook = vi.hoisted(() => ({
     before: undefined as ((params: Record<string, unknown>) => Promise<void>) | undefined,
 }));
 
+const runQueryHook = vi.hoisted(() => ({
+    before: undefined as (() => Promise<void>) | undefined,
+}));
+
 /**
  * Queue of results that the RunQuery mock will return in order.
  */
@@ -67,6 +71,7 @@ let runViewsBatchLog: Array<Array<Record<string, unknown>>> = [];
  */
 const runViewProviderByParams = new WeakMap<object, unknown>();
 
+// Sidebar reads resolve folders first. Tests without folders queue this before their conversation rows.
 const DEFAULT_RV_RESULT = { Success: true, Results: [] };
 const DEFAULT_RQ_RESULT = { Success: true, Results: [] };
 
@@ -131,6 +136,7 @@ vi.mock('@memberjunction/core', () => {
         },
         // Mirrors the real predicate: a row is free when the event carries the live entity, or
         // when the server put `recordData` on the payload because the entity is allowlisted.
+        EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
         EntityEventRowIsFree: (event: { baseEntity?: unknown; payload?: { recordData?: string } }) =>
             !!event?.baseEntity || !!event?.payload?.recordData,
         ResolveEntityEventRow: async (event: { baseEntity?: { GetAll(): unknown }; payload?: { recordData?: string } }) => {
@@ -162,13 +168,13 @@ vi.mock('@memberjunction/core', () => {
             }
             // Multi-provider migration: engines now use this.ProviderToUse instead of new Metadata().
             // Mock returns the same mock metadata shape that the tests previously got via new Metadata().
-            get ProviderToUse() {
-                return {
-                    GetEntityObject: () => Promise.resolve(mockConversationEntity),
-                    CreateTransactionGroup: async () => ({ Submit: vi.fn().mockResolvedValue(true) }),
-                    CurrentUser: { ID: 'user-1' },
-                };
-            }
+            private readonly testProvider = {
+                GetEntityObject: () => Promise.resolve(mockConversationEntity),
+                CreateTransactionGroup: async () => ({ Submit: vi.fn().mockResolvedValue(true) }),
+                CurrentUser: { ID: 'user-1' },
+            };
+            get ProviderToUse() { return this.testProvider; }
+            get Loaded() { return true; }
         },
         Metadata: MockMetadata,
         RunView: class MockRunView {
@@ -200,8 +206,12 @@ vi.mock('@memberjunction/core', () => {
             }
         },
         RunQuery: class MockRunQuery {
-            RunQuery() {
-                return Promise.resolve(nextRunQueryResult());
+            async RunQuery() {
+                const result = nextRunQueryResult();
+                if (runQueryHook.before) {
+                    await runQueryHook.before();
+                }
+                return result;
             }
         },
         TransformSimpleObjectToEntityObject: vi.fn().mockImplementation(
@@ -224,6 +234,7 @@ vi.mock('../custom/ResourcePermissions/ResourcePermissionEngine', () => ({
     ResourcePermissionEngine: {
         Instance: {
             Config: vi.fn().mockResolvedValue(undefined),
+            get Permissions$() { return undefined; },
             GetUserAvailableResources: vi.fn().mockReturnValue([]),
             Permissions: [] as Array<Record<string, unknown>>,
         },
@@ -248,8 +259,11 @@ vi.mock('../engines/artifacts', () => ({
 // Import the module under test AFTER mocks
 // ---------------------------------------------------------------------------
 import {
+    BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS,
     ConversationEngine,
     ConversationWindowFields,
+    GetBuiltInConversationDetailSourceTypeMeta,
+    IsProactiveConversationDetailSource,
     BuildProjectVisibilityFilter,
     ExplainProjectDeleteFailure,
     ShouldReplaceDetailAgentRun,
@@ -259,7 +273,9 @@ import {
     BuildUpdatedAdditionalDataForFolderInheritance,
 } from '../engines/conversations';
 import { ResourcePermissionEngine } from '../custom/ResourcePermissions/ResourcePermissionEngine';
-import { UserInfo } from '@memberjunction/core';
+import type { MJProjectEntity } from '../generated/entity_subclasses';
+import { BehaviorSubject } from 'rxjs';
+import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -322,6 +338,28 @@ function createMockAgentRun(overrides: Record<string, unknown> = {}) {
     };
 }
 
+/** Stands in for a loaded run entity: only Hydrate can change its ID and creation date. */
+class RunEntityStub {
+    [field: string]: unknown;
+
+    constructor(data: Record<string, unknown>) {
+        Object.assign(this, data);
+    }
+    public SetMany(data: Record<string, unknown>): void {
+        Object.assign(this, data, { ID: this['ID'], __mj_CreatedAt: this['__mj_CreatedAt'] });
+    }
+    public async LoadFromData(data: Record<string, unknown>): Promise<boolean> {
+        this.SetMany(data);
+        return true;
+    }
+    public Hydrate(data: Record<string, unknown>): void {
+        for (const field of Object.keys(this)) {
+            delete this[field];
+        }
+        Object.assign(this, data);
+    }
+}
+
 /**
  * Helper: enqueue results for LoadConversationDetails, which uses RunQuery
  * to load conversation details via GetConversationComplete stored query.
@@ -357,6 +395,7 @@ function enqueueDetailsResults(
 describe('ConversationEngine', () => {
     let engine: ConversationEngine;
     let contextUser: UserInfo;
+    const grants = new BehaviorSubject<never[]>([]);
 
     beforeEach(() => {
         vi.restoreAllMocks();
@@ -365,6 +404,7 @@ describe('ConversationEngine', () => {
         engine = ConversationEngine.Instance;
         engine.ClearCache();
 
+        vi.spyOn(ResourcePermissionEngine.Instance, 'Permissions$', 'get').mockReturnValue(grants);
         contextUser = new UserInfo();
         contextUser.ID = 'user-1';
 
@@ -417,13 +457,130 @@ describe('ConversationEngine', () => {
     // ========================================================================
     // LOAD CONVERSATIONS
     // ========================================================================
+    describe('Chat sidebar prewarming', () => {
+        const reads = (entity: string) => runViewParamsLog.filter(p => p['EntityName'] === entity);
+        const warm = () => engine.PrewarmConversations('env-1', contextUser, engine.ProviderToUse);
+
+        afterEach(() => {
+            runViewHook.before = undefined;
+            engine.ClearCache();
+        });
+
+        it('joins idle, wrapper, folder and sidebar requests and remembers a successful empty list', async () => {
+            const provider = engine.ProviderToUse;
+            vi.mocked(ResourcePermissionEngine.Instance.Config).mockClear();
+            await Promise.all([
+                warm(),
+                engine.LoadProjects('env-1', contextUser),
+                engine.LoadConversations('env-1', contextUser)
+            ]);
+            await engine.LoadConversations('env-1', contextUser, false, { includeAnchored: false });
+            expect(reads('MJ: Projects')).toHaveLength(1);
+            expect(reads('MJ: Conversations')).toHaveLength(1);
+            expect(runViewParamsLog.every(p => runViewProviderByParams.get(p) === provider)).toBe(true);
+            expect(ResourcePermissionEngine.Instance.Config).toHaveBeenCalledExactlyOnceWith(false, contextUser, provider);
+        });
+
+        it('declines an idle request from another provider, viewer, or after foreground navigation', async () => {
+            const provider = engine.ProviderToUse;
+            const other = new UserInfo();
+            other.ID = 'user-2';
+            await engine.PrewarmConversations('env-1', other, provider);
+            await engine.PrewarmConversations('env-1', contextUser, new Proxy(provider, {}));
+            expect(runViewParamsLog).toHaveLength(0);
+            await engine.LoadConversations('env-2', contextUser);
+            await warm();
+            expect(reads('MJ: Conversations')).toHaveLength(1);
+            expect(reads('MJ: Conversations')[0]['ExtraFilter']).toContain("EnvironmentID='env-2'");
+        });
+
+        it('retries failed reads and invalidates both queries when grants change', async () => {
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: false, Results: [], ErrorMessage: 'offline' });
+            await warm();
+            await engine.LoadConversations('env-1', contextUser);
+            expect(reads('MJ: Conversations')).toHaveLength(2);
+            grants.next([]);
+            await engine.LoadConversations('env-1', contextUser);
+            expect(reads('MJ: Conversations')).toHaveLength(3);
+            expect(reads('MJ: Projects')).toHaveLength(2);
+            expect(runViewParamsLog.slice(-2).every(p => p['BypassCache'])).toBe(true);
+        });
+
+        it('clears prior viewer rows synchronously, and separates options and provider identities', async () => {
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [createMockConversation({ ID: 'mine' })] });
+            await warm();
+            expect(engine.Conversations).toHaveLength(1);
+            const other = new UserInfo();
+            other.ID = 'user-2';
+            const pending = engine.LoadConversations('env-1', other);
+            expect(engine.Conversations).toHaveLength(0);
+            await pending;
+            await engine.LoadConversations('env-1', other, false, { includeAnchored: true });
+            expect(reads('MJ: Conversations')).toHaveLength(3);
+            expect(reads('MJ: Projects')).toHaveLength(2);
+            const replacement: IMetadataProvider = new Proxy(engine.ProviderToUse, {});
+            vi.spyOn(engine, 'ProviderToUse', 'get').mockReturnValue(replacement);
+            await engine.LoadConversations('env-1', other, false, { includeAnchored: true });
+            expect(reads('MJ: Conversations')).toHaveLength(4);
+            expect(reads('MJ: Projects')).toHaveLength(3);
+        });
+
+        it('lets foreground navigation win while idle setup is installing subscriptions', async () => {
+            let release!: () => void;
+            const gate = new Promise<void>(resolve => { release = resolve; });
+            vi.spyOn(engine, 'Loaded', 'get').mockReturnValueOnce(false).mockReturnValue(true);
+            const setup = vi.spyOn(engine, 'Config').mockReturnValue(gate);
+            const pending = warm();
+            await engine.LoadConversations('env-2', contextUser);
+            expect(setup).toHaveBeenCalledExactlyOnceWith(false, contextUser, engine.ProviderToUse);
+            expect(reads('MJ: Conversations')).toHaveLength(1);
+            release();
+            await pending;
+            expect(reads('MJ: Conversations')).toHaveLength(1);
+            expect(reads('MJ: Conversations')[0]['ExtraFilter']).toContain("EnvironmentID='env-2'");
+        });
+
+        it('never publishes a list whose permissions changed while its query was in flight', async () => {
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [createMockConversation({ ID: 'revoked' })] });
+            let release!: () => void;
+            const gate = new Promise<void>(resolve => { release = resolve; });
+            runViewHook.before = async params => {
+                if (params['EntityName'] === 'MJ: Conversations') await gate;
+            };
+            const pending = warm();
+            await vi.waitFor(() => expect(reads('MJ: Conversations')).toHaveLength(1));
+            grants.next([]);
+            release();
+            await pending;
+            expect(engine.Conversations).toHaveLength(0);
+            await engine.LoadConversations('env-1', contextUser);
+            expect(reads('MJ: Conversations')).toHaveLength(2);
+        });
+
+        it('discards a late folder response after logout and releases its permission subscription', async () => {
+            runViewResultQueue.push({ Success: true, Results: [{ ID: 'old' }] });
+            let release!: () => void;
+            const gate = new Promise<void>(resolve => { release = resolve; });
+            runViewHook.before = () => gate;
+            const pending = warm();
+            await vi.waitFor(() => expect(reads('MJ: Projects')).toHaveLength(1));
+            expect(grants.observed).toBe(true);
+            engine.ClearCache();
+            release();
+            await pending;
+            expect(grants.observed).toBe(false);
+            expect(engine.Projects).toHaveLength(0);
+            expect(reads('MJ: Conversations')).toHaveLength(0);
+        });
+    });
+
     describe('LoadConversations', () => {
         it('should load conversations and emit them via Conversations$', async () => {
             const mockConvos = [
                 createMockConversation({ ID: 'c1', Name: 'First' }),
                 createMockConversation({ ID: 'c2', Name: 'Second' }),
             ];
-            runViewResultQueue.push({ Success: true, Results: mockConvos });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: mockConvos });
 
             const emitted: unknown[][] = [];
             const sub = engine.Conversations$.subscribe(v => emitted.push(v));
@@ -438,7 +595,7 @@ describe('ConversationEngine', () => {
         });
 
         it('should emit empty array on failed RunView', async () => {
-            runViewResultQueue.push({
+            runViewResultQueue.push(DEFAULT_RV_RESULT, {
                 Success: false,
                 Results: [],
                 ErrorMessage: 'DB error',
@@ -449,7 +606,7 @@ describe('ConversationEngine', () => {
         });
 
         it('should skip reload when already loaded for the same environment', async () => {
-            runViewResultQueue.push({
+            runViewResultQueue.push(DEFAULT_RV_RESULT, {
                 Success: true,
                 Results: [createMockConversation({ ID: 'c1' })],
             });
@@ -465,14 +622,14 @@ describe('ConversationEngine', () => {
         });
 
         it('should reload when forceRefresh is true', async () => {
-            runViewResultQueue.push({
+            runViewResultQueue.push(DEFAULT_RV_RESULT, {
                 Success: true,
                 Results: [createMockConversation({ ID: 'c1' })],
             });
             await engine.LoadConversations('env-1', contextUser);
             expect(engine.Conversations).toHaveLength(1);
 
-            runViewResultQueue.push({ Success: true, Results: [] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [] });
             await engine.LoadConversations('env-1', contextUser, true);
             expect(engine.Conversations).toHaveLength(0);
         });
@@ -483,18 +640,17 @@ describe('ConversationEngine', () => {
         // a request header or session scope the query text does not carry — gets the stale list back
         // and nothing surfaces it. The failure is silent: the load resolves successfully.
         it('should send BypassCache on a forced reload, so it is not served from the dedup cache', async () => {
-            runViewResultQueue.push({ Success: true, Results: [] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [] });
             await engine.LoadConversations('env-1', contextUser, true);
 
-            // Selected by entity, not position: LoadConversations issues more than one RunView and
-            // the conversations read is not the last of them.
+            // Select by entity because LoadConversations issues multiple RunViews.
             const params = runViewParamsLog.filter(p => p['EntityName'] === 'MJ: Conversations').at(-1)!;
             expect(params).toBeDefined();
             expect(params['BypassCache']).toBe(true);
         });
 
         it('should NOT send BypassCache on an ordinary load, so dedup still does its job', async () => {
-            runViewResultQueue.push({ Success: true, Results: [] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [] });
             await engine.LoadConversations('env-1', contextUser);
 
             const params = runViewParamsLog.filter(p => p['EntityName'] === 'MJ: Conversations').at(-1)!;
@@ -502,11 +658,11 @@ describe('ConversationEngine', () => {
             expect(params['BypassCache']).toBe(false);
         });
 
-        // Half a refresh is its own bug. LoadConversations ends by calling LoadProjects with
+        // LoadConversations reads the folders and the conversation list with
         // the same forceRefresh, and that read sits in the same 5s linger window — so without
         // this the toggle returned fresh conversations grouped under STALE folders.
         it('forces the folder read too, not just the conversation read', async () => {
-            runViewResultQueue.push({ Success: true, Results: [] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [] });
             await engine.LoadConversations('env-1', contextUser, true);
 
             const projects = runViewParamsLog.filter(p => p['EntityName'] === 'MJ: Projects').at(-1)!;
@@ -515,7 +671,7 @@ describe('ConversationEngine', () => {
         });
 
         it('leaves the folder read on the cache for an ordinary load', async () => {
-            runViewResultQueue.push({ Success: true, Results: [] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [] });
             await engine.LoadConversations('env-1', contextUser);
 
             const projects = runViewParamsLog.filter(p => p['EntityName'] === 'MJ: Projects').at(-1)!;
@@ -538,10 +694,11 @@ describe('ConversationEngine', () => {
                 }
             };
 
-            runViewResultQueue.push({ Success: true, Results: [createMockConversation({ ID: 'stale' })] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [createMockConversation({ ID: 'stale' })] });
             const first = engine.LoadConversations('env-1', contextUser, true);
 
-            runViewResultQueue.push({ Success: true, Results: [createMockConversation({ ID: 'fresh' })] });
+            await vi.waitFor(() => expect(runViewHook.firstSeen).toBe(true));
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [createMockConversation({ ID: 'fresh' })] });
             await engine.LoadConversations('env-1', contextUser, true);
             expect(engine.Conversations.map(c => (c as unknown as { ID: string }).ID)).toEqual(['fresh']);
 
@@ -556,12 +713,12 @@ describe('ConversationEngine', () => {
 
         it('filters to owned and shared, unarchived, unanchored, unlinked, Global/Both conversations in the environment', async () => {
             shareConversations('conv-s1');
-            runViewResultQueue.push({ Success: true, Results: [] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [] });
             await engine.LoadConversations('env-1', contextUser, true);
 
             const params = runViewParamsLog.filter(p => p['EntityName'] === 'MJ: Conversations').at(-1)!;
             expect(params['ExtraFilter']).toBe(
-                "EnvironmentID='env-1' AND (UserID='user-1' OR ID IN ('conv-s1')) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL"
+                "EnvironmentID='env-1' AND (UserID='user-1' OR ID IN ('conv-s1')) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')"
             );
         });
     });
@@ -576,7 +733,7 @@ describe('ConversationEngine', () => {
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser);
 
             expect(filter).toBe(
-                "EnvironmentID='env-1' AND (UserID='user-1' OR ID IN ('conv-s1','conv-s2')) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL"
+                "EnvironmentID='env-1' AND (UserID='user-1' OR ID IN ('conv-s1','conv-s2')) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')"
             );
         });
 
@@ -586,7 +743,7 @@ describe('ConversationEngine', () => {
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser);
 
             expect(filter).toBe(
-                "EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL"
+                "EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')"
             );
         });
 
@@ -595,7 +752,7 @@ describe('ConversationEngine', () => {
 
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser, { includeApplicationScoped: true });
 
-            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND AnchorType IS NULL AND LinkedEntityID IS NULL");
+            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND AnchorType IS NULL AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')");
         });
 
         it('includes anchored conversations only when asked to', async () => {
@@ -603,7 +760,7 @@ describe('ConversationEngine', () => {
 
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser, { includeAnchored: true });
 
-            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND LinkedEntityID IS NULL");
+            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')");
         });
 
         it('includes record-linked conversations only when asked to', async () => {
@@ -611,7 +768,21 @@ describe('ConversationEngine', () => {
 
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser, { includeRecordLinked: true });
 
-            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL");
+            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')");
+        });
+
+        it('excludes AGENT_CHANNEL conversations by default and includes them only when includeAgentChannels is true', async () => {
+            shareConversations();
+
+            const defaultFilter = await engine.GetVisibleConversationsFilter('env-1', contextUser);
+            expect(defaultFilter).toContain("(TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')");
+
+            const withChannelsFilter = await engine.GetVisibleConversationsFilter('env-1', contextUser, {
+                includeAgentChannels: true,
+            });
+            expect(withChannelsFilter).toBe(
+                "EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL"
+            );
         });
 
         it('asks the permission engine for the calling user, not a cached one', async () => {
@@ -695,7 +866,7 @@ describe('ConversationEngine', () => {
     // ========================================================================
     describe('EnsureConversationLoaded', () => {
         it('returns the cached entity without a load when the conversation is already present', async () => {
-            runViewResultQueue.push({ Success: true, Results: [createMockConversation({ ID: 'c1' })] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [createMockConversation({ ID: 'c1' })] });
             await engine.LoadConversations('env-1', contextUser);
             expect(engine.Conversations).toHaveLength(1);
 
@@ -709,7 +880,7 @@ describe('ConversationEngine', () => {
         });
 
         it('loads the single row and prepends it, emitting via Conversations$ (the server-created case)', async () => {
-            runViewResultQueue.push({ Success: true, Results: [] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [] });
             await engine.LoadConversations('env-1', contextUser);
             expect(engine.Conversations).toHaveLength(0);
 
@@ -732,7 +903,7 @@ describe('ConversationEngine', () => {
         });
 
         it('returns null and does not touch the list when the row cannot be loaded', async () => {
-            runViewResultQueue.push({ Success: true, Results: [] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [] });
             await engine.LoadConversations('env-1', contextUser);
 
             mockConversationEntity.Load.mockResolvedValue(false);
@@ -748,7 +919,7 @@ describe('ConversationEngine', () => {
     // ========================================================================
     describe('DeleteConversation', () => {
         it('should delete a conversation and remove it from the list', async () => {
-            runViewResultQueue.push({
+            runViewResultQueue.push(DEFAULT_RV_RESULT, {
                 Success: true,
                 Results: [
                     createMockConversation({ ID: 'c1' }),
@@ -775,6 +946,7 @@ describe('ConversationEngine', () => {
         });
 
         it('should throw when delete fails', async () => {
+            mockConversationEntity.UserID = 'user-1';
             mockConversationEntity.Load.mockResolvedValue(true);
             mockConversationEntity.Delete.mockResolvedValue(false);
             mockConversationEntity.LatestResult = { Message: 'Delete failed' };
@@ -790,7 +962,7 @@ describe('ConversationEngine', () => {
     // ========================================================================
     describe('ArchiveConversation', () => {
         it('should archive a conversation and remove it from the active list', async () => {
-            runViewResultQueue.push({
+            runViewResultQueue.push(DEFAULT_RV_RESULT, {
                 Success: true,
                 Results: [createMockConversation({ ID: 'c1' })],
             });
@@ -811,7 +983,7 @@ describe('ConversationEngine', () => {
     describe('PinConversation', () => {
         it('should toggle IsPinned and re-emit sorted list', async () => {
             const conv = createMockConversation({ ID: 'c1', IsPinned: false });
-            runViewResultQueue.push({ Success: true, Results: [conv] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [conv] });
             await engine.LoadConversations('env-1', contextUser);
 
             mockConversationEntity.Load.mockResolvedValue(true);
@@ -831,7 +1003,7 @@ describe('ConversationEngine', () => {
     // ========================================================================
     describe('MoveMultipleConversationsToProject', () => {
         async function loadTwo() {
-            runViewResultQueue.push({
+            runViewResultQueue.push(DEFAULT_RV_RESULT, {
                 Success: true,
                 Results: [
                     createMockConversation({ ID: 'c1', Name: 'First' }),
@@ -855,7 +1027,7 @@ describe('ConversationEngine', () => {
         });
 
         it('moves conversations out of every folder when projectId is null', async () => {
-            runViewResultQueue.push({
+            runViewResultQueue.push(DEFAULT_RV_RESULT, {
                 Success: true,
                 Results: [createMockConversation({ ID: 'c1', ProjectID: 'proj-1' })],
             });
@@ -912,7 +1084,7 @@ describe('ConversationEngine', () => {
 
     describe('PinMultipleConversations', () => {
         it('pins every conversation and re-sorts pinned ones to the top', async () => {
-            runViewResultQueue.push({
+            runViewResultQueue.push(DEFAULT_RV_RESULT, {
                 Success: true,
                 Results: [
                     createMockConversation({ ID: 'c1', IsPinned: false, __mj_UpdatedAt: new Date('2025-01-01') }),
@@ -930,7 +1102,7 @@ describe('ConversationEngine', () => {
         });
 
         it('unpins every conversation when isPinned is false', async () => {
-            runViewResultQueue.push({
+            runViewResultQueue.push(DEFAULT_RV_RESULT, {
                 Success: true,
                 Results: [createMockConversation({ ID: 'c1', IsPinned: true })],
             });
@@ -943,7 +1115,7 @@ describe('ConversationEngine', () => {
         });
 
         it('emits the updated list once for the whole batch', async () => {
-            runViewResultQueue.push({
+            runViewResultQueue.push(DEFAULT_RV_RESULT, {
                 Success: true,
                 Results: [
                     createMockConversation({ ID: 'c1' }),
@@ -973,7 +1145,7 @@ describe('ConversationEngine', () => {
             { ResourceRecordID: 'c-edit', SharedByUserID: null, SharedByUser: null, PermissionLevel: 'Edit' },
             { ResourceRecordID: 'c-view', SharedByUserID: null, SharedByUser: null, PermissionLevel: 'View' },
         ] as unknown as ReturnType<typeof ResourcePermissionEngine.Instance.GetUserAvailableResources>);
-        runViewResultQueue.push({
+        runViewResultQueue.push(DEFAULT_RV_RESULT, {
             Success: true,
             Results: [
                 createMockConversation({ ID: 'c-mine', UserID: 'user-1' }),
@@ -995,9 +1167,9 @@ describe('ConversationEngine', () => {
             expect(engine.CanShareConversation(conversation('c-mine'), 'USER-1')).toBe(true);
         });
 
-        it('lets a person with an Owner-level grant share', async () => {
+        it('refuses a non-owner even with an Owner-level grant (owner-only conversation sharing)', async () => {
             await loadWithGrants();
-            expect(engine.CanShareConversation(conversation('c-owner'), 'user-1')).toBe(true);
+            expect(engine.CanShareConversation(conversation('c-owner'), 'user-1')).toBe(false);
         });
 
         it('refuses a person with an Edit or View grant', async () => {
@@ -1028,6 +1200,40 @@ describe('ConversationEngine', () => {
         });
     });
 
+    describe('CanWriteAnyProject / CanManageProject', () => {
+        /** Answers UserExemptFromRowLevelSecurity for MJ: Projects as given, per permission type. */
+        function folderPermissions(exempt: Partial<Record<'Create' | 'Update' | 'Delete', boolean>>) {
+            const projects = { UserExemptFromRowLevelSecurity: (_u: unknown, type: 'Create' | 'Update' | 'Delete') => !!exempt[type] };
+            vi.spyOn(engine, 'ProviderToUse', 'get').mockReturnValue({
+                EntityByName: (name: string) => (name === 'MJ: Projects' ? projects : undefined),
+            } as unknown as IMetadataProvider);
+        }
+        const me = { ID: 'user-1' } as unknown as UserInfo;
+        const folder = (owner: string | null) => ({ ID: 'p1', OwnerUserID: owner }) as unknown as MJProjectEntity;
+
+        afterEach(() => vi.restoreAllMocks());
+
+        it('answers from the unfiltered grant for the asked write', () => {
+            folderPermissions({ Create: true });
+            expect(engine.CanWriteAnyProject(me, 'Create')).toBe(true);
+            expect(engine.CanWriteAnyProject(me, 'Update')).toBe(false);
+            expect(engine.CanWriteAnyProject(null, 'Create')).toBe(false);
+        });
+
+        it('lets a row-filtered user manage only folders they own', () => {
+            folderPermissions({});
+            expect(engine.CanManageProject(folder('USER-1'), me)).toBe(true);
+            expect(engine.CanManageProject(folder(null), me)).toBe(false);
+            expect(engine.CanManageProject(folder('user-2'), me)).toBe(false);
+        });
+
+        it('lets a user with unfiltered folder updates manage any folder', () => {
+            folderPermissions({ Update: true });
+            expect(engine.CanManageProject(folder(null), me)).toBe(true);
+            expect(engine.CanManageProject(folder('user-2'), me)).toBe(true);
+        });
+    });
+
     describe('Move and pin need Edit access', () => {
         it('does not pin a conversation shared at View level, and says why', async () => {
             await loadWithGrants();
@@ -1053,12 +1259,76 @@ describe('ConversationEngine', () => {
     });
 
     // ========================================================================
+    // DELETE needs ownership, an Owner grant, or the Developer/Integration role
+    // ========================================================================
+    const deleteSpy = (id: string) =>
+        (engine.GetConversation(id) as unknown as { Delete: ReturnType<typeof vi.fn> }).Delete;
+    const developer = () => ({ ID: 'user-1', UserRoles: [{ Role: 'Developer' }] }) as unknown as UserInfo;
+
+    describe('CanDeleteConversation', () => {
+        it('lets the owner and a person with an Owner-level grant delete', async () => {
+            await loadWithGrants();
+            expect(engine.CanDeleteConversation(conversation('c-mine'), contextUser)).toBe(true);
+            expect(engine.CanDeleteConversation(conversation('c-owner'), contextUser)).toBe(true);
+        });
+
+        it('refuses a person with an Edit or View grant', async () => {
+            await loadWithGrants();
+            expect(engine.CanDeleteConversation(conversation('c-edit'), contextUser)).toBe(false);
+            expect(engine.CanDeleteConversation(conversation('c-view'), contextUser)).toBe(false);
+        });
+
+        it('lets a Developer delete any conversation', async () => {
+            await loadWithGrants();
+            expect(engine.CanDeleteConversation(conversation('c-view'), developer())).toBe(true);
+        });
+    });
+
+    describe('Delete refuses Edit and View grantees', () => {
+        it('DeleteConversation throws for a View grantee and keeps the conversation in the list', async () => {
+            await loadWithGrants();
+
+            await expect(engine.DeleteConversation('c-view', contextUser)).rejects.toThrow(/Owner access/);
+
+            expect(deleteSpy('c-view')).not.toHaveBeenCalled();
+            expect(engine.GetConversation('c-view')).toBeDefined();
+        });
+
+        it('DeleteMultipleConversations reports refused conversations by name and deletes the rest', async () => {
+            await loadWithGrants();
+            const viewDelete = deleteSpy('c-view');
+            const editDelete = deleteSpy('c-edit');
+
+            const result = await engine.DeleteMultipleConversations(['c-view', 'c-edit', 'c-mine', 'c-owner'], contextUser);
+
+            expect(result.Successful).toEqual(['c-mine', 'c-owner']);
+            expect(result.Failed.map(f => f.ID)).toEqual(['c-view', 'c-edit']);
+            expect(result.Failed[0].Name).toBe('Test Conversation');
+            expect(result.Failed[0].Error).toContain('Owner access');
+            expect(viewDelete).not.toHaveBeenCalled();
+            expect(editDelete).not.toHaveBeenCalled();
+            expect(engine.GetConversation('c-view')).toBeDefined();
+            expect(engine.GetConversation('c-edit')).toBeDefined();
+            expect(engine.GetConversation('c-mine')).toBeUndefined();
+        });
+
+        it('lets a Developer delete a conversation shared at View level', async () => {
+            await loadWithGrants();
+
+            const result = await engine.DeleteMultipleConversations(['c-view'], developer());
+
+            expect(result.Successful).toEqual(['c-view']);
+            expect(result.Failed).toEqual([]);
+        });
+    });
+
+    // ========================================================================
     // GET CONVERSATION
     // ========================================================================
     describe('GetConversation', () => {
         it('should find a conversation by ID using UUIDsEqual', async () => {
             const conv = createMockConversation({ ID: 'AAAA-BBBB' });
-            runViewResultQueue.push({ Success: true, Results: [conv] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [conv] });
             await engine.LoadConversations('env-1', contextUser);
 
             // UUIDsEqual handles case-insensitive comparison
@@ -1067,7 +1337,7 @@ describe('ConversationEngine', () => {
         });
 
         it('should return undefined for a non-existent conversation', async () => {
-            runViewResultQueue.push({ Success: true, Results: [] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [] });
             await engine.LoadConversations('env-1', contextUser);
 
             const found = engine.GetConversation('nonexistent');
@@ -1144,7 +1414,7 @@ describe('ConversationEngine', () => {
     // ========================================================================
     describe('ClearCache', () => {
         it('should clear conversations and all detail caches', async () => {
-            runViewResultQueue.push({
+            runViewResultQueue.push(DEFAULT_RV_RESULT, {
                 Success: true,
                 Results: [createMockConversation({ ID: 'c1' })],
             });
@@ -1444,7 +1714,7 @@ describe('ConversationEngine', () => {
 
     describe('SaveConversation', () => {
         it('should save updates and update the in-memory list', async () => {
-            runViewResultQueue.push({ Success: true, Results: [createMockConversation({ ID: 'c1', Name: 'Original' })] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [createMockConversation({ ID: 'c1', Name: 'Original' })] });
             await engine.LoadConversations('env-1', contextUser);
 
             const result = await engine.SaveConversation('c1', { Name: 'Updated' } as Partial<never>, contextUser);
@@ -1456,7 +1726,7 @@ describe('ConversationEngine', () => {
 
         it('should update in-memory entity when conversation exists in cache', async () => {
             const conv = createMockConversation({ ID: 'c1', Name: 'Original' });
-            runViewResultQueue.push({ Success: true, Results: [conv] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [conv] });
             await engine.LoadConversations('env-1', contextUser);
 
             const result = await engine.SaveConversation('c1', { Name: 'Updated' } as Partial<never>, contextUser);
@@ -1475,7 +1745,7 @@ describe('ConversationEngine', () => {
         });
 
         it('should process each ID and return results', async () => {
-            runViewResultQueue.push({ Success: true, Results: [
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [
                 createMockConversation({ ID: 'c1', Name: 'First' }),
                 createMockConversation({ ID: 'c2', Name: 'Second' }),
             ] });
@@ -1692,6 +1962,37 @@ describe('ConversationEngine', () => {
                 expect(unseenChild['Save']).toHaveBeenCalled();
             });
 
+            it('leaves a subfolder another user owns in place when it refuses the move, and still deletes', async () => {
+                // A row-filtered owner cannot move someone else's subfolder; the server's folder delete moves it.
+                runViewResultQueue.push({ Success: true, Results: [createMockProject({ ID: 'p1', ParentID: null })] });
+                await engine.LoadProjects('env-1', contextUser);
+                const othersChild = createMockProject({
+                    ID: 'p9', ParentID: 'p1', OwnerUserID: 'user-2',
+                    Save: vi.fn().mockResolvedValue(false),
+                    LatestResult: { Success: false, CompleteMessage: 'Record not found or access denied for MJ: Projects' },
+                });
+                runViewResultQueue.push({ Success: true, Results: [othersChild] });
+                const folder = engine.Projects[0] as unknown as { Delete: ReturnType<typeof vi.fn> };
+
+                await engine.DeleteProject('p1', contextUser);
+
+                expect(othersChild['ParentID']).toBe('p1');
+                expect(folder.Delete).toHaveBeenCalled();
+            });
+
+            it('still stops when a subfolder the caller owns refuses the move', async () => {
+                runViewResultQueue.push({ Success: true, Results: [createMockProject({ ID: 'p1', ParentID: null })] });
+                await engine.LoadProjects('env-1', contextUser);
+                const ownChild = createMockProject({
+                    ID: 'p8', ParentID: 'p1', OwnerUserID: 'user-1',
+                    Save: vi.fn().mockResolvedValue(false),
+                    LatestResult: { Success: false, CompleteMessage: 'cycle' },
+                });
+                runViewResultQueue.push({ Success: true, Results: [ownChild] });
+
+                await expect(engine.DeleteProject('p1', contextUser)).rejects.toThrow('cycle');
+            });
+
             it('does not let the entity\'s own MaxRows truncate a completeness-critical read', async () => {
                 // One child left out is one foreign key left pointing at the row. Omitting
                 // MaxRows is not enough: the entity's UserViewMaxRows would then apply.
@@ -1775,7 +2076,7 @@ describe('ConversationEngine', () => {
 
         describe('MoveConversationToProject', () => {
             it('should set ProjectID on the cached conversation', async () => {
-                runViewResultQueue.push({ Success: true, Results: [createMockConversation({ ID: 'c1', ProjectID: null })] });
+                runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [createMockConversation({ ID: 'c1', ProjectID: null })] });
                 await engine.LoadConversations('env-1', contextUser);
 
                 const ok = await engine.MoveConversationToProject('c1', 'p1', contextUser);
@@ -1784,7 +2085,7 @@ describe('ConversationEngine', () => {
             });
 
             it('should clear ProjectID when moving to null (ungroup)', async () => {
-                runViewResultQueue.push({ Success: true, Results: [createMockConversation({ ID: 'c1', ProjectID: 'p1' })] });
+                runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [createMockConversation({ ID: 'c1', ProjectID: 'p1' })] });
                 await engine.LoadConversations('env-1', contextUser);
 
                 await engine.MoveConversationToProject('c1', null, contextUser);
@@ -1821,7 +2122,7 @@ describe('ConversationEngine', () => {
             });
 
             it('should unassign conversations directly in the deleted folder', async () => {
-                runViewResultQueue.push({ Success: true, Results: [createMockConversation({ ID: 'c1', ProjectID: 'p1' })] });
+                runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [createMockConversation({ ID: 'c1', ProjectID: 'p1' })] });
                 await engine.LoadConversations('env-1', contextUser);
                 // LoadConversations already triggered a (guarded) projects load, so force this one
                 runViewResultQueue.push({ Success: true, Results: [createMockProject({ ID: 'p1' })] });
@@ -1902,6 +2203,62 @@ describe('ConversationEngine', () => {
             const withBoundary = [1, 2, 3, 4].map(n => row(n, 'User', `m${n}`, n === 3 ? 'SUMMARY' : undefined));
             const window = ConversationEngine.AssembleContextWindow(withBoundary, { maxTailMessages: 1 });
             expect(window).toHaveLength(3); // summary + boundary raw + tail
+        });
+
+        it('drops an orphaned leading assistant message when maxTailMessages slices mid-exchange', () => {
+            // 23 alternating messages: U1, A2, U3, A4, ..., U21, A22, U23
+            const rows = Array.from({ length: 23 }, (_, idx) =>
+                row(idx + 1, idx % 2 === 0 ? 'User' : 'AI', `m${idx + 1}`)
+            );
+            const window = ConversationEngine.AssembleContextWindow(rows, { maxTailMessages: 20 });
+            // Slicing the last 20 starts on A4 (sequence 4); dropping orphaned A4 yields 19 messages starting on U5.
+            expect(window).toHaveLength(19);
+            expect(window[0].role).toBe('user');
+            expect(window[0].content).toBe('m5');
+            expect(window[window.length - 1].content).toBe('m23');
+        });
+
+        it('keeps an all-assistant capped window intact rather than emptying it', () => {
+            const rows = [1, 2, 3, 4, 5].map(n => row(n, 'AI', `a${n}`));
+            const window = ConversationEngine.AssembleContextWindow(rows, { maxTailMessages: 3 });
+            expect(window.map(m => m.content)).toEqual(['a3', 'a4', 'a5']);
+        });
+
+        it('drops multiple consecutive orphaned leading assistant messages and keeps a 2-message [assistant, user] or 1-message window intact', () => {
+            const multiAssistantRows = [
+                row(1, 'User', 'u1'),
+                row(2, 'AI', 'a1'),
+                row(3, 'AI', 'a2'),
+                row(4, 'User', 'u2'),
+                row(5, 'AI', 'a3'),
+                row(6, 'User', 'u3'),
+            ];
+            expect(ConversationEngine.AssembleContextWindow(multiAssistantRows, { maxTailMessages: 5 }).map(m => m.content))
+                .toEqual(['u2', 'a3', 'u3']);
+
+            const twoMsgWindowRows = [row(1, 'User', 'u1'), row(2, 'AI', 'a2'), row(3, 'User', 'u3')];
+            expect(ConversationEngine.AssembleContextWindow(twoMsgWindowRows, { maxTailMessages: 2 }).map(m => m.content))
+                .toEqual(['a2', 'u3']);
+
+            expect(ConversationEngine.AssembleContextWindow(twoMsgWindowRows, { maxTailMessages: 1 }).map(m => m.content))
+                .toEqual(['u3']);
+            expect(ConversationEngine.AssembleContextWindow([row(1, 'User', 'u1'), row(2, 'AI', 'a2')], { maxTailMessages: 1 }).map(m => m.content))
+                .toEqual(['a2']);
+        });
+
+        it('preserves a leading system message on a capped window', () => {
+            const rows = [
+                row(1, 'User', 'u1'),
+                row(2, 'System', 'sys'),
+                row(3, 'User', 'u2'),
+                row(4, 'AI', 'a2'),
+            ];
+            const window = ConversationEngine.AssembleContextWindow(rows, { maxTailMessages: 3 });
+            expect(window.map(m => ({ role: m.role, content: m.content }))).toEqual([
+                { role: 'system', content: 'sys' },
+                { role: 'user', content: 'u2' },
+                { role: 'assistant', content: 'a2' },
+            ]);
         });
 
         it('folds at the highest-sequence summary and includes the boundary row raw', () => {
@@ -2109,6 +2466,91 @@ describe('ConversationEngine', () => {
         });
     });
 
+    describe('LoadWindowRowsFromLatestBoundaryFresh & Home Thread Context', () => {
+        it('probes the latest summary boundary and reads only rows at or after that Sequence', async () => {
+            runViewResultQueue.push({ Success: true, Results: [{ Sequence: 42 }] });
+            runViewResultQueue.push({
+                Success: true,
+                Results: [{ ID: 'd42', Sequence: 42, Role: 'User', Message: 'hi', SummaryOfEarlierConversation: 'Prior summary' }],
+            });
+
+            await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh('conv-home', contextUser);
+
+            expect(runViewParamsLog).toHaveLength(2);
+            expect(runViewParamsLog[0].MaxRows).toBe(1);
+            expect(runViewParamsLog[0].SkipTotalRowCount).toBe(true);
+            expect(runViewParamsLog[0].OrderBy).toBe('Sequence DESC');
+            expect(runViewParamsLog[0].ExtraFilter).toContain('[SummaryOfEarlierConversation] IS NOT NULL');
+            expect(runViewParamsLog[1].ExtraFilter).toContain('[Sequence] >= 42');
+            expect(runViewParamsLog[1].Fields).toEqual(expect.arrayContaining(['SourceTypeID', 'SourceType', 'SourceEntityID', 'SourceRecordID']));
+        });
+
+        it('ADV-4: falls back to full LoadWindowRowsFresh when the latest non-null summary row is blank/whitespace', async () => {
+            runViewResultQueue.push({ Success: true, Results: [{ Sequence: 50 }] });
+            runViewResultQueue.push({
+                Success: true,
+                Results: [{ ID: 'd50', Sequence: 50, Role: 'User', Message: 'latest', SummaryOfEarlierConversation: '   ' }],
+            });
+            runViewResultQueue.push({
+                Success: true,
+                Results: [
+                    { ID: 'd20', Sequence: 20, Role: 'User', Message: 'earlier', SummaryOfEarlierConversation: 'Real earlier summary' },
+                    { ID: 'd50', Sequence: 50, Role: 'User', Message: 'latest', SummaryOfEarlierConversation: '   ' },
+                ],
+            });
+
+            const rows = await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh('conv-blank', contextUser);
+            expect(runViewParamsLog).toHaveLength(3);
+            expect(rows).toHaveLength(2);
+            const assembled = ConversationEngine.AssembleContextWindow(rows);
+            expect(assembled[0].metadata?.isConversationSummary).toBe(true);
+            expect(assembled[0].content).toContain('Real earlier summary');
+        });
+
+        it('falls back to loading all live rows when no summary boundary exists yet', async () => {
+            runViewResultQueue.push({ Success: true, Results: [] });
+            runViewResultQueue.push({ Success: true, Results: [] });
+
+            await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh('conv-fresh', contextUser);
+
+            expect(runViewParamsLog).toHaveLength(2);
+            expect(runViewParamsLog[1].ExtraFilter).toBe(`[ConversationID]='conv-fresh' AND [BranchID] IS NULL AND [ReplacedAt] IS NULL`);
+        });
+
+        it('caps the post-boundary tail when capTailAfterBoundary is true while preserving the summary message', () => {
+            const rows = [
+                { ID: 'd1', Sequence: 1, Role: 'User', Message: 'old', SummaryOfEarlierConversation: null },
+                { ID: 'd2', Sequence: 2, Role: 'User', Message: 'b2', SummaryOfEarlierConversation: 'Prior summary' },
+                { ID: 'd3', Sequence: 3, Role: 'AI', Message: 'a3', SummaryOfEarlierConversation: null },
+                { ID: 'd4', Sequence: 4, Role: 'User', Message: 'u4', SummaryOfEarlierConversation: null },
+                { ID: 'd5', Sequence: 5, Role: 'AI', Message: 'a5', SummaryOfEarlierConversation: null },
+            ];
+            const assembled = ConversationEngine.AssembleContextWindow(rows, {
+                maxTailMessages: 2,
+                capTailAfterBoundary: true,
+            });
+            expect(assembled[0].metadata?.isConversationSummary).toBe(true);
+            expect(assembled.slice(1).map((m) => m.content)).toEqual(['u4', 'a5']);
+        });
+
+        it('stamps [Source: <Name>] prefix on non-chat user turns while leaving direct chat turns untouched', () => {
+            const rows = [
+                { ID: 'd1', Sequence: 1, Role: 'User', Message: 'Hello directly', SummaryOfEarlierConversation: null, SourceTypeID: null },
+                { ID: 'd2', Sequence: 2, Role: 'User', Message: 'Check overdue tasks', SummaryOfEarlierConversation: null, SourceTypeID: BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WAKE },
+                { ID: 'd3', Sequence: 3, Role: 'AI', Message: 'Checked!', SummaryOfEarlierConversation: null, SourceTypeID: BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WAKE },
+            ];
+            const assembled = ConversationEngine.AssembleContextWindow(rows);
+            expect(assembled[0].content).toBe('Hello directly');
+            expect(assembled[1].content).toBe('[Source: Wake] Check overdue tasks');
+            expect(assembled[1].metadata?.sourceTypeName).toBe('Wake');
+            expect(assembled[1].metadata?.rawContent).toBe('Check overdue tasks');
+            expect(assembled[2].content).toBe('Checked!');
+            expect(IsProactiveConversationDetailSource(null)).toBe(false);
+            expect(IsProactiveConversationDetailSource(BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.EMAIL)).toBe(true);
+            expect(GetBuiltInConversationDetailSourceTypeMeta('SMS')?.IconClass).toBe('fa-solid fa-comment-sms');
+        });
+    });
+
     describe('BranchPathFilterFresh', () => {
         it('returns the trunk predicate without a query', async () => {
             const filter = await ConversationEngine.BranchPathFilterFresh('conv-1', null, contextUser);
@@ -2237,7 +2679,7 @@ describe('ConversationEngine', () => {
             }).HandleIndividualBaseEntityEvent(evt);
 
         it('keeps the conversation, unchanged, when the re-read comes back empty', async () => {
-            runViewResultQueue.push({ Success: true, Results: [createMockConversation({ ID: 'c1', Name: 'Original' })] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [createMockConversation({ ID: 'c1', Name: 'Original' })] });
             await engine.LoadConversations('env-1', contextUser);
             reReadFixture.row = null;
 
@@ -2250,7 +2692,7 @@ describe('ConversationEngine', () => {
         });
 
         it('merges the row when the re-read succeeds', async () => {
-            runViewResultQueue.push({ Success: true, Results: [createMockConversation({ ID: 'c1', Name: 'Original' })] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [createMockConversation({ ID: 'c1', Name: 'Original' })] });
             await engine.LoadConversations('env-1', contextUser);
             rowResolverCalls.count = 0;
             reReadFixture.row = { ID: 'c1', Name: 'Renamed elsewhere' };
@@ -2547,6 +2989,7 @@ describe('ConversationEngine', () => {
             const probe = runViewParamsLog[1];
             expect(String(probe.ExtraFilter)).toContain('Sequence < 18');
             expect(probe.MaxRows).toBe(1);
+            expect(probe.SkipTotalRowCount).toBe(true);
             // A probe must never pay for entity hydration.
             expect(probe.ResultType).toBe('simple');
         });
@@ -2618,6 +3061,7 @@ describe('ConversationEngine', () => {
             await engine.LoadDetailWindow({ ConversationID: 'conv-1', PageSize: 10 }, contextUser);
             // Over-read exists because a page of N rows can collapse to ONE session card.
             expect(runViewParamsLog[0].MaxRows).toBe(30);
+            expect(runViewParamsLog[0].SkipTotalRowCount).toBe(true);
         });
 
         it('returns an empty window and does not throw when the row read fails', async () => {
@@ -2671,6 +3115,7 @@ describe('ConversationEngine', () => {
             expect(String(expansion.ExtraFilter)).toContain('Sequence < 18');
             // Bounded so one pathological session cannot drag in the whole conversation.
             expect(expansion.MaxRows).toBe(200);
+            expect(expansion.SkipTotalRowCount).toBe(true);
 
             expect(result.Details.map(d => d.Sequence)).toEqual([16, 17, 18, 19, 20]);
             expect(result.OldestSequence).toBe(16);
@@ -2713,9 +3158,94 @@ describe('ConversationEngine', () => {
                 expect(String(params.ExtraFilter)).toContain(
                     `ConversationDetailID IN ('d-1','d-2')`
                 );
+                expect(params.ResultType).toBe('simple');
+                expect(Array.isArray(params.Fields) && params.Fields.length > 0).toBe(true);
             }
             // Mirrors GetConversationComplete — input artifacts are not rendered.
             expect(String(batch[2].ExtraFilter)).toContain(`Direction='Output'`);
+            // Detail Artifacts explicit column list omits ArtifactVersion virtual FK join (eliminating cascading RLS).
+            expect(batch[2].Fields).toEqual([
+                'ID',
+                'ConversationDetailID',
+                'ArtifactVersionID',
+                'Direction',
+                '__mj_CreatedAt',
+                '__mj_UpdatedAt',
+            ]);
+            // Agent Runs uses explicit narrow Fields + ResultType 'simple' to bypass heavy view joins/LOBs.
+            expect(batch[0].Fields).toContain('AgentID');
+            expect(batch[0].Fields).not.toContain('FinalStepOutput');
+            expect(batch[0].Fields).not.toContain('Data');
+        });
+
+        it('omits MJ: Conversation Detail Ratings from peripheral RunViews when user lacks CanRead permission', async () => {
+            enqueuePageAndProbe(createWindowRows([2, 1]), false);
+
+            const originalProvider = engine.ProviderToUse;
+            const restrictedProvider = {
+                Entities: [
+                    {
+                        Name: 'MJ: Conversation Detail Ratings',
+                        GetUserPermisions: () => ({ CanRead: false }),
+                    },
+                ],
+            };
+            Object.defineProperty(engine, 'ProviderToUse', {
+                configurable: true,
+                get: () => restrictedProvider,
+            });
+
+            try {
+                const result = await engine.LoadDetailWindow({ ConversationID: 'conv-1' }, contextUser);
+
+                expect(runViewsBatchLog).toHaveLength(1);
+                const batch = runViewsBatchLog[0];
+                expect(batch.map(p => p.EntityName)).toEqual([
+                    'MJ: AI Agent Runs',
+                    'MJ: Conversation Detail Artifacts',
+                ]);
+                expect(result.RatingsByDetailId.size).toBe(0);
+            } finally {
+                Object.defineProperty(engine, 'ProviderToUse', {
+                    configurable: true,
+                    get: () => originalProvider,
+                });
+            }
+        });
+
+        it('includes MJ: Conversation Detail Ratings in peripheral RunViews when user has CanRead permission', async () => {
+            enqueuePageAndProbe(createWindowRows([1]), false);
+
+            const originalProvider = engine.ProviderToUse;
+            const permittedProvider = {
+                Entities: [
+                    {
+                        Name: 'MJ: Conversation Detail Ratings',
+                        GetUserPermisions: () => ({ CanRead: true }),
+                    },
+                ],
+            };
+            Object.defineProperty(engine, 'ProviderToUse', {
+                configurable: true,
+                get: () => permittedProvider,
+            });
+
+            try {
+                await engine.LoadDetailWindow({ ConversationID: 'conv-1' }, contextUser);
+
+                expect(runViewsBatchLog).toHaveLength(1);
+                const batch = runViewsBatchLog[0];
+                expect(batch.map(p => p.EntityName)).toEqual([
+                    'MJ: AI Agent Runs',
+                    'MJ: Conversation Detail Ratings',
+                    'MJ: Conversation Detail Artifacts',
+                ]);
+            } finally {
+                Object.defineProperty(engine, 'ProviderToUse', {
+                    configurable: true,
+                    get: () => originalProvider,
+                });
+            }
         });
 
         it('rebuilds artifact cards from the junction, version, and artifact rows', async () => {
@@ -2763,6 +3293,14 @@ describe('ConversationEngine', () => {
             expect(artifacts?.[0].ArtifactType).toBe('Report');
             expect(artifacts?.[0].VersionNumber).toBe(3);
             expect(artifacts?.[0].Visibility).toBe('Public');
+
+            // Verify version + artifact follow-ups request explicit narrow Fields (excluding Content LOB)
+            const versionRead = runViewParamsLog.find(p => p.EntityName === 'MJ: Artifact Versions');
+            const artifactRead = runViewParamsLog.find(p => p.EntityName === 'MJ: Artifacts');
+            expect(versionRead?.ResultType).toBe('simple');
+            expect(versionRead?.Fields).toEqual(['ID', 'ArtifactID', 'VersionNumber', 'Name', 'Description', '__mj_CreatedAt']);
+            expect(artifactRead?.ResultType).toBe('simple');
+            expect(artifactRead?.Fields).toEqual(['ID', 'Name', 'Type', 'Description', 'Visibility']);
         });
 
         it('drops an artifact whose version or artifact row is missing (INNER JOIN parity)', async () => {
@@ -2989,7 +3527,7 @@ describe('ConversationEngine', () => {
             (conv as Record<string, unknown>)['Save'] = vi.fn().mockImplementation(
                 () => new Promise<boolean>((resolve) => { resolveSave = resolve; }),
             );
-            runViewResultQueue.push({ Success: true, Results: [conv] });
+            runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [conv] });
             await engine.LoadConversations('env-1', contextUser);
 
             const namesSeenOnEmit: string[] = [];
@@ -3086,7 +3624,7 @@ describe('ConversationEngine', () => {
 
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser);
             expect(filter).toBe(
-                `EnvironmentID='env-1' AND (UserID='user-1' OR (ProjectID IN ('proj-shared-1') AND (AdditionalData LIKE '%"inheritFolderAccess":true%' OR AdditionalData LIKE '%"inheritFolderAccess": true%'))) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL`
+                `EnvironmentID='env-1' AND (UserID='user-1' OR (ParentID IS NULL AND ProjectID IN ('proj-shared-1') AND (AdditionalData LIKE '%"inheritFolderAccess":true%' OR AdditionalData LIKE '%"inheritFolderAccess": true%'))) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')`
             );
         });
 
@@ -3104,19 +3642,17 @@ describe('ConversationEngine', () => {
                 AdditionalData: INHERITS,
             });
 
-            // 1. Initial MJ: Conversations query (before LoadProjects runs)
-            runViewResultQueue.push({ Success: true, Results: [ownConvoInSharedFolder] });
-            // 2. LoadProjects discovers a shared folder (OwnerUserID: null)
+            // LoadProjects discovers a shared folder (OwnerUserID: null)
             runViewResultQueue.push({
                 Success: true,
                 Results: [createSharedOrPersonalProject({ ID: 'proj-shared-1', OwnerUserID: null })],
             });
-            // 3. Re-query MJ: Conversations including OR (ProjectID IN ('proj-shared-1') AND ...)
+            // A single query reads MJ: Conversations including OR (ProjectID IN ('proj-shared-1') AND ...)
             runViewResultQueue.push({
                 Success: true,
                 Results: [ownConvoInSharedFolder, colleagueConvoInSharedFolder],
             });
-            // 4. rebuildSharedByMap resolves grantor email from MJ: Users
+            // Resolve grantor email from MJ: Users
             runViewResultQueue.push({
                 Success: true,
                 Results: [{ ID: 'user-2', Email: 'colleague@example.com' }],
@@ -3126,11 +3662,12 @@ describe('ConversationEngine', () => {
 
             expect(engine.Conversations).toHaveLength(2);
 
+            expect(runViewParamsLog.filter(p => p['EntityName'] === 'MJ: Conversations')).toHaveLength(1);
             const updatedConvoQuery = runViewParamsLog
                 .filter((p) => p['EntityName'] === 'MJ: Conversations')
                 .at(-1)!;
             expect(String(updatedConvoQuery['ExtraFilter'])).toContain(
-                `OR (ProjectID IN ('proj-shared-1') AND ${INHERIT_FOLDER_ACCESS_SQL_CLAUSE})`
+                `OR (ParentID IS NULL AND ProjectID IN ('proj-shared-1') AND ${INHERIT_FOLDER_ACCESS_SQL_CLAUSE})`
             );
 
             // Colleague's conversation in the shared folder gets View-only access automatically
@@ -3399,6 +3936,25 @@ describe('ConversationEngine', () => {
                 expect(engine.GetSharedByInfo('c-new')?.Level).toBe('Edit');
             });
 
+            it('skips inserting AGENT_CHANNEL conversations in handleConversationEntityEvent even if ApplicationScope is Global', async () => {
+                runViewResultQueue.push(DEFAULT_RV_RESULT, { Success: true, Results: [] });
+                await engine.LoadConversations('env-1', contextUser, true);
+                expect(engine.Conversations).toHaveLength(0);
+
+                const channelRow = {
+                    ID: 'chan-agent-1',
+                    UserID: 'user-1',
+                    TypeID: '09e7a069-db29-4329-bb29-4df8cb998d94',
+                    ApplicationScope: 'Global',
+                    EnvironmentID: 'env-1',
+                    IsArchived: false,
+                };
+                const channelConvo = createMockConversation(channelRow);
+                engineHandlers().handleConversationEntityEvent({ baseEntity: channelConvo }, 'save', channelRow);
+
+                expect(engine.Conversations).toHaveLength(0);
+            });
+
             it('answers with the Role grant\'s level when no contextUser is passed after a load', async () => {
                 (ResourcePermissionEngine.Instance as unknown as { Permissions: unknown[] }).Permissions = [
                     grant('proj-role', { Type: 'Role', RoleID: 'role-1', PermissionLevel: 'Edit' }),
@@ -3535,7 +4091,278 @@ describe('ConversationEngine', () => {
             expect(engine.CanEditConversation(notInheriting as never, 'user-1')).toBe(false);
         });
     });
+
+    describe('Concurrency and entity-event safety invariants', () => {
+        afterEach(() => {
+            runQueryHook.before = undefined;
+        });
+
+        it('does not drop remote-invalidate events while a local self-mutation is in flight', async () => {
+            let resolveSave!: (value: boolean) => void;
+            const conv1 = createMockConversation({
+                ID: 'c-1',
+                Name: 'Conv 1',
+                UserID: 'user-1',
+                Save: vi.fn().mockImplementation(() => new Promise<boolean>((r) => { resolveSave = r; })),
+            });
+            const conv2 = createMockConversation({
+                ID: 'c-2',
+                Name: 'Conv 2',
+                UserID: 'user-1',
+            });
+
+            runViewResultQueue.push(DEFAULT_RV_RESULT, {
+                Success: true,
+                Results: [conv1, conv2],
+            });
+            await engine.LoadConversations('env-1', contextUser);
+            expect(engine.Conversations).toHaveLength(2);
+
+            const savePromise = engine.SaveConversation('c-1', { Name: 'Renamed' }, contextUser);
+
+            const dispatcher = engine as unknown as {
+                HandleIndividualBaseEntityEvent(event: Record<string, unknown>): Promise<boolean>;
+            };
+            await dispatcher.HandleIndividualBaseEntityEvent({
+                type: 'remote-invalidate',
+                baseEntity: null,
+                entityName: 'MJ: Conversations',
+                payload: {
+                    action: 'delete',
+                    primaryKeyValues: JSON.stringify([{ FieldName: 'ID', Value: 'c-2' }]),
+                },
+            });
+
+            expect(engine.GetConversation('c-2')).toBeUndefined();
+
+            resolveSave(true);
+            await savePromise;
+        });
+
+        it('keeps local self-mutation guard active across overlapping mutations until all finish', async () => {
+            let resolveSave1!: (v: boolean) => void;
+            let resolveSave2!: (v: boolean) => void;
+            const conv1 = createMockConversation({
+                ID: 'c-ov-1',
+                UserID: 'user-1',
+                Save: vi.fn().mockImplementation(() => new Promise<boolean>((r) => { resolveSave1 = r; })),
+            });
+            const conv2 = createMockConversation({
+                ID: 'c-ov-2',
+                UserID: 'user-1',
+                Save: vi.fn().mockImplementation(() => new Promise<boolean>((r) => { resolveSave2 = r; })),
+            });
+            const localSyntheticConv = createMockConversation({ ID: 'c-local-dup', UserID: 'user-1' });
+
+            runViewResultQueue.push(DEFAULT_RV_RESULT, {
+                Success: true,
+                Results: [conv1, conv2],
+            });
+            await engine.LoadConversations('env-1', contextUser);
+
+            const save1 = engine.SaveConversation('c-ov-1', { Name: 'One' }, contextUser);
+            const save2 = engine.SaveConversation('c-ov-2', { Name: 'Two' }, contextUser);
+
+            // First mutation finishes while second is still in flight
+            resolveSave1(true);
+            await save1;
+
+            // Local event arriving while save2 is still in flight must still be suppressed
+            const dispatcher = engine as unknown as {
+                HandleIndividualBaseEntityEvent(event: Record<string, unknown>): Promise<boolean>;
+            };
+            await dispatcher.HandleIndividualBaseEntityEvent({
+                type: 'save',
+                baseEntity: {
+                    ...localSyntheticConv,
+                    EntityInfo: { Name: 'MJ: Conversations' },
+                    GetAll: () => localSyntheticConv,
+                },
+            });
+            expect(engine.GetConversation('c-local-dup')).toBeUndefined();
+
+            resolveSave2(true);
+            await save2;
+        });
+
+        it('DeleteConversationDetail removes the cached entity even when Delete() wipes detail.ID', async () => {
+            const detail1 = createMockDetail({
+                ID: 'd-wipe-1',
+                ConversationID: 'conv-1',
+                Delete: vi.fn().mockImplementation(async function (this: { ID: string }) {
+                    // BaseEntity.Delete() calls NewRecord(), clearing ID before resolving
+                    this.ID = '';
+                    return true;
+                }),
+            });
+            const detail2 = createMockDetail({
+                ID: 'd-keep-2',
+                ConversationID: 'conv-1',
+            });
+            enqueueDetailsResults([detail1, detail2]);
+            await engine.LoadConversationDetails('conv-1', contextUser);
+
+            await engine.DeleteConversationDetail('conv-1', 'd-wipe-1', contextUser);
+
+            const remaining = engine.GetCachedDetails('conv-1');
+            expect(remaining).toBeDefined();
+            expect(remaining).toHaveLength(1);
+            expect(remaining![0].ID).toBe('d-keep-2');
+        });
+
+        it('handleAgentRunEntityEvent ignores child sub-agent runs (ParentRunID != null) so they never overwrite or delete the root run', async () => {
+            const detail = createMockDetail({ ID: 'd-run-1', ConversationID: 'conv-1' });
+            enqueueDetailsResults([detail]);
+            await engine.LoadConversationDetails('conv-1', contextUser);
+
+            const rootRun = {
+                ID: 'run-root',
+                ConversationDetailID: 'd-run-1',
+                ParentRunID: null,
+                ContinuationDepth: 0,
+                Status: 'Running',
+            };
+            engine.SetAgentRunForDetail('conv-1', 'd-run-1', rootRun as never);
+
+            const dispatcher = engine as unknown as {
+                HandleIndividualBaseEntityEvent(event: Record<string, unknown>): Promise<boolean>;
+            };
+
+            // Local save of a child sub-agent run
+            const childRun = {
+                ID: 'run-child',
+                ConversationDetailID: 'd-run-1',
+                ParentRunID: 'run-root',
+                Status: 'Completed',
+                EntityInfo: { Name: 'MJ: AI Agent Runs' },
+                GetAll: () => ({
+                    ID: 'run-child',
+                    ConversationDetailID: 'd-run-1',
+                    ParentRunID: 'run-root',
+                    Status: 'Completed',
+                }),
+            };
+            await dispatcher.HandleIndividualBaseEntityEvent({
+                type: 'save',
+                baseEntity: childRun,
+            });
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-run-1')?.ID).toBe('run-root');
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-run-1')?.Status).toBe('Running');
+
+            // Remote save of a child sub-agent run
+            await dispatcher.HandleIndividualBaseEntityEvent({
+                type: 'remote-invalidate',
+                baseEntity: null,
+                entityName: 'MJ: AI Agent Runs',
+                payload: {
+                    action: 'save',
+                    primaryKeyValues: JSON.stringify([{ FieldName: 'ID', Value: 'run-child' }]),
+                    recordData: JSON.stringify({
+                        ID: 'run-child',
+                        ConversationDetailID: 'd-run-1',
+                        ParentRunID: 'run-root',
+                        Status: 'Failed',
+                    }),
+                },
+            });
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-run-1')?.ID).toBe('run-root');
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-run-1')?.Status).toBe('Running');
+
+            // Delete of a child sub-agent run
+            await dispatcher.HandleIndividualBaseEntityEvent({
+                type: 'delete',
+                baseEntity: childRun,
+            });
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-run-1')?.ID).toBe('run-root');
+        });
+
+        it('LoadConversationDetails does not repopulate _detailCache if ClearCache() runs while the query is in flight', async () => {
+            let releaseQuery!: () => void;
+            runQueryHook.before = () => new Promise<void>((r) => { releaseQuery = r; });
+
+            enqueueDetailsResults([createMockDetail({ ID: 'd-stale', ConversationID: 'conv-stale' })]);
+
+            const loadPromise = engine.LoadConversationDetails('conv-stale', contextUser);
+            await Promise.resolve();
+
+            engine.ClearCache();
+
+            releaseQuery();
+            await loadPromise;
+
+            expect(engine.GetCachedDetails('conv-stale')).toBeUndefined();
+        });
+
+        interface RemoteEventDispatcher {
+            HandleIndividualBaseEntityEvent(event: Record<string, unknown>): Promise<boolean>;
+        }
+        const dispatchRemoteSave = (entityName: string, row: Record<string, unknown>): Promise<boolean> =>
+            (engine as unknown as RemoteEventDispatcher).HandleIndividualBaseEntityEvent({
+                type: 'remote-invalidate',
+                baseEntity: null,
+                entityName,
+                payload: {
+                    action: 'save',
+                    primaryKeyValues: JSON.stringify([{ FieldName: 'ID', Value: row['ID'] }]),
+                    recordData: JSON.stringify(row),
+                },
+            });
+
+        it.each([
+            ['a plain object', (data: Record<string, unknown>) => createMockAgentRun(data)],
+            ['an entity', (data: Record<string, unknown>) => new RunEntityStub(data)],
+        ])('shows a remote retry run in place of the earlier root run when the cached run is %s', async (_kind, createRun) => {
+            enqueueDetailsResults([createMockDetail({ ID: 'd-1' })]);
+            await engine.LoadConversationDetails('conv-1', contextUser);
+            const cachedRun = createRun({
+                ID: 'run-old', ConversationDetailID: 'd-1', Status: 'Failed', __mj_CreatedAt: new Date(1000),
+            });
+            engine.SetAgentRunForDetail('conv-1', 'd-1', cachedRun as never);
+            const retryRun = {
+                ID: 'run-new', ConversationDetailID: 'd-1', ParentRunID: null, ContinuationDepth: 0,
+                Status: 'Running', __mj_CreatedAt: new Date(2000).toISOString(),
+            };
+
+            await dispatchRemoteSave('MJ: AI Agent Runs', retryRun);
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-1')?.ID).toBe('run-new');
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-1')?.Status).toBe('Running');
+
+            await dispatchRemoteSave('MJ: AI Agent Runs', { ...retryRun, Status: 'Completed' });
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-1')?.Status).toBe('Completed');
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-1')).toBe(cachedRun);
+        });
+
+        it('a refresh shows a retry run, with its own ID, in place of the earlier run entity', async () => {
+            const detail = createMockDetail({ ID: 'd-1', LoadFromData: vi.fn() });
+            enqueueDetailsResults([detail]);
+            await engine.LoadConversationDetails('conv-1', contextUser);
+            const cachedRun = new RunEntityStub({
+                ID: 'run-old', ConversationDetailID: 'd-1', Status: 'Failed', __mj_CreatedAt: new Date(1000),
+            });
+            engine.SetAgentRunForDetail('conv-1', 'd-1', cachedRun as never);
+
+            enqueueDetailsResults([detail], [{
+                ID: 'run-new', ConversationDetailID: 'd-1', Status: 'Running', __mj_CreatedAt: new Date(2000).toISOString(),
+            }]);
+            await engine.RefreshConversationDetails('conv-1', contextUser);
+
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-1')).toBe(cachedRun);
+            expect(cachedRun['ID']).toBe('run-new');
+            expect(cachedRun['Status']).toBe('Running');
+        });
+
+        it('does not cache a load that was in flight when a remote message was saved', async () => {
+            let releaseQuery!: () => void;
+            runQueryHook.before = () => new Promise<void>((r) => { releaseQuery = r; });
+            enqueueDetailsResults([createMockDetail({ ID: 'd-1' })]);
+
+            const load = engine.LoadConversationDetails('conv-1', contextUser);
+            await Promise.resolve();
+            await dispatchRemoteSave('MJ: Conversation Details', { ID: 'd-2', ConversationID: 'conv-1' });
+            releaseQuery();
+            await load;
+
+            expect(engine.GetCachedDetails('conv-1')).toBeUndefined();
+        });
+    });
 });
-
-
-

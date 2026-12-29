@@ -1,0 +1,13 @@
+[
+  {
+    "fields": {
+      "ApplicationID": null,
+      "Name": "Users.OnboardingWorkflow",
+      "Value": "@lookup:MJ: AI Agents.Name=Users: Post-Creation Onboarding Workflow",
+      "Comments": "Global default MJ Flow workflow executed asynchronously after NewUserBase commits a newly created MJ: Users record (eliminating bespoke NewUserBase TypeScript subclasses for profile linking, welcome communications, and activation nudges). Accepts an MJ: AI Agents UUID or Agent Name (case-insensitive) resolving to an Active Flow agent. Set to 'disabled', 'none', or 'off' to opt out cleanly. Deployments wanting custom person/CRM linking, branded welcome emails, or delayed activation follow-ups can clone or author a Flow workflow in Workflow Studio and update this setting."
+    },
+    "primaryKey": {
+      "ID": "54FE2AE7-34A4-4189-891B-4E8E7F52DFC7"
+    }
+  }
+]

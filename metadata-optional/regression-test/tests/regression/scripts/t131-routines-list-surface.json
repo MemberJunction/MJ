@@ -1,0 +1,315 @@
+{
+  "TestId": "9FC067DF-6E41-4A67-8345-2D89181188EC",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "fd1e96c7",
+  "RecordedAt": "2026-12-26T23:32:59.371Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "There is a Welcome to MemberJunction tour modal open. I will click 'Not now' to dismiss it so I can access the application switcher dropdown.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is now dismissed. I will click the application switcher dropdown next to the logo to switch to the Routines app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is open and 'Routines' is visible as link [15]. I will click it to switch to the Routines app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Routines",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[10]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 468,
+            "XMax": 492,
+            "YMax": 547
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      }
+    },
+    {
+      "Instruction": "The Routines page has loaded and displays '0 of 0 routines' with a 'No Routines Yet' empty state. Since there are no routine cards at all, checkpoint (1) routine-run-history is satisfied (list is empt",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      },
+      "CheckpointsSeen": [
+        "routine-run-history"
+      ]
+    },
+    {
+      "Instruction": "The guided tour popover is dismissed. I will type a search query ('test') into the 'Search routines...' box [12] and click the 'Filters' button [13] to open the filters popover.",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "type",
+        "Text": "test",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search routines...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 927,
+            "YMin": 194,
+            "XMax": 1129,
+            "YMax": 217
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      }
+    },
+    {
+      "Instruction": "The guided tour popover is dismissed. I will type a search query ('test') into the 'Search routines...' box [12] and click the 'Filters' button [13] to open the filters popover.",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1154,
+            "YMin": 188,
+            "XMax": 1256,
+            "YMax": 222
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Filters popover is open with the Status combobox [15] showing 'All statuses'. I will click it to open the dropdown list so I can select a different status (such as Active or Paused).",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "combobox",
+          "Name": "Status",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/mj-dropdown[1]/div[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 953,
+            "YMin": 289,
+            "XMax": 1239,
+            "YMax": 327
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      }
+    },
+    {
+      "Instruction": "The Status dropdown is open. I will select 'Active' (option [18]) to filter the list, then check the result before resetting the filters and clearing the search box.",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "option",
+          "Name": "Active",
+          "Selector": "xpath=/html/body[1]/div[3]/div[2]/div[2]/div[1]/div[2]",
+          "Scope": "listbox:Status",
+          "BoundingBox": {
+            "XMin": 954,
+            "YMin": 368,
+            "XMax": 1238,
+            "YMax": 404
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines?status=Active"
+      }
+    },
+    {
+      "Instruction": "The Status filter is currently set to 'Active' and the search box contains 'test'. I will click 'Reset filters' [17] in the Filters popover and clear the 'test' text from the 'Search routines...' box ",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines?status=Active",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Reset filters",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[2]/button[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 1125,
+            "YMin": 358,
+            "XMax": 1239,
+            "YMax": 387
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines?status=Active"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      }
+    },
+    {
+      "Instruction": "The Status filter has been reset to 'All statuses', as seen in the Filters popover. Now I need to clear the 'test' text from the 'Search routines...' textbox [12] to restore the unfiltered list.",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search routines...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 927,
+            "YMin": 194,
+            "XMax": 1129,
+            "YMax": 217
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      },
+      "CheckpointsSeen": [
+        "routines-search-filter"
+      ]
+    },
+    {
+      "Instruction": "The Status filter has been reset to 'All statuses', as seen in the Filters popover. Now I need to clear the 'test' text from the 'Search routines...' textbox [12] to restore the unfiltered list.",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "keypress",
+        "Key": "ControlOrMeta+a"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Status filter has been reset to 'All statuses', as seen in the Filters popover. Now I need to clear the 'test' text from the 'Search routines...' textbox [12] to restore the unfiltered list.",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Backspace"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/routines/My%20Routines",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

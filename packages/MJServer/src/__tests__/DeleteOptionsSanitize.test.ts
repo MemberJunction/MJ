@@ -64,15 +64,56 @@ describe('DeleteOptionsInput.SanitizeFromWire', () => {
         expect(logErrorCalls[0]).toContain('attacker@example.test');
     });
 
-    it('leaves every OTHER option exactly as the client sent it', () => {
+    it('forces a client-supplied ReplayOnly:true back to false and logs the attempt', () => {
         const sanitized = DeleteOptionsInput.SanitizeFromWire(
-            wireOptions({ SkipRecordChanges: true, SkipEntityActions: true, ReplayOnly: true, IsParentEntityDelete: true }),
+            wireOptions({ ReplayOnly: true }), 'MJ: Application Settings', 'attacker@example.test'
+        );
+        expect(sanitized.ReplayOnly).toBe(false);
+        expect(logErrorCalls).toHaveLength(1);
+        expect(logErrorCalls[0]).toContain('ReplayOnly');
+        expect(logErrorCalls[0]).toContain('MJ: Application Settings');
+        expect(logErrorCalls[0]).toContain('attacker@example.test');
+    });
+
+    it('forces a client-supplied IsParentEntityDelete:true back to false and logs the attempt', () => {
+        const sanitized = DeleteOptionsInput.SanitizeFromWire(
+            wireOptions({ IsParentEntityDelete: true }), 'MJ: Conversations', 'attacker@example.test'
+        );
+        expect(sanitized.IsParentEntityDelete).toBe(false);
+        expect(logErrorCalls).toHaveLength(1);
+        expect(logErrorCalls[0]).toContain('IsParentEntityDelete');
+        expect(logErrorCalls[0]).toContain('MJ: Conversations');
+    });
+
+    it('forces a client-supplied IsChildCascadeDelete:true back to false and logs the attempt', () => {
+        const sanitized = DeleteOptionsInput.SanitizeFromWire(
+            wireOptions({ IsChildCascadeDelete: true }), 'Meetings', 'attacker@example.test'
+        );
+        expect(sanitized.IsChildCascadeDelete).toBe(false);
+        expect(logErrorCalls).toHaveLength(1);
+        expect(logErrorCalls[0]).toContain('IsChildCascadeDelete');
+        expect(logErrorCalls[0]).toContain('Meetings');
+    });
+
+    it('leaves every OTHER wire-safe option untouched while stripping internal flags', () => {
+        const sanitized = DeleteOptionsInput.SanitizeFromWire(
+            wireOptions({
+                SkipRecordChanges: true,
+                SkipEntityActions: true,
+                SkipEntityAIActions: true,
+                ReplayOnly: true,
+                IsParentEntityDelete: true,
+                IsChildCascadeDelete: true,
+            }),
             'Customers', 'someone@example.test'
         );
+        expect(sanitized.SkipRecordChanges).toBe(false);
+        expect(sanitized.ReplayOnly).toBe(false);
+        expect(sanitized.IsParentEntityDelete).toBe(false);
+        expect(sanitized.IsChildCascadeDelete).toBe(false);
         expect(sanitized.SkipEntityActions).toBe(true);
-        expect(sanitized.ReplayOnly).toBe(true);
-        expect(sanitized.IsParentEntityDelete).toBe(true);
-        expect(sanitized.SkipEntityAIActions).toBe(false);
+        expect(sanitized.SkipEntityAIActions).toBe(true);
+        expect(logErrorCalls).toHaveLength(4);
     });
 
     it('is a no-op — same object, no log — for the ordinary request that never asked', () => {
@@ -104,6 +145,7 @@ describe('ResolverBase.DeleteRecord — the sanitize is wired, not just availabl
     function makeHarness() {
         const seen: { options?: DeleteOptionsInput } = {};
         const entityObject = {
+            EntityInfo: { Name: 'Customers' },
             InnerLoad: async () => true,
             GetAll: () => ({ ID: 'row-1' }),
             Delete: async (options: DeleteOptionsInput) => { seen.options = options; return true; },
@@ -146,10 +188,32 @@ describe('ResolverBase.DeleteRecord — the sanitize is wired, not just availabl
         expect(logErrorCalls).toHaveLength(1); // and the attempt is on the record
     });
 
-    it('an ordinary delete passes its other options through untouched', async () => {
+    it('a client asking for ReplayOnly:true reaches entityObject.Delete with ReplayOnly FALSE (preventing DeleteRLSFilterID bypass)', async () => {
         const { seen, provider } = makeHarness();
         await callDeleteRecord(wireOptions({ ReplayOnly: true }), provider);
-        expect(seen.options!.ReplayOnly).toBe(true);
+        expect(seen.options).toBeDefined();
+        expect(seen.options!.ReplayOnly).toBe(false);
+        expect(seen.options!.SkipRecordChanges).toBe(false);
+        expect(logErrorCalls).toHaveLength(1);
+        expect(logErrorCalls[0]).toContain('ReplayOnly');
+    });
+
+    it('a client asking for IsParentEntityDelete:true reaches entityObject.Delete with IsParentEntityDelete FALSE', async () => {
+        const { seen, provider } = makeHarness();
+        await callDeleteRecord(wireOptions({ IsParentEntityDelete: true }), provider);
+        expect(seen.options).toBeDefined();
+        expect(seen.options!.IsParentEntityDelete).toBe(false);
+        expect(logErrorCalls).toHaveLength(1);
+        expect(logErrorCalls[0]).toContain('IsParentEntityDelete');
+    });
+
+    it('an ordinary delete passes its wire-safe options through untouched', async () => {
+        const { seen, provider } = makeHarness();
+        await callDeleteRecord(wireOptions({ SkipEntityActions: true, SkipEntityAIActions: true }), provider);
+        expect(seen.options!.SkipEntityActions).toBe(true);
+        expect(seen.options!.SkipEntityAIActions).toBe(true);
+        expect(seen.options!.IsParentEntityDelete).toBe(false);
+        expect(seen.options!.ReplayOnly).toBe(false);
         expect(seen.options!.SkipRecordChanges).toBe(false);
         expect(logErrorCalls).toHaveLength(0);
     });

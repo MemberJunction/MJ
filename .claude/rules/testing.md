@@ -10,8 +10,11 @@ paths:
 MemberJunction uses **Vitest** as the standard unit testing framework across all packages. Jest is
 deprecated and all packages have been migrated to Vitest.
 
-> The *gate* — "no change is done until the package's unit tests AND the deterministic integration
-> tier pass" — lives in the root [`CLAUDE.md`](../../CLAUDE.md). This file is the how.
+> The *gate* — "no change is done until the package's unit tests AND integration tests pass" — lives
+> in the root [`CLAUDE.md`](../../CLAUDE.md). While PR CI runs only the `$0` deterministic integration
+> gate, **local developer/agent integration test runs MUST ALWAYS execute BOTH `"Integration Tests — Deterministic"`
+> AND `"Integration Tests — Live Model"`** (with MJAPI up and `AI_VENDOR_API_KEY__*` loaded into both
+> `.env` and `packages/MJAPI/.env` via script without printing secrets). This file is the how for Vitest.
 
 ## Running tests
 
@@ -51,6 +54,19 @@ describe('ClassName', () => {
 });
 ```
 
+## Execution-backed seam & invariant testing
+
+Happy-path unit tests miss the bugs that break production across module boundaries. When authoring or reviewing non-trivial changes, exercise the real changed modules with targeted in-memory probes across these four seam classes whenever applicable:
+
+1. **Security & export boundaries** — Verify FLS/RLS enforcement across **both** display and export/materialization paths (PPTX, PDF, HTML, CSV, refresh/re-run). For signed payloads or tokens, sweep every signed field by mutating it and assert that **both** the verifier and downstream caches reject tampered inputs (including concurrent/async cache races).
+2. **Schema → validator → consumer round-trips** — Feed `null`, wrong-type, undeclared-property, and legacy-alias inputs from schemas through validators directly into real engines, actions, or renderers rather than mocking away the boundary.
+3. **Metamorphic & boundary invariants** — Test DST spring-forward/fall-back date arithmetic, synthetic-vs-real bucket collisions (e.g., an actual `"Other"` category alongside an overflow `"Other"` bucket), duplicate metric keys, case-sensitive non-UUID primary keys, and multi-field atomicity/rollback when a mid-sequence promise rejects.
+4. **Async races & state cleanup** — Force out-of-order in-flight responses (stale response arriving after a newer request), tab/scope switches mid-`await`, and assert prior UI state (pins, active styles, selections, cached filters) clears cleanly on transition.
+
+### Reviewer repro → permanent Vitest regression test
+
+When a code review confirms a P0/P1 defect, emit a **minimal runnable Vitest repro snippet** demonstrating the failure against the real changed module. Before the finding can close, the author **must** commit that failing-first repro as a permanent regression test in the package's Vitest suite and prove it passes after the fix.
+
 ## Adding tests to a new package
 
 Use the scaffold script — it creates the vitest config, test directory, a starter test, and
@@ -84,5 +100,5 @@ return value, or modifying behavior.
 
 ## Related
 
-- **Integration tests** (real DB + GraphQL, the deterministic tier) — [`guides/INTEGRATION_TESTING_QUICKSTART.md`](../../guides/INTEGRATION_TESTING_QUICKSTART.md)
+- **Integration tests** (real DB + GraphQL + live LLMs: PR CI runs deterministic only; local runs MUST execute both `"Integration Tests — Deterministic"` and `"Integration Tests — Live Model"`) — [`guides/INTEGRATION_TESTING_QUICKSTART.md`](../../guides/INTEGRATION_TESTING_QUICKSTART.md)
 - **Angular component tests** (class-level vs DOM-level, `TestBed`) — [`guides/ANGULAR_TESTING_GUIDE.md`](../../guides/ANGULAR_TESTING_GUIDE.md)

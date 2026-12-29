@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { IsColocatedVectorHost } from '@memberjunction/ai-vectordb';
-import type { IMetadataProvider } from '@memberjunction/core';
+import { CompositeKey, type IMetadataProvider } from '@memberjunction/core';
+import type { PageRecordsParams } from '../generic/VectorCore.types';
 
 const { mockRunView, mockRunViews, mockEntities, mockModels, mockVectorDBs, mockProvider } = vi.hoisted(() => {
   const mockRunView = vi.fn();
@@ -45,11 +46,11 @@ vi.mock('@memberjunction/core', () => {
   return {
     Metadata: MockMetadata,
     RunView: MockRunViewClass,
-    CompositeKey: vi.fn().mockImplementation((pairs: Array<{ FieldName: string; Value: string }>) => ({
-      KeyValuePairs: pairs,
-      Values: () => pairs.map((p: { Value: string }) => p.Value).join(','),
-      ToString: () => pairs.map((p: { FieldName: string; Value: string }) => `${p.FieldName}=${p.Value}`).join(', '),
-    })),
+    CompositeKey: class {
+      constructor(public KeyValuePairs: Array<{ FieldName: string; Value: string }>) {}
+      Values() { return this.KeyValuePairs.map(p => p.Value).join(','); }
+      ToString() { return this.KeyValuePairs.map(p => `${p.FieldName}=${p.Value}`).join(', '); }
+    },
     UserInfo: vi.fn(),
     BaseEntity: vi.fn(),
     EntityInfo: vi.fn(),
@@ -95,6 +96,10 @@ function withModels<T>(rows: Array<{ ID: string; AIModelType: string; DriverClas
 
 /** Exposes the protected keyset check. */
 class KeysetProbe extends VectorBase {
+  public Page(params: PageRecordsParams) {
+    return this.PageRecordsByEntityID(params);
+  }
+
   public CanSeek(entityID: string): boolean {
     return this.CanUseKeysetPagination(entityID);
   }
@@ -390,6 +395,21 @@ describe('VectorBase', () => {
   });
 
   describe('PageRecordsByEntityID (protected)', () => {
+    it('skips unused totals for offset and seek pages, leaving count requests intact', async () => {
+      const probe = new KeysetProbe();
+      const params: PageRecordsParams = { EntityID: 'entity-1', PageNumber: 2, PageSize: 10, ResultType: 'simple' };
+      const afterKey = new CompositeKey([{ FieldName: 'ID', Value: 'last' }]);
+      mockRunView.mockResolvedValue({ Success: true, Results: [] });
+
+      await probe.Page(params);
+      await probe.Page({ ...params, AfterKey: afterKey });
+      await probe.Page({ ...params, ResultType: 'count_only' });
+
+      expect(mockRunView.mock.calls[0][0]).toMatchObject({ StartRow: 10, SkipTotalRowCount: true });
+      expect(mockRunView.mock.calls[1][0]).toMatchObject({ AfterKey: afterKey, OrderBy: 'ID', SkipTotalRowCount: true });
+      expect(mockRunView.mock.calls[2][0].SkipTotalRowCount).not.toBe(true);
+    });
+
     it('should page records correctly', async () => {
       const mockRecords = [{ ID: '1' }, { ID: '2' }];
       mockRunView.mockResolvedValue({

@@ -1,9 +1,11 @@
 <div class="mj-forms-panel"
      [class.mj-forms-panel--related]="Variant === 'related-entity'"
      [class.mj-forms-panel--inherited]="Variant === 'inherited'"
+     [class.mj-forms-panel--embedded-detail]="IsEmbeddedInDetailRow"
      [attr.data-section-key]="SectionKey">
 
-  <!-- Panel Header -->
+  <!-- Panel Header (omitted when embedded framelessly inside a Grid Master-Detail row) -->
+  @if (!IsEmbeddedInDetailRow) {
   <div class="mj-forms-panel-header"
        [class.mj-forms-panel-header--static]="!Collapsible"
        [attr.role]="Collapsible ? 'button' : null"
@@ -99,8 +101,10 @@
       </div>
     }
   </div>
+  }
 
-  <!-- Panel Body -->
+  <!-- Panel Body: not rendered for a section a chrome rule suppressed -->
+  @if (!SuppressedByChrome) {
   <div class="mj-forms-panel-body" [class.mj-forms-panel-body--collapsed]="!Expanded">
     <div class="mj-forms-panel-content"
          #panelContent
@@ -133,4 +137,5 @@
       }
     </div>
   </div>
+  }
 </div>

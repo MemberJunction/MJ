@@ -451,6 +451,38 @@ describe('initializeDriverWithAccountCredentials', () => {
     });
   });
 
+  describe('ResolveAccountStorageConfig', () => {
+    it('returns the decrypted credential values without initializing a driver', async () => {
+      const { CredentialEngine } = await import('@memberjunction/credentials');
+      mockAccountEntity.CredentialID = 'credential-789';
+      (CredentialEngine.Instance.getCredentialById as ReturnType<typeof vi.fn>).mockReturnValue({ ID: 'credential-789', Name: 'Recordings S3' });
+      (CredentialEngine.Instance.getCredential as ReturnType<typeof vi.fn>).mockResolvedValue({
+        values: { defaultBucket: 'recordings', region: 'us-east-1' },
+      });
+
+      const { ResolveAccountStorageConfig } = await import('../util');
+      const config = await ResolveAccountStorageConfig({
+        accountEntity: mockAccountEntity as any,
+        providerEntity: mockProviderEntity as any,
+        contextUser: mockContextUser as any,
+      });
+
+      expect(config).toEqual({ Source: 'Credential', Values: { defaultBucket: 'recordings', region: 'us-east-1' } });
+      expect(mockDriver.initializeCalledWith).toBeNull();
+    });
+
+    it('falls back to the provider Configuration, then to nothing', async () => {
+      const { ResolveAccountStorageConfig } = await import('../util');
+      const options = () => ({ accountEntity: mockAccountEntity as any, providerEntity: mockProviderEntity as any, contextUser: mockContextUser as any });
+
+      mockProviderEntity.Configuration = JSON.stringify({ defaultBucket: 'from-provider' });
+      expect(await ResolveAccountStorageConfig(options())).toEqual({ Source: 'ProviderConfiguration', Values: { defaultBucket: 'from-provider' } });
+
+      mockProviderEntity.Configuration = null;
+      expect(await ResolveAccountStorageConfig(options())).toEqual({ Source: 'None', Values: {} });
+    });
+  });
+
   describe('return value', () => {
     it('should return the initialized driver', async () => {
       const { InitializeDriverWithAccountCredentials } = await import('../util');

@@ -6,7 +6,7 @@ import { xAIRealtime } from '@memberjunction/ai-xai';
 import { GeminiRealtime } from '@memberjunction/ai-gemini';
 import { GeminiEnterpriseRealtime } from '@memberjunction/ai-vertex';
 import { ElevenLabsRealtime, ElevenRealtime } from '@memberjunction/ai-elevenlabs';
-import { AssemblyAIRealtime } from '@memberjunction/ai-assemblyai';
+import { AssemblyAIRealtime, AssemblyAIVoiceRealtime } from '@memberjunction/ai-assemblyai';
 import { InworldRealtime } from '@memberjunction/ai-inworld';
 
 /** The static shape every realtime driver class exposes; typed structurally so the table needs no cast. */
@@ -25,6 +25,7 @@ const EXPECTED: ReadonlyArray<readonly [DriverWithFacts, number | undefined]> = 
     [ElevenLabsRealtime, 7200],
     [ElevenRealtime, undefined],
     [AssemblyAIRealtime, undefined],
+    [AssemblyAIVoiceRealtime, undefined],
     [InworldRealtime, undefined],
 ];
 
@@ -35,7 +36,7 @@ const GEMINI_SETTINGS: SupportedTurnSettingsMap = { Eagerness: 'approximate', Si
 // the driver maps none (declares no key at all).
 const EXPECTED_TURN_SETTINGS: ReadonlyArray<readonly [DriverWithFacts, SupportedTurnSettingsMap | undefined]> = [
     [OpenAIRealtime, OPENAI_FAMILY_SETTINGS],
-    [OpenAILiveRealtime, undefined],
+    [OpenAILiveRealtime, { Eagerness: 'exact' }],
     [xAIRealtime, { Mode: 'exact', Eagerness: 'approximate', SilenceDurationMs: 'exact', Threshold: 'exact' }],
     [GeminiRealtime, GEMINI_SETTINGS],
     [GeminiEnterpriseRealtime, GEMINI_SETTINGS],
@@ -43,6 +44,7 @@ const EXPECTED_TURN_SETTINGS: ReadonlyArray<readonly [DriverWithFacts, Supported
     // BuildElevenRealtimeTurnDetection: serverVad/semanticVad modes, eagerness (auto -> medium), threshold, silence.
     [ElevenRealtime, OPENAI_FAMILY_SETTINGS],
     [AssemblyAIRealtime, undefined],
+    [AssemblyAIVoiceRealtime, { Eagerness: 'approximate', SilenceDurationMs: 'exact', Threshold: 'exact' }],
     [InworldRealtime, undefined],
 ];
 

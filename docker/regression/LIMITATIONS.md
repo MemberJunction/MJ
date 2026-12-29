@@ -317,6 +317,44 @@ These are not "limitations" per se — they're the rest of the plan. Listed here
 
 ---
 
+## 9. Replay scripts
+
+### 9.1 Click modifiers are not stored in a script
+
+**Severity:** Medium. A Shift+click or Ctrl+click is recorded as a plain click, so the script replays a different action (T154, T096).
+**Workaround:** write the goal with no modifier key.
+**Suggested fix:** store the modifiers on the script's click action (a script type change, then CodeGen), or refuse to record such a run.
+
+### 9.2 Controls with no role cannot be recorded
+
+**Severity:** Medium. A position click on a grid row checkbox, an expand arrow or a clickable `div` card matches no extracted element, so the run records no script (T036, T057, T147).
+**Workaround:** none in the test. The test runs on the LLM tier.
+**Suggested fix:** give the control a role and a label in the product.
+
+### 9.3 A drag is never recorded
+
+**Severity:** Low. No script for a goal that needs a drag. T045 lost its panel resize section for this reason.
+**Workaround:** leave the drag out of the goal.
+
+### 9.4 Actions of one step are recorded from the element list at the start of the step
+
+**Severity:** Medium. When the first action of a step changes the page, the later actions of that step are stored with the old role, name and selector (T059, T081).
+**Workaround:** the goal asks for "the only action of that step" and "on the next step".
+**Suggested fix:** read the element list again before each action of a step when recording.
+
+### 9.5 The click point rule can choose an element that a popover covers
+
+**Severity:** Resolved. A position click on a popover control that is not in the element list was stored as a click on the listed element behind it (T059). The adapter now reads the topmost element at the click point before a position click (`ActionExecutionResult.HitSelector`), and the recorder accepts a listed element only if it is that element or holds it. Such a run now records no script.
+
+### 9.6 The address at the start of a step can differ between the recording and a replay
+
+**Severity:** Low. After 'Create' in the new dashboard dialog, the recording saw the Library address and replay saw the new dashboard address (T050).
+**Workaround:** none in the goal.
+
+The full author guidance is in [What makes a test hard to script](../../metadata-optional/regression-test/README.md#what-makes-a-test-hard-to-script).
+
+---
+
 ## How to contribute to this list
 
 When you hit a "huh, that's surprising" moment working on the regression suite:

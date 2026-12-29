@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { MJGlobal } from '@memberjunction/global';
+import { SetProductionStatus } from '@memberjunction/core';
 import { TRANSPORT_ROW_FIXTURE } from '@memberjunction/work-queue-base/testing';
 import { BaseTransportDriverFactory } from '../transports/BaseTransportDriverFactory';
 import { DatabaseTransportDriverFactory } from '../transports/database/DatabaseTransportDriverFactory';
@@ -23,6 +24,18 @@ describe('DatabaseTransportDriverFactory', () => {
 });
 
 describe('MJWorkLogger', () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+
+    afterEach(() => {
+        SetProductionStatus(false);
+        if (originalNodeEnv === undefined) {
+            delete process.env.NODE_ENV;
+        } else {
+            process.env.NODE_ENV = originalNodeEnv;
+        }
+        vi.restoreAllMocks();
+    });
+
     it('implements every WorkLogger method without throwing', () => {
         const logger = new MJWorkLogger('[Test]');
         expect(() => {
@@ -30,5 +43,19 @@ describe('MJWorkLogger', () => {
             logger.Warn('warn');
             logger.Error('error', new Error('boom'));
         }).not.toThrow();
+    });
+
+    it('emits Info and Warn output when NODE_ENV=production', () => {
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        process.env.NODE_ENV = 'production';
+        SetProductionStatus(true);
+
+        const logger = new MJWorkLogger('[mj queue work]');
+        logger.Info('Host started', { Running: 1 });
+        logger.Warn('Handler slow', { DeliveryID: 'd1' });
+
+        expect(logSpy).toHaveBeenCalledWith('[mj queue work] Host started {"Running":1}');
+        expect(errorSpy).toHaveBeenCalledWith('[WARNING] [mj queue work] Handler slow {"DeliveryID":"d1"}');
     });
 });

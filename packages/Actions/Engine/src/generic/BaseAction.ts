@@ -1,4 +1,15 @@
-import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
+import { ReportMilestone } from './ActionProgress';
+import {
+   ActionResultSimple,
+   CreateContractGovernedNamedPersonRequest,
+   RunActionParams,
+   SubmitContractGovernedWorkflow,
+   type HostGrantedWorkflowSubmissionPayload,
+   type HostGrantedWorkflowSubmissionResult,
+   type NamedPersonAgentRequestPayload,
+   type NamedPersonAgentRequestReceipt,
+   type SupportsAudienceContract
+} from "@memberjunction/actions-base";
  
 /**
  * Base class for all actions. All actions will derive from this class and be instantiated by the ClassFactory within the @memberjunctin/global package.
@@ -28,7 +39,54 @@ import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-bas
  * }
  * ```
  */
+const actionLaunchBoundaryCallbacks = new WeakMap<RunActionParams, () => void>();
+
+/**
+ * Registers the engine's one-way launch-boundary transition callback for a `RunActionParams`
+ * instance belonging to a `BaseAction` that declares `DeclaresExplicitLaunchBoundary = true`
+ * (Astra R15-M24). Internal engine helper.
+ */
+export function BindActionLaunchBoundary(params: RunActionParams, onLaunchStarted: () => void): void {
+   actionLaunchBoundaryCallbacks.set(params, onLaunchStarted);
+}
+
+/** Clears any registered launch-boundary callback once the action invocation settles. */
+export function ClearActionLaunchBoundary(params: RunActionParams): void {
+   actionLaunchBoundaryCallbacks.delete(params);
+}
+
 export abstract class BaseAction {
+   /**
+    * When `true`, `ActionEngineServer` keeps `PreDispatchAborted = true` across pre-launch async
+    * preparation (such as resolving metadata) until this action explicitly invokes
+    * {@link MarkLaunchStarted} immediately before starting any external effect or nested run
+    * (Astra R15-M24). Leave `false` (default) for ordinary actions.
+    */
+   public get DeclaresExplicitLaunchBoundary(): boolean {
+      return false;
+   }
+
+   /**
+    * Transitions an explicit-launch-boundary action from pre-launch preparation into active
+    * dispatch so any subsequent abort/timeout conservatively reports `PreDispatchAborted = false`.
+    */
+   protected MarkLaunchStarted(params: RunActionParams): void {
+      const cb = actionLaunchBoundaryCallbacks.get(params);
+      if (cb) {
+         actionLaunchBoundaryCallbacks.delete(params);
+         cb();
+      }
+   }
+   /**
+    * Renew the inherited inactivity window only after this class action verifies a distinct
+    * durable milestone, e.g. a newly completed work item. Use its stable receipt key, never
+    * caller input, timestamps, retries, model output or heartbeats. A repeated key, an
+    * explicit MaxExecutionTimeMS, or an inactive invocation returns false.
+    */
+   protected ReportObjectiveProgress(params: RunActionParams, milestoneKey: string): boolean {
+      return ReportMilestone(this, params, milestoneKey);
+   }
+
    /**
     * Whether this action can bound what it returns to an audience (`RunActionParams.Audience`): everyone
     * besides the caller who will see its output, such as the other participants of a shared conversation.
@@ -41,6 +99,15 @@ export abstract class BaseAction {
     */
    public get SupportsAudience(): boolean {
       return false;
+   }
+
+   /**
+    * Optional formalized SupportsAudience contract declaring supported audience modes,
+    * server-bound hidden scope parameters, receipt-only chat return shaping, and host-granted
+    * workflow / named-person request capabilities.
+    */
+   public get AudienceContract(): SupportsAudienceContract | undefined {
+      return undefined;
    }
 
    /**
@@ -64,6 +131,49 @@ export abstract class BaseAction {
     */
    public async Run(params: RunActionParams): Promise<ActionResultSimple> {
       return await this.InternalRunAction(params);
+   }
+
+   /**
+    * Dispatches a host-granted workflow after verifying this action's effective
+    * {@link SupportsAudienceContract.AllowsHostGrantedWorkflowSubmission} capability flag.
+    */
+   protected async SubmitHostGrantedWorkflow(
+      params: RunActionParams,
+      payload: HostGrantedWorkflowSubmissionPayload
+   ): Promise<HostGrantedWorkflowSubmissionResult> {
+      const contract = this.effectiveAudienceContract(params);
+      return SubmitContractGovernedWorkflow(contract, payload, params.Action?.Name);
+   }
+
+   /**
+    * Dispatches a named-person agent request after verifying this action's effective
+    * {@link SupportsAudienceContract.AllowsNamedPersonAgentRequests} capability flag.
+    */
+   protected async CreateNamedPersonAgentRequest(
+      params: RunActionParams,
+      payload: NamedPersonAgentRequestPayload
+   ): Promise<NamedPersonAgentRequestReceipt> {
+      const contract = this.effectiveAudienceContract(params);
+      return CreateContractGovernedNamedPersonRequest(contract, payload, params.Action?.Name);
+   }
+
+   private effectiveAudienceContract(params: RunActionParams): SupportsAudienceContract | undefined {
+      const instanceContract = this.AudienceContract;
+      const paramContract = params.AudienceContract;
+      if (!instanceContract) {
+         return paramContract;
+      }
+      if (!paramContract) {
+         return instanceContract;
+      }
+      return {
+         ...instanceContract,
+         ...paramContract,
+         HiddenScopeParams: [
+            ...(instanceContract.HiddenScopeParams ?? []),
+            ...(paramContract.HiddenScopeParams ?? []),
+         ],
+      };
    }      
  
    /**

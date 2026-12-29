@@ -277,6 +277,33 @@ describe('InsertMention (programmatic resolved chip)', () => {
         expect(editor.textContent).toContain('Sage');
     });
 
+    // PR #7259 review: a skill's own Color replaces the success fill, so its label must follow that
+    // fill (white on #24292F, near-black on #65A30D), not the token label of the default fill.
+    function skillChipStyle(color?: string): string {
+        const fixture = mount();
+        fixture.detectChanges();
+        const skill: MentionSuggestion = { type: 'skill', id: 'sk-1', name: 'GitHub', displayName: 'GitHub', color };
+        fixture.componentInstance.InsertMention(skill, false);
+        fixture.detectChanges();
+        const chip = fixture.componentInstance.editorRef.nativeElement.querySelector('.mention-chip') as HTMLElement;
+        return (chip.getAttribute('style') ?? '').replace(/\s+/g, ' ');
+    }
+
+    // jsdom serializes hex colors as rgb(). One mount per test: TestBed is configured once per test.
+    it('labels a dark skill color (#24292F) white', () => {
+        expect(skillChipStyle('#24292F')).toMatch(/(?:^|[ ;])color: rgb\(255, 255, 255\);/);
+    });
+
+    it('labels a light skill color (#65A30D) near-black', () => {
+        expect(skillChipStyle('#65A30D')).toMatch(/(?:^|[ ;])color: rgb\(15, 23, 42\);/);
+    });
+
+    it('labels the default skill fill with its paired on-color, never white', () => {
+        const style = skillChipStyle(undefined);
+        expect(style).toContain('background: var(--mj-status-success);');
+        expect(style).toMatch(/(?:^|[ ;])color: var\(--mj-status-on-success\);/);
+    });
+
     it('places the caret AFTER the trailing space (typing lands past the pill)', () => {
         const fixture = mount();
         fixture.detectChanges();
@@ -417,5 +444,360 @@ describe('disabled file drops', () => {
         f.detectChanges();
         dropFile(f, file);
         expect(processFile).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('HasMyAgentsInScope evaluation and reset (MJ-P1-3)', () => {
+    function mount(providers: ComposerTriggerProvider[]): ComponentFixture<MentionEditorComponent> {
+        const user = new UserInfo();
+        user.ID = 'u-scope';
+        user.Name = 'Scope Tester';
+        return renderComponentFixture(MentionEditorComponent, {
+            imports: [CommonModule, MJEmptyStateComponent],
+            declarations: [MentionEditorComponent, MentionDropdownComponent],
+            inputs: { currentUser: user, TriggerProviders: providers },
+        });
+    }
+
+    async function typeText(f: ComponentFixture<MentionEditorComponent>, textValue: string): Promise<void> {
+        const editor = f.componentInstance.editorRef.nativeElement;
+        editor.textContent = textValue;
+        const textNode = editor.firstChild as Text;
+        const range = document.createRange();
+        range.setStart(textNode, textValue.length);
+        range.collapse(true);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await f.whenStable();
+    }
+
+    it('detects personal agents past the 50-item maxSuggestions cap via full-scope probe and resets on CloseMentionDropdown', async () => {
+        const sharedBatch: MentionSuggestion[] = Array.from({ length: 50 }, (_, idx) => ({
+            type: 'agent',
+            id: `shared-${idx}`,
+            name: `Shared ${idx}`,
+            displayName: `Shared ${idx}`,
+            isMyAgent: false,
+        }));
+        const myAgent: MentionSuggestion = {
+            type: 'agent',
+            id: 'mine-1',
+            name: 'My Personal Agent',
+            displayName: 'My Personal Agent',
+            isMyAgent: true,
+        };
+        class LargeAtProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'large-at';
+            public override async GetSuggestions(req: ComposerSuggestionRequest): Promise<MentionSuggestion[]> {
+                if (req.PopulationFilter === 'my-agents') {
+                    return [myAgent];
+                }
+                return sharedBatch.slice(0, req.MaxResults);
+            }
+        }
+
+        const f = mount([new LargeAtProvider()]);
+        await typeText(f, '@');
+        // UI suggestions stay capped at 50, but HasMyAgentsInScope probes past the cap
+        expect(f.componentInstance.MentionSuggestions.length).toBe(50);
+        expect(f.componentInstance.HasMyAgentsInScope).toBe(true);
+
+        f.componentInstance.MentionPopulationFilter = 'my-agents';
+        f.componentInstance.HasMyAgentsInScope = false;
+        f.componentInstance.CloseMentionDropdown();
+        expect(f.componentInstance.HasMyAgentsInScope).toBe(true);
+        expect(f.componentInstance.MentionPopulationFilter).toBe('all');
+    });
+
+    it('uses provider HasMyAgentsInScope capability when present and clears active my-agents filter when false', async () => {
+        let hasPersonal = true;
+        class CapabilityAtProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'cap-at';
+            public HasMyAgentsInScope(): boolean {
+                return hasPersonal;
+            }
+            public override async GetSuggestions(req: ComposerSuggestionRequest): Promise<MentionSuggestion[]> {
+                if (req.PopulationFilter === 'my-agents') {
+                    return [];
+                }
+                return [agentSuggestion];
+            }
+        }
+
+        const provider = new CapabilityAtProvider();
+        const f = mount([provider]);
+        await typeText(f, '@');
+        expect(f.componentInstance.HasMyAgentsInScope).toBe(true);
+
+        // Scope flips to no personal agents while my-agents filter is active
+        hasPersonal = false;
+        f.componentInstance.OnMentionPopulationFilterChanged('my-agents');
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await f.whenStable();
+
+        expect(f.componentInstance.HasMyAgentsInScope).toBe(false);
+        expect(f.componentInstance.MentionPopulationFilter).toBe('all');
+        expect(f.componentInstance.MentionSuggestions).toEqual([agentSuggestion]);
+    });
+
+    it('mixed @ providers: one capability provider returning false does not hide another provider’s personal agents', async () => {
+        const personalSuggestion: MentionSuggestion = {
+            type: 'agent',
+            id: 'fallback-mine-1',
+            name: 'Fallback Personal',
+            displayName: 'Fallback Personal',
+            isMyAgent: true,
+        };
+        class FalseCapabilityProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'false-cap';
+            public HasMyAgentsInScope(): boolean {
+                return false;
+            }
+            public override async GetSuggestions(): Promise<MentionSuggestion[]> {
+                return [agentSuggestion];
+            }
+        }
+        class FallbackPersonalProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'fallback-personal';
+            public override async GetSuggestions(): Promise<MentionSuggestion[]> {
+                return [personalSuggestion];
+            }
+        }
+
+        const f = mount([new FalseCapabilityProvider(), new FallbackPersonalProvider()]);
+        await typeText(f, '@');
+        expect(f.componentInstance.HasMyAgentsInScope).toBe(true);
+    });
+
+    it('RefreshTriggerScope invalidates in-flight suggestions and refreshes open menu when scope narrows in place', async () => {
+        let allowedPersonal = true;
+        const pendingFirstFetch: { resolve: ((items: MentionSuggestion[]) => void) | null } = { resolve: null };
+        const alpha: MentionSuggestion = {
+            type: 'agent',
+            id: 'alpha-id',
+            name: 'Alpha',
+            displayName: 'Alpha',
+            isMyAgent: true,
+        };
+        const alpine: MentionSuggestion = {
+            type: 'agent',
+            id: 'alpine-id',
+            name: 'Alpine',
+            displayName: 'Alpine',
+            isMyAgent: false,
+        };
+        class ScopedAtProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'scoped-at';
+            private firstCall = true;
+            public HasMyAgentsInScope(): boolean {
+                return allowedPersonal;
+            }
+            public override GetSuggestions(req: ComposerSuggestionRequest): Promise<MentionSuggestion[]> {
+                if (this.firstCall) {
+                    this.firstCall = false;
+                    return new Promise<MentionSuggestion[]>((resolve) => {
+                        pendingFirstFetch.resolve = resolve;
+                    });
+                }
+                if (req.PopulationFilter === 'my-agents') {
+                    return Promise.resolve(allowedPersonal ? [alpha] : []);
+                }
+                return Promise.resolve(allowedPersonal ? [alpha, alpine] : [alpine]);
+            }
+        }
+
+        const f = mount([new ScopedAtProvider()]);
+        // Start a request that is still pending when scope narrows in place
+        const editor = f.componentInstance.editorRef.nativeElement;
+        editor.textContent = '@Al';
+        const textNode = editor.firstChild as Text;
+        const range = document.createRange();
+        range.setStart(textNode, 3);
+        range.collapse(true);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
+
+        f.componentInstance.MentionPopulationFilter = 'my-agents';
+        allowedPersonal = false;
+        f.componentInstance.RefreshTriggerScope('@');
+
+        // Late resolution of the superseded request must be ignored
+        pendingFirstFetch.resolve?.([alpha]);
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await f.whenStable();
+
+        expect(f.componentInstance.HasMyAgentsInScope).toBe(false);
+        expect(f.componentInstance.MentionPopulationFilter).toBe('all');
+        expect(f.componentInstance.MentionSuggestions).toEqual([alpine]);
+    });
+
+    it('clears stale rows immediately on TriggerProviders replacement so Tab cannot select and Enter cannot send while replacement is pending', async () => {
+        const alpha: MentionSuggestion = {
+            type: 'agent',
+            id: 'alpha-id',
+            name: 'Alpha',
+            displayName: 'Alpha',
+            isMyAgent: true,
+        };
+        const alpine: MentionSuggestion = {
+            type: 'agent',
+            id: 'alpine-id',
+            name: 'Alpine',
+            displayName: 'Alpine',
+            isMyAgent: false,
+        };
+        class InitialProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'initial-alpha';
+            public override async GetSuggestions(): Promise<MentionSuggestion[]> {
+                return [alpha];
+            }
+        }
+        const pendingReplacement: { resolve: ((items: MentionSuggestion[]) => void) | null } = { resolve: null };
+        const onSelectedSpy = vi.fn();
+        class DelayedReplacementProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'delayed-alpine';
+            public override GetSuggestions(): Promise<MentionSuggestion[]> {
+                return new Promise<MentionSuggestion[]>((resolve) => {
+                    pendingReplacement.resolve = resolve;
+                });
+            }
+            public override OnSuggestionSelected(suggestion: MentionSuggestion): void {
+                onSelectedSpy(suggestion);
+            }
+        }
+
+        const f = mount([new InitialProvider()]);
+        const enterSpy = vi.fn();
+        f.componentInstance.EnterPressed.subscribe(enterSpy);
+        await typeText(f, '@Al');
+        expect(f.componentInstance.ShowMentionDropdown).toBe(true);
+        expect(f.componentInstance.MentionSuggestions).toEqual([alpha]);
+
+        // Replace TriggerProviders while Alpha is visible, with a delayed replacement offering only Alpine
+        const replacement = new DelayedReplacementProvider();
+        f.componentRef.setInput('TriggerProviders', [replacement]);
+        f.detectChanges();
+
+        // Stale suggestions must already be cleared before the replacement resolves
+        expect(f.componentInstance.MentionSuggestions).toEqual([]);
+
+        // Pressing Tab before the replacement resolves must NOT insert Alpha or notify the new provider
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+        f.detectChanges();
+        expect(onSelectedSpy).not.toHaveBeenCalled();
+        expect(f.componentInstance.getMentionChipsData()).toEqual([]);
+
+        // Pressing plain Enter in the editor while the scope refresh is pending must be consumed
+        // rather than falling through to the empty-menu send path and submitting '@Al'
+        const editorEl = f.componentInstance.EditorRef.nativeElement;
+        const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+        editorEl.dispatchEvent(enterEvent);
+        f.detectChanges();
+        expect(enterEvent.defaultPrevented).toBe(true);
+        expect(enterSpy).not.toHaveBeenCalled();
+        expect(f.componentInstance.ShowMentionDropdown).toBe(true);
+        expect(editorEl.textContent).toBe('@Al');
+
+        // Once the replacement resolves, Alpine becomes visible and selectable
+        pendingReplacement.resolve?.([alpine]);
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await f.whenStable();
+        f.detectChanges();
+
+        expect(f.componentInstance.ShowMentionDropdown).toBe(true);
+        expect(f.componentInstance.MentionSuggestions).toEqual([alpine]);
+
+        // Once a subsequent refresh finishes empty (keeping the menu open via an active filter),
+        // plain Enter still sends as before.
+        const emptyProvider = new (class extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'empty-after-refresh';
+            public override async GetSuggestions(): Promise<MentionSuggestion[]> {
+                return [];
+            }
+        })();
+        f.componentRef.setInput('TriggerProviders', [emptyProvider]);
+        f.detectChanges();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await f.whenStable();
+        f.detectChanges();
+
+        const sendEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+        editorEl.dispatchEvent(sendEvent);
+        f.detectChanges();
+        expect(enterSpy).toHaveBeenCalledTimes(1);
+        expect(enterSpy).toHaveBeenCalledWith('@Al');
+    });
+
+    it('mixed @ providers negative case: probes empty fallback provider on non-empty @Al under my-agents and switches to All with Alpine visible', async () => {
+        let includePersonal = true;
+        const alpha: MentionSuggestion = {
+            type: 'agent',
+            id: 'alpha-id',
+            name: 'Alpha',
+            displayName: 'Alpha',
+            isMyAgent: true,
+        };
+        const alpine: MentionSuggestion = {
+            type: 'agent',
+            id: 'alpine-id',
+            name: 'Alpine',
+            displayName: 'Alpine',
+            isMyAgent: false,
+        };
+        class ScopedCapabilityProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'scoped-cap';
+            public HasMyAgentsInScope(): boolean {
+                return includePersonal;
+            }
+            public override async GetSuggestions(req: ComposerSuggestionRequest): Promise<MentionSuggestion[]> {
+                if (req.PopulationFilter === 'my-agents') {
+                    return includePersonal ? [alpha] : [];
+                }
+                return includePersonal ? [alpha, alpine] : [alpine];
+            }
+        }
+        class EmptyFallbackProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'empty-fallback';
+            public override async GetSuggestions(): Promise<MentionSuggestion[]> {
+                return [];
+            }
+        }
+
+        const f = mount([new ScopedCapabilityProvider(), new EmptyFallbackProvider()]);
+        await typeText(f, '@Al');
+        expect(f.componentInstance.HasMyAgentsInScope).toBe(true);
+
+        // Select My Agents while @Al is typed
+        f.componentInstance.OnMentionPopulationFilterChanged('my-agents');
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await f.whenStable();
+        expect(f.componentInstance.MentionPopulationFilter).toBe('my-agents');
+        expect(f.componentInstance.MentionSuggestions).toEqual([alpha]);
+
+        // Narrow first provider to shared Alpine only — empty fallback provider must be probed so
+        // the menu switches to All with Alpine visible without another keystroke
+        includePersonal = false;
+        f.componentInstance.RefreshTriggerScope('@');
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await f.whenStable();
+
+        expect(f.componentInstance.HasMyAgentsInScope).toBe(false);
+        expect(f.componentInstance.MentionPopulationFilter).toBe('all');
+        expect(f.componentInstance.MentionSuggestions).toEqual([alpine]);
     });
 });

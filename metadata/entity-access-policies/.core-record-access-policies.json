@@ -1,0 +1,443 @@
+[
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Runs",
+      "Name": "AI Agent Runs - Owner User",
+      "Description": "Materializes Owner RecordAccessGrant rows from AIAgentRun.UserID so polymorphic anchors authorize via RecordAccessGrant without inlining LegacyRowFilterTargets.",
+      "PolicyKind": "Owner",
+      "TargetRecordField": "ID",
+      "PrincipalSourceType": "User",
+      "PrincipalIDField": "UserID",
+      "DefaultMaxVisibilityTier": 0,
+      "InheritUpHierarchy": false,
+      "PropagatesToLinked": true,
+      "CanRead": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "CanShare": false,
+      "IsActive": true,
+      "Sequence": 1
+    },
+    "primaryKey": {
+      "ID": "652600B4-9656-4C14-88DB-8117C7D7122D"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:22.699Z",
+      "checksum": "65ffbf35fa3f7333f99265d9b22a64513851d704672b1640e8aafb123dc0c265"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Sessions",
+      "Name": "AI Agent Sessions - Owner User",
+      "Description": "Materializes Owner RecordAccessGrant rows from AIAgentSession.UserID.",
+      "PolicyKind": "Owner",
+      "TargetRecordField": "ID",
+      "PrincipalSourceType": "User",
+      "PrincipalIDField": "UserID",
+      "DefaultMaxVisibilityTier": 0,
+      "InheritUpHierarchy": false,
+      "PropagatesToLinked": true,
+      "CanRead": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "CanShare": false,
+      "IsActive": true,
+      "Sequence": 1
+    },
+    "primaryKey": {
+      "ID": "600F5A15-24C1-43A7-8B09-BF0222CEB3AA"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:22.704Z",
+      "checksum": "75f5210f836d3e084f1f540b982f286854e733ca3a5cd8cf5e4c2373f736de30"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent User Policies",
+      "Name": "AI Agent User Policies - Owner User",
+      "Description": "Materializes Owner RecordAccessGrant rows from AIAgentUserPolicy.UserID.",
+      "PolicyKind": "Owner",
+      "TargetRecordField": "ID",
+      "PrincipalSourceType": "User",
+      "PrincipalIDField": "UserID",
+      "DefaultMaxVisibilityTier": 0,
+      "InheritUpHierarchy": false,
+      "PropagatesToLinked": true,
+      "CanRead": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "CanShare": false,
+      "IsActive": true,
+      "Sequence": 1
+    },
+    "primaryKey": {
+      "ID": "4A57D9FA-411C-44B1-9015-6B47C8B8FBE7"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:22.709Z",
+      "checksum": "560a6b45ad008eef3b9202fa218fdae4457980afe6aeb8a2173c0f5f4ea2a423"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Notetaker Templates",
+      "Name": "Notetaker Templates - Personal Owner",
+      "Description": "Materializes Owner RecordAccessGrant rows from NotetakerTemplate.OwnerUserID.",
+      "PolicyKind": "Owner",
+      "TargetRecordField": "ID",
+      "PrincipalSourceType": "User",
+      "PrincipalIDField": "OwnerUserID",
+      "DefaultMaxVisibilityTier": 0,
+      "InheritUpHierarchy": false,
+      "PropagatesToLinked": true,
+      "CanRead": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "CanShare": false,
+      "IsActive": true,
+      "Sequence": 1
+    },
+    "primaryKey": {
+      "ID": "59624D3C-5E05-44AF-9485-93F58F775FFA"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:22.713Z",
+      "checksum": "7b4d58c96b01400c6c9850f7d36eddea66a745f3c49861b705fc7d3afde35d1e"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Notetaker Templates",
+      "Name": "Notetaker Templates - System and Organization Broadcast Read",
+      "Description": "Materializes read-only Public broadcast RecordAccessGrant rows for System and Organization scope Notetaker Templates.",
+      "PolicyKind": "Owner",
+      "TargetRecordField": "ID",
+      "PrincipalSourceType": "Public",
+      "DefaultMaxVisibilityTier": 3,
+      "InheritUpHierarchy": false,
+      "PropagatesToLinked": true,
+      "CanRead": true,
+      "CanUpdate": false,
+      "CanDelete": false,
+      "CanShare": false,
+      "ConditionRulesJSON": [
+        {
+          "Field": "Scope",
+          "Op": "IN",
+          "Values": [
+            "System",
+            "Organization"
+          ]
+        }
+      ],
+      "IsActive": true,
+      "Sequence": 2
+    },
+    "primaryKey": {
+      "ID": "8BF38BB9-81CB-40C6-81A6-C8D67EFAD37A"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:22.717Z",
+      "checksum": "379f13d50cccbedcb35863a69f3ce415b28951dd9975b5a375e57e6b0a077ff1"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Applications",
+      "Name": "User Applications - Owner User",
+      "Description": "Materializes Owner RecordAccessGrant rows from UserApplication.UserID.",
+      "PolicyKind": "Owner",
+      "TargetRecordField": "ID",
+      "PrincipalSourceType": "User",
+      "PrincipalIDField": "UserID",
+      "DefaultMaxVisibilityTier": 0,
+      "InheritUpHierarchy": false,
+      "PropagatesToLinked": true,
+      "CanRead": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "CanShare": false,
+      "IsActive": true,
+      "Sequence": 1
+    },
+    "primaryKey": {
+      "ID": "91E3064A-4558-409C-829C-6D22E36E1280"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:22.721Z",
+      "checksum": "6b89d949c0fd7935105718757e48455b93c37ac778fcb4aa5d82b030bb0cde7d"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Connected Accounts",
+      "Name": "User Connected Accounts - Owner User",
+      "Description": "Materializes Owner RecordAccessGrant rows from UserConnectedAccount.UserID.",
+      "PolicyKind": "Owner",
+      "TargetRecordField": "ID",
+      "PrincipalSourceType": "User",
+      "PrincipalIDField": "UserID",
+      "DefaultMaxVisibilityTier": 0,
+      "InheritUpHierarchy": false,
+      "PropagatesToLinked": true,
+      "CanRead": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "CanShare": false,
+      "IsActive": true,
+      "Sequence": 1
+    },
+    "primaryKey": {
+      "ID": "B40C7B25-5FAC-40E1-A216-0EEAC7AB0AE0"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:22.725Z",
+      "checksum": "79e97386b02d316a656d10f6e490a9b73bae9f07f302102718248572e2a71f3c"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings",
+      "Name": "User Connected Account Bindings - Owner User",
+      "Description": "Materializes Owner RecordAccessGrant rows from UserConnectedAccountBinding.UserID.",
+      "PolicyKind": "Owner",
+      "TargetRecordField": "ID",
+      "PrincipalSourceType": "User",
+      "PrincipalIDField": "UserID",
+      "DefaultMaxVisibilityTier": 0,
+      "InheritUpHierarchy": false,
+      "PropagatesToLinked": true,
+      "CanRead": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "CanShare": false,
+      "IsActive": true,
+      "Sequence": 1
+    },
+    "primaryKey": {
+      "ID": "7EADC908-D3BC-42F5-82F4-069B798C0416"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:22.729Z",
+      "checksum": "87e4f0d07d3ef30a482c43ca6977315a04914c58683d07a80d579875f5d954e8"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Favorites",
+      "Name": "User Favorites - Owner User",
+      "Description": "Materializes Owner RecordAccessGrant rows from UserFavorite.UserID.",
+      "PolicyKind": "Owner",
+      "TargetRecordField": "ID",
+      "PrincipalSourceType": "User",
+      "PrincipalIDField": "UserID",
+      "DefaultMaxVisibilityTier": 0,
+      "InheritUpHierarchy": false,
+      "PropagatesToLinked": true,
+      "CanRead": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "CanShare": false,
+      "IsActive": true,
+      "Sequence": 1
+    },
+    "primaryKey": {
+      "ID": "5D4AA348-331F-4D0D-A1D0-E251E9DF6F86"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:22.733Z",
+      "checksum": "7e47e168b5145923df5965eebc2b1c0c35098eed23fe53b6ee81df3c2fea5eb8"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Notification Preferences",
+      "Name": "User Notification Preferences - Owner User",
+      "Description": "Materializes Owner RecordAccessGrant rows from UserNotificationPreference.UserID.",
+      "PolicyKind": "Owner",
+      "TargetRecordField": "ID",
+      "PrincipalSourceType": "User",
+      "PrincipalIDField": "UserID",
+      "DefaultMaxVisibilityTier": 0,
+      "InheritUpHierarchy": false,
+      "PropagatesToLinked": true,
+      "CanRead": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "CanShare": false,
+      "IsActive": true,
+      "Sequence": 1
+    },
+    "primaryKey": {
+      "ID": "CAEFC06C-8812-4144-A8D0-9B2B36490215"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:22.737Z",
+      "checksum": "75643f48cf0f274021e3dce291dbaffb2551173fa34e53eacda618cf9a515d22"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Notifications",
+      "Name": "User Notifications - Owner User",
+      "Description": "Materializes Owner RecordAccessGrant rows from UserNotification.UserID.",
+      "PolicyKind": "Owner",
+      "TargetRecordField": "ID",
+      "PrincipalSourceType": "User",
+      "PrincipalIDField": "UserID",
+      "DefaultMaxVisibilityTier": 0,
+      "InheritUpHierarchy": false,
+      "PropagatesToLinked": true,
+      "CanRead": true,
+      "CanUpdate": true,
+      "CanDelete": false,
+      "CanShare": false,
+      "IsActive": true,
+      "Sequence": 1
+    },
+    "primaryKey": {
+      "ID": "2E8A2DDB-C9B0-4E3F-8789-7C2BC311C2EA"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:22.740Z",
+      "checksum": "20b1b2878602f7cb8cc26140ba65c250638ab0894695f6475c46a76407eb1af6"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Record Logs",
+      "Name": "User Record Logs - Owner User",
+      "Description": "Materializes Owner RecordAccessGrant rows from UserRecordLog.UserID.",
+      "PolicyKind": "Owner",
+      "TargetRecordField": "ID",
+      "PrincipalSourceType": "User",
+      "PrincipalIDField": "UserID",
+      "DefaultMaxVisibilityTier": 0,
+      "InheritUpHierarchy": false,
+      "PropagatesToLinked": true,
+      "CanRead": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "CanShare": false,
+      "IsActive": true,
+      "Sequence": 1
+    },
+    "primaryKey": {
+      "ID": "96F5DDE6-D651-42DD-A76E-518AED07892A"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:22.744Z",
+      "checksum": "512183c685d09ef6e84fdec68aa5ee7b9cb1d92e7610604d9274372b0ff1bdae"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Settings",
+      "Name": "User Settings - Owner User",
+      "Description": "Materializes Owner RecordAccessGrant rows from UserSetting.UserID.",
+      "PolicyKind": "Owner",
+      "TargetRecordField": "ID",
+      "PrincipalSourceType": "User",
+      "PrincipalIDField": "UserID",
+      "DefaultMaxVisibilityTier": 0,
+      "InheritUpHierarchy": false,
+      "PropagatesToLinked": true,
+      "CanRead": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "CanShare": false,
+      "IsActive": true,
+      "Sequence": 1
+    },
+    "primaryKey": {
+      "ID": "0758CE38-972D-4C58-A1D9-702A0B47E2D2"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:22.748Z",
+      "checksum": "bed1e78b8bb6471270a6b91289dc2f69c449dfcbf241dc34115d445221762daf"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Work Surface Preferences",
+      "Name": "User Work Surface Preferences - Owner User",
+      "Description": "Materializes Owner RecordAccessGrant rows from UserWorkSurfacePreference.UserID.",
+      "PolicyKind": "Owner",
+      "TargetRecordField": "ID",
+      "PrincipalSourceType": "User",
+      "PrincipalIDField": "UserID",
+      "DefaultMaxVisibilityTier": 0,
+      "InheritUpHierarchy": false,
+      "PropagatesToLinked": true,
+      "CanRead": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "CanShare": false,
+      "IsActive": true,
+      "Sequence": 1
+    },
+    "primaryKey": {
+      "ID": "D7F27714-F7BD-463C-8CE0-B26F5F89B5B3"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:22.751Z",
+      "checksum": "8476fc7472e9192695ab458bfb92d00fd7470be07b5a89df231785396eeeb043"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Work Activities",
+      "Name": "Work Activities - Owner User",
+      "Description": "Materializes Owner RecordAccessGrant rows from WorkActivity.OwnerUserID.",
+      "PolicyKind": "Owner",
+      "TargetRecordField": "ID",
+      "PrincipalSourceType": "User",
+      "PrincipalIDField": "OwnerUserID",
+      "DefaultMaxVisibilityTier": 0,
+      "InheritUpHierarchy": false,
+      "PropagatesToLinked": true,
+      "CanRead": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "CanShare": false,
+      "IsActive": true,
+      "Sequence": 1
+    },
+    "primaryKey": {
+      "ID": "167D0366-41D7-496F-AD7B-FD8466A926BB"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:22.755Z",
+      "checksum": "8710801ece14948ebd568cefe05e57e77557f1e3df4fe0425dd9ca11f8454d55"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Workspaces",
+      "Name": "Workspaces - Owner User",
+      "Description": "Materializes Owner RecordAccessGrant rows from Workspace.UserID.",
+      "PolicyKind": "Owner",
+      "TargetRecordField": "ID",
+      "PrincipalSourceType": "User",
+      "PrincipalIDField": "UserID",
+      "DefaultMaxVisibilityTier": 0,
+      "InheritUpHierarchy": false,
+      "PropagatesToLinked": true,
+      "CanRead": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "CanShare": false,
+      "IsActive": true,
+      "Sequence": 1
+    },
+    "primaryKey": {
+      "ID": "0928CE90-A978-4F27-8228-46D7AFB5A3EF"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:22.759Z",
+      "checksum": "70e2f2f37f97fb086952594c7aae67cbc150e41ca6dca1a7a62c45b89b7383e0"
+    }
+  }
+]

@@ -109,6 +109,20 @@ const params: EntityCommunicationParams = {
 | `Message` | `Message` | Yes | Message content and optional templates |
 | `PreviewOnly` | `boolean` | No | Preview without sending |
 | `IncludeProcessedMessages` | `boolean` | No | Include rendered content in results |
+| `Provider` | `IMetadataProvider & IRunViewProvider` | No | Provider for the request, when not the process default |
+| `UseCompliancePipeline` | `boolean` | No | Route the communication through the compliance-gated send pipeline. Defaults to `false`, which keeps the direct send path. |
+
+#### `UseCompliancePipeline`: opting in to the compliance pipeline
+
+With `UseCompliancePipeline: true` (or `Message.ContextData.UseCompliancePipeline = true`), `EntityCommunicationsEngine.RunEntityCommunication()`
+in [`@memberjunction/entity-communications-server`](../entity-comm-server/README.md) sends each record as a
+principal through the compliance-gated pipeline: using the default sender, as an `Operational` message, with the compliance gate, compliance footer,
+unsubscribe headers and tracking applied. The result keeps the `EntityCommunicationResult` shape; recipients the
+gate blocks or defers come back as items with `Skipped: true` and a `SkipReason`.
+
+The flag is ignored, and the direct send path used, when the message sets `From`, CC or BCC recipients, or pairs a
+literal `Subject` with a body template. See the
+[Communications Guide](../../../guides/COMMUNICATIONS_GUIDE.md#10-direct-send-behavior-and-opt-in-compliance-routing).
 
 ### EntityCommunicationResult / EntityCommunicationResultItem
 

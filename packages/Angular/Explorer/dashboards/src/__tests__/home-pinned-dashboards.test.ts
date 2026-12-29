@@ -8,7 +8,9 @@ import type { MJDashboardEntity } from '@memberjunction/core-entities';
 import type { HomeAppPinnedItem } from '@memberjunction/ng-shared';
 import {
   BuildPinDashboardNames,
+  BuildOtherAccessibleDashboards,
   BuildPinnedDashboards,
+  CanShowInHome,
   DashboardIdOfPin,
   FilterSwitcherDashboards,
   HomeSwitcherDashboard,
@@ -99,32 +101,40 @@ describe('DashboardIdOfPin', () => {
 });
 
 describe('BuildPinnedDashboards', () => {
+  const expectedItem = (ID: string, Name: string): HomeSwitcherDashboard => ({
+    ID,
+    Name,
+    Description: undefined,
+    Icon: 'fa-solid fa-table-columns',
+    LayoutMode: 'golden-layout',
+  });
+
   it('lists the pinned dashboards in pin order', () => {
     const pins = [dashboardPin('P-1', QUOTA_ID), dashboardPin('P-2', REVENUE_ID)];
     expect(BuildPinnedDashboards(pins, CACHE)).toEqual([
-      { ID: QUOTA_ID, Name: 'Quota' },
-      { ID: REVENUE_ID, Name: 'Revenue' },
+      expectedItem(QUOTA_ID, 'Quota'),
+      expectedItem(REVENUE_ID, 'Revenue'),
     ]);
   });
 
   it('lists only Config dashboards', () => {
     const pins = [dashboardPin('P-1', CODE_ID), dashboardPin('P-2', REVENUE_ID), dashboardPin('P-3', DYNAMIC_ID)];
-    expect(BuildPinnedDashboards(pins, CACHE)).toEqual([{ ID: REVENUE_ID, Name: 'Revenue' }]);
+    expect(BuildPinnedDashboards(pins, CACHE)).toEqual([expectedItem(REVENUE_ID, 'Revenue')]);
   });
 
   it('lists a dashboard pinned twice once', () => {
     const pins = [dashboardPin('P-1', REVENUE_ID), appDefaultPin('P-2', REVENUE_ID.toLowerCase())];
-    expect(BuildPinnedDashboards(pins, CACHE)).toEqual([{ ID: REVENUE_ID, Name: 'Revenue' }]);
+    expect(BuildPinnedDashboards(pins, CACHE)).toEqual([expectedItem(REVENUE_ID, 'Revenue')]);
   });
 
   it('leaves out pins whose dashboard is not in the cache', () => {
     const pins = [dashboardPin('P-1', DELETED_ID), QUERY_PIN, dashboardPin('P-2', REVENUE_ID)];
-    expect(BuildPinnedDashboards(pins, CACHE)).toEqual([{ ID: REVENUE_ID, Name: 'Revenue' }]);
+    expect(BuildPinnedDashboards(pins, CACHE)).toEqual([expectedItem(REVENUE_ID, 'Revenue')]);
   });
 
   it('names each dashboard as the cache names it now, not as its pin stored it', () => {
     const renamed = dashboard(REVENUE_ID, 'Revenue FY27');
-    expect(BuildPinnedDashboards([dashboardPin('P-1', REVENUE_ID, 'Revenue')], [renamed])).toEqual([{ ID: REVENUE_ID, Name: 'Revenue FY27' }]);
+    expect(BuildPinnedDashboards([dashboardPin('P-1', REVENUE_ID, 'Revenue')], [renamed])).toEqual([expectedItem(REVENUE_ID, 'Revenue FY27')]);
   });
 });
 
@@ -185,5 +195,22 @@ describe('ResolvePinnedDashboardReference', () => {
   it('returns null when no id or name matches', () => {
     expect(ResolvePinnedDashboardReference('Margin', PINNED)).toBeNull();
     expect(ResolvePinnedDashboardReference('   ', PINNED)).toBeNull();
+  });
+});
+
+describe('Entity-bound dashboards excluded from Home', () => {
+  const RECORD_ID = 'D0000000-0000-4000-8000-000000000099';
+  const RECORD_DASHBOARD = {
+    ID: RECORD_ID,
+    Name: 'AI Agent 360',
+    Type: 'Config',
+    UIConfigDetails: JSON.stringify({ BoundEntityName: 'MJ: AI Agents', layoutMode: 'card-grid' }),
+  } as unknown as MJDashboardEntity;
+
+  it('returns false from CanShowInHome and excludes entity-bound dashboards from pinned and accessible Home lists', () => {
+    expect(CanShowInHome(RECORD_DASHBOARD)).toBe(false);
+    expect(BuildPinnedDashboards([dashboardPin('P-REC', RECORD_ID)], [...CACHE, RECORD_DASHBOARD])).toEqual([]);
+    const others = BuildOtherAccessibleDashboards([], [...CACHE, RECORD_DASHBOARD]);
+    expect(others.map(d => d.ID)).not.toContain(RECORD_ID);
   });
 });

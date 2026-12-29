@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT208 - Canon Wave 2 Slice 2.3: Concept Effective Dates (EffectiveFrom and EffectiveTo)",
+    "Description": "Real-database deterministic checks for Canon Factory Run Wave 2 Slice 2.3 (MJ #6998, D16; W2E1-W2E3) against SQL Server and PostgreSQL. Verifies expired concepts remain Status=Approved in storage, Get Graph Context with no AsOfDate returns only the currently effective concept with no false AMBIGUOUS_CONCEPT tie, historical AsOfDate returns the concept in effect on that date, out-of-range AsOfDate returns NO_MATCH, and invalid AsOfDate fails closed.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All three Wave 2 Slice 2.3 effective-date checks (W2E1-W2E3) pass against SQL Server and PostgreSQL with clean teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave2-effective-dates"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "D1600008-0000-4000-B000-000000000208"
+  }
+}

@@ -9,7 +9,7 @@
  * Run with:
  *   npx tsx packages/Actions/Runtime/harness/run-demos.ts
  *
- * Env (loaded from /Users/amith/Dropbox/develop/M5/MJ/.env):
+ * Env (loaded from <repo-root>/.env):
  *   DB_HOST, DB_PORT, DB_USERNAME, DB_PASSWORD, DB_DATABASE, DB_TRUST_SERVER_CERTIFICATE
  *   MJ_CORE_SCHEMA (default '__mj')
  *

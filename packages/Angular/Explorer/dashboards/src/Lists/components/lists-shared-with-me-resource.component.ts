@@ -1,83 +1,107 @@
-import { Component, ViewEncapsulation, ChangeDetectorRef } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, OnInit, inject } from '@angular/core';
+import { IMetadataProvider } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { ResourceData } from '@memberjunction/core-entities';
 import { TabService } from '@memberjunction/ng-base-application';
 
 /**
- * "Shared With Me" tab for the Lists app (mockup 17). Thin shell around
- * the generic `mj-lists-shared-with-me` component — handles routing the
- * `OpenList` event into the explorer's tab system. The generic component
- * stays framework-agnostic by design (no Router import).
+ * "Shared With Me" view for Lists (standalone resource or hosted inside `ListsHubResource`).
+ * Thin L3 shell around the generic `mj-lists-shared-with-me` component — routes the
+ * `OpenList` event into Explorer's tab system while keeping the widget framework-agnostic.
  */
 @RegisterClass(BaseResourceComponent, 'ListsSharedWithMeResource')
 @Component({
   standalone: false,
   selector: 'mj-lists-shared-with-me-resource',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="lists-shared-resource">
-      <div class="shared-header">
-        <div class="shared-header__titleblock">
-          <i class="fa-solid fa-share-nodes"></i>
-          <h2>Shared With Me</h2>
+    @if (EmbeddedInHub) {
+      <div class="lists-shared-embedded" data-testid="lists-shared-embedded">
+        <mj-page-header-interior
+          Title="Shared With Me"
+          Subtitle="Lists shared directly with you by teammates">
+        </mj-page-header-interior>
+        <div class="lists-shared-embedded__body">
+          <mj-lists-shared-with-me
+            [Provider]="Provider"
+            (OpenList)="OnOpenList($event)">
+          </mj-lists-shared-with-me>
         </div>
       </div>
-      <mj-lists-shared-with-me (OpenList)="onOpenList($event)"></mj-lists-shared-with-me>
-    </div>
+    } @else {
+      <mj-page-layout>
+        <mj-page-header
+          Title="Shared With Me"
+          Icon="fa-solid fa-share-nodes"
+          Subtitle="Lists shared directly with you by teammates">
+        </mj-page-header>
+        <mj-page-body>
+          <mj-lists-shared-with-me
+            [Provider]="Provider"
+            (OpenList)="OnOpenList($event)">
+          </mj-lists-shared-with-me>
+        </mj-page-body>
+      </mj-page-layout>
+    }
   `,
   styles: [`
-    .lists-shared-resource {
+    :host {
       display: flex;
       flex-direction: column;
+      width: 100%;
       height: 100%;
-      padding: 16px 24px;
-      gap: 16px;
+      min-height: 0;
+    }
+
+    .lists-shared-embedded {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      height: 100%;
+      min-height: 0;
       overflow: hidden;
+      background: var(--mj-bg-page);
     }
-    .shared-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-    }
-    .shared-header__titleblock {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
-    .shared-header__titleblock i {
-      font-size: 20px;
-      color: var(--mj-brand-primary);
-    }
-    .shared-header__titleblock h2 {
-      font-size: 18px;
-      font-weight: 600;
-      margin: 0;
-      color: var(--mj-text-primary);
-    }
-    mj-lists-shared-with-me {
+
+    .lists-shared-embedded__body {
       flex: 1;
       min-height: 0;
-      overflow: auto;
+      overflow-y: auto;
+      padding: 0 var(--mj-space-4) var(--mj-space-4);
+    }
+
+    .lists-shared-embedded__body mj-lists-shared-with-me {
+      display: block;
     }
   `],
-  encapsulation: ViewEncapsulation.None,
 })
-export class ListsSharedWithMeResource extends BaseResourceComponent {
-  constructor(
-    private cdr: ChangeDetectorRef,
-    private tabService: TabService,
-  ) {
-    super();
+export class ListsSharedWithMeResource extends BaseResourceComponent implements OnInit {
+  private readonly cdr = inject(ChangeDetectorRef);
+  private readonly tabService = inject(TabService);
+
+  /** Optional non-default metadata provider forwarded from a parent hub. */
+  @Input() override Provider: IMetadataProvider | null = null;
+
+  /** ResourceData forwarded from ListsHubResource so tab/app context stays intact. */
+  @Input() set HubData(value: ResourceData | null) {
+    if (value) {
+      this.Data = value;
+    }
   }
 
-  async ngOnInit() {
+  /** When true, suppresses outer page chrome and tab-level notifications (hosted inside ListsHubResource). */
+  @Input() EmbeddedInHub = false;
+
+  public override async ngOnInit(): Promise<void> {
     super.ngOnInit();
-    this.NotifyLoadComplete();
-  }
-
-  ngOnDestroy() {
-    super.ngOnDestroy();
+    if (!this.EmbeddedInHub) {
+      this.navigationService.SetAgentContext(this, {
+        Surface: 'ListsSharedWithMe',
+      });
+      this.NotifyLoadComplete();
+    }
+    this.cdr.markForCheck();
   }
 
   public OnOpenList(payload: { ListID: string; ListName: string }): void {
@@ -90,14 +114,16 @@ export class ListsSharedWithMeResource extends BaseResourceComponent {
     return this.OnOpenList(payload);
   }
 
-  async GetResourceDisplayName(_data: ResourceData): Promise<string> {
+  public override async GetResourceDisplayName(_data: ResourceData): Promise<string> {
     return 'Shared With Me';
   }
 
-  async GetResourceIconClass(_data: ResourceData): Promise<string> {
+  public override async GetResourceIconClass(_data: ResourceData): Promise<string> {
     return 'fa-solid fa-share-nodes';
   }
 }
 
 /** Tree-shaking prevention */
-export function LoadListsSharedWithMeResource() {}
+export function LoadListsSharedWithMeResource(): void {
+  void ListsSharedWithMeResource;
+}

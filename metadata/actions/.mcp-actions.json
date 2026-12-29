@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Test MCP Connection",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Tests connectivity to an MCP server and retrieves server information including name, version, capabilities, and connection latency. Use this action to verify an MCP server is reachable and responding correctly before attempting to execute tools.",
       "DriverClass": "Test MCP Connection",
       "Type": "Custom",
@@ -169,13 +172,16 @@
       "ID": "19641143-90A9-48F7-9A9F-05FB94014161"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:09:11.718Z",
-      "checksum": "0ce1b02c613d09939c01c05906f4b12c838913737ea0f2315a76fd77b93078bc"
+      "lastModified": "2026-12-10T03:03:51.054Z",
+      "checksum": "2a852e14772300bd3a95071518bd8130caae320503f856a76a7870b554e7fb4e"
     }
   },
   {
     "fields": {
       "Name": "List MCP Tools",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves the list of available tools from an MCP server connection. Returns tool names, descriptions, and input schemas for each tool. Use this action for discovery to understand what tools are available on a server before executing them.",
       "DriverClass": "List MCP Tools",
       "Type": "Custom",
@@ -307,8 +313,8 @@
       "ID": "17F31736-218E-4996-BF9C-E0A43DA5165F"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:09:11.720Z",
-      "checksum": "ac109470d60f70142d103459c3e238a11e76cdbb6d91e3ce9e93dc92f1cbf40f"
+      "lastModified": "2026-12-10T03:03:51.071Z",
+      "checksum": "a945deaf27c1611547f51e6f112502025cb71f6d3aa9e6053036ce139194c143"
     }
   },
   {
@@ -489,7 +495,8 @@
     "fields": {
       "Name": "Execute MCP Tool",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "disallowWhenTainted": true
       },
       "Description": "Executes a tool on an MCP server. Connects to the server if not already connected, calls the specified tool with provided arguments, and returns the result. This is the primary action for invoking external tool capabilities through MCP.",
       "DriverClass": "Execute MCP Tool",
@@ -728,8 +735,8 @@
       "ID": "4D2046D4-9CE1-44D2-B360-68F6D0048F88"
     },
     "sync": {
-      "lastModified": "2026-11-03T23:46:07.804Z",
-      "checksum": "a943678cc23e01d2246c9010a95fceb4b119a87dbe87592a9d44f2816d33734f"
+      "lastModified": "2026-11-10T23:41:37.315Z",
+      "checksum": "c3de582fe08e87810f60291392c38dd173241d1a27a31efba40d586ddf9c37cf"
     }
   }
 ]

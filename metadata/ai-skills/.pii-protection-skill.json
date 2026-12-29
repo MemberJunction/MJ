@@ -1,0 +1,57 @@
+[
+  {
+    "fields": {
+      "Name": "PII Protection & Privacy",
+      "Description": "Detect, redact, mask, hash, pseudonymize, and permission-gated rehydrate PII/PHI/secrets across unstructured text and structured JSON payloads using MemberJunction's platform-wide MJ: Redaction Modes plugin model.",
+      "Instructions": "@file:templates/pii-protection.skill.md",
+      "Status": "Active",
+      "ActivationMode": "Auto",
+      "Category": "Security",
+      "IconClass": "fa-solid fa-user-shield",
+      "CreatedByUserID": "@lookup:MJ: Users.Name=System"
+    },
+    "relatedEntities": {
+      "MJ: AI Skill Actions": [
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Detect PII"
+          },
+          "primaryKey": {
+            "ID": "E35DB444-1A1A-4695-885F-7468EF8DB59B"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Redact Text"
+          },
+          "primaryKey": {
+            "ID": "0B12A347-27BD-41A1-B088-ECF750935B85"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Rehydrate Redacted Text"
+          },
+          "primaryKey": {
+            "ID": "4EB3214C-E082-44B5-9391-0F5BEF3FFDCF"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Scrub Structured Data"
+          },
+          "primaryKey": {
+            "ID": "6C67BF5A-893E-470F-A517-CC8E8CDA6C22"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E6E7309B-A8E0-42FD-B6EA-B57EA406D7AB"
+    }
+  }
+]

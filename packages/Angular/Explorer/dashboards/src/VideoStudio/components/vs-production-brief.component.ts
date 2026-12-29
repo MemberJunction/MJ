@@ -351,7 +351,7 @@ export class VSProductionBriefComponent extends BaseAngularComponent implements 
               Key: 'Render',
               Status: 'Error',
               Title: 'Setup Health',
-              Message: res.ErrorMessage || 'Failed to check Video Studio setup health.',
+              Message: res.ErrorMessage || 'Failed to check Media Studio setup health.',
             },
           ],
         };
@@ -365,7 +365,7 @@ export class VSProductionBriefComponent extends BaseAngularComponent implements 
             Key: 'Render',
             Status: 'Error',
             Title: 'Setup Health',
-            Message: msg || 'Failed to check Video Studio setup health.',
+            Message: msg || 'Failed to check Media Studio setup health.',
           },
         ],
       };

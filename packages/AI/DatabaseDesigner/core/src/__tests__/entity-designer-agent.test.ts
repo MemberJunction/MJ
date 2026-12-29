@@ -5,6 +5,7 @@ import type { MJAIAgentTypeEntity } from '@memberjunction/core-entities';
 // ─── Mock all external dependencies ─────────────────────────────────────────
 
 vi.mock('@memberjunction/ai-agents', () => ({
+    RenderMetadataPromptTemplate: () => null,
     BaseAgent: class BaseAgent {
         // Default implementation — intercepted by DatabaseDesignerAgent overrides
         protected async determineNextStep<P>(

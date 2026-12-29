@@ -138,7 +138,7 @@ describe('RealtimeCaptureSurfaceComponent (DOM)', () => {
       ChannelKey: kind === 'camera' ? 'Camera' : 'ScreenShare',
       Enabled: true,
       Active: true,
-      FramesSent: 0,
+      FramesSent: 1,
       ...state,
     });
 
@@ -173,6 +173,13 @@ describe('RealtimeCaptureSurfaceComponent (DOM)', () => {
 
     const badge = (fixture: ReturnType<typeof cameraOnInCall>['fixture']) => query(fixture, 'mj-self-view .self__badge');
     const chip = (fixture: ReturnType<typeof cameraOnInCall>['fixture']) => text(fixture, '.perception-chip__summary');
+
+    it('waits for the first accepted frame before showing the badge', () => {
+      const { fixture, publish } = cameraOnInCall();
+      publish([source('camera', { FramesSent: 0 })]);
+      expect(badge(fixture)).toBeNull();
+      expect(chip(fixture)).toBe('Waiting for video');
+    });
 
     it('shows the badge while the camera is on and nothing else is shared', () => {
       const { fixture, publish } = cameraOnInCall();

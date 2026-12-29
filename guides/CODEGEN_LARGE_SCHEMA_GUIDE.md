@@ -462,9 +462,11 @@ Use the package manager your repository actually uses (`pnpm`, `npm`, or `yarn`)
 
 ---
 
-## Related
-
+## Related Guides & Package References
 - [BigSchemaDemo](../Demos/BigSchemaDemo/README.md) — optional multi-schema test bed
 - [Migration → CodeGen workflow](MIGRATION_CODEGEN_WORKFLOW_GUIDE.md) — the migrate → codegen → consolidate cycle for any schema change
 - [CodeGenLib README](../packages/CodeGenLib/README.md) — the generator itself
 - [Scoped entity regeneration](../plans/codegen/scoped-entity-regeneration-plan.md) — entity-grain regen of views and procedures, which this complements
+- [Schema and Code Authoring Guide](SCHEMA_AND_CODE_AUTHORING_GUIDE.md) — Authoring conventions that keep CodeGen fast and clean
+- [PostgreSQL Schema Casing & Canonical Class Names](POSTGRES_SCHEMA_CASING_GUIDE.md) — Multi-schema class naming on PostgreSQL
+- [`packages/CodeGenLib/CLAUDE.md`](../packages/CodeGenLib/CLAUDE.md) — CodeGen internals, env vars, and manifest generation

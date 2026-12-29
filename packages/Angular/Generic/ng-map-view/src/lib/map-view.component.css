@@ -93,16 +93,20 @@
     display: none;
 }
 
-/* Leaflet popup styling — use hardcoded colors, NOT design tokens.
-   Leaflet has its own light theme and popups are always white background.
-   Using --mj-text-primary would make text white in dark mode = invisible. */
+/* Leaflet popup styling — theme-aware using MJ semantic design tokens */
 :host ::ng-deep .leaflet-popup-content-wrapper {
     border-radius: 6px;
+    background: var(--mj-bg-surface-card);
+    color: var(--mj-text-primary);
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
 }
 
+:host ::ng-deep .leaflet-popup-tip {
+    background: var(--mj-bg-surface-card);
+}
+
 :host ::ng-deep .leaflet-popup-content {
-    color: #1e293b;
+    color: var(--mj-text-primary);
     font-size: 13px;
     margin: 10px 14px;
 }
@@ -117,10 +121,26 @@
 :host ::ng-deep .leaflet-control-attribution {
     font-size: 9px;
     padding: 1px 5px;
-    background: rgba(255, 255, 255, 0.6);
-    color: #666;
+    background: color-mix(in srgb, var(--mj-bg-surface) 80%, transparent);
+    color: var(--mj-text-muted);
 }
 
 :host ::ng-deep .leaflet-control-attribution a {
-    color: #666;
+    color: var(--mj-text-muted);
+}
+
+/* Built-in zoom-aware cluster badge markers */
+:host ::ng-deep .mj-map-cluster-icon {
+    background: transparent;
+    border: none;
+}
+
+:host ::ng-deep .mj-map-cluster-badge {
+    cursor: pointer;
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+:host ::ng-deep .mj-map-cluster-badge:hover {
+    transform: scale(1.08);
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--mj-brand-primary) 32%, transparent), 0 4px 14px color-mix(in srgb, var(--mj-text-primary) 24%, transparent);
 }

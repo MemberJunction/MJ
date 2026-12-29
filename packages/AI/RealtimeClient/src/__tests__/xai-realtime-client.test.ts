@@ -196,6 +196,20 @@ describe('xAIRealtimeClient', () => {
             expect(states).toEqual(['connecting', 'connected', 'listening']);
         });
 
+        it("should apply the server-minted Grok Voice 3.0 config verbatim (top-level voice and turn_detection)", async () => {
+            const sessionConfig: JSONObject = {
+                type: 'realtime',
+                instructions: 'be the session voice',
+                voice: 'eve',
+                turn_detection: { type: 'server_vad', idle_timeout_ms: 8000, create_response: true, interrupt_response: true },
+                reasoning: { effort: 'none' },
+                audio: { input: { transcription: { model: 'grok-transcribe', language_hint: 'en-US' } }, output: { speed: 1.1 } },
+                tools: [{ type: 'web_search' }],
+            };
+            await connect(client, sessionConfig);
+            expect(client.Fake.SentFrames()[0]).toEqual({ type: 'session.update', session: sessionConfig });
+        });
+
         it("should build the audio plane at the provider's FIXED 24 kHz rate", async () => {
             await connect(client);
             expect(client.PlaybackRate).toBe(XAI_PCM_SAMPLE_RATE);
@@ -236,6 +250,35 @@ describe('xAIRealtimeClient', () => {
         it('should ignore non-JSON inbound frames', async () => {
             await connect(client);
             expect(() => client.Fake.EmitRaw('not json')).not.toThrow();
+        });
+
+        it('stops mic capture and does not resurrect closed client when Disconnect runs during createMicCapture', async () => {
+            let resolveMic!: (capture: IPcmMicCapture) => void;
+            const deferredMic = new Promise<IPcmMicCapture>((resolve) => {
+                resolveMic = resolve;
+            });
+            const lateCapture = new FakeMicCapture();
+            class DeferredMicxAIClient extends TestxAIClient {
+                protected override createMicCapture(): Promise<IPcmMicCapture> {
+                    return deferredMic;
+                }
+            }
+            const deferredClient = new DeferredMicxAIClient();
+            const { states } = collect(deferredClient);
+
+            const connectPromise = deferredClient.Connect(makeConfig(), new FakeMediaStream([new FakeTrack()]));
+            deferredClient.Fake.Open();
+            await flushAsync();
+
+            await deferredClient.Disconnect();
+            expect(states.at(-1)).toBe('closed');
+
+            resolveMic(lateCapture);
+            await connectPromise;
+
+            expect(lateCapture.Stopped).toBe(true);
+            expect(states.at(-1)).toBe('closed');
+            expect(states).not.toContain('listening');
         });
     });
 
@@ -280,6 +323,28 @@ describe('xAIRealtimeClient', () => {
             client.Emit({ type: 'input_audio_buffer.speech_started' });
             client.Emit({ type: 'conversation.item.input_audio_transcription.completed', transcript: 'and Skip?' });
             expect(transcripts.at(-1)).toEqual({ Role: 'User', Text: 'and Skip?', IsFinal: true, Kind: 'normal', ReplacesPrevious: false });
+        });
+
+        it('folds grok-transcribe .updated caption snapshots and the final .completed into ONE bubble', () => {
+            const { transcripts } = collect(client);
+            client.Emit({ type: 'conversation.item.input_audio_transcription.updated', item_id: 'i', transcript: 'book a' });
+            client.Emit({ type: 'conversation.item.input_audio_transcription.updated', item_id: 'i', transcript: 'book a table' });
+            client.Emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'i', transcript: 'Book a table for two.' });
+            expect(transcripts).toEqual([
+                { Role: 'User', Text: 'book a', IsFinal: true, Kind: 'normal', ReplacesPrevious: false, ItemId: 'i' },
+                { Role: 'User', Text: 'book a table', IsFinal: true, Kind: 'normal', ReplacesPrevious: true, ItemId: 'i' },
+                { Role: 'User', Text: 'Book a table for two.', IsFinal: true, Kind: 'normal', ReplacesPrevious: true, ItemId: 'i' },
+            ]);
+        });
+
+        it('treats the idle-timeout notice as diagnostic: no caption, no state change, no error', () => {
+            const { transcripts, states } = collect(client);
+            const errors: unknown[] = [];
+            client.OnError((e) => errors.push(e));
+            client.Emit({ type: 'input_audio_buffer.timeout_triggered', item_id: 'i', audio_start_ms: 0, audio_end_ms: 8000 });
+            expect(transcripts).toEqual([]);
+            expect(states).toEqual([]);
+            expect(errors).toEqual([]);
         });
 
         it('treats a post-pause caption that CONTINUES the utterance as a replacement, not a new bubble (topology parity)', () => {
@@ -755,21 +820,22 @@ describe('xAIRealtimeClient', () => {
             expect(client.Fake.Sent.length).toBe(framesBefore);
         });
 
-        it('should surface a socket error as a FATAL error and not emit closed afterwards', () => {
+        it('should hand a live socket error and its close to the connection-lost reconnect, not end the call', () => {
+            const reconnect = vi.spyOn(client, 'TriggerReconnect').mockResolvedValue(true);
             const { errors, states } = collect(client);
             client.Fake.onerror?.('socket dropped');
-            expect(errors).toEqual([{ Message: 'xAI Grok Voice realtime transport error: socket dropped', Fatal: true }]);
-            expect(states.at(-1)).toBe('error');
-
             client.Fake.onclose?.();
-            expect(states.at(-1)).toBe('error');
+            expect(reconnect).toHaveBeenCalledWith('connection-lost');
+            expect(errors).toEqual([]);
+            expect(states).toEqual([]);
         });
 
-        it('should surface an UNEXPECTED socket close as FATAL', () => {
-            const { errors, states } = collect(client);
+        it('should hand an UNEXPECTED live socket close to the connection-lost reconnect', () => {
+            const reconnect = vi.spyOn(client, 'TriggerReconnect').mockResolvedValue(true);
+            const { errors } = collect(client);
             client.Fake.onclose?.();
-            expect(errors).toEqual([{ Message: 'xAI Grok Voice realtime connection closed unexpectedly', Fatal: true }]);
-            expect(states.at(-1)).toBe('error');
+            expect(reconnect).toHaveBeenCalledWith('connection-lost');
+            expect(errors).toEqual([]);
         });
     });
 

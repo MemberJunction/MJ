@@ -98,6 +98,16 @@ describe('CoreMetadataBooleanColumns', () => {
     }
   });
 
+  it('seeds EntityIndex with its boolean flags (Finding 795)', () => {
+    const seeded = new Map<string, Map<string, string>>();
+    SeedCoreMetadataBooleanColumns(seeded);
+    const cols = seeded.get('entityindex');
+    expect(cols).toBeDefined();
+    for (const flag of ['isunique', 'isprimarykey', 'isclustered', 'hasexpressions']) {
+      expect(cols?.get(flag), `EntityIndex.${flag} must be known-BOOLEAN`).toBe('BOOLEAN');
+    }
+  });
+
   it('never overrides a table the migration itself created', () => {
     const seeded = new Map<string, Map<string, string>>([['integrationobject', new Map([['custom', 'INTEGER']])]]);
     SeedCoreMetadataBooleanColumns(seeded);

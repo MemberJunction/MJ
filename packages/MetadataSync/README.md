@@ -199,7 +199,7 @@ For more information about how CodeGen reflects system-level data from the datab
 
 ### Entity fields and entity relationships
 
-**Entity field rows (`MJ: Entity Fields`) belong to CodeGen.** The generated `spCreateEntityField` procedure has no `EntityID`, `Name`, `Sequence`, `Type` or `IsVirtual` parameter, so push cannot create a field row; it can only update the business-level columns of one that exists. If a host database built from migrations is missing a field, such as a virtual field from a view, re-run CodeGen against a database with the schema change and fold its full output into the migration, so every install gets the row.
+**Entity field rows (`MJ: Entity Fields`) can be created by push.** Because the generated `spCreateEntityField` procedure has no `EntityID`, `Name`, `Sequence`, `Type` or `IsVirtual` parameter, push inserts new field rows with a parameterized `INSERT` inside the push transaction (computing `Sequence` with apply-time `COALESCE(MAX(Sequence), 0) + 1` when omitted and defaulting `AllowUpdateAPI` to `false` when `IsVirtual` is `true` and unset), then reloads the row and applies any remaining business-level columns through `spUpdateEntityField`. Updating an existing field row still only writes business-level columns.
 
 **Entity relationship rows (`MJ: Entity Relationships`) can be created by push.** `spCreateEntityRelationship` takes `EntityID`, `RelatedEntityID` and `RelatedEntityJoinField`, so an app can carry the relationships CodeGen does not infer in its own metadata folder (for example `entity-relationships/`) and push creates them.
 
@@ -446,14 +446,16 @@ This is useful for grouping related records in a single file, reducing file clut
 
 | Key | Purpose |
 |-----|---------|
+| `$schema` | JSON Schema reference for editors |
 | `fields` | Entity field values |
 | `relatedEntities` | Embedded related entity records |
+| `collections`, `embeds`, `extension` | [Composition axes](#first-class-composition-axes-collections-embeds-extension) |
 | `primaryKey` | Record identifier |
 | `sync` | Sync metadata (lastModified, checksum) |
 | `__mj_sync_notes` | System-managed resolution tracking |
 | `deleteRecord` | Deletion directive |
 
-Any key that is not one of the reserved keys above is preserved but ignored during sync operations. By convention, use an underscore prefix (`_`) for comment keys:
+A top-level key that starts with an underscore (`_`) is a comment. Push and pull keep it in the file, and sync ignores it. Keys that start with `__mj_` are reserved for MemberJunction. Validation rejects any other top-level key that is not in the table above:
 
 ```json
 {
@@ -469,6 +471,15 @@ Any key that is not one of the reserved keys above is preserved but ignored duri
   }
 }
 ```
+
+### File format on rewrite
+
+Push and pull write record files with 2-space indentation. When they rewrite an existing file, they keep two of its text conventions, so an unchanged record writes the same bytes:
+
+- **Trailing newline.** A file that ends with a newline keeps it.
+- **Non-ASCII escapes.** A file that writes non-ASCII characters as `\uXXXX` escapes (and has no literal non-ASCII characters) keeps that style.
+
+A new file has no trailing newline and uses literal characters.
 
 ## Special Reference Types
 
@@ -734,7 +745,8 @@ Some records need two passes. A score model can only be Active once its factors 
 - `folder` is the earlier folder, by its name under the metadata root, as in `directoryOrder`. Push must run it before the folder that lists it.
 - `fields` are fields of the folder's entity. Names match without regard to case.
 - Only the listed fields, and only against the named folder, are exempt. Two entries in the later folder that disagree, or a third folder that sets the field again without its own `overrides`, are still errors.
-- Push needs no setting for this: it runs the folders in `directoryOrder`, so the later folder's value is the one saved.
+- Push runs the folders in `directoryOrder`, so the later folder's value is the one saved.
+- When a row already holds the later folder's value, push does not save the earlier folder's value over it, so pushing the same files again writes nothing. If something else in that record or its related records changed, push saves the earlier value first (Draft), then the change, and the later folder sets its value again (Active). This needs the later folder in the same push and a plain value in its file, not a reference such as `@lookup:`.
 - Validation reports an entry that is not `{ "folder", "fields" }`, a field the entity does not have, a folder that is not an entity folder under the root, the folder itself, and a folder that push runs later. When `--dir` names one entity folder, the folder checks are skipped.
 
 ### First-Class Composition Axes (`collections`, `embeds`, `extension`)

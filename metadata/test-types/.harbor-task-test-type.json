@@ -1,0 +1,11 @@
+{
+  "fields": {
+    "Name": "Harbor Task",
+    "Description": "Executes isolated Harbor benchmark tasks strictly over SubstrateSandboxProvider with air-gapped networking, digest-pinned container images, verified bundle delivery, clean agent-to-verifier artifact transfer, and authoritative reward file parsing.",
+    "DriverClass": "HarborTaskDriver",
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "9DD248F3-8A39-4781-A057-8E74FB8B7D5E"
+  }
+}

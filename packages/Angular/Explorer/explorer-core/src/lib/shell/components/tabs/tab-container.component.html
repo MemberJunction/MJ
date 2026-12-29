@@ -90,6 +90,13 @@
           </button>
         }
       }
+      @if (IsDesktopHost) {
+        <div class="context-menu-divider"></div>
+        <button type="button" role="menuitem" class="context-menu-item" (click)="OnContextMenuTearOff()">
+          <i class="fa-solid fa-window-restore" aria-hidden="true"></i>
+          <span>Open in New Window</span>
+        </button>
+      }
       <div class="context-menu-divider"></div>
       <button type="button" role="menuitem" class="context-menu-item" (click)="onContextClose()">
         <i class="fa-solid fa-xmark" aria-hidden="true"></i>

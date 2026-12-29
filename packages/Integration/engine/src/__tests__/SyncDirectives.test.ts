@@ -74,6 +74,14 @@ describe('StripExcludedFields', () => {
         expect(StripExcludedFields(fields, new Set(['zzz']))).toBe(fields);
     });
 
+    it('removes an excluded field under any spelling the connector returned it in', () => {
+        const out = StripExcludedFields(
+            { a: 1, private_note: 'x', Private_Note: 'x', ' PRIVATE_NOTE ': 'x', private_notes: 'kept' },
+            new Set(['Private_note']),
+        );
+        expect(out).toEqual({ a: 1, private_notes: 'kept' });
+    });
+
     it('removes exactly the excluded keys', () => {
         const out = StripExcludedFields({ a: 1, preferences: '[...]', b: 2 }, new Set(['preferences']));
         expect(out).toEqual({ a: 1, b: 2 });

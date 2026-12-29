@@ -1,26 +1,26 @@
 /**
  * @fileoverview Before/After cancelable event argument classes for `@memberjunction/ng-graph-view`.
  *
- * Implements MemberJunction's established Before/After cancelable event pattern:
- * - `Before*` events carry an args object extending {@link CancellableGraphEventArgs} with a `Cancel: boolean` property.
- * - Listeners flip `Cancel = true` to halt the default action; the matching `After*` event will NOT fire.
- * - `After*` events carry non-cancelable results and payloads.
+ * Built on the canonical L0 event hierarchy (`MJEventArgs` / `MJCancellableEventArgs` from
+ * `@memberjunction/display-core`):
+ * - `Before*` events extend {@link CancellableGraphEventArgs} (which extends `MJCancellableEventArgs`).
+ *   Listeners flip `Cancel = true` (with optional `CancelReason`) to halt the operation before it runs.
+ * - `After*` events extend `MJEventArgs` and carry non-cancelable payloads.
  *
  * @module @memberjunction/ng-graph-view
  */
 
+import { MJCancellableEventArgs, MJEventArgs } from '@memberjunction/display-core';
 import type { GraphNode, GraphEdge, GraphLayoutMode, GraphViewportTransform } from '../models/graph-models';
 
 /**
- * Base class for all cancelable graph events. Listeners flip `Cancel = true` to
- * halt the operation before it executes.
+ * Base class for all cancelable graph events. Extends L0 `MJCancellableEventArgs`
+ * so `instanceof MJCancellableEventArgs` holds uniformly across L0 → L3.
  */
-export class CancellableGraphEventArgs {
-    /** Set to true in a Before-event listener to prevent the action from completing */
-    public Cancel = false;
-
-    /** Optional human-readable reason for telemetry, debugging, or UI feedback */
-    public CancelReason?: string;
+export class CancellableGraphEventArgs<TSource = unknown> extends MJCancellableEventArgs<TSource | null> {
+    constructor(source: TSource | null = null) {
+        super(source);
+    }
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -31,23 +31,27 @@ export class CancellableGraphEventArgs {
  * Fired BEFORE a node in the graph is selected. Listeners can cancel selection
  * (e.g. if navigation is restricted or unsaved changes exist in an inspector).
  */
-export class BeforeNodeSelectEventArgs extends CancellableGraphEventArgs {
+export class BeforeNodeSelectEventArgs<TSource = unknown> extends CancellableGraphEventArgs<TSource> {
     constructor(
         public readonly Node: GraphNode,
-        public readonly PreviousNode: GraphNode | null = null
+        public readonly PreviousNode: GraphNode | null = null,
+        source: TSource | null = null,
     ) {
-        super();
+        super(source);
     }
 }
 
 /**
  * Fired AFTER a node is successfully selected.
  */
-export class NodeSelectedEventArgs {
+export class NodeSelectedEventArgs<TSource = unknown> extends MJEventArgs<TSource | null> {
     constructor(
         public readonly Node: GraphNode,
-        public readonly PreviousNode: GraphNode | null = null
-    ) {}
+        public readonly PreviousNode: GraphNode | null = null,
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -57,54 +61,62 @@ export class NodeSelectedEventArgs {
 /**
  * Fired BEFORE an edge relationship is selected.
  */
-export class BeforeEdgeSelectEventArgs extends CancellableGraphEventArgs {
+export class BeforeEdgeSelectEventArgs<TSource = unknown> extends CancellableGraphEventArgs<TSource> {
     constructor(
         public readonly Edge: GraphEdge,
         public readonly SourceNode: GraphNode | null = null,
-        public readonly TargetNode: GraphNode | null = null
+        public readonly TargetNode: GraphNode | null = null,
+        source: TSource | null = null,
     ) {
-        super();
+        super(source);
     }
 }
 
 /**
  * Fired AFTER an edge relationship is selected.
  */
-export class EdgeSelectedEventArgs {
+export class EdgeSelectedEventArgs<TSource = unknown> extends MJEventArgs<TSource | null> {
     constructor(
         public readonly Edge: GraphEdge,
         public readonly SourceNode: GraphNode | null = null,
-        public readonly TargetNode: GraphNode | null = null
-    ) {}
+        public readonly TargetNode: GraphNode | null = null,
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
 }
 
 // ────────────────────────────────────────────────────────────────────
-// 3. Hop Expansion Events (Incremental Lazy Loading)
+// 3. Hop Expansion Events (Incremental Lazy Loading & N-Hop Filtering)
 // ────────────────────────────────────────────────────────────────────
 
 /**
  * Fired BEFORE expanding graph hops for a given node.
  */
-export class BeforeHopExpandEventArgs extends CancellableGraphEventArgs {
+export class BeforeHopExpandEventArgs<TSource = unknown> extends CancellableGraphEventArgs<TSource> {
     constructor(
         public readonly Node: GraphNode,
         public readonly TargetDepth: number,
-        public readonly CurrentDepth: number
+        public readonly CurrentDepth: number,
+        source: TSource | null = null,
     ) {
-        super();
+        super(source);
     }
 }
 
 /**
  * Fired AFTER graph hop expansion completes.
  */
-export class HopExpandedEventArgs {
+export class HopExpandedEventArgs<TSource = unknown> extends MJEventArgs<TSource | null> {
     constructor(
         public readonly Node: GraphNode,
         public readonly AddedNodes: GraphNode[],
         public readonly AddedEdges: GraphEdge[],
-        public readonly CurrentDepth: number
-    ) {}
+        public readonly CurrentDepth: number,
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -114,23 +126,27 @@ export class HopExpandedEventArgs {
 /**
  * Fired BEFORE the layout algorithm changes.
  */
-export class BeforeLayoutChangeEventArgs extends CancellableGraphEventArgs {
+export class BeforeLayoutChangeEventArgs<TSource = unknown> extends CancellableGraphEventArgs<TSource> {
     constructor(
         public readonly NewMode: GraphLayoutMode,
-        public readonly CurrentMode: GraphLayoutMode
+        public readonly CurrentMode: GraphLayoutMode,
+        source: TSource | null = null,
     ) {
-        super();
+        super(source);
     }
 }
 
 /**
  * Fired AFTER the layout algorithm has recomputed and applied.
  */
-export class LayoutChangedEventArgs {
+export class LayoutChangedEventArgs<TSource = unknown> extends MJEventArgs<TSource | null> {
     constructor(
         public readonly NewMode: GraphLayoutMode,
-        public readonly PreviousMode: GraphLayoutMode
-    ) {}
+        public readonly PreviousMode: GraphLayoutMode,
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -140,25 +156,29 @@ export class LayoutChangedEventArgs {
 /**
  * Fired BEFORE an entity navigation action triggers (e.g. user clicks "Open Entity Form").
  */
-export class BeforeNodeNavigateEventArgs extends CancellableGraphEventArgs {
+export class BeforeNodeNavigateEventArgs<TSource = unknown> extends CancellableGraphEventArgs<TSource> {
     constructor(
         public readonly Node: GraphNode,
         public readonly EntityName?: string,
-        public readonly RecordID?: string
+        public readonly RecordID?: string,
+        source: TSource | null = null,
     ) {
-        super();
+        super(source);
     }
 }
 
 /**
  * Fired AFTER entity navigation request has been handed off to navigation service.
  */
-export class NodeNavigatedEventArgs {
+export class NodeNavigatedEventArgs<TSource = unknown> extends MJEventArgs<TSource | null> {
     constructor(
         public readonly Node: GraphNode,
         public readonly EntityName?: string,
-        public readonly RecordID?: string
-    ) {}
+        public readonly RecordID?: string,
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -168,10 +188,13 @@ export class NodeNavigatedEventArgs {
 /**
  * Fired whenever viewport zoom or pan changes.
  */
-export class ViewportTransformEventArgs {
+export class ViewportTransformEventArgs<TSource = unknown> extends MJEventArgs<TSource | null> {
     constructor(
-        public readonly Transform: GraphViewportTransform
-    ) {}
+        public readonly Transform: GraphViewportTransform,
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -192,23 +215,44 @@ export type GraphNodeActionKind =
 /**
  * Fired BEFORE a governance or custom action executes on a node in the inspector.
  */
-export class BeforeNodeActionEventArgs extends CancellableGraphEventArgs {
+export class BeforeNodeActionEventArgs<TSource = unknown> extends CancellableGraphEventArgs<TSource> {
     constructor(
         public readonly Node: GraphNode,
         public readonly Action: GraphNodeActionKind,
-        public readonly Payload?: Record<string, unknown>
+        public readonly Payload?: Record<string, unknown>,
+        source: TSource | null = null,
     ) {
-        super();
+        super(source);
     }
 }
 
 /**
  * Fired AFTER a governance or custom action is requested on a node in the inspector.
  */
-export class NodeActionEventArgs {
+export class NodeActionEventArgs<TSource = unknown> extends MJEventArgs<TSource | null> {
     constructor(
         public readonly Node: GraphNode,
         public readonly Action: GraphNodeActionKind,
-        public readonly Payload?: Record<string, unknown>
-    ) {}
+        public readonly Payload?: Record<string, unknown>,
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
+}
+
+// ────────────────────────────────────────────────────────────────────
+// 8. Category Filter Change Events
+// ────────────────────────────────────────────────────────────────────
+
+/**
+ * Fired BEFORE toggling the active category filter in the legend.
+ */
+export class BeforeCategoryFilterEventArgs<TSource = unknown> extends CancellableGraphEventArgs<TSource> {
+    constructor(
+        public readonly NextCategory: string | null,
+        public readonly CurrentCategory: string | null,
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
 }

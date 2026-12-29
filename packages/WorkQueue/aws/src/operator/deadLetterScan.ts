@@ -50,11 +50,15 @@ export async function ScanDeadLetters(
     return { Items: items, Match: null };
 }
 
-/** Makes scanned dead letters visible again (best effort; a stale receipt is ignored). */
+/** Makes scanned dead letters visible again (best effort; stale receipts and transient errors are ignored). */
 export async function RestoreVisibility(gateway: SqsGateway, queueUrl: string, items: ScannedDeadLetter[], exceptReceiptHandle?: string): Promise<void> {
     for (const item of items) {
         if (item.Raw.ReceiptHandle !== exceptReceiptHandle) {
-            await gateway.ChangeVisibility(queueUrl, item.Raw.ReceiptHandle, 0);
+            try {
+                await gateway.ChangeVisibility(queueUrl, item.Raw.ReceiptHandle, 0);
+            } catch {
+                // Best-effort restore: remaining items are still restored and un-restored items reappear when peek visibility expires.
+            }
         }
     }
 }
@@ -85,4 +89,20 @@ export function ToDeadLetterRecord(item: ScannedDeadLetter): DeadLetterRecord {
         PartitionKey: null,
         LastError: lastError ? `${lastError}; ${preview}` : preview,
     };
+}
+
+/**
+ * Drops later copies of a dead letter that a lost lease wrote twice (#5143): items sharing a
+ * {@link DEAD_LETTER_ATTRIBUTES.SourceMessageId} are listed once, keeping the first. Items without the attribute (written
+ * before it existed) are all kept.
+ */
+export function DistinctDeadLetters(items: ScannedDeadLetter[]): ScannedDeadLetter[] {
+    const seen = new Set<string>();
+    return items.filter((item) => {
+        const source = item.Raw.Attributes[DEAD_LETTER_ATTRIBUTES.SourceMessageId];
+        if (!source) return true;
+        if (seen.has(source)) return false;
+        seen.add(source);
+        return true;
+    });
 }

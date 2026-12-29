@@ -39,6 +39,13 @@ describe('ValidateLoopStep — the happy paths', () => {
         expect(ValidateLoopStep(step(), 0)).toEqual([]);
     });
 
+    it('recognizes multi-action and enqueue bodies without a single ActionID', () => {
+        const bounds = { collectionPath:'payload.cups', itemVariable:'cup' };
+        expect(ValidateLoopStep(step({ ActionID:undefined, Configuration:{ ...bounds, steps:[{ name:'ICF' }] } }), 0)).toEqual([]);
+        expect(ValidateLoopStep(step({ ActionID:undefined, LoopBodyType:null,
+            Configuration:{ ...bounds, enqueue:{ topic:'ICF' } } }), 0)).toEqual([]);
+    });
+
     it('accepts a well-formed While', () => {
         const s = step({
             StepType: 'While',
@@ -456,6 +463,35 @@ describe('ValidateFlowGraph — what the runtime refuses is refused here', () =>
         expect(errors).toContain('it asks no questions');
         expect(errors).toContain('decisions.unknown1');
         expect(errors).toContain('decisions.unknown2');
+    });
+
+    it('C-R4-1: accepts valid Custom flows and refuses Custom combined with object-configured ForEach(enqueue)', () => {
+        const validCustom: AgentSpec = {
+            Name: 'Custom Flow',
+            Steps: [
+                { Name: 'Compliance Gate', StepType: 'Custom', StartingStep: true, Configuration: { stepType: 'ApprovalGate' } },
+                { Name: 'Finish', StepType: 'Action', ActionID: 'act-1' },
+            ],
+            Paths: [path('Compliance Gate', 'Finish')],
+        };
+        expect(validate(validCustom)).toEqual([]);
+
+        const mixedObjectEnqueue: AgentSpec = {
+            Name: 'Mixed Custom + ForEach Enqueue Flow',
+            Steps: [
+                { Name: 'Compliance Gate', StepType: 'Custom', StartingStep: true, Configuration: { stepType: 'ApprovalGate' } },
+                {
+                    Name: 'Fan Out',
+                    StepType: 'ForEach',
+                    Configuration: { collectionPath: 'payload.items', enqueue: { agentName: 'Worker' } },
+                },
+            ],
+            Paths: [path('Compliance Gate', 'Fan Out')],
+        };
+        const errors = validate(mixedObjectEnqueue);
+        expect(errors).toHaveLength(1);
+        expect(errors[0]).toMatch(/^❌ \[UnsupportedStepType\]/);
+        expect(errors[0]).toContain('Fan Out');
     });
 });
 

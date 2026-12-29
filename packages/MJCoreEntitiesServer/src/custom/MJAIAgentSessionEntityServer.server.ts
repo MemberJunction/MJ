@@ -32,6 +32,10 @@ const OWNER_CLOSE_REASONS: ReadonlySet<string> = new Set(['Explicit', 'Error']);
 
 @RegisterClass(BaseEntity, 'MJ: AI Agent Sessions')
 export class MJAIAgentSessionEntityServer extends MJAIAgentSessionEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         const violations = [

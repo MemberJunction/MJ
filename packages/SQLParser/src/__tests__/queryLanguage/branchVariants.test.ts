@@ -36,6 +36,13 @@ describe('QueryTemplate.BranchVariants', () => {
         expect(BranchVariantValues(set, set.Variants[2])).toEqual({ a: SAMPLE, b: ABSENT });
     });
 
+    it('never leaves out a parameter passed straight to a composed query, which may require it', () => {
+        const sql = 'SELECT * FROM {{query:"A/One(X=D)"}} a WHERE 1=1 {% if D %}AND a.d = 1{% endif %} {% if b %}AND b = {{ b | sqlNumber }}{% endif %}';
+        const set = plan(sql);
+        expect(set.Variants.some(v => v.Overrides.D?.Kind === 'Absent')).toBe(false);
+        expect(set.Variants.map(v => v.Overrides.b)).toContainEqual(ABSENT);
+    });
+
     it('satisfies comparisons with the literals they compare with', () => {
         const set = plan("SELECT 1 {% if mode == 'big' %}A{% elif mode == 'small' %}B{% else %}C{% endif %} {% if n > 100 %}D{% endif %}");
         expect(set.Base).toEqual({ mode: literal('big'), n: literal(101) });

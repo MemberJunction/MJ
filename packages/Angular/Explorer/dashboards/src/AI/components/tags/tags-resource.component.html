@@ -1,5 +1,6 @@
 <mj-page-layout>
   <mj-page-header
+    data-mj-tour-anchor="kh.tags.header"
     Title="Tags"
     Icon="fa-solid fa-sitemap"
     Subtitle="Taxonomy management, health monitoring, and tag library">
@@ -19,6 +20,7 @@
   <div class="at-dashboard">
 
     <mj-left-nav
+      data-mj-tour-anchor="kh.tags.nav"
       MobileTitle="Sections"
       [Sections]="navSections"
       [ActiveId]="ActiveTab"
@@ -1374,5 +1376,18 @@
     }
 
   </div>
+  <app-kh-canon-delete-warning
+    [Provider]="Provider"
+    Mode="dialog"
+    ResourceTypeLabel="Content Source"
+    [Visible]="ShowCanonDeleteWarning"
+    [DocumentDisplayName]="PendingDeleteSourceCard?.Name || ''"
+    [PreloadedAffectedConcepts]="PendingDeleteAffectedConcepts"
+    [UnreadableAffectedConceptCount]="PendingDeleteUnreadableCount"
+    [PreloadedCheckError]="PendingDeleteCheckError"
+    (ProceedWithDelete)="ConfirmCanonWarningDelete()"
+    (CancelDelete)="CancelCanonWarningDelete()"
+    (OpenConceptRequested)="OnOpenCanonConcept($event)">
+  </app-kh-canon-delete-warning>
   </mj-page-body>
 </mj-page-layout>

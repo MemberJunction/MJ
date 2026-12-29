@@ -23,6 +23,10 @@ import { SummarizeDataState, ToBoundedJson } from './component-data-state';
 import { ComponentInstanceEngine, InstanceLimitError, type ComponentInstanceRecord } from './component-instance-engine';
 import { ParseInteractiveComponentConfig } from './interactive-component-config';
 import { ChannelFrameCapture } from '@memberjunction/ng-realtime-channels';
+import {
+    IsCollaborativeArtifactDescriptor,
+    IsComponentArtifactDescriptor,
+} from '../artifact-workspace/artifact-workspace-types';
 import { RealtimeInteractiveComponentSurfaceComponent } from './realtime-interactive-component-surface.component';
 import { RunViewComponentArtifactSource } from './run-view-component-artifact-source';
 import {
@@ -106,6 +110,31 @@ function readString(bag: JSONObject, key: string): string | undefined {
  * ### Lifetime
  * Open components are live-only: they are not persisted with the session and are not restored on resume.
  */
+/** Name of the canonical `MJ: Templates` record holding the `InteractiveComponents` channel instructions. */
+export const INTERACTIVE_COMPONENT_CHANNEL_INSTRUCTIONS_TEMPLATE_NAME =
+    'Realtime Channel - Interactive Components Instructions';
+
+/**
+ * Built-in fallback instructions matching
+ * `metadata/templates/templates/realtime-channel-interactive-component-instructions.template.md`
+ * byte-for-byte for offline initialization and unit tests.
+ */
+export const FALLBACK_INTERACTIVE_COMPONENT_CHANNEL_INSTRUCTIONS =
+    'Shows the user an interactive component (a dashboard, report, chart or form) built as an artifact, next to the conversation. ' +
+    'Open one with action "open" and an artifactId (its latest version) or an artifactVersionId. The result lists the actions THAT component supports ' +
+    'and the events it reports; use them as actions of this channel. Several components can be open: pass the instance id to say which, ' +
+    'otherwise the one the user is looking at is used. You can open components other agents built (they come back as artifacts). ' +
+    'You are told what the user is looking at and what they do in it; do not narrate routine changes.';
+
+/**
+ * Resolves `InteractiveComponentChannel` descriptor instructions, preferring a non-empty
+ * server-loaded template override and falling back to {@link FALLBACK_INTERACTIVE_COMPONENT_CHANNEL_INSTRUCTIONS}.
+ */
+export function ResolveInteractiveComponentChannelInstructions(override?: string | null): string {
+    const trimmed = override?.trim();
+    return trimmed && trimmed.length > 0 ? trimmed : FALLBACK_INTERACTIVE_COMPONENT_CHANNEL_INSTRUCTIONS;
+}
+
 @RegisterClass(BaseRealtimeChannelClient, INTERACTIVE_COMPONENT_CLIENT_PLUGIN_CLASS)
 export class InteractiveComponentChannel extends BaseRealtimeChannelClient<RealtimeInteractiveComponentSurfaceComponent> {
     /** The components that are open. */
@@ -122,6 +151,7 @@ export class InteractiveComponentChannel extends BaseRealtimeChannelClient<Realt
     private artifactSource: IComponentArtifactSource | null = null;
     private surface: RealtimeInteractiveComponentSurfaceComponent | null = null;
     private settleTimer: ReturnType<typeof setTimeout> | null = null;
+    private instructionsTemplateOverride: string | null = null;
 
     public get ChannelName(): string {
         return INTERACTIVE_COMPONENT_CHANNEL_KEY;
@@ -149,11 +179,40 @@ export class InteractiveComponentChannel extends BaseRealtimeChannelClient<Realt
     }
 
     /**
+     * Whether a verb addressed on this channel (optionally on a specific instance) is purely read-only.
+     * Standard inspection verbs (`get_data_state`, `validate`, `is_dirty`) return `true` so reading
+     * component state via `ContextTool` does not pop open the surface panel or spend auto-reveal.
+     */
+    public override IsReadOnlyVerb(verbName: string, instanceId?: string): boolean {
+        const wanted = verbName.trim().toLowerCase();
+        if (wanted === BUILTIN_VERBS.ShowVersion || wanted === BUILTIN_VERBS.Close) {
+            return false;
+        }
+        const resolved = this.resolveInstance(wanted, instanceId);
+        if (!('Success' in resolved)) {
+            const match = resolved.Contract.Verbs.find((derived) => derived.Verb.Name.toLowerCase() === wanted);
+            return match?.ReadsOnly === true;
+        }
+        const matching = this.Engine.Instances.flatMap((record) =>
+            record.Contract.Verbs.filter((derived) => derived.Verb.Name.toLowerCase() === wanted)
+        );
+        return matching.length > 0 && matching.every((derived) => derived.ReadsOnly === true);
+    }
+
+    /**
      * Replaces where artifacts are loaded from (a host with its own store, or a test). Without it the channel loads
      * through the session's provider and the signed-in user's access.
      */
     public SetArtifactSource(source: IComponentArtifactSource | null): void {
         this.artifactSource = source;
+    }
+
+    /**
+     * Applies a server-resolved `Realtime Channel - Interactive Components Instructions` template override.
+     * Passing `null` or whitespace restores {@link FALLBACK_INTERACTIVE_COMPONENT_CHANNEL_INSTRUCTIONS}.
+     */
+    public SetInstructionsTemplate(override: string | null): void {
+        this.instructionsTemplateOverride = override;
     }
 
     // ── Contract: descriptor ───────────────────────────────────────────────────
@@ -168,12 +227,7 @@ export class InteractiveComponentChannel extends BaseRealtimeChannelClient<Realt
             Version: REALTIME_CHANNEL_CONTRACT_VERSION,
             DisplayName: 'Interactive Components',
             OwningPackage: '@memberjunction/ng-conversations',
-            Instructions:
-                'Shows the user an interactive component (a dashboard, report, chart or form) built as an artifact, next to the conversation. ' +
-                'Open one with action "open" and an artifactId (its latest version) or an artifactVersionId. The result lists the actions THAT component supports ' +
-                'and the events it reports; use them as actions of this channel. Several components can be open: pass the instance id to say which, ' +
-                'otherwise the one the user is looking at is used. You can open components other agents built (they come back as artifacts). ' +
-                'You are told what the user is looking at and what they do in it; do not narrate routine changes.',
+            Instructions: ResolveInteractiveComponentChannelInstructions(this.instructionsTemplateOverride),
             Nouns: [
                 {
                     Name: 'components',
@@ -492,7 +546,8 @@ export class InteractiveComponentChannel extends BaseRealtimeChannelClient<Realt
         if (artifacts.some((a) => this.Engine.FindByArtifact(a.ArtifactID))) {
             return true;
         }
-        return artifacts.length > 0 && ParseInteractiveComponentConfig(config).Config.AutoOpenDelegatedComponents;
+        const candidateArtifacts = artifacts.filter((a) => this.isDelegatedArtifactCandidate(a));
+        return candidateArtifacts.length > 0 && ParseInteractiveComponentConfig(config).Config.AutoOpenDelegatedComponents;
     }
 
     /**
@@ -504,10 +559,25 @@ export class InteractiveComponentChannel extends BaseRealtimeChannelClient<Realt
             const open = this.Engine.FindByArtifact(artifact.ArtifactID);
             if (open) {
                 await this.takeNewerVersion(open, artifact);
-            } else if (this.Config.AutoOpenDelegatedComponents) {
+                continue;
+            }
+            if (!this.isDelegatedArtifactCandidate(artifact)) {
+                continue;
+            }
+            if (this.Config.AutoOpenDelegatedComponents) {
                 await this.autoOpen(artifact);
             }
         }
+    }
+
+    private isDelegatedArtifactCandidate(artifact: ParsedDelegationArtifact): boolean {
+        if (IsCollaborativeArtifactDescriptor(artifact.ArtifactTypeName, artifact.DriverClass)) {
+            return false;
+        }
+        return (
+            IsComponentArtifactDescriptor(artifact.ArtifactTypeName, artifact.DriverClass) ||
+            (!artifact.ArtifactTypeName?.trim() && !artifact.DriverClass?.trim())
+        );
     }
 
     /** Opens a delegated artifact; one that is not a component is ignored (expected), anything else is logged. */

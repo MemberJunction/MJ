@@ -162,6 +162,32 @@ describe('PlatformSQL', () => {
                 expect(RunQuerySQLFilterManager.Instance.executeFilter('sqlBoolean', true)).toBe('true');
                 expect(RunQuerySQLFilterManager.Instance.executeFilter('sqlBoolean', false)).toBe('false');
             });
+
+            it.each([
+                ['false', '0'], ['FALSE', '0'], ['0', '0'], [' 0 ', '0'], [0, '0'],
+                ['true', '1'], ['True', '1'], ['1', '1'], [1, '1'],
+            ])('should read %j as its boolean on SQL Server', (value, expected) => {
+                RunQuerySQLFilterManager.Instance.SetPlatform('sqlserver');
+                expect(RunQuerySQLFilterManager.Instance.executeFilter('sqlBoolean', value)).toBe(expected);
+            });
+
+            it('should read the text "false" as false on PostgreSQL', () => {
+                RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
+                expect(RunQuerySQLFilterManager.Instance.executeFilter('sqlBoolean', 'false')).toBe('false');
+            });
+
+            it.each(['yes', 'no', '2', 2, -1, 'f'])('should throw on %j rather than guess', (value) => {
+                RunQuerySQLFilterManager.Instance.SetPlatform('sqlserver');
+                expect(() => RunQuerySQLFilterManager.Instance.executeFilter('sqlBoolean', value)).toThrow(/Invalid boolean/);
+            });
+
+            it('should render a missing value as false', () => {
+                RunQuerySQLFilterManager.Instance.SetPlatform('sqlserver');
+                expect(RunQuerySQLFilterManager.Instance.executeFilter('sqlBoolean', undefined)).toBe('0');
+                expect(RunQuerySQLFilterManager.Instance.executeFilter('sqlBoolean', null)).toBe('0');
+                expect(RunQuerySQLFilterManager.Instance.executeFilter('sqlBoolean', '')).toBe('0');
+                expect(RunQuerySQLFilterManager.Instance.executeFilter('sqlBoolean', '  ')).toBe('0');
+            });
         });
 
         describe('sqlIdentifier filter', () => {

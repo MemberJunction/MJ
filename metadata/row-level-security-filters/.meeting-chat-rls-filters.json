@@ -1,0 +1,32 @@
+[
+  {
+    "fields": {
+      "Name": "UI: Meeting Chat Messages - Readable Rows",
+      "Description": "Allows reading MJ: Meeting Chat Messages only when the caller is the meeting host or a participant of the parent Meeting, and enforces strict DM isolation so Scope=DM messages are visible exclusively to SenderUserID or RecipientUserID.",
+      "FilterText": "(([MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = '{{UserID}}') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = '{{UserID}}')) AND ([Scope] = N'Everyone' OR ([Scope] = N'DM' AND ([SenderUserID] = '{{UserID}}' OR [RecipientUserID] = '{{UserID}}'))))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"((\\\"MeetingID\\\" IN (SELECT m.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Meeting\\\" m WHERE m.\\\"HostUserID\\\" = '{{UserID}}') OR \\\"MeetingID\\\" IN (SELECT mp.\\\"MeetingID\\\" FROM \\\"__mj\\\".\\\"MeetingParticipant\\\" mp WHERE mp.\\\"UserID\\\" = '{{UserID}}')) AND (\\\"Scope\\\" = 'Everyone' OR (\\\"Scope\\\" = 'DM' AND (\\\"SenderUserID\\\" = '{{UserID}}' OR \\\"RecipientUserID\\\" = '{{UserID}}'))))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "9aab6bfe-4d01-4341-a3fd-064229fb3877"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T00:54:58.861Z",
+      "checksum": "29987611587f8a17437b1cffb4e4bbf5a99679f16fdfb5d76a493e22b0b9e991"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Meeting Chat Messages - Sender Writable Rows",
+      "Description": "Restricts creating, updating, and deleting MJ: Meeting Chat Messages rows to SenderUserID = current user while verifying host or participant membership in the parent Meeting.",
+      "FilterText": "(([MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = '{{UserID}}') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = '{{UserID}}')) AND [SenderUserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"((\\\"MeetingID\\\" IN (SELECT m.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Meeting\\\" m WHERE m.\\\"HostUserID\\\" = '{{UserID}}') OR \\\"MeetingID\\\" IN (SELECT mp.\\\"MeetingID\\\" FROM \\\"__mj\\\".\\\"MeetingParticipant\\\" mp WHERE mp.\\\"UserID\\\" = '{{UserID}}')) AND \\\"SenderUserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "159f99e0-4078-4bb9-829d-6b6352993d80"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T00:54:58.880Z",
+      "checksum": "e722c266eee8db0300a8974cf5de23e29498f5219db4a2164c4559897b240b54"
+    }
+  }
+]

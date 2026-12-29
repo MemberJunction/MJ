@@ -6,6 +6,10 @@ How the Loop agent lays out each request so that provider prompt caches survive 
 
 **Ships with**: `@memberjunction/ai-agents`, `@memberjunction/ai`, `@memberjunction/ai-core-plus`, `@memberjunction/ai-prompts`, `@memberjunction/ai-anthropic` (PR #4508). Before-and-after numbers: [`packages/AI/Agents/docs/PROMPT_CACHE_PERFORMANCE_BRIEFING.md`](../packages/AI/Agents/docs/PROMPT_CACHE_PERFORMANCE_BRIEFING.md).
 
+**Canonical Guides:** [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) (see §5 *Prompt Prefix-Cache Discipline*) · [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) · [Agent End-User Guide](AGENT_END_USER_GUIDE.md) · [BaseAgent Rebase Map](BASE_AGENT_REBASE_MAP.md).
+
+> **Refactored Seam Locations:** Following the `BaseAgent` helper decomposition (`base-agent.ts` = 536 lines), prompt assembly and trailing runtime-state logic (`preparePromptParams`, `assembleOutgoingMessages`, `resolvePrefixPromptCache`) live in `BaseAgentPromptHelper` (`packages/AI/Agents/src/helpers/prompt/AgentPromptExecutionHelper.ts` and `AgentNativeToolsAndPrefixCacheHelper.ts`), and the action-failure circuit breaker lives in `BaseAgentActionsHelper` (`packages/AI/Agents/src/helpers/actions/AgentActionCircuitBreakerHelper.ts`). All historical `BaseAgent` method names remain preserved as `@deprecated` delegates throughout `v6.x` (see [BaseAgent Rebase Map](BASE_AGENT_REBASE_MAP.md)).
+
 ---
 
 ## 1. The problem
@@ -119,3 +123,17 @@ Known gaps: the thresholds are constants rather than metadata; a blocked call do
 - Adding a placeholder that changes per iteration? Add it to `constants.ts` so `IsVolatileChildPrompt` and the template markers see it.
 - Writing a child prompt? Referencing the date or payload is fine; `auto` placement relocates it. Prefer not to, since relocation costs ~3K uncached tokens per call.
 - Adding an action that fails per resource (one URL, one record)? Make the failure message not look like a credential error, or the breaker's fatal rule will lock the whole tool out. `IT39` AP6 shows the contract.
+
+---
+
+## Related Guides & Package References
+
+- [AI Usage and Cost Analytics Guide](AI_USAGE_AND_COST_ANALYTICS_GUIDE.md) — Measuring cache hit rates, token spend, and cost savings
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Structuring Loop agent prompts and sub-agents
+- [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) — Provider defaults, transport timeouts, and operational controls
+- [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) — Prompt helper seams and custom agent execution
+- [Agent Memory Guide](AGENT_MEMORY_GUIDE.md) — Dynamic memory injection and cache prefix placement
+- [Agent Skills & Plan Mode Guide](AGENT_SKILLS_AND_PLAN_MODE_GUIDE.md) — Skill prompt scoping and Plan Mode behavior
+- [`@memberjunction/ai-agents` README](../packages/AI/Agents/README.md) — Loop agent template and execution engine
+- [`@memberjunction/ai-prompts` README](../packages/AI/Prompts/README.md) — Prompt execution and caching integration
+- [`@memberjunction/ai-context-crush` README](../packages/AI/ContextCrush/README.md) — Context compression and token budgeting utilities

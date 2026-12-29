@@ -1,4 +1,5 @@
 import { CodeGenConnection, BaseViewExclusionsPermitted } from '../Database/codeGenDatabaseProvider';
+import { IsSchemaExcludedByConfig } from '../Database/exclude-tables';
 import { logError, logStatus, logWarning } from "./status_logging";
 import { configInfo, DbPlatform, MjCoreSchema } from "../Config/config";
 
@@ -54,6 +55,7 @@ type EntityFieldSequenceRow = {
     EntityID: string;
     Name: string;
     Sequence: number;
+    IsNameField?: boolean | number | null;
 };
 
 /** One column of a base view as the database catalog reports it. */
@@ -162,7 +164,7 @@ export class SystemIntegrityBase {
     protected static async CheckEntityFieldSequencesInternal(pool: CodeGenConnection, filter: string): Promise<IntegrityCheckResult> {
         try {
             const schema = MjCoreSchema();
-            const sSQL = `SELECT ${qi('ID')}, ${qi('Entity')}, ${qi('SchemaName')}, ${qi('BaseView')}, ${qi('EntityID')}, ${qi('Name')}, ${qi('Sequence')} FROM ${qi(schema)}.${qi('vwEntityFields')} ${filter} ORDER BY ${qi('Entity')}, ${qi('Sequence')}`;
+            const sSQL = `SELECT ${qi('ID')}, ${qi('Entity')}, ${qi('SchemaName')}, ${qi('BaseView')}, ${qi('EntityID')}, ${qi('Name')}, ${qi('Sequence')}, ${qi('IsNameField')} FROM ${qi(schema)}.${qi('vwEntityFields')} ${filter} ORDER BY ${qi('Entity')}, ${qi('Sequence')}`;
             const resultResult = await pool.query(sSQL);
             const result = (resultResult.recordset ?? []) as EntityFieldSequenceRow[];
             if (result.length === 0) {
@@ -188,6 +190,10 @@ export class SystemIntegrityBase {
             const messages: string[] = [];
             const warnings: string[] = [];
             for (const fields of byEntity.values()) {
+                const nameFieldWarning = SystemIntegrityBase.CheckSingleNameField(fields);
+                if (nameFieldWarning) {
+                    warnings.push(nameFieldWarning);
+                }
                 const entityMessage = SystemIntegrityBase.CheckSingleEntity(fields, catalog, excludedViewFields);
                 if (entityMessage) {
                     messages.push(entityMessage);
@@ -219,8 +225,7 @@ export class SystemIntegrityBase {
      */
     protected static IsSchemaInScope(schemaName: string | null | undefined): boolean {
         const target = String(schemaName ?? '').trim().toLowerCase();
-        const excluded = (configInfo.excludeSchemas ?? []).map(s => s.trim().toLowerCase());
-        if (excluded.includes(target)) {
+        if (IsSchemaExcludedByConfig(target, configInfo.excludeSchemas)) {
             return false;
         }
         const included = (configInfo.includeSchemas ?? []).map(s => s.trim().toLowerCase());
@@ -231,8 +236,10 @@ export class SystemIntegrityBase {
     }
 
     /**
-     * Reads the column order of every view and table in the given schemas from
-     * INFORMATION_SCHEMA.COLUMNS, which both SQL Server and PostgreSQL provide.
+     * Reads the column order of every view, materialized view, and table in the given schemas.
+     * On PostgreSQL queries `pg_catalog.pg_class` (`relkind IN ('r', 'p', 'v', 'm')`) +
+     * `pg_catalog.pg_attribute` because `INFORMATION_SCHEMA.COLUMNS` omits materialized views.
+     * On SQL Server queries `INFORMATION_SCHEMA.COLUMNS`.
      * @returns `schema.object` (lower case) → column names in ordinal order
      */
     protected static async LoadCatalogColumns(pool: CodeGenConnection, schemas: string[]): Promise<Map<string, string[]>> {
@@ -240,11 +247,20 @@ export class SystemIntegrityBase {
         if (schemas.length === 0) {
             return columns;
         }
-        const schemaList = schemas.map(s => `'${escapeLiteral(s)}'`).join(', ');
-        const sql = `SELECT TABLE_SCHEMA AS "TableSchema", TABLE_NAME AS "TableName", COLUMN_NAME AS "ColumnName", ORDINAL_POSITION AS "Ordinal"
-                     FROM INFORMATION_SCHEMA.COLUMNS
-                     WHERE TABLE_SCHEMA IN (${schemaList})
-                     ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION`;
+        const sql = DbPlatform() === 'postgresql'
+            ? `SELECT n.nspname AS "TableSchema", c.relname AS "TableName", a.attname AS "ColumnName", a.attnum AS "Ordinal"
+               FROM pg_catalog.pg_class c
+               INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+               INNER JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+               WHERE LOWER(n.nspname) IN (${schemas.map(s => `LOWER('${escapeLiteral(s)}')`).join(', ')})
+                 AND c.relkind IN ('r', 'p', 'v', 'm')
+                 AND a.attnum > 0
+                 AND NOT a.attisdropped
+               ORDER BY n.nspname, c.relname, a.attnum`
+            : `SELECT TABLE_SCHEMA AS "TableSchema", TABLE_NAME AS "TableName", COLUMN_NAME AS "ColumnName", ORDINAL_POSITION AS "Ordinal"
+               FROM INFORMATION_SCHEMA.COLUMNS
+               WHERE TABLE_SCHEMA IN (${schemas.map(s => `'${escapeLiteral(s)}'`).join(', ')})
+               ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION`;
         const rows = ((await pool.query(sql)).recordset ?? []) as CatalogColumnRow[];
         const ordered = [...rows].sort((a, b) => Number(a.Ordinal) - Number(b.Ordinal));
         for (const row of ordered) {
@@ -377,6 +393,22 @@ export class SystemIntegrityBase {
         const extra = columns.slice(comparable.length);
         return `Entity ${fields[0].Entity} has ${extra.length} base view column(s) in ${qi(schemaName)}.${qi(baseView)} with no entity field: ${extra.join(', ')}. ` +
             `Creates and updates on this entity fail until the fields exist (run CodeGen against the schema) or the columns leave the view.`;
+    }
+
+    /**
+     * An entity has at most one name field (#6554). Every related-entity name column joins to the
+     * name field, so with two flagged the join target depends on which one a reader picks. CodeGen's
+     * name-field pass repairs an auto-flagged second field on its next analysis run; two PINNED
+     * fields (`AutoUpdateIsNameField = 0`) need a person to unpin one.
+     * @returns an empty string when the entity has zero or one name field, otherwise the warning text
+     */
+    protected static CheckSingleNameField(fields: EntityFieldSequenceRow[]): string {
+        const flagged = fields.filter(f => f.IsNameField === true || f.IsNameField === 1);
+        if (flagged.length <= 1) {
+            return '';
+        }
+        return `Entity ${fields[0].Entity} has ${flagged.length} name fields (IsNameField = 1): ${flagged.map(f => f.Name).join(', ')}. ` +
+            `Related-entity name columns join to only one of them; clear the extra flag (and AutoUpdateIsNameField = 0 on the one to keep).`;
     }
 
     /**

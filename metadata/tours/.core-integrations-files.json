@@ -1,0 +1,360 @@
+[
+  {
+    "fields": {
+      "Name": "External Integrations & Field Mapping",
+      "TourKey": "core.integrations",
+      "Description": "Walk through managing external system connections, mapping source objects and fields to MemberJunction entities, and monitoring sync schedules and run activity.",
+      "ApplicationID": "@lookup:MJ: Applications.Name=Integrations",
+      "RunInAuthenticatedHosts": true,
+      "Status": "Draft",
+      "EstimatedMinutes": 3,
+      "Priority": 75,
+      "DefaultGuideMode": "Visual",
+      "AllowAgentActions": false,
+      "Goal": {
+        "Type": "Navigation",
+        "AppName": "Integrations",
+        "Description": "User learns how Integrations manage connections, entity/field mappings, schedules, and run activity."
+      },
+      "StartLocation": {
+        "Application": "Integrations",
+        "NavItem": "IntegrationOverview"
+      }
+    },
+    "primaryKey": {
+      "ID": "C6F5F335-B62F-46A5-89A6-E7CCB3F9A273"
+    },
+    "relatedEntities": {
+      "MJ: Tour Steps": [
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "integrations-welcome",
+            "Sequence": 1,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Modal",
+            "Title": "Connect External Systems",
+            "Body": "The **Integrations** app brings together external connections, entity and field mappings, sync schedules, and run-by-run diagnostics.",
+            "Configuration": {
+              "Variant": "welcome",
+              "PrimaryButtonText": "Explore Integrations",
+              "ShowProgress": true
+            },
+            "Placement": "Center",
+            "Mode": "Show",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "6557B3DF-FAA1-491A-8DFB-44C1270CBA0C"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.143Z",
+            "checksum": "fd40c44373647de3f9f474a8b6583252b66ea68709dc6e81f31604069ce1d0cf"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "integrations-connections",
+            "Sequence": 2,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
+            "Title": "Connections & Entity Field Mapping",
+            "Body": "Open **Integrations** to add or test external system connections, run incremental or full pulls, and open the **Mapping Workspace** to map source objects to existing or new MJ entities field by field.",
+            "Configuration": {
+              "ShowProgress": true
+            },
+            "Anchor": {
+              "Strategy": "NavItem",
+              "NavItemKey": "IntegrationConnections"
+            },
+            "Prepare": {
+              "ApplicationName": "Integrations"
+            },
+            "Placement": "Bottom",
+            "Mode": "Guide",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "EFADCA40-8FCA-4222-9C90-F6A036C39AF9"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.161Z",
+            "checksum": "d58ae5b6e7d9d099079924fad67f954cbed45bc078436579a0d10fd2e73a2bcc"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "integrations-schedules",
+            "Sequence": 3,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
+            "Title": "Scheduled Syncs & Activity Monitoring",
+            "Body": "Review upcoming 24-hour sync windows in **Schedules** and inspect per-entity record counts, sync watermarks, and API logs in **Activity**.",
+            "Configuration": {
+              "ShowProgress": true
+            },
+            "Anchor": {
+              "Strategy": "NavItem",
+              "NavItemKey": "IntegrationSchedules"
+            },
+            "Placement": "Bottom",
+            "Mode": "Guide",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "993E83FD-569D-41C2-942B-3130F48105CC"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.183Z",
+            "checksum": "7ee0078ac8fe73ab3c04ff73c21489cfbb19f732aa9d06a0e4e07c8f2ac0d2a7"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "integrations-summary",
+            "Sequence": 4,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Modal",
+            "Title": "Monitor Pipeline Health",
+            "Body": "Use **Overview** anytime to check pipeline throughput, active runs, and success rates across every connected system.",
+            "Configuration": {
+              "Variant": "summary",
+              "PrimaryButtonText": "Finish",
+              "ShowProgress": true
+            },
+            "Placement": "Center",
+            "Mode": "Show",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "7394403F-F077-40DB-BB0F-0F9A05EE2ED6"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.201Z",
+            "checksum": "5e6709174bed304b60686743c53a8afe7a7db0595d6fad6430ac2361c5dc17f7"
+          }
+        }
+      ],
+      "MJ: Tour Triggers": [
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "TriggerType": "FirstVisit",
+            "Configuration": {
+              "Application": "Integrations"
+            },
+            "Delivery": "Offer",
+            "CooldownDays": 30,
+            "Priority": 75,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "173DD20E-C2AE-43C4-87A0-0B430591E8DA"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.209Z",
+            "checksum": "2c0fb1f2abb0a7fe544acde1e4b7ac799e8d0336a14439ac258f24d400c9a6b4"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:19.115Z",
+      "checksum": "43e495abc88abfa035086b52ef59968e89b18f6181f5f49e83172a6bdb95cf33"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Cloud File Browser & Artifact Library",
+      "TourKey": "core.files-library",
+      "Description": "Learn how to browse connected MJ: Files storage providers, preview files from the Omnibar, and organize artifacts inside Library collections.",
+      "ApplicationID": "@lookup:MJ: Applications.Name=File Browser",
+      "RunInAuthenticatedHosts": true,
+      "Status": "Draft",
+      "EstimatedMinutes": 2,
+      "Priority": 75,
+      "DefaultGuideMode": "Visual",
+      "AllowAgentActions": false,
+      "Goal": {
+        "Type": "Navigation",
+        "AppName": "File Browser",
+        "Description": "User learns how MJ: Files storage providers, Omnibar file previews, and Library collections work together."
+      },
+      "StartLocation": {
+        "Application": "File Browser",
+        "NavItem": "FileBrowserResource"
+      }
+    },
+    "primaryKey": {
+      "ID": "CF1A0C15-60DB-4DFF-A51C-9A73EC0BC3C8"
+    },
+    "relatedEntities": {
+      "MJ: Tour Steps": [
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "files-welcome",
+            "Sequence": 1,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Modal",
+            "Title": "Unified Files & Artifact Library",
+            "Body": "Browse files across connected **MJ: Files** storage accounts, preview items anywhere with the Omnibar, and curate shared collections in **Library**.",
+            "Configuration": {
+              "Variant": "welcome",
+              "PrimaryButtonText": "Explore Files & Library",
+              "ShowProgress": true
+            },
+            "Placement": "Center",
+            "Mode": "Show",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "9827439A-6DF5-4750-A0E1-907FFA23C106"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.227Z",
+            "checksum": "d5234b8105e28520ae9d03dda815b64f25258e903e730df350801a8b901f41ab"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "files-providers-omnibar",
+            "Sequence": 2,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
+            "Title": "Search Storage Providers & Omnibar Previews",
+            "Body": "Select any **MJ: Files** storage account on the left to browse folders, upload files via drag-and-drop, or toggle **All Accounts** search. You can also search and preview indexed files directly from the **Omnibar**.",
+            "Configuration": {
+              "ShowProgress": true
+            },
+            "Anchor": {
+              "Strategy": "Registered",
+              "Key": "core.shell.omnibar"
+            },
+            "Prepare": {
+              "ApplicationName": "File Browser"
+            },
+            "Placement": "Bottom",
+            "Mode": "Guide",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "89CBFE9B-AB88-43C5-8D60-F3F8DBEB9372"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.246Z",
+            "checksum": "40e176449f492da7542332a43c66d332bb9088e6eeca8d200def0836a68c7a96"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "files-library-collections",
+            "Sequence": 3,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
+            "Title": "Organize Artifacts in Library Collections",
+            "Body": "Switch to the **Library** app anytime to organize documents, spreadsheets, presentations, and connected cloud drives into shareable **Collections** with version history.",
+            "Configuration": {
+              "ShowProgress": true
+            },
+            "Anchor": {
+              "Strategy": "Registered",
+              "Key": "core.shell.app-switcher"
+            },
+            "Placement": "Bottom",
+            "Mode": "Guide",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "08237171-2050-4F83-BC08-F8D3B1E88277"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.263Z",
+            "checksum": "0b94efbda7e6bbf33518b1aa473ea10ea75d78394cec953b7374695747ab70e5"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "files-summary",
+            "Sequence": 4,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Modal",
+            "Title": "Ready to Manage Files & Artifacts",
+            "Body": "Combine File Browser for direct storage provider operations with Library collections for collaborative documents and artifacts.",
+            "Configuration": {
+              "Variant": "summary",
+              "PrimaryButtonText": "Finish",
+              "ShowProgress": true
+            },
+            "Placement": "Center",
+            "Mode": "Show",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "C51BB8F7-3D8B-4BBC-B85A-3F6FD5269E90"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.278Z",
+            "checksum": "d6e2ef675486caf439560b940728bd9f65858eb9b0f5f7ea52e3697022fb4d1b"
+          }
+        }
+      ],
+      "MJ: Tour Triggers": [
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "TriggerType": "FirstVisit",
+            "Configuration": {
+              "Application": "File Browser"
+            },
+            "Delivery": "Offer",
+            "CooldownDays": 30,
+            "Priority": 75,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "60D6E4B1-3F0A-40A4-8885-7E571A7CC334"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.284Z",
+            "checksum": "4286230084a4c9e981dd2ae071c3fba184e9c5d9bf33c2563d2802836bdb2950"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:19.128Z",
+      "checksum": "1e25478992cad048b7d7d3af970b6d666f03ceef5867ea4a6e0ce18fe0a8f9b5"
+    }
+  }
+]

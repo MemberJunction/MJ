@@ -162,3 +162,22 @@ describe('SuggestCleanerKey', () => {
         expect(SuggestCleanerKey(undefined)).toBe('PlainText');
     });
 });
+
+describe('HtmlContentCleaner HeadingsAsMarkdown', () => {
+    const doc = '<html><body><h1>Annual <em>Report</em></h1><p>Intro.</p><h2>Members</h2><p>Grew.</p></body></html>';
+
+    it('renders headings as Markdown lines when asked, so structure survives cleaning', () => {
+        const result = html.Clean({ Content: doc, Options: { HeadingsAsMarkdown: true } });
+        expect(result.Content).toBe('# Annual Report\n\nIntro.\n\n## Members\n\nGrew.');
+    });
+
+    it('keeps headings as plain text by default', () => {
+        const result = html.Clean({ Content: doc });
+        expect(result.Content).toBe('Annual Report\n\nIntro.\n\nMembers\n\nGrew.');
+    });
+
+    it('escapes markup inside a heading instead of parsing it', () => {
+        const result = html.Clean({ Content: '<h3>a &lt;b&gt; c</h3>', Options: { HeadingsAsMarkdown: true } });
+        expect(result.Content).toBe('### a <b> c');
+    });
+});

@@ -1,5 +1,6 @@
 import { Directive, HostBinding, Input } from '@angular/core';
 import { BaseEntity, ValidationResult, type FormInclusion, type FormWhenEmpty } from '@memberjunction/core';
+import { StampClassName } from '@memberjunction/global';
 import { BaseFormComponent } from '../base-form-component';
 import { FormContext } from '../types/form-types';
 import { FormToolbarItemConfig, FormToolbarItemKey } from '../types/form-toolbar-item';
@@ -13,18 +14,22 @@ import { ReplacedSectionKeys } from './form-contribution';
  * Slot positions inside the form, top to bottom:
  *
  *   ┌─ <mj-record-form-container>
- *   │     [top-area slot]            ← CodeGen-emitted; rare (entities with top-area section)
- *   │     [before-fields slot]       ← CodeGen-emitted; banners / warnings above field panels
- *   │     <connection details>
- *   │     <other generated field panels>
- *   │     [after-fields slot]        ← CodeGen-emitted; typed config knobs, secondary settings — most common slot
- *   │     <content items grid>
- *   │     <other related-entity grids>
- *   │     [after-related slot]       ← CodeGen-emitted; bottom-of-form addenda
- *   │     [after-everything slot]    ← Container-emitted; ALWAYS present (fallback target)
+ *   │     [header slot]              ← Container-emitted; persistent across rail switches above .mj-forms-layout-row
+ *   │     ┌─ .mj-forms-layout-row
+ *   │     │  [top-area slot]         ← CodeGen-emitted; rare (entities with top-area section)
+ *   │     │  [before-fields slot]    ← CodeGen-emitted; banners / warnings above field panels
+ *   │     │  <connection details>
+ *   │     │  <other generated field panels>
+ *   │     │  [after-fields slot]     ← CodeGen-emitted; typed config knobs, secondary settings — most common slot
+ *   │     │  <content items grid>
+ *   │     │  <other related-entity grids>
+ *   │     │  [after-related slot]    ← CodeGen-emitted; bottom-of-form addenda
+ *   │     │  [after-everything slot] ← Container-emitted; ALWAYS present (fallback target)
+ *   │     └─
  *   └─ </mj-record-form-container>
  *
- * Pick the slot that matches the panel's role. `after-fields` is the default
+ * Pick the slot that matches the panel's role. `header` renders persistently above
+ * the left-nav rail and body row (never as a rail tab). `after-fields` is the default
  * for most "additional settings" panels — it sits in the field column, before
  * the related-entity grids.
  *
@@ -36,6 +41,7 @@ import { ReplacedSectionKeys } from './form-contribution';
  * bottom of the form; post-regen forms show them in the preferred position.
  */
 export type FormPanelSlot =
+    | 'header'
     | 'top-area'
     | 'before-fields'
     | 'after-fields'
@@ -115,6 +121,14 @@ export interface FormPanelRegistrationMetadata extends Record<string, unknown> {
      * L3 `MJ: Form Chrome Rules` still wins. `chromeGroup` still merges.
      */
     inclusion?: FormInclusion;
+    /**
+     * Which record state this contribution applies to. `'saved'` — only once the record exists
+     * (a panel keyed by the parent's ID has nothing to show on a new record). `'new'` — only
+     * while the record is unsaved. `'always'` (or absent) — both. A contribution that does not
+     * apply is dropped before the rail is worked out and is not mounted, so a new record shows
+     * no rail item for it. The form re-resolves when the record is first saved.
+     */
+    visibleWhen?: FormVisibleWhen;
 
     /**
      * `'bare'` = a hero strip that draws no collapsible chrome and is never a rail item.
@@ -166,7 +180,16 @@ export interface FormPanelRegistrationMetadata extends Record<string, unknown> {
      * count after it mounts via `FormComponent.SetSectionRowCount(key, n)`.
      */
     count?: FormContributionCountSpec | false;
+    /**
+     * Whether this form contribution may be embedded inside a Grid Master-Detail row.
+     * Defaults to `true`. Panels tightly coupled to a custom `*Extended` host form class
+     * should set `detailEligible: false` so they are excluded from detail-row pickers.
+     */
+    detailEligible?: boolean;
 }
+
+/** Record state a contribution applies to. See {@link FormPanelRegistrationMetadata.visibleWhen}. */
+export type FormVisibleWhen = 'always' | 'saved' | 'new';
 
 /** The related rows a contribution's badge / empty check counts. */
 export interface FormContributionCountSpec {
@@ -383,3 +406,7 @@ export abstract class BaseFormPanel<TRecord extends BaseEntity = BaseEntity> {
         this.FormComponent?.SetToolbarItemOrder(key, order);
     }
 }
+
+// The on-demand forms bundle is found by this class's name. A minified build shortens the runtime
+// name, so record the real one (see CORE_FORMS_WILDCARD_BASE_CLASSES in ng-explorer-modules).
+StampClassName(BaseFormPanel, 'BaseFormPanel');

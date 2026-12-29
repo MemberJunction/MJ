@@ -1,4 +1,4 @@
-import { BaseEngine, BaseEngineRegistry, BaseEnginePropertyConfig, BaseEntity, IMetadataProvider, UserInfo } from "@memberjunction/core";
+import { BaseEngine, BaseEngineRegistry, BaseEnginePropertyConfig, BaseEntity, HasVectorStore, IMetadataProvider, PickPreferredEntityDocument, UserInfo } from "@memberjunction/core";
 import { NormalizeUUID, UUIDsEqual } from "@memberjunction/global";
 import {
     MJEntityDocumentEntity,
@@ -165,6 +165,15 @@ export class KnowledgeHubMetadataEngine extends BaseEngine<KnowledgeHubMetadataE
     }
 
     /**
+     * The active entity documents whose vectors can be read through the document (see
+     * {@link HasVectorStore}). Use this, not {@link GetActiveEntityDocuments}, for anything that
+     * queries, clusters or compares vectors; the other is for uses that need only the template.
+     */
+    public GetVectorBackedEntityDocuments(): MJEntityDocumentEntity[] {
+        return this.GetActiveEntityDocuments().filter(HasVectorStore);
+    }
+
+    /**
      * Returns a cached `NormalizeUUID(ID) → row` index for one of the engine's cached arrays,
      * building it on first use. The whole index cache is cleared on any {@link DataChange$}
      * emission, so a returned index is always consistent with the current cache contents.
@@ -225,6 +234,14 @@ export class KnowledgeHubMetadataEngine extends BaseEngine<KnowledgeHubMetadataE
         if (!entityName) return [];
         const lower = entityName.trim().toLowerCase();
         return this._entityDocuments.filter(d => d.Entity?.trim().toLowerCase() === lower);
+    }
+
+    /**
+     * The active document to use for an entity when the user names none, chosen by
+     * {@link PickPreferredEntityDocument}; null when the entity has no active document.
+     */
+    public GetPreferredEntityDocument(entityName: string): MJEntityDocumentEntity | null {
+        return PickPreferredEntityDocument(this.GetEntityDocumentsForEntity(entityName).filter(d => d.Status === 'Active'));
     }
 
     /** Find a vector index by ID (case-insensitive UUID comparison). Proxies the `AIEngineBase` cache — see {@link VectorIndexes}. */

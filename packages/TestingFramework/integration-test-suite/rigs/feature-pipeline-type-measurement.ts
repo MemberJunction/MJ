@@ -61,8 +61,8 @@
  * Bind it to one chat model, with `ResponseFormat` JSON.
  *
  * MODELS. The rig does not pin a model: each arm's prompt bindings choose, as in production, so a
- * model with no API key is skipped and a failing one fails over. `Default Decision` binds Jev first and
- * LLM Decision second, so without an OpenRouter key (or after a failover) "Decision" is LLM Decision.
+ * model with no API key is skipped and a failing one fails over. `Default Decision` binds Gemini Decision 2,
+ * then Jev, then LLM Decision, so which one is "Decision" depends on the keys present (and on failover).
  * Each answer's model is read from its prompt run (`Model`), recorded per record in `report.json`, and
  * checked against the model the arm is meant to measure: `--llm-model` / `--decision-model`, or else
  * the prompt's first-choice binding. Any other model is a warning at the top of both reports; with

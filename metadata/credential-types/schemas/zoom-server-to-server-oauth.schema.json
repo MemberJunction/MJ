@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "accountId": {
+      "type": "string",
+      "title": "Account ID",
+      "description": "Zoom Account ID for Server-to-Server OAuth",
+      "isSecret": false,
+      "order": 0
+    },
+    "clientId": {
+      "type": "string",
+      "title": "Client ID",
+      "description": "Zoom Server-to-Server OAuth Client ID",
+      "isSecret": false,
+      "order": 1
+    },
+    "clientSecret": {
+      "type": "string",
+      "title": "Client Secret",
+      "description": "Zoom Server-to-Server OAuth Client Secret",
+      "isSecret": true,
+      "order": 2
+    },
+    "webhookSecretToken": {
+      "type": "string",
+      "title": "Webhook Secret Token",
+      "description": "Optional Zoom Event Notification secret token used to verify recording.transcript_completed webhook signatures",
+      "isSecret": true,
+      "order": 3
+    }
+  },
+  "required": ["accountId", "clientId", "clientSecret"]
+}

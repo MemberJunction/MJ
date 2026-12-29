@@ -330,5 +330,102 @@ describe('ListOperations', () => {
       expect(result.Success).toBe(false);
       expect(result.ResultCode).toBe('STALE_DELTA');
     });
+
+    describe('Additive refresh of a target with members the source dropped', () => {
+      // Target {b, x}; source {a, b}. Additive adds a and keeps x, which the delta does not list.
+      function additiveOps(targetAtApply: string[]) {
+        const listCalls = { current: 0 };
+        const ops = makeOps(async (src) => {
+          if (src.kind === 'view') return set('Contacts', ['a', 'b']);
+          listCalls.current++;
+          return set('Contacts', listCalls.current === 1 ? ['b', 'x'] : targetAtApply);
+        });
+        const apply = vi
+          .spyOn(ops as unknown as { applyDeltaMutations: (d: ListDelta) => Promise<ApplyResult> }, 'applyDeltaMutations')
+          .mockResolvedValue({ Success: true, ResultCode: 'SUCCESS', Message: 'ok', Counts: { Added: 1, Removed: 0, Failed: 0 } });
+        return { ops, apply };
+      }
+      const preview = (ops: ListOperations) =>
+        ops.ComputeDelta({ kind: 'list', listId: 'list-1' }, { kind: 'view', viewId: 'v1' }, 'Additive');
+
+      it('counts the kept member in TargetTotal', async () => {
+        const { ops } = additiveOps(['b', 'x']);
+        const delta = await preview(ops);
+        expect(delta.Counts).toMatchObject({ Add: 1, Remove: 0, Unchanged: 1, TargetTotal: 2 });
+      });
+
+      it('applies when the target is unchanged (was STALE_DELTA)', async () => {
+        const { ops, apply } = additiveOps(['b', 'x']);
+        const delta = await preview(ops);
+        const result = await ops.ApplyDelta(delta, { ConfirmDrops: false, DeltaToken: delta.DeltaToken });
+        expect(result.ResultCode).toBe('SUCCESS');
+        expect(apply).toHaveBeenCalledOnce();
+      });
+
+      it('still returns STALE_DELTA when the target gained a member after the preview', async () => {
+        const { ops, apply } = additiveOps(['b', 'x', 'z']);
+        const delta = await preview(ops);
+        const result = await ops.ApplyDelta(delta, { ConfirmDrops: false, DeltaToken: delta.DeltaToken });
+        expect(result.ResultCode).toBe('STALE_DELTA');
+        expect(apply).not.toHaveBeenCalled();
+      });
+
+      it('still returns STALE_DELTA when a listed member left the target after the preview', async () => {
+        const { ops, apply } = additiveOps(['x', 'z']);
+        const delta = await preview(ops);
+        const result = await ops.ApplyDelta(delta, { ConfirmDrops: false, DeltaToken: delta.DeltaToken });
+        expect(result.ResultCode).toBe('STALE_DELTA');
+        expect(apply).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('case-insensitive UUID matching across SQL Server / PostgreSQL / client casing', () => {
+      const r1Mixed = '11111111-AAAA-BBBB-CCCC-111111111111';
+      const r2Mixed = '22222222-AAAA-BBBB-CCCC-222222222222';
+      const r2MixedLower = r2Mixed.toLowerCase();
+      const r3Mixed = '33333333-AAAA-BBBB-CCCC-333333333333';
+
+      it('ComputeSetOp matches union, intersection, and difference across mixed-case UUIDs', async () => {
+        const ops = makeOps(async (src) => {
+          if (src.kind === 'list' && src.listId === 'list-a') return set('Contacts', [r1Mixed, r2Mixed]);
+          return set('Contacts', [r2MixedLower, r3Mixed]);
+        });
+
+        const union = await ops.ComputeSetOp('union', [
+          { kind: 'list', listId: 'list-a' },
+          { kind: 'list', listId: 'list-b' },
+        ]);
+        expect(union.ToAdd).toEqual([r1Mixed, r2Mixed, r3Mixed]);
+
+        const inter = await ops.ComputeSetOp('intersection', [
+          { kind: 'list', listId: 'list-a' },
+          { kind: 'list', listId: 'list-b' },
+        ]);
+        expect(inter.ToAdd).toEqual([r2Mixed]);
+
+        const diff = await ops.ComputeSetOp('difference', [
+          { kind: 'list', listId: 'list-a' },
+          { kind: 'list', listId: 'list-b' },
+        ]);
+        expect(diff.ToAdd).toEqual([r1Mixed]);
+      });
+
+      it('ComputeDelta treats mixed-case UUIDs as unchanged rather than add+remove', async () => {
+        const ops = makeOps(async (src) =>
+          src.kind === 'view'
+            ? set('Contacts', [r1Mixed, r2Mixed])
+            : set('Contacts', [r2MixedLower, r3Mixed]),
+        );
+
+        const delta = await ops.ComputeDelta(
+          { kind: 'list', listId: 'list-1' },
+          { kind: 'view', viewId: 'v1' },
+          'Sync',
+        );
+        expect(delta.ToAdd).toEqual([r1Mixed]);
+        expect(delta.Unchanged).toEqual([r2MixedLower]);
+        expect(delta.ToRemove).toEqual([r3Mixed]);
+      });
+    });
   });
 });

@@ -23,14 +23,18 @@ vi.mock('@memberjunction/core', () => ({
 vi.mock('@memberjunction/core-entities', () => ({
     MJEntityDocumentEntity: class {},
 }));
-vi.mock('@memberjunction/aiengine', () => ({
-    AIEngine: {
-        Instance: {
-            Config: vi.fn().mockResolvedValue(undefined),
-            get Prompts() { return engineState.Prompts; },
+vi.mock('@memberjunction/aiengine', async () => {
+    const { ShippedDuplicateCalibrations, CalibrationEngineMethods } = await import('./helpers/decisionCalibration');
+    return {
+        AIEngine: {
+            Instance: {
+                Config: vi.fn().mockResolvedValue(undefined),
+                get Prompts() { return engineState.Prompts; },
+                ...CalibrationEngineMethods(ShippedDuplicateCalibrations),
+            },
         },
-    },
-}));
+    };
+});
 vi.mock('@memberjunction/ai-prompts', () => ({
     AIDecisionRunner: class { ExecuteDecision = mockExecuteDecision; },
     AIDecisionParams: class { Questions = {}; },
@@ -65,7 +69,7 @@ import { AnsweredBy, RawFor } from './helpers/decisionCalibration';
 /** The decision stage's survival threshold, on calibrated probabilities. */
 const PRE_FILTER = DecisionReasoningProvider.PRE_FILTER_UNCERTAIN_ABOVE;
 
-const DECISION_PROMPT = { ID: 'prompt-decision', Name: 'Default Decision' };
+const DECISION_PROMPT = { ID: 'prompt-decision', Name: 'Calibrated Decision' };
 const REASONING_PROMPT = { ID: 'prompt-reasoning', Name: 'Duplicate Resolution' };
 const CONTEXT: DuplicateReasoningContext = { ContextUser: { ID: 'user-1' } as UserInfo };
 

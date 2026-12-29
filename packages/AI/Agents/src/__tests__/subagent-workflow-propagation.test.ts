@@ -4,15 +4,15 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { BaseAgent } from "../base-agent";
+import { BaseAgent } from "../base-agent.js";
 import type {
     ExecuteAgentParams,
+    MJAIAgentEntityExtended,
     AgentSubAgentRequest,
     ExecuteAgentResult,
     BaseAgentNextStep,
 } from "@memberjunction/ai-core-plus";
 import type {
-    MJAIAgentEntityExtended,
     MJAIAgentRunEntityExtended,
     MJAIAgentRunStepEntityExtended,
     MJAIAgentRelationshipEntity,
@@ -39,6 +39,9 @@ vi.mock("@memberjunction/aiengine", () => ({
         get Instance() {
             return {
                 Agents: mockAgentsList,
+                GetConfigurationChain: () => [{ DefaultRedactionModeID: null }, { DefaultRedactionModeID: "ancestor-mode" }],
+                GetEffectiveAgentPrompts: (id: string) => id === "linked" ? [{ PromptID: "prompt" }] : [],
+                Prompts: [{ ID: "prompt", RedactionModeID: "prompt-mode" }],
                 AgentRelationships: [],
                 AgentActions: [],
                 GetSubAgents: () => [],
@@ -97,6 +100,10 @@ interface TestSubAgentInternals {
 }
 
 class TestableSubAgentOrchestrator extends BaseAgent {
+    public SetParentRun(): void {
+        this._agentRun = { ID: "parent-run" } as MJAIAgentRunEntityExtended;
+    }
+
     public async invokeExecuteSubAgent(
         params: ExecuteAgentParams,
         subAgentRequest: AgentSubAgentRequest,
@@ -118,6 +125,52 @@ describe("BaseAgent sub-agent conversationDetailId and durable workflow Paused p
             success: true,
             agentRun: { ID: "child-run-id", Status: "Completed" },
             payload: {},
+        });
+    });
+
+    describe("PII policy and vault propagation", () => {
+        async function delegate(parent: Partial<ExecuteAgentParams>, childMode?: string): Promise<ExecuteAgentParams> {
+            const caller = new TestableSubAgentOrchestrator();
+            caller.SetParentRun();
+            await caller.invokeExecuteSubAgent(
+                { agent: { ID: "parent" } as MJAIAgentEntityExtended, conversationMessages: [], ...parent },
+                { name: "Child", message: "Assist" },
+                { ID: "child", Name: "Child", RedactionModeID: childMode } as MJAIAgentEntityExtended,
+                { ID: "step" } as MJAIAgentRunStepEntityExtended
+            );
+            return mockRunAgent.mock.calls[0][0];
+        }
+
+        it.each(["Off", "Pseudonymize", "BlockOnDetect", "Redact"] as const)("keeps explicit %s and shares the vault without granting conversation access", async piiPolicy => {
+            const child = await delegate({ piiPolicy, conversationId: "conversation",
+                agent: { ID: "linked", RedactionModeID: "parent-mode" } as MJAIAgentEntityExtended });
+            expect(child.piiPolicy).toBe(piiPolicy);
+            expect(child.PIIConversationID).toBe("conversation");
+            expect(child.conversationId).toBeUndefined();
+        });
+
+        it("preserves an explicit policy object and its vault identity", async () => {
+            const piiPolicy = { Mode: "Pseudonymize", ConversationID: "scope", VaultID: "vault" } as const;
+            const child = await delegate({ piiPolicy });
+            expect(child.piiPolicy).toEqual(piiPolicy);
+        });
+
+        it("inherits a metadata-only mode and the parent run scope unless the child defines its own protection", async () => {
+            const agent = { ID: "parent", RedactionModeID: "parent-mode" } as MJAIAgentEntityExtended;
+            const child = await delegate({ agent });
+            expect(child.piiPolicy).toMatchObject({ RedactionModeID: "parent-mode" });
+            expect(child.PIIConversationID).toBe("parent-run");
+            mockRunAgent.mockClear();
+            const protectedChild = await delegate({ agent }, "child-mode");
+            expect(protectedChild.piiPolicy).toBeUndefined();
+            expect(protectedChild.agent.RedactionModeID).toBe("child-mode");
+        });
+
+        it("includes the linked prompt and inherited configuration in the parent floor", async () => {
+            const agent = { ID: "linked" } as MJAIAgentEntityExtended;
+            expect((await delegate({ agent })).piiPolicy).toMatchObject({ RedactionModeID: "prompt-mode" });
+            mockRunAgent.mockClear();
+            expect((await delegate({ configurationId: "config" })).piiPolicy).toMatchObject({ RedactionModeID: "ancestor-mode" });
         });
     });
 

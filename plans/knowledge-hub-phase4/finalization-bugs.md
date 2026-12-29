@@ -8,11 +8,11 @@
 
 ```log
 PineconeNotFoundError: A call to https://api.pinecone.io/indexes/Vector%20Index%20for%20entityDocument%20CDB135CC-6D3C-480B-90AE-25B7805F82C1 returned HTTP status 404.
-    at mapHttpStatusError (/Users/amith/Dropbox/develop/M5/MJ/node_modules/@pinecone-database/pinecone/dist/errors/http.js:183:20)
-    at /Users/amith/Dropbox/develop/M5/MJ/node_modules/@pinecone-database/pinecone/dist/errors/handling.js:65:69
-    at step (/Users/amith/Dropbox/develop/M5/MJ/node_modules/@pinecone-database/pinecone/dist/errors/handling.js:33:23)
-    at Object.next (/Users/amith/Dropbox/develop/M5/MJ/node_modules/@pinecone-database/pinecone/dist/errors/handling.js:14:53)
-    at fulfilled (/Users/amith/Dropbox/develop/M5/MJ/node_modules/@pinecone-database/pinecone/dist/errors/handling.js:5:58)
+    at mapHttpStatusError (<repo-root>/node_modules/@pinecone-database/pinecone/dist/errors/http.js:183:20)
+    at <repo-root>/node_modules/@pinecone-database/pinecone/dist/errors/handling.js:65:69
+    at step (<repo-root>/node_modules/@pinecone-database/pinecone/dist/errors/handling.js:33:23)
+    at Object.next (<repo-root>/node_modules/@pinecone-database/pinecone/dist/errors/handling.js:14:53)
+    at fulfilled (<repo-root>/node_modules/@pinecone-database/pinecone/dist/errors/handling.js:5:58)
     at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {name: 'PineconeNotFoundError', cause: undefined, stack: 'PineconeNotFoundError: A call to https://api.…ons (node:internal/process/task_queues:104:5)', message: 'A call to https://api.pinecone.io/indexes/Ve…-90AE-25B7805F82C1 returned HTTP status 404.'}
 ```
 

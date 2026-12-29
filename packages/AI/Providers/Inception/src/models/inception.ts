@@ -147,6 +147,10 @@ export class InceptionLLM extends OpenAILLM {
         const endTime = new Date();
 
         const usage = new ModelUsage(result.usage?.prompt_tokens ?? 0, result.usage?.completion_tokens ?? 0);
+        const reasoningTokens = result.usage?.completion_tokens_details?.reasoning_tokens;
+        if (typeof reasoningTokens === 'number') {
+            usage.thinkingTokens = Math.max(0, reasoningTokens);
+        }
 
         const choices = result.choices.map((c) => {
             const messageWithExtras = c.message as typeof c.message & {

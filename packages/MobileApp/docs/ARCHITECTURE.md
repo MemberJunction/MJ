@@ -60,7 +60,7 @@ src/data/services/*  (thin service functions)
 Metadata · RunView/RunViews · RunQuery · GetEntityObject · GraphQLDataProvider.AI
   │  GraphQL over HTTP + WS
   ▼
-MJAPI (:4001)  →  MemberJunction 5.x database
+MJAPI (:4000)  →  MemberJunction 5.x database
 ```
 
 ---
@@ -135,8 +135,9 @@ Plain async functions over the MJ object model. They pick the right primitive:
   one round trip. Read-only card lists use `ResultType: 'simple'` with a narrowed
   `Fields` set for performance; anything that will be inspected/mutated uses
   `ResultType: 'entity_object'`.
-- **`Metadata`** — in-memory entity/query definitions (the Explorer entity and
-  query pickers read `Metadata.Entities` / `Metadata.Queries`; no network).
+- **`Metadata`** — in-memory entity definitions (the Explorer entity picker
+  reads `Metadata.Entities`; no network). The query picker reads saved-query
+  definitions from `QueryEngine`.
 - **`GetEntityObject` + `Load`/`InnerLoad`** — a single strongly-typed record
   (conversation thread, record detail, dashboard, artifact).
 - **`RunQuery`** — executes a saved, approved query by id (Explorer query runner
@@ -208,7 +209,7 @@ Route map (file path → route):
 | `app/explorer/dashboard/[id].tsx` | `/explorer/dashboard/:id` |
 | `app/devchat.tsx`, `app/markdown-preview.tsx` | dev harness only |
 
-`typedRoutes` is enabled (`app.json`), and the URL scheme is `mjmobile://`.
+`typedRoutes` is enabled (`app.json`), and the URL scheme is `memberjunction://`.
 See [`SCREENS.md`](SCREENS.md) for the per-screen breakdown.
 
 ---

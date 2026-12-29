@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { DatabaseProviderBase, IMetadataProvider } from '@memberjunction/core';
+import { DatabaseProviderBase, IMetadataProvider, Metadata } from '@memberjunction/core';
 import { SystemUserID } from '../systemUser.js';
 import { DatabaseWellKnownUserSource } from '../DatabaseWellKnownUserSource.js';
 
@@ -80,6 +80,18 @@ describe('DatabaseWellKnownUserSource.GetSystemUser', () => {
 
         expect(calls[0].sql).toContain('"__mj"."vwUsers"');
         expect(calls[0].sql).toContain('$1');
+    });
+
+    it('looks through a Metadata wrapper to the provider it delegates to', async () => {
+        const { provider } = makeProvider((sql) => respondWithSystemUser(sql));
+        const previous = Metadata.Provider;
+        Metadata.Provider = provider;
+        try {
+            const user = await new DatabaseWellKnownUserSource().GetSystemUser(new Metadata() as unknown as IMetadataProvider);
+            expect(user?.ID).toBe(SystemUserID);
+        } finally {
+            Metadata.Provider = previous;
+        }
     });
 
     it('returns null (never throws) when the system user row is absent', async () => {

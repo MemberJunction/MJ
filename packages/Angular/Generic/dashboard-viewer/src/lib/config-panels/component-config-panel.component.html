@@ -21,13 +21,13 @@
       <mj-loading text="Loading components..." size="small"></mj-loading>
     } @else {
       <div class="component-picker" role="listbox" aria-label="Components">
-        @for (item of Matches; track item.Namespace + '/' + item.Name) {
+        @for (item of Matches; track ItemTrackKey(item)) {
           <button type="button" class="component-picker__item" role="option"
                   [class.component-picker__item--chosen]="IsChosen(item)"
                   [attr.aria-selected]="IsChosen(item)"
                   (click)="Choose(item)">
             <span class="component-picker__name">{{ item.Title || item.Name }}</span>
-            <span class="component-picker__meta">{{ item.Namespace ? item.Namespace + '/' : '' }}{{ item.Name }}</span>
+            <span class="component-picker__meta">{{ ItemMetaLabel(item) }}</span>
           </button>
         } @empty {
           <span class="form-hint">No components match.</span>
@@ -39,7 +39,7 @@
     }
   </div>
 
-  @if (ComponentName) {
+  @if (ComponentName && !IsCompiledSelection) {
     <div class="form-group">
       <label for="componentVersion">
         <i class="fa-solid fa-code-branch"></i>

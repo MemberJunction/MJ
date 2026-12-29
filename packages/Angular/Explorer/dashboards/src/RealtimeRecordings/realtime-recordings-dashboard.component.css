@@ -1,8 +1,17 @@
 /* ===== Realtime Recordings dashboard ===== */
 
 .rr-split {
+  display: block;
   height: 100%;
   width: 100%;
+}
+
+.rr-list-pane,
+.rr-detail-pane {
+  height: 100%;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
 
 /* ----- master list pane ----- */

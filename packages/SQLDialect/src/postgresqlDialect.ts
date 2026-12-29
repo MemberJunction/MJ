@@ -44,18 +44,23 @@ const POSTGRESQL_CALLER_SQL_FORBIDDEN_FUNCTIONS: readonly string[] = [
     'lo_*',
     'pg_terminate_backend', 'pg_cancel_backend', 'pg_reload_conf', 'pg_rotate_logfile', 'pg_promote',
     'pg_switch_wal', 'pg_create_restore_point', 'pg_log_backend_memory_contexts',
-    'pg_sleep*'
+    'pg_sleep*',
+    'set_config', 'set_session_authorization',
+    'fn_rls_*', 'fn_mj_rls_*'
 ];
 
 /**
  * PostgreSQL grammar facts: `LIMIT … OFFSET` and `FETCH FIRST` row caps, ORDER BY allowed in
- * CTEs and derived tables, nested WITH, `WITH RECURSIVE`, no hint clause, `LATERAL`.
+ * CTEs and derived tables, nested WITH, `WITH RECURSIVE`, `[NOT] MATERIALIZED` CTEs, no hint
+ * clause, `LATERAL`.
  */
 export const POSTGRESQL_GRAMMAR: DialectGrammar = Object.freeze({
     ...ANSI_GRAMMAR,
     ParserGrammar: 'PostgresQL',
     DefaultSchema: 'public',
     RowCapForms: Object.freeze<RowCapForm[]>(['limit-offset', 'offset-fetch']),
+    InlineCTEKeyword: 'NOT MATERIALIZED',
+    MaterializeCTEKeyword: 'MATERIALIZED',
     WriteStatementKeywords: Object.freeze([
         ...ANSI_WRITE_STATEMENT_KEYWORDS,
         'COPY', 'DO', 'VACUUM', 'REINDEX', 'CLUSTER', 'REFRESH', 'LOCK', 'COMMENT', 'IMPORT', 'SECURITY',
@@ -227,7 +232,7 @@ export class PostgreSQLBinding implements DialectBinding {
 export class PostgreSQLDialect extends SQLDialect {
     private readonly writer: DialectWriter = Object.freeze(new PostgreSQLWriter());
     private readonly binding: DialectBinding = Object.freeze(new PostgreSQLBinding());
-    private readonly ddl: DialectSchemaDDL = Object.freeze(new PostgreSQLSchemaDDL(this.writer));
+    private readonly ddl: DialectSchemaDDL = Object.freeze(new PostgreSQLSchemaDDL(this.writer, POSTGRESQL_LEXICAL));
 
     get PlatformKey(): DatabasePlatform {
         return 'postgresql';
@@ -264,5 +269,13 @@ export class PostgreSQLDialect extends SQLDialect {
 
     get DDL(): DialectSchemaDDL {
         return this.ddl;
+    }
+
+    /**
+     * PostgreSQL `TIMESTAMPTZ` columns must compare against `NOW()` (or `CURRENT_TIMESTAMP`),
+     * not `(NOW() AT TIME ZONE 'UTC')` which strips timezone and shifts under non-UTC session timezones.
+     */
+    override CurrentTimestampInstant(): string {
+        return 'NOW()';
     }
 }

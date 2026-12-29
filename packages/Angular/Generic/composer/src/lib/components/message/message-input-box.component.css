@@ -107,10 +107,10 @@
 /* The send slot as a stop control. Same element, same place; red says what a click does now. */
 .send-button-icon--stop {
   background: var(--mj-status-error);
-  color: var(--mj-brand-on-primary);
+  color: var(--mj-status-on-error);
 }
 .send-button-icon--stop:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--mj-status-error) 85%, var(--mj-text-primary));
+  background: var(--mj-status-error-hover);
 }
 /* "Stop all N": the square widens into a labelled button. */
 .send-button-icon--stop-all {

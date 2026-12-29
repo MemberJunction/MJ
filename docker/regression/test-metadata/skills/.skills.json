@@ -1,0 +1,66 @@
+[
+  {
+    "fields": {
+      "Name": "Budgeting"
+    },
+    "primaryKey": {
+      "ID": "4890A61F-EAD6-5172-83B8-94CA4084158C"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Customer Support"
+    },
+    "primaryKey": {
+      "ID": "AD8AA2BB-732C-5356-A2E6-3771A8664FB0"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Data Analysis"
+    },
+    "primaryKey": {
+      "ID": "B8326B8B-B1FA-568B-8343-6D03D6C4F48D"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Project Management"
+    },
+    "primaryKey": {
+      "ID": "A0901E83-454A-5F6C-B96F-08E10FE5AEDE"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Public Speaking"
+    },
+    "primaryKey": {
+      "ID": "42F9F01F-A150-52AB-AE64-22B6844DAD73"
+    }
+  },
+  {
+    "fields": {
+      "Name": "SQL"
+    },
+    "primaryKey": {
+      "ID": "581A4CC1-C6F0-5BAA-8214-D67DEF007745"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Technical Writing"
+    },
+    "primaryKey": {
+      "ID": "BE8E952B-13FE-52F3-9665-21C99702F6C3"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Vendor Management"
+    },
+    "primaryKey": {
+      "ID": "60A02F58-B82F-5ED4-B0E8-C40B69B95545"
+    }
+  }
+]

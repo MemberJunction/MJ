@@ -340,4 +340,16 @@ describe('AppSwitcherComponent (DOM)', () => {
     expect(panel?.classList.contains('launcher-panel--compact')).toBe(false);
     expect(query(fixture, 'mj-user-app-config-content')).not.toBeNull();
   });
+
+  it('renders Configure button by default', () => {
+    const defaultFixture = render();
+    openLauncher(defaultFixture);
+    expect(query(defaultFixture, '.launcher-configure')).not.toBeNull();
+  });
+
+  it('removes Configure button from the DOM when ShowConfigure is false', () => {
+    const hiddenFixture = render({ ShowConfigure: false });
+    openLauncher(hiddenFixture);
+    expect(query(hiddenFixture, '.launcher-configure')).toBeNull();
+  });
 });

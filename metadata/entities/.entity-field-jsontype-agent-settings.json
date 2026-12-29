@@ -24,8 +24,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Applications&Name=AgentSettings"
           },
           "sync": {
-            "lastModified": "2026-10-13T19:00:08.808Z",
-            "checksum": "4b7e361f5272d91f22e390675a7f082545f14d3ac7ace6d2685e25b0002dea23"
+            "lastModified": "2026-12-17T18:25:34.347Z",
+            "checksum": "7eba60f8f0bb0b552c02b2ff376d792a5ae98e79a6556a42c79f34d87b85ee67"
           }
         }
       ]

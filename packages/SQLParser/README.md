@@ -274,9 +274,16 @@ All three refuse stacked statements, `SELECT … INTO`, and statements that are 
 
 | SQL | `IsReadOnlyQuery` | `SqlDocument.IsReadOnly()` | `ValidateReadOnlyStatement` |
 |---|---|---|---|
-| `SELECT TRY_CAST(x AS INT) FROM T` | read | read | refused: node-sql-parser cannot parse `TRY_CAST` |
+| `SELECT a FROM t WINDOW "w" AS (ORDER BY a)` (PostgreSQL) | read | read | refused: node-sql-parser cannot read a quoted window name |
 | `SELECT a FROM t WHERE (b = 1` | read | refused: could not be read | refused |
 | `UPDATE T SET A = 1` | refused | refused | refused |
+
+Where the grammar lacks valid read syntax, the strict check parses a second time with that syntax reworded
+(`RewriteGrammarGaps`), changing only keywords so every relation and subquery stays where it is read; the database
+still runs the original text. It covers, on SQL Server, `STRING_AGG … WITHIN GROUP`, `INTERSECT` / `EXCEPT`, `TRY_CAST`,
+`COUNT_BIG`, `LIKE … ESCAPE`, `TOP … WITH TIES` and leading semicolons; on both platforms, `RANGE` frames,
+`OFFSET … ROWS` / `FETCH …` and `GROUPING SETS`; and on PostgreSQL, `[NOT] MATERIALIZED` CTEs, expressions in a window's
+`PARTITION BY` (in `OVER (…)` or a `WINDOW` clause), a window refining a named one, and `FILTER (…) OVER …`.
 
 None of these is a sandbox. A read query can still call a function with side effects; running caller SQL under a
 read-only connection and a statement timeout is what contains that.

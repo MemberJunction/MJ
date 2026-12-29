@@ -604,6 +604,101 @@ describe('MessageInputComponent — host rules for an agent turn', () => {
         });
     });
 
+    describe('Mention turn configuration preset resolution', () => {
+        const sageStandard = { ID: 'preset-sage-std', AgentID: MANAGER.ID, AIConfigurationID: 'cfg-sage-std', Status: 'Active', IsDefault: true };
+        const researchFast = { ID: 'preset-research-fast', AgentID: RESEARCH.ID, AIConfigurationID: 'cfg-res-fast', Status: 'Active', IsDefault: false };
+        const researchHigh = { ID: 'preset-research-high', AgentID: RESEARCH.ID, AIConfigurationID: 'cfg-res-high', Status: 'Active', IsDefault: true };
+
+        beforeEach(() => {
+            vi.spyOn(AIEngineBase.Instance, 'GetAgentConfigurationPresets').mockImplementation((agentId: string) => {
+                if (agentId === RESEARCH.ID) {
+                    return [researchFast, researchHigh] as never;
+                }
+                if (agentId === MANAGER.ID) {
+                    return [sageStandard] as never;
+                }
+                return [] as never;
+            });
+            vi.spyOn(AIEngineBase.Instance, 'GetAgentInheritanceChain').mockReturnValue([] as never);
+        });
+
+        it('uses AgentConfigurationPresetId on a @Mention turn when it belongs to the mentioned agent (direct & AgentTurnHandler)', async () => {
+            h.set({ AgentConfigurationPresetId: researchFast.ID });
+
+            // Direct execution path (invokeSubAgent)
+            await h.route(userMessage('@Research analyze this'), mentionsOf(RESEARCH));
+            expect(h.invokeSubAgent).toHaveBeenCalledOnce();
+            expect(h.invokeSubAgent.mock.calls[0][10]).toBe(researchFast.ID);
+
+            // Host handler path (AgentTurnHandler)
+            const calls = vi.fn<AgentTurnHandler>(async () => ({ Success: true }));
+            h.set({ AgentTurnHandler: calls });
+            await h.route(userMessage('@Research analyze this'), mentionsOf(RESEARCH));
+            expect(calls).toHaveBeenCalledOnce();
+            expect(calls.mock.calls[0][0]).toMatchObject({
+                Route: 'Mention',
+                AgentId: RESEARCH.ID,
+                ConfigurationPresetId: researchFast.ID,
+            });
+        });
+
+        it('ignores AgentConfigurationPresetId on a @Mention turn when it belongs to a different agent (stale Sage preset)', async () => {
+            h.set({ AgentConfigurationPresetId: sageStandard.ID });
+
+            // Direct execution path (invokeSubAgent)
+            await h.route(userMessage('@Research analyze this'), mentionsOf(RESEARCH));
+            expect(h.invokeSubAgent).toHaveBeenCalledOnce();
+            expect(h.invokeSubAgent.mock.calls[0][10]).toBeUndefined();
+
+            // Host handler path (AgentTurnHandler)
+            const calls = vi.fn<AgentTurnHandler>(async () => ({ Success: true }));
+            h.set({ AgentTurnHandler: calls });
+            await h.route(userMessage('@Research analyze this'), mentionsOf(RESEARCH));
+            expect(calls).toHaveBeenCalledOnce();
+            expect(calls.mock.calls[0][0]).toMatchObject({
+                Route: 'Mention',
+                AgentId: RESEARCH.ID,
+                ConfigurationPresetId: null,
+            });
+        });
+
+        it('still prioritizes an explicit inline chip configurationId over AgentConfigurationPresetId', async () => {
+            h.set({ AgentConfigurationPresetId: researchFast.ID });
+
+            // Direct execution path
+            await h.route(userMessage('@Research /high analyze'), mentionsOf({ ...RESEARCH, Preset: researchHigh.ID }));
+            expect(h.invokeSubAgent).toHaveBeenCalledOnce();
+            expect(h.invokeSubAgent.mock.calls[0][10]).toBe(researchHigh.ID);
+
+            // Host handler path
+            const calls = vi.fn<AgentTurnHandler>(async () => ({ Success: true }));
+            h.set({ AgentTurnHandler: calls });
+            await h.route(userMessage('@Research /high analyze'), mentionsOf({ ...RESEARCH, Preset: researchHigh.ID }));
+            expect(calls).toHaveBeenCalledOnce();
+            expect(calls.mock.calls[0][0]).toMatchObject({
+                Route: 'Mention',
+                AgentId: RESEARCH.ID,
+                ConfigurationPresetId: researchHigh.ID,
+            });
+        });
+
+        it('accepts an inherited base-agent preset on a @Mention turn for a derived agent', async () => {
+            const baseAgentId = 'AAAAAAAA-0000-0000-0000-000000000099';
+            const inheritedPreset = { ID: 'preset-base-high', AgentID: baseAgentId, AIConfigurationID: 'cfg-base-high', Status: 'Active', IsDefault: false };
+            vi.spyOn(AIEngineBase.Instance, 'GetAgentConfigurationPresets').mockImplementation((agentId: string) =>
+                (agentId === RESEARCH.ID ? [inheritedPreset] : []) as never
+            );
+            vi.spyOn(AIEngineBase.Instance, 'GetAgentInheritanceChain').mockImplementation((agentId: string) =>
+                (agentId === RESEARCH.ID ? [{ ID: baseAgentId }, { ID: RESEARCH.ID }] : []) as never
+            );
+            h.set({ AgentConfigurationPresetId: inheritedPreset.ID });
+
+            await h.route(userMessage('@Research analyze'), mentionsOf(RESEARCH));
+            expect(h.invokeSubAgent).toHaveBeenCalledOnce();
+            expect(h.invokeSubAgent.mock.calls[0][10]).toBe(inheritedPreset.ID);
+        });
+    });
+
     describe('AgentHistoryFrom', () => {
         const FLOOR = new Date('2026-09-01T12:00:00.000Z');
 

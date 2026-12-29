@@ -81,7 +81,7 @@ describe('adapt', () => {
         it('synthesizes a single fallback agent when none participated', () => {
             const summary = AdaptConversationToSummary(listItem({ AgentIds: [], AgentNames: [] }));
             expect(summary.Agents).toHaveLength(1);
-            expect(summary.Agents[0].name).toBe('Skip');
+            expect(summary.Agents[0].name).toBe('Agent');
             expect(summary.Agents[0].color).toBe(Colors.agentFallback);
         });
 

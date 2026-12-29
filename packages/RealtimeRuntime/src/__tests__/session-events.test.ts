@@ -268,6 +268,150 @@ describe('RealtimeSessionEventHub', () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(delivered).toHaveLength(0);
     });
+
+    it('recovers a missed SMS verification on reconnect with empty VerifiedEmail and masked last 4', async () => {
+        const { source, delivered, hub } = build();
+        source.Status = {
+            VerificationState: 'verified',
+            Channel: 'sms',
+            VerifiedPhoneLast4: '4567',
+            VerifiedAt: '2030-01-01T00:05:00Z',
+            MaxSessionDeadlineIso: '2030-01-01T01:00:00Z',
+        };
+        hub.Start(SESSION);
+        source.Latest.complete();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(delivered).toHaveLength(1);
+        expect(delivered[0]).toMatchObject({
+            Type: 'identity.verified',
+            AgentSessionID: SESSION,
+            OccurredAt: '2030-01-01T00:05:00Z',
+            Payload: {
+                VerifiedEmail: '',
+                VerifiedName: '',
+                VerifiedAt: '2030-01-01T00:05:00Z',
+                Method: 'link',
+                Channel: 'sms',
+                VerifiedPhoneLast4: '4567',
+                MaxSessionDeadlineIso: '2030-01-01T01:00:00Z',
+                Recovered: true,
+            },
+        });
+    });
+
+    it('does not recover an SMS verification when VerifiedPhoneLast4 is missing or malformed', async () => {
+        for (const badLast4 of [undefined, '', '123', '+15551234567']) {
+            const { source, delivered, hub } = build();
+            source.Status = {
+                VerificationState: 'verified',
+                Channel: 'sms',
+                VerifiedPhoneLast4: badLast4,
+                VerifiedAt: '2030-01-01T00:05:00Z',
+            };
+            hub.Start(SESSION);
+            source.Latest.complete();
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(delivered).toHaveLength(0);
+            hub.Stop();
+        }
+    });
+
+    it('does not deliver an in-flight recovered verification after giving up reconnects', async () => {
+        const { source, delivered, hub } = build({ MaxReconnectAttempts: 1, BaseBackoffMs: 100 });
+        let releaseStatus: (s: RealtimeSessionVerificationSnapshot) => void = () => undefined;
+        source.GetVerificationStatus = () => new Promise((resolve) => (releaseStatus = resolve));
+
+        hub.Start(SESSION);
+        // 1st end -> schedules reconnect (attempt 1 <= 1)
+        source.Latest.complete();
+        await vi.advanceTimersByTimeAsync(100);
+        // Reconnect opened stream #2 and launched GetVerificationStatus (in flight)
+        // 2nd end -> exceeds MaxReconnectAttempts (attempt 2 > 1) -> gives up
+        source.Latest.complete();
+        expect(hub.IsRunning).toBe(false);
+
+        // In-flight status check resolves verified after the hub already gave up
+        releaseStatus({
+            VerificationState: 'verified',
+            VerifiedEmail: 'ada@example.com',
+            VerifiedAt: '2030-01-01T00:05:00Z',
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(delivered).toHaveLength(0);
+    });
+
+    it('does not leak subscriptions when a synchronous emission inside subscribe calls Start or Stop', () => {
+        let sub1Unsubscribed = false;
+        let sub2Unsubscribed = false;
+        let callCount = 0;
+
+        let hub!: RealtimeSessionEventHub;
+        const source: IRealtimeSessionEventSource = {
+            SubscribeToSessionEvents: () =>
+                new Observable((subscriber) => {
+                    const idx = ++callCount;
+                    if (idx === 1) {
+                        subscriber.next({
+                            Type: 'acme.trigger-restart',
+                            AgentSessionID: 'session-1',
+                            OccurredAt: '2030-01-01T00:00:00Z',
+                            Payload: {},
+                        });
+                        return () => {
+                            sub1Unsubscribed = true;
+                        };
+                    }
+                    return () => {
+                        sub2Unsubscribed = true;
+                    };
+                }),
+            GetVerificationStatus: async () => ({ VerificationState: 'unverified' }),
+        };
+
+        hub = new RealtimeSessionEventHub(source, (event) => {
+            if (event.Type === 'acme.trigger-restart') {
+                hub.Start('session-2');
+            }
+        });
+
+        hub.Start('session-1');
+        // sub1 must be immediately unsubscribed and must NOT overwrite sub2
+        expect(sub1Unsubscribed).toBe(true);
+        expect(sub2Unsubscribed).toBe(false);
+
+        // Stopping must unsubscribe sub2 (proving this.subscription still held sub2)
+        hub.Stop();
+        expect(sub2Unsubscribed).toBe(true);
+    });
+
+    it('skips verification recovery when a synchronous error during reconnect exhausts MaxReconnectAttempts', async () => {
+        let subscribeCalls = 0;
+        let statusCalls = 0;
+        const source: IRealtimeSessionEventSource = {
+            SubscribeToSessionEvents: () =>
+                new Observable((subscriber) => {
+                    subscribeCalls++;
+                    subscriber.error(new Error('sync failure'));
+                }),
+            GetVerificationStatus: async () => {
+                statusCalls++;
+                return { VerificationState: 'verified', VerifiedEmail: 'ada@example.com', VerifiedAt: '2030-01-01T00:05:00Z' };
+            },
+        };
+
+        const delivered: RealtimeSessionStreamEvent[] = [];
+        const hub = new RealtimeSessionEventHub(source, (e) => delivered.push(e), {
+            MaxReconnectAttempts: 1,
+            BaseBackoffMs: 100,
+        });
+
+        hub.Start(SESSION); // attempt 1 fails synchronously -> schedules reconnect
+        await vi.advanceTimersByTimeAsync(100); // reconnect attempt 2 fails synchronously -> gives up
+        expect(subscribeCalls).toBe(2);
+        expect(hub.IsRunning).toBe(false);
+        expect(statusCalls).toBe(0);
+        expect(delivered).toHaveLength(0);
+    });
 });
 
 // ── RealtimeSessionRuntime: events, handlers, identity.verified ─────────────
@@ -422,6 +566,25 @@ describe('RealtimeSessionRuntime — session events', () => {
         expect(framed).toEqual({ email: 'ada@example.com', name: PAYLOAD.VerifiedName, method: 'code' }); // user-entered text stays inside the JSON string
         expect(note).not.toMatch(/\n\[system\]/); // the newline in the name is escaped, so it cannot start a new line of the note
         expect(EventsFakeClient.Spoken).toHaveLength(0); // silent by default
+        await runtime.EndRealtimeSession();
+    });
+
+    it('identity.verified (SMS): reports SMS verification with masked last4 and never claims email control', async () => {
+        const { runtime, provider } = await startRuntime();
+        provider.Publish('identity.verified', {
+            VerifiedEmail: '',
+            VerifiedName: 'Pat Caller',
+            VerifiedAt: '2030-01-01T00:00:00Z',
+            Method: 'code',
+            Channel: 'sms',
+            VerifiedPhoneLast4: '4567',
+        });
+        const note = EventsFakeClient.Notes.find((n) => n.startsWith('[identity] verified'));
+        expect(note).toBeDefined();
+        const framed = JSON.parse(note!.slice('[identity] verified '.length, note!.indexOf(' (background')));
+        expect(framed).toEqual({ channel: 'sms', phoneLast4: '4567', name: 'Pat Caller', method: 'code' });
+        expect(note).toContain('verified by SMS to a number ending in 4567');
+        expect(note).not.toMatch(/email/i);
         await runtime.EndRealtimeSession();
     });
 

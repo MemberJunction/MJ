@@ -1,6 +1,7 @@
 import { BaseEntity } from "@memberjunction/core";
 import { RegisterClass } from "@memberjunction/global";
 import { MJEnvironmentEntity } from "../generated/entity_subclasses";
+import { DEFAULT_ENVIRONMENT_ID } from "./environmentConstants";
 
 @RegisterClass(BaseEntity, 'MJ: Environments')
 export class MJEnvironmentEntityExtended extends MJEnvironmentEntity  {
@@ -12,6 +13,6 @@ export class MJEnvironmentEntityExtended extends MJEnvironmentEntity  {
      * @returns {string} The UUID of the default environment: 'F51358F3-9447-4176-B313-BF8025FD8D09'
      */
     public static get DefaultEnvironmentID(): string {
-        return 'F51358F3-9447-4176-B313-BF8025FD8D09';
+        return DEFAULT_ENVIRONMENT_ID;
     }
 }

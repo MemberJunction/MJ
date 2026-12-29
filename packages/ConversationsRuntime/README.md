@@ -99,3 +99,10 @@ Every API accepts an optional `provider?: IMetadataProvider` parameter and falls
 - See [`guides/CONVERSATIONS_UX_STACK_GUIDE.md`](../../guides/CONVERSATIONS_UX_STACK_GUIDE.md) for the full three-layer stack reference — slots, events, tokens, default-agent resolution, sessions adapter, multi-provider considerations, recipes.
 - See [`guides/REALTIME_CO_AGENTS_GUIDE.md`](../../guides/REALTIME_CO_AGENTS_GUIDE.md) (PR #2787) for the Sessions/Channels/realtime infrastructure this runtime bridges to.
 - See [`plans/conversations-runtime-extraction.md`](../../plans/conversations-runtime-extraction.md) for the design rationale.
+
+## Related Guides
+
+- [Conversations UX Stack Guide](../../guides/CONVERSATIONS_UX_STACK_GUIDE.md)
+- [Anchored Conversations & Record Comments Guide](../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- [Chat Extensibility Guide](../../guides/CHAT_EXTENSIBILITY_GUIDE.md)
+- [Realtime Channels Guide](../../guides/REALTIME_CHANNELS_GUIDE.md)

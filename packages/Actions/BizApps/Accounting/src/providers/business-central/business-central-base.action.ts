@@ -1,7 +1,9 @@
+import { ActionParam } from '@memberjunction/actions-base';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseAccountingAction } from '../../base/base-accounting-action';
-import { LogError, Metadata, UserInfo } from '@memberjunction/core';
-import { MJCompanyIntegrationEntity, MJCredentialEntity } from '@memberjunction/core-entities';
+import { LogError, UserInfo } from '@memberjunction/core';
+import { MJCompanyIntegrationEntity } from '@memberjunction/core-entities';
+import { CredentialEngine, ResolvedCredential } from '@memberjunction/credentials';
 import { BaseAction } from '@memberjunction/actions';
 import { ERP_INTEGRATION } from '../../constants';
 import {
@@ -12,6 +14,30 @@ import {
     ParseJSONObject,
     ResolveBusinessCentralConnectorConfig
 } from './business-central-connection';
+
+/** Subsystem recorded on the credential access-audit row for Business Central actions. */
+const BC_CREDENTIAL_SUBSYSTEM = 'Accounting: Business Central';
+
+/** Default OData page size when scanning Business Central resources for post-read filtering, matching default MaxResults. */
+export const DEFAULT_BC_SCAN_PAGE_SIZE = 1000;
+
+interface BCODataPage<T> {
+    value?: T[];
+    '@odata.nextLink'?: string;
+}
+
+interface BCPagedQueryOptions<TRaw extends { id?: string; number?: string }, TMapped> {
+    Resource: string;
+    Filters?: string[];
+    Select?: string[];
+    Expand?: string[];
+    OrderBy?: string;
+    MaxResults: number;
+    PageSize: number;
+    ContextUser: UserInfo;
+    MapRecord: (raw: TRaw) => TMapped;
+    Predicate?: (mapped: TMapped) => boolean;
+}
 
 /**
  * Everything a Business Central API call needs, however the connection stores it.
@@ -195,15 +221,30 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
         companyIntegrationId: string,
         contextUser: UserInfo
     ): Promise<JSONObject> {
-        const md = this.requestProvider ?? new Metadata();
-        const credential = await md.GetEntityObject<MJCredentialEntity>('MJ: Credentials', contextUser);
-        const loaded = await credential.Load(credentialId);
-        if (!loaded) {
+        // Through CredentialEngine (#4928), so the read writes its access-audit row and LastUsedAt like
+        // every other credential consumer, instead of a bare entity Load.
+        const engine = CredentialEngine.Instance;
+        await engine.Config(false, contextUser, this.requestProvider);
+        let resolved: ResolvedCredential;
+        try {
+            resolved = await engine.GetCredential('', {
+                credentialId,
+                contextUser,
+                subsystem: BC_CREDENTIAL_SUBSYSTEM,
+            });
+        } catch (error: unknown) {
+            const msg = error instanceof Error ? error.message : String(error);
+            throw new Error(`Credential ${credentialId} for CompanyIntegration ${companyIntegrationId} could not be loaded: ${msg}`);
+        }
+        const credential = resolved.credential;
+        if (!credential) {
             throw new Error(`Credential ${credentialId} for CompanyIntegration ${companyIntegrationId} could not be loaded.`);
         }
         if (!credential.IsActive) {
             throw new Error(`Credential ${credentialId} for CompanyIntegration ${companyIntegrationId} is not active.`);
         }
+        // Parsed here rather than taken from `resolved.values`: the engine maps unparseable Values to
+        // an empty object, and this connection must refuse them instead.
         return ParseJSONObject(credential.Values, `Values of Credential ${credentialId}`);
     }
 
@@ -250,7 +291,8 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
         expand?: string[],
         orderBy?: string,
         top?: number,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        skip?: number
     ): Promise<T> {
         const queryParams: string[] = [];
         
@@ -274,8 +316,152 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
             queryParams.push(`$top=${top}`);
         }
 
+        if (skip && skip > 0) {
+            queryParams.push(`$skip=${skip}`);
+        }
+
         const queryString = queryParams.length > 0 ? `?${queryParams.join('&')}` : '';
         return this.makeBCRequest<T>(`${resource}${queryString}`, 'GET', undefined, contextUser);
+    }
+
+    /**
+     * Pages through a Business Central OData collection, mapping and optionally filtering records
+     * post-read, until `MaxResults` matching records are collected or the collection is exhausted.
+     *
+     * Follows `@odata.nextLink` when returned by Business Central, and falls back to `$skip`
+     * offsets when a full page is returned without a next link.
+     */
+    protected async QueryBCPages<TRaw extends { id?: string; number?: string }, TMapped>(
+        options: BCPagedQueryOptions<TRaw, TMapped>
+    ): Promise<TMapped[]> {
+        const results: TMapped[] = [];
+        const seenKeys = new Set<string>();
+        let nextEndpoint: string | undefined;
+        let skip = 0;
+
+        while (results.length < options.MaxResults) {
+            const response = nextEndpoint
+                ? await this.makeBCRequest<BCODataPage<TRaw>>(nextEndpoint, 'GET', undefined, options.ContextUser)
+                : await this.queryBC<BCODataPage<TRaw>>(
+                    options.Resource,
+                    options.Filters,
+                    options.Select,
+                    options.Expand,
+                    options.OrderBy,
+                    options.PageSize,
+                    options.ContextUser,
+                    skip > 0 ? skip : undefined
+                );
+
+            const page = response?.value || [];
+            if (page.length === 0) {
+                break;
+            }
+
+            const addedNewCount = this.collectMatchingPageRecords(page, seenKeys, results, options);
+            if (results.length >= options.MaxResults || addedNewCount === 0) {
+                break;
+            }
+
+            const nextPage = this.resolveNextPage(response?.['@odata.nextLink'], options.Resource, page.length, options.PageSize, skip);
+            if (!nextPage) {
+                break;
+            }
+            nextEndpoint = nextPage.NextEndpoint;
+            skip = nextPage.NextSkip;
+        }
+
+        return results;
+    }
+
+    /**
+     * Returns a param's value as a finite number, or `undefined` when it is absent, blank, or not numeric.
+     */
+    protected GetOptionalNumberParam(params: ActionParam[], name: string): number | undefined {
+        const text = this.getOptionalStringParam(params, name);
+        if (text === undefined) {
+            return undefined;
+        }
+        const value = Number(text);
+        return Number.isFinite(value) ? value : undefined;
+    }
+
+    /**
+     * Returns a positive integer MaxResults limit, falling back to `defaultMax` when omitted or non-positive.
+     */
+    protected ResolveMaxResults(params: ActionParam[], defaultMax: number): number {
+        const value = this.GetOptionalNumberParam(params, 'MaxResults');
+        if (value === undefined || value <= 0) {
+            return defaultMax;
+        }
+        return Math.floor(value);
+    }
+
+    private collectMatchingPageRecords<TRaw extends { id?: string; number?: string }, TMapped>(
+        page: TRaw[],
+        seenKeys: Set<string>,
+        results: TMapped[],
+        options: BCPagedQueryOptions<TRaw, TMapped>
+    ): number {
+        let addedNewCount = 0;
+        for (const raw of page) {
+            const dedupKey = raw.id?.toLowerCase() ?? raw.number?.toLowerCase();
+            if (dedupKey) {
+                if (seenKeys.has(dedupKey)) {
+                    continue;
+                }
+                seenKeys.add(dedupKey);
+            }
+            addedNewCount++;
+
+            const mapped = options.MapRecord(raw);
+            if (!options.Predicate || options.Predicate(mapped)) {
+                results.push(mapped);
+                if (results.length >= options.MaxResults) {
+                    break;
+                }
+            }
+        }
+        return addedNewCount;
+    }
+
+    private resolveNextPage(
+        nextLink: string | undefined,
+        resource: string,
+        pageLength: number,
+        pageSize: number,
+        currentSkip: number
+    ): { NextEndpoint?: string; NextSkip: number } | null {
+        if (nextLink) {
+            const relativeEndpoint = this.extractRelativeBCEndpoint(nextLink, resource);
+            if (relativeEndpoint) {
+                return { NextEndpoint: relativeEndpoint, NextSkip: currentSkip + pageLength };
+            }
+            return { NextSkip: currentSkip + pageLength };
+        }
+        if (pageLength >= pageSize) {
+            return { NextSkip: currentSkip + pageLength };
+        }
+        return null;
+    }
+
+    private extractRelativeBCEndpoint(nextLink: string, resource: string): string | undefined {
+        let relative: string | undefined;
+        const companiesMarker = '/companies(';
+        const markerIndex = nextLink.indexOf(companiesMarker);
+        if (markerIndex !== -1) {
+            const endCompanyIndex = nextLink.indexOf(')/', markerIndex + companiesMarker.length);
+            if (endCompanyIndex !== -1) {
+                relative = nextLink.slice(endCompanyIndex + 2);
+            }
+        } else if (!nextLink.includes('://')) {
+            relative = nextLink.replace(/^\/+/, '');
+        }
+
+        if (relative && (relative === resource || relative.startsWith(`${resource}?`))) {
+            return relative;
+        }
+        return undefined;
     }
 
     /**
@@ -293,24 +479,76 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
     }
 
     /**
-     * Maps Business Central account types to standard categories
+     * Decodes OData/XML hex-escaped enum tokens (`_xHHHH_`, e.g. `_x0020_` -> space,
+     * `_x002D_` -> hyphen) emitted by Business Central API v2.0 `EnumType` properties
+     * while leaving plain captions untouched.
+     */
+    protected DecodeBCODataEnumValue(value: string): string {
+        return value.replace(/_x([0-9a-fA-F]{4})_/g, (_, hex: string) =>
+            String.fromCharCode(parseInt(hex, 16))
+        );
+    }
+
+    /**
+     * Encodes plain or already-encoded Business Central enum values for OData `$filter`
+     * literals by decoding `_x0020_` / `_x002D_` tokens first (preventing double-encoding
+     * and normalizing hex case while preserving other pre-encoded `_xHHHH_` tokens) and
+     * then encoding spaces as `_x0020_` and hyphens as `_x002D_`.
+     */
+    protected EncodeBCODataEnumValue(value: string): string {
+        const decoded = value.replace(/_x(0020|002[dD])_/g, token =>
+            this.DecodeBCODataEnumValue(token)
+        );
+        return decoded
+            .replace(/ /g, '_x0020_')
+            .replace(/-/g, '_x002D_');
+    }
+
+    /**
+     * Normalizes and encodes a Business Central `accountType` filter value for OData `$filter`
+     * literals. In Business Central `APIV2 - Accounts` (`G/L Account."API Account Type"` ->
+     * `Enum 16 "G/L Account Type"`), subtotal members are `Begin-Total` and `End-Total`
+     * (`Begin_x002D_Total` / `End_x002D_Total` on the wire), while Microsoft's REST docs list
+     * spaced `Begin Total` / `End Total`; accepts both spellings and already-encoded forms.
+     */
+    protected EncodeBCAccountTypeEnumValue(value: string): string {
+        const aliasKey = this.DecodeBCODataEnumValue(value).trim().toLowerCase();
+        if (aliasKey === 'begin total' || aliasKey === 'begin-total') {
+            return this.EncodeBCODataEnumValue('Begin-Total');
+        }
+        if (aliasKey === 'end total' || aliasKey === 'end-total') {
+            return this.EncodeBCODataEnumValue('End-Total');
+        }
+        return this.EncodeBCODataEnumValue(value);
+    }
+
+    /**
+     * Maps Business Central account types to standard categories.
+     * Handles both plain captions and OData/XML-encoded enum names (e.g. `Begin-Total`,
+     * `Begin Total`, `Begin_x002D_Total`, `Begin_x0020_Total`).
      */
     protected mapAccountType(bcAccountType: string): string {
+        const normalized = this.DecodeBCODataEnumValue(bcAccountType || '').trim();
         const typeMap: Record<string, string> = {
             'Posting': 'Posting',
             'Heading': 'Header',
             'Total': 'Total',
             'Begin-Total': 'Subtotal',
-            'End-Total': 'Subtotal'
+            'Begin Total': 'Subtotal',
+            'End-Total': 'Subtotal',
+            'End Total': 'Subtotal'
         };
 
-        return typeMap[bcAccountType] || 'Other';
+        return typeMap[normalized] || 'Other';
     }
 
     /**
-     * Maps Business Central account category to standard type
+     * Maps Business Central account category to standard type.
+     * Handles both plain captions (e.g. `Cost of Goods Sold`) and OData/XML-encoded
+     * enum names (e.g. `Cost_x0020_of_x0020_Goods_x0020_Sold`).
      */
     protected mapAccountCategory(category: string): string {
+        const normalized = this.DecodeBCODataEnumValue(category || '').trim();
         const categoryMap: Record<string, string> = {
             'Assets': 'Asset',
             'Liabilities': 'Liability',
@@ -320,7 +558,7 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
             'Expense': 'Expense'
         };
 
-        return categoryMap[category] || 'Other';
+        return categoryMap[normalized] || 'Other';
     }
 
     /**

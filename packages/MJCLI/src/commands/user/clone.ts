@@ -3,7 +3,7 @@ import chalk from 'chalk';
 import { CompositeKey, RunView, type UserInfo } from '@memberjunction/core';
 import { MJUserEntity } from '@memberjunction/core-entities';
 import { RecordCloneEngine } from '@memberjunction/record-cloning';
-import { BuildContextUser, EnsureProviderInitialized } from '../../utils/open-app-context.js';
+import { BuildContextUser, CloseConnectionPool, EnsureProviderInitialized } from '../../utils/open-app-context.js';
 
 /** The user being copied, as far as this command needs it. */
 interface SourceUserRow {
@@ -100,6 +100,8 @@ export default class UserClone extends Command {
       this.log(chalk.green(`\n✓ Created ${flags.email} from ${flags.from}${flags.inactive ? ' (inactive: activate it after review)' : ''}.`));
     } catch (error) {
       this.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      await CloseConnectionPool?.().catch(() => undefined);
     }
   }
 

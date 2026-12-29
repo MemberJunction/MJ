@@ -18,9 +18,7 @@
  * "Silently" is the whole problem. These call sites are prebuild/postbuild hooks ending in
  * `|| echo 'Warning: ...'`, so a lost CLI exits 0 and the build proceeds against a STALE
  * class-registration manifest. A newly added @RegisterClass class simply never reaches the
- * manifest, and tree-shaking then drops it from bundled apps at runtime. CI's manifest
- * freshness gate only runs on the FULL-suite backstop (`if: env.TURBO_FILTER == ''`), so a
- * PR-scoped run cannot see it either — the break surfaces later, on someone else's merge.
+ * manifest, and tree-shaking then drops it from bundled apps at runtime.
  *
  * Note the fix is NOT "add @memberjunction/cli everywhere". @memberjunction/cli itself
  * depends on @memberjunction/server-bootstrap-lite, so a devDep there would be a build-graph
