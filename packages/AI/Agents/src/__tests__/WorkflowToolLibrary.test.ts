@@ -199,20 +199,8 @@ describe('WorkflowToolLibrary', () => {
             updatedJson,
             context,
         );
-        expect(proposedPlain.success).toBe(true);
-        const plainId = (proposedPlain.data as { suggestionId: string }).suggestionId;
-
-        const refusedAccept = await library.InvokeTool(
-            'review_suggestion',
-            { suggestionId: plainId, decision: 'accept', expectedRevisionHash: revHash2 },
-            updatedJson,
-            context,
-        );
-        expect(refusedAccept.success).toBe(false);
-        const listed = await library.InvokeTool('list_suggestions', { status: 'Pending' }, updatedJson, context);
-        expect((listed.data as { suggestions: Array<{ SuggestionID: string; Status: string }> }).suggestions).toContainEqual(
-            expect.objectContaining({ SuggestionID: plainId, Status: 'Pending' }),
-        );
+        expect(proposedPlain.success).toBe(false);
+        expect((proposedPlain.data as { code?: string }).code).toBe('unsupported-workflow-suggestion-target');
     });
     it('creates a visible draft without attachments and registers it for incremental edits in the same turn', async () => {
         const Draft = CreateWorkflowDraft({Name:'Review'});

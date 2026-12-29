@@ -34,7 +34,7 @@ import {
     type ArtifactSuggestionAnchor,
     type ArtifactSuggestionRecord,
 } from './artifact-comment-suggestion-helper';
-import { ValidateDiagramOperationCards } from './diagram-edit-tools';
+import { ResolveGovernedBrandKitTheme, ValidateDiagramOperationCards } from './diagram-edit-tools';
 
 export const DIAGRAM_COMMENT_TOOL_NAMES: ReadonlySet<string> = new Set([
     'list_comments',
@@ -545,6 +545,41 @@ function requireMatchingDiagramRevision(
     return null;
 }
 
+async function resolveAndSanitizeDiagramOpThemes(
+    ops: readonly DiagramOperation[],
+    context?: ArtifactToolExecutionContext,
+): Promise<DiagramOperation[]> {
+    const out: DiagramOperation[] = [];
+    for (const op of ops) {
+        if (op.Type === 'apply_brand_kit') {
+            const rawTheme = op.Theme;
+            const resolvedTheme = await ResolveGovernedBrandKitTheme({
+                Appearance: rawTheme.Appearance ?? 'system',
+                BrandKitID: rawTheme.BrandKitID,
+                BrandKitVersionID: rawTheme.BrandKitVersionID,
+                PresetID: rawTheme.PresetID,
+                Context: context,
+            });
+            out.push({ ...op, Theme: resolvedTheme });
+            continue;
+        }
+        if (op.Type === 'update_document' && op.Changes?.Theme) {
+            const rawTheme = op.Changes.Theme;
+            const resolvedTheme = await ResolveGovernedBrandKitTheme({
+                Appearance: rawTheme.Appearance ?? 'system',
+                BrandKitID: rawTheme.BrandKitID,
+                BrandKitVersionID: rawTheme.BrandKitVersionID,
+                PresetID: rawTheme.PresetID,
+                Context: context,
+            });
+            out.push({ ...op, Changes: { ...op.Changes, Theme: resolvedTheme } });
+            continue;
+        }
+        out.push(op);
+    }
+    return out;
+}
+
 async function applyAcceptedDiagramSuggestion(
     doc: DiagramDocument,
     record: ArtifactSuggestionRecord,
@@ -592,7 +627,8 @@ async function applyAcceptedDiagramSuggestion(
 
         let validatedOps: DiagramOperation[];
         try {
-            validatedOps = await ValidateDiagramOperationCards(ops, context);
+            const cardChecked = await ValidateDiagramOperationCards(ops, context);
+            validatedOps = await resolveAndSanitizeDiagramOpThemes(cardChecked, context);
         } catch (err) {
             return {
                 ok: false,
@@ -697,6 +733,18 @@ export async function ExecuteDiagramReviewTool(
         const revErr = requireMatchingDiagramRevision('propose_suggestion', input, currentRevisionHash);
         if (revErr) return revErr;
         const proposedReplacement = typeof input.proposedReplacement === 'string' ? input.proposedReplacement : '';
+        const proposedOpsForThemeCheck = parseDiagramOperationsFromRaw(proposedReplacement);
+        if (proposedOpsForThemeCheck && proposedOpsForThemeCheck.length > 0) {
+            try {
+                await resolveAndSanitizeDiagramOpThemes(proposedOpsForThemeCheck, context);
+            } catch (err) {
+                return {
+                    success: false,
+                    data: { revisionHash: currentRevisionHash, code: 'invalid-brand-kit' },
+                    errorMessage: err instanceof Error ? err.message : 'Diagram suggestion references an invalid or inactive Brand Kit.',
+                };
+            }
+        }
         return ExecuteProposeSuggestionTool({
             domain: 'diagram',
             artifactContent: serializedContent,

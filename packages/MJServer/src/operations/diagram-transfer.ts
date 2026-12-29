@@ -419,8 +419,8 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
             'Untitled Diagram';
         normalizedDoc.Title = title;
 
-        const serialized = SerializeDiagramJson(normalizedDoc, false);
-        const contentBytes = Buffer.byteLength(serialized, 'utf8');
+        let serialized = SerializeDiagramJson(normalizedDoc, false);
+        let contentBytes = Buffer.byteLength(serialized, 'utf8');
         const envId = request.EnvironmentID?.trim() || MJEnvironmentEntityExtended.DefaultEnvironmentID;
 
         let artifact: MJArtifactEntity;
@@ -457,6 +457,30 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
                 );
             }
             const latestVersion = await this.getLatestVersionState(provider, user, existingId);
+            if (latestVersion.Content?.trim()) {
+                try {
+                    const existingDoc = ParseDiagramJson(latestVersion.Content);
+                    const lockedIds: string[] = [
+                        ...(existingDoc.Layers ?? []).filter((l) => l.Locked).map((l) => l.ID),
+                        ...existingDoc.Nodes.filter((n) => n.Locked).map((n) => n.ID),
+                        ...existingDoc.Groups.filter((g) => g.Locked).map((g) => g.ID),
+                        ...(existingDoc.Annotations ?? []).filter((a) => a.Locked).map((a) => a.ID),
+                    ];
+                    if (lockedIds.length > 0) {
+                        throw new RemoteOperationError(
+                            'INVALID_INPUT',
+                            `LOCKED_ELEMENTS_PRESENT: Cannot replace diagram '${existingId}' because it contains locked elements (${lockedIds.join(', ')}). Unlock them before replacing.`,
+                        );
+                    }
+                    if (existingDoc.ID) {
+                        normalizedDoc.ID = existingDoc.ID;
+                        serialized = SerializeDiagramJson(normalizedDoc, false);
+                        contentBytes = Buffer.byteLength(serialized, 'utf8');
+                    }
+                } catch (err) {
+                    if (err instanceof RemoteOperationError) throw err;
+                }
+            }
             versionNumber = latestVersion.VersionNumber + 1;
             priorConfiguration = latestVersion.Configuration;
         } else {
@@ -1465,14 +1489,14 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
         provider: IMetadataProvider,
         user: UserInfo,
         artifactId: string,
-    ): Promise<{ VersionNumber: number; Configuration: string | null }> {
+    ): Promise<{ VersionNumber: number; Configuration: string | null; Content: string | null }> {
         const rv = RunView.FromMetadataProvider(provider);
-        const res = await rv.RunView<{ VersionNumber: number; Configuration?: string | null }>(
+        const res = await rv.RunView<{ VersionNumber: number; Configuration?: string | null; Content?: string | null }>(
             {
                 EntityName: 'MJ: Artifact Versions',
                 ExtraFilter: `ArtifactID='${EscapeSQLString(artifactId)}'`,
                 OrderBy: 'VersionNumber DESC',
-                Fields: ['VersionNumber', 'Configuration'],
+                Fields: ['VersionNumber', 'Configuration', 'Content'],
                 MaxRows: 1,
                 ResultType: 'simple',
             },
@@ -1482,6 +1506,7 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
         return {
             VersionNumber: row?.VersionNumber ?? 0,
             Configuration: typeof row?.Configuration === 'string' && row.Configuration.length > 0 ? row.Configuration : null,
+            Content: typeof row?.Content === 'string' && row.Content.length > 0 ? row.Content : null,
         };
     }
 

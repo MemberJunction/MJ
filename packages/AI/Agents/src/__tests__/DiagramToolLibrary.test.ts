@@ -7,6 +7,7 @@ import {
     ComputeDiagramRevision,
     DIAGRAM_SCHEMA_VERSION,
     NormalizeDiagramDocument,
+    ParseDiagramJson,
     SerializeDiagramJson,
 } from '@memberjunction/diagram-core';
 import { ImportDiagram } from '@memberjunction/diagram-core/formats';
@@ -759,5 +760,141 @@ describe('DiagramToolLibrary registration, formats, reviews, and guards (§4.2, 
         );
         expect(acceptStaleOp.success).toBe(false);
         expect(acceptStaleOp.data).toMatchObject({ code: 'stale-target', revisionHash: editedN2Rev });
+    });
+
+    it('supports Diagram create initialOperations (add_node & batch) and multi-operation Mutate while refusing stale base hash (Cycle 5 F-1)', async () => {
+        const lib = new DiagramToolLibrary();
+        const { ArtifactToolManager } = await import('../ArtifactToolManager');
+        const { GovernedArtifactService } = await import('../GovernedArtifactService');
+
+        // 1. In-memory create_artifact with initialOperations [add_node, batch]
+        const manager = new ArtifactToolManager();
+        manager.Initialize([], editorCtx);
+        const created = await manager.ExecuteToolCall({
+            artifactId: 'workspace',
+            tool: 'create_artifact',
+            input: {
+                artifactType: 'Diagram',
+                title: 'ICF Intake Flow',
+                initialOperations: [
+                    {
+                        tool: 'add_node',
+                        input: { node: { ID: 'n-intake', Kind: 'process', Label: 'Intake', Position: { X: 80, Y: 40 }, Size: { Width: 180, Height: 60 } } },
+                    },
+                    {
+                        tool: 'batch',
+                        input: {
+                            operations: [
+                                { tool: 'add_node', input: { node: { ID: 'n-review', Kind: 'process', Label: 'Review', Position: { X: 80, Y: 160 }, Size: { Width: 180, Height: 60 } } } },
+                            ],
+                        },
+                    },
+                ],
+            },
+        });
+        expect(created.result.success, created.result.errorMessage).toBe(true);
+
+        // 2. GovernedArtifactService executeToolOperations: create + add_node + batch, mutate [add_node, add_node], stale mutate refused
+        const svc = GovernedArtifactService.Instance as unknown as {
+            BuildInitialContentIsolated: (t: string, title: string) => Promise<{ content: string }>;
+            executeToolOperations: (args: Record<string, unknown>) => Promise<{ success: boolean; workingContent?: string; errorMessage?: string }>;
+        };
+        const built = await svc.BuildInitialContentIsolated('Diagram', 'ICF Multi-Op');
+        const createRes = await svc.executeToolOperations({
+            routeMode: 'create',
+            ops: [
+                { tool: 'add_node', input: { node: { ID: 'n-1', Kind: 'process', Label: 'Start', Position: { X: 40, Y: 40 }, Size: { Width: 160, Height: 60 } } } },
+                { tool: 'batch', input: { operations: [{ tool: 'add_node', input: { node: { ID: 'n-2', Kind: 'process', Label: 'End', Position: { X: 40, Y: 180 }, Size: { Width: 160, Height: 60 } } } }] } },
+            ],
+            initialContent: built.content,
+            lib,
+            toolContext: editorCtx,
+            artifactTypeName: 'Diagram',
+            permissions: { CanRead: true, CanEdit: true },
+        });
+        expect(createRes.success, createRes.errorMessage).toBe(true);
+        const baseDoc = ParseDiagramJson(createRes.workingContent!);
+        const baseHash = ComputeDiagramRevision(baseDoc);
+
+        const mutateRes = await svc.executeToolOperations({
+            routeMode: 'mutate',
+            ops: [
+                { tool: 'add_node', input: { expectedRevisionHash: baseHash, node: { ID: 'n-3', Kind: 'process', Label: 'Step 3', Position: { X: 260, Y: 40 }, Size: { Width: 160, Height: 60 } } } },
+                { tool: 'add_node', input: { expectedRevisionHash: baseHash, node: { ID: 'n-4', Kind: 'process', Label: 'Step 4', Position: { X: 260, Y: 180 }, Size: { Width: 160, Height: 60 } } } },
+            ],
+            initialContent: createRes.workingContent!,
+            lib,
+            toolContext: editorCtx,
+            artifactTypeName: 'Diagram',
+            permissions: { CanRead: true, CanEdit: true },
+        });
+        expect(mutateRes.success, mutateRes.errorMessage).toBe(true);
+
+        const staleRes = await svc.executeToolOperations({
+            routeMode: 'mutate',
+            ops: [
+                { tool: 'add_node', input: { expectedRevisionHash: 'stale-hash-000', node: { ID: 'n-5', Kind: 'process', Label: 'Stale', Position: { X: 460, Y: 40 }, Size: { Width: 160, Height: 60 } } } },
+            ],
+            initialContent: createRes.workingContent!,
+            lib,
+            toolContext: editorCtx,
+            artifactTypeName: 'Diagram',
+            permissions: { CanRead: true, CanEdit: true },
+        });
+        expect(staleRes.success).toBe(false);
+    });
+
+    it('remaps colliding annotation anchors on repeated append-page sequence imports and reports APPEND_SEMANTIC_MODEL_DROPPED (Cycle 5 F-2)', async () => {
+        const lib = new DiagramToolLibrary();
+        const seqMermaid = [
+            'sequenceDiagram',
+            '  participant Claire as Claire Dubois',
+            '  participant Jury as ICF Jury',
+            '  Claire->>Jury: Submit Alpine Cheese',
+            '  Note right of Jury: Blind tasting panel',
+        ].join('\n');
+
+        const { content: startJson, revisionHash: rev1 } = makeSampleDiagram();
+
+        const append1 = await lib.InvokeTool(
+            'import_diagram',
+            { expectedRevisionHash: rev1, source: seqMermaid, format: 'mermaid', mode: 'append-page' },
+            startJson,
+            editorCtx,
+        );
+        expect(append1.success, append1.errorMessage).toBe(true);
+        const data1 = append1.data as { updatedContent: string; losses: Array<{ Code: string }> };
+        expect(data1.losses.some((l) => l.Code === 'APPEND_SEMANTIC_MODEL_DROPPED')).toBe(true);
+
+        const doc2 = ParseDiagramJson(data1.updatedContent);
+        const rev2 = ComputeDiagramRevision(doc2);
+        const append2 = await lib.InvokeTool(
+            'import_diagram',
+            { expectedRevisionHash: rev2, source: seqMermaid, format: 'mermaid', mode: 'append-page' },
+            data1.updatedContent,
+            editorCtx,
+        );
+        expect(append2.success, append2.errorMessage).toBe(true);
+    });
+
+    it('refuses unresolved Brand Kit IDs in Diagram suggestions at propose and accept time (Cycle 5 F-3)', async () => {
+        const lib = new DiagramToolLibrary();
+        const { content: json, revisionHash: rev } = makeSampleDiagram();
+        const res = await lib.InvokeTool(
+            'propose_suggestion',
+            {
+                anchor: { domain: 'diagram', pageId: 'page-1', elementKind: 'canvas' },
+                originalSlice: '',
+                proposedReplacement: JSON.stringify([
+                    { Type: 'apply_brand_kit', Theme: { Appearance: 'light', BrandKitID: 'does-not-exist', Tokens: { Accent: '#ff0000' } } },
+                ]),
+                rationale: 'Try missing kit',
+                expectedRevisionHash: rev,
+            },
+            json,
+            editorCtx,
+        );
+        expect(res.success).toBe(false);
+        expect((res.data as { code?: string }).code).toBe('invalid-brand-kit');
     });
 });

@@ -1,3 +1,4 @@
+import { ComputeDiagramRevision, ParseDiagramJson } from '@memberjunction/diagram-core';
 import { createHash } from 'node:crypto';
 import {
   BaseSingleton,
@@ -1062,6 +1063,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         AgentRunId: params.agentRunId,
       });
       const execOutcome = await this.executeToolOperations({
+        routeMode: 'create',
         ops: params.initialOperations,
         initialContent: built.content,
         lib,
@@ -1796,7 +1798,25 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     }
   }
 
+  private computeWorkingDiagramRevision(content: string | Buffer): string | null {
+    const raw = Buffer.isBuffer(content) ? content.toString('utf8') : String(content ?? '');
+    if (!raw.trim()) return null;
+    try {
+      const parsed = ParseDiagramJson(raw);
+      return ComputeDiagramRevision(parsed);
+    } catch {
+      return null;
+    }
+  }
+
+  private toolRequiresExpectedRevisionHash(lib: BaseArtifactToolLibrary, toolName: string): boolean {
+    const toolDef = lib.GetToolList().find((t) => t.name === toolName);
+    const schema = toolDef?.inputSchema as { required?: unknown } | undefined;
+    return Array.isArray(schema?.required) && schema.required.includes('expectedRevisionHash');
+  }
+
   private async executeToolOperations(input: {
+    routeMode?: 'create' | 'mutate';
     ops: ArtifactMutationOperation[];
     initialContent: string | Buffer;
     lib: BaseArtifactToolLibrary;
@@ -1820,6 +1840,9 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     | { success: false; errorMessage: string }
   > {
     let workingContent: string | Buffer = input.initialContent;
+    const isDiagramType = input.artifactTypeName.trim().toLowerCase() === 'diagram';
+    const baseDiagramHash = isDiagramType ? this.computeWorkingDiagramRevision(workingContent) : null;
+    let stagedDiagramHash: string | null = baseDiagramHash;
     let latestXlsxBase64: string | undefined;
     let lastLocation: ArtifactAgentTargetLocation | undefined;
     let lastToolName = input.ops[0]?.tool ?? '';
@@ -1834,7 +1857,21 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         await RollbackAppliedCommentOps(input.toolContext.provider!, input.toolContext.contextUser!, appliedComments);
         return { success: false, errorMessage: 'Each operation requires a non-empty tool name.' };
       }
-      const toolInput = this.sanitizeToolInput(op.input);
+      let toolInput = this.sanitizeToolInput(op.input);
+      if (isDiagramType && stagedDiagramHash && this.toolRequiresExpectedRevisionHash(input.lib, toolName)) {
+        const providedHash =
+          typeof toolInput.expectedRevisionHash === 'string' ? toolInput.expectedRevisionHash.trim() : '';
+        if (input.routeMode === 'create') {
+          toolInput = { ...toolInput, expectedRevisionHash: stagedDiagramHash };
+        } else if (
+          providedHash &&
+          baseDiagramHash &&
+          providedHash === baseDiagramHash &&
+          stagedDiagramHash !== baseDiagramHash
+        ) {
+          toolInput = { ...toolInput, expectedRevisionHash: stagedDiagramHash };
+        }
+      }
       const check = PrevalidateGovernedToolInvocation({
         Library: input.lib,
         ToolName: toolName,
@@ -1908,6 +1945,9 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       }
       if (typeof rawData.updatedContent === 'string') {
         workingContent = rawData.updatedContent;
+        if (isDiagramType) {
+          stagedDiagramHash = this.computeWorkingDiagramRevision(workingContent) ?? stagedDiagramHash;
+        }
         if (typeof rawData.xlsxBase64 === 'string') {
           latestXlsxBase64 = rawData.xlsxBase64;
         }

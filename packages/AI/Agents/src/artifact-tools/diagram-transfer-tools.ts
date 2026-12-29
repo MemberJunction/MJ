@@ -454,104 +454,144 @@ export async function ExecuteDiagramExportTool(
     }
 }
 
-function appendImportedPages(target: DiagramDocument, imported: DiagramDocument): {
-    document: DiagramDocument;
-    changedIds: string[];
-} {
-    const base = NormalizeDiagramDocument(target);
-    const incoming = NormalizeDiagramDocument(imported);
-    const existingIds = new DiagramIdSet([
+function appendImportedPages(
+    base: DiagramDocument,
+    incoming: DiagramDocument,
+): { document: DiagramDocument; changedIds: string[]; extraLosses: Array<{ Code: string; Severity: 'warning' | 'error'; Message: string }> } {
+    const existingIds = new Set<string>([
         ...(base.Pages ?? []).map((p) => p.ID),
         ...(base.Layers ?? []).map((l) => l.ID),
+        ...base.Groups.map((g) => g.ID),
         ...base.Nodes.map((n) => n.ID),
         ...base.Edges.map((e) => e.ID),
-        ...base.Groups.map((g) => g.ID),
         ...(base.Annotations ?? []).map((a) => a.ID),
     ]);
-
-    const alloc = (prefix: string, original: string): string => {
-        if (!existingIds.Has(original)) {
-            existingIds.Add(original);
-            return original;
+    let seq = 1;
+    const alloc = (prefix: string, preferred: string): string => {
+        if (!existingIds.has(preferred)) {
+            existingIds.add(preferred);
+            return preferred;
         }
-        let next = CreateDiagramId(prefix);
-        while (existingIds.Has(next)) {
-            next = CreateDiagramId(prefix);
+        let next = `${preferred}-${seq++}`;
+        while (existingIds.has(next)) {
+            next = `${prefix}-${seq++}`;
         }
-        existingIds.Add(next);
+        existingIds.add(next);
         return next;
     };
 
+    // Allocate ALL ID maps upfront so cross-references (including annotation anchors) remap deterministically (F-2)
     const pageMap = new Map<string, string>();
     const layerMap = new Map<string, string>();
     const groupMap = new Map<string, string>();
     const nodeMap = new Map<string, string>();
+    const edgeMap = new Map<string, string>();
+    const annotationMap = new Map<string, string>();
     const changedIds: string[] = [];
+
+    for (const p of incoming.Pages ?? []) pageMap.set(p.ID, alloc('page', p.ID));
+    for (const l of incoming.Layers ?? []) layerMap.set(l.ID, alloc('layer', l.ID));
+    for (const g of incoming.Groups) groupMap.set(g.ID, alloc('group', g.ID));
+    for (const n of incoming.Nodes) nodeMap.set(n.ID, alloc('node', n.ID));
+    for (const e of incoming.Edges) edgeMap.set(e.ID, alloc('edge', e.ID));
+    for (const a of incoming.Annotations ?? []) annotationMap.set(a.ID, alloc('ann', a.ID));
 
     const maxOrder = (base.Pages ?? []).reduce((m, p) => Math.max(m, p.Order), -1);
     const addedPages: DiagramPage[] = (incoming.Pages ?? []).map((p, idx) => {
-        const id = alloc('page', p.ID);
-        pageMap.set(p.ID, id);
+        const id = pageMap.get(p.ID)!;
         changedIds.push(id);
         return { ...p, ID: id, Order: maxOrder + 1 + idx };
     });
+    if (addedPages.length === 0) {
+        const fallbackPageId = alloc('page', 'imported-page');
+        addedPages.push({ ID: fallbackPageId, Name: incoming.Title || 'Imported Page', Order: maxOrder + 1 });
+        changedIds.push(fallbackPageId);
+    }
+    const defaultPageId = addedPages[0]!.ID;
 
     const addedLayers: DiagramLayer[] = (incoming.Layers ?? []).map((l) => {
-        const id = alloc('layer', l.ID);
-        layerMap.set(l.ID, id);
+        const id = layerMap.get(l.ID)!;
         changedIds.push(id);
-        return { ...l, ID: id, PageID: pageMap.get(l.PageID) ?? addedPages[0].ID };
+        return { ...l, ID: id, PageID: pageMap.get(l.PageID) ?? defaultPageId };
     });
+    const defaultLayerId = addedLayers[0]?.ID ?? (base.Layers?.[0]?.ID ?? 'layer-main');
 
     const addedGroups = incoming.Groups.map((g) => {
-        const id = alloc('group', g.ID);
-        groupMap.set(g.ID, id);
+        const id = groupMap.get(g.ID)!;
         changedIds.push(id);
-        return { ...g, ID: id };
-    }).map((g) => ({
-        ...g,
-        PageID: g.PageID ? (pageMap.get(g.PageID) ?? addedPages[0].ID) : addedPages[0].ID,
-        LayerID: g.LayerID ? (layerMap.get(g.LayerID) ?? addedLayers[0].ID) : addedLayers[0].ID,
-        ...(g.ParentGroupID ? { ParentGroupID: groupMap.get(g.ParentGroupID) } : {}),
-    }));
+        return {
+            ...g,
+            ID: id,
+            PageID: g.PageID ? (pageMap.get(g.PageID) ?? defaultPageId) : defaultPageId,
+            LayerID: g.LayerID ? (layerMap.get(g.LayerID) ?? defaultLayerId) : defaultLayerId,
+            ...(g.ParentGroupID ? { ParentGroupID: groupMap.get(g.ParentGroupID) ?? null } : {}),
+        };
+    });
 
     const addedNodes = incoming.Nodes.map((n) => {
-        const id = alloc('node', n.ID);
-        nodeMap.set(n.ID, id);
+        const id = nodeMap.get(n.ID)!;
         changedIds.push(id);
         return {
             ...n,
             ID: id,
-            PageID: n.PageID ? (pageMap.get(n.PageID) ?? addedPages[0].ID) : addedPages[0].ID,
-            LayerID: n.LayerID ? (layerMap.get(n.LayerID) ?? addedLayers[0].ID) : addedLayers[0].ID,
+            PageID: n.PageID ? (pageMap.get(n.PageID) ?? defaultPageId) : defaultPageId,
+            LayerID: n.LayerID ? (layerMap.get(n.LayerID) ?? defaultLayerId) : defaultLayerId,
             ...(n.GroupID ? { GroupID: groupMap.get(n.GroupID) } : {}),
             ...(n.TargetPageID ? { TargetPageID: pageMap.get(n.TargetPageID) ?? n.TargetPageID } : {}),
         };
     });
 
     const addedEdges = incoming.Edges.map((e) => {
-        const id = alloc('edge', e.ID);
+        const id = edgeMap.get(e.ID)!;
         changedIds.push(id);
         return {
             ...e,
             ID: id,
             SourceNodeID: nodeMap.get(e.SourceNodeID) ?? e.SourceNodeID,
             TargetNodeID: nodeMap.get(e.TargetNodeID) ?? e.TargetNodeID,
-            PageID: e.PageID ? (pageMap.get(e.PageID) ?? addedPages[0].ID) : addedPages[0].ID,
-            LayerID: e.LayerID ? (layerMap.get(e.LayerID) ?? addedLayers[0].ID) : addedLayers[0].ID,
+            PageID: e.PageID ? (pageMap.get(e.PageID) ?? defaultPageId) : defaultPageId,
+            LayerID: e.LayerID ? (layerMap.get(e.LayerID) ?? defaultLayerId) : defaultLayerId,
         };
     });
 
+    const remapAnchor = (anchor: NonNullable<DiagramDocument['Annotations']>[number]['Anchor']): NonNullable<DiagramDocument['Annotations']>[number]['Anchor'] => {
+        if (!anchor) return anchor;
+        const remappedPageId = anchor.PageID ? (pageMap.get(anchor.PageID) ?? defaultPageId) : defaultPageId;
+        if (anchor.Kind === 'node') {
+            return { ...anchor, PageID: remappedPageId, ElementID: nodeMap.get(anchor.ElementID) ?? anchor.ElementID };
+        }
+        if (anchor.Kind === 'edge') {
+            return { ...anchor, PageID: remappedPageId, ElementID: edgeMap.get(anchor.ElementID) ?? anchor.ElementID };
+        }
+        if (anchor.Kind === 'group') {
+            return { ...anchor, PageID: remappedPageId, ElementID: groupMap.get(anchor.ElementID) ?? anchor.ElementID };
+        }
+        if (anchor.Kind === 'annotation') {
+            return { ...anchor, PageID: remappedPageId, ElementID: annotationMap.get(anchor.ElementID) ?? anchor.ElementID };
+        }
+        return { ...anchor, PageID: remappedPageId };
+    };
+
     const addedAnnotations = (incoming.Annotations ?? []).map((a) => {
-        const id = alloc('ann', a.ID);
+        const id = annotationMap.get(a.ID)!;
         changedIds.push(id);
         return {
             ...a,
             ID: id,
-            PageID: pageMap.get(a.PageID) ?? addedPages[0].ID,
-            LayerID: layerMap.get(a.LayerID) ?? addedLayers[0].ID,
+            PageID: a.PageID ? (pageMap.get(a.PageID) ?? defaultPageId) : defaultPageId,
+            LayerID: a.LayerID ? (layerMap.get(a.LayerID) ?? defaultLayerId) : defaultLayerId,
+            ...(a.Anchor ? { Anchor: remapAnchor(a.Anchor) } : {}),
         };
     });
+
+    const extraLosses: Array<{ Code: string; Severity: 'warning' | 'error'; Message: string }> = [];
+    if (incoming.SemanticModel) {
+        extraLosses.push({
+            Code: 'APPEND_SEMANTIC_MODEL_DROPPED',
+            Severity: 'warning',
+            Message: `Incoming ${incoming.SemanticModel.Kind} semantic model was not merged into the existing document during append-page import; geometry and visual elements were preserved on the appended page.`,
+        });
+    }
 
     const merged = NormalizeDiagramDocument({
         ...base,
@@ -562,10 +602,10 @@ function appendImportedPages(target: DiagramDocument, imported: DiagramDocument)
         Edges: [...base.Edges, ...addedEdges],
         Annotations: [...(base.Annotations ?? []), ...addedAnnotations],
     });
-    return { document: merged, changedIds };
+    return { document: merged, changedIds, extraLosses };
 }
 
-function collectLockedDiagramIds(doc: DiagramDocument): string[] {
+export function CollectLockedDiagramIds(doc: DiagramDocument): string[] {
     const lockedIds: string[] = [];
     for (const layer of doc.Layers ?? []) {
         if (layer.Locked) lockedIds.push(layer.ID);
@@ -646,7 +686,7 @@ export async function ExecuteDiagramImportTool(
         const imported = ImportDiagram(payload, { Format: format, FileName: fileName, Archive: archive });
 
         if (mode === 'replace') {
-            const lockedIds = collectLockedDiagramIds(doc);
+            const lockedIds = CollectLockedDiagramIds(doc);
             if (lockedIds.length > 0) {
                 return {
                     success: false,
@@ -679,10 +719,12 @@ export async function ExecuteDiagramImportTool(
         let nextDoc: DiagramDocument;
         let changedIds: string[];
         let removedIds: string[] = [];
+        const appendLosses: Array<{ Code: string; Severity: 'warning' | 'error'; Message: string }> = [];
         if (mode === 'append-page') {
             const appended = appendImportedPages(doc, validatedImportedDoc);
             nextDoc = appended.document;
             changedIds = appended.changedIds;
+            appendLosses.push(...appended.extraLosses);
         } else {
             nextDoc = NormalizeDiagramDocument({ ...validatedImportedDoc, ID: doc.ID });
             const diff = DiffDiagramDocuments(doc, nextDoc);
@@ -701,7 +743,7 @@ export async function ExecuteDiagramImportTool(
                 format: imported.Format,
                 mode,
                 warnings: imported.Warnings,
-                losses: imported.Losses,
+                losses: [...imported.Losses, ...appendLosses],
             },
         };
     } catch (error) {

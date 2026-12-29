@@ -1,3 +1,4 @@
+import { ComputeDiagramRevision, ParseDiagramJson } from '@memberjunction/diagram-core';
 import { createHash } from 'node:crypto';
 import { CleanAndParseJSON, EscapeSQLString, GetGlobalObjectStore, IndexByUUID, IsValidUUID, MJEventType, MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, IMetadataProvider, IRunViewProvider, LimitsConfigResolver, LogError, RunView, UserInfo } from '@memberjunction/core';
@@ -2893,6 +2894,17 @@ export class ArtifactToolManager {
     const initialResults: Array<{ tool: string; data: ArtifactToolResult['data'] }> = [];
     if (parsedInitOps.operations && registeredEntry) {
       let workingContent: string | Buffer = registeredEntry.content;
+      const isDiagramCreate = normalizedTypeName.trim().toLowerCase() === 'diagram';
+      const computeDiagRev = (content: string | Buffer): string | null => {
+        if (!isDiagramCreate) return null;
+        const raw = Buffer.isBuffer(content) ? content.toString('utf8') : String(content ?? '');
+        try {
+          return ComputeDiagramRevision(ParseDiagramJson(raw));
+        } catch {
+          return null;
+        }
+      };
+      let stagedDiagramHash = computeDiagRev(workingContent);
       for (const op of parsedInitOps.operations) {
         const opDef = ResolveValidatedToolDefinition(registeredEntry.library, op.tool);
         if (!opDef.Definition) {
@@ -2903,7 +2915,12 @@ export class ArtifactToolManager {
             errorMessage: opDef.ErrorMessage ?? `Initial operation '${op.tool}' is not permitted.`,
           });
         }
-        const opRes = await registeredEntry.library.InvokeTool(op.tool, op.input ?? {}, workingContent, {
+        let opInput: ArtifactToolArgs = op.input ? { ...op.input } : {};
+        const reqFields = (opDef.Definition.inputSchema as { required?: unknown } | undefined)?.required;
+        if (isDiagramCreate && stagedDiagramHash && Array.isArray(reqFields) && reqFields.includes('expectedRevisionHash')) {
+          opInput = { ...opInput, expectedRevisionHash: stagedDiagramHash };
+        }
+        const opRes = await registeredEntry.library.InvokeTool(op.tool, opInput, workingContent, {
           artifactId: alphaId, contextUser: this.contextUser, actorUserId: this.contextUser?.ID, isEditor: true,
           provider: this.provider, agentRunId: activeRunId, agentId: this.agentId ?? this.getAgentRun?.()?.AgentID ?? undefined, agentName: activeAgentName,
         });
@@ -2921,6 +2938,7 @@ export class ArtifactToolManager {
             : undefined;
         if (typeof dataObj?.updatedContent === 'string') {
           workingContent = dataObj.updatedContent;
+          stagedDiagramHash = computeDiagRev(workingContent) ?? stagedDiagramHash;
         }
         initialResults.push({ tool: op.tool, data: opRes.data });
       }

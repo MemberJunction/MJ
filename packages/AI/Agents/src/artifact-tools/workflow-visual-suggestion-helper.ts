@@ -430,6 +430,14 @@ export function ValidateWorkflowSuggestionTarget(params: {
             errorMessage: elemRes.ErrorMessage,
         };
     }
+    if (elemRes.Resolved.Kind !== 'group' && elemRes.Resolved.Kind !== 'annotation') {
+        return {
+            ok: false,
+            code: 'unsupported-workflow-suggestion-target',
+            data: { revisionHash: params.CurrentRevisionHash },
+            errorMessage: `Workflow text suggestions are only supported for decorative groups and annotations; use a structured visual tool command for ${elemRes.Resolved.Kind} "${elemRes.Resolved.Key}".`,
+        };
+    }
     if (!matchesWorkflowElementSlice(elemRes.Resolved, params.OriginalSlice, false)) {
         return {
             ok: false,

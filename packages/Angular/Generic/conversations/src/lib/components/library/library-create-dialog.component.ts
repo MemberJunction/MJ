@@ -1236,7 +1236,7 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
 
   private applySelectedFile(file: File): void {
     this.SelectedFile = file;
-    this.ConvertToEditable = this.creationService.IsConvertibleFileName(file.name);
+    this.ConvertToEditable = this.creationService.IsConvertibleFileName(file.name) && !file.name.trim().toLowerCase().endsWith('.svg');
     if (!this.Title.trim()) {
       const dot = file.name.lastIndexOf('.');
       this.Title = dot > 0 ? file.name.slice(0, dot) : file.name;
