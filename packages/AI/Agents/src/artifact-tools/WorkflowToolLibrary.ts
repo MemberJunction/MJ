@@ -34,7 +34,10 @@ import {
     WORKFLOW_VISUAL_TOOL_NAMES,
     type WorkflowDraftWithVisuals,
 } from './workflow-visual-tools';
-import { ApplyWorkflowVisualSuggestion } from './workflow-visual-suggestion-helper';
+import {
+    ApplyWorkflowVisualSuggestion,
+    ValidateWorkflowSuggestionTarget,
+} from './workflow-visual-suggestion-helper';
 
 export interface WorkflowToolRequest {
     Draft: WorkflowDraftDocument;
@@ -128,10 +131,10 @@ export class WorkflowToolLibrary extends BaseArtifactToolLibrary {
         return host.OpenDraft({ Name: input.Name.trim() }, context.contextUser, context.provider);
     }
 
-    /** Leaf-owned revision hash over canonical Workflow draft JSON including Revision (§4.3). */
+    /** Leaf-owned revision hash over canonical Workflow draft JSON including Revision and visual overlays (§4.3). */
     public ComputeRevisionHash(content: string): string {
         try {
-            const parsed = JSON.parse(content) as WorkflowDraftDocument;
+            const parsed = JSON.parse(content) as WorkflowDraftWithVisuals;
             const canonical = JSON.stringify({
                 Kind: parsed.Kind,
                 SchemaVersion: parsed.SchemaVersion,
@@ -139,6 +142,11 @@ export class WorkflowToolLibrary extends BaseArtifactToolLibrary {
                 Agent: parsed.Agent,
                 StepsByID: parsed.StepsByID,
                 PathsByID: parsed.PathsByID,
+                VisualNodesByID: parsed.VisualNodesByID ?? null,
+                VisualEdgesByID: parsed.VisualEdgesByID ?? null,
+                VisualGroupsByID: parsed.VisualGroupsByID ?? null,
+                VisualAnnotationsByID: parsed.VisualAnnotationsByID ?? null,
+                VisualSettings: parsed.VisualSettings ?? null,
             });
             return `wf:${parsed.Revision}:${createHash('sha256').update(canonical).digest('hex').slice(0, 16)}`;
         } catch {
@@ -216,10 +224,17 @@ export class WorkflowToolLibrary extends BaseArtifactToolLibrary {
                 }
                 const currentRev = this.ComputeRevisionHash(contentStr);
                 const expectedRev = typeof input.expectedRevisionHash === 'string' ? input.expectedRevisionHash.trim() : '';
-                if (expectedRev && expectedRev !== currentRev) {
+                if (!expectedRev) {
                     return {
                         success: false,
-                        data: { revisionHash: currentRev },
+                        data: { revisionHash: currentRev, code: 'missing-revision' },
+                        errorMessage: 'propose_suggestion requires expectedRevisionHash.',
+                    };
+                }
+                if (expectedRev !== currentRev) {
+                    return {
+                        success: false,
+                        data: { revisionHash: currentRev, code: 'stale-revision' },
                         errorMessage: `Revision mismatch: expected "${expectedRev}", current revision is "${currentRev}".`,
                     };
                 }
@@ -228,7 +243,14 @@ export class WorkflowToolLibrary extends BaseArtifactToolLibrary {
                     artifactContent: contentStr,
                     input,
                     context,
-                    validateTarget: (anchor) => ({ ok: true, resolvedAnchor: anchor }),
+                    validateTarget: (anchor, originalSlice) =>
+                        ValidateWorkflowSuggestionTarget({
+                            Draft: draft,
+                            Anchor: anchor,
+                            OriginalSlice: originalSlice,
+                            ProposedReplacement: proposed,
+                            CurrentRevisionHash: currentRev,
+                        }),
                 });
             }
             if (name === 'review_suggestion') {
@@ -236,10 +258,17 @@ export class WorkflowToolLibrary extends BaseArtifactToolLibrary {
                 if (!auth.Allowed) return { success: false, data: null, errorMessage: auth.ErrorMessage };
                 const currentRev = this.ComputeRevisionHash(contentStr);
                 const expectedRev = typeof input.expectedRevisionHash === 'string' ? input.expectedRevisionHash.trim() : '';
-                if (expectedRev && expectedRev !== currentRev) {
+                if (!expectedRev) {
                     return {
                         success: false,
-                        data: { revisionHash: currentRev },
+                        data: { revisionHash: currentRev, code: 'missing-revision' },
+                        errorMessage: 'review_suggestion requires expectedRevisionHash.',
+                    };
+                }
+                if (expectedRev !== currentRev) {
+                    return {
+                        success: false,
+                        data: { revisionHash: currentRev, code: 'stale-revision' },
                         errorMessage: `Revision mismatch: expected "${expectedRev}", current revision is "${currentRev}".`,
                     };
                 }
@@ -250,15 +279,28 @@ export class WorkflowToolLibrary extends BaseArtifactToolLibrary {
                     context,
                     applyAcceptedSuggestion: async (record) => {
                         const parsedAnchor = ParseSuggestionAnchor(record.Anchor, 'workflow');
-                        const applied = ApplyWorkflowVisualSuggestion({
+                        const storedTargetHash =
+                            typeof record.ExpectedTargetHash === 'string' && record.ExpectedTargetHash.trim()
+                                ? record.ExpectedTargetHash.trim()
+                                : typeof record['ExpectedRevisionHash'] === 'string' && record['ExpectedRevisionHash'].trim()
+                                  ? record['ExpectedRevisionHash'].trim()
+                                  : undefined;
+                        const applied = await ApplyWorkflowVisualSuggestion({
                             Draft: draft,
                             ProposedReplacement: record.ProposedReplacement,
+                            OriginalSlice: record.OriginalSlice,
+                            ExpectedTargetHash: storedTargetHash,
                             AnchorElementKind: parsedAnchor.ElementKind,
                             AnchorElementId: parsedAnchor.ElementId,
                             Context: context,
                         });
                         if (applied.Ok === false) {
-                            return { ok: false, errorMessage: applied.ErrorMessage };
+                            return {
+                                ok: false,
+                                code: applied.Code,
+                                data: { revisionHash: currentRev },
+                                errorMessage: applied.ErrorMessage,
+                            };
                         }
                         return {
                             ok: true,
@@ -286,7 +328,7 @@ export class WorkflowToolLibrary extends BaseArtifactToolLibrary {
             }
 
             if (WORKFLOW_VISUAL_TOOL_NAMES.has(name)) {
-                return ExecuteWorkflowVisualTool(name, input, draft, context);
+                return await ExecuteWorkflowVisualTool(name, input, draft, context);
             }
 
             if (!Object.hasOwn(edits, name)) throw new Error('Unsupported workflow tool.');

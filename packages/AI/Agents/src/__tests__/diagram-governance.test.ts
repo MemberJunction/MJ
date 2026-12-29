@@ -16,7 +16,7 @@ import { AGENT_MANAGER_METADATA_ID, type WorkflowDraftWithVisuals } from '../art
 import { ClearStoredArtifactSuggestions } from '../artifact-tools/artifact-comment-suggestion-helper';
 import { DiagramToolLibrary } from '../artifact-tools/DiagramToolLibrary';
 import { WorkflowToolLibrary } from '../artifact-tools/WorkflowToolLibrary';
-import { DIAGRAM_SCHEMA_VERSION, NormalizeDiagramDocument, SerializeDiagramJson } from '@memberjunction/diagram-core';
+import { ComputeDiagramRevision, DIAGRAM_SCHEMA_VERSION, NormalizeDiagramDocument, SerializeDiagramJson } from '@memberjunction/diagram-core';
 
 // Ensure ClassFactory decorators run
 void DiagramToolLibrary;
@@ -584,22 +584,21 @@ describe('Atomic Opt-In Parent Inheritance & Metadata Switch (§4.3, PR1-S38)', 
         ClearStoredArtifactSuggestions();
         const gas = GovernedArtifactService.Instance;
         const diagArtifactId = 'efefefef-efef-4efe-8efe-efefefefefef';
-        const diagramJson = SerializeDiagramJson(
-            NormalizeDiagramDocument({
-                SchemaVersion: DIAGRAM_SCHEMA_VERSION,
-                ID: 'icf-proposal-guard',
-                Title: 'ICF Proposal Guard',
-                Direction: 'vertical',
-                DefaultRouting: 'orthogonal',
-                Pages: [{ ID: 'page-1', Name: 'Main', Order: 0 }],
-                Layers: [{ ID: 'layer-1', PageID: 'page-1', Name: 'Default', Order: 0, Visible: true, Locked: false }],
-                Nodes: [{ ID: 'n1', Kind: 'process', Label: 'Original Label', Position: { X: 40, Y: 40 }, Size: { Width: 160, Height: 60 }, Ports: [], PageID: 'page-1', LayerID: 'layer-1' }],
-                Edges: [],
-                Groups: [],
-                Annotations: [],
-            }),
-            false,
-        );
+        const diagramDoc = NormalizeDiagramDocument({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-proposal-guard',
+            Title: 'ICF Proposal Guard',
+            Direction: 'vertical',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: 'page-1', Name: 'Main', Order: 0 }],
+            Layers: [{ ID: 'layer-1', PageID: 'page-1', Name: 'Default', Order: 0, Visible: true, Locked: false }],
+            Nodes: [{ ID: 'n1', Kind: 'process', Label: 'Original Label', Position: { X: 40, Y: 40 }, Size: { Width: 160, Height: 60 }, Ports: [], PageID: 'page-1', LayerID: 'layer-1' }],
+            Edges: [],
+            Groups: [],
+            Annotations: [],
+        });
+        const diagramJson = SerializeDiagramJson(diagramDoc, false);
+        const diagramRevisionHash = ComputeDiagramRevision(diagramDoc);
 
         const readerUser = { ID: 'reader-u1', Name: 'ICF Reader' } as UserInfo;
         const editorUser = { ID: 'editor-u2', Name: 'Claire Dubois' } as UserInfo;
@@ -657,6 +656,7 @@ describe('Atomic Opt-In Parent Inheritance & Metadata Switch (§4.3, PR1-S38)', 
             originalSlice: 'Original Label',
             proposedReplacement: 'Tampered Label',
             rationale: 'Attempt unauthorized proposal',
+            expectedRevisionHash: diagramRevisionHash,
         };
 
         // 1. Reader proposes via MutateGovernedArtifact -> refused; editor lists 0 suggestions

@@ -9,7 +9,7 @@ import {
 import { DiagramToolLibrary } from '../artifact-tools/DiagramToolLibrary';
 import type { ArtifactToolExecutionContext } from '@memberjunction/ai-core-plus';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { ArtifactPermissionEngine } from '@memberjunction/core-entities';
+import { ArtifactPermissionEngine, BrandKitEngine } from '@memberjunction/core-entities';
 
 function makeIcfDiagram(): { content: string; revisionHash: string } {
     const doc: DiagramDocument = NormalizeDiagramDocument({
@@ -379,5 +379,31 @@ describe('DiagramToolLibrary native reads, CRUD, layout, and atomic batch (§4.2
         );
         expect(batchDenied.success).toBe(false);
         expect(batchDenied.errorMessage).toMatch(/Access denied|do not have read permission/i);
+    });
+
+    it('refuses apply_brand_kit when provider is missing or BrandKitEngine cannot resolve the kit (Cycle 4 F-3)', async () => {
+        const { content, revisionHash } = makeIcfDiagram();
+
+        // Without provider -> refused rather than silently accepting unverified brandKitId
+        const noProvider = await library.InvokeTool(
+            'apply_brand_kit',
+            { expectedRevisionHash: revisionHash, brandKitId: '99999999-9999-4999-8999-999999999999', appearance: 'light' },
+            content,
+            editorContext,
+        );
+        expect(noProvider.success).toBe(false);
+        expect(noProvider.errorMessage).toMatch(/provider/i);
+
+        // With provider when BrandKitEngine returns null -> refused
+        vi.spyOn(BrandKitEngine.Instance, 'Config').mockResolvedValue();
+        vi.spyOn(BrandKitEngine.Instance, 'ResolveBrandKit').mockResolvedValue(null);
+        const missing = await library.InvokeTool(
+            'apply_brand_kit',
+            { expectedRevisionHash: revisionHash, brandKitId: '99999999-9999-4999-8999-999999999999', appearance: 'light' },
+            content,
+            { ...editorContext, provider: {} as IMetadataProvider },
+        );
+        expect(missing.success).toBe(false);
+        expect(missing.errorMessage).toMatch(/not found|unpublished|not accessible/i);
     });
 });

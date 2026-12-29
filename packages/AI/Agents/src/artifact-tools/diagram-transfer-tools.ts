@@ -19,6 +19,7 @@ import {
     CreateDiagramId,
     DiagramIdsEqual,
     DiagramIdSet,
+    DiffDiagramDocuments,
     NormalizeDiagramDocument,
     SerializeDiagramJson,
     type DiagramDocument,
@@ -564,6 +565,23 @@ function appendImportedPages(target: DiagramDocument, imported: DiagramDocument)
     return { document: merged, changedIds };
 }
 
+function collectLockedDiagramIds(doc: DiagramDocument): string[] {
+    const lockedIds: string[] = [];
+    for (const layer of doc.Layers ?? []) {
+        if (layer.Locked) lockedIds.push(layer.ID);
+    }
+    for (const node of doc.Nodes) {
+        if (node.Locked) lockedIds.push(node.ID);
+    }
+    for (const group of doc.Groups) {
+        if (group.Locked) lockedIds.push(group.ID);
+    }
+    for (const annotation of doc.Annotations ?? []) {
+        if (annotation.Locked) lockedIds.push(annotation.ID);
+    }
+    return lockedIds;
+}
+
 /** Executes `import_diagram` securely with bounded inline input, revision guard, card validation, and loss reporting (§3.1, §4.2). */
 export async function ExecuteDiagramImportTool(
     input: ArtifactToolArgs,
@@ -627,6 +645,21 @@ export async function ExecuteDiagramImportTool(
         const payload: string | Uint8Array = encoding === 'base64' ? archive.DecodeBase64(source) : source;
         const imported = ImportDiagram(payload, { Format: format, FileName: fileName, Archive: archive });
 
+        if (mode === 'replace') {
+            const lockedIds = collectLockedDiagramIds(doc);
+            if (lockedIds.length > 0) {
+                return {
+                    success: false,
+                    data: {
+                        code: 'locked',
+                        revisionHash: baseRevisionHash,
+                        lockedIds,
+                    },
+                    errorMessage: `Cannot replace diagram because it contains locked elements (${lockedIds.join(', ')}). Unlock them before replacing or use mode="append-page".`,
+                };
+            }
+        }
+
         if (mode === 'replace' && imported.Losses.length > 0 && input.acceptLosses !== true) {
             return {
                 success: false,
@@ -652,8 +685,9 @@ export async function ExecuteDiagramImportTool(
             changedIds = appended.changedIds;
         } else {
             nextDoc = NormalizeDiagramDocument({ ...validatedImportedDoc, ID: doc.ID });
-            removedIds = [...doc.Nodes.map((n) => n.ID), ...doc.Edges.map((e) => e.ID)];
-            changedIds = [...nextDoc.Nodes.map((n) => n.ID), ...nextDoc.Edges.map((e) => e.ID)];
+            const diff = DiffDiagramDocuments(doc, nextDoc);
+            removedIds = diff.Removed;
+            changedIds = [...diff.Added, ...diff.Changed];
         }
 
         const nextHash = ComputeDiagramRevision(nextDoc);

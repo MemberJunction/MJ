@@ -303,17 +303,26 @@ export async function ValidateDiagramDocumentCards(
     };
 }
 
-async function resolveBrandKitTheme(
-    input: ArtifactToolArgs,
-    context?: ArtifactToolExecutionContext
-): Promise<DiagramThemeBinding> {
-    const appearance =
-        input.appearance === 'light' || input.appearance === 'dark' || input.appearance === 'system'
-            ? input.appearance
-            : 'system';
-    const brandKitId = optStr(input.brandKitId);
-    const brandKitVersionId = optStr(input.brandKitVersionId);
-    const presetId = optStr(input.presetId);
+/**
+ * Resolves a governed `DiagramThemeBinding` from appearance, preset, and optional
+ * `MJ: Brand Kit` / `MJ: Brand Kit Version` identifiers (§4.2, §4.3, §5.1).
+ * Refuses when a `BrandKitID` or `BrandKitVersionID` is supplied without an authenticated
+ * provider/user context or when the kit/version cannot be resolved for the context user.
+ */
+export async function ResolveGovernedBrandKitTheme(params: {
+    Appearance: 'system' | 'light' | 'dark';
+    BrandKitID?: string;
+    BrandKitVersionID?: string;
+    PresetID?: string;
+    Context?: ArtifactToolExecutionContext;
+}): Promise<DiagramThemeBinding> {
+    const {
+        Appearance: appearance,
+        BrandKitID: brandKitId,
+        BrandKitVersionID: brandKitVersionId,
+        PresetID: presetId,
+        Context: context,
+    } = params;
 
     const binding: DiagramThemeBinding = {
         Appearance: appearance,
@@ -322,19 +331,33 @@ async function resolveBrandKitTheme(
         ...(presetId ? { PresetID: presetId } : {}),
     };
 
-    if (brandKitId && context?.provider && context?.contextUser) {
+    if (brandKitId || brandKitVersionId) {
+        if (!context?.provider || !context?.contextUser) {
+            throw new Error('An authenticated session and metadata provider are required to resolve a Brand Kit.');
+        }
         await BrandKitEngine.Instance.Config(false, context.contextUser, context.provider);
         const resolved = await BrandKitEngine.Instance.ResolveBrandKit({
             brandKitId,
             brandKitVersionId,
         });
         if (!resolved) {
-            throw new Error(`Brand Kit "${brandKitId}" was not found or is not accessible.`);
+            throw new Error(
+                `Brand Kit "${brandKitId ?? brandKitVersionId}" was not found, is unpublished, or is not accessible.`,
+            );
+        }
+        if (resolved.BrandKit.Status && resolved.BrandKit.Status !== 'Active') {
+            throw new Error(
+                `Brand Kit "${resolved.BrandKit.Name || resolved.BrandKit.ID}" is not active (status: ${resolved.BrandKit.Status}).`,
+            );
         }
         const derived = DeriveThemeFromBrandKit(resolved, {
             ColorMode: appearance === 'dark' ? 'dark' : appearance === 'light' ? 'light' : 'auto',
         });
-        binding.BrandKitVersionID = resolved.BrandKitVersion?.ID ?? brandKitVersionId;
+        binding.BrandKitID = resolved.BrandKit.ID;
+        const resolvedVersionId = resolved.BrandKitVersion?.ID ?? brandKitVersionId;
+        if (resolvedVersionId) {
+            binding.BrandKitVersionID = resolvedVersionId;
+        }
         binding.Tokens = {
             Background: derived.BackgroundColor,
             Surface: derived.SurfaceColor,
@@ -347,6 +370,23 @@ async function resolveBrandKitTheme(
     }
 
     return binding;
+}
+
+async function resolveBrandKitTheme(
+    input: ArtifactToolArgs,
+    context?: ArtifactToolExecutionContext
+): Promise<DiagramThemeBinding> {
+    const appearance =
+        input.appearance === 'light' || input.appearance === 'dark' || input.appearance === 'system'
+            ? input.appearance
+            : 'system';
+    return ResolveGovernedBrandKitTheme({
+        Appearance: appearance,
+        BrandKitID: optStr(input.brandKitId),
+        BrandKitVersionID: optStr(input.brandKitVersionId),
+        PresetID: optStr(input.presetId),
+        Context: context,
+    });
 }
 
 function parseJsonObject<T>(val: ArtifactToolArgs): T {

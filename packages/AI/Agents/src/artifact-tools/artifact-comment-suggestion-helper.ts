@@ -30,6 +30,7 @@ import type {
 } from '@memberjunction/ai-core-plus';
 import {
     BuildDiagramWorkflowCanonicalAnchorKey,
+    BuildSharedCommentAndSuggestionToolDefinitions,
     ExtractDiagramWorkflowElementId,
     ParseAnchorCanvasPoint,
 } from './diagram-anchor-helper';
@@ -68,6 +69,7 @@ export interface ArtifactSuggestionRecord {
     AuthorUserID?: string;
     CreatedAt: string;
     Status: 'Pending' | 'Accepted' | 'Rejected';
+    ExpectedTargetHash?: string;
     ReviewedByUserID?: string;
     ReviewedAt?: string;
     ReviewComment?: string;
@@ -300,130 +302,7 @@ export async function ValidateEmbeddedArtifactAccess(params: {
 export function GetSharedCommentAndSuggestionToolDefinitions(
     domain: ArtifactSuggestionDomain
 ): ArtifactToolDefinition[] {
-    const anchorExample =
-        domain === 'spreadsheet'
-            ? '{ "domain": "spreadsheet", "sheet": "Summary", "range": "B2:D6" }'
-            : domain === 'slides'
-              ? '{ "domain": "slides", "slideId": "slide-1", "slideNumber": 1, "elementId": "region-body" }'
-              : domain === 'diagram'
-                ? '{ "domain": "diagram", "pageId": "page-1", "elementKind": "node", "elementId": "node-1" }'
-                : domain === 'workflow'
-                  ? '{ "domain": "workflow", "pageId": "flow", "elementKind": "step", "elementId": "step-1" }'
-                  : '{ "domain": "document", "blockId": "blk-2", "heading": "Summary", "quote": "exact text" }';
-
-    return [
-        {
-            name: 'list_comments',
-            description: 'Lists anchored comment threads and replies on this artifact, optionally filtered by status or anchor.',
-            inputSchema: {
-                type: 'object',
-                properties: {
-                    status: {
-                        type: 'string',
-                        enum: ['open', 'resolved', 'all'],
-                        description: 'Filter threads by resolution status (default: "all").',
-                    },
-                    anchorFilter: {
-                        type: 'object',
-                        description: 'Optional anchor filter (heading, blockId, sheet, range, slideNumber, slideId, elementId, pageId, elementKind).',
-                        properties: {
-                            heading: { type: 'string' },
-                            blockId: { type: 'string' },
-                            sheet: { type: 'string' },
-                            range: { type: 'string' },
-                            slideNumber: { type: 'number' },
-                            slideId: { type: 'string' },
-                            elementId: { type: 'string' },
-                            pageId: { type: 'string' },
-                            elementKind: { type: 'string' },
-                        },
-                    },
-                },
-            }, Mutates: false, Permission: 'read'         },
-        {
-            name: 'add_comment',
-            description: `Creates a new anchored comment thread on the artifact. Example anchor: ${anchorExample}.`,
-            inputSchema: {
-                type: 'object',
-                properties: {
-                    anchor: {
-                        type: 'object',
-                        description: `Target anchor coordinates (${anchorExample}).`,
-                    },
-                    body: { type: 'string', description: 'Opening comment text.' },
-                },
-                required: ['anchor', 'body'],
-            }, Mutates: true, Permission: 'comment'         },
-        {
-            name: 'reply_comment',
-            description: 'Posts a reply message to an existing anchored comment thread on this artifact.',
-            inputSchema: {
-                type: 'object',
-                properties: {
-                    threadId: { type: 'string', description: 'Conversation ID of the existing anchored thread.' },
-                    body: { type: 'string', description: 'Reply body text.' },
-                },
-                required: ['threadId', 'body'],
-            }, Mutates: true, Permission: 'comment'         },
-        {
-            name: 'resolve_comment',
-            description: 'Resolves (or re-opens) an anchored comment thread with an optional resolution note.',
-            inputSchema: {
-                type: 'object',
-                properties: {
-                    threadId: { type: 'string', description: 'Conversation ID of the anchored thread.' },
-                    resolved: { type: 'boolean', description: 'True to resolve (default), false to reopen.' },
-                    resolutionNote: { type: 'string', description: 'Optional note posted to the thread.' },
-                },
-                required: ['threadId'],
-            }, Mutates: true, Permission: 'resolve-thread'         },
-        {
-            name: 'propose_suggestion',
-            description:
-                'Creates a non-destructive Suggest-Mode edit proposal anchored to a block, cell range, slide element, or diagram element without modifying canonical artifact content.',
-            inputSchema: {
-                type: 'object',
-                properties: {
-                    anchor: {
-                        type: 'object',
-                        description: `Target anchor coordinates (${anchorExample}).`,
-                    },
-                    originalSlice: { type: 'string', description: 'Exact existing text or JSON cell payload being proposed for change.' },
-                    proposedReplacement: { type: 'string', description: 'Suggested replacement text or value.' },
-                    rationale: { type: 'string', description: 'Concise rationale explaining why this edit is proposed.' },
-                    expectedRevisionHash: { type: 'string', description: 'Optional optimistic concurrency revision hash.' },
-                },
-                required: ['anchor', 'originalSlice', 'proposedReplacement', 'rationale'],
-            }, Mutates: true, Permission: 'propose'         },
-        {
-            name: 'review_suggestion',
-            description:
-                'Accepts or rejects a pending tracked suggestion by suggestionId. Accepting enforces artifact lock checks and updates canonical content.',
-            inputSchema: {
-                type: 'object',
-                properties: {
-                    suggestionId: { type: 'string', description: 'Identifier of the suggestion returned by propose_suggestion.' },
-                    decision: { type: 'string', enum: ['accept', 'reject'], description: 'Whether to apply or reject the suggestion.' },
-                    comment: { type: 'string', description: 'Optional reviewer comment.' },
-                    expectedRevisionHash: { type: 'string', description: 'Optional optimistic concurrency revision hash.' },
-                },
-                required: ['suggestionId', 'decision'],
-            }, Mutates: true, Permission: 'edit'         },
-        {
-            name: 'list_suggestions',
-            description:
-                'Lists Suggest-Mode proposals on this artifact, reading from the live collaboration room and persisted version configuration, optionally filtered by status.',
-            inputSchema: {
-                type: 'object',
-                properties: {
-                    status: {
-                        type: 'string',
-                        enum: ['Pending', 'Accepted', 'Rejected', 'All'],
-                        description: 'Optional status filter (defaults to All).',
-                    },
-                },
-            }, Mutates: false, Permission: 'read'         },
-    ];
+    return BuildSharedCommentAndSuggestionToolDefinitions(domain);
 }
 
 function domainToAnchorType(domain: ArtifactSuggestionDomain): 'DocBlock' | 'SheetRange' | 'SlideRegion' {
@@ -825,6 +704,9 @@ function normalizeSuggestionRecords(rawItems: ArtifactJsonValue[]): ArtifactSugg
             AuthorUserID: typeof rec.AuthorUserID === 'string' ? rec.AuthorUserID : undefined,
             CreatedAt: typeof rec.CreatedAt === 'string' && rec.CreatedAt ? rec.CreatedAt : new Date(0).toISOString(),
             Status: status,
+            ...(typeof rec.ExpectedTargetHash === 'string' && rec.ExpectedTargetHash.trim()
+                ? { ExpectedTargetHash: rec.ExpectedTargetHash.trim() }
+                : {}),
             ReviewedByUserID: typeof rec.ReviewedByUserID === 'string' ? rec.ReviewedByUserID : undefined,
             ReviewedAt: typeof rec.ReviewedAt === 'string' ? rec.ReviewedAt : undefined,
             ReviewComment: typeof rec.ReviewComment === 'string' ? rec.ReviewComment : undefined,
@@ -955,7 +837,9 @@ export async function ExecuteProposeSuggestionTool(params: {
     validateTarget: (
         anchor: ArtifactSuggestionAnchor,
         originalSlice: string
-    ) => { ok: true; resolvedAnchor?: ArtifactSuggestionAnchor } | { ok: false; errorMessage: string };
+    ) =>
+        | { ok: true; resolvedAnchor?: ArtifactSuggestionAnchor; expectedTargetHash?: string }
+        | { ok: false; errorMessage: string; code?: string; data?: ArtifactToolArgs };
 }): Promise<ArtifactToolResult> {
     const originalSlice = typeof params.input.originalSlice === 'string' ? params.input.originalSlice : '';
     const proposedReplacement = typeof params.input.proposedReplacement === 'string' ? params.input.proposedReplacement : '';
@@ -974,7 +858,11 @@ export async function ExecuteProposeSuggestionTool(params: {
     const anchor = ParseSuggestionAnchor(params.input.anchor, params.domain);
     const targetValidation = params.validateTarget(anchor, originalSlice);
     if (targetValidation.ok === false) {
-        return { success: false, data: null, errorMessage: targetValidation.errorMessage };
+        const errorData: ArtifactToolArgs | null =
+            targetValidation.code || targetValidation.data
+                ? { ...(targetValidation.data ?? {}), ...(targetValidation.code ? { code: targetValidation.code } : {}) }
+                : null;
+        return { success: false, data: errorData, errorMessage: targetValidation.errorMessage };
     }
 
     const storeKey = ComputeArtifactSuggestionStoreKey(params.domain, params.artifactContent, params.context);
@@ -992,6 +880,7 @@ export async function ExecuteProposeSuggestionTool(params: {
         AuthorUserID: params.context?.actorUserId ?? params.context?.contextUser?.ID,
         CreatedAt: new Date().toISOString(),
         Status: 'Pending',
+        ...(targetValidation.expectedTargetHash ? { ExpectedTargetHash: targetValidation.expectedTargetHash } : {}),
     };
     const updatedList = [...existing, suggestion];
     SetStoredArtifactSuggestions(storeKey, updatedList);
@@ -1017,7 +906,7 @@ export async function ExecuteReviewSuggestionTool(params: {
         suggestion: ArtifactSuggestionRecord
     ) => Promise<
         | { ok: true; updatedContent: string; revisionHash: string; xlsxBase64?: string; extra?: ArtifactToolArgs }
-        | { ok: false; errorMessage: string }
+        | { ok: false; errorMessage: string; code?: string; data?: ArtifactToolArgs }
     >;
 }): Promise<ArtifactToolResult> {
     const suggestionId = typeof params.input.suggestionId === 'string' ? params.input.suggestionId.trim() : '';
@@ -1077,7 +966,11 @@ export async function ExecuteReviewSuggestionTool(params: {
 
     const applied = await params.applyAcceptedSuggestion(target);
     if (applied.ok === false) {
-        return { success: false, data: null, errorMessage: applied.errorMessage };
+        const errorData: ArtifactToolArgs | null =
+            applied.code || applied.data
+                ? { ...(applied.data ?? {}), ...(applied.code ? { code: applied.code } : {}) }
+                : null;
+        return { success: false, data: errorData, errorMessage: applied.errorMessage };
     }
 
     const updatedRecord: ArtifactSuggestionRecord = {

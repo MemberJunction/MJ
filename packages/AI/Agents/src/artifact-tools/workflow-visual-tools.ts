@@ -42,6 +42,7 @@ import type {
     WorkflowDraftPath,
     WorkflowDraftStep,
 } from '@memberjunction/workflow-studio-core';
+import { ResolveGovernedBrandKitTheme } from './diagram-edit-tools';
 
 /** Canonical `MJ: AI Agents` UUID for Agent Manager (`metadata/agents/.agent-manager.json`). */
 export const AGENT_MANAGER_METADATA_ID = 'E1691AE0-00BB-4414-A74D-F7F36D348A06';
@@ -352,12 +353,12 @@ function hasGroupCycle(
 /**
  * Executes one of the 9 guarded Workflow visual tools on a parsed Workflow draft (§4.3).
  */
-export function ExecuteWorkflowVisualTool(
+export async function ExecuteWorkflowVisualTool(
     toolName: string,
     input: ArtifactToolArgs,
     draft: WorkflowDraftWithVisuals,
     context?: ArtifactToolExecutionContext
-): ArtifactToolResult {
+): Promise<ArtifactToolResult> {
     const auth = CheckWorkflowAgentManagerAuthority(context, true);
     if (!auth.Allowed) {
         return { success: false, data: null, errorMessage: auth.ErrorMessage };
@@ -392,7 +393,7 @@ export function ExecuteWorkflowVisualTool(
                 result = handleLayoutWorkflow(next, containers, input);
                 break;
             case 'apply_workflow_theme':
-                result = handleApplyWorkflowTheme(next, containers, input);
+                result = await handleApplyWorkflowTheme(next, containers, input, context);
                 break;
             case 'import_flowchart':
                 result = handleImportFlowchart(next, containers, input);
@@ -694,11 +695,12 @@ function handleLayoutWorkflow(
     };
 }
 
-function handleApplyWorkflowTheme(
+async function handleApplyWorkflowTheme(
     next: WorkflowDraftWithVisuals,
     containers: ReturnType<typeof ensureVisualContainers>,
-    input: ArtifactToolArgs
-): ArtifactToolResult {
+    input: ArtifactToolArgs,
+    context?: ArtifactToolExecutionContext,
+): Promise<ArtifactToolResult> {
     const appearance =
         input.Appearance !== undefined
             ? assertEnumValue(input.Appearance, WORKFLOW_VISUAL_APPEARANCES, WORKFLOW_VISUAL_APPEARANCE_SET, 'Appearance')
@@ -707,12 +709,13 @@ function handleApplyWorkflowTheme(
     const brandKitVersionId =
         input.BrandKitVersionID !== undefined ? assertSafeKey(input.BrandKitVersionID, 'BrandKitVersionID') : undefined;
     const presetId = input.PresetID !== undefined ? assertSafeKey(input.PresetID, 'PresetID') : undefined;
-    const theme: DiagramThemeBinding = {
+    const theme = await ResolveGovernedBrandKitTheme({
         Appearance: appearance,
-        ...(brandKitId ? { BrandKitID: brandKitId } : {}),
-        ...(brandKitVersionId ? { BrandKitVersionID: brandKitVersionId } : {}),
-        ...(presetId ? { PresetID: presetId } : {}),
-    };
+        BrandKitID: brandKitId,
+        BrandKitVersionID: brandKitVersionId,
+        PresetID: presetId,
+        Context: context,
+    });
     containers.settings.Theme = theme;
     next.Revision += 1;
     return {
