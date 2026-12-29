@@ -686,6 +686,15 @@ describe('verifyUserRecord', () => {
         expect(mockGetEntityObject).not.toHaveBeenCalled();
     });
 
+    it('skips CountUsersByEmail when checkDatabaseDuplicates is false', async () => {
+        addCacheUser('unbound@example.com');
+
+        const user = await VerifyUserRecord('unbound@example.com', 'Unbound', 'User', undefined, undefined, true, false);
+
+        expect(mockCountUsersByEmail).not.toHaveBeenCalled();
+        expect(user?.Email).toBe('unbound@example.com');
+    });
+
     describe('autoCreateNewUsers gate', () => {
         it('does NOT create a user when autoCreateNewUsers is false', async () => {
             mockConfig.userHandling.autoCreateNewUsers = false;

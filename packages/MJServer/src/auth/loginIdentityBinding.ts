@@ -122,7 +122,16 @@ export async function ResolveSessionUser(args: ResolveSessionUserArgs): Promise<
     }
   }
 
-  const user = await VerifyUserRecord(args.LoginEmail.LookupEmail, args.FirstName, args.LastName, args.RequestDomain, args.DataSource);
+  const willBind = !!identity && !args.LoginEmail.Remapped;
+  const user = await VerifyUserRecord(
+    args.LoginEmail.LookupEmail,
+    args.FirstName,
+    args.LastName,
+    args.RequestDomain,
+    args.DataSource,
+    true,
+    willBind
+  );
   if (!user) {
     return { User: undefined, Source: 'not-found', EmailDrift: false };
   }
@@ -160,7 +169,12 @@ async function bindEmailMatch(user: UserInfo, identity: LoginIdentity | undefine
     return { User: undefined, Source: 'refused', EmailDrift: false };
   }
   if (decision.Kind === 'bind' && identity) {
-    const bindingID = await UserExternalIdentityEngine.Instance.CreateBinding(user.ID, identity, UserCache.Instance.GetSystemUser());
+    const systemUser = UserCache.Instance.GetSystemUser();
+    if (!systemUser) {
+      LogStatusEx({ message: `[Auth] Skipping binding creation for user ${user.ID}: system user is not cached yet`, verboseOnly: true });
+      return { User: user, Source: 'email', EmailDrift: false };
+    }
+    const bindingID = await UserExternalIdentityEngine.Instance.CreateBinding(user.ID, identity, systemUser);
     return { User: user, Source: 'email', BindingID: bindingID, EmailDrift: false };
   }
   return { User: user, Source: 'email', EmailDrift: false };
@@ -176,9 +190,14 @@ async function ensureBindingsLoaded(): Promise<boolean> {
   if (engine.Loaded) {
     return true;
   }
+  const systemUser = UserCache.Instance.GetSystemUser();
+  if (!systemUser) {
+    LogStatusEx({ message: `[Auth] Skipping MJ: User External Identities load: system user is not cached yet`, verboseOnly: true });
+    return false;
+  }
   try {
     // Pre-context auth path: per-request providers do not exist yet, so the global is the only one.
-    await engine.Config(false, UserCache.Instance.GetSystemUser(), Metadata.Provider); // global-provider-ok: pre-context auth path
+    await engine.Config(false, systemUser, Metadata.Provider); // global-provider-ok: pre-context auth path
     return engine.Loaded;
   } catch (e) {
     if (!bindingLoadFailureLogged) {

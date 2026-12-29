@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612042000__v6.3.x__User_External_Identities.sql
+-- MemberJunction PostgreSQL Migration — V202612291700__v6.3.x__User_External_Identities.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), metadata DML inline, and CodeGen objects (views/sprocs/triggers/grants)
 -- baked natively from `mj codegen`. Applies standalone via `mj migrate` — no deploy codegen.
@@ -22,7 +22,7 @@ SET standard_conforming_strings = on;
 /* One User can hold several bindings, one per provider account. The pair */
 /* (Issuer, Subject) is unique: one provider account belongs to one User. */
 /* Additive only. CodeGen owns the entity, view, procedures and generated */
-/* classes. PostgreSQL counterpart is produced by the release build. */
+/* classes. Paired PostgreSQL migration lives in migrations-pg/v6/. */
 /* ============================================================================ */
 CREATE TABLE __mj."UserExternalIdentity" (
   "ID" UUID NOT NULL DEFAULT GEN_RANDOM_UUID(),
@@ -229,26 +229,36 @@ WHERE
       AND "Type" = 'Allow'
   );
 ALTER TABLE __mj."UserExternalIdentity"
-ADD COLUMN "__mj_CreatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_CreatedAt to entity __mj.UserExternalIdentity */;
+ADD COLUMN "__mj_CreatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.UserExternalIdentity */;
 
-/* SQL text to add special date field __mj_CreatedAt to entity __mj.UserExternalIdentity */
+/* SQL text to add special date field __mj_CreatedAt to entity ${flyway:defaultSchema}.UserExternalIdentity */
 UPDATE __mj."UserExternalIdentity" SET "__mj_CreatedAt" = NOW()
 WHERE
   "__mj_CreatedAt" IS NULL;
 
 DO $$
 DECLARE r RECORD;
+  dep RECORD;
 BEGIN
   FOR r IN
-    SELECT DISTINCT ns.nspname AS sch, dv.relname AS vw
+    SELECT DISTINCT ns.nspname AS sch, dv.relname AS vw, dv.oid AS vw_oid, dv.reltype AS vw_reltype
     FROM pg_depend d
     JOIN pg_rewrite rw ON rw.oid = d.objid
     JOIN pg_class dv ON dv.oid = rw.ev_class AND dv.relkind = 'v'
     JOIN pg_namespace ns ON ns.oid = dv.relnamespace
     JOIN pg_class tc ON tc.oid = d.refobjid
     JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = d.refobjsubid
-    WHERE tc.relname = 'UserExternalIdentity' AND a.attname = '__mj_CreatedAt'
+    WHERE tc.relname = 'UserExternalIdentity' AND a.attname = '__mj_CreatedAt' AND tc.relnamespace = to_regnamespace('__mj')
   LOOP
+    FOR dep IN
+      SELECT DISTINCT pn.nspname AS psch, p.proname AS pname
+      FROM pg_depend pd
+      JOIN pg_proc p ON p.oid = pd.objid AND pd.classid = 'pg_proc'::regclass
+      JOIN pg_namespace pn ON pn.oid = p.pronamespace
+      WHERE pd.refobjid IN (r.vw_reltype, r.vw_oid)
+    LOOP
+      RAISE WARNING 'Dropping view %.% CASCADE also drops dependent routine %.%', r.sch, r.vw, dep.psch, dep.pname;
+    END LOOP;
     EXECUTE format('DROP VIEW IF EXISTS %I.%I CASCADE', r.sch, r.vw);
   END LOOP;
 END $$;
@@ -257,26 +267,36 @@ ALTER TABLE __mj."UserExternalIdentity" ALTER COLUMN "__mj_CreatedAt" TYPE TIMES
 ALTER TABLE __mj."UserExternalIdentity" ALTER COLUMN "__mj_CreatedAt" SET DEFAULT NOW();
 
 ALTER TABLE __mj."UserExternalIdentity"
-ADD COLUMN "__mj_UpdatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_UpdatedAt to entity __mj.UserExternalIdentity */;
+ADD COLUMN "__mj_UpdatedAt" TIMESTAMPTZ NULL /* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.UserExternalIdentity */;
 
-/* SQL text to add special date field __mj_UpdatedAt to entity __mj.UserExternalIdentity */
+/* SQL text to add special date field __mj_UpdatedAt to entity ${flyway:defaultSchema}.UserExternalIdentity */
 UPDATE __mj."UserExternalIdentity" SET "__mj_UpdatedAt" = NOW()
 WHERE
   "__mj_UpdatedAt" IS NULL;
 
 DO $$
 DECLARE r RECORD;
+  dep RECORD;
 BEGIN
   FOR r IN
-    SELECT DISTINCT ns.nspname AS sch, dv.relname AS vw
+    SELECT DISTINCT ns.nspname AS sch, dv.relname AS vw, dv.oid AS vw_oid, dv.reltype AS vw_reltype
     FROM pg_depend d
     JOIN pg_rewrite rw ON rw.oid = d.objid
     JOIN pg_class dv ON dv.oid = rw.ev_class AND dv.relkind = 'v'
     JOIN pg_namespace ns ON ns.oid = dv.relnamespace
     JOIN pg_class tc ON tc.oid = d.refobjid
     JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = d.refobjsubid
-    WHERE tc.relname = 'UserExternalIdentity' AND a.attname = '__mj_UpdatedAt'
+    WHERE tc.relname = 'UserExternalIdentity' AND a.attname = '__mj_UpdatedAt' AND tc.relnamespace = to_regnamespace('__mj')
   LOOP
+    FOR dep IN
+      SELECT DISTINCT pn.nspname AS psch, p.proname AS pname
+      FROM pg_depend pd
+      JOIN pg_proc p ON p.oid = pd.objid AND pd.classid = 'pg_proc'::regclass
+      JOIN pg_namespace pn ON pn.oid = p.pronamespace
+      WHERE pd.refobjid IN (r.vw_reltype, r.vw_oid)
+    LOOP
+      RAISE WARNING 'Dropping view %.% CASCADE also drops dependent routine %.%', r.sch, r.vw, dep.psch, dep.pname;
+    END LOOP;
     EXECUTE format('DROP VIEW IF EXISTS %I.%I CASCADE', r.sch, r.vw);
   END LOOP;
 END $$;
@@ -429,10 +449,17 @@ LEFT OUTER JOIN
     "u"."UserID" = MJUser_UserID."ID"
 $vsql$;
   v_target_reloptions TEXT[];
+  v_target_owner_oid OID;
+  v_target_owner_name TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
+  v_current_user_oid OID;
+  v_revoke_grantee OID;
+  v_unrestorable_owners TEXT;
+  v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions INTO v_target_reloptions
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '__mj'
@@ -477,7 +504,7 @@ BEGIN
         WHERE p.polrelid = tc.oid
           AND p.polname LIKE 'pol_rls_%'
           AND p.polcmd = 'r'
-          AND COALESCE(pg_catalog.obj_description(p.oid, 'pg_policy'), '') NOT LIKE '%PassThrough%'
+          AND COALESCE(pg_catalog.obj_description(p.oid, 'pg_policy'), '') NOT LIKE '%| PassThrough (%'
       )
   ) INTO v_needs_rls_opts;
   IF v_needs_rls_opts THEN
@@ -493,16 +520,19 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- baseline V202605021056), CASCADE wipes downstream views (vwAIModels)
   -- that the wrapper for this entity doesn't know how to recreate, and
   -- those views stay permanently missing.
-  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_deps (
+  DROP TABLE IF EXISTS pg_temp._vw_regen_deps;
+  CREATE TEMP TABLE _vw_regen_deps (
     schema_name TEXT,
     view_name   TEXT,
     relkind     CHAR(1),
+    relispop    BOOLEAN,
+    owner_oid   OID,
+    owner_name  TEXT,
     definition  TEXT,
-    grants_sql  TEXT,
+    grants_sql  TEXT[],
     reloptions  TEXT[],
     depth       INT
   ) ON COMMIT DROP;
-  DELETE FROM _vw_regen_deps;
 
   -- Every view that DROP ... CASCADE removes: direct dependents AND theirs, transitively.
   -- Capturing only direct dependents restored vwTestRuns after a vwTestSuiteRuns regen but
@@ -547,13 +577,18 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- which is a complete CREATE OR REPLACE FUNCTION statement plus a
   -- trailing semicolon; replaying them verbatim recreates the function
   -- with its original body, parameter list, and return type.
-  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_fn_deps (
-    schema_name TEXT,
-    fn_name     TEXT,
-    fn_oid      OID,
-    definition  TEXT
+  DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;
+  CREATE TEMP TABLE _vw_regen_fn_deps (
+    schema_name   TEXT,
+    fn_name       TEXT,
+    fn_oid        OID,
+    identity_args TEXT,
+    prokind       CHAR(1),
+    owner_oid     OID,
+    owner_name    TEXT,
+    definition    TEXT,
+    grants_sql    TEXT[]
   ) ON COMMIT DROP;
-  DELETE FROM _vw_regen_fn_deps;
 
   -- Capture dependents. NOTES on the grants_sql build:
   --   - Resolve role name via pg_get_userbyid(oid) — returns the bare,
@@ -575,22 +610,25 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
   SELECT
       dn.nspname,
       dc.relname,
       dc.relkind,
-      pg_get_viewdef(dc.oid),
-      (SELECT string_agg(
-          'GRANT ' || g.privilege || ' ON ' || quote_ident(dn.nspname) || '.' || quote_ident(dc.relname) ||
-          ' TO ' || (CASE WHEN g.grantee_oid = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(g.grantee_oid)) END) || ';',
-          E'
-')
-       FROM (
-           SELECT (aclexplode(dc.relacl)).grantee AS grantee_oid,
-                  (aclexplode(dc.relacl)).privilege_type AS privilege
-       ) g
-       WHERE g.privilege IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER')),
+      dc.relispopulated,
+      dc.relowner,
+      pg_catalog.pg_get_userbyid(dc.relowner),
+      rtrim(btrim(pg_catalog.pg_get_viewdef(dc.oid), E' \t\r\n'), ';'),
+      COALESCE((
+        SELECT array_agg(
+          'GRANT ' || g.privilege_type || ' ON ' || quote_ident(dn.nspname) || '.' || quote_ident(dc.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+          ORDER BY g.grantee, g.privilege_type
+        )
+        FROM pg_catalog.aclexplode(coalesce(dc.relacl, pg_catalog.acldefault('r', dc.relowner))) g
+        WHERE g.grantee <> dc.relowner
+      ), ARRAY[]::TEXT[]),
       dc.reloptions,
       o.depth
   FROM _vw_regen_dep_oids o
@@ -609,12 +647,33 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- functions all RETURNS SETOF the matching vwX).
   -- The set is the target view plus every view captured above, because CASCADE drops the
   -- functions of each of them, not only the target's.
-  INSERT INTO _vw_regen_fn_deps (schema_name, fn_name, fn_oid, definition)
+  -- Capture effective target ACL via coalesce(pp.proacl, acldefault('f', pp.proowner))
+  -- so both explicit ACLs and proacl IS NULL get an exact target, and after recreate we
+  -- revoke all non-owner grantees added by ALTER DEFAULT PRIVILEGES before replaying.
+  INSERT INTO _vw_regen_fn_deps (schema_name, fn_name, fn_oid, identity_args, prokind, owner_oid, owner_name, definition, grants_sql)
   SELECT DISTINCT
       pn.nspname,
       pp.proname,
       pp.oid,
-      pg_get_functiondef(pp.oid)
+      pg_catalog.pg_get_function_identity_arguments(pp.oid),
+      pp.prokind,
+      pp.proowner,
+      pg_catalog.pg_get_userbyid(pp.proowner),
+      pg_catalog.pg_get_functiondef(pp.oid),
+      COALESCE((
+        SELECT array_agg(
+          'GRANT ' || g.privilege_type || ' ON ' ||
+          (CASE WHEN pp.prokind = 'p' THEN 'PROCEDURE ' ELSE 'FUNCTION ' END) ||
+          quote_ident(pn.nspname) || '.' || quote_ident(pp.proname) ||
+          '(' || pg_catalog.pg_get_function_identity_arguments(pp.oid) || ')' ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+          ORDER BY g.grantee, g.privilege_type
+        )
+        FROM pg_catalog.aclexplode(coalesce(pp.proacl, pg_catalog.acldefault('f', pp.proowner))) g
+        WHERE g.grantee <> pp.proowner
+          AND g.privilege_type IN ('EXECUTE')
+      ), ARRAY[]::TEXT[])
   FROM pg_proc pp
   JOIN pg_namespace pn ON pn.oid = pp.pronamespace
   WHERE pp.prokind IN ('f', 'p')
@@ -634,8 +693,46 @@ EXCEPTION WHEN invalid_table_definition THEN
                           AND d.refobjid = c.oid))
   );
 
+  -- Pre-flight ownership check: refuse 42P16 CASCADE before dropping anything if the
+  -- target view or any captured dependent view or routine is owned by a role whose
+  -- privileges current_user does not inherit (USAGE), so OWNER TO and subsequent
+  -- reloptions/REVOKE/GRANT statements succeed cleanly.
+  SELECT r.oid INTO v_current_user_oid
+  FROM pg_catalog.pg_roles r
+  WHERE r.rolname = current_user;
+
+  SELECT string_agg(label, ', ' ORDER BY label)
+    INTO v_unrestorable_owners
+  FROM (
+    SELECT format('view %I.%I (owner %I)', '__mj', 'vwUserExternalIdentities', v_target_owner_name) AS label
+    WHERE v_target_owner_oid IS NOT NULL
+      AND v_target_owner_oid <> v_current_user_oid
+      AND NOT pg_catalog.pg_has_role(current_user, v_target_owner_oid, 'USAGE')
+    UNION ALL
+    SELECT format('view %I.%I (owner %I)', v.schema_name, v.view_name, v.owner_name) AS label
+    FROM _vw_regen_deps v
+    WHERE v.owner_oid <> v_current_user_oid
+      AND NOT pg_catalog.pg_has_role(current_user, v.owner_oid, 'USAGE')
+    UNION ALL
+    SELECT format('%s %I.%I(%s) (owner %I)', CASE WHEN f.prokind = 'p' THEN 'procedure' ELSE 'function' END, f.schema_name, f.fn_name, f.identity_args, f.owner_name) AS label
+    FROM _vw_regen_fn_deps f
+    WHERE f.owner_oid <> v_current_user_oid
+      AND NOT pg_catalog.pg_has_role(current_user, f.owner_oid, 'USAGE')
+  ) u;
+
+  IF v_unrestorable_owners IS NOT NULL THEN
+    DROP TABLE IF EXISTS pg_temp._vw_regen_deps;
+    DROP TABLE IF EXISTS pg_temp._vw_regen_dep_oids;
+    DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;
+    RAISE EXCEPTION 'vw_regen(%.%): refusing 42P16 CASCADE because current_user (%) cannot restore ownership for: %',
+      '__mj', 'vwUserExternalIdentities', current_user, v_unrestorable_owners;
+  END IF;
+
   DROP VIEW IF EXISTS "__mj"."vwUserExternalIdentities" CASCADE;
   EXECUTE vsql;
+  IF v_target_owner_oid IS NOT NULL AND v_target_owner_oid <> v_current_user_oid THEN
+    EXECUTE format('ALTER VIEW %I.%I OWNER TO %I', '__mj', 'vwUserExternalIdentities', v_target_owner_name);
+  END IF;
   IF v_target_reloptions IS NOT NULL AND array_length(v_target_reloptions, 1) > 0 THEN
     EXECUTE format('ALTER VIEW %I.%I SET (%s)', '__mj', 'vwUserExternalIdentities', array_to_string(v_target_reloptions, ', '));
   END IF;
@@ -673,7 +770,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE p.polrelid = tc.oid
           AND p.polname LIKE 'pol_rls_%'
           AND p.polcmd = 'r'
-          AND COALESCE(pg_catalog.obj_description(p.oid, 'pg_policy'), '') NOT LIKE '%PassThrough%'
+          AND COALESCE(pg_catalog.obj_description(p.oid, 'pg_policy'), '') NOT LIKE '%| PassThrough (%'
       )
   ) INTO v_needs_rls_opts;
   IF v_needs_rls_opts THEN
@@ -681,36 +778,90 @@ EXCEPTION WHEN invalid_table_definition THEN
   END IF;
 
   -- Replay captured dependents. Best-effort: log + continue on failure.
-  -- IMPORTANT: the CREATE VIEW and the GRANTs run in SEPARATE inner BEGIN
-  -- blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit savepoint
-  -- and rolls back EVERY statement in the block on any exception. If we
-  -- combined CREATE+GRANT in one block and a GRANT failed (e.g. role not
-  -- present in target environment), the just-recreated VIEW would also
-  -- get rolled back and stay missing — the exact failure mode this
-  -- wrapper exists to prevent.
-  FOR rec IN SELECT schema_name, view_name, relkind, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
+  -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
+  -- savepoint and rolls back EVERY statement in the block on any exception.
+  -- Ownership restoration runs unwrapped so failed ownership handover rolls
+  -- back loudly. Exact ACL replay revokes all non-owner grantees added by
+  -- default privileges (including PUBLIC) before replaying captured grants.
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
-        EXECUTE 'CREATE MATERIALIZED VIEW ' || quote_ident(rec.schema_name) || '.' || quote_ident(rec.view_name) || ' AS ' || rec.definition;
+        -- When the matview belongs to another role, create it WITH NO DATA first,
+        -- restore ownership, then REFRESH MATERIALIZED VIEW so PostgreSQL executes
+        -- the matview query under the restored owner rather than current_user.
+        EXECUTE format(
+          'CREATE MATERIALIZED VIEW %I.%I AS %s%s',
+          rec.schema_name,
+          rec.view_name,
+          rec.definition,
+          CASE WHEN rec.relispop AND rec.owner_oid = v_current_user_oid THEN '' ELSE ' WITH NO DATA' END
+        );
       ELSE
-        EXECUTE 'CREATE VIEW ' || quote_ident(rec.schema_name) || '.' || quote_ident(rec.view_name) || ' AS ' || rec.definition;
-        IF rec.reloptions IS NOT NULL AND array_length(rec.reloptions, 1) > 0 THEN
-          EXECUTE format('ALTER VIEW %I.%I SET (%s)', rec.schema_name, rec.view_name, array_to_string(rec.reloptions, ', '));
-        END IF;
-        IF v_needs_rls_opts AND rec.view_name NOT ILIKE '%_Unfiltered' THEN
-          EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', rec.schema_name, rec.view_name);
-        END IF;
+        EXECUTE format('CREATE VIEW %I.%I AS %s', rec.schema_name, rec.view_name, rec.definition);
       END IF;
     EXCEPTION WHEN OTHERS THEN
       RAISE NOTICE 'Best-effort restore skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
     END;
 
-    IF rec.grants_sql IS NOT NULL THEN
+    IF rec.owner_oid <> v_current_user_oid AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format(
+        'ALTER %s %I.%I OWNER TO %I',
+        CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END,
+        rec.schema_name,
+        rec.view_name,
+        rec.owner_name
+      );
+      IF rec.relkind = 'm' AND rec.relispop THEN
+        BEGIN
+          EXECUTE format('REFRESH MATERIALIZED VIEW %I.%I', rec.schema_name, rec.view_name);
+        EXCEPTION WHEN OTHERS THEN
+          RAISE NOTICE 'Best-effort refresh skipped dependent matview %.%: %', rec.schema_name, rec.view_name, SQLERRM;
+        END;
+      END IF;
+    END IF;
+
+    IF rec.relkind = 'v' AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
       BEGIN
-        EXECUTE rec.grants_sql;
+        IF rec.reloptions IS NOT NULL AND array_length(rec.reloptions, 1) > 0 THEN
+          EXECUTE format('ALTER VIEW %I.%I SET (%s)', rec.schema_name, rec.view_name, array_to_string(rec.reloptions, ', '));
+        END IF;
+        IF v_needs_rls_opts AND rec.view_name NOT ILIKE '%!_Unfiltered' ESCAPE '!' THEN
+          EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', rec.schema_name, rec.view_name);
+        END IF;
       EXCEPTION WHEN OTHERS THEN
-        RAISE NOTICE 'Best-effort grant restore skipped %.%: %', rec.schema_name, rec.view_name, SQLERRM;
+        RAISE NOTICE 'Best-effort reloptions restore skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
       END;
+    END IF;
+
+    FOR v_revoke_grantee IN
+      SELECT DISTINCT g.grantee
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+      WHERE n.nspname = rec.schema_name
+        AND c.relname = rec.view_name
+        AND g.grantee <> c.relowner
+    LOOP
+      BEGIN
+        IF v_revoke_grantee = 0 THEN
+          EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', rec.schema_name, rec.view_name);
+        ELSE
+          EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', rec.schema_name, rec.view_name, pg_catalog.pg_get_userbyid(v_revoke_grantee));
+        END IF;
+      EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE 'Best-effort revoke skipped dependent %.%: %', rec.schema_name, rec.view_name, SQLERRM;
+      END;
+    END LOOP;
+
+    IF rec.grants_sql IS NOT NULL AND array_length(rec.grants_sql, 1) > 0 AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      FOREACH v_grant_stmt IN ARRAY rec.grants_sql LOOP
+        BEGIN
+          EXECUTE v_grant_stmt;
+        EXCEPTION WHEN OTHERS THEN
+          RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
+        END;
+      END LOOP;
     END IF;
   END LOOP;
 
@@ -719,21 +870,135 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- target view AND the dependent views in their bodies/return types.
   -- Wrapped per-function in its own savepoint so a single failure
   -- doesn't poison subsequent restores or the just-recreated target.
-  FOR rec IN SELECT schema_name, fn_name, definition FROM _vw_regen_fn_deps LOOP
+  -- Ownership restoration runs without swallowing errors; exact ACL replay
+  -- revokes all non-owner grantees added by default privileges (including PUBLIC)
+  -- before replaying the captured target grants.
+  FOR rec IN SELECT schema_name, fn_name, identity_args, prokind, owner_oid, owner_name, definition, grants_sql FROM _vw_regen_fn_deps LOOP
     BEGIN
       EXECUTE rec.definition;
     EXCEPTION WHEN OTHERS THEN
       RAISE NOTICE 'Best-effort restore skipped dependent function %.%: %', rec.schema_name, rec.fn_name, SQLERRM;
     END;
+
+    IF rec.owner_oid <> v_current_user_oid AND EXISTS (
+      SELECT 1
+      FROM pg_catalog.pg_proc pp
+      JOIN pg_catalog.pg_namespace pn ON pn.oid = pp.pronamespace
+      WHERE pn.nspname = rec.schema_name
+        AND pp.proname = rec.fn_name
+        AND pg_catalog.pg_get_function_identity_arguments(pp.oid) = rec.identity_args
+    ) THEN
+      EXECUTE format(
+        'ALTER %s %I.%I(%s) OWNER TO %I',
+        CASE WHEN rec.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
+        rec.schema_name,
+        rec.fn_name,
+        rec.identity_args,
+        rec.owner_name
+      );
+    END IF;
+
+    FOR v_revoke_grantee IN
+      SELECT DISTINCT g.grantee
+      FROM pg_catalog.pg_proc pp
+      JOIN pg_catalog.pg_namespace pn ON pn.oid = pp.pronamespace
+      CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(pp.proacl, pg_catalog.acldefault('f', pp.proowner))) g
+      WHERE pn.nspname = rec.schema_name
+        AND pp.proname = rec.fn_name
+        AND pg_catalog.pg_get_function_identity_arguments(pp.oid) = rec.identity_args
+        AND g.grantee <> pp.proowner
+    LOOP
+      BEGIN
+        IF v_revoke_grantee = 0 THEN
+          EXECUTE format(
+            'REVOKE ALL ON %s %I.%I(%s) FROM PUBLIC',
+            CASE WHEN rec.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
+            rec.schema_name,
+            rec.fn_name,
+            rec.identity_args
+          );
+        ELSE
+          EXECUTE format(
+            'REVOKE ALL ON %s %I.%I(%s) FROM %I',
+            CASE WHEN rec.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
+            rec.schema_name,
+            rec.fn_name,
+            rec.identity_args,
+            pg_catalog.pg_get_userbyid(v_revoke_grantee)
+          );
+        END IF;
+      EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE 'Best-effort revoke skipped dependent function %.%(%): %', rec.schema_name, rec.fn_name, rec.identity_args, SQLERRM;
+      END;
+    END LOOP;
+
+    IF rec.grants_sql IS NOT NULL AND array_length(rec.grants_sql, 1) > 0 THEN
+      FOREACH v_grant_stmt IN ARRAY rec.grants_sql LOOP
+        BEGIN
+          EXECUTE v_grant_stmt;
+        EXCEPTION WHEN OTHERS THEN
+          RAISE NOTICE 'Best-effort grant restore skipped dependent function %.% (%): %', rec.schema_name, rec.fn_name, v_grant_stmt, SQLERRM;
+        END;
+      END LOOP;
+    END IF;
   END LOOP;
 
-  DROP TABLE _vw_regen_deps;
-  DROP TABLE _vw_regen_dep_oids;
-  DROP TABLE _vw_regen_fn_deps;
+  DROP TABLE IF EXISTS pg_temp._vw_regen_deps;
+  DROP TABLE IF EXISTS pg_temp._vw_regen_dep_oids;
+  DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;
 END $vw_regen$;
-GRANT SELECT ON "__mj"."vwUserExternalIdentities" TO "cdp_UI";
-GRANT SELECT ON "__mj"."vwUserExternalIdentities" TO "cdp_Developer";
-GRANT SELECT ON "__mj"."vwUserExternalIdentities" TO "cdp_Integration";
+REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwUserExternalIdentities" FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwUserExternalIdentities" FROM "cdp_UI"';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwUserExternalIdentities" FROM "cdp_Developer"';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
+        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwUserExternalIdentities" FROM "cdp_Integration"';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT SELECT ON "__mj"."vwUserExternalIdentities" TO "cdp_UI"';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+        EXECUTE 'GRANT SELECT ON "__mj"."vwUserExternalIdentities" TO "cdp_Developer"';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
+        EXECUTE 'GRANT SELECT ON "__mj"."vwUserExternalIdentities" TO "cdp_Integration"';
+    END IF;
+END $$;
+REVOKE SELECT ON TABLE "__mj"."UserExternalIdentity" FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_class vc
+        JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
+        WHERE vn.nspname = '__mj'
+          AND vc.relname = 'vwUserExternalIdentities'
+          AND vc.relkind = 'v'
+          AND EXISTS (
+              SELECT 1
+              FROM unnest(vc.reloptions) AS opt
+              WHERE lower(opt) IN ('security_invoker=true', 'security_invoker=on', 'security_invoker=1')
+          )
+    ) THEN
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+            EXECUTE 'GRANT SELECT ON TABLE "__mj"."UserExternalIdentity" TO "cdp_UI"';
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+            EXECUTE 'GRANT SELECT ON TABLE "__mj"."UserExternalIdentity" TO "cdp_Developer"';
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
+            EXECUTE 'GRANT SELECT ON TABLE "__mj"."UserExternalIdentity" TO "cdp_Integration"';
+        END IF;
+    END IF;
+END $$;
 
 -- ============================================================
 -- PostgreSQL Generated SQL for Entity: MJ: User External Identities
@@ -795,8 +1060,44 @@ BEGIN
     WHERE "ID" = v_new_id;
 END;
 $$ LANGUAGE plpgsql;
-GRANT EXECUTE ON FUNCTION "__mj"."spCreateUserExternalIdentity" TO "cdp_Developer";
-GRANT EXECUTE ON FUNCTION "__mj"."spCreateUserExternalIdentity" TO "cdp_Integration";
+DO $$
+DECLARE
+    r RECORD;
+BEGIN
+    FOR r IN
+        SELECT p.oid::regprocedure AS sig
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = '__mj'
+          AND p.proname = 'spCreateUserExternalIdentity'
+          AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI');
+        END IF;
+    END LOOP;
+END $$;
+REVOKE INSERT ON TABLE "__mj"."UserExternalIdentity" FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'REVOKE INSERT ON TABLE "__mj"."UserExternalIdentity" FROM "cdp_UI"';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateUserExternalIdentity" TO "cdp_Developer"';
+        EXECUTE 'GRANT INSERT ON TABLE "__mj"."UserExternalIdentity" TO "cdp_Developer"';
+        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."UserExternalIdentity" TO "cdp_Developer"';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateUserExternalIdentity" TO "cdp_Integration"';
+        EXECUTE 'GRANT INSERT ON TABLE "__mj"."UserExternalIdentity" TO "cdp_Integration"';
+        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."UserExternalIdentity" TO "cdp_Integration"';
+    END IF;
+END $$;
 
 
 -- ============================================================
@@ -840,7 +1141,7 @@ BEGIN
         "Subject" = COALESCE(p_subject, "Subject"),
         "ProviderName" = CASE WHEN p_providername_clear = true THEN NULL ELSE COALESCE(p_providername, "ProviderName") END,
         "LastLoginAt" = CASE WHEN p_lastloginat_clear = true THEN NULL ELSE COALESCE(p_lastloginat, "LastLoginAt") END,
-        "__mj_UpdatedAt" = (NOW() AT TIME ZONE 'UTC')
+        "__mj_UpdatedAt" = NOW()
     WHERE
         "ID" = p_id;
 
@@ -857,8 +1158,44 @@ BEGIN
     WHERE "ID" = p_id;
 END;
 $$ LANGUAGE plpgsql;
-GRANT EXECUTE ON FUNCTION "__mj"."spUpdateUserExternalIdentity" TO "cdp_Developer";
-GRANT EXECUTE ON FUNCTION "__mj"."spUpdateUserExternalIdentity" TO "cdp_Integration";
+DO $$
+DECLARE
+    r RECORD;
+BEGIN
+    FOR r IN
+        SELECT p.oid::regprocedure AS sig
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = '__mj'
+          AND p.proname = 'spUpdateUserExternalIdentity'
+          AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI');
+        END IF;
+    END LOOP;
+END $$;
+REVOKE UPDATE ON TABLE "__mj"."UserExternalIdentity" FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'REVOKE UPDATE ON TABLE "__mj"."UserExternalIdentity" FROM "cdp_UI"';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateUserExternalIdentity" TO "cdp_Developer"';
+        EXECUTE 'GRANT UPDATE ON TABLE "__mj"."UserExternalIdentity" TO "cdp_Developer"';
+        EXECUTE 'GRANT SELECT ("ID", "UserID", "Issuer", "Subject", "ProviderName", "LastLoginAt") ON TABLE "__mj"."UserExternalIdentity" TO "cdp_Developer"';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateUserExternalIdentity" TO "cdp_Integration"';
+        EXECUTE 'GRANT UPDATE ON TABLE "__mj"."UserExternalIdentity" TO "cdp_Integration"';
+        EXECUTE 'GRANT SELECT ("ID", "UserID", "Issuer", "Subject", "ProviderName", "LastLoginAt") ON TABLE "__mj"."UserExternalIdentity" TO "cdp_Integration"';
+    END IF;
+END $$;
 
 
 ------------------------------------------------------------
@@ -867,7 +1204,9 @@ GRANT EXECUTE ON FUNCTION "__mj"."spUpdateUserExternalIdentity" TO "cdp_Integrat
 CREATE OR REPLACE FUNCTION "__mj"."fn_trg_update_user_external_identity"()
 RETURNS TRIGGER AS $$
 BEGIN
-    NEW."__mj_UpdatedAt" := NOW() AT TIME ZONE 'UTC';
+    IF NEW."__mj_UpdatedAt" IS NOT DISTINCT FROM OLD."__mj_UpdatedAt" THEN
+        NEW."__mj_UpdatedAt" := NOW();
+    END IF;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -922,5 +1261,41 @@ BEGIN
     END IF;
 END;
 $$ LANGUAGE plpgsql;
-GRANT EXECUTE ON FUNCTION "__mj"."spDeleteUserExternalIdentity" TO "cdp_Developer";
-GRANT EXECUTE ON FUNCTION "__mj"."spDeleteUserExternalIdentity" TO "cdp_Integration";
+DO $$
+DECLARE
+    r RECORD;
+BEGIN
+    FOR r IN
+        SELECT p.oid::regprocedure AS sig
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = '__mj'
+          AND p.proname = 'spDeleteUserExternalIdentity'
+          AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI');
+        END IF;
+    END LOOP;
+END $$;
+REVOKE DELETE ON TABLE "__mj"."UserExternalIdentity" FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'REVOKE DELETE ON TABLE "__mj"."UserExternalIdentity" FROM "cdp_UI"';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spDeleteUserExternalIdentity" TO "cdp_Developer"';
+        EXECUTE 'GRANT DELETE ON TABLE "__mj"."UserExternalIdentity" TO "cdp_Developer"';
+        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."UserExternalIdentity" TO "cdp_Developer"';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spDeleteUserExternalIdentity" TO "cdp_Integration"';
+        EXECUTE 'GRANT DELETE ON TABLE "__mj"."UserExternalIdentity" TO "cdp_Integration"';
+        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."UserExternalIdentity" TO "cdp_Integration"';
+    END IF;
+END $$;

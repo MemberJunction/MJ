@@ -338,7 +338,8 @@ export const VerifyUserRecord = async (
   lastName?: string,
   requestDomain?: string,
   dataSource?: sql.ConnectionPool,
-  attemptCacheUpdateIfNeeded: boolean = true
+  attemptCacheUpdateIfNeeded: boolean = true,
+  checkDatabaseDuplicates: boolean = true
 ): Promise<UserInfo | undefined> => {
   if (!email) return undefined;
 
@@ -352,14 +353,15 @@ export const VerifyUserRecord = async (
   }
 
   // Nothing cached: ask FindUser, which reads the database for a user this process has not loaded
-  // yet (created seconds ago on another server) instead of treating them as nonexistent. Then
-  // verify the database count as well: a second row with the same email may exist in the database
-  // even when one row was already cached (e.g. created on another server since the last refresh).
+  // yet (created seconds ago on another server) instead of treating them as nonexistent. Then,
+  // when requested (e.g., before creating a new identity binding), verify the database count as
+  // well: a second row with the same email may exist in the database even when one row was already
+  // cached (e.g. created on another server since the last refresh).
   let user = findCachedByEmail(email)[0] ?? (await UserCache.Instance.FindUser({ Email: email }));
   if (user) {
     const cacheInstance = UserCache.Instance;
     const totalMatches =
-      typeof cacheInstance?.CountUsersByEmail === 'function'
+      checkDatabaseDuplicates && typeof cacheInstance?.CountUsersByEmail === 'function'
         ? await cacheInstance.CountUsersByEmail(email)
         : countEmailMatches(email);
     if (Math.max(countEmailMatches(email), totalMatches) > 1) {

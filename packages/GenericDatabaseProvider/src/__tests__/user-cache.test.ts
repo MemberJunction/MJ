@@ -993,6 +993,43 @@ describe('UserCache', () => {
             expect(UserCache.Instance.Users.map(u => u.ID)).toEqual(expect.arrayContaining(['id2', 'id3']));
         });
 
+        it('does not let a slower multi-row email lookup overwrite a newer per-user read for a secondary row', async () => {
+            const stub = makeProviderStub({ users: [], roles: [] });
+            await UserCache.Instance.Refresh(stub.Provider);
+
+            let releaseEmailRead!: () => void;
+            const emailReadGate = new Promise<void>(resolve => { releaseEmailRead = resolve; });
+
+            stub.ExecuteSQL.mockImplementation(async (query: string) => {
+                if (query.includes('UNION ALL')) return [{ Scope: 'users', RowCount: 2, MaxUpdatedAt: '' }, { Scope: 'roles', RowCount: 0, MaxUpdatedAt: '' }];
+                if (query.includes('vwUserRoles')) return [];
+                if (query.includes('bob@example.com')) {
+                    await emailReadGate;
+                    return [
+                        { ID: 'id2', Name: 'Bob Stale 1', Email: 'bob@example.com' },
+                        { ID: 'id3', Name: 'Bob Stale 2', Email: 'bob@example.com' },
+                    ];
+                }
+                if (query.includes("'id3'")) {
+                    return [{ ID: 'id3', Name: 'Bob Fresh 2', Email: 'bob@example.com' }];
+                }
+                return [];
+            });
+
+            // Start the email lookup (readSeq N) — it pauses before returning both id2 and id3.
+            const emailLookup = UserCache.Instance.FindUser({ Email: 'bob@example.com' });
+            // While the email lookup is in flight, a newer per-user read for id3 (readSeq N+1) completes.
+            const fresh = await UserCache.Instance.FindUser({ ID: 'id3' });
+            expect(fresh?.Name).toBe('Bob Fresh 2');
+
+            // Now let the older email lookup complete: id2 should be cached, but id3 must keep its newer row.
+            releaseEmailRead();
+            const found = await emailLookup;
+            expect(found?.ID).toBe('id2');
+            expect(UserCache.Instance.UserByID('id2')?.Name).toBe('Bob Stale 1');
+            expect(UserCache.Instance.UserByID('id3')?.Name).toBe('Bob Fresh 2');
+        });
+
         it('asks the database once for a user that does not exist, then remembers', async () => {
             const stub = makeProviderStub({ users: [], roles: [] });
             await UserCache.Instance.Refresh(stub.Provider);

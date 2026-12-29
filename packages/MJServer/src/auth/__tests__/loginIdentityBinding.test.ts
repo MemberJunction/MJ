@@ -150,6 +150,37 @@ describe('ResolveSessionUser', () => {
     const result = await ResolveSessionUser({ Identity: identity, LoginEmail: plainLogin('nobody@example.com') });
     expect(result).toEqual({ User: undefined, Source: 'not-found', EmailDrift: false });
   });
+
+  it('skips the DB duplicate count when a login will not be bound (no identity or remapped)', async () => {
+    mockVerifyUserRecord.mockResolvedValue(userB);
+
+    await ResolveSessionUser({ Identity: undefined, LoginEmail: plainLogin('b@example.com') });
+    expect(mockVerifyUserRecord).toHaveBeenLastCalledWith('b@example.com', undefined, undefined, undefined, undefined, true, false);
+
+    await ResolveSessionUser({
+      Identity: identity,
+      LoginEmail: { TokenEmail: 'b@example.com', LookupEmail: 'a@example.com', Remapped: true },
+    });
+    expect(mockVerifyUserRecord).toHaveBeenLastCalledWith('a@example.com', undefined, undefined, undefined, undefined, true, false);
+
+    await ResolveSessionUser({ Identity: identity, LoginEmail: plainLogin('b@example.com') });
+    expect(mockVerifyUserRecord).toHaveBeenLastCalledWith('b@example.com', undefined, undefined, undefined, undefined, true, true);
+  });
+
+  it('skips CreateBinding and engine load cleanly when the system user is not cached yet', async () => {
+    mockVerifyUserRecord.mockResolvedValue(userB);
+    mockGetSystemUser.mockReturnValueOnce(undefined);
+
+    const boundSkip = await ResolveSessionUser({ Identity: identity, LoginEmail: plainLogin('b@example.com') });
+    expect(boundSkip).toEqual({ User: userB, Source: 'email', EmailDrift: false });
+    expect(engine.CreateBinding).not.toHaveBeenCalled();
+
+    engine.Loaded = false;
+    mockGetSystemUser.mockReturnValueOnce(undefined);
+    const loadSkip = await ResolveSessionUser({ Identity: identity, LoginEmail: plainLogin('b@example.com') });
+    expect(loadSkip).toEqual({ User: userB, Source: 'email', EmailDrift: false });
+    expect(engine.Config).not.toHaveBeenCalled();
+  });
 });
 
 describe('RecordBindingUse', () => {

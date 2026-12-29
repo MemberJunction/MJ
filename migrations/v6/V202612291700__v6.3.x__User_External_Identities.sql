@@ -12,7 +12,7 @@
 -- (Issuer, Subject) is unique: one provider account belongs to one User.
 --
 -- Additive only. CodeGen owns the entity, view, procedures and generated
--- classes. PostgreSQL counterpart is produced by the release build.
+-- classes. Paired PostgreSQL migration lives in migrations-pg/v6/.
 -- ============================================================================
 
 CREATE TABLE [${flyway:defaultSchema}].[UserExternalIdentity] (
