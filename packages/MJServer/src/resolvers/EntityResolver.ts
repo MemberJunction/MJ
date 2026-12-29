@@ -1,4 +1,5 @@
-import { CompositeKey, EntityPermissionType, IRunViewProvider } from '@memberjunction/core';
+import { CompositeKey, EntityPermissionType, GetDataHooks, IRunViewProvider, type PreRunViewHook } from '@memberjunction/core';
+import { EscapeSQLString } from '@memberjunction/global';
 import { AppContext } from '../types.js';
 import { Arg, Ctx, Field, ObjectType, Query, Resolver } from 'type-graphql';
 import { MJEntity_, MJEntityResolverBase } from '../generated/generated.js';
@@ -39,6 +40,7 @@ export class EntityResolver extends MJEntityResolverBase {
     @Arg('ExcludeSchemas', () => [String], { nullable: true }) ExcludeSchemas?: string[]
   ) {
     this.CheckUserReadPermissions('Entities', userPayload);
+    await this.CheckAPIKeyScopeAuthorization('entity:read', 'MJ: Entities', userPayload);
     const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
     const rlsWhere = this.getRowLevelSecurityWhereClause(provider, 'Entities', userPayload, EntityPermissionType.Read, ' WHERE');
     const includeSchemaSQL =
@@ -88,6 +90,7 @@ export class EntityResolver extends MJEntityResolverBase {
     if (!entity) {
       throw new Error(`Entity '${EntityName}' not found in metadata`);
     }
+    await this.CheckAPIKeyScopeAuthorization('entity:read', entity.Name, userPayload);
     if (!PrimaryKey || PrimaryKey.length === 0) {
       throw new Error(`PrimaryKey is required for GetEntityRecord('${entity.Name}')`);
     }
@@ -113,6 +116,40 @@ export class EntityResolver extends MJEntityResolverBase {
         provider,
         userPayload
       );
+    } else if (GetDataHooks<PreRunViewHook>('PreRunView').length > 0) {
+      // Route through RunView so every registered PreRunView/PostRunView hook (tenant scoping,
+      // AlternateBaseView overrides, server security predicates, and hook denials) is enforced
+      // identically to RunDynamicView instead of querying BaseView directly.
+      const pkClauses: string[] = [];
+      for (const pk of entity.PrimaryKeys) {
+        const pair = compositeKey.KeyValuePairs.find(
+          (kv) => kv.FieldName.trim().toLowerCase() === pk.Name.trim().toLowerCase() ||
+                  kv.FieldName.trim().toLowerCase() === pk.CodeName.trim().toLowerCase()
+        );
+        if (!pair) {
+          throw new Error(`Missing primary key field '${pk.Name}' for GetEntityRecord('${entity.Name}')`);
+        }
+        const quotedCol = provider.QuoteIdentifier(pk.Name);
+        pkClauses.push(`${quotedCol} = ${this.formatPrimaryKeyLiteral(pair.Value, pk.Name, entity.Name, pk.NeedsQuotes)}`);
+      }
+      const rv = provider as unknown as IRunViewProvider;
+      const rvResult = await rv.RunView<Record<string, unknown>>(
+        {
+          EntityName: entity.Name,
+          ExtraFilter: pkClauses.join(' AND '),
+          MaxRows: 1,
+          SkipTotalRowCount: true,
+          ResultType: 'simple',
+          IncludeBinaryFields: true,
+          BypassCache: true,
+        },
+        user
+      );
+      if (!rvResult.Success) {
+        throw new Error(rvResult.ErrorMessage || `Failed to load record for GetEntityRecord('${entity.Name}')`);
+      }
+      const rawRow = rvResult.Results && rvResult.Results.length > 0 ? rvResult.Results[0] : null;
+      mappedRow = (await this.MapFieldNamesToCodeNames(entity.Name, rawRow, user, provider)) as Record<string, unknown> | null;
     } else {
       const whereParts: string[] = [];
       const paramValues: unknown[] = [];
@@ -152,5 +189,32 @@ export class EntityResolver extends MJEntityResolverBase {
       EntityName: entity.Name,
       Data: JSON.stringify(mappedRow),
     };
+  }
+
+  /**
+   * Formats a primary key field value safely for an ExtraFilter equality predicate.
+   * Quoted fields are escaped via `EscapeSQLString`; numeric/boolean unquoted fields
+   * reject any non-literal input to prevent SQL injection.
+   */
+  private formatPrimaryKeyLiteral(value: unknown, fieldName: string, entityName: string, needsQuotes: boolean): string {
+    if (value === null || value === undefined) {
+      throw new Error(`Primary key field '${fieldName}' for GetEntityRecord('${entityName}') cannot be null or undefined`);
+    }
+    if (needsQuotes) {
+      return `'${EscapeSQLString(String(value))}'`;
+    }
+    if (typeof value === 'boolean') {
+      return value ? '1' : '0';
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return String(value);
+    }
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (/^-?\d+(\.\d+)?$/.test(trimmed)) return trimmed;
+      if (/^true$/i.test(trimmed)) return '1';
+      if (/^false$/i.test(trimmed)) return '0';
+    }
+    throw new Error(`Primary key field '${fieldName}' for GetEntityRecord('${entityName}') must be a finite numeric or boolean literal`);
   }
 }

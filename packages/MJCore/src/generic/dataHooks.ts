@@ -80,6 +80,7 @@ export type HookName = 'PreRunView' | 'PostRunView' | 'PreSave' | 'PostSave' | '
 
 const DATA_HOOKS_KEY = '__mj_dataHooks';
 const POST_RUNVIEW_PROTECTED_ENTITIES_KEY = '__mj_postRunViewProtectedEntities';
+const PRE_RUNVIEW_PROTECTED_ENTITIES_KEY = '__mj_preRunViewProtectedEntities';
 const SINGLE_RECORD_READ_CHECKERS_KEY = '__mj_entitySingleRecordReadCheckers';
 
 /**
@@ -245,6 +246,102 @@ export function ClearPostRunViewProtectedEntities(): void {
     const gos = globalStore();
     if (gos) {
         gos[POST_RUNVIEW_PROTECTED_ENTITIES_KEY] = new Set<string>();
+    }
+}
+
+function getOrCreatePreRunViewProtectedEntitySet(): Set<string> | null {
+    const gos = globalStore();
+    if (!gos) {
+        return null;
+    }
+    let set = gos[PRE_RUNVIEW_PROTECTED_ENTITIES_KEY] as Set<string> | undefined;
+    if (!set) {
+        set = new Set<string>();
+        gos[PRE_RUNVIEW_PROTECTED_ENTITIES_KEY] = set;
+    }
+    return set;
+}
+
+/**
+ * Registers an entity whose row-level access control is enforced by server-side
+ * `PreRunView` hooks (such as tenant scoping middleware) rather than SQL
+ * `RowLevelSecurityFilter` metadata alone.
+ *
+ * Honored by `ResolverBase.MustLoadTruthFromDatabase`, `ClientClauseScreen.AssertUnscopedRead`,
+ * `BaseCacheInvalidationBroadcastProvider.ReadIsRowFiltered`, `UserReadsEveryRecord`, and
+ * single-record/cache surfaces so raw SQL, client-supplied `OldValues___`, and cache
+ * invalidation broadcasts cannot bypass `PreRunView` scoping.
+ */
+export function RegisterPreRunViewProtectedEntity(entityName: string): void {
+    const trimmed = entityName.trim();
+    if (!trimmed) {
+        return;
+    }
+    const set = getOrCreatePreRunViewProtectedEntitySet();
+    if (!set) {
+        return;
+    }
+    const lower = trimmed.toLowerCase();
+    for (const existing of set) {
+        if (existing.toLowerCase() === lower) {
+            return;
+        }
+    }
+    set.add(trimmed);
+}
+
+/**
+ * Returns true if the given entity has been registered as enforcing row-level
+ * access via server-side `PreRunView` hooks (case-insensitive, trimmed).
+ */
+export function IsPreRunViewProtectedEntity(entityName: string): boolean {
+    const trimmed = entityName?.trim();
+    if (!trimmed) {
+        return false;
+    }
+    const gos = globalStore();
+    const set = gos?.[PRE_RUNVIEW_PROTECTED_ENTITIES_KEY] as Set<string> | undefined;
+    if (!set || set.size === 0) {
+        return false;
+    }
+    if (set.has(trimmed)) {
+        return true;
+    }
+    const lower = trimmed.toLowerCase();
+    for (const existing of set) {
+        if (existing.toLowerCase() === lower) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Returns true when `entityName` enforces row-level access via either `PreRunView`
+ * or `PostRunView` server hooks (case-insensitive, trimmed).
+ */
+export function IsHookProtectedEntity(entityName: string): boolean {
+    return IsPreRunViewProtectedEntity(entityName) || IsPostRunViewProtectedEntity(entityName);
+}
+
+/**
+ * Returns a read-only view of all currently registered `PreRunView`-protected entity names.
+ */
+export function GetPreRunViewProtectedEntities(): ReadonlySet<string> {
+    const gos = globalStore();
+    const set = gos?.[PRE_RUNVIEW_PROTECTED_ENTITIES_KEY] as Set<string> | undefined;
+    return set ? new Set(set) : new Set();
+}
+
+/**
+ * Clears all registered `PreRunView`-protected entities from the global store.
+ * Kept separate from `ClearAllDataHooks()` so data-hook test resets do not wipe
+ * module-level protected entity declarations unless explicitly requested.
+ */
+export function ClearPreRunViewProtectedEntities(): void {
+    const gos = globalStore();
+    if (gos) {
+        gos[PRE_RUNVIEW_PROTECTED_ENTITIES_KEY] = new Set<string>();
     }
 }
 

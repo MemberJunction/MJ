@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { BaseSingleton, MJGlobal } from '@memberjunction/global';
-import { EntityInfo, Metadata, UserInfo } from '@memberjunction/core';
+import { EntityInfo, IsPostRunViewProtectedEntity, IsPreRunViewProtectedEntity, Metadata, UserInfo } from '@memberjunction/core';
 import type {
     CacheInvalidationNotification,
     CacheInvalidationPayload,
@@ -451,12 +451,16 @@ export abstract class BaseCacheInvalidationBroadcastProvider {
 
     /**
      * Evaluates whether every read permission the user holds on `entity` is gated by a
-     * Row-Level Security filter (`ReadRLSFilterID`).
+     * Row-Level Security filter (`ReadRLSFilterID`), or whether the entity is registered
+     * as protected by server-side `PreRunView`/`PostRunView` hooks.
      */
     public ReadIsRowFiltered(
-        entity: { Permissions: ReadonlyArray<ReadPermissionRow> },
+        entity: { Name?: string; Permissions: ReadonlyArray<ReadPermissionRow> },
         user: RoleHolder
     ): boolean {
+        if (entity.Name && (IsPreRunViewProtectedEntity(entity.Name) || IsPostRunViewProtectedEntity(entity.Name))) {
+            return true;
+        }
         const roles = new Set((user.UserRoles ?? []).map((role) => (role.RoleID ?? '').trim().toLowerCase()));
         let filteredReads = 0;
         for (const row of entity.Permissions) {
@@ -479,10 +483,14 @@ export abstract class BaseCacheInvalidationBroadcastProvider {
     public ShapeEventForSubscriber(
         payload: CacheInvalidationPayload,
         user: RoleHolder | undefined,
-        entity: { Permissions: ReadonlyArray<ReadPermissionRow> } | null | undefined
+        entity: { Name?: string; Permissions: ReadonlyArray<ReadPermissionRow> } | null | undefined
     ): CacheInvalidationNotification {
+        const hookProtectedByPayload = Boolean(
+            payload?.entityName &&
+            (IsPreRunViewProtectedEntity(payload.entityName) || IsPostRunViewProtectedEntity(payload.entityName))
+        );
         if (!user || !entity || !Array.isArray(user.UserRoles)) {
-            const withholdKey = !!user && !!entity && this.ReadIsRowFiltered(entity, user);
+            const withholdKey = hookProtectedByPayload || (!!user && !!entity && this.ReadIsRowFiltered(entity, user));
             return this.buildNotification(payload, withholdKey);
         }
 
@@ -504,7 +512,7 @@ export abstract class BaseCacheInvalidationBroadcastProvider {
             return existing;
         }
 
-        const withholdKey = this.ReadIsRowFiltered(entity, user);
+        const withholdKey = hookProtectedByPayload || this.ReadIsRowFiltered(entity, user);
         const shaped = this.buildNotification(payload, withholdKey);
         roleMap.set(fingerprint, shaped);
         return shaped;

@@ -44,18 +44,21 @@ vi.mock('@memberjunction/actions', () => ({
             Actions: [{ ID: 'AC000000-0000-4000-8000-000000000001', Name: 'Return Rows' }],
             Config: vi.fn(async () => undefined),
             RunAction: hoisted.runAction,
+            ActionAuthorizesCaller: vi.fn(() => true),
         },
     },
     EntityActionEngineServer: {
         Instance: {
             Config: vi.fn(async () => undefined),
             get EntityActions() { return hoisted.entityActions; },
+            InvocationTypes: [],
             RunEntityAction: hoisted.runEntityAction,
         },
     },
 }));
 
-import { BaseEntity, EntityInfo, UserInfo } from '@memberjunction/core';
+import { BaseEntity, EntityInfo, RunView, UserInfo } from '@memberjunction/core';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import { ActionResolver, type EntityActionInput, type RunActionInput } from '../resolvers/ActionResolver.js';
 import type { AppContext } from '../types.js';
 import { EMPLOYEES_ENTITY_ID, EmployeeEntity, FullWidthEmployeeRow, HRUser, INTERN_ROLE_ID, Intern, SECRET_SALARY } from './fieldSecurityFixtures.js';
@@ -73,7 +76,14 @@ async function fullWidthEntityObject(entityInfo: EntityInfo): Promise<BaseEntity
 }
 
 function context(entityInfo: EntityInfo, getEntityObject: ReturnType<typeof vi.fn>): AppContext {
-    const provider = { Entities: [entityInfo], EntityByID: () => undefined, GetEntityObject: getEntityObject };
+    const provider = {
+        Entities: [entityInfo],
+        EntityByID: () => undefined,
+        EntityByName: (name: string) => (entityInfo.Name === name ? entityInfo : undefined),
+        GetEntityObject: getEntityObject,
+        Authorizations: [],
+        AuthorizationRoles: [],
+    };
     return {
         providers: [{ type: 'Read-Only', provider }],
         userPayload: { userRecord: Intern(), email: 'intern-1@test.com' },
@@ -97,8 +107,21 @@ beforeEach(async () => {
     hoisted.entityActions.length = 0;
     hoisted.entityActions.push({
         ID: ENTITY_ACTION_ID,
+        ActionID: 'AC000000-0000-4000-8000-000000000001',
         EntityID: EMPLOYEES_ENTITY_ID,
+        Status: 'Active',
+        Invocations: [{ InvocationType: 'SingleRecord', Status: 'Active' }],
         Params: [{ ActionParamID: RECORD_PARAM_ID, ValueType: 'Entity Object Data' }],
+    });
+    vi.spyOn(UserCache.prototype, 'GetSystemUser').mockReturnValue(HRUser());
+    vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue({
+        Success: true,
+        Results: [],
+        RowCount: 0,
+        TotalRowCount: 0,
+        ExecutionTime: 0,
+        ErrorMessage: '',
+        UserViewRunID: '',
     });
     hoisted.actionParams.length = 0;
     hoisted.actionParams.push({ ID: RECORD_PARAM_ID, Name: 'Record' });

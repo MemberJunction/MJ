@@ -19,7 +19,12 @@
  */
 
 import nunjucks from 'nunjucks';
-import { EscapeScopeValueDeep, RenderedPathHasRefusedValue, type ScopeLaneKind } from './ScopeValueEscaper';
+import {
+    AssertNoUnquotedFreetextInFilterTemplate,
+    EscapeScopeValueDeep,
+    RenderedPathHasRefusedValue,
+    type ScopeLaneKind,
+} from './ScopeValueEscaper';
 import { LogError } from '@memberjunction/core';
 import { SearchContext } from './search.types';
 
@@ -81,12 +86,22 @@ export function RenderScopeTemplate(
      * (`UserSearchString`, query transforms) where the value becomes search text, and escaping
      * those would corrupt the query rather than protect it. Filter call sites pass their real kind.
      */
-    laneKind: ScopeLaneKind = 'none'
+    laneKind: ScopeLaneKind = 'none',
+    /**
+     * Optional set of declared `freetext` dimension names for this scope. When provided on a filter
+     * lane (`sql`, `odata`, `json`, `filter_by`, `esdsl`), unquoted interpolation of any named
+     * freetext dimension is refused fail-closed before rendering (SEC-08).
+     */
+    freetextDimensionNames?: ReadonlySet<string>
 ): string {
     if (!template) return '';
     if (!template.includes('{{') && !template.includes('{%')) {
         // No templating syntax — skip the renderer entirely
         return template;
+    }
+
+    if (freetextDimensionNames && freetextDimensionNames.size > 0 && laneKind !== 'none' && laneKind !== 'path') {
+        AssertNoUnquotedFreetextInFilterTemplate(template, laneKind, freetextDimensionNames);
     }
 
     // `context` is escaped for the lane; `contextRaw` is the untouched original. Deliberate raw
@@ -133,10 +148,11 @@ export function RenderScopeJsonTemplate(
     template: string | null | undefined,
     context: SearchContext | undefined,
     extraData?: Record<string, unknown>,
-    laneKind: ScopeLaneKind = 'json'
+    laneKind: ScopeLaneKind = 'json',
+    freetextDimensionNames?: ReadonlySet<string>
 ): unknown {
     if (!template) return undefined;
-    const rendered = RenderScopeTemplate(template, context, extraData, laneKind);
+    const rendered = RenderScopeTemplate(template, context, extraData, laneKind, freetextDimensionNames);
     const trimmed = rendered.trim();
     if (!trimmed) return undefined;
     try {

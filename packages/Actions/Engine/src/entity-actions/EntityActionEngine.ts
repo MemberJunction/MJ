@@ -1,8 +1,24 @@
-import { BaseSingleton, MJGlobal } from "@memberjunction/global";
-import { UserInfo, IMetadataProvider } from "@memberjunction/core";
+import { BaseSingleton, EscapeSQLString, MJGlobal, UUIDsEqual } from "@memberjunction/global";
+import { UserInfo, IMetadataProvider, Metadata, RunView, WellKnownUserSource } from "@memberjunction/core";
 import { MJEntityActionFilterEntity, MJEntityActionInvocationEntity, MJEntityActionInvocationTypeEntity, MJEntityActionParamEntity } from "@memberjunction/core-entities";
 import { EntityActionInvocationBase } from "./EntityActionInvocationTypes";
-import { EntityActionEngineBase, EntityActionInvocationParams, EntityActionResult, MJEntityActionEntityExtended } from "@memberjunction/actions-base";
+import { EntityActionEngineBase, EntityActionInvocationParams, EntityActionResult, EvaluateActionRunAuthorization, IsOwner, MJEntityActionEntityExtended } from "@memberjunction/actions-base";
+import { ActionEngineServer } from "../generic/ActionEngine";
+
+/**
+ * Lifecycle invocation types dispatched automatically by `GenericDatabaseProvider.HandleEntityActions`
+ * during entity save/delete/validate operations rather than interactively by a caller.
+ */
+const LIFECYCLE_INVOCATION_TYPES: ReadonlySet<string> = new Set<string>([
+    'read',
+    'validate',
+    'beforecreate',
+    'beforeupdate',
+    'beforedelete',
+    'aftercreate',
+    'afterupdate',
+    'afterdelete',
+]);
  
 /**
  * The purpose of this class is to handle the invocation of actions for entities in all of the supported invocation contexts.
@@ -104,6 +120,15 @@ export class EntityActionEngineServer extends BaseSingleton<EntityActionEngineSe
         if (!params.InvocationType)
             throw new Error('Invalid invocation type provided');
 
+        // Defense-in-depth: refuse non-active entity action bindings when Status is populated.
+        if (params.EntityAction.Status !== undefined && params.EntityAction.Status !== 'Active') {
+            throw new Error(`EntityAction '${params.EntityAction.ID}' is not active (Status: ${params.EntityAction.Status})`);
+        }
+
+        // Defense-in-depth for non-GraphQL callers: enforce EvaluateActionRunAuthorization on
+        // interactive (non-lifecycle) invocations while respecting system and Owner identities.
+        await this.assertCallerAuthorizedForEntityAction(params);
+
         // now we have the invocation type, use the name as the key for ClassFactory create instance to get what we need
         const invocationTypeName = params.InvocationType.Name;
         let invocationInstance = this._invocationInstanceCache.get(invocationTypeName);
@@ -116,5 +141,61 @@ export class EntityActionEngineServer extends BaseSingleton<EntityActionEngineSe
 
         // now we have the instance, invoke the action
         return invocationInstance.InvokeAction(params);
+    }
+
+    /**
+     * Enforces `EvaluateActionRunAuthorization` for non-lifecycle entity action invocations
+     * (e.g., `SingleRecord`, `List`, `View`) so non-GraphQL callers cannot bypass action
+     * authorization gates. Lifecycle hooks (`Before*`/`After*`/`Validate`/`Read`) and system/Owner
+     * callers bypass this interactive gate.
+     */
+    private async assertCallerAuthorizedForEntityAction(params: EntityActionInvocationParams): Promise<void> {
+        const invocationName = (params.InvocationType?.Name ?? '').trim().toLowerCase();
+        if (LIFECYCLE_INVOCATION_TYPES.has(invocationName)) {
+            return;
+        }
+        const user = params.ContextUser;
+        if (!user) {
+            throw new Error(
+                `Not authorized to run entity action '${params.EntityAction.ID}': ContextUser is required for '${params.InvocationType.Name}' invocations`
+            );
+        }
+        if (IsOwner(user) || WellKnownUserSource.Instance.IsSystemUser(user)) {
+            return;
+        }
+        const actionID = params.EntityAction.ActionID;
+        if (!actionID) {
+            throw new Error(`Not authorized to run entity action '${params.EntityAction.ID}': missing ActionID`);
+        }
+
+        const entityProvider = params.EntityObject?.ProviderToUse;
+        const metadataFromEntity =
+            entityProvider && 'Authorizations' in entityProvider && 'AuthorizationRoles' in entityProvider
+                ? (entityProvider as unknown as IMetadataProvider)
+                : undefined;
+        const provider: IMetadataProvider = metadataFromEntity ?? this.base.ProviderToUse ?? Metadata.Provider; // global-provider-ok: fallback when EntityActionInvocationParams carries no entity provider
+        const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? this._contextUser ?? user;
+        await ActionEngineServer.Instance.Config(false, systemUser, provider);
+        const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, actionID));
+        if (!action) {
+            throw new Error(`Action with ID ${actionID} not found`);
+        }
+
+        const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+        const authResult = await rv.RunView<{ AuthorizationID: string }>({
+            EntityName: 'MJ: Action Authorizations',
+            ExtraFilter: `ActionID='${EscapeSQLString(action.ID)}'`,
+            Fields: ['AuthorizationID'],
+            ResultType: 'simple',
+        }, systemUser);
+        if (!authResult.Success) {
+            throw new Error(`Could not read the authorizations for action ${action.ID}: ${authResult.ErrorMessage}`);
+        }
+        const authorizationIDs = (authResult.Results ?? []).map(row => row.AuthorizationID);
+        const actionAuthorizesCaller = ActionEngineServer.Instance.ActionAuthorizesCaller(action);
+        const decision = EvaluateActionRunAuthorization(user, authorizationIDs, provider, actionAuthorizesCaller);
+        if (!decision.Allowed) {
+            throw new Error(`Not authorized to run action ${action.ID}: ${decision.Reason}`);
+        }
     }
 }

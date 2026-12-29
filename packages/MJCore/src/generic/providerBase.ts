@@ -30,7 +30,7 @@ import { Metadata } from "./metadata";
 import { RunView, RunViewParams, GetServerSecurityPredicates, IsMaterializedDataSource, ExtractRunViewParameterNames } from "../views/runView";
 import { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
 import { Observable, Subscription } from "rxjs";
-import { GetDataHooks, IsPostRunViewProtectedEntity, PreRunViewHook, PostRunViewHook } from "./dataHooks";
+import { GetDataHooks, IsPostRunViewProtectedEntity, IsPreRunViewProtectedEntity, PreRunViewHook, PostRunViewHook } from "./dataHooks";
 import { TransformSimpleObjectToEntityObject } from "./util";
 import { LoadRelatedRecordsBatched } from "./relatedRecordBatchLoader";
 import { ContextToken, GetLocalTimeZone } from "./contextTokens";
@@ -3715,6 +3715,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         }
         if (
             IsPostRunViewProtectedEntity(entity.Name) ||
+            IsPreRunViewProtectedEntity(entity.Name) ||
             entity.RecordAccessModel === 'RecordGrant' ||
             entity.RecordAccessModel === 'LegacyRowFilter'
         ) {

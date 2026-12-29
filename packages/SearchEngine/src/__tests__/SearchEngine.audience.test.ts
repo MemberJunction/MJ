@@ -457,7 +457,7 @@ describe('SearchParams.Audience — results every reader may see', () => {
             return events;
         }
 
-        it('streams progress without results under an audience; final carries the audience-filtered set', async () => {
+        it('streams progress with post-audience count and without results under an audience; final carries the audience-filtered set', async () => {
             engine.InjectProviders(new FixedProvider('vector', docs));
             engine.Readable = { [asker.ID]: ['d1', 'd2', 'd3'], [bea.ID]: ['d1', 'd3'] };
 
@@ -465,20 +465,20 @@ describe('SearchParams.Audience — results every reader may see', () => {
             const partials = events.filter(ev => ev.phase === 'provider');
             expect(partials).toHaveLength(1);
             for (const ev of partials) {
-                expect(ev).toMatchObject({ providerName: 'Vector', results: [], resultCount: 3 });
+                expect(ev).toMatchObject({ providerName: 'Vector', results: [], resultCount: 2 });
                 expect(typeof ev.durationMs).toBe('number');
             }
             const final = events.find(ev => ev.phase === 'final');
             expect(final && recordIDs(final.results).sort()).toEqual(['d1', 'd3']);
         });
 
-        it('streams progress without results when there is no audience too — partials precede the permission pass', async () => {
+        it('streams progress with post-permission count and without results when there is no audience too', async () => {
             engine.InjectProviders(new FixedProvider('vector', docs));
             engine.Readable = { [asker.ID]: ['d1', 'd3'] };
 
             const events = await collect({ Query: 'budget' });
             const partial = events.find(ev => ev.phase === 'provider');
-            expect(partial).toMatchObject({ phase: 'provider', results: [], resultCount: 3 });
+            expect(partial).toMatchObject({ phase: 'provider', results: [], resultCount: 2 });
             const final = events.find(ev => ev.phase === 'final');
             expect(final && recordIDs(final.results).sort()).toEqual(['d1', 'd3']); // d2 never reached the stream
         });

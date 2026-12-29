@@ -56,8 +56,14 @@ class FullWidthProvider {
     }
     public async RunView<T>(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult<T>> {
         const ok = (Results: unknown[]) => ({ Success: true, Results, TotalRowCount: Results.length, RowCount: Results.length } as unknown as RunViewResult<T>);
+        if (params.EntityName === 'MJ: Lists') {
+            return ok([{ ID: 'aaaaaaaa-0000-0000-0000-000000000001', EntityID: EMPLOYEE_ENTITY_ID }]);
+        }
         if (params.EntityName === 'MJ: List Details') {
             return ok([{ RecordID: EMPLOYEE_ROW_ID }]);
+        }
+        if (params.EntityName === 'MJ: User Views') {
+            return ok([{ ID: 'aaaaaaaa-0000-0000-0000-000000000002', EntityID: EMPLOYEE_ENTITY_ID }]);
         }
         return ok(await TransformSimpleObjectToEntityObject(this as unknown as IMetadataProvider, 'Employees', [FullEmployeeRow()], contextUser));
     }

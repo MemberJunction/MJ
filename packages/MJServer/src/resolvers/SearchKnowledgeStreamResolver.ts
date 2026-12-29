@@ -31,11 +31,13 @@ import { GraphQLJSON } from 'graphql-type-json';
 import { AppContext } from '../types.js';
 import { LogError, LogStatus, Metadata, UserInfo } from '@memberjunction/core';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import { GetReadOnlyProvider } from '../util.js';
 import {
     SearchEngine,
     SearchContext,
     GetSearchScopePermissionResolver,
     SearchStreamEvent,
+    ApplySearchContextPinningHooks,
 } from '@memberjunction/search-engine';
 import { MJAIAgentEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -137,7 +139,7 @@ export class SearchKnowledgeStreamResolver extends ResolverBase {
         @Arg('searchContext', () => GraphQLJSON, { nullable: true }) searchContext: unknown,
         @Arg('agentID', () => ID, { nullable: true }) agentID: string | undefined,
         @PubSub() pubSub: PubSubEngine,
-        @Ctx() { userPayload }: AppContext = {} as AppContext,
+        @Ctx() { providers, userPayload }: AppContext = {} as AppContext,
     ): Promise<SearchStreamStartResult> {
         const streamID = uuidv4();
         const startTime = Date.now();
@@ -148,12 +150,20 @@ export class SearchKnowledgeStreamResolver extends ResolverBase {
                 return { Success: false, StreamID: streamID, ErrorMessage: 'Unable to determine current user' };
             }
 
+            const rawContext: SearchContext | undefined = searchContext
+                ? searchContext as SearchContext
+                : undefined;
+            const requestProvider = providers
+                ? GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true }) ?? undefined
+                : undefined;
+            const pinnedContext = await ApplySearchContextPinningHooks(rawContext, currentUser, requestProvider);
+
             // Phase 2A enforcement: validate every requested scope before
             // we kick the stream off. Same predicate / message as the
             // synchronous resolver — single source of truth.
             if (scopeIDs && scopeIDs.length) {
                 const denial = await this.rejectForbiddenScopes(scopeIDs, currentUser, agentID,
-                    (searchContext as SearchContext | undefined)?.PrimaryScopeRecordID ?? null);
+                    pinnedContext?.PrimaryScopeRecordID ?? null);
                 if (denial) {
                     // Mirror the synchronous resolver: surface denied attempts in
                     // the analytics dashboard so an admin tuning permissions can
@@ -181,7 +191,7 @@ export class SearchKnowledgeStreamResolver extends ResolverBase {
                 maxResults,
                 minScore,
                 scopeIDs,
-                searchContext,
+                searchContext: pinnedContext,
                 agentID,
             }, currentUser, pubSub).catch(err => {
                 const msg = err instanceof Error ? err.message : String(err);
@@ -228,6 +238,7 @@ export class SearchKnowledgeStreamResolver extends ResolverBase {
                 MinScore: params.minScore,
                 ScopeIDs: params.scopeIDs && params.scopeIDs.length ? params.scopeIDs : undefined,
                 SearchContext: mappedContext,
+                SearchContextPinned: true,
                 AIAgentID: params.agentID ?? null,
             }, currentUser)) {
                 const notification = this.toNotification(streamID, ev);

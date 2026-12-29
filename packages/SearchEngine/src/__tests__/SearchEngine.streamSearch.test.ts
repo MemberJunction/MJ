@@ -212,7 +212,7 @@ describe('SearchEngine.streamSearch (P2C.1 v2 — concurrent emission)', () => {
         expect(firstProviderAt).toBeLessThan(slowMs);
     });
 
-    it('provider events carry a count and no record content; final carries only what the permission pass kept', async () => {
+    it('provider events carry a post-permission count and no record content; final carries only what the permission pass kept', async () => {
         class TwoHitProvider extends BaseSearchProvider {
             public override readonly SourceType: SearchResultItem['SourceType'] = 'vector';
             public override async Search(): Promise<SearchResultItem[]> {
@@ -226,7 +226,7 @@ describe('SearchEngine.streamSearch (P2C.1 v2 — concurrent emission)', () => {
         for await (const ev of engine.streamSearch({ Query: 'test' }, user)) events.push(ev);
 
         const progress = events.filter((ev): ev is Extract<SearchStreamEvent, { phase: 'provider' }> => ev.phase === 'provider');
-        expect(progress.map(ev => [ev.providerName, ev.resultCount]).sort()).toEqual([['FullText', 1], ['Vector', 2]]);
+        expect(progress.map(ev => [ev.providerName, ev.resultCount]).sort()).toEqual([['FullText', 1], ['Vector', 1]]);
         for (const ev of progress) {
             expect(ev.results).toEqual([]);
             // Nothing of a hit — no id, title or snippet — is anywhere on a progress event.

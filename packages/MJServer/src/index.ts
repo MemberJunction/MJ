@@ -1620,6 +1620,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       RegisterDataHook('PreRunView', mw.PreRunView.bind(mw));
       RegisterDataHook('PostRunView', mw.PostRunView.bind(mw));
       RegisterDataHook('PreSave', mw.PreSave.bind(mw));
+      RegisterDataHook('PreDelete', mw.PreDelete.bind(mw));
   }
   RegisterArtifactPostRunViewProtectedEntities();
   EnsureImpersonationDataHooksRegistered();

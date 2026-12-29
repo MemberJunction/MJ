@@ -332,6 +332,11 @@ export class RunAIAgentResolver extends ResolverBase {
             throw new Error(`AI Agent "${agentEntity.Name}" is not active (Status: ${agentEntity.Status})`);
         }
 
+        // Refuse direct top-level GraphQL invocations targeting Sub-Agent-only agents (SEC-05 / SEC-07).
+        if (agentEntity.InvocationMode === 'Sub-Agent') {
+            throw new Error(`AI Agent "${agentEntity.Name}" (${agentEntity.ID}) is configured as a Sub-Agent and cannot be invoked directly`);
+        }
+
         // Enforce agent run permissions for the calling user
         if (currentUser && typeof AIEngine.Instance.CanUserRunAgent === 'function') {
             const canRun = await AIEngine.Instance.CanUserRunAgent(agentEntity.ID, currentUser);

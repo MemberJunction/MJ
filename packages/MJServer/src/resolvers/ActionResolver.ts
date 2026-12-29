@@ -7,14 +7,29 @@ import { UserCache } from "@memberjunction/generic-database-provider";
 import { Field, InputType, ObjectType } from "type-graphql";
 import { KeyValuePairInput } from "../generic/KeyValuePairInput.js";
 import { AppContext, ProviderInfo } from "../types.js";
-import { CopyScalarsAndArrays, EscapeSQLString, IndexByUUID, UUIDsEqual } from "@memberjunction/global";
+import { CopyScalarsAndArrays, EscapeSQLString, IndexByUUID, IsValidUUID, UUIDsEqual } from "@memberjunction/global";
 import { GetReadOnlyProvider, GetReadWriteProvider } from "../util.js";
 import { ResolverBase } from "../generic/ResolverBase.js";
 import { IsScopeLimitedPrincipal } from "../auth/scopeLimitedPrincipal.js";
 import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from "../auth/scopeLimitedAccess.js";
 import { AssertNotImpersonationSession } from "../auth/impersonationGuard.js";
 import { EntityObjectDataBinding, ProjectActionParamsForCaller } from "../generic/actionOutputFieldSecurity.js";
-import type { EntityActionResult } from "@memberjunction/actions-base";
+import type { EntityActionInvocationParams, EntityActionResult, MJEntityActionEntityExtended } from "@memberjunction/actions-base";
+
+/**
+ * Lifecycle invocation types are internal CRUD triggers and must never be invoked directly
+ * through the GraphQL `RunEntityAction` mutation.
+ */
+const LIFECYCLE_ENTITY_ACTION_INVOCATION_TYPES: ReadonlySet<string> = new Set<string>([
+  'read',
+  'validate',
+  'beforecreate',
+  'beforeupdate',
+  'beforedelete',
+  'aftercreate',
+  'afterupdate',
+  'afterdelete',
+]);
 
 /**
  * Input type for action parameters
@@ -431,26 +446,53 @@ export class ActionResolver extends ResolverBase {
   ): Promise<ActionResultOutput> {
     AssertNotImpersonationSession(ctx.userPayload, 'RunEntityAction');
     try {
-      // Check API key scope authorization for entity action execution
-      await this.CheckAPIKeyScopeAuthorization('action:execute', input.EntityActionID, ctx.userPayload);
+      const user = this.getRunActionPrincipal(ctx);
+      const systemUser = UserCache.Instance.GetSystemUser() ?? user;
 
-      const user = ctx.userPayload.userRecord;
-      if (!user) {
-        throw new Error("User is not authenticated");
+      // Initialize both the entity action engine and action engine with systemUser so
+      // singleton caches are never populated under a tenant-scoped caller
+      await EntityActionEngineServer.Instance.Config(false, systemUser);
+      await ActionEngineServer.Instance.Config(false, systemUser);
+
+      // Resolve the entity action first so the API key scope check uses ActionID
+      // (matching RunAction's resource contract); if missing, still check scope before throwing.
+      const matchedEntityAction = EntityActionEngineServer.Instance.EntityActions.find(ea => UUIDsEqual(ea.ID, input.EntityActionID));
+      await this.CheckAPIKeyScopeAuthorization(
+        'action:execute',
+        matchedEntityAction?.ActionID ?? input.EntityActionID,
+        ctx.userPayload
+      );
+
+      // Get the entity action by ID and require it to be Active
+      const entityAction = this.getEntityAction(input.EntityActionID);
+      if (entityAction.Status !== 'Active') {
+        throw new Error(`EntityAction '${entityAction.ID}' is not active (Status: ${entityAction.Status})`);
       }
 
-      // Initialize the entity action engine
-      await EntityActionEngineServer.Instance.Config(false, user);
+      // Require a configured, active, non-lifecycle invocation type on this entity action
+      this.assertValidEntityActionInvocationType(entityAction, input.InvocationType);
 
-      // Get the entity action by ID
-      const entityAction = this.getEntityAction(input.EntityActionID);
+      // Enforce the same per-action run authorization gate as RunAction
+      const action = this.findActionById(entityAction.ActionID);
+      await this.assertCanRunAction(action, user, ctx.providers);
+
+      // Verify any caller-supplied entity target matches entityAction.EntityID
+      const resolvedEntity = this.resolveAndVerifyEntityActionTargetEntity(ctx.providers, entityAction, input);
+
+      // Verify caller-supplied ViewID (and ListID) belong to entityAction.EntityID
+      if (input.ViewID) {
+        await this.assertViewMatchesEntityAction(ctx.providers, entityAction, input.ViewID, user);
+      }
+      if (input.ListID) {
+        await this.assertListMatchesEntityAction(ctx.providers, entityAction, input.ListID, user);
+      }
 
       // Create the base parameters
       const params = this.createBaseParams(entityAction, input.InvocationType, user);
 
       // Add entity object if we have entity information and primary key
-      if ((input.EntityID || input.EntityName) && input.PrimaryKey && input.PrimaryKey.KeyValuePairs.length > 0) {
-        await this.addEntityObject(ctx.providers, params, input, user);
+      if (resolvedEntity && input.PrimaryKey && input.PrimaryKey.KeyValuePairs.length > 0) {
+        await this.addEntityObject(ctx.providers, params, input, user, resolvedEntity);
       }
 
       // Add other parameters
@@ -490,12 +532,149 @@ export class ActionResolver extends ResolverBase {
    * @throws Error if entity action is not found
    * @private
    */
-  private getEntityAction(actionID: string): any {
+  private getEntityAction(actionID: string): MJEntityActionEntityExtended {
     const entityAction = EntityActionEngineServer.Instance.EntityActions.find(ea => UUIDsEqual(ea.ID, actionID));
     if (!entityAction) {
       throw new Error(`EntityAction with ID ${actionID} not found`);
     }
     return entityAction;
+  }
+
+  /**
+   * Validates that `invocationTypeName` is a non-lifecycle invocation type explicitly configured
+   * and Active on `entityAction`.
+   */
+  private assertValidEntityActionInvocationType(entityAction: MJEntityActionEntityExtended, invocationTypeName: string): void {
+    const normalized = (invocationTypeName ?? '').trim().toLowerCase();
+    if (!normalized) {
+      throw new Error('InvocationType is required for RunEntityAction');
+    }
+    if (LIFECYCLE_ENTITY_ACTION_INVOCATION_TYPES.has(normalized)) {
+      throw new Error(`InvocationType '${invocationTypeName}' is a lifecycle trigger and cannot be invoked directly`);
+    }
+    const configuredInvocations = entityAction.Invocations ?? [];
+    const invocationTypesById = IndexByUUID(EntityActionEngineServer.Instance.InvocationTypes ?? []);
+    const matched = configuredInvocations.some((inv) => {
+      if (inv.Status !== 'Active') {
+        return false;
+      }
+      const directName = (inv.InvocationType ?? '').trim().toLowerCase();
+      if (directName === normalized) {
+        return true;
+      }
+      if (inv.InvocationTypeID) {
+        const typeRow = invocationTypesById.Get(inv.InvocationTypeID);
+        return (typeRow?.Name ?? '').trim().toLowerCase() === normalized;
+      }
+      return false;
+    });
+    if (!matched) {
+      throw new Error(`InvocationType '${invocationTypeName}' is not an active configured invocation type for EntityAction '${entityAction.ID}'`);
+    }
+  }
+
+  /**
+   * Resolves `input.EntityName` / `input.EntityID` when supplied and verifies both match
+   * `entityAction.EntityID`.
+   */
+  private resolveAndVerifyEntityActionTargetEntity(
+    providers: Array<ProviderInfo>,
+    entityAction: MJEntityActionEntityExtended,
+    input: EntityActionInput
+  ): EntityInfo | null {
+    if (!input.EntityName && !input.EntityID) {
+      return null;
+    }
+    const md = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+    if (!md) {
+      throw new Error('Database provider is not available');
+    }
+
+    let entityByName: EntityInfo | undefined;
+    if (input.EntityName) {
+      entityByName = md.EntityByName(input.EntityName);
+      if (!entityByName) {
+        throw new Error(`Entity with name ${input.EntityName} not found`);
+      }
+    }
+
+    let entityById: EntityInfo | undefined;
+    if (input.EntityID) {
+      entityById = md.Entities.find(e => UUIDsEqual(e.ID, input.EntityID));
+      if (!entityById) {
+        throw new Error(`Entity with ID ${input.EntityID} not found`);
+      }
+    }
+
+    if (entityByName && entityById && !UUIDsEqual(entityByName.ID, entityById.ID)) {
+      throw new Error(`EntityName '${input.EntityName}' does not match EntityID '${input.EntityID}'`);
+    }
+
+    const resolved = entityByName ?? entityById ?? null;
+    if (resolved && !UUIDsEqual(resolved.ID, entityAction.EntityID)) {
+      throw new Error(`Entity '${resolved.Name}' does not match the target entity for EntityAction '${entityAction.ID}'`);
+    }
+    return resolved;
+  }
+
+  /**
+   * Verifies that `viewID` is a valid UUID naming a User View accessible to `user` whose
+   * `EntityID` matches `entityAction.EntityID`.
+   */
+  private async assertViewMatchesEntityAction(
+    providers: Array<ProviderInfo>,
+    entityAction: MJEntityActionEntityExtended,
+    viewID: string,
+    user: UserInfo
+  ): Promise<void> {
+    if (!IsValidUUID(viewID)) {
+      throw new Error('ViewID must be a valid UUID');
+    }
+    const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+    const rv = new RunView(provider);
+    const viewResult = await rv.RunView<{ ID: string; EntityID: string }>({
+      EntityName: 'MJ: User Views',
+      ExtraFilter: `ID='${EscapeSQLString(viewID)}'`,
+      Fields: ['ID', 'EntityID'],
+      MaxRows: 1,
+      ResultType: 'simple',
+    }, user);
+    if (!viewResult.Success || !viewResult.Results || viewResult.Results.length === 0) {
+      throw new Error('View not found or access denied');
+    }
+    if (!UUIDsEqual(viewResult.Results[0].EntityID, entityAction.EntityID)) {
+      throw new Error(`View '${viewID}' does not belong to the target entity for EntityAction '${entityAction.ID}'`);
+    }
+  }
+
+  /**
+   * Verifies that `listID` is a valid UUID naming a List accessible to `user` whose
+   * `EntityID` matches `entityAction.EntityID`.
+   */
+  private async assertListMatchesEntityAction(
+    providers: Array<ProviderInfo>,
+    entityAction: MJEntityActionEntityExtended,
+    listID: string,
+    user: UserInfo
+  ): Promise<void> {
+    if (!IsValidUUID(listID)) {
+      throw new Error('ListID must be a valid UUID');
+    }
+    const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+    const rv = new RunView(provider);
+    const listResult = await rv.RunView<{ ID: string; EntityID: string }>({
+      EntityName: 'MJ: Lists',
+      ExtraFilter: `ID='${EscapeSQLString(listID)}'`,
+      Fields: ['ID', 'EntityID'],
+      MaxRows: 1,
+      ResultType: 'simple',
+    }, user);
+    if (!listResult.Success || !listResult.Results || listResult.Results.length === 0) {
+      throw new Error('List not found or access denied');
+    }
+    if (!UUIDsEqual(listResult.Results[0].EntityID, entityAction.EntityID)) {
+      throw new Error(`List '${listID}' does not belong to the target entity for EntityAction '${entityAction.ID}'`);
+    }
   }
 
   /**
@@ -506,10 +685,10 @@ export class ActionResolver extends ResolverBase {
    * @returns The base parameters
    * @private
    */
-  private createBaseParams(entityAction: any, invocationTypeName: string, user: UserInfo): any {
+  private createBaseParams(entityAction: MJEntityActionEntityExtended, invocationTypeName: string, user: UserInfo): EntityActionInvocationParams & { Params?: ActionParam[] } {
     return {
       EntityAction: entityAction,
-      InvocationType: { Name: invocationTypeName },
+      InvocationType: { Name: invocationTypeName } as EntityActionInvocationParams['InvocationType'],
       ContextUser: user,
       Params: [],
     };
@@ -522,26 +701,14 @@ export class ActionResolver extends ResolverBase {
    * @param user The authenticated user
    * @private
    */
-  private async addEntityObject(providers: Array<ProviderInfo>, params: any, input: EntityActionInput, user: UserInfo): Promise<void> {
-    const md = GetReadOnlyProvider(providers);
-    
-    // Find the entity by ID or name
-    let entity;
-    if (input.EntityName) {
-      entity = md.Entities.find(e => e.Name === input.EntityName);
-      if (!entity) {
-        throw new Error(`Entity with name ${input.EntityName} not found`);
-      }
-    } else if (input.EntityID) {
-      entity = md.Entities.find(e => UUIDsEqual(e.ID, input.EntityID));
-      if (!entity) {
-        throw new Error(`Entity with ID ${input.EntityID} not found`);
-      }
-    }
-
-    if (!entity) {
-      throw new Error("Entity information is required");
-    }
+  private async addEntityObject(
+    providers: Array<ProviderInfo>,
+    params: EntityActionInvocationParams,
+    input: EntityActionInput,
+    user: UserInfo,
+    entity: EntityInfo
+  ): Promise<void> {
+    const md = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
 
     // Create a composite key and load the entity object FOR THE CALLER: with no user the load
     // falls back to the provider's current user, which on a server is the system user (every
@@ -552,7 +719,7 @@ export class ActionResolver extends ResolverBase {
       // One message whether the record is missing or out of the caller's reach.
       throw new Error('Record not found or access denied');
     }
-    params['EntityObject'] = entityObject;
+    params.EntityObject = entityObject;
   }
 
   /**
@@ -655,15 +822,15 @@ export class ActionResolver extends ResolverBase {
    * @param input The input parameters
    * @private
    */
-  private addOptionalParams(params: any, input: EntityActionInput): void {
+  private addOptionalParams(params: EntityActionInvocationParams & { Params?: ActionParam[] }, input: EntityActionInput): void {
     // Add list ID if provided
     if (input.ListID) {
-      params['ListID'] = input.ListID;
+      params.ListID = input.ListID;
     }
 
     // Add view ID if provided
     if (input.ViewID) {
-      params['ViewID'] = input.ViewID;
+      params.ViewID = input.ViewID;
     }
 
     // Add additional parameters if provided

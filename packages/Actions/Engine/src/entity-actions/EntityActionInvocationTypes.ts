@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { IsValidUUID, MJGlobal, MJLruCache, RegisterClass, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
+import { EscapeSQLString, IsValidUUID, MJGlobal, MJLruCache, RegisterClass, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
 import { MJActionFilterEntity, MJActionParamEntity, MJEntityActionParamEntity } from "@memberjunction/core-entities";
 import { BaseEntity, DatabaseProviderBase, LogError, Metadata, RunView } from "@memberjunction/core";
 import {
@@ -375,7 +375,7 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
 
     public async InvokeAction(params: EntityActionInvocationParams): Promise<EntityActionResult | null> {
         // for this type of invocation we need to validate that the EntityObject is not null
-        if (this.ValidateParams(params)) {
+        if (await this.ValidateParams(params)) {
             // A binding narrowed to one configuration record (ScopeEntityID/ScopeRecordID) only fires for
             // records that fall under it. Checked HERE rather than at each dispatch site because every
             // path — provider lifecycle hooks, List/View fan-out, direct invocation — funnels through
@@ -455,7 +455,7 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
 
     public async InvokeAction(params: EntityActionInvocationParams): Promise<EntityActionResult | null> {
         // for this type of invocation we need to validate that we have either a list or a view 
-        if (this.ValidateParams(params)) {
+        if (await this.ValidateParams(params)) {
             // now do the work
             // get the class that is derived from BaseAction for the Action Name
             await ActionEngineServer.Instance.Config(false, params.ContextUser);
@@ -509,12 +509,27 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
         return [];
     }
 
-    /** Loads all records of a User View as entity objects. */
+    /** Loads all records of a User View as entity objects after verifying the view belongs to the entity action's target entity. */
     protected async loadRecordsForView(params: EntityActionInvocationParams): Promise<BaseEntity[]> {
         if (!IsValidUUID(params.ViewID)) {
             throw new Error('ViewID must be a UUID');
         }
         const rv = new RunView();
+        const viewMetaResult = await rv.RunView<{ ID: string; EntityID: string }>({
+            EntityName: 'MJ: User Views',
+            ExtraFilter: `ID='${params.ViewID}'`,
+            Fields: ['ID', 'EntityID'],
+            MaxRows: 1,
+            ResultType: 'simple'
+        }, params.ContextUser);
+        if (!viewMetaResult.Success || !viewMetaResult.Results || viewMetaResult.Results.length === 0) {
+            LogError(`Failed to resolve view '${params.ViewID}': ${viewMetaResult?.ErrorMessage ?? 'not found'}`);
+            throw new Error(`Failed to load records for view '${params.ViewID}'`);
+        }
+        const viewEntityID = viewMetaResult.Results[0].EntityID;
+        if (!params.EntityAction?.EntityID || !UUIDsEqual(viewEntityID, params.EntityAction.EntityID)) {
+            throw new Error(`View '${params.ViewID}' does not belong to the target entity for this entity action`);
+        }
         const result = await rv.RunView<BaseEntity>({
             ViewID: params.ViewID,
             ResultType: 'entity_object'
@@ -540,6 +555,21 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
             throw new Error('ListID must be a UUID');
         }
         const rv = new RunView();
+        const listMetaResult = await rv.RunView<{ ID: string; EntityID: string }>({
+            EntityName: 'MJ: Lists',
+            ExtraFilter: `ID='${params.ListID}'`,
+            Fields: ['ID', 'EntityID'],
+            MaxRows: 1,
+            ResultType: 'simple'
+        }, params.ContextUser);
+        if (!listMetaResult.Success || !listMetaResult.Results || listMetaResult.Results.length === 0) {
+            LogError(`Failed to resolve list '${params.ListID}': ${listMetaResult?.ErrorMessage ?? 'not found'}`);
+            throw new Error(`Failed to load members for list '${params.ListID}'`);
+        }
+        const listEntityID = listMetaResult.Results[0].EntityID;
+        if (!params.EntityAction?.EntityID || !UUIDsEqual(listEntityID, params.EntityAction.EntityID)) {
+            throw new Error(`List '${params.ListID}' does not belong to the target entity for this entity action`);
+        }
         const memberResult = await rv.RunView<{ RecordID: string }>({
             EntityName: 'MJ: List Details',
             ExtraFilter: `ListID='${params.ListID}'`,
@@ -558,7 +588,7 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
         const pk = entity.FirstPrimaryKey; // first-pk-ok: guarded above — List invocation throws for composite keys (PrimaryKeys.length !== 1), so this column is the whole key
         const numericKey = this.isNumericFieldType(pk.Type);
         const inList = recordIDs
-            .map(id => numericKey ? id.replace(/[^0-9.\-]/g, '') : `'${id.replace(/'/g, "''")}'`)
+            .map(id => numericKey ? id.replace(/[^0-9.\-]/g, '') : `'${EscapeSQLString(id)}'`)
             .join(',');
         const result = await rv.RunView<BaseEntity>({
             EntityName: entity.Name,

@@ -16,6 +16,7 @@
  * @module @memberjunction/generic-database-provider
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
     BaseEntity,
     BaseEntityResult,
@@ -121,6 +122,8 @@ import {
     CompositeFilter,
     CompositeFilterSQLCompiler,
     IsPostRunViewProtectedEntity,
+    GetDataHooks,
+    type PreRunViewHook,
     RegisterDeclaredQueryRelation,
     GetDeclaredQueryRelations,
     type DeclaredQueryRelation,
@@ -6688,9 +6691,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return IsPostRunViewProtectedEntity(entityName);
     }
 
-    /** Returns true when `user` represents the trusted internal server system identity. */
+    /** Returns true when `user` represents the trusted unscoped internal server system identity. */
     protected isSystemCaller(user?: UserInfo): boolean {
         if (!user) {
+            return false;
+        }
+        const tenantCtx = user.TenantContext as { isSystemUser?: boolean } | undefined;
+        if (tenantCtx?.isSystemUser === false) {
             return false;
         }
         return IsSystemUser(user) || WellKnownUserSource.Instance.IsSystemUser(user);
@@ -12360,6 +12367,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * Fiber-scoped re-entrancy guard preventing infinite recursion when a `PreRunView` hook
+     * performs an internal `Load()` during single-record load hook evaluation, while ensuring
+     * concurrent requests on the shared singleton provider still execute `PreRunView` hooks.
+     */
+    private readonly _inLoadPreRunViewHook = new AsyncLocalStorage<boolean>();
+
+    /**
      * Loads a single entity record by composite key, with optional relationship loading.
      * Uses dialect-neutral quoting for all SQL construction.
      */
@@ -12371,6 +12385,40 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     ): Promise<Record<string, unknown> | null> {
         const entityInfo = entity.EntityInfo;
 
+        // Enforce registered PreRunView hooks (e.g., tenant scoping, AlternateBaseView overrides,
+        // impersonation denials) on non-system single-record loads without breaking internal system loads.
+        let hookedParams: RunViewParams | undefined;
+        let hookExtraFilter = '';
+        let hookSecurityPredicates: string[] = [];
+        if (
+            user &&
+            !this.isSystemCaller(user) &&
+            !this._inLoadPreRunViewHook.getStore() &&
+            GetDataHooks<PreRunViewHook>('PreRunView').length > 0
+        ) {
+            hookedParams = await this._inLoadPreRunViewHook.run(true, () =>
+                this.RunPreRunViewHooks(
+                    {
+                        EntityName: entityInfo.Name,
+                        ResultType: 'simple',
+                        MaxRows: 1,
+                    },
+                    user,
+                ),
+            );
+            this.ResolvePlatformSQLInParams(hookedParams);
+            const rawHookExtraFilter = typeof hookedParams.ExtraFilter === 'string' ? hookedParams.ExtraFilter.trim() : '';
+            if (rawHookExtraFilter.length > 0) {
+                const transformed = this.TransformExternalSQLClause(rawHookExtraFilter, entityInfo).trim();
+                this.AssertClauseFragmentIsSingleStatement(transformed, 'ExtraFilter');
+                this.AssertClauseBalanced(transformed, 'ExtraFilter');
+                hookExtraFilter = transformed;
+            }
+            hookSecurityPredicates = GetServerSecurityPredicates(hookedParams)
+                .map((p) => p.trim())
+                .filter((p) => p.length > 0);
+        }
+
         // ── External data source dispatch ──
         // Entities backed by an external data source have no MJ view/sproc, so proxy the
         // single-record load through the external router's LoadExternalRecord, which builds a
@@ -12380,8 +12428,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // not supported for external entities (they are read-only leaf records);
         // entityRelationshipsToLoad is ignored here.
         if (entityInfo.ExternalDataSourceID) {
-            // Refuse rather than silently bypass Row-Level Security (a remote system can't enforce it).
+            // Refuse rather than silently bypass Row-Level Security or PreRunView predicates (a remote system can't enforce them).
             this.assertExternalReadAllowedUnderRLS(entityInfo, user);
+            if (hookExtraFilter.length > 0 || hookSecurityPredicates.length > 0) {
+                throw new Error(
+                    `External Load refused for '${entityInfo.Name}': PreRunView hooks injected SQL row predicates that an external data source cannot enforce.`,
+                );
+            }
             const externalRouter = this.resolveExternalReadRouterOrThrow(`Entity '${entityInfo.Name}'`);
             const externalResult = await externalRouter.LoadExternalRecord<Record<string, unknown>>(
                 entityInfo,
@@ -12399,6 +12452,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             return null;
         }
+
+        const effectiveTarget = hookedParams
+            ? await this.resolveEffectiveBaseViewTarget(entityInfo, hookedParams, user)
+            : { schemaName: entityInfo.SchemaName, viewName: entityInfo.BaseView };
 
         // Collect Read row filters first so RLS placeholder indices (0..k-1) precede PK parameters (k..)
         // without colliding on positional dialects like PostgreSQL ($1, $2, ...).
@@ -12422,8 +12479,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 rlsWhereClause = this.RewriteRLSClauseForTargetRelation(
                     rawRlsWhereClause,
                     entityInfo,
-                    entityInfo.BaseView,
-                    entityInfo.SchemaName,
+                    effectiveTarget.viewName,
+                    effectiveTarget.schemaName,
                     user,
                     rlsBinder,
                 );
@@ -12434,7 +12491,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
 
         const pkClause = this.BuildParameterizedPrimaryKeyWhereClause(entityInfo, compositeKey, rlsParameters.length);
-        const fullWhere = rlsWhereClause ? `${pkClause.whereClause} AND (${rlsWhereClause})` : pkClause.whereClause;
+        let fullWhere = rlsWhereClause ? `${pkClause.whereClause} AND (${rlsWhereClause})` : pkClause.whereClause;
+        if (hookExtraFilter.length > 0) {
+            fullWhere = `${fullWhere} AND (${hookExtraFilter})`;
+        }
+        for (const pred of hookSecurityPredicates) {
+            fullWhere = `${fullWhere} AND (${pred})`;
+        }
 
         // Field security: a user with denied columns gets an explicit allowed-column list
         // instead of `SELECT *`, so denied values never leave the database — not even into
@@ -12446,7 +12509,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         //
         // Unrestricted users keep the literal `SELECT *` — byte-identical SQL, no plan churn.
         const selectList = this.buildFieldSecuritySelectList(entityInfo, user);
-        const sql = `SELECT ${selectList} FROM ${this.QuoteSchemaAndView(entityInfo.SchemaName, entityInfo.BaseView)} WHERE ${fullWhere}`;
+        const sql = `SELECT ${selectList} FROM ${this.QuoteSchemaAndView(effectiveTarget.schemaName, effectiveTarget.viewName)} WHERE ${fullWhere}`;
         const combinedParams = [...rlsParameters, ...pkClause.parameters];
         const queryParams = combinedParams.length > 0 ? combinedParams : undefined;
         const rawData = await this.ExecuteSQL<Record<string, unknown>>(sql, queryParams, undefined, user);

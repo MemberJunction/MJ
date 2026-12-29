@@ -29,8 +29,8 @@
  * @module @memberjunction/search-engine
  */
 
-import { LogStatus, RunQuery, UserInfo } from '@memberjunction/core';
-import { MJGlobal, RegisterClass, RequiresSubclass } from '@memberjunction/global';
+import { IMetadataProvider, LogStatus, RunQuery, UserInfo } from '@memberjunction/core';
+import { GetGlobalObjectStore, MJGlobal, RegisterClass, RequiresSubclass } from '@memberjunction/global';
 import { MJSearchScopeEntity } from '@memberjunction/core-entities';
 import {
     SearchContext,
@@ -51,6 +51,13 @@ export interface DimensionResolutionInput {
     ContextUser: UserInfo;
     /** Principals available to bind into an expansion query. */
     Principals?: ScopePrincipals;
+    /** Optional request-scoped metadata/query provider forwarded to pinning hooks and expansion queries. */
+    Provider?: IMetadataProvider;
+    /**
+     * Internal flag set when the caller (`SearchEngine` or a GraphQL resolver) has already run
+     * {@link ApplySearchContextPinningHooks} for this request, preventing duplicate hook invocations.
+     */
+    SearchContextPinned?: boolean;
 }
 
 /** Result of resolving a scope's dimensions. */
@@ -85,6 +92,125 @@ export class ScopeDimensionError extends Error {
 }
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+/**
+ * Strict ISO-8601 date or UTC/offset datetime pattern (SEC-08).
+ * Replaces permissive `Date.parse()`, which accepts trailing OData/SQL injection payloads
+ * such as `"2026-01-01 or true"` in V8.
+ */
+const STRICT_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2}))?$/;
+
+/** Maximum valid calendar month (1–12). */
+const MAX_CALENDAR_MONTH = 12;
+/** Maximum valid calendar day (1–31; exact month length checked via Date.UTC round-trip). */
+const MAX_CALENDAR_DAY = 31;
+/** Maximum valid 24-hour clock hour (0–23). */
+const MAX_CLOCK_HOUR = 23;
+/** Maximum valid clock minute/second (0–59). */
+const MAX_CLOCK_MINUTE_OR_SECOND = 59;
+/** Character length of a date-only ISO-8601 string (`YYYY-MM-DD`). */
+const ISO_DATE_ONLY_LENGTH = 10;
+
+/**
+ * Validates that `raw` strictly matches ISO-8601 (`YYYY-MM-DD` or `YYYY-MM-DDTHH:mm:ss(.sss)?(Z|±HH:mm)`)
+ * AND represents a real calendar date/time (no rollover like Feb 30, no trailing syntax).
+ */
+export function IsStrictISODate(raw: string): boolean {
+    if (!STRICT_ISO_DATE_RE.test(raw)) {
+        return false;
+    }
+    const year = Number(raw.slice(0, 4));
+    const month = Number(raw.slice(5, 7));
+    const day = Number(raw.slice(8, 10));
+    if (month < 1 || month > MAX_CALENDAR_MONTH || day < 1 || day > MAX_CALENDAR_DAY) {
+        return false;
+    }
+    const dateCheck = new Date(Date.UTC(year, month - 1, day));
+    if (
+        dateCheck.getUTCFullYear() !== year ||
+        dateCheck.getUTCMonth() !== month - 1 ||
+        dateCheck.getUTCDate() !== day
+    ) {
+        return false;
+    }
+    if (raw.length > ISO_DATE_ONLY_LENGTH) {
+        const hour = Number(raw.slice(11, 13));
+        const minute = Number(raw.slice(14, 16));
+        const second = Number(raw.slice(17, 19));
+        if (
+            hour > MAX_CLOCK_HOUR ||
+            minute > MAX_CLOCK_MINUTE_OR_SECOND ||
+            second > MAX_CLOCK_MINUTE_OR_SECOND
+        ) {
+            return false;
+        }
+    }
+    return !Number.isNaN(Date.parse(raw));
+}
+
+const SEARCH_CONTEXT_PINNING_HOOKS_KEY = '__mj_searchContextPinningHooks';
+
+/**
+ * Server-side hook that locks or normalizes the runtime {@link SearchContext} (in particular
+ * `PrimaryScopeRecordID`) for an authenticated caller before permission checks and scope
+ * rendering run (SEC-08).
+ *
+ * Returning a modified `SearchContext` overrides caller-supplied values; throwing fails the
+ * search closed (e.g., when a multi-tenant user has no active tenant context).
+ */
+export type SearchContextPinningHook = (
+    context: SearchContext | undefined,
+    contextUser: UserInfo,
+    provider?: IMetadataProvider
+) => SearchContext | undefined | Promise<SearchContext | undefined>;
+
+/**
+ * Registers a server-side {@link SearchContextPinningHook} invoked by `SearchKnowledge`,
+ * `StreamScopedSearch`, `SearchEngine`, and `ScopeDimensionResolverBase.Resolve`.
+ */
+export function RegisterSearchContextPinningHook(hook: SearchContextPinningHook): void {
+    const gos = GetGlobalObjectStore();
+    if (!gos) return;
+    if (!gos[SEARCH_CONTEXT_PINNING_HOOKS_KEY]) {
+        gos[SEARCH_CONTEXT_PINNING_HOOKS_KEY] = [];
+    }
+    (gos[SEARCH_CONTEXT_PINNING_HOOKS_KEY] as SearchContextPinningHook[]).push(hook);
+}
+
+/** Returns all registered {@link SearchContextPinningHook}s in registration order. */
+export function GetSearchContextPinningHooks(): SearchContextPinningHook[] {
+    const gos = GetGlobalObjectStore();
+    const hooks = gos?.[SEARCH_CONTEXT_PINNING_HOOKS_KEY] as SearchContextPinningHook[] | undefined;
+    return hooks ? [...hooks] : [];
+}
+
+/** Removes all registered {@link SearchContextPinningHook}s. For testing only. */
+export function ClearSearchContextPinningHooks(): void {
+    const gos = GetGlobalObjectStore();
+    if (gos) {
+        gos[SEARCH_CONTEXT_PINNING_HOOKS_KEY] = [];
+    }
+}
+
+/**
+ * Applies all registered {@link SearchContextPinningHook}s in order. Returns `context` unchanged
+ * (preserving reference identity) when no hooks are registered.
+ */
+export async function ApplySearchContextPinningHooks(
+    context: SearchContext | undefined,
+    contextUser: UserInfo,
+    provider?: IMetadataProvider
+): Promise<SearchContext | undefined> {
+    const hooks = GetSearchContextPinningHooks();
+    if (hooks.length === 0) {
+        return context;
+    }
+    let current = context;
+    for (const hook of hooks) {
+        current = await hook(current, contextUser, provider);
+    }
+    return current;
+}
 
 /**
  * Extension point for SearchScope dimension resolution.
@@ -127,19 +253,40 @@ export abstract class ScopeDimensionResolverBase {
      */
     public async Resolve(input: DimensionResolutionInput): Promise<DimensionResolutionResult> {
         const diagnostics: string[] = [];
-        const config = this.parseConfig(input.Scope);
+        const pinnedCallerContext = input.SearchContextPinned
+            ? input.CallerContext
+            : await ApplySearchContextPinningHooks(input.CallerContext, input.ContextUser, input.Provider);
+        const hookInput: DimensionResolutionInput =
+            pinnedCallerContext === input.CallerContext
+                ? input
+                : { ...input, CallerContext: pinnedCallerContext };
+        const pinnedPrimaryScopeRecordID = await this.resolvePrimaryScopeRecordID(hookInput);
+        // Write pinnedPrimaryScopeRecordID into effectiveInput.CallerContext BEFORE resolveOne /
+        // resolveAdvisory / expandViaQuery run so downstream expansion queries (including SystemUser
+        // queries) always receive the server-pinned primary scope ID, never a caller-spoofed value.
+        const effectiveCallerContext: SearchContext | undefined =
+            pinnedPrimaryScopeRecordID !== hookInput.CallerContext?.PrimaryScopeRecordID
+                ? {
+                    ...hookInput.CallerContext,
+                    PrimaryScopeRecordID: pinnedPrimaryScopeRecordID,
+                }
+                : hookInput.CallerContext;
+        const effectiveInput: DimensionResolutionInput =
+            effectiveCallerContext === hookInput.CallerContext
+                ? hookInput
+                : { ...hookInput, CallerContext: effectiveCallerContext };
+        const config = this.parseConfig(effectiveInput.Scope);
 
-        // No declaration ⇒ legacy behaviour, untouched. This is what keeps every existing
-        // scope working byte-for-byte.
+        // No declaration ⇒ legacy behaviour, untouched unless a server pinning hook/override changed PrimaryScopeRecordID.
         if (!config || !config.dimensions?.length) {
-            return { Context: input.CallerContext, Diagnostics: diagnostics, Provenance: [] };
+            return { Context: effectiveCallerContext, Diagnostics: diagnostics, Provenance: [] };
         }
 
-        const callerScopes = input.CallerContext?.SecondaryScopes ?? {};
+        const callerScopes = effectiveInput.CallerContext?.SecondaryScopes ?? {};
         const declared = new Map(config.dimensions.map((d) => [d.name, d]));
 
-        this.rejectUndeclaredKeys(config, declared, callerScopes, input.Scope);
-        this.validateDeclaration(config, input.Scope);
+        this.rejectUndeclaredKeys(config, declared, callerScopes, effectiveInput.Scope);
+        this.validateDeclaration(config, effectiveInput.Scope);
 
         const resolved: Record<string, SecondaryScopeValue> = {};
         const provenance: DimensionExplanation[] = [];
@@ -149,8 +296,8 @@ export abstract class ScopeDimensionResolverBase {
             // content from an already-entitled set. Dropping it leaves a superseded corpus in the
             // results, which is a relevance regression, not an access one.
             const outcome = dim.advisory === true
-                ? await this.resolveAdvisory(dim, callerScopes, resolved, input, diagnostics)
-                : await this.resolveOne(dim, callerScopes, resolved, input, diagnostics);
+                ? await this.resolveAdvisory(dim, callerScopes, resolved, effectiveInput, diagnostics)
+                : await this.resolveOne(dim, callerScopes, resolved, effectiveInput, diagnostics);
             if (outcome.Value !== undefined && outcome.Value !== null) resolved[dim.name] = outcome.Value;
             provenance.push({
                 Name: dim.name,
@@ -166,13 +313,25 @@ export abstract class ScopeDimensionResolverBase {
 
         return {
             Context: {
-                PrimaryScopeEntityID: input.CallerContext?.PrimaryScopeEntityID,
-                PrimaryScopeRecordID: input.CallerContext?.PrimaryScopeRecordID,
+                PrimaryScopeEntityID: effectiveInput.CallerContext?.PrimaryScopeEntityID,
+                PrimaryScopeRecordID: pinnedPrimaryScopeRecordID,
                 SecondaryScopes: Object.keys(resolved).length ? resolved : undefined,
             },
             Diagnostics: diagnostics,
             Provenance: provenance,
         };
+    }
+
+    /**
+     * Server-side extension hook for pinning or validating `PrimaryScopeRecordID` (SEC-08).
+     *
+     * By default returns the (already hook-pinned) `input.CallerContext?.PrimaryScopeRecordID`.
+     * Multi-tenant deployments can override this in a `@RegisterClass(ScopeDimensionResolverBase, ...)`
+     * subclass or register a {@link SearchContextPinningHook} so callers cannot spoof another tenant's
+     * `PrimaryScopeRecordID`.
+     */
+    protected async resolvePrimaryScopeRecordID(input: DimensionResolutionInput): Promise<string | undefined> {
+        return input.CallerContext?.PrimaryScopeRecordID;
     }
 
     /** Parse the scope's declaration; a malformed config fails closed rather than being ignored. */
@@ -613,7 +772,7 @@ export abstract class ScopeDimensionResolverBase {
                 if (typeof raw !== 'number' || !Number.isInteger(raw)) return fail('not an integer');
                 return raw;
             case 'iso-date': {
-                if (typeof raw !== 'string' || Number.isNaN(Date.parse(raw))) return fail('not an ISO date');
+                if (typeof raw !== 'string' || !IsStrictISODate(raw)) return fail('not a strict ISO-8601 date');
                 return raw;
             }
             case 'bool':
