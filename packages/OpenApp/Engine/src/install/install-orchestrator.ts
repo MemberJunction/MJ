@@ -2503,20 +2503,6 @@ interface InternalResult {
   Created?: boolean;
 }
 
-/**
- * Resolves the FULL transitive dependency graph for a manifest, returning any
- * uninstalled dependencies that need to be installed first, in leaf-first order.
- *
- * Unlike a single-level resolve, this reads what every reachable dependency itself
- * depends on (an installed app's recorded manifest, otherwise the manifest in its
- * repository) so the complete graph is known up front — which is what makes genuine
- * cross-repo cycle detection (A -> B -> A) possible before any install work begins. The installed
- * apps come from `listInstalledApps` (none for the package step, which has no database). A
- * `file:` dependency is refused unless the app itself comes from a local folder. The
- * packages of every local dependency to install are checked against the workspace here,
- * before the first dependency installs. The installed apps in `fromHead` are read from their
- * default branches (a local app: its folder) first.
- */
 /** Minimal installed-app record read by {@link ResolveDependencyChain}. */
 interface DependencyInstalledApp {
   Name: string;
@@ -2528,6 +2514,21 @@ interface DependencyInstalledApp {
   ManifestJSON?: string;
 }
 
+/**
+ * Resolves the FULL transitive dependency graph for a manifest, returning any
+ * uninstalled dependencies that need to be installed first, in leaf-first order.
+ *
+ * Unlike a single-level resolve, this reads what every reachable dependency itself
+ * depends on (an installed app's recorded manifest, otherwise the manifest in its
+ * repository) so the complete graph is known up front — which is what makes genuine
+ * cross-repo cycle detection (A -> B -> A) possible before any install work begins. The installed
+ * apps come from `listInstalledApps` (database records for DB-backed flows, host files for
+ * `--packages-only` upgrades, or none for `--packages-only` installs). A `file:` dependency is
+ * refused unless the app itself comes from a local folder. The packages of every local dependency
+ * to install are checked against the workspace here, before the first dependency installs. The
+ * installed apps in `fromHead` are read from their default branches (a local app: its folder)
+ * first.
+ */
 async function ResolveDependencyChain(
   manifest: MJAppManifest,
   context: PackageStepContext,

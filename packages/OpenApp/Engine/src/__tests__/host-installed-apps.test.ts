@@ -158,4 +158,95 @@ catalogs:
         // Unconstrained '*' with no node_modules entry must stay unknown (''), never '0.0.0'.
         expect(byName.get('wild-app')?.Version).toBe('');
     });
+
+    it('reads pins from target workspaces (server, client, AdditionalTargets) before other host workspaces', () => {
+        const dir = createTempRepo();
+        writeFileSync(
+            join(dir, 'mj.config.cjs'),
+            `module.exports = {
+  dynamicPackages: {
+    server: [
+      { PackageName: "@test/common-server", StartupExport: "LoadCommon", AppName: "common", Enabled: true },
+      { PackageName: "@test/extra-server", StartupExport: "LoadExtra", AppName: "extra", Enabled: true },
+    ],
+    client: [
+      { PackageName: "@test/common-ng", AppName: "common", Enabled: true },
+    ],
+  },
+};`,
+            'utf-8',
+        );
+        writeJson(join(dir, 'package.json'), {
+            name: 'host',
+            private: true,
+            workspaces: ['packages/*'],
+            dependencies: {
+                '@test/common-server': '^1.0.0',
+            },
+        });
+        writeJson(join(dir, 'packages/MJAPI/package.json'), {
+            name: 'mj-api',
+            dependencies: { '@test/common-server': '1.1.0' },
+        });
+        writeJson(join(dir, 'packages/MJExplorer/package.json'), {
+            name: 'mj-explorer',
+            dependencies: { '@test/common-ng': '1.1.0' },
+        });
+        writeJson(join(dir, 'packages/ExtraServer/package.json'), {
+            name: 'extra-server',
+            dependencies: { '@test/extra-server': '1.5.0' },
+        });
+        writeJson(join(dir, 'packages/custom/package.json'), {
+            name: 'host-custom',
+            dependencies: {
+                '@test/common-ng': '^1.0.0',
+                '@test/extra-server': '^1.0.0',
+            },
+        });
+
+        const apps = DiscoverHostInstalledApps({
+            RepoRoot: dir,
+            AdditionalTargets: [{ Path: 'packages/ExtraServer', Role: 'server' }],
+        });
+        const byName = new Map(apps.map((a) => [a.Name, a]));
+
+        expect(byName.get('common')?.Version).toBe('1.1.0');
+        expect(byName.get('extra')?.Version).toBe('1.5.0');
+    });
+
+    it('falls back to other workspace packages only when no target workspace has a pin, and resolves local workspace:* members', () => {
+        const dir = createTempRepo();
+        writeFileSync(
+            join(dir, 'mj.config.cjs'),
+            `module.exports = {
+  dynamicPackages: {
+    server: [
+      { PackageName: "@test/fallback-server", StartupExport: "LoadFallback", AppName: "fallback-app", Enabled: true },
+      { PackageName: "@test/local-server", StartupExport: "LoadLocal", AppName: "local-app", Enabled: true },
+    ],
+  },
+};`,
+            'utf-8',
+        );
+        writeJson(join(dir, 'package.json'), { name: 'host', private: true, workspaces: ['packages/*'] });
+        writeJson(join(dir, 'packages/MJAPI/package.json'), {
+            name: 'mj-api',
+            dependencies: { '@test/local-server': 'workspace:*' },
+        });
+        writeJson(join(dir, 'packages/MJExplorer/package.json'), { name: 'mj-explorer', dependencies: {} });
+        writeJson(join(dir, 'packages/custom/package.json'), {
+            name: 'host-custom',
+            dependencies: { '@test/fallback-server': '^1.3.0' },
+        });
+        writeJson(join(dir, 'packages/local-server/package.json'), {
+            name: '@test/local-server',
+            version: '2.4.0',
+        });
+
+        const apps = DiscoverHostInstalledApps({ RepoRoot: dir });
+        const byName = new Map(apps.map((a) => [a.Name, a]));
+
+        expect(byName.get('fallback-app')?.Version).toBe('1.3.0');
+        expect(byName.get('local-app')?.Version).toBe('2.4.0');
+    });
 });

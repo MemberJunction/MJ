@@ -153,6 +153,7 @@ function createHostRepo(options: {
     clientPackagePath?: string;
     serverDeps?: Record<string, string>;
     clientDeps?: Record<string, string>;
+    extraWorkspaces?: Record<string, Record<string, string>>;
     pnpmWorkspaceYaml?: string;
 }): string {
     const dir = mkdtempSync(join(tmpdir(), 'mj-upgrade-split-'));
@@ -177,6 +178,14 @@ function createHostRepo(options: {
         JSON.stringify({ name: 'mj-explorer', dependencies: options.clientDeps ?? {} }, null, 2),
         'utf-8',
     );
+    for (const [wsPath, deps] of Object.entries(options.extraWorkspaces ?? {})) {
+        mkdirSync(join(dir, wsPath), { recursive: true });
+        writeFileSync(
+            join(dir, wsPath, 'package.json'),
+            JSON.stringify({ name: wsPath.replace(/\//g, '-'), dependencies: deps }, null, 2),
+            'utf-8',
+        );
+    }
     if (options.pnpmWorkspaceYaml) {
         writeFileSync(join(dir, 'pnpm-workspace.yaml'), options.pnpmWorkspaceYaml, 'utf-8');
     }
@@ -517,6 +526,124 @@ describe('UpgradeAppPackages (package step, no database)', () => {
 
         expect(result.Success).toBe(true);
         expect(result.Summary).toContain('mj app upgrade app-root --version 2.0.0 --database-only');
+    });
+
+    it('uses MJAPI/MJExplorer pins rather than a lower range in another host workspace when checking dependency compatibility (satisfies ^1.1.0)', async () => {
+        const repoRoot = createHostRepo({
+            mjConfig: `module.exports = {
+  dynamicPackages: {
+    server: [
+      { PackageName: "@test/app-root-server", StartupExport: "LoadApp", AppName: "app-root", Enabled: true },
+      { PackageName: "@test/app-common-server", StartupExport: "LoadApp", AppName: "app-common", Enabled: true },
+    ],
+    client: [
+      { PackageName: "@test/app-root-ng", AppName: "app-root", Enabled: true },
+      { PackageName: "@test/app-common-ng", AppName: "app-common", Enabled: true },
+    ],
+  },
+};`,
+            serverDeps: {
+                '@test/app-root-server': '1.0.0',
+                '@test/app-common-server': '1.1.0',
+            },
+            clientDeps: {
+                '@test/app-root-ng': '1.0.0',
+                '@test/app-common-ng': '1.1.0',
+            },
+            extraWorkspaces: {
+                'packages/custom': {
+                    '@test/app-common-ng': '^1.0.0',
+                },
+            },
+        });
+
+        vi.mocked(ListGitHubTags).mockImplementation(async (url: string) => {
+            if (url === COMMON_DEP) return ['1.0.0', '1.1.0', '1.2.0'];
+            return ['1.0.0', '2.0.0'];
+        });
+        vi.mocked(FetchManifestFromGitHub).mockImplementation(async (url: string, version?: string) => {
+            if (url === ROOT) {
+                return {
+                    Success: true,
+                    ManifestJSON: manifestJSON('app-root', '2.0.0', {
+                        'app-common': { version: '^1.1.0', repository: COMMON_DEP },
+                    }),
+                };
+            }
+            if (url === COMMON_DEP) {
+                return { Success: true, ManifestJSON: manifestJSON('app-common', version ?? '1.1.0') };
+            }
+            return { Success: false, ErrorMessage: `no manifest for ${url}` };
+        });
+
+        const result = await UpgradeAppPackages(
+            { AppName: 'app-root', Source: ROOT, Version: '2.0.0' },
+            { ...packageContext, RepoRoot: repoRoot },
+        );
+
+        expect(result.Success).toBe(true);
+        expect(addedServerPackages()).toEqual(['@test/app-root-server']);
+    });
+
+    it('uses MJAPI/MJExplorer pins rather than a lower range in another host workspace when rejecting an incompatible major (2.0.0 vs ^1.0.0)', async () => {
+        const repoRoot = createHostRepo({
+            mjConfig: `module.exports = {
+  dynamicPackages: {
+    server: [
+      { PackageName: "@test/app-root-server", StartupExport: "LoadApp", AppName: "app-root", Enabled: true },
+      { PackageName: "@test/app-common-server", StartupExport: "LoadApp", AppName: "app-common", Enabled: true },
+    ],
+    client: [
+      { PackageName: "@test/app-root-ng", AppName: "app-root", Enabled: true },
+      { PackageName: "@test/app-common-ng", AppName: "app-common", Enabled: true },
+    ],
+  },
+};`,
+            serverDeps: {
+                '@test/app-root-server': '1.0.0',
+                '@test/app-common-server': '2.0.0',
+            },
+            clientDeps: {
+                '@test/app-root-ng': '1.0.0',
+                '@test/app-common-ng': '2.0.0',
+            },
+            extraWorkspaces: {
+                'packages/custom': {
+                    '@test/app-common-ng': '^1.0.0',
+                },
+            },
+        });
+
+        vi.mocked(ListGitHubTags).mockImplementation(async (url: string) => {
+            if (url === COMMON_DEP) return ['1.0.0', '2.0.0'];
+            return ['1.0.0', '2.0.0'];
+        });
+        vi.mocked(FetchManifestFromGitHub).mockImplementation(async (url: string, version?: string) => {
+            if (url === ROOT) {
+                return {
+                    Success: true,
+                    ManifestJSON: manifestJSON('app-root', '2.0.0', {
+                        'app-common': { version: '^1.0.0', repository: COMMON_DEP },
+                    }),
+                };
+            }
+            if (url === COMMON_DEP) {
+                return { Success: true, ManifestJSON: manifestJSON('app-common', version ?? '2.0.0') };
+            }
+            return { Success: false, ErrorMessage: `no manifest for ${url}` };
+        });
+
+        const result = await UpgradeAppPackages(
+            { AppName: 'app-root', Source: ROOT, Version: '2.0.0' },
+            { ...packageContext, RepoRoot: repoRoot },
+        );
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorPhase).toBe('Packages');
+        expect(result.ErrorMessage).toContain('app-common');
+        expect(result.ErrorMessage).toContain('2.0.0');
+        expect(result.ErrorMessage).toContain('^1.0.0');
+        expect(vi.mocked(AddAppPackages)).not.toHaveBeenCalled();
     });
 });
 

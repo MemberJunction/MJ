@@ -54,8 +54,10 @@ interface PnpmWorkspaceInfo {
  *
  * Reads `dynamicPackages.server`, `dynamicPackages.client`, and `publicPages` from every
  * non-delegating `mj.config.cjs` in the host, then resolves each app's installed version from
- * workspace `package.json` pins (falling back to `pnpm-workspace.yaml` catalogs and
- * `node_modules` for protocol specs such as `catalog:` and `workspace:*`).
+ * the target workspaces that the app installer writes to (server, client, and `AdditionalTargets`),
+ * falling back to other workspace manifests and the root `package.json` only when no target
+ * workspace has a pin (with `pnpm-workspace.yaml` catalogs and `node_modules` fallbacks for
+ * protocol specs such as `catalog:` and `workspace:*`).
  */
 export function DiscoverHostInstalledApps(options: HostInstalledAppDiscoveryOptions): HostInstalledApp[] {
     const apps = CollectAppsFromConfigs(options.RepoRoot, options.ServerPackagePath);
@@ -64,21 +66,35 @@ export function DiscoverHostInstalledApps(options: HostInstalledAppDiscoveryOpti
     }
 
     const pnpmInfo = ReadPnpmWorkspaceInfo(options.RepoRoot);
-    const workspaceDirs = CollectWorkspaceDirs(options, pnpmInfo.PackageGlobs);
-    const pinSpecsByPackage = CollectPackagePinSpecs(options.RepoRoot, workspaceDirs);
-    const localWorkspaceVersions = CollectLocalWorkspacePackageVersions(workspaceDirs);
+    const targetWorkspaceDirs = CollectTargetWorkspaceDirs(options);
+    const targetDirSet = new Set(targetWorkspaceDirs);
+    const allWorkspaceDirs = CollectWorkspaceDirs(options, targetWorkspaceDirs, pnpmInfo.PackageGlobs);
+    const fallbackWorkspaceDirs = allWorkspaceDirs.filter((dir) => !targetDirSet.has(dir));
+
+    const targetPinSpecsByPackage = CollectPackagePinSpecs(targetWorkspaceDirs, false);
+    const fallbackPinSpecsByPackage = CollectPackagePinSpecs(fallbackWorkspaceDirs, true, options.RepoRoot);
+    const localWorkspaceVersions = CollectLocalWorkspacePackageVersions(allWorkspaceDirs);
 
     const results: HostInstalledApp[] = [];
     for (const [appName, info] of apps) {
         const packageNames = [...info.PackageNames];
-        const version = ResolveAppVersion(
-            packageNames,
-            pinSpecsByPackage,
-            options.RepoRoot,
-            workspaceDirs,
-            pnpmInfo,
-            localWorkspaceVersions,
-        );
+        const version =
+            ResolveAppVersion(
+                packageNames,
+                targetPinSpecsByPackage,
+                options.RepoRoot,
+                allWorkspaceDirs,
+                pnpmInfo,
+                localWorkspaceVersions,
+            ) ??
+            ResolveAppVersion(
+                packageNames,
+                fallbackPinSpecsByPackage,
+                options.RepoRoot,
+                allWorkspaceDirs,
+                pnpmInfo,
+                localWorkspaceVersions,
+            );
         results.push({
             Name: appName,
             Version: version ?? '',
@@ -398,8 +414,8 @@ function ParseYamlKeyValue(trimmedLine: string): { Key: string; Value: string } 
     return { Key: key, Value: value };
 }
 
-/** Collects all workspace directories (explicit targets + globs from `package.json` and `pnpm-workspace.yaml`). */
-function CollectWorkspaceDirs(options: HostInstalledAppDiscoveryOptions, pnpmGlobs: string[]): string[] {
+/** Collects the workspaces that Open App installs/upgrades write to (server, client, and AdditionalTargets). */
+function CollectTargetWorkspaceDirs(options: HostInstalledAppDiscoveryOptions): string[] {
     const dirs = new Set<string>();
     const addDir = (dir: string): void => {
         if (existsSync(join(dir, 'package.json'))) {
@@ -414,6 +430,22 @@ function CollectWorkspaceDirs(options: HostInstalledAppDiscoveryOptions, pnpmGlo
     for (const target of options.AdditionalTargets ?? []) {
         addDir(resolve(options.RepoRoot, target.Path));
     }
+
+    return [...dirs];
+}
+
+/** Collects all workspace directories (target workspaces + globs from `package.json` and `pnpm-workspace.yaml`). */
+function CollectWorkspaceDirs(
+    options: HostInstalledAppDiscoveryOptions,
+    targetWorkspaceDirs: string[],
+    pnpmGlobs: string[],
+): string[] {
+    const dirs = new Set<string>(targetWorkspaceDirs);
+    const addDir = (dir: string): void => {
+        if (existsSync(join(dir, 'package.json'))) {
+            dirs.add(dir);
+        }
+    };
 
     const globs = new Set<string>(pnpmGlobs);
     const rootPkgPath = resolve(options.RepoRoot, 'package.json');
@@ -493,8 +525,12 @@ function ReadSubdirectories(dir: string): string[] {
     }
 }
 
-/** Collects dependency version specs per npm package name across workspace and root `package.json` files. */
-function CollectPackagePinSpecs(repoRoot: string, workspaceDirs: string[]): Map<string, string[]> {
+/** Collects dependency version specs per npm package name across the given workspace `package.json` files. */
+function CollectPackagePinSpecs(
+    workspaceDirs: string[],
+    includeRootPackageJson: boolean,
+    repoRoot?: string,
+): Map<string, string[]> {
     const specs = new Map<string, string[]>();
     const addSpec = (pkgName: string, spec: string): void => {
         let list = specs.get(pkgName);
@@ -508,9 +544,11 @@ function CollectPackagePinSpecs(repoRoot: string, workspaceDirs: string[]): Map<
     };
 
     const pkgJsonPaths = [...workspaceDirs.map((dir) => join(dir, 'package.json'))];
-    const rootPkg = resolve(repoRoot, 'package.json');
-    if (existsSync(rootPkg) && !pkgJsonPaths.includes(rootPkg)) {
-        pkgJsonPaths.push(rootPkg);
+    if (includeRootPackageJson && repoRoot) {
+        const rootPkg = resolve(repoRoot, 'package.json');
+        if (existsSync(rootPkg) && !pkgJsonPaths.includes(rootPkg)) {
+            pkgJsonPaths.push(rootPkg);
+        }
     }
 
     for (const pkgPath of pkgJsonPaths) {
