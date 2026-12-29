@@ -1604,7 +1604,6 @@ import {
     MJArtifactPermissionEntityServer,
     MJFileEntityRecordLinkEntityServer,
     MJArtifactRenditionEntityServer,
-    MJArtifactRenditionEntityServer,
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
     MJArtifactWorkingStateEntityServer,
