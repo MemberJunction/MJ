@@ -635,30 +635,31 @@
   z-index: 20;
 }
 
-.erd-minimap :is(.mj-diagram-minimap-svg) {
+/* Minimap SVG nodes are appended imperatively by RenderDiagramMinimap without Angular _ngcontent attributes */
+:host ::ng-deep .erd-minimap .mj-diagram-minimap-svg {
   width: 100%;
   height: 100%;
   display: block;
 }
 
-.erd-minimap :is(.mj-diagram-minimap-group) {
+:host ::ng-deep .erd-minimap .mj-diagram-minimap-group {
   fill: color-mix(in srgb, var(--mj-brand-primary) 8%, transparent);
   stroke: var(--mj-border-default);
   stroke-width: 6;
 }
 
-.erd-minimap :is(.mj-diagram-minimap-node) {
+:host ::ng-deep .erd-minimap .mj-diagram-minimap-node {
   fill: var(--mj-bg-surface-card);
   stroke: var(--mj-border-strong);
   stroke-width: 5;
 }
 
-.erd-minimap :is(.mj-diagram-minimap-node--selected) {
+:host ::ng-deep .erd-minimap .mj-diagram-minimap-node--selected {
   fill: color-mix(in srgb, var(--mj-brand-primary) 22%, var(--mj-bg-surface));
   stroke: var(--mj-brand-primary);
 }
 
-.erd-minimap :is(.mj-diagram-minimap-viewport) {
+:host ::ng-deep .erd-minimap .mj-diagram-minimap-viewport {
   fill: color-mix(in srgb, var(--mj-brand-primary) 12%, transparent);
   stroke: var(--mj-brand-primary);
   stroke-width: 8;
