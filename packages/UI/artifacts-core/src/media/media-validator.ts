@@ -108,6 +108,10 @@ const BASE64_MEDIA_URI_PATTERN = /data:(?:image|video|audio)\//i;
 const GENERIC_BASE64_DATA_URI_PATTERN = /data:[^,\s]{0,128};base64,/i;
 const MIN_RAW_BASE64_STANDALONE_LENGTH = 256; // 256+ unbroken base64 chars (~192+ binary bytes) catches raw binary blobs while ignoring hashes/UUIDs
 const MIN_RAW_BASE64_EMBEDDED_LENGTH = 512; // 512+ unbroken base64 chars embedded in prose/JSON catches smuggled raw binary payloads
+const MIN_WRAPPED_BASE64_LINE_LENGTH = 60; // 60+ char uniform lines match standard wrapped base64 (64-char PEM, 72/76-char MIME, 80-char) while ignoring word lists
+const BASE64_PREFIX_DECODE_CHARS = 24; // 24 base64 chars decode up to 18 header bytes for binary file magic checks
+const BASE64_STANDARD_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const BASE64_BODY_LINE_PATTERN = /^[A-Za-z0-9+/_-]+$/;
 const STANDALONE_BASE64_PATTERN = /^[A-Za-z0-9+/_-]+={0,2}$/;
 const RAW_HTML_DOC_TAGS: ReadonlySet<string> = new Set([
   'html',
@@ -527,17 +531,187 @@ export function ContainsProhibitedMediaDataUri(text: string): boolean {
   return BASE64_MEDIA_URI_PATTERN.test(text) || GENERIC_BASE64_DATA_URI_PATTERN.test(text);
 }
 
+function decodeBase64Prefix(base64Text: string): Uint8Array {
+  const limit = Math.min(base64Text.length, BASE64_PREFIX_DECODE_CHARS);
+  const sextets: number[] = [];
+  for (let i = 0; i < limit; i++) {
+    const ch = base64Text[i];
+    if (ch === '=') {
+      break;
+    }
+    const normalized = ch === '-' ? '+' : ch === '_' ? '/' : ch;
+    const idx = BASE64_STANDARD_ALPHABET.indexOf(normalized);
+    if (idx === -1) {
+      return new Uint8Array(0);
+    }
+    sextets.push(idx);
+  }
+  const bytes: number[] = [];
+  for (let i = 0; i + 1 < sextets.length; i += 4) {
+    const a = sextets[i];
+    const b = sextets[i + 1];
+    bytes.push((a << 2) | (b >> 4));
+    if (i + 2 < sextets.length) {
+      const c = sextets[i + 2];
+      bytes.push(((b & 0x0f) << 4) | (c >> 2));
+      if (i + 3 < sextets.length) {
+        const d = sextets[i + 3];
+        bytes.push(((c & 0x03) << 6) | d);
+      }
+    }
+  }
+  return Uint8Array.from(bytes);
+}
+
+function bytesMatchAt(bytes: Uint8Array, offset: number, expected: ReadonlyArray<number>): boolean {
+  if (bytes.length < offset + expected.length) {
+    return false;
+  }
+  for (let i = 0; i < expected.length; i++) {
+    if (bytes[offset + i] !== expected[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Detects decoded binary file magic headers (PNG, JPEG, GIF, WEBP/WAV/AVI, MP3, OGG, FLAC, MP4/ISO BMFF, WebM, PDF, ZIP, GZIP). */
+function hasKnownBinaryMagicHeader(base64Text: string): boolean {
+  if (base64Text.length % 4 === 1) {
+    return false;
+  }
+  const b = decodeBase64Prefix(base64Text);
+  if (b.length < 4) {
+    return false;
+  }
+  // PNG, JPEG, GIF87a/GIF89a, WebM/MKV EBML, OGG, FLAC, PDF, ZIP, GZIP
+  if (
+    bytesMatchAt(b, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) ||
+    bytesMatchAt(b, 0, [0xff, 0xd8, 0xff]) ||
+    bytesMatchAt(b, 0, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]) ||
+    bytesMatchAt(b, 0, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) ||
+    bytesMatchAt(b, 0, [0x1a, 0x45, 0xdf, 0xa3]) ||
+    bytesMatchAt(b, 0, [0x4f, 0x67, 0x67, 0x53]) ||
+    bytesMatchAt(b, 0, [0x66, 0x4c, 0x61, 0x43]) ||
+    bytesMatchAt(b, 0, [0x25, 0x50, 0x44, 0x46, 0x2d]) ||
+    bytesMatchAt(b, 0, [0x50, 0x4b, 0x03, 0x04]) ||
+    bytesMatchAt(b, 0, [0x1f, 0x8b, 0x08])
+  ) {
+    return true;
+  }
+  // RIFF container (WEBP / WAVE / AVI)
+  if (
+    bytesMatchAt(b, 0, [0x52, 0x49, 0x46, 0x46]) &&
+    (bytesMatchAt(b, 8, [0x57, 0x45, 0x42, 0x50]) ||
+      bytesMatchAt(b, 8, [0x57, 0x41, 0x56, 0x45]) ||
+      bytesMatchAt(b, 8, [0x41, 0x56, 0x49, 0x20]))
+  ) {
+    return true;
+  }
+  // ISO BMFF (MP4 / MOV / M4A / AVIF / HEIF): 32-bit big-endian small box size + 'ftyp'
+  if (bytesMatchAt(b, 0, [0x00, 0x00, 0x00]) && bytesMatchAt(b, 4, [0x66, 0x74, 0x79, 0x70])) {
+    return true;
+  }
+  // MP3 ID3v2 header ('ID3' + version 2..4 + valid flags byte with low 4 bits cleared)
+  return b.length >= 6 && bytesMatchAt(b, 0, [0x49, 0x44, 0x33]) && b[3] >= 2 && b[3] <= 4 && (b[5] & 0x0f) === 0;
+}
+
 /**
- * Returns `true` when `text` contains a long unbroken base64-alphabet payload (standalone
- * `>= 256` chars after stripping line breaks, or embedded `>= 512` chars) indicative of raw
- * binary bytes smuggled into a collaborative Media JSON field.
+ * Returns `true` when all lines of a multi-line value represent wrapped base64 rather than a
+ * newline-separated word list: requires every line to use only base64 characters (`=` only on
+ * the final line), total length >= 256, and EITHER uniform long wrap width (>= 60 chars on all
+ * non-final lines with final line <= wrap width) OR a decoded binary magic header.
+ */
+function isStandaloneWrappedBase64(lines: ReadonlyArray<string>): boolean {
+  if (lines.length < 2) {
+    return false;
+  }
+  const lastIndex = lines.length - 1;
+  let compactLen = 0;
+  const firstLen = lines[0].length;
+  let uniformLongLines = firstLen >= MIN_WRAPPED_BASE64_LINE_LENGTH;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.length === 0) {
+      return false;
+    }
+    const isLast = i === lastIndex;
+    if (isLast ? !STANDALONE_BASE64_PATTERN.test(line) : !BASE64_BODY_LINE_PATTERN.test(line)) {
+      return false;
+    }
+    if (uniformLongLines) {
+      if (isLast ? line.length > firstLen : line.length !== firstLen) {
+        uniformLongLines = false;
+      }
+    }
+    compactLen += line.length;
+  }
+
+  if (compactLen < MIN_RAW_BASE64_STANDALONE_LENGTH) {
+    return false;
+  }
+  if (uniformLongLines) {
+    return true;
+  }
+  return hasKnownBinaryMagicHeader(lines.join(''));
+}
+
+/** Single-pass O(N) detector for a MIME/PEM-wrapped base64 block (`>= 512` chars) embedded inside multi-line prose. */
+function containsEmbeddedWrappedBase64Block(lines: ReadonlyArray<string>): boolean {
+  let i = 0;
+  while (i < lines.length) {
+    const first = lines[i];
+    if (first.length < MIN_WRAPPED_BASE64_LINE_LENGTH || !BASE64_BODY_LINE_PATTERN.test(first)) {
+      i++;
+      continue;
+    }
+    const lineLen = first.length;
+    let totalLen = lineLen;
+    let j = i + 1;
+    while (j < lines.length && lines[j].length === lineLen && BASE64_BODY_LINE_PATTERN.test(lines[j])) {
+      totalLen += lineLen;
+      j++;
+    }
+    if (j < lines.length && lines[j].length > 0 && lines[j].length <= lineLen && STANDALONE_BASE64_PATTERN.test(lines[j])) {
+      totalLen += lines[j].length;
+      j++;
+    }
+    if (j - i >= 2 && totalLen >= MIN_RAW_BASE64_EMBEDDED_LENGTH) {
+      return true;
+    }
+    i = j;
+  }
+  return false;
+}
+
+/**
+ * Returns `true` when `text` contains a raw base64 binary payload:
+ * - Single-line standalone `>= 256` base64 chars with no whitespace
+ * - Multi-line wrapped base64 (`>= 256` total chars) with uniform long lines (`>= 60` chars, e.g.
+ *   64-char PEM or 76-char MIME) or a decoded binary file magic header — while permitting ordinary
+ *   newline-separated word or tag lists
+ * - Embedded unbroken (`>= 512` chars) or MIME/PEM-wrapped (`>= 512` chars) base64 blocks in prose
  */
 export function ContainsProhibitedRawBase64Blob(text: string): boolean {
   if (text.length < MIN_RAW_BASE64_STANDALONE_LENGTH) {
     return false;
   }
-  const compact = text.trim().replace(/[\r\n]+/g, '');
-  if (compact.length >= MIN_RAW_BASE64_STANDALONE_LENGTH && STANDALONE_BASE64_PATTERN.test(compact)) {
+  const trimmed = text.trim();
+  if (trimmed.length < MIN_RAW_BASE64_STANDALONE_LENGTH) {
+    return false;
+  }
+  if (trimmed.indexOf('\n') === -1 && trimmed.indexOf('\r') === -1) {
+    if (STANDALONE_BASE64_PATTERN.test(trimmed)) {
+      return true;
+    }
+    return text.length >= MIN_RAW_BASE64_EMBEDDED_LENGTH && containsEmbeddedRawBase64Run(text);
+  }
+  const lines = trimmed.split(/\r?\n/);
+  if (isStandaloneWrappedBase64(lines)) {
+    return true;
+  }
+  if (trimmed.length >= MIN_RAW_BASE64_EMBEDDED_LENGTH && containsEmbeddedWrappedBase64Block(lines)) {
     return true;
   }
   return text.length >= MIN_RAW_BASE64_EMBEDDED_LENGTH && containsEmbeddedRawBase64Run(text);

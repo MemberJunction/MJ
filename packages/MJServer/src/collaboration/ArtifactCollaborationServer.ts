@@ -303,6 +303,8 @@ export interface ConcurrentDocumentMergeResult {
     RejectedAgentHunks: RejectedAgentMergeHunk[];
     /** Present when a merged structured document (e.g., MediaProjectSpec) fails post-merge validation. */
     ValidationError?: string;
+    /** Optional human-readable conflict summary surfaced on `merge-conflict` control frames. */
+    ConflictMessage?: string;
 }
 
 /** Default TTL (seconds) for single-use WebSocket upgrade tickets. */
@@ -2655,8 +2657,21 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         ? await this.preparePreparsedWorkbookIfXlsxIsolated(previousContent, null)
                         : undefined;
 
+                const dryRunModeBaseline = previousContent ?? liveRoom?.BaseVersionText ?? '';
+                const isDryRunDirtyModeTransition =
+                    options?.isRestore !== true &&
+                    (upgradingLegacyToMedia || downgradingMediaToLegacy) &&
+                    liveRoom !== undefined &&
+                    !sameRoomContent(liveRoom, existingTempContent, dryRunModeBaseline);
+
                 tempDoc.transact(() => {
-                    if (upgradingLegacyToMedia) {
+                    if (isDryRunDirtyModeTransition) {
+                        mutationMergeResult = this.buildFormatTransitionConflictResult(
+                            dryRunModeBaseline,
+                            existingTempContent,
+                            newContent
+                        );
+                    } else if (upgradingLegacyToMedia) {
                         const mediaRes = writeMediaDetailed(tempDoc, newContent);
                         if (!mediaRes.Written) {
                             dryRunRejectionReason = mediaRes.Reason ?? 'Invalid MediaProjectSpec content.';
@@ -2858,7 +2873,18 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             } else if (isRestore || isModeTransition || !sameRoomContent(room, authoritativeExisting, newContent)) {
                 const preMutationState = Y.encodeStateAsUpdate(room.Doc);
                 const nextEpoch = `epoch-${isRestore ? 'restore-' : isModeTransition ? 'mode-' : ''}${Date.now()}-${randomBytes(4).toString('hex')}`;
-                if (upgradingLegacyToMedia) {
+                const modeTransitionBaseline = previousContent ?? room.BaseVersionText;
+                const isDirtyModeTransition =
+                    isModeTransition &&
+                    !isRestore &&
+                    !sameRoomContent(room, authoritativeExisting, modeTransitionBaseline);
+                if (isDirtyModeTransition) {
+                    mutationMergeResult = this.buildFormatTransitionConflictResult(
+                        modeTransitionBaseline,
+                        authoritativeExisting,
+                        newContent
+                    );
+                } else if (upgradingLegacyToMedia) {
                     const isMatchingBase = sameRoomContent(room, room.BaseVersionText, newContent);
                     const restoreVerId = options?.persistedVersionId ?? (isMatchingBase ? room.BaseVersionID : undefined);
                     const restoreVerNum = options?.persistedVersionNumber ?? (isMatchingBase ? room.BaseVersionNumber : undefined);
@@ -3061,7 +3087,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     versionId: compacted.VersionID ?? room.BaseVersionID ?? undefined,
                     rejectedHunkCount: resolvedMerge.RejectedAgentHunks.length,
                     roomEpoch: room.RoomEpoch,
-                    actorUserId: options?.actorUserId ?? user.ID
+                    actorUserId: options?.actorUserId ?? user.ID,
+                    ...(resolvedMerge.ConflictMessage ? { message: resolvedMerge.ConflictMessage } : {})
                 });
             }
             const postCompactContent = this.extractRoomSerializedContent(room.Doc);
@@ -3180,7 +3207,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     versionId: room.BaseVersionID ?? undefined,
                     rejectedHunkCount: resolvedMerge.RejectedAgentHunks.length,
                     roomEpoch: room.RoomEpoch,
-                    actorUserId: options?.actorUserId ?? user.ID
+                    actorUserId: options?.actorUserId ?? user.ID,
+                    ...(resolvedMerge.ConflictMessage ? { message: resolvedMerge.ConflictMessage } : {})
                 });
             }
         }
@@ -5677,6 +5705,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         let oobMergeResult: ConcurrentDocumentMergeResult | null = null;
         let oobValidationError: string | undefined;
         let oobModeTransitioned = false;
+        let oobLockConflict = false;
         let isStructuredSlideOrSheet = false;
 
         const oobTargetIsMedia = ParseMediaProjectContent(targetText) !== null;
@@ -5686,6 +5715,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             room.IsMediaArtifactType === true && !room.IsMedia && oobTargetIsMedia;
         const oobDowngradingMediaToLegacy =
             room.IsMedia === true && oobTargetIsLegacyVideo;
+        const wasMediaBeforeOob = room.IsMedia === true;
+        const isOobModeTransition = oobUpgradingLegacyToMedia || oobDowngradingMediaToLegacy;
+        const isLiveCleanAgainstBaseline = sameRoomContent(room, liveText, baselineText);
 
         if (alreadyContainsCompactedOps) {
             // Room CRDT state already includes every Yjs operation (including DeleteSet when CRDT-synced)
@@ -5702,46 +5734,91 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 const decodedSv = this.decodeStrictBase64Bytes(effectiveVectorB64);
                 room.LastCompactedStateVector = decodedSv && decodedSv.byteLength > 0 ? decodedSv : null;
             }
-        } else if (oobUpgradingLegacyToMedia) {
-            const preOobState = Y.encodeStateAsUpdate(room.Doc);
+        } else if (isOobModeTransition && !isLiveCleanAgainstBaseline) {
+            // Preserve unsaved collaborator edits and current room format when a non-restore
+            // out-of-band version arrives in the other Video format (Media <-> legacy 1.0).
             room.Doc.transact(() => {
-                const upgradeRes = writeMediaDetailed(room.Doc, targetText);
-                if (!upgradeRes.Written) {
-                    oobValidationError = upgradeRes.Reason ?? 'Invalid MediaProjectSpec content.';
-                    return;
-                }
                 setBaseMeta();
             }, 'server-oob-version');
-            if (oobValidationError !== undefined) {
-                LogError(
-                    `ArtifactCollaborationServer.reconcileOutOfBandVersionIntoRoom rejected invalid Media upgrade v${version.VersionNumber}: ${oobValidationError}`
-                );
+            room.DirtyVersion = true;
+            room.LastCompactedStateVector = null;
+            oobMergeResult = this.buildFormatTransitionConflictResult(baselineText, liveText, targetText);
+        } else if (oobUpgradingLegacyToMedia) {
+            if (
+                this.isOobModeTransitionBlockedByLocks(
+                    room,
+                    liveText,
+                    targetText,
+                    version,
+                    options,
+                    pre?.preParsedWorkbooks
+                )
+            ) {
+                oobLockConflict = true;
+                room.Doc.transact(() => {
+                    setBaseMeta();
+                }, 'server-oob-version');
                 room.DirtyVersion = true;
                 room.LastCompactedStateVector = null;
-                return;
+            } else {
+                const preOobState = Y.encodeStateAsUpdate(room.Doc);
+                room.Doc.transact(() => {
+                    const upgradeRes = writeMediaDetailed(room.Doc, targetText);
+                    if (!upgradeRes.Written) {
+                        oobValidationError = upgradeRes.Reason ?? 'Invalid MediaProjectSpec content.';
+                        return;
+                    }
+                    setBaseMeta();
+                }, 'server-oob-version');
+                if (oobValidationError !== undefined) {
+                    LogError(
+                        `ArtifactCollaborationServer.reconcileOutOfBandVersionIntoRoom rejected invalid Media upgrade v${version.VersionNumber}: ${oobValidationError}`
+                    );
+                    room.DirtyVersion = true;
+                    room.LastCompactedStateVector = null;
+                    return;
+                }
+                room.IsMedia = true;
+                oobModeTransitioned = true;
+                room.PreOutOfBandDocState = preOobState;
+                room.DirtyVersion = false;
+                room.LastCompactedStateVector = Y.encodeStateVector(room.Doc);
             }
-            room.IsMedia = true;
-            oobModeTransitioned = true;
-            room.PreOutOfBandDocState = preOobState;
-            room.DirtyVersion = false;
-            room.LastCompactedStateVector = Y.encodeStateVector(room.Doc);
         } else if (oobDowngradingMediaToLegacy) {
-            const preOobState = Y.encodeStateAsUpdate(room.Doc);
-            room.Doc.transact(() => {
-                ClearMediaProjectFromYDoc(room.Doc, { Transact: false });
-                if (yText.length > 0) {
-                    yText.delete(0, yText.length);
-                }
-                if (targetText.length > 0) {
-                    yText.insert(0, targetText);
-                }
-                setBaseMeta();
-            }, 'server-oob-version');
-            room.IsMedia = false;
-            oobModeTransitioned = true;
-            room.PreOutOfBandDocState = preOobState;
-            room.DirtyVersion = false;
-            room.LastCompactedStateVector = Y.encodeStateVector(room.Doc);
+            if (
+                this.isOobModeTransitionBlockedByLocks(
+                    room,
+                    liveText,
+                    targetText,
+                    version,
+                    options,
+                    pre?.preParsedWorkbooks
+                )
+            ) {
+                oobLockConflict = true;
+                room.Doc.transact(() => {
+                    setBaseMeta();
+                }, 'server-oob-version');
+                room.DirtyVersion = true;
+                room.LastCompactedStateVector = null;
+            } else {
+                const preOobState = Y.encodeStateAsUpdate(room.Doc);
+                room.Doc.transact(() => {
+                    ClearMediaProjectFromYDoc(room.Doc, { Transact: false });
+                    if (yText.length > 0) {
+                        yText.delete(0, yText.length);
+                    }
+                    if (targetText.length > 0) {
+                        yText.insert(0, targetText);
+                    }
+                    setBaseMeta();
+                }, 'server-oob-version');
+                room.IsMedia = false;
+                oobModeTransitioned = true;
+                room.PreOutOfBandDocState = preOobState;
+                room.DirtyVersion = false;
+                room.LastCompactedStateVector = Y.encodeStateVector(room.Doc);
+            }
         } else if (sameRoomContent(room, liveText, targetText)) {
             room.Doc.transact(() => {
                 setBaseMeta();
@@ -5853,8 +5930,10 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
 
         // B3 / R5: Ensure out-of-band version reconciliation (including restores) never silently
         // overwrites live room locks created/held inside the active room when authored by a non-owner.
-        let oobLockConflict = false;
-        if (this.computeContentHasActiveLocks(liveText) || Boolean(room.BaseConfiguration && room.BaseConfiguration.trim())) {
+        if (
+            !oobLockConflict &&
+            (this.computeContentHasActiveLocks(liveText) || Boolean(room.BaseConfiguration && room.BaseConfiguration.trim()))
+        ) {
             const candidateText = this.extractRoomSerializedContent(room.Doc);
             if (candidateText !== liveText) {
                 const oobActorId = options?.actorUserId ?? version.UserID ?? null;
@@ -5876,19 +5955,15 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 );
                 if (!oobLockCheck.Allowed) {
                     oobLockConflict = true;
-                    room.Doc.transact(() => {
-                        this.applyMinimalTextDiff(yText, yText.toString(), liveText);
-                        this.syncSlideDeckStructuresIfPresent(room.Doc, liveText);
-                        this.syncSpreadsheetStructuresIfPresent(
-                            room.Doc,
-                            liveText,
-                            room.BaseConfiguration ?? null,
-                            {
-                                preparsedWorkbook: pre?.rollbackPre.workbook,
-                                xlsxHandled: pre?.rollbackPre.xlsxHandled
-                            }
-                        );
-                    }, 'server-oob-version');
+                    this.rollbackOobLockConflictInDoc(
+                        room,
+                        yText,
+                        liveText,
+                        wasMediaBeforeOob,
+                        oobModeTransitioned,
+                        pre?.rollbackPre
+                    );
+                    oobModeTransitioned = false;
                     room.DirtyVersion = true;
                     room.LastCompactedStateVector = null;
                 }
@@ -5942,9 +6017,103 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 versionId: version.ID,
                 rejectedHunkCount: resolvedOobMerge?.RejectedAgentHunks.length ?? (oobLockConflict ? 1 : 0),
                 roomEpoch: room.RoomEpoch,
-                actorUserId: options?.actorUserId ?? version.UserID
+                actorUserId: options?.actorUserId ?? version.UserID,
+                ...(resolvedOobMerge?.ConflictMessage ? { message: resolvedOobMerge.ConflictMessage } : {})
             });
         }
+    }
+
+    private buildFormatTransitionConflictResult(
+        baseText: string,
+        liveText: string,
+        incomingText: string
+    ): ConcurrentDocumentMergeResult {
+        return {
+            MergedText: liveText,
+            HadConflict: true,
+            RejectedAgentHunks: [
+                {
+                    BaseText: baseText,
+                    LiveText: liveText,
+                    RejectedIncomingText: incomingText
+                }
+            ],
+            ConflictMessage:
+                'Live room has unsaved edits; skipped Media/legacy format switch to prevent data loss.'
+        };
+    }
+
+    private isOobModeTransitionBlockedByLocks(
+        room: CollaborationRoom,
+        liveText: string,
+        targetText: string,
+        version: { Configuration?: string | null; UserID?: string },
+        options: { actorUserId?: string } | undefined,
+        preParsedWorkbooks?: ReadonlyMap<string, WorkbookSpec>
+    ): boolean {
+        if (
+            targetText === liveText ||
+            (!this.computeContentHasActiveLocks(liveText) &&
+                !(room.BaseConfiguration && room.BaseConfiguration.trim()))
+        ) {
+            return false;
+        }
+        const oobActorId = options?.actorUserId ?? version.UserID ?? null;
+        const isOobOwner = Boolean(
+            oobActorId &&
+            room.ArtifactOwnerUserID &&
+            UUIDsEqual(oobActorId, room.ArtifactOwnerUserID)
+        );
+        const lockCheck = ValidateArtifactContentMutationAgainstLocks(
+            liveText,
+            targetText,
+            oobActorId,
+            isOobOwner,
+            {
+                currentConfiguration: room.BaseConfiguration ?? null,
+                nextConfiguration: version.Configuration ?? null,
+                ...(preParsedWorkbooks ? { preParsedWorkbooks } : {})
+            }
+        );
+        return !lockCheck.Allowed;
+    }
+
+    private rollbackOobLockConflictInDoc(
+        room: CollaborationRoom,
+        yText: Y.Text,
+        liveText: string,
+        wasMedia: boolean,
+        modeTransitioned: boolean,
+        rollbackPre?: { workbook?: WorkbookSpec; xlsxHandled: boolean }
+    ): void {
+        room.IsMedia = wasMedia;
+        room.Doc.transact(() => {
+            if (wasMedia) {
+                if (liveText.length > 0) {
+                    writeMediaDetailed(room.Doc, liveText);
+                } else {
+                    ClearMediaProjectFromYDoc(room.Doc, { Transact: false });
+                    if (yText.length > 0) {
+                        yText.delete(0, yText.length);
+                    }
+                }
+                return;
+            }
+            if (modeTransitioned || HasStructuredMediaProject(room.Doc)) {
+                ClearMediaProjectFromYDoc(room.Doc, { Transact: false });
+            }
+            this.applyMinimalTextDiff(yText, yText.toString(), liveText, undefined, false);
+            this.syncSlideDeckStructuresIfPresent(room.Doc, liveText);
+            this.syncSpreadsheetStructuresIfPresent(
+                room.Doc,
+                liveText,
+                room.BaseConfiguration ?? null,
+                {
+                    preparsedWorkbook: rollbackPre?.workbook,
+                    xlsxHandled: rollbackPre?.xlsxHandled
+                }
+            );
+        }, 'server-oob-version');
     }
 
     private async checkAndReconcileLatestDatabaseVersion(

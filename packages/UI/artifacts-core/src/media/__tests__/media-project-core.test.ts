@@ -968,4 +968,84 @@ describe('Timecode-Anchored (TimelineRange) & Region-Pinned (ImageRegion) Commen
     expect(lateSfxRes.Valid).toBe(false);
     expect(lateSfxRes.Errors.some((e) => e.Code === 'DURATION_EXCEEDS_CAP')).toBe(true);
   });
+
+  it('accepts newline-separated word lists in prompts while still rejecting MIME/PEM-wrapped and magic-header base64 (F-2)', () => {
+    // 1. Exact repro: 45 ordinary English words, one per line, totaling >= 256 letters
+    const fortyFiveWords = [
+      'sunlit', 'limestone', 'architectural', 'atrium', 'minimalist', 'editorial', 'daylight', 'perspective', 'balanced',
+      'geometry', 'warmth', 'clarity', 'modernist', 'corridor', 'courtyard', 'botanical', 'terracotta', 'horizon',
+      'calmness', 'texture', 'shadows', 'columns', 'arches', 'gallery', 'pavilion', 'civic', 'heritage', 'transit',
+      'mobility', 'landscape', 'canopy', 'granite', 'timber', 'acoustic', 'serenity', 'drafting', 'framing', 'contrast',
+      'tonality', 'editorial', 'keynote', 'delegate', 'forum', 'summit', 'portrait',
+    ];
+    expect(fortyFiveWords).toHaveLength(45);
+    const oneWordPerLine = fortyFiveWords.join('\n');
+    expect(oneWordPerLine.replace(/[\r\n]+/g, '').length).toBeGreaterThanOrEqual(256);
+
+    const wordListSpec = createIcfImageSpec();
+    wordListSpec.Image.IterationsById['iter-1'].Prompt = oneWordPerLine;
+    expect(ValidateMediaProjectSpec(wordListSpec).Valid).toBe(true);
+
+    // 1b. Uniform short-word list (> 512 chars total, e.g., 90 six-letter words one per line) is also valid
+    const uniformShortWordsSpec = createIcfImageSpec();
+    uniformShortWordsSpec.Image.IterationsById['iter-1'].Prompt = Array.from({ length: 90 }, () => 'atrium').join('\n');
+    expect(ValidateMediaProjectSpec(uniformShortWordsSpec).Valid).toBe(true);
+
+    // 1c. Hyphenated style tags, one per line (> 512 chars total) is valid
+    const styleTagsSpec = createIcfImageSpec();
+    styleTagsSpec.Image.IterationsById['iter-1'].Prompt = Array.from(
+      { length: 30 },
+      (_, idx) => `editorial-limestone-tag-${String(idx).padStart(2, '0')}`,
+    ).join('\r\n');
+    expect(ValidateMediaProjectSpec(styleTagsSpec).Valid).toBe(true);
+
+    // 2. MIME-wrapped base64 (76 chars/line with CRLF and LF) is rejected with PROHIBITED_BASE64_MEDIA
+    const rawBlob = Buffer.alloc(360, 0x89).toString('base64');
+    const wrapAt = (raw: string, width: number, eol: string): string => {
+      const chunks: string[] = [];
+      for (let i = 0; i < raw.length; i += width) {
+        chunks.push(raw.slice(i, i + width));
+      }
+      return chunks.join(eol);
+    };
+
+    const mimeCrlfSpec = createIcfImageSpec();
+    mimeCrlfSpec.Image.IterationsById['iter-1'].Prompt = wrapAt(rawBlob, 76, '\r\n');
+    const mimeCrlfRes = ValidateMediaProjectSpec(mimeCrlfSpec);
+    expect(mimeCrlfRes.Valid).toBe(false);
+    expect(mimeCrlfRes.Errors.some((e) => e.Code === 'PROHIBITED_BASE64_MEDIA')).toBe(true);
+
+    const mimeLfSpec = createIcfImageSpec();
+    mimeLfSpec.Image.IterationsById['iter-1'].Prompt = wrapAt(rawBlob, 76, '\n');
+    expect(ValidateMediaProjectSpec(mimeLfSpec).Errors.some((e) => e.Code === 'PROHIBITED_BASE64_MEDIA')).toBe(true);
+
+    // 3. PEM-wrapped base64 (64 chars/line) is rejected
+    const pemSpec = createIcfImageSpec();
+    pemSpec.Image.IterationsById['iter-1'].Prompt = wrapAt(rawBlob, 64, '\n');
+    expect(ValidateMediaProjectSpec(pemSpec).Errors.some((e) => e.Code === 'PROHIBITED_BASE64_MEDIA')).toBe(true);
+
+    // 4. MIME-wrapped base64 (>= 512 chars) embedded after ordinary prose is rejected
+    const embeddedMimeRaw = Buffer.alloc(450, 0xab).toString('base64');
+    const embeddedMimeSpec = createIcfImageSpec();
+    embeddedMimeSpec.Image.IterationsById['iter-1'].Prompt = `Attached asset:\r\n${wrapAt(embeddedMimeRaw, 76, '\r\n')}`;
+    expect(ValidateMediaProjectSpec(embeddedMimeSpec).Errors.some((e) => e.Code === 'PROHIBITED_BASE64_MEDIA')).toBe(true);
+
+    // 5. Irregularly line-wrapped real PNG binary base64 is still rejected via decoded magic header
+    const pngBytes = Buffer.alloc(240, 0x2a);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(pngBytes, 0);
+    const pngBase64 = pngBytes.toString('base64');
+    const irregularPngLines: string[] = [];
+    const widths = [17, 29, 13, 23, 31];
+    let offset = 0;
+    let wIdx = 0;
+    while (offset < pngBase64.length) {
+      const w = widths[wIdx % widths.length];
+      irregularPngLines.push(pngBase64.slice(offset, offset + w));
+      offset += w;
+      wIdx++;
+    }
+    const irregularPngSpec = createIcfImageSpec();
+    irregularPngSpec.Image.IterationsById['iter-1'].Prompt = irregularPngLines.join('\n');
+    expect(ValidateMediaProjectSpec(irregularPngSpec).Errors.some((e) => e.Code === 'PROHIBITED_BASE64_MEDIA')).toBe(true);
+  });
 });

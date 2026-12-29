@@ -62,8 +62,8 @@ class MediaRoomServer extends ArtifactCollaborationServer {
 
   public async ReconcileOobVersion(
     room: CollaborationRoom,
-    version: { ID: string; VersionNumber: number; Content?: string | null; Configuration?: string | null },
-    options?: { isRestore?: boolean },
+    version: { ID: string; VersionNumber: number; Content?: string | null; Configuration?: string | null; UserID?: string },
+    options?: { isRestore?: boolean; actorUserId?: string; previousContent?: string },
   ): Promise<void> {
     await this.reconcileOutOfBandVersionIntoRoom(room, version, options);
   }
@@ -700,13 +700,14 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
     expect(HasStructuredMediaProject(env2.room.Doc)).toBe(false);
     expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(legacyV1);
 
-    // Re-migrate forward to Media, then test non-restore agent save back to legacy 1.0
-    const backToMedia = await server.ApplyServerContentMutation(ARTIFACT_ID, JSON.stringify(mediaSpec), CLAIRE, false);
+    // Re-migrate forward to Media (persisted cleanly), then test non-restore agent save back to legacy 1.0
+    const backToMedia = await server.ApplyServerContentMutation(ARTIFACT_ID, JSON.stringify(mediaSpec), CLAIRE, true);
     expect(backToMedia.Success).toBe(true);
     expect(env2.room.IsMedia).toBe(true);
 
     const agentSaveLegacy = await server.ApplyServerContentMutation(ARTIFACT_ID, legacyV2, CLAIRE, true);
     expect(agentSaveLegacy.Success).toBe(true);
+    expect(agentSaveLegacy.HadConflict).toBe(false);
     expect(env2.room.IsMedia).toBe(false);
     expect(HasStructuredMediaProject(env2.room.Doc)).toBe(false);
     expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(legacyV2);
@@ -1448,5 +1449,325 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
     expect(rejectedCompact.Saved).toBe(false);
     expect(versions).toHaveLength(2);
     expect(linkedFiles.map((l) => l.FileID)).not.toContain(UNREADABLE_SECRET_ID);
+  });
+
+  it('preserves unsaved collaborator edits and reports conflict on dirty non-restore Media <-> legacy Video transitions across OOB, dry-run, and live mutations (F-1)', async () => {
+    const attachControlCollector = (room: CollaborationRoom): CollaborationControlFrame[] => {
+      const frames: CollaborationControlFrame[] = [];
+      const fakeSocket = {
+        readyState: WebSocket.OPEN,
+        send(data: Uint8Array) {
+          const dec = decoding.createDecoder(data);
+          if (decoding.readVarUint(dec) === YJS_MESSAGE_CONTROL) {
+            frames.push(JSON.parse(decoding.readVarString(dec)) as CollaborationControlFrame);
+          }
+        },
+      } as unknown as WebSocket;
+      room.Connections.add({
+        Socket: fakeSocket,
+        User: CLAIRE,
+        CanEdit: true,
+        IsOwner: true,
+        ControlledClientIDs: new Set<number>(),
+      } as unknown as CollaborationRoom['Connections'] extends Set<infer C> ? C : never);
+      return frames;
+    };
+
+    const mediaBase = buildVideoBase();
+    const mediaBaseJson = JSON.stringify(mediaBase);
+    const editedNarration = 'Claire Dubois live unsaved Q3 transit update.';
+    const legacyIncoming = buildLegacyVideoJson('External producer legacy 1.0 save');
+
+    // === Direction 1: Dirty Media room receiving non-restore legacy 1.0 ===
+    // 1a. Out-of-band reconcile keeps Media edit, leaves DirtyVersion=true, broadcasts merge-conflict (no room-reset)
+    const mediaOobEnv = await openRoom('Video Production', mediaBaseJson);
+    const mediaOobControls = attachControlCollector(mediaOobEnv.room);
+    const mediaEditDelta = buildClientDelta(mediaOobEnv.room, (doc) => {
+      UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', editedNarration, 'local');
+    });
+    expect(server.CheckIncomingUpdate(mediaOobEnv.room, CLAIRE, mediaEditDelta).Allowed).toBe(true);
+    Y.applyUpdate(mediaOobEnv.room.Doc, mediaEditDelta, 'human');
+    mediaOobEnv.room.DirtyVersion = true;
+
+    await server.ReconcileOobVersion(mediaOobEnv.room, {
+      ID: 'v2-legacy-oob',
+      VersionNumber: 2,
+      Content: legacyIncoming,
+    });
+    expect(mediaOobEnv.room.IsMedia).toBe(true);
+    expect(mediaOobEnv.room.DirtyVersion).toBe(true);
+    expect(HasStructuredMediaProject(mediaOobEnv.room.Doc)).toBe(true);
+    expect(mediaOobEnv.room.Doc.getText('content').length).toBe(0);
+    const afterMediaOob = ReadMediaProjectFromYDoc(mediaOobEnv.room.Doc);
+    expect(afterMediaOob?.MediaKind === 'video' ? afterMediaOob.Video.NarrationLinesById['line-1'] : '').toBe(
+      editedNarration,
+    );
+    expect(mediaOobControls.some((f) => f.action === 'merge-conflict' && f.rejectedHunkCount === 1)).toBe(true);
+    expect(mediaOobControls.some((f) => f.action === 'room-reset')).toBe(false);
+
+    // 1b. Dry-run + saveVersion=false + saveVersion=true (with previousContent AND omitted previousContent)
+    await server.Shutdown();
+    server = new MediaRoomServer();
+    const mediaMutEnv = await openRoom('Video Production', mediaBaseJson);
+    const mediaMutControls = attachControlCollector(mediaMutEnv.room);
+    const mediaMutDelta = buildClientDelta(mediaMutEnv.room, (doc) => {
+      UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', editedNarration, 'local');
+    });
+    expect(server.CheckIncomingUpdate(mediaMutEnv.room, CLAIRE, mediaMutDelta).Allowed).toBe(true);
+    Y.applyUpdate(mediaMutEnv.room.Doc, mediaMutDelta, 'human');
+    mediaMutEnv.room.DirtyVersion = true;
+
+    const mediaDryRun = await server.ApplyServerContentMutation(
+      ARTIFACT_ID,
+      legacyIncoming,
+      CLAIRE,
+      false,
+      mediaBaseJson,
+      { dryRun: true },
+    );
+    expect(mediaDryRun.Success).toBe(true);
+    expect(mediaDryRun.HadConflict).toBe(true);
+    expect(mediaDryRun.RejectedAgentHunks?.length).toBe(1);
+    const parsedDryMedia = ParseMediaProjectContent(mediaDryRun.MergedContent);
+    expect(parsedDryMedia?.MediaKind === 'video' ? parsedDryMedia.Video.NarrationLinesById['line-1'] : '').toBe(
+      editedNarration,
+    );
+
+    const mediaUnsavedMut = await server.ApplyServerContentMutation(
+      ARTIFACT_ID,
+      legacyIncoming,
+      CLAIRE,
+      false,
+      mediaBaseJson,
+    );
+    expect(mediaUnsavedMut.Success).toBe(true);
+    expect(mediaUnsavedMut.HadConflict).toBe(true);
+    expect(mediaUnsavedMut.RejectedAgentHunks?.length).toBe(1);
+    expect(mediaMutEnv.room.IsMedia).toBe(true);
+    expect(mediaMutEnv.room.DirtyVersion).toBe(true);
+
+    // Omitting previousContent on a dirty Media room still detects dirty state against BaseVersionText
+    const mediaNoPrevMut = await server.ApplyServerContentMutation(
+      ARTIFACT_ID,
+      legacyIncoming,
+      CLAIRE,
+      false,
+    );
+    expect(mediaNoPrevMut.Success).toBe(true);
+    expect(mediaNoPrevMut.HadConflict).toBe(true);
+    expect(mediaNoPrevMut.RejectedAgentHunks?.length).toBe(1);
+    expect(mediaMutEnv.room.IsMedia).toBe(true);
+    expect(mediaMutEnv.room.DirtyVersion).toBe(true);
+
+    // saveVersion=true preserves collaborator's edit in BOTH the room and the saved version
+    mediaMutControls.length = 0;
+    const mediaSaveMut = await server.ApplyServerContentMutation(
+      ARTIFACT_ID,
+      legacyIncoming,
+      CLAIRE,
+      true,
+      mediaBaseJson,
+    );
+    expect(mediaSaveMut.Success).toBe(true);
+    expect(mediaSaveMut.HadConflict).toBe(true);
+    expect(mediaSaveMut.RejectedAgentHunks?.length).toBe(1);
+    expect(mediaMutEnv.room.IsMedia).toBe(true);
+    expect(mediaMutEnv.versions).toHaveLength(2);
+    const liveAfterSave = ReadMediaProjectFromYDoc(mediaMutEnv.room.Doc);
+    const savedAfterSave = ParseMediaProjectContent(mediaMutEnv.versions[1].Content);
+    expect(liveAfterSave?.MediaKind === 'video' ? liveAfterSave.Video.NarrationLinesById['line-1'] : '').toBe(
+      editedNarration,
+    );
+    expect(savedAfterSave?.MediaKind === 'video' ? savedAfterSave.Video.NarrationLinesById['line-1'] : '').toBe(
+      editedNarration,
+    );
+    expect(mediaMutControls.some((f) => f.action === 'merge-conflict' && f.rejectedHunkCount === 1)).toBe(true);
+    expect(mediaMutControls.some((f) => f.action === 'room-reset')).toBe(false);
+
+    // === Direction 2: Dirty legacy 1.0 room receiving non-restore MediaProjectSpec ===
+    const legacyBase = buildLegacyVideoJson('ICF original legacy brief');
+    const legacyEdited = buildLegacyVideoJson('Claire Dubois unsaved legacy edit');
+    const mediaIncomingJson = JSON.stringify(mediaBase);
+
+    // 2a. Out-of-band reconcile keeps legacy edit, leaves DirtyVersion=true, broadcasts merge-conflict (no room-reset)
+    await server.Shutdown();
+    server = new MediaRoomServer();
+    const legacyOobEnv = await openRoom('Video Production', legacyBase);
+    const legacyOobControls = attachControlCollector(legacyOobEnv.room);
+    const legacyEditDelta = buildClientDelta(legacyOobEnv.room, (doc) => {
+      const yText = doc.getText('content');
+      yText.delete(0, yText.length);
+      yText.insert(0, legacyEdited);
+    });
+    expect(server.CheckIncomingUpdate(legacyOobEnv.room, CLAIRE, legacyEditDelta).Allowed).toBe(true);
+    Y.applyUpdate(legacyOobEnv.room.Doc, legacyEditDelta, 'human');
+    legacyOobEnv.room.DirtyVersion = true;
+
+    await server.ReconcileOobVersion(legacyOobEnv.room, {
+      ID: 'v2-media-oob',
+      VersionNumber: 2,
+      Content: mediaIncomingJson,
+    });
+    expect(legacyOobEnv.room.IsMedia).toBe(false);
+    expect(legacyOobEnv.room.DirtyVersion).toBe(true);
+    expect(HasStructuredMediaProject(legacyOobEnv.room.Doc)).toBe(false);
+    expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(legacyEdited);
+    expect(legacyOobControls.some((f) => f.action === 'merge-conflict' && f.rejectedHunkCount === 1)).toBe(true);
+    expect(legacyOobControls.some((f) => f.action === 'room-reset')).toBe(false);
+
+    // 2b. Dry-run + saveVersion=false + saveVersion=true on dirty legacy room
+    await server.Shutdown();
+    server = new MediaRoomServer();
+    const legacyMutEnv = await openRoom('Video Production', legacyBase);
+    const legacyMutControls = attachControlCollector(legacyMutEnv.room);
+    const legacyMutDelta = buildClientDelta(legacyMutEnv.room, (doc) => {
+      const yText = doc.getText('content');
+      yText.delete(0, yText.length);
+      yText.insert(0, legacyEdited);
+    });
+    expect(server.CheckIncomingUpdate(legacyMutEnv.room, CLAIRE, legacyMutDelta).Allowed).toBe(true);
+    Y.applyUpdate(legacyMutEnv.room.Doc, legacyMutDelta, 'human');
+    legacyMutEnv.room.DirtyVersion = true;
+
+    const legacyDryRun = await server.ApplyServerContentMutation(
+      ARTIFACT_ID,
+      mediaIncomingJson,
+      CLAIRE,
+      false,
+      legacyBase,
+      { dryRun: true },
+    );
+    expect(legacyDryRun.Success).toBe(true);
+    expect(legacyDryRun.HadConflict).toBe(true);
+    expect(legacyDryRun.RejectedAgentHunks?.length).toBe(1);
+    expect(legacyDryRun.MergedContent).toBe(legacyEdited);
+
+    const legacyUnsavedMut = await server.ApplyServerContentMutation(
+      ARTIFACT_ID,
+      mediaIncomingJson,
+      CLAIRE,
+      false,
+      legacyBase,
+    );
+    expect(legacyUnsavedMut.Success).toBe(true);
+    expect(legacyUnsavedMut.HadConflict).toBe(true);
+    expect(legacyUnsavedMut.RejectedAgentHunks?.length).toBe(1);
+    expect(legacyMutEnv.room.IsMedia).toBe(false);
+    expect(legacyMutEnv.room.DirtyVersion).toBe(true);
+    expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(legacyEdited);
+
+    legacyMutControls.length = 0;
+    const legacySaveMut = await server.ApplyServerContentMutation(
+      ARTIFACT_ID,
+      mediaIncomingJson,
+      CLAIRE,
+      true,
+      legacyBase,
+    );
+    expect(legacySaveMut.Success).toBe(true);
+    expect(legacySaveMut.HadConflict).toBe(true);
+    expect(legacySaveMut.RejectedAgentHunks?.length).toBe(1);
+    expect(legacyMutEnv.room.IsMedia).toBe(false);
+    expect(HasStructuredMediaProject(legacyMutEnv.room.Doc)).toBe(false);
+    expect(legacyMutEnv.versions).toHaveLength(2);
+    expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(legacyEdited);
+    expect(legacyMutEnv.versions[1].Content).toBe(legacyEdited);
+    expect(legacyMutControls.some((f) => f.action === 'merge-conflict' && f.rejectedHunkCount === 1)).toBe(true);
+    expect(legacyMutControls.some((f) => f.action === 'room-reset')).toBe(false);
+  });
+
+  it('preserves Media/legacy room mode and CRDT invariants when an OOB format transition or Media update is rejected by active locks (F-1)', async () => {
+    const lockedDeckConfig = JSON.stringify({
+      SchemaVersion: '1.0',
+      DeckID: 'deck-lock-test',
+      Title: 'ICF Locked Deck Config',
+      AspectRatio: '16:9',
+      Theme: {
+        ThemeID: 'icf-default',
+        Name: 'ICF Default',
+        PrimaryColor: '#1e3a8a',
+        AccentColor: '#0f766e',
+        BackgroundColor: '#ffffff',
+        SurfaceColor: '#f8fafc',
+        TextPrimaryColor: '#111827',
+        TextSecondaryColor: '#4b5563',
+        BorderColor: '#e2e8f0',
+        HeadingFontFamily: 'Georgia, serif',
+        BodyFontFamily: 'Inter, sans-serif',
+        MonospaceFontFamily: 'JetBrains Mono, monospace',
+      },
+      Slides: [
+        {
+          SlideID: 'slide-1',
+          Layout: 'Title',
+          Title: 'ICF Locked Slide',
+          Regions: [],
+          Locked: true,
+          LockedByUserID: CLAIRE.ID,
+          AllowEditors: false,
+        },
+      ],
+    });
+    const mediaBase = buildVideoBase();
+    const mediaBaseJson = JSON.stringify(mediaBase);
+    const mediaIncoming = structuredClone(mediaBase);
+    mediaIncoming.Video.NarrationLinesById['line-1'] = 'Non-owner attempted OOB Media overwrite.';
+    const mediaIncomingJson = JSON.stringify(mediaIncoming);
+    const legacyBase = buildLegacyVideoJson('ICF locked legacy brief');
+    const nonOwnerId = 'marc-laurent-editor';
+
+    // 1. Clean Media room with locked Configuration rejects non-owner OOB legacy downgrade without flipping IsMedia or corrupting maps
+    const envMedia = await openRoom('Video Production', mediaBaseJson, undefined, {
+      Configuration: lockedDeckConfig,
+    });
+    envMedia.room.ArtifactOwnerUserID = CLAIRE.ID;
+    await server.ReconcileOobVersion(
+      envMedia.room,
+      { ID: 'v2-oob-legacy-locked', VersionNumber: 2, Content: legacyBase, Configuration: null, UserID: nonOwnerId },
+      { actorUserId: nonOwnerId },
+    );
+    expect(envMedia.room.IsMedia).toBe(true);
+    expect(envMedia.room.DirtyVersion).toBe(true);
+    expect(envMedia.room.PreserveLiveConfiguration).toBe(true);
+    expect(HasStructuredMediaProject(envMedia.room.Doc)).toBe(true);
+    expect(envMedia.room.Doc.getText('content').length).toBe(0);
+    expect(ReadMediaProjectFromYDoc(envMedia.room.Doc)).toEqual(mediaBase);
+
+    // 2. Clean legacy room with locked Configuration rejects non-owner OOB Media upgrade without leaving Media maps behind
+    await server.Shutdown();
+    server = new MediaRoomServer();
+    const envLegacy = await openRoom('Video Production', legacyBase, undefined, {
+      Configuration: lockedDeckConfig,
+    });
+    envLegacy.room.ArtifactOwnerUserID = CLAIRE.ID;
+    await server.ReconcileOobVersion(
+      envLegacy.room,
+      { ID: 'v2-oob-media-locked', VersionNumber: 2, Content: mediaBaseJson, Configuration: null, UserID: nonOwnerId },
+      { actorUserId: nonOwnerId },
+    );
+    expect(envLegacy.room.IsMedia).toBe(false);
+    expect(envLegacy.room.DirtyVersion).toBe(true);
+    expect(envLegacy.room.PreserveLiveConfiguration).toBe(true);
+    expect(HasStructuredMediaProject(envLegacy.room.Doc)).toBe(false);
+    expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(legacyBase);
+
+    // 3. Clean Media room with locked Configuration rejects non-owner OOB Media->Media update and rolls back Media maps cleanly
+    await server.Shutdown();
+    server = new MediaRoomServer();
+    const envMediaRollback = await openRoom('Video Production', mediaBaseJson, undefined, {
+      Configuration: lockedDeckConfig,
+    });
+    envMediaRollback.room.ArtifactOwnerUserID = CLAIRE.ID;
+    await server.ReconcileOobVersion(
+      envMediaRollback.room,
+      { ID: 'v2-oob-media-same-locked', VersionNumber: 2, Content: mediaIncomingJson, Configuration: null, UserID: nonOwnerId },
+      { actorUserId: nonOwnerId },
+    );
+    expect(envMediaRollback.room.IsMedia).toBe(true);
+    expect(envMediaRollback.room.DirtyVersion).toBe(true);
+    expect(envMediaRollback.room.PreserveLiveConfiguration).toBe(true);
+    expect(HasStructuredMediaProject(envMediaRollback.room.Doc)).toBe(true);
+    expect(envMediaRollback.room.Doc.getText('content').length).toBe(0);
+    expect(ReadMediaProjectFromYDoc(envMediaRollback.room.Doc)).toEqual(mediaBase);
   });
 });
