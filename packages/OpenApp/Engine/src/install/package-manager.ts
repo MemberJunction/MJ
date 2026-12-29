@@ -8,12 +8,13 @@
  * Layout-agnostic: supports configurable workspace paths and multiple targets.
  * Version-agnostic: supports semver ranges, pnpm catalog:, and workspace:*.
  */
-import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import { resolve, dirname, basename, join } from 'node:path';
 import semver from 'semver';
 import type { ManifestPackageEntry } from '../manifest/manifest-schema.js';
 import { ResolveServerPackagePath, ResolveClientPackagePath } from './workspace-paths.js';
+import { HasTopLevelYamlOverridesKey, MergePnpmWorkspaceYamlOverrides } from './pnpm-workspace-yaml.js';
 
 /** Supported package managers. */
 export type PackageManagerType = 'npm' | 'pnpm' | 'yarn';
@@ -129,6 +130,10 @@ export interface PackageOperationResult {
   InstallRoot?: string;
   /** Set when the install ran at an `mj dev workspace` parent instead of the repo itself (RunPackageInstall only). */
   DevWorkspaceParent?: string;
+  /** Result of checking/updating host `@memberjunction/*` overrides during `AddAppPackages`. */
+  HostOverrides?: HostMjOverridesResult;
+  /** Non-fatal warnings emitted during the package operation. */
+  Warnings?: string[];
 }
 
 /**
@@ -153,7 +158,7 @@ export function AddAppPackages(options: PackageManagerOptions): PackageOperation
   const versionStr = resolveVersionString(options);
   // Original text of each package.json, taken before its first write, so a failure on a later
   // target puts the earlier ones back instead of leaving a half-written workspace (#3796).
-  const snapshots = new Map<string, string>();
+  const snapshots = new Map<string, string | null>();
 
   try {
     const targets = buildTargetList(options);
@@ -176,9 +181,15 @@ export function AddAppPackages(options: PackageManagerOptions): PackageOperation
       }
     }
 
-    EnsureHostMjOverridesInternal(options, snapshots);
+    const hostOverrides = EnsureHostMjOverridesInternal(options, snapshots);
 
-    return { Success: true, Added: [...new Set(added)], Removed: [...new Set(removed)] };
+    return {
+      Success: true,
+      Added: [...new Set(added)],
+      Removed: [...new Set(removed)],
+      HostOverrides: hostOverrides,
+      ...(hostOverrides.Warnings.length > 0 ? { Warnings: hostOverrides.Warnings } : {}),
+    };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     return { Success: false, Added: [], Removed: [], ErrorMessage: `${message}${RestorePackageJsonSnapshots(snapshots)}` };
@@ -210,26 +221,36 @@ function FindStalePins(
   return { server: staleFor('server'), client: staleFor('client') };
 }
 
-/** Records a package.json's current text the first time it is about to be written. An unreadable file is left to the write to report. */
-function SnapshotPackageJson(snapshots: Map<string, string>, pkgJsonPath: string): void {
+/** Records a file's current text (or null when creating a new file) the first time it is about to be written. */
+function SnapshotPackageJson(snapshots: Map<string, string | null>, pkgJsonPath: string, recordAbsent = false): void {
   if (snapshots.has(pkgJsonPath)) return;
   try {
     snapshots.set(pkgJsonPath, readFileSync(pkgJsonPath, 'utf-8'));
   } catch {
-    // nothing to restore — the parse in AddDependenciesToPackageJson throws the path-qualified error
+    if (recordAbsent) {
+      snapshots.set(pkgJsonPath, null);
+    }
+    // Otherwise nothing to restore — the parse in AddDependenciesToPackageJson throws the path-qualified error
   }
 }
 
 /**
- * Writes every snapshotted package.json back to its original text. Returns a sentence to append
- * to the failure message: which files were restored, or which could not be and need a hand edit.
+ * Writes every snapshotted file back to its original text (or removes a newly created file).
+ * Returns a sentence to append to the failure message: which files were restored, or which could
+ * not be and need a hand edit.
  */
-function RestorePackageJsonSnapshots(snapshots: Map<string, string>): string {
+function RestorePackageJsonSnapshots(snapshots: Map<string, string | null>): string {
   if (snapshots.size === 0) return '';
   const unrestored: string[] = [];
   for (const [pkgJsonPath, original] of snapshots) {
     try {
-      writeFileSync(pkgJsonPath, original, 'utf-8');
+      if (original === null) {
+        if (typeof rmSync === 'function') {
+          rmSync(pkgJsonPath, { force: true });
+        }
+      } else {
+        writeFileSync(pkgJsonPath, original, 'utf-8');
+      }
     } catch {
       unrestored.push(pkgJsonPath);
     }
@@ -1006,7 +1027,7 @@ export function ListPackageStepFiles(options: PackageStepFileOptions): string[] 
     }
   }
   const wsYaml = resolve(options.RepoRoot, 'pnpm-workspace.yaml');
-  if (existsSync(wsYaml)) {
+  if (existsSync(wsYaml) || (options.PackageManager ?? DetectPackageManager(options.RepoRoot)) === 'pnpm') {
     files.add(wsYaml);
   }
   return [...files];
@@ -1032,6 +1053,8 @@ export interface HostMjOverridesResult {
   TargetFile?: string;
   /** Package names pinned in the override map */
   PinnedPackages: string[];
+  /** Non-fatal warnings (preserved non-exact overrides, skipped npm EOVERRIDE conflicts, or unparseable YAML) */
+  Warnings: string[];
 }
 
 /** Anchor MJ packages checked to identify the host's pinned MJ version. */
@@ -1058,12 +1081,18 @@ interface ParsedHostPackageJson {
   Dependencies?: Record<string, string>;
   DevDependencies?: Record<string, string>;
   OptionalDependencies?: Record<string, string>;
+  PeerDependencies?: Record<string, string>;
 }
 
 /** Returns true when `spec` is an exact bare semver version (e.g. `6.3.0-edge.6`, `6.2.8`). */
 function IsExactSemverVersion(spec: string): boolean {
   const trimmed = spec.trim();
   return EXACT_SEMVER_RE.test(trimmed) && semver.valid(trimmed) === trimmed;
+}
+
+/** Returns true when `value` is an exact bare semver string on the MJ monorepo release line (major >= 2). */
+function IsExactMjReleaseVersion(value: unknown): value is string {
+  return typeof value === 'string' && IsExactSemverVersion(value) && semver.major(value.trim()) >= MIN_MJ_RELEASE_LINE_MAJOR;
 }
 
 /** Collects deduplicated host package.json paths across root, targets, and workspaces. */
@@ -1095,6 +1124,7 @@ function ReadHostPackageJsons(paths: readonly string[]): ParsedHostPackageJson[]
         dependencies?: Record<string, string>;
         devDependencies?: Record<string, string>;
         optionalDependencies?: Record<string, string>;
+        peerDependencies?: Record<string, string>;
       };
       parsed.push({
         Path: pkgPath,
@@ -1102,6 +1132,7 @@ function ReadHostPackageJsons(paths: readonly string[]): ParsedHostPackageJson[]
         Dependencies: raw.dependencies,
         DevDependencies: raw.devDependencies,
         OptionalDependencies: raw.optionalDependencies,
+        PeerDependencies: raw.peerDependencies,
       });
     } catch {
       // Unreadable or malformed package.json files are ignored during host detection.
@@ -1219,22 +1250,34 @@ function CollectLockfileMjPackages(repoRoot: string, hostVersion: string, pm: Pa
 /** Collects `@memberjunction/*` packages to pin at `hostVersion` and those declared at a different version. */
 function CollectHostMjPackages(
   repoRoot: string,
+  rootPkgPath: string,
   hostPackages: readonly ParsedHostPackageJson[],
   hostVersion: string,
   pm: PackageManagerType,
-): { ToPin: string[]; DifferentVersion: Set<string> } {
+): { ToPin: string[]; DifferentVersion: Set<string>; Warnings: string[] } {
   const toPin = new Set<string>();
   const differentVersion = new Set<string>();
+  const rootConflictSpecs = new Map<string, string>();
+  const warnings: string[] = [];
 
   for (const pkg of hostPackages) {
-    for (const section of [pkg.Dependencies, pkg.DevDependencies, pkg.OptionalDependencies]) {
+    const isRoot = pkg.Path === rootPkgPath;
+    const sections = isRoot
+      ? [pkg.Dependencies, pkg.DevDependencies, pkg.OptionalDependencies, pkg.PeerDependencies]
+      : [pkg.Dependencies, pkg.DevDependencies, pkg.OptionalDependencies];
+
+    for (const section of sections) {
       if (!section) continue;
       for (const [name, spec] of Object.entries(section)) {
         if (!MJ_SCOPED_PACKAGE_NAME_RE.test(name) || typeof spec !== 'string') continue;
-        if (spec.trim() === hostVersion) {
+        const trimmed = spec.trim();
+        if (trimmed === hostVersion) {
           toPin.add(name);
         } else {
           differentVersion.add(name);
+          if (isRoot && pm === 'npm') {
+            rootConflictSpecs.set(name, trimmed);
+          }
         }
       }
     }
@@ -1252,7 +1295,18 @@ function CollectHostMjPackages(
     }
   }
 
-  return { ToPin: [...toPin].sort(), DifferentVersion: differentVersion };
+  // On npm, overriding a direct dependency of root package.json with a different spec fails with EOVERRIDE.
+  if (pm === 'npm') {
+    for (const [pkgName, rootSpec] of rootConflictSpecs) {
+      toPin.delete(pkgName);
+      differentVersion.add(pkgName);
+      warnings.push(
+        `Skipped npm override for '${pkgName}' because root package.json declares '${rootSpec}' (pinning to '${hostVersion}' would fail npm install with EOVERRIDE).`,
+      );
+    }
+  }
+
+  return { ToPin: [...toPin].sort(), DifferentVersion: differentVersion, Warnings: warnings };
 }
 
 /** True when `value` is a plain JSON object (non-null, non-array). */
@@ -1266,28 +1320,68 @@ function ShouldUpdateExistingMjOverride(
   value: unknown,
   differentVersion: ReadonlySet<string>,
 ): boolean {
-  if (!MJ_SCOPED_PACKAGE_NAME_RE.test(key) || typeof value !== 'string') return false;
+  if (!MJ_SCOPED_PACKAGE_NAME_RE.test(key)) return false;
   if (differentVersion.has(key)) return false;
-  if (!IsExactSemverVersion(value)) return false;
-  return semver.major(value.trim()) >= MIN_MJ_RELEASE_LINE_MAJOR;
+  return IsExactMjReleaseVersion(value);
 }
 
 /** Parses the major version from a `packageManager` field like `pnpm@11.24.0`. */
 function ParsePnpmPackageManagerMajor(packageManager: unknown): number | null {
   if (typeof packageManager !== 'string') return null;
-  const match = /^pnpm@(\d+)\./.exec(packageManager.trim());
+  const match = /^pnpm@(\d+)(?:\.|$|\+)/.exec(packageManager.trim());
   return match ? Number(match[1]) : null;
 }
 
-/** Merges host MJ pins into a JSON override object, preserving unrelated entries. */
+/** Detects the pnpm major version from root `packageManager`, falling back to `pnpm --version`. */
+function DetectPnpmMajorVersion(repoRoot: string, rootPkg: Record<string, unknown>): number | null {
+  const fromField = ParsePnpmPackageManagerMajor(rootPkg.packageManager);
+  if (fromField !== null) {
+    return fromField;
+  }
+  try {
+    const bin = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
+    const output = execFileSync(bin, ['--version'], {
+      cwd: repoRoot,
+      encoding: 'utf-8',
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env: {
+        ...process.env,
+        npm_config_manage_package_manager_versions: 'false',
+        pnpm_config_manage_package_manager_versions: 'false',
+      },
+    });
+    const lines = String(output)
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const match = /^(\d+)\.\d+\.\d+(?:[-+].*)?$/.exec(lines[i]);
+      if (match) {
+        return Number(match[1]);
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** Formats an existing override value for warning messages. */
+function FormatPreservedOverrideValue(value: unknown): string {
+  return typeof value === 'string' ? `'${value}'` : JSON.stringify(value);
+}
+
+/** Merges host MJ pins into a JSON override object, preserving unrelated and host-authored non-exact entries. */
 function MergeOverrideRecord(
   existing: Record<string, unknown> | undefined,
   packagesToPin: readonly string[],
   hostVersion: string,
   differentVersion: ReadonlySet<string>,
-): { Merged: Record<string, unknown>; Changed: boolean; Pinned: string[] } {
+): { Merged: Record<string, unknown>; Changed: boolean; Pinned: string[]; Warnings: string[] } {
   const merged: Record<string, unknown> = existing ? { ...existing } : {};
   const pinned = new Set<string>();
+  const warnings: string[] = [];
   let changed = false;
 
   for (const [key, value] of Object.entries(merged)) {
@@ -1301,109 +1395,27 @@ function MergeOverrideRecord(
   }
 
   for (const pkgName of packagesToPin) {
-    pinned.add(pkgName);
-    if (merged[pkgName] !== hostVersion) {
+    if (Object.prototype.hasOwnProperty.call(merged, pkgName)) {
+      const existingValue = merged[pkgName];
+      if (existingValue === hostVersion) {
+        pinned.add(pkgName);
+      } else if (IsExactMjReleaseVersion(existingValue)) {
+        pinned.add(pkgName);
+        merged[pkgName] = hostVersion;
+        changed = true;
+      } else {
+        warnings.push(
+          `Preserved existing non-exact override for '${pkgName}' (${FormatPreservedOverrideValue(existingValue)}) instead of pinning to ${hostVersion}.`,
+        );
+      }
+    } else {
+      pinned.add(pkgName);
       merged[pkgName] = hostVersion;
       changed = true;
     }
   }
 
-  return { Merged: merged, Changed: changed, Pinned: [...pinned].sort() };
-}
-
-/** Formats a single YAML override entry under `overrides:`. */
-function FormatYamlOverrideLine(pkgName: string, version: string): string {
-  return `  '${pkgName}': '${version}'`;
-}
-
-/** Merges host MJ pins into a `pnpm-workspace.yaml` file's `overrides:` mapping while preserving comments and other keys. */
-function MergePnpmWorkspaceYamlOverrides(
-  content: string,
-  packagesToPin: readonly string[],
-  hostVersion: string,
-  differentVersion: ReadonlySet<string>,
-): { Content: string; Changed: boolean; Pinned: string[] } {
-  const eol = content.includes('\r\n') ? '\r\n' : '\n';
-  const hadTrailingNewline = content.endsWith('\n');
-  const lines = content.length === 0 ? [] : content.replace(/\r?\n$/, '').split(/\r?\n/);
-
-  const overridesHeaderIdx = lines.findIndex((line) => /^overrides:[ \t]*(?:#.*)?$/.test(line));
-  if (overridesHeaderIdx === -1) {
-    const appendedLines = [
-      ...lines,
-      ...(lines.length > 0 && lines[lines.length - 1].trim() !== '' ? [''] : []),
-      'overrides:',
-      ...packagesToPin.map((pkg) => FormatYamlOverrideLine(pkg, hostVersion)),
-    ];
-    return {
-      Content: appendedLines.join(eol) + eol,
-      Changed: packagesToPin.length > 0,
-      Pinned: [...packagesToPin],
-    };
-  }
-
-  // Locate the end of the `overrides:` block (next top-level non-comment, non-blank line).
-  let blockEnd = lines.length;
-  for (let i = overridesHeaderIdx + 1; i < lines.length; i++) {
-    const line = lines[i];
-    if (line.trim() === '' || /^\s*#/.test(line)) continue;
-    if (!/^\s/.test(line)) {
-      blockEnd = i;
-      break;
-    }
-  }
-
-  const entryRe = /^(\s+)(['"]?)([^'"\s][^'":]*?)\2\s*:\s*(['"]?)(.+?)\4(?:\s+#.*)?$/;
-  const existingKeys = new Map<string, { LineIndex: number; Value: string }>();
-  let lastEntryIndex = overridesHeaderIdx;
-
-  for (let i = overridesHeaderIdx + 1; i < blockEnd; i++) {
-    const match = entryRe.exec(lines[i]);
-    if (!match) continue;
-    const key = match[3].trim();
-    const val = match[5].trim();
-    existingKeys.set(key, { LineIndex: i, Value: val });
-    lastEntryIndex = i;
-  }
-
-  const updatedLines = [...lines];
-  const pinned = new Set<string>();
-  let changed = false;
-
-  for (const [key, info] of existingKeys) {
-    if (ShouldUpdateExistingMjOverride(key, info.Value, differentVersion)) {
-      pinned.add(key);
-      if (info.Value !== hostVersion) {
-        updatedLines[info.LineIndex] = FormatYamlOverrideLine(key, hostVersion);
-        changed = true;
-      }
-    }
-  }
-
-  const linesToInsert: string[] = [];
-  for (const pkgName of packagesToPin) {
-    pinned.add(pkgName);
-    const existing = existingKeys.get(pkgName);
-    if (existing) {
-      if (existing.Value !== hostVersion) {
-        updatedLines[existing.LineIndex] = FormatYamlOverrideLine(pkgName, hostVersion);
-        changed = true;
-      }
-    } else {
-      linesToInsert.push(FormatYamlOverrideLine(pkgName, hostVersion));
-      changed = true;
-    }
-  }
-
-  if (linesToInsert.length > 0) {
-    updatedLines.splice(lastEntryIndex + 1, 0, ...linesToInsert);
-  }
-
-  return {
-    Content: updatedLines.join(eol) + (hadTrailingNewline || changed ? eol : ''),
-    Changed: changed,
-    Pinned: [...pinned].sort(),
-  };
+  return { Merged: merged, Changed: changed, Pinned: [...pinned].sort(), Warnings: warnings };
 }
 
 /**
@@ -1414,8 +1426,9 @@ function MergePnpmWorkspaceYamlOverrides(
  *
  * Writes explicit `@memberjunction/<pkg>` entries (pnpm 9–11 do not match wildcard `@scope/*`
  * selectors in overrides, and wildcards would break independently-versioned packages such as
- * `@memberjunction/skyway-*`). Preserves all unrelated user-defined overrides and skips hosts
- * using `workspace:*`, `catalog:`, semver ranges, `mj dev workspace`, or the MJ source monorepo.
+ * `@memberjunction/skyway-*`). Preserves all unrelated user-defined overrides and non-exact host
+ * overrides on `@memberjunction/*` packages, and skips hosts using `workspace:*`, `catalog:`,
+ * semver ranges, `mj dev workspace`, or the MJ source monorepo.
  */
 export function EnsureHostMjOverrides(options: HostMjOverridesOptions): HostMjOverridesResult {
   return EnsureHostMjOverridesInternal(options);
@@ -1423,10 +1436,10 @@ export function EnsureHostMjOverrides(options: HostMjOverridesOptions): HostMjOv
 
 function EnsureHostMjOverridesInternal(
   options: HostMjOverridesOptions,
-  snapshots?: Map<string, string>,
+  snapshots?: Map<string, string | null>,
 ): HostMjOverridesResult {
   if (IsInsideDevWorkspace(options.RepoRoot)) {
-    return { Changed: false, HostVersion: null, PinnedPackages: [] };
+    return { Changed: false, HostVersion: null, PinnedPackages: [], Warnings: [] };
   }
 
   const rootPkgPath = resolve(options.RepoRoot, 'package.json');
@@ -1434,24 +1447,25 @@ function EnsureHostMjOverridesInternal(
   try {
     rootPkg = ParsePackageJson<Record<string, unknown>>(rootPkgPath);
   } catch {
-    return { Changed: false, HostVersion: null, PinnedPackages: [] };
+    return { Changed: false, HostVersion: null, PinnedPackages: [], Warnings: [] };
   }
 
   const hostPackages = ReadHostPackageJsons(CollectHostPackageJsonPaths(options));
   const hostVersion = DetectHostMjVersionFromPackages(hostPackages);
   if (!hostVersion) {
-    return { Changed: false, HostVersion: null, PinnedPackages: [] };
+    return { Changed: false, HostVersion: null, PinnedPackages: [], Warnings: [] };
   }
 
   const pm = options.PackageManager ?? DetectPackageManager(options.RepoRoot);
-  const { ToPin: packagesToPin, DifferentVersion: differentVersion } = CollectHostMjPackages(
+  const { ToPin: packagesToPin, DifferentVersion: differentVersion, Warnings: collectWarnings } = CollectHostMjPackages(
     options.RepoRoot,
+    rootPkgPath,
     hostPackages,
     hostVersion,
     pm,
   );
   if (packagesToPin.length === 0) {
-    return { Changed: false, HostVersion: hostVersion, PinnedPackages: [] };
+    return { Changed: false, HostVersion: hostVersion, PinnedPackages: [], Warnings: collectWarnings };
   }
 
   if (pm === 'pnpm') {
@@ -1464,17 +1478,23 @@ function EnsureHostMjOverridesInternal(
     } catch {
       wsYamlContent = null;
     }
-    const pnpmMajor = ParsePnpmPackageManagerMajor(rootPkg.packageManager);
+    const pnpmMajor = DetectPnpmMajorVersion(options.RepoRoot, rootPkg);
+    const isPnpmWorkspaceOnly = pnpmMajor !== null && pnpmMajor >= PNPM_WORKSPACE_ONLY_OVERRIDES_MAJOR;
     const useWorkspaceYaml =
-      !hasPkgJsonOverrides &&
-      wsYamlContent !== null &&
-      (/^overrides:[ \t]*(?:#.*)?$/m.test(wsYamlContent) ||
-        (pnpmMajor !== null && pnpmMajor >= PNPM_WORKSPACE_ONLY_OVERRIDES_MAJOR));
+      isPnpmWorkspaceOnly ||
+      (!hasPkgJsonOverrides && wsYamlContent !== null && HasTopLevelYamlOverridesKey(wsYamlContent));
 
     if (useWorkspaceYaml) {
-      const merged = MergePnpmWorkspaceYamlOverrides(wsYamlContent!, packagesToPin, hostVersion, differentVersion);
+      const merged = MergePnpmWorkspaceYamlOverrides(
+        wsYamlContent ?? '',
+        packagesToPin,
+        hostVersion,
+        differentVersion,
+        ShouldUpdateExistingMjOverride,
+        IsExactMjReleaseVersion,
+      );
       if (merged.Changed) {
-        if (snapshots) SnapshotPackageJson(snapshots, wsYamlPath);
+        if (snapshots) SnapshotPackageJson(snapshots, wsYamlPath, true);
         writeFileSync(wsYamlPath, merged.Content, 'utf-8');
       }
       return {
@@ -1482,11 +1502,12 @@ function EnsureHostMjOverridesInternal(
         HostVersion: hostVersion,
         TargetFile: wsYamlPath,
         PinnedPackages: merged.Pinned,
+        Warnings: [...collectWarnings, ...merged.Warnings],
       };
     }
 
     const existingOverrides = hasPkgJsonOverrides ? (pnpmBlock!.overrides as Record<string, unknown>) : undefined;
-    const { Merged, Changed, Pinned } = MergeOverrideRecord(existingOverrides, packagesToPin, hostVersion, differentVersion);
+    const { Merged, Changed, Pinned, Warnings } = MergeOverrideRecord(existingOverrides, packagesToPin, hostVersion, differentVersion);
     if (Changed) {
       if (snapshots) SnapshotPackageJson(snapshots, rootPkgPath);
       const nextPnpm: Record<string, unknown> = pnpmBlock ? { ...pnpmBlock } : {};
@@ -1494,18 +1515,30 @@ function EnsureHostMjOverridesInternal(
       rootPkg.pnpm = nextPnpm;
       writeFileSync(rootPkgPath, JSON.stringify(rootPkg, null, 2) + '\n', 'utf-8');
     }
-    return { Changed, HostVersion: hostVersion, TargetFile: rootPkgPath, PinnedPackages: Pinned };
+    return {
+      Changed,
+      HostVersion: hostVersion,
+      TargetFile: rootPkgPath,
+      PinnedPackages: Pinned,
+      Warnings: [...collectWarnings, ...Warnings],
+    };
   }
 
   const fieldName = pm === 'yarn' ? 'resolutions' : 'overrides';
   const existing = IsPlainRecord(rootPkg[fieldName]) ? (rootPkg[fieldName] as Record<string, unknown>) : undefined;
-  const { Merged, Changed, Pinned } = MergeOverrideRecord(existing, packagesToPin, hostVersion, differentVersion);
+  const { Merged, Changed, Pinned, Warnings } = MergeOverrideRecord(existing, packagesToPin, hostVersion, differentVersion);
   if (Changed) {
     if (snapshots) SnapshotPackageJson(snapshots, rootPkgPath);
     rootPkg[fieldName] = Merged;
     writeFileSync(rootPkgPath, JSON.stringify(rootPkg, null, 2) + '\n', 'utf-8');
   }
-  return { Changed, HostVersion: hostVersion, TargetFile: rootPkgPath, PinnedPackages: Pinned };
+  return {
+    Changed,
+    HostVersion: hostVersion,
+    TargetFile: rootPkgPath,
+    PinnedPackages: Pinned,
+    Warnings: [...collectWarnings, ...Warnings],
+  };
 }
 
 /**

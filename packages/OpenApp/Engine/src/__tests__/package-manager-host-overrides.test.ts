@@ -12,9 +12,9 @@
  * - Install, upgrade, rollback, and remove flow behavior
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import {
   AddAppPackages,
   RemoveAppPackages,
@@ -540,6 +540,425 @@ describe('Host @memberjunction/* override pinning (#4602)', () => {
       const files = ListPackageStepFiles({ RepoRoot: repo, PackageManager: 'pnpm' });
       expect(files).toContain(join(repo, 'package.json'));
       expect(files).toContain(join(repo, 'pnpm-workspace.yaml'));
+    });
+
+    it('returns HostOverrides metadata on AddAppPackages when pins are written', () => {
+      createHost({
+        PnpmLock: "lockfileVersion: '9.0'\n",
+      });
+
+      const result = AddAppPackages(addOpts());
+      expect(result.Success).toBe(true);
+      expect(result.HostOverrides?.Changed).toBe(true);
+      expect(result.HostOverrides?.HostVersion).toBe('6.3.0-edge.6');
+      expect(result.HostOverrides?.TargetFile).toBe(join(repo, 'package.json'));
+      expect(result.HostOverrides?.PinnedPackages).toContain('@memberjunction/core');
+    });
+  });
+
+  describe('Blocking #2: safe pnpm-workspace.yaml editing', () => {
+    it('preserves 4-space indentation in existing overrides blocks', () => {
+      createHost({
+        RootPkg: {
+          name: 'test-host',
+          version: '1.0.0',
+          packageManager: 'pnpm@11.24.0',
+          workspaces: ['apps/*'],
+        },
+        PnpmLock: "lockfileVersion: '9.0'\n",
+        PnpmWorkspaceYaml: [
+          'packages:',
+          "    - 'apps/*'",
+          '',
+          'overrides:',
+          "    'lodash': '4.18.1'",
+          "    '@memberjunction/core': '6.3.0-edge.5'",
+          '',
+        ].join('\n'),
+      });
+
+      const res = EnsureHostMjOverrides({ RepoRoot: repo });
+      expect(res.Changed).toBe(true);
+      expect(res.TargetFile).toBe(join(repo, 'pnpm-workspace.yaml'));
+
+      const yaml = readFileSync(join(repo, 'pnpm-workspace.yaml'), 'utf-8');
+      expect(yaml).toContain("    'lodash': '4.18.1'");
+      expect(yaml).toContain("    '@memberjunction/core': '6.3.0-edge.6'");
+      expect(yaml).toContain("    '@memberjunction/global': '6.3.0-edge.6'");
+      expect(yaml).toContain("    '@memberjunction/server': '6.3.0-edge.6'");
+      // Must NOT introduce 2-space indented entries inside a 4-space block
+      expect(yaml).not.toMatch(/^  '@memberjunction\//m);
+    });
+
+    it('handles empty flow mapping overrides: {} without adding a duplicate overrides key', () => {
+      createHost({
+        RootPkg: {
+          name: 'test-host',
+          version: '1.0.0',
+          packageManager: 'pnpm@11.24.0',
+          workspaces: ['apps/*'],
+        },
+        PnpmLock: "lockfileVersion: '9.0'\n",
+        PnpmWorkspaceYaml: "packages:\n  - 'apps/*'\n\noverrides: {} # empty map\n",
+      });
+
+      const res = EnsureHostMjOverrides({ RepoRoot: repo });
+      expect(res.Changed).toBe(true);
+      expect(res.TargetFile).toBe(join(repo, 'pnpm-workspace.yaml'));
+
+      const yaml = readFileSync(join(repo, 'pnpm-workspace.yaml'), 'utf-8');
+      expect((yaml.match(/^(?:overrides|'overrides'|"overrides")\s*:/gm) ?? []).length).toBe(1);
+      expect(yaml).toContain('# empty map');
+      expect(yaml).not.toContain('overrides: {}');
+      expect(yaml).toContain("  '@memberjunction/core': '6.3.0-edge.6'");
+      expect(yaml).toContain("  '@memberjunction/global': '6.3.0-edge.6'");
+    });
+
+    it('handles inline flow mapping overrides: {a: 1} without adding a duplicate overrides key', () => {
+      createHost({
+        RootPkg: {
+          name: 'test-host',
+          version: '1.0.0',
+          packageManager: 'pnpm@11.24.0',
+          workspaces: ['apps/*'],
+        },
+        PnpmLock: "lockfileVersion: '9.0'\n",
+        PnpmWorkspaceYaml: "packages:\n  - 'apps/*'\n\noverrides: { a: 1, '@memberjunction/core': '6.3.0-edge.5' }\n",
+      });
+
+      const res = EnsureHostMjOverrides({ RepoRoot: repo });
+      expect(res.Changed).toBe(true);
+      expect(res.TargetFile).toBe(join(repo, 'pnpm-workspace.yaml'));
+
+      const yaml = readFileSync(join(repo, 'pnpm-workspace.yaml'), 'utf-8');
+      expect((yaml.match(/^(?:overrides|'overrides'|"overrides")\s*:/gm) ?? []).length).toBe(1);
+      expect(yaml).toContain('  a: 1');
+      expect(yaml).toContain("  '@memberjunction/core': '6.3.0-edge.6'");
+      expect(yaml).toContain("  '@memberjunction/global': '6.3.0-edge.6'");
+    });
+
+    it('recognizes quoted overrides keys without adding a second overrides key', () => {
+      for (const quotedKey of ["'overrides'", '"overrides"']) {
+        createHost({
+          RootPkg: {
+            name: 'test-host',
+            version: '1.0.0',
+            packageManager: 'pnpm@11.24.0',
+            workspaces: ['apps/*'],
+          },
+          PnpmLock: "lockfileVersion: '9.0'\n",
+          PnpmWorkspaceYaml: `packages:\n  - 'apps/*'\n\n${quotedKey}:\n  lodash: '4.18.1'\n`,
+        });
+
+        const res = EnsureHostMjOverrides({ RepoRoot: repo });
+        expect(res.Changed).toBe(true);
+        const yaml = readFileSync(join(repo, 'pnpm-workspace.yaml'), 'utf-8');
+        expect((yaml.match(/^(?:overrides|'overrides'|"overrides")\s*:/gm) ?? []).length).toBe(1);
+        expect(yaml).toContain(`${quotedKey}:`);
+        expect(yaml).toContain("  '@memberjunction/core': '6.3.0-edge.6'");
+      }
+    });
+
+    it('handles YAML anchor on overrides header without adding a second overrides key', () => {
+      createHost({
+        RootPkg: {
+          name: 'test-host',
+          version: '1.0.0',
+          packageManager: 'pnpm@11.24.0',
+          workspaces: ['apps/*'],
+        },
+        PnpmLock: "lockfileVersion: '9.0'\n",
+        PnpmWorkspaceYaml: "packages:\n  - 'apps/*'\n\noverrides: &ov\n  lodash: '4.18.1'\n",
+      });
+
+      const res = EnsureHostMjOverrides({ RepoRoot: repo });
+      expect(res.Changed).toBe(true);
+      const yaml = readFileSync(join(repo, 'pnpm-workspace.yaml'), 'utf-8');
+      expect((yaml.match(/^(?:overrides|'overrides'|"overrides")\s*:/gm) ?? []).length).toBe(1);
+      expect(yaml).toContain('overrides: &ov');
+      expect(yaml).toContain("  lodash: '4.18.1'");
+      expect(yaml).toContain("  '@memberjunction/core': '6.3.0-edge.6'");
+    });
+
+    it('refuses cleanly with a warning and leaves file untouched on unparseable overrides shapes', () => {
+      const shapes = [
+        "packages:\n  - 'apps/*'\n\nshared: &ov\n  lodash: '4.18.1'\noverrides: *ov\n",
+        "packages:\n  - 'apps/*'\n\noverrides: {\n  lodash: '4.18.1'\n}\n",
+        "packages:\n  - 'apps/*'\n\noverrides:\n  nested:\n    foo: '1.0.0'\n",
+      ];
+
+      for (const originalYaml of shapes) {
+        createHost({
+          RootPkg: {
+            name: 'test-host',
+            version: '1.0.0',
+            packageManager: 'pnpm@11.24.0',
+            workspaces: ['apps/*'],
+          },
+          PnpmLock: "lockfileVersion: '9.0'\n",
+          PnpmWorkspaceYaml: originalYaml,
+        });
+
+        const res = EnsureHostMjOverrides({ RepoRoot: repo });
+        expect(res.Changed).toBe(false);
+        expect(res.Warnings.length).toBeGreaterThan(0);
+        expect(res.Warnings[0]).toContain('pnpm-workspace.yaml');
+        expect(readFileSync(join(repo, 'pnpm-workspace.yaml'), 'utf-8')).toBe(originalYaml);
+      }
+    });
+  });
+
+  describe('Blocking #3: pnpm 11 always writes overrides to pnpm-workspace.yaml', () => {
+    const originalPath = process.env.PATH;
+
+    afterEach(() => {
+      process.env.PATH = originalPath;
+    });
+
+    function withFakePnpmVersion(version: string): string {
+      const binDir = mkdtempSync(join(tmpdir(), 'fake-pnpm-bin-'));
+      const scriptPath = join(binDir, 'pnpm');
+      writeFileSync(scriptPath, `#!/bin/sh\necho "${version}"\n`, 'utf-8');
+      chmodSync(scriptPath, 0o755);
+      process.env.PATH = `${binDir}${delimiter}${originalPath ?? ''}`;
+      return binDir;
+    }
+
+    it('writes to pnpm-workspace.yaml on pnpm 11 even when root package.json still has legacy pnpm.overrides', () => {
+      createHost({
+        RootPkg: {
+          name: 'test-host',
+          version: '1.0.0',
+          packageManager: 'pnpm@11.24.0',
+          workspaces: ['apps/*'],
+          pnpm: {
+            overrides: {
+              lodash: '4.18.1',
+            },
+          },
+        },
+        PnpmLock: "lockfileVersion: '9.0'\n",
+        PnpmWorkspaceYaml: "packages:\n  - 'apps/*'\n",
+      });
+
+      const res = EnsureHostMjOverrides({ RepoRoot: repo });
+      expect(res.Changed).toBe(true);
+      expect(res.TargetFile).toBe(join(repo, 'pnpm-workspace.yaml'));
+
+      const yaml = readFileSync(join(repo, 'pnpm-workspace.yaml'), 'utf-8');
+      expect(yaml).toContain('overrides:');
+      expect(yaml).toContain("'@memberjunction/core': '6.3.0-edge.6'");
+
+      const rootPkg = readJson<{ pnpm?: { overrides?: Record<string, string> } }>(join(repo, 'package.json'));
+      expect(rootPkg.pnpm?.overrides).toEqual({ lodash: '4.18.1' });
+    });
+
+    it('creates pnpm-workspace.yaml on pnpm 11 when it does not exist yet', () => {
+      createHost({
+        RootPkg: {
+          name: 'test-host',
+          version: '1.0.0',
+          packageManager: 'pnpm@11.24.0',
+          workspaces: ['apps/*'],
+          pnpm: {
+            overrides: { lodash: '4.18.1' },
+          },
+        },
+        PnpmLock: "lockfileVersion: '9.0'\n",
+      });
+
+      const res = EnsureHostMjOverrides({ RepoRoot: repo });
+      expect(res.Changed).toBe(true);
+      expect(res.TargetFile).toBe(join(repo, 'pnpm-workspace.yaml'));
+      const yaml = readFileSync(join(repo, 'pnpm-workspace.yaml'), 'utf-8');
+      expect(yaml).toContain('overrides:');
+      expect(yaml).toContain("'@memberjunction/core': '6.3.0-edge.6'");
+    });
+
+    it('falls back to pnpm --version when root package.json has no packageManager field (pnpm 11 -> yaml)', () => {
+      const binDir = withFakePnpmVersion('11.24.0');
+      try {
+        createHost({
+          RootPkg: {
+            name: 'test-host',
+            version: '1.0.0',
+            workspaces: ['apps/*'],
+          },
+          PnpmLock: "lockfileVersion: '9.0'\n",
+          PnpmWorkspaceYaml: "packages:\n  - 'apps/*'\n",
+        });
+
+        const res = EnsureHostMjOverrides({ RepoRoot: repo });
+        expect(res.Changed).toBe(true);
+        expect(res.TargetFile).toBe(join(repo, 'pnpm-workspace.yaml'));
+        const yaml = readFileSync(join(repo, 'pnpm-workspace.yaml'), 'utf-8');
+        expect(yaml).toContain("'@memberjunction/core': '6.3.0-edge.6'");
+      } finally {
+        rmSync(binDir, { recursive: true, force: true });
+      }
+    });
+
+    it('falls back to pnpm --version when root package.json has no packageManager field (pnpm 10 -> package.json)', () => {
+      const binDir = withFakePnpmVersion('10.33.0');
+      try {
+        createHost({
+          RootPkg: {
+            name: 'test-host',
+            version: '1.0.0',
+            workspaces: ['apps/*'],
+          },
+          PnpmLock: "lockfileVersion: '9.0'\n",
+          PnpmWorkspaceYaml: "packages:\n  - 'apps/*'\n",
+        });
+
+        const res = EnsureHostMjOverrides({ RepoRoot: repo });
+        expect(res.Changed).toBe(true);
+        expect(res.TargetFile).toBe(join(repo, 'package.json'));
+        const rootPkg = readJson<{ pnpm?: { overrides?: Record<string, string> } }>(join(repo, 'package.json'));
+        expect(rootPkg.pnpm?.overrides?.['@memberjunction/core']).toBe('6.3.0-edge.6');
+      } finally {
+        rmSync(binDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('Blocking #4: preserve host-authored non-exact @memberjunction/* overrides', () => {
+    it('preserves link:, npm:, range, and object overrides in package.json and emits clear warnings', () => {
+      createHost({
+        RootPkg: {
+          name: 'test-host',
+          version: '1.0.0',
+          packageManager: 'pnpm@10.33.0',
+          workspaces: ['apps/*'],
+          pnpm: {
+            overrides: {
+              '@memberjunction/core': 'link:../MJ/packages/MJCore',
+              '@memberjunction/global': 'npm:@fork/mj-global@6.3.0',
+              '@memberjunction/server': '^6.3.0',
+            },
+          },
+        },
+        PnpmLock: "lockfileVersion: '9.0'\n",
+      });
+
+      const res = EnsureHostMjOverrides({ RepoRoot: repo });
+      expect(res.Changed).toBe(true); // core-entities & ng-shared are still pinned
+      expect(res.Warnings).toHaveLength(3);
+      expect(res.Warnings.some((w) => w.includes('@memberjunction/core') && w.includes('link:../MJ/packages/MJCore'))).toBe(true);
+      expect(res.Warnings.some((w) => w.includes('@memberjunction/global') && w.includes('npm:@fork/mj-global@6.3.0'))).toBe(true);
+      expect(res.Warnings.some((w) => w.includes('@memberjunction/server') && w.includes('^6.3.0'))).toBe(true);
+
+      const rootPkg = readJson<{ pnpm?: { overrides?: Record<string, string> } }>(join(repo, 'package.json'));
+      expect(rootPkg.pnpm?.overrides?.['@memberjunction/core']).toBe('link:../MJ/packages/MJCore');
+      expect(rootPkg.pnpm?.overrides?.['@memberjunction/global']).toBe('npm:@fork/mj-global@6.3.0');
+      expect(rootPkg.pnpm?.overrides?.['@memberjunction/server']).toBe('^6.3.0');
+      expect(rootPkg.pnpm?.overrides?.['@memberjunction/core-entities']).toBe('6.3.0-edge.6');
+      expect(rootPkg.pnpm?.overrides?.['@memberjunction/ng-shared']).toBe('6.3.0-edge.6');
+    });
+
+    it('preserves link:, npm:, and range overrides in pnpm-workspace.yaml and emits clear warnings', () => {
+      createHost({
+        RootPkg: {
+          name: 'test-host',
+          version: '1.0.0',
+          packageManager: 'pnpm@11.24.0',
+          workspaces: ['apps/*'],
+        },
+        PnpmLock: "lockfileVersion: '9.0'\n",
+        PnpmWorkspaceYaml: [
+          'packages:',
+          "  - 'apps/*'",
+          '',
+          'overrides:',
+          "  '@memberjunction/core': 'link:../MJ/packages/MJCore'",
+          "  '@memberjunction/global': 'npm:@fork/mj-global@6.3.0'",
+          "  '@memberjunction/server': '^6.3.0'",
+          '',
+        ].join('\n'),
+      });
+
+      const res = EnsureHostMjOverrides({ RepoRoot: repo });
+      expect(res.Changed).toBe(true);
+      expect(res.Warnings).toHaveLength(3);
+      expect(res.Warnings.some((w) => w.includes('@memberjunction/core') && w.includes('link:../MJ/packages/MJCore'))).toBe(true);
+      expect(res.Warnings.some((w) => w.includes('@memberjunction/global') && w.includes('npm:@fork/mj-global@6.3.0'))).toBe(true);
+      expect(res.Warnings.some((w) => w.includes('@memberjunction/server') && w.includes('^6.3.0'))).toBe(true);
+
+      const yaml = readFileSync(join(repo, 'pnpm-workspace.yaml'), 'utf-8');
+      expect(yaml).toContain("'@memberjunction/core': 'link:../MJ/packages/MJCore'");
+      expect(yaml).toContain("'@memberjunction/global': 'npm:@fork/mj-global@6.3.0'");
+      expect(yaml).toContain("'@memberjunction/server': '^6.3.0'");
+      expect(yaml).toContain("'@memberjunction/core-entities': '6.3.0-edge.6'");
+      expect(yaml).toContain("'@memberjunction/ng-shared': '6.3.0-edge.6'");
+    });
+  });
+
+  describe('Blocking #5: npm skips pinning packages root package.json declares with a different spec', () => {
+    it('skips pinning on npm when root devDependencies declares a range while a workspace declares exact host version', () => {
+      createHost({
+        RootPkg: {
+          name: 'npm-host',
+          version: '1.0.0',
+          workspaces: ['apps/*'],
+          devDependencies: {
+            '@memberjunction/core': '^6.3.0',
+            '@memberjunction/cli': '^6.3.0',
+          },
+        },
+        ApiPkg: {
+          name: 'mj_api',
+          dependencies: {
+            '@memberjunction/core': '6.3.0-edge.6',
+            '@memberjunction/global': '6.3.0-edge.6',
+            '@memberjunction/server': '6.3.0-edge.6',
+            '@memberjunction/cli': '6.3.0-edge.6',
+          },
+        },
+        PackageLock: {
+          lockfileVersion: 3,
+          packages: {
+            'node_modules/@memberjunction/core': { version: '6.3.0-edge.6' },
+            'node_modules/@memberjunction/cli': { version: '6.3.0-edge.6' },
+          },
+        },
+      });
+
+      const res = EnsureHostMjOverrides({ RepoRoot: repo, PackageManager: 'npm' });
+      expect(res.Changed).toBe(true);
+      expect(res.Warnings.some((w) => w.includes('@memberjunction/core') && w.includes('EOVERRIDE'))).toBe(true);
+      expect(res.Warnings.some((w) => w.includes('@memberjunction/cli') && w.includes('EOVERRIDE'))).toBe(true);
+
+      const rootPkg = readJson<{ overrides?: Record<string, string> }>(join(repo, 'package.json'));
+      expect(rootPkg.overrides?.['@memberjunction/core']).toBeUndefined();
+      expect(rootPkg.overrides?.['@memberjunction/cli']).toBeUndefined();
+      expect(rootPkg.overrides?.['@memberjunction/global']).toBe('6.3.0-edge.6');
+      expect(rootPkg.overrides?.['@memberjunction/server']).toBe('6.3.0-edge.6');
+    });
+
+    it('skips pinning on npm when root optionalDependencies or peerDependencies declares a different spec', () => {
+      createHost({
+        RootPkg: {
+          name: 'npm-host',
+          version: '1.0.0',
+          workspaces: ['apps/*'],
+          optionalDependencies: {
+            '@memberjunction/server': '^6.3.0',
+          },
+          peerDependencies: {
+            '@memberjunction/ng-shared': '>=6.0.0',
+          },
+        },
+        PackageLock: { lockfileVersion: 3, packages: {} },
+      });
+
+      const res = EnsureHostMjOverrides({ RepoRoot: repo, PackageManager: 'npm' });
+      expect(res.Changed).toBe(true);
+
+      const rootPkg = readJson<{ overrides?: Record<string, string> }>(join(repo, 'package.json'));
+      expect(rootPkg.overrides?.['@memberjunction/server']).toBeUndefined();
+      expect(rootPkg.overrides?.['@memberjunction/ng-shared']).toBeUndefined();
+      expect(rootPkg.overrides?.['@memberjunction/core']).toBe('6.3.0-edge.6');
+      expect(rootPkg.overrides?.['@memberjunction/global']).toBe('6.3.0-edge.6');
     });
   });
 });

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import fg from 'fast-glob';
 import ora from 'ora-classic';
 import { dirname } from 'node:path';
+import { BumpPnpmWorkspaceOverrides } from '../../lib/bump-pnpm-workspace-overrides.js';
 
 // https://semver.org/#is-there-a-suggested-regular-expression-regex-to-check-a-semver-string
 const semverRegex =
@@ -22,16 +23,17 @@ const tagSchema = z
 const suppressLogging = () => null;
 
 export default class Bump extends Command {
-  static description = 'Bumps MemberJunction dependency versions';
+  static description = 'Bumps MemberJunction dependency versions in package.json and pnpm-workspace.yaml overrides';
 
   static examples = [
     {
       command: '<%= config.bin %> <%= command.id %>',
-      description: "Bump all @memberjunction/* dependencies in the current directory's package.json to the CLI version",
+      description:
+        "Bump all @memberjunction/* dependencies in the current directory's package.json and pnpm-workspace.yaml overrides to the CLI version",
     },
     {
       command: '<%= config.bin %> <%= command.id %> -rdv',
-      description: 'Preview all recursive packages bumps without writing any changes.',
+      description: 'Preview all recursive package and pnpm-workspace.yaml override bumps without writing any changes.',
     },
     {
       command: '<%= config.bin %> <%= command.id %> -rqt v2.10.0 | xargs -n1 -I{} npm install --prefix {}',
@@ -45,7 +47,7 @@ export default class Bump extends Command {
     recursive: Flags.boolean({ char: 'r', description: 'Bump version in current directory and all subdirectories' }),
     tag: Flags.string({ char: 't', description: 'Version tag to bump target for bump (e.g. v2.10.0), defaults to the CLI version' }),
     quiet: Flags.boolean({ char: 'q', description: 'Only output paths for updated packages' }),
-    dry: Flags.boolean({ char: 'd', description: 'Dry run, do not write changes to package.json files' }),
+    dry: Flags.boolean({ char: 'd', description: 'Dry run, do not write changes to package.json or pnpm-workspace.yaml files' }),
   };
 
   async run(): Promise<void> {
@@ -60,22 +62,25 @@ export default class Bump extends Command {
       this.error(`Invalid tag argument: '${flags.tag}'; must be a valid semver version string (e.g. v2.10.0)`);
     }
 
-    const targetVersion = flags.tag && tagArgument.success ? tagArgument.data : this.config.pjson.version;
+    const targetVersion: string =
+      flags.tag && tagArgument.success && tagArgument.data ? tagArgument.data : this.config.pjson.version;
     normalLogger(`Bumping all @memberjunction/* dependencies to version ${targetVersion}`);
 
-    flags.recursive && normalLogger('Recursively updating all package.json files');
+    flags.recursive && normalLogger('Recursively updating all package.json and pnpm-workspace.yaml files');
 
-    // get list of package.json files to edit
+    // get list of package.json and pnpm-workspace.yaml files to edit
     const packageJsonFiles = fg.sync(`${flags.recursive ? '**/' : ''}package.json`, { ignore: ['node_modules/**'] });
+    const pnpmWorkspaceFiles = fg.sync(`${flags.recursive ? '**/' : ''}pnpm-workspace.yaml`, { ignore: ['node_modules/**'] });
     if (packageJsonFiles.length === 0) {
       this.error('No package.json files found');
     }
 
     if (flags.dry) {
-      normalLogger('Dry run, no changes will be made to package.json files');
+      normalLogger('Dry run, no changes will be made to package.json or pnpm-workspace.yaml files');
     }
 
     const skipped = [];
+    const emittedQuietDirs = new Set<string>();
     const mjRegx = /"@memberjunction\/([^"]+)":(\s*)"([~^]?)([^"]+)"/g;
     const banner = 'Bumping packages... ';
     const spinner = ora(banner);
@@ -91,7 +96,8 @@ export default class Bump extends Command {
           continue;
         }
 
-        verboseLogger(`\tBumping ${dirname(packageJson)}`);
+        const dir = dirname(packageJson);
+        verboseLogger(`\tBumping ${dir}`);
         spinner.text = `${banner} ${i + 1 - skipped.length}/${packageJsonFiles.length - skipped.length}`;
 
         const bumpedPackageJson = packageJsonContents.replaceAll(mjRegx, `"@memberjunction/$1":$2"$3${targetVersion}"`);
@@ -100,10 +106,41 @@ export default class Bump extends Command {
         }
 
         // In quiet mode, we only output the paths of the updated package.json files so they can be piped to another command
-        quietLogger(dirname(packageJson));
+        if (!emittedQuietDirs.has(dir)) {
+          emittedQuietDirs.add(dir);
+          quietLogger(dir);
+        }
       }
 
-      spinner.succeed(`Bumped ${packageJsonFiles.length - skipped.length}/${packageJsonFiles.length} packages`);
+      let updatedWorkspaceYamls = 0;
+      for (const relYaml of pnpmWorkspaceFiles) {
+        const yamlPath = `./${relYaml}`;
+        const yamlContents = readFileSync(yamlPath, 'utf-8');
+        const bumpResult = BumpPnpmWorkspaceOverrides(yamlContents, targetVersion, yamlPath);
+        for (const warning of bumpResult.Warnings) {
+          if (!flags.quiet) {
+            this.warn(warning);
+          }
+        }
+        if (!bumpResult.Changed) {
+          continue;
+        }
+
+        updatedWorkspaceYamls++;
+        verboseLogger(`\tBumping ${bumpResult.UpdatedCount} @memberjunction/* override(s) in ${yamlPath}`);
+        if (!flags.dry) {
+          writeFileSync(yamlPath, bumpResult.Content, 'utf-8');
+        }
+
+        const dir = dirname(yamlPath);
+        if (!emittedQuietDirs.has(dir)) {
+          emittedQuietDirs.add(dir);
+          quietLogger(dir);
+        }
+      }
+
+      const yamlSuffix = updatedWorkspaceYamls > 0 ? ` and ${updatedWorkspaceYamls} pnpm-workspace.yaml file(s)` : '';
+      spinner.succeed(`Bumped ${packageJsonFiles.length - skipped.length}/${packageJsonFiles.length} packages${yamlSuffix}`);
     } catch (error) {
       spinner.fail();
       this.error(error instanceof Error ? error : 'Command failed');

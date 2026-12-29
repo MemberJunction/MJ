@@ -215,7 +215,7 @@ Every domain also provides `mj <domain> usage` for progressive-disclosure discov
 | [`mj app`](#mj-app) | Install, upgrade, enable, disable, and remove MJ Open Apps | `slow` |
 | [`mj artifacts`](#mj-artifacts) | Maintenance operations over stored conversation artifacts | `moderate` |
 | [`mj baseline`](#mj-baseline) | Build, compare, and round-trip deterministic database baseline SQL scripts | `slow` |
-| [`mj bump`](#mj-bump) | Bump `@memberjunction/*` dependency versions across `package.json` files | `fast` |
+| [`mj bump`](#mj-bump) | Bump `@memberjunction/*` dependency versions across `package.json` and `pnpm-workspace.yaml` override pins | `fast` |
 | [`mj bundle`](#mj-bundle) | Create self-contained distribution zips for offline/air-gapped installs | `moderate` |
 | [`mj cache`](#mj-cache) | Inspect and clear the shared Redis server cache (`REDIS_URL`) | `fast` |
 | [`mj clean`](#mj-clean) | Reset a MemberJunction database to a pre-installation state | `fast` |
@@ -532,10 +532,12 @@ Related docs: [`packages/MJCLI/src/commands/baseline/PLAN.md`](src/commands/base
 
 ### mj bump
 
-Bump `@memberjunction/*` dependency versions in `package.json` files.
+Bump `@memberjunction/*` dependency versions in `package.json` files and exact `@memberjunction/*` override pins in `pnpm-workspace.yaml`.
+
+> If you edit MemberJunction versions in `package.json` manually instead of using `mj bump -r`, remember to also update any `@memberjunction/*` pins in `package.json` (`pnpm.overrides` / `overrides` / `resolutions`) or `pnpm-workspace.yaml` (`overrides:`) that were written by `mj app install` / `mj app upgrade`.
 
 ```bash
-# Bump current directory's package.json to the current CLI version
+# Bump current directory's package.json and pnpm-workspace.yaml overrides to the current CLI version
 mj bump
 
 # Dry-run recursively across subdirectories with verbose logging
@@ -549,7 +551,7 @@ mj bump -rqt v6.0.0 | xargs -n1 -I{} npm install --prefix {}
 |------|-------|-------------|
 | `--recursive` | `-r` | Bump versions in current directory and all subdirectories |
 | `--tag <ver>` | `-t` | Target version tag (defaults to the CLI's version) |
-| `--dry` | `-d` | Dry run without writing `package.json` changes |
+| `--dry` | `-d` | Dry run without writing `package.json` or `pnpm-workspace.yaml` changes |
 | `--quiet` | `-q` | Print only paths of updated packages |
 | `--verbose` | `-v` | Enable additional logging |
 
