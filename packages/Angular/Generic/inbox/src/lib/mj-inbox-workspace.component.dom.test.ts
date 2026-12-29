@@ -474,6 +474,7 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
             ChannelTypeID: 'ch-teams',
             ChannelDisplayName: 'Teams',
             ChannelDriverClass: 'TeamsDelegatedChat',
+            ChannelCategory: 'FirstParty',
             ChannelShape: 'Conversation',
             SourceChannelKind: 'Teams',
             Subject: 'ICF Teams Judging Sync',
