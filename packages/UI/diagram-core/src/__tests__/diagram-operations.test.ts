@@ -1618,3 +1618,397 @@ describe('Regression Coverage: Multi-Op Inverse Replay, ZIndex Store Parity, and
         assertExactUndo(doc, validMove);
     });
 });
+
+describe('Regression Coverage: Cycle 4 Repair Findings (F-1 through F-6)', () => {
+    it('F-1: rejects explicit and host-allocated IDs colliding with earlier bound TempIDs across nodes, groups, layers, and mixed-case UUIDs', () => {
+        const doc = baseDoc({ Annotations: [] });
+        const rev = ComputeDiagramRevision(doc);
+
+        // Exact repro: explicit Node.ID reusing earlier TempID 'A'
+        const nodeReuse = ApplyDiagramOperations(doc, [
+            { Type: 'add_node', TempID: 'A', Node: { Label: 'temp', Position: { X: 10, Y: 10 }, Size: { Width: 120, Height: 60 } } },
+            { Type: 'add_node', Node: { ID: 'A', Label: 'explicit', Position: { X: 200, Y: 10 }, Size: { Width: 120, Height: 60 } } },
+            { Type: 'delete_node', NodeID: 'A' },
+        ]);
+        expect(nodeReuse).toMatchObject({ Success: false, Code: 'duplicate-id', FailedIndex: 1, Revision: rev });
+
+        // Explicit Group.ID reusing earlier TempID
+        const groupReuse = ApplyDiagramOperations(doc, [
+            { Type: 'add_node', TempID: 'G-alias', Node: { Label: 'temp', Position: { X: 10, Y: 10 }, Size: { Width: 120, Height: 60 } } },
+            { Type: 'add_group', Group: { ID: 'G-alias', Label: 'explicit', Position: { X: 20, Y: 20 }, Size: { Width: 200, Height: 140 } } },
+        ]);
+        expect(groupReuse).toMatchObject({ Success: false, Code: 'duplicate-id', FailedIndex: 1, Revision: rev });
+
+        // Explicit Layer.ID reusing earlier node/group TempID
+        const layerReuse = ApplyDiagramOperations(doc, [
+            { Type: 'add_group', TempID: 'L-alias', Group: { Label: 'temp', Position: { X: 20, Y: 20 }, Size: { Width: 200, Height: 140 } } },
+            { Type: 'upsert_layer', Layer: { ID: 'L-alias', PageID: 'p1', Name: 'Explicit', Order: 9, Visible: true, Locked: false } },
+        ]);
+        expect(layerReuse).toMatchObject({ Success: false, Code: 'duplicate-id', FailedIndex: 1, Revision: rev });
+
+        // Updating a layer created earlier in the same batch via its own TempID still succeeds
+        const updateTempLayer = expectSuccess(
+            ApplyDiagramOperations(doc, [
+                { Type: 'upsert_layer', TempID: '$L', Layer: { PageID: 'p1', Name: 'Created', Order: 9, Visible: true, Locked: false } },
+                { Type: 'upsert_layer', Layer: { ID: '$L', PageID: 'p1', Name: 'Updated', Order: 10, Visible: true, Locked: false } },
+            ]),
+        );
+        expect(updateTempLayer.Document.Layers?.find((l) => l.ID === updateTempLayer.AllocatedIDs.$L)?.Name).toBe('Updated');
+        assertExactUndo(doc, updateTempLayer);
+
+        // AllocateID returning an earlier bound TempID is rejected, while returning the current op's own TempID is exempt
+        let call = 0;
+        const allocCollision = ApplyDiagramOperations(
+            doc,
+            [
+                { Type: 'add_node', TempID: 'A', Node: { Label: 'first', Position: { X: 10, Y: 10 }, Size: { Width: 120, Height: 60 } } },
+                { Type: 'add_group', Group: { Label: 'second', Position: { X: 20, Y: 20 }, Size: { Width: 200, Height: 140 } } },
+            ],
+            { AllocateID: () => (++call === 1 ? 'node-real-1' : 'A') },
+        );
+        expect(allocCollision).toMatchObject({ Success: false, Code: 'duplicate-id', FailedIndex: 1, Revision: rev });
+
+        const allocSelfTemp = expectSuccess(
+            ApplyDiagramOperations(
+                doc,
+                [{ Type: 'add_node', TempID: 'self-id', Node: { Label: 'self', Position: { X: 10, Y: 10 }, Size: { Width: 120, Height: 60 } } }],
+                { AllocateID: (_prefix, tempID) => tempID ?? 'fallback' },
+            ),
+        );
+        expect(allocSelfTemp.AllocatedIDs['self-id']).toBe('self-id');
+        assertExactUndo(doc, allocSelfTemp);
+
+        // Mixed-case UUID alias across node, group, and layer IDs (both explicit and AllocateID)
+        const uuidUpper = 'ABCDEF01-2345-4678-9ABC-DEF012345678';
+        const uuidLower = uuidUpper.toLowerCase();
+        for (const conflictingOp of [
+            { Type: 'add_node' as const, Node: { ID: uuidLower, Label: 'dup-n', Position: { X: 50, Y: 50 }, Size: { Width: 120, Height: 60 } } },
+            { Type: 'add_group' as const, Group: { ID: uuidLower, Label: 'dup-g', Position: { X: 50, Y: 50 }, Size: { Width: 200, Height: 140 } } },
+            { Type: 'upsert_layer' as const, Layer: { ID: uuidLower, PageID: 'p1', Name: 'dup-l', Order: 9, Visible: true, Locked: false } },
+        ]) {
+            const mixedRes = ApplyDiagramOperations(doc, [
+                { Type: 'add_node', TempID: uuidUpper, Node: { Label: 'temp-u', Position: { X: 10, Y: 10 }, Size: { Width: 120, Height: 60 } } },
+                conflictingOp,
+            ]);
+            expect(mixedRes).toMatchObject({ Success: false, Code: 'duplicate-id', FailedIndex: 1, Revision: rev });
+        }
+
+        let allocIdx = 0;
+        const allocMixedLayer = ApplyDiagramOperations(
+            doc,
+            [
+                { Type: 'add_node', TempID: uuidUpper, Node: { Label: 'temp-u', Position: { X: 10, Y: 10 }, Size: { Width: 120, Height: 60 } } },
+                { Type: 'upsert_layer', Layer: { PageID: 'p1', Name: 'alloc-l', Order: 9, Visible: true, Locked: false } },
+            ],
+            { AllocateID: () => (++allocIdx === 1 ? 'node-real-uuid' : uuidLower) },
+        );
+        expect(allocMixedLayer).toMatchObject({ Success: false, Code: 'duplicate-id', FailedIndex: 1, Revision: rev });
+    });
+
+    it('F-2: attributes field-shape errors to the culprit op index and returns FailedIndex -1 with ElementID for unattributed whole-graph errors', () => {
+        const doc = baseDoc();
+        const rev = ComputeDiagramRevision(doc);
+
+        // Exact repro: op 0 sets invalid AccentColor 'url(x)', ops 1 and 2 are valid -> FailedIndex MUST be 0
+        const badColor = ApplyDiagramOperations(doc, [
+            { Type: 'update_node', NodeID: 'n1', Changes: { AccentColor: 'url(x)' } },
+            { Type: 'update_node', NodeID: 'n2', Changes: { Label: 'Valid 1' } },
+            { Type: 'update_document', Changes: { Title: 'Valid 2' } },
+        ]);
+        expect(badColor).toMatchObject({ Success: false, Code: 'validation-failed', FailedIndex: 0, Revision: rev });
+        expect(badColor.Success ? '' : badColor.Message).toContain('n1');
+        expect(badColor.Success ? '' : badColor.Message).toMatch(/invalid color/i);
+
+        // Invalid payloads in op 0 across element/document operations all fail at FailedIndex 0
+        const badOp0Cases: DiagramOperation[] = [
+            { Type: 'update_node', NodeID: 'n1', Changes: { Size: { Width: -10, Height: 80 } } },
+            { Type: 'update_node', NodeID: 'n1', Changes: { Ports: [{ ID: 'dup', Direction: 'input', Side: 'left' }, { ID: 'dup', Direction: 'output', Side: 'right' }] } },
+            { Type: 'add_node', Node: { Label: 'BadPorts', Position: { X: 0, Y: 0 }, Size: { Width: 100, Height: 60 }, Ports: null as unknown as DiagramNode['Ports'] } },
+            { Type: 'update_edge', EdgeID: 'e1', Changes: { StrokeWidth: 0 } },
+            { Type: 'update_group', GroupID: 'g1', Changes: { AccentColor: 'javascript:alert(1)' } },
+            { Type: 'update_annotation', AnnotationID: 'a1', Changes: { Anchor: { Kind: 'bogus', PageID: 'p1', ElementID: 'n1' } as unknown as DiagramAnnotation['Anchor'] } },
+            { Type: 'upsert_card', NodeID: 'n1', Card: { Kind: 'SavedQuery', QueryID: 'q1', Display: 'kpi', Parameters: { sql: 'SELECT * FROM Users' } } },
+            { Type: 'update_page', PageID: 'p1', Changes: { BackgroundToken: 'url(evil)' } },
+            { Type: 'upsert_layer', Layer: { ID: 'l1', PageID: 'p1', Name: 'Primary', Order: Number.NaN, Visible: true, Locked: false } },
+            { Type: 'apply_brand_kit', Theme: { Appearance: 'dark', Tokens: { Accent: 'url(evil)' } } },
+            { Type: 'update_document', Changes: { GridSize: -4 } },
+        ];
+        for (const badOp of badOp0Cases) {
+            const res = ApplyDiagramOperations(doc, [
+                badOp,
+                { Type: 'update_node', NodeID: 'n2', Changes: { Label: 'Valid Op 1' } },
+            ]);
+            expect(res).toMatchObject({ Success: false, Code: 'validation-failed', FailedIndex: 0, Revision: rev });
+        }
+
+        // Whole-graph error where transient state was allowed mid-batch -> FailedIndex: -1 and ElementID in Message
+        const crossPageWholeGraph = ApplyDiagramOperations(doc, [
+            { Type: 'update_node', NodeID: 'n1', Changes: { PageID: 'p2', LayerID: 'l2' } },
+            { Type: 'update_node', NodeID: 'n2', Changes: { Label: 'Valid Op 1' } },
+        ]);
+        expect(crossPageWholeGraph).toMatchObject({ Success: false, Code: 'validation-failed', FailedIndex: -1, Revision: rev });
+        expect(crossPageWholeGraph.Success ? '' : crossPageWholeGraph.Message).toContain('e1');
+
+        const cardDoc = expectSuccess(
+            ApplyDiagramOperation(doc, {
+                Type: 'add_node',
+                Node: {
+                    ID: 'card-node', Kind: 'card', Label: 'Card', Position: { X: 0, Y: 0 }, Size: { Width: 160, Height: 80 },
+                    Card: { Kind: 'Artifact', ArtifactID: 'art-1', Display: 'preview' },
+                },
+            }),
+        ).Document;
+        const missingCardWholeGraph = ApplyDiagramOperations(cardDoc, [
+            { Type: 'remove_card', NodeID: 'card-node' },
+            { Type: 'update_node', NodeID: 'n1', Changes: { Label: 'Valid Op 1' } },
+        ]);
+        expect(missingCardWholeGraph).toMatchObject({ Success: false, Code: 'validation-failed', FailedIndex: -1 });
+        expect(missingCardWholeGraph.Success ? '' : missingCardWholeGraph.Message).toContain('card-node');
+    });
+
+    it('F-3: rejects unknown Mode, Direction, Alignment, and Axis enum values with invalid-operation before staging changes', () => {
+        const doc = baseDoc({
+            Nodes: [
+                makeNode('n1', { GroupID: 'g1', Position: { X: 100, Y: 100 } }),
+                makeNode('n2', { Position: { X: 250, Y: 140 } }),
+                makeNode('n3', { Position: { X: 400, Y: 180 } }),
+            ],
+            Edges: [makeEdge('e1', 'n1', 'n2')],
+        });
+        const snapshot = CloneDiagramValue(doc);
+        const rev = ComputeDiagramRevision(doc);
+
+        const badMode = ApplyDiagramOperation(doc, {
+            Type: 'delete_group',
+            GroupID: 'g1',
+            Mode: 'cascade' as unknown as 'ungroup',
+        });
+        expect(badMode).toMatchObject({ Success: false, Code: 'invalid-operation', FailedIndex: 0, Revision: rev });
+
+        const badDirection = ApplyDiagramOperation(doc, {
+            Type: 'auto_layout',
+            PageID: 'p1',
+            Direction: 'RL' as unknown as 'LR',
+        });
+        expect(badDirection).toMatchObject({ Success: false, Code: 'invalid-operation', FailedIndex: 0, Revision: rev });
+
+        const badAlignment = ApplyDiagramOperation(doc, {
+            Type: 'align_nodes',
+            NodeIDs: ['n1', 'n2', 'n3'],
+            Alignment: 'middle' as unknown as 'center-y',
+        });
+        expect(badAlignment).toMatchObject({ Success: false, Code: 'invalid-operation', FailedIndex: 0, Revision: rev });
+
+        const badAxis = ApplyDiagramOperation(doc, {
+            Type: 'distribute_nodes',
+            NodeIDs: ['n1', 'n2', 'n3'],
+            Axis: 'zzz' as unknown as 'horizontal',
+        });
+        expect(badAxis).toMatchObject({ Success: false, Code: 'invalid-operation', FailedIndex: 0, Revision: rev });
+
+        // Fails cleanly at exact index inside a multi-op batch and rolls back earlier op
+        const batchRollback = ApplyDiagramOperations(doc, [
+            { Type: 'update_node', NodeID: 'n1', Changes: { Label: 'Should Roll Back' } },
+            { Type: 'delete_group', GroupID: 'g1', Mode: 'cascade' as unknown as 'ungroup' },
+        ]);
+        expect(batchRollback).toMatchObject({ Success: false, Code: 'invalid-operation', FailedIndex: 1, Revision: rev });
+        expect(doc).toEqual(snapshot);
+    });
+
+    it('F-4: MaterializeDiagram rebinds stale Anchor.PageID when target shares the annotation page and detaches only missing or cross-page targets', () => {
+        // Case 1: note and node n1 both on p1, Anchor.PageID stale ('p2') -> rebind to 'p1' with 'rebound-placement'
+        const stalePageDoc = baseDoc({
+            Annotations: [
+                makeNote('a-stale', {
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Anchor: { Kind: 'node', PageID: 'p2', ElementID: 'n1' },
+                }),
+                makeNote('a-cross-page', {
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Anchor: { Kind: 'node', PageID: 'p2', ElementID: 'n-p2' },
+                }),
+                makeNote('a-missing', {
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Anchor: { Kind: 'node', PageID: 'p1', ElementID: 'n-absent' },
+                }),
+            ],
+        });
+        const res1 = MaterializeDiagram(stalePageDoc);
+        expect(res1.Repaired).toBe(true);
+        expect(ValidateDiagramDocument(res1.Document)).toEqual([]);
+        expect(res1.Document.Annotations?.find((a) => a.ID === 'a-stale')?.Anchor).toEqual({
+            Kind: 'node',
+            PageID: 'p1',
+            ElementID: 'n1',
+        });
+        expect(res1.Document.Annotations?.find((a) => a.ID === 'a-cross-page')?.Anchor).toBeUndefined();
+        expect(res1.Document.Annotations?.find((a) => a.ID === 'a-missing')?.Anchor).toBeUndefined();
+        expect(res1.Diagnostics).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({ Code: 'rebound-placement', ElementID: 'a-stale', TargetID: 'p2' }),
+                expect.objectContaining({ Code: 'detached-missing-anchor', ElementID: 'a-cross-page', TargetID: 'n-p2' }),
+                expect.objectContaining({ Code: 'detached-missing-anchor', ElementID: 'a-missing', TargetID: 'n-absent' }),
+            ]),
+        );
+        expect(res1.Diagnostics.some((d) => d.Code === 'detached-missing-anchor' && d.ElementID === 'a-stale')).toBe(false);
+
+        const res1Again = MaterializeDiagram(res1.Document);
+        expect(res1Again.Repaired).toBe(false);
+        expect(res1Again.Diagnostics).toEqual([]);
+        expect(res1Again.Document).toEqual(res1.Document);
+
+        // Case 2: note and target node both rebound from deleted page 'p-gone' onto fallback page 'p1'
+        const reboundPairDoc = baseDoc({
+            Nodes: [
+                makeNode('n1', { PageID: 'p1', LayerID: 'l1' }),
+                makeNode('n-rebound', { PageID: 'p-gone', LayerID: 'l-gone' }),
+            ],
+            Edges: [],
+            Groups: [],
+            Annotations: [
+                makeNote('a-rebound', {
+                    PageID: 'p-gone',
+                    LayerID: 'l-gone',
+                    Anchor: { Kind: 'node', PageID: 'p-gone', ElementID: 'n-rebound' },
+                }),
+            ],
+        });
+        const res2 = MaterializeDiagram(reboundPairDoc);
+        expect(res2.Repaired).toBe(true);
+        expect(ValidateDiagramDocument(res2.Document)).toEqual([]);
+        expect(res2.Document.Nodes.find((n) => n.ID === 'n-rebound')?.PageID).toBe('p1');
+        expect(res2.Document.Annotations?.find((a) => a.ID === 'a-rebound')).toMatchObject({
+            PageID: 'p1',
+            Anchor: { Kind: 'node', PageID: 'p1', ElementID: 'n-rebound' },
+        });
+        expect(res2.Diagnostics.some((d) => d.Code === 'detached-missing-anchor')).toBe(false);
+        expect(res2.Diagnostics.filter((d) => d.Code === 'rebound-placement' && d.ElementID === 'a-rebound').length).toBeGreaterThanOrEqual(2);
+
+        const res2Again = MaterializeDiagram(res2.Document);
+        expect(res2Again.Repaired).toBe(false);
+        expect(res2Again.Diagnostics).toEqual([]);
+        expect(res2Again.Document).toEqual(res2.Document);
+    });
+
+    it('F-5: layer-scoped and locked-connector auto_layout ranks nodes using cross-layer page edges while leaving non-editable edges untouched', () => {
+        const makeLayeredFlow = (lcLocked: boolean): DiagramDocument => ({
+            SchemaVersion: 2,
+            ID: 'layered-flow',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: 'p1', Name: 'Main', Order: 0 }],
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'Nodes', Order: 0, Visible: true, Locked: false },
+                { ID: 'lc', PageID: 'p1', Name: 'Connectors', Order: 1, Visible: true, Locked: lcLocked },
+            ],
+            Nodes: [
+                makeNode('n1', { PageID: 'p1', LayerID: 'l1', Position: { X: 10, Y: 10 }, Size: { Width: 100, Height: 60 }, Ports: [] }),
+                makeNode('n2', { PageID: 'p1', LayerID: 'l1', Position: { X: 10, Y: 10 }, Size: { Width: 100, Height: 60 }, Ports: [] }),
+                makeNode('n3', { PageID: 'p1', LayerID: 'l1', Position: { X: 10, Y: 10 }, Size: { Width: 100, Height: 60 }, Ports: [] }),
+            ],
+            Edges: [
+                makeEdge('e1', 'n1', 'n2', { PageID: 'p1', LayerID: 'lc', SourceSide: 'bottom', TargetSide: 'top' }),
+                makeEdge('e2', 'n2', 'n3', { PageID: 'p1', LayerID: 'lc', SourceSide: 'bottom', TargetSide: 'top' }),
+            ],
+            Groups: [],
+        });
+
+        const bothEditable = AutoLayoutDiagramDocument(makeLayeredFlow(false), { Direction: 'horizontal' });
+        const expectedXs = ['n1', 'n2', 'n3'].map((id) => bothEditable.Nodes.find((n) => n.ID === id)!.Position.X);
+        expect(expectedXs[0]!).toBeLessThan(expectedXs[1]!);
+        expect(expectedXs[1]!).toBeLessThan(expectedXs[2]!);
+
+        // Case 1: connector layer lc is locked
+        const lockedDoc = makeLayeredFlow(true);
+        const directLocked = AutoLayoutDiagramDocument(lockedDoc, { Direction: 'horizontal' });
+        expect(['n1', 'n2', 'n3'].map((id) => directLocked.Nodes.find((n) => n.ID === id)!.Position.X)).toEqual(expectedXs);
+        expect(directLocked.Edges.find((e) => e.ID === 'e1')).toMatchObject({ SourceSide: 'bottom', TargetSide: 'top' });
+
+        const opLocked = expectSuccess(ApplyDiagramOperation(lockedDoc, { Type: 'auto_layout', PageID: 'p1', Direction: 'LR' }));
+        expect(['n1', 'n2', 'n3'].map((id) => opLocked.Document.Nodes.find((n) => n.ID === id)!.Position.X)).toEqual(expectedXs);
+        expect(opLocked.Document.Edges.find((e) => e.ID === 'e1')).toMatchObject({ SourceSide: 'bottom', TargetSide: 'top' });
+        assertExactUndo(lockedDoc, opLocked);
+
+        // Case 2: connector layer lc is unlocked, layout scoped to LayerID: 'l1'
+        const scopedDoc = makeLayeredFlow(false);
+        const directScoped = AutoLayoutDiagramDocument(scopedDoc, { LayerID: 'l1', Direction: 'horizontal' });
+        expect(['n1', 'n2', 'n3'].map((id) => directScoped.Nodes.find((n) => n.ID === id)!.Position.X)).toEqual(expectedXs);
+        expect(directScoped.Edges.find((e) => e.ID === 'e1')).toMatchObject({ SourceSide: 'bottom', TargetSide: 'top' });
+
+        const opScoped = expectSuccess(ApplyDiagramOperation(scopedDoc, { Type: 'auto_layout', LayerID: 'l1', Direction: 'LR' }));
+        expect(['n1', 'n2', 'n3'].map((id) => opScoped.Document.Nodes.find((n) => n.ID === id)!.Position.X)).toEqual(expectedXs);
+        expect(opScoped.Document.Edges.find((e) => e.ID === 'e1')).toMatchObject({ SourceSide: 'bottom', TargetSide: 'top' });
+        assertExactUndo(scopedDoc, opScoped);
+    });
+
+    it('F-6: maintains 128-bit Math.imul canonical revision invariants and commits/undoes a 250-node 400-edge UUID edit cleanly', () => {
+        const uuid = (n: number): string =>
+            `${n.toString(16).padStart(8, '0')}-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+        const p1 = uuid(1);
+        const l1 = uuid(2);
+        const nodes = Array.from({ length: 250 }, (_, i) => {
+            const id = uuid(100 + i);
+            return makeNode(id, {
+                PageID: p1,
+                LayerID: l1,
+                Position: { X: (i % 20) * 260, Y: Math.floor(i / 20) * 140 },
+            });
+        });
+        const edges = Array.from({ length: 400 }, (_, i) =>
+            makeEdge(uuid(1000 + i), nodes[i % 250]!.ID, nodes[(i * 7 + 1) % 250]!.ID, {
+                PageID: p1,
+                LayerID: l1,
+                SourcePortID: `${nodes[i % 250]!.ID}-out`,
+                TargetPortID: `${nodes[(i * 7 + 1) % 250]!.ID}-in`,
+            }),
+        );
+        const largeDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: uuid(0),
+            Title: 'Scale 250/400',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: p1, Name: 'Page 1', Order: 0 }],
+            Layers: [{ ID: l1, PageID: p1, Name: 'Layer 1', Order: 0, Visible: true, Locked: false }],
+            Nodes: nodes,
+            Edges: edges,
+            Groups: [],
+        };
+
+        const rev = ComputeDiagramRevision(largeDoc);
+        expect(rev).toMatch(/^dg-rev-[0-9a-f]{32}$/);
+        // Equivalent representations (-0 vs 0, empty Annotations vs undefined, reversed arrays) yield identical revisions
+        const equivDoc: DiagramDocument = {
+            ...largeDoc,
+            Annotations: [],
+            Nodes: [...largeDoc.Nodes].reverse().map((n, i) => (i === 0 ? { ...n, Position: { X: -0, Y: n.Position.Y } } : n)),
+        };
+        const zeroDoc: DiagramDocument = {
+            ...largeDoc,
+            Nodes: largeDoc.Nodes.map((n, i) => (i === largeDoc.Nodes.length - 1 ? { ...n, Position: { X: 0, Y: n.Position.Y } } : n)),
+        };
+        expect(ComputeDiagramRevision(equivDoc)).toBe(ComputeDiagramRevision(zeroDoc));
+
+        const candidate = expectSuccess(
+            ComputeDiagramOperationCandidate(largeDoc, [{ Type: 'update_node', NodeID: nodes[0]!.ID, Changes: { Label: 'Renamed 0' } }]),
+        );
+        expect(candidate.ChangedIDs).toEqual([nodes[0]!.ID]);
+        expect(candidate.Revision).not.toBe(candidate.BaseRevision);
+
+        const committed = expectSuccess(CommitDiagramOperationCandidate(largeDoc, candidate));
+        expect(committed.Document.Nodes.find((n) => n.ID === nodes[0]!.ID)?.Label).toBe('Renamed 0');
+        assertExactUndo(largeDoc, candidate);
+
+        // Fast-path commit still rejects tighter MaxTokens and in-place tampering of candidate.Document
+        expect(() => CommitDiagramOperationCandidate(largeDoc, candidate, { MaxTokens: 5 })).toThrow(/limit/i);
+        candidate.Document.Title = 'Mutated In Place';
+        expect(CommitDiagramOperationCandidate(largeDoc, candidate)).toMatchObject({
+            Success: false,
+            Code: 'validation-failed',
+            FailedIndex: -1,
+        });
+    });
+});

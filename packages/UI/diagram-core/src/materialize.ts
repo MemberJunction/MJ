@@ -340,17 +340,23 @@ function repairAnnotations(
         }
         if (!a.Anchor || !isRecord(a.Anchor)) continue;
         if (a.Anchor.Kind === 'canvas') {
+            if (typeof a.Anchor.PageID !== 'string') continue;
             if (!DiagramIdsEqual(a.Anchor.PageID, a.PageID)) {
                 const old = a.Anchor.PageID;
                 delete a.Anchor;
                 warn(ctx.diagnostics, 'detached-missing-anchor', `Detached cross-page canvas anchor`, a.ID, old);
             }
         } else if (a.Anchor.Kind === 'node' || a.Anchor.Kind === 'edge' || a.Anchor.Kind === 'group' || a.Anchor.Kind === 'annotation') {
+            if (typeof a.Anchor.ElementID !== 'string' || typeof a.Anchor.PageID !== 'string') continue;
             const t = targets[a.Anchor.Kind].Get(a.Anchor.ElementID);
-            if (!t || !DiagramIdsEqual(t.PageID, a.PageID) || !DiagramIdsEqual(a.Anchor.PageID, a.PageID)) {
+            if (!t || !DiagramIdsEqual(t.PageID, a.PageID)) {
                 const old = a.Anchor.ElementID;
                 delete a.Anchor;
                 warn(ctx.diagnostics, 'detached-missing-anchor', `Detached missing anchor "${old}"`, a.ID, old);
+            } else if (!DiagramIdsEqual(a.Anchor.PageID, a.PageID)) {
+                const oldPage = a.Anchor.PageID;
+                a.Anchor.PageID = a.PageID!;
+                warn(ctx.diagnostics, 'rebound-placement', `Rebound anchor on "${a.ID}" to page "${a.PageID}"`, a.ID, oldPage);
             }
         }
     }

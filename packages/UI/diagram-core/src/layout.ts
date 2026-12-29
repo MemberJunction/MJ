@@ -623,12 +623,12 @@ function autoLayoutPagedDocument(doc: DiagramDocument, options?: DiagramHierarch
             {
                 ID: doc.ID, SchemaVersion: doc.SchemaVersion, Direction: direction, Nodes: subNodes,
                 Groups: doc.Groups.filter((g) => DiagramIdsEqual(g.PageID, page.ID) && editable.Has(g.LayerID)),
-                Edges: doc.Edges.filter((e) => DiagramIdsEqual(e.PageID, page.ID) && editable.Has(e.LayerID)),
+                Edges: doc.Edges.filter((e) => DiagramIdsEqual(e.PageID, page.ID)),
             },
             { ...options, Direction: direction, PageID: undefined, LayerID: undefined },
         );
         for (const n of laid.Nodes) if (editable.Has(n.LayerID)) laidNodes.Set(n.ID, n);
-        for (const e of laid.Edges) laidEdges.Set(e.ID, e);
+        for (const e of laid.Edges) if (editable.Has(e.LayerID)) laidEdges.Set(e.ID, e);
         for (const g of laid.Groups) laidGroups.Set(g.ID, g);
     }
     const cloned = CloneDiagramValue(doc);
