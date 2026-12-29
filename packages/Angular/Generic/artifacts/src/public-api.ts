@@ -137,3 +137,5 @@ export {
 
 
 export * from './lib/components/slides/slide-miniature.component';
+export * from './lib/components/plugins/diagram-artifact-viewer.component';
+export * from './lib/utils/editable-diagram-library.util';

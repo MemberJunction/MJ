@@ -144,21 +144,35 @@ const LIVE_HOST_SCHEMES: ReadonlySet<string> = new Set(['https', 'wss']);
 /** An `apiKey`: visible ASCII only (it travels in a header), at most 1,024 characters. Google's keys are 39. */
 const API_KEY_PATTERN = /^[\x21-\x7E]{1,1024}$/;
 
+/** JSON primitive/number literals that must never be mistaken for a bare API key. */
+const JSON_LITERAL_KEYWORDS: ReadonlySet<string> = new Set(['null', 'true', 'false']);
+const JSON_NUMBER_PATTERN = /^-?\d+(?:\.\d+)?$/;
+
 /**
- * Reads a Vertex AI key. A Google Cloud API key (`apiKey`) takes no other credential beside it; with no project it names
- * no location either (Google's global route), and with one the location defaults to `us-central1` (the regional route).
- * Otherwise a `serviceAccountJson` string is merged in (its fields win, except the top-level project and location);
- * `project_id` wins over `project`; the location defaults to `us-central1`. The Gemini Live fields (`liveHost`,
- * `liveApiVersion`) are checked and normalized; blank ones, and a blank `apiKey`, are dropped.
+ * Reads a Vertex AI key. Accepts either a JSON object string (see {@link VertexAICredentials}) or
+ * a bare Google Cloud API key string (such as an unwrapped `MJ: Credentials` `API Key` value, which
+ * runs on Google's global route with no project or location). A Google Cloud API key (`apiKey`)
+ * takes no other credential beside it; with no project it names no location either (Google's global
+ * route), and with one the location defaults to `us-central1` (the regional route). Otherwise a
+ * `serviceAccountJson` string is merged in (its fields win, except the top-level project and
+ * location); `project_id` wins over `project`; the location defaults to `us-central1`. The Gemini
+ * Live fields (`liveHost`, `liveApiVersion`) are checked and normalized; blank ones, and a blank
+ * `apiKey`, are dropped.
  *
- * @param credentialsJson The key, a JSON string in one of the shapes (see {@link VertexAICredentials}).
+ * @param credentialsJson The key: a JSON string in one of the shapes (see {@link VertexAICredentials}),
+ *   or a bare Google Cloud API key string.
  * @returns The credentials with `project` and `location` set (an empty project and no location for an API key on
  *   Google's global route).
- * @throws {VertexCredentialsError} When the key or its `serviceAccountJson` is not JSON, it names no project (an API key
- *   may leave out both the project and the location, not the project alone), its `liveHost`, `liveApiVersion` or
- *   `apiKey` is not one, or an `apiKey` stands beside another credential (no message quotes any of these values).
+ * @throws {VertexCredentialsError} When the key or its `serviceAccountJson` is not valid JSON (and not a bare API
+ *   key), it names no project (an API key may leave out both the project and the location, not the project alone),
+ *   its `liveHost`, `liveApiVersion` or `apiKey` is not one, or an `apiKey` stands beside another credential
+ *   (no message quotes any of these values).
  */
 export function ParseVertexAICredentials(credentialsJson: string): VertexAICredentials {
+  const trimmed = typeof credentialsJson === 'string' ? credentialsJson.trim() : '';
+  if (isBareApiKey(trimmed)) {
+    return { project: '', apiKey: trimmed };
+  }
   let credentials = parseKeyJson(credentialsJson);
   const apiKey = readApiKey(credentials.apiKey);
   if (apiKey !== undefined) {
@@ -350,29 +364,51 @@ export function AssertVertexKeyFileAllowed(credentials: VertexAICredentials, sou
   }
 }
 
-/** The key as JSON. */
-function parseKeyJson(credentialsJson: string): VertexAICredentials {
-  try {
-    return JSON.parse(credentialsJson) as VertexAICredentials;
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Unknown error';
-    throw new VertexCredentialsError('invalid-json', `Invalid Vertex AI credentials JSON: ${message}`);
+/**
+ * True when `trimmed` is a bare single-token API key rather than JSON syntax or a JSON primitive
+ * literal (`{...}`, `[...]`, `"..."`, `null`, `true`, `false`, numbers).
+ */
+function isBareApiKey(trimmed: string): boolean {
+  if (!trimmed || trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('"')) {
+    return false;
   }
+  if (JSON_LITERAL_KEYWORDS.has(trimmed) || JSON_NUMBER_PATTERN.test(trimmed)) {
+    return false;
+  }
+  return API_KEY_PATTERN.test(trimmed);
+}
+
+/** The key as a JSON object. Never interpolates V8's SyntaxError text so malformed keys never leak secret prefixes. */
+function parseKeyJson(credentialsJson: string): VertexAICredentials {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(credentialsJson);
+  } catch {
+    throw new VertexCredentialsError('invalid-json', 'Invalid Vertex AI credentials JSON');
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new VertexCredentialsError('invalid-json', 'Invalid Vertex AI credentials JSON');
+  }
+  return parsed as VertexAICredentials;
 }
 
 /** The key with its `serviceAccountJson` merged in: the service account's fields win, except the project and location. */
 function mergeServiceAccountJson(credentials: VertexAICredentials, serviceAccountJson: string): VertexAICredentials {
+  let parsed: unknown;
   try {
-    const serviceAccount = JSON.parse(serviceAccountJson) as Partial<VertexAICredentials>;
-    return {
-      ...credentials,
-      ...serviceAccount,
-      // Keep the top-level project and location when they exist.
-      project: credentials.project || serviceAccount.project_id || '',
-      location: credentials.location,
-    };
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Unknown error';
-    throw new VertexCredentialsError('invalid-service-account-json', `Invalid serviceAccountJson: ${message}`);
+    parsed = JSON.parse(serviceAccountJson);
+  } catch {
+    throw new VertexCredentialsError('invalid-service-account-json', 'Invalid serviceAccountJson');
   }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new VertexCredentialsError('invalid-service-account-json', 'Invalid serviceAccountJson');
+  }
+  const serviceAccount = parsed as Partial<VertexAICredentials>;
+  return {
+    ...credentials,
+    ...serviceAccount,
+    // Keep the top-level project and location when they exist.
+    project: credentials.project || serviceAccount.project_id || '',
+    location: credentials.location,
+  };
 }

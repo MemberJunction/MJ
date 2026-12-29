@@ -783,6 +783,49 @@
     flex-shrink: 0;
   }
 
+  .mj-inbox-thread-attachment-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 5px;
+    border-radius: var(--mj-inbox-radius-sm);
+    background: var(--mj-inbox-bg-subtle);
+    border: 1px solid var(--mj-inbox-border-hairline);
+    color: var(--mj-inbox-text-secondary);
+    font-size: 10.5px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.25;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .mj-inbox-thread-attachment-badge i {
+    font-size: 9.5px;
+    color: var(--mj-inbox-text-muted);
+  }
+
+  .mj-inbox-thread-row[aria-selected='true'] .mj-inbox-thread-attachment-badge {
+    background: var(--mj-inbox-accent-soft);
+    border-color: var(--mj-inbox-accent-border);
+    color: var(--mj-inbox-accent);
+  }
+
+  .mj-inbox-thread-row[aria-selected='true'] .mj-inbox-thread-attachment-badge i {
+    color: var(--mj-inbox-accent);
+  }
+
+  .mj-inbox-attachments-filter-btn {
+    padding: 3px 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .mj-inbox-attachments-filter-btn i {
+    font-size: 11px;
+  }
+
   .mj-inbox-thread-subject {
     font-size: 12.5px;
     font-weight: 500;

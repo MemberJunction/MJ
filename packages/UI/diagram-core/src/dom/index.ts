@@ -12,3 +12,4 @@ export * from './minimap-renderer.js';
 export * from './toolbar-palette-renderer.js';
 export * from './interaction-manager.js';
 export * from './diagram-canvas-controller.js';
+export * from './png-export.js';

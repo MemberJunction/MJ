@@ -37,6 +37,7 @@
     "@memberjunction/ai-engine-base": "6.3.0-edge.7",
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
+    "@memberjunction/diagram-core": "6.3.0-edge.7",
     "@memberjunction/display-core": "6.3.0-edge.7",
     "@memberjunction/feature-pipelines": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",

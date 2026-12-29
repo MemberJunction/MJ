@@ -206,13 +206,13 @@ export class InboxDashboardResourceComponent
     this.navigationService.SetAgentClientTools(this, [
       {
         Name: 'SwitchInboxView',
-        Description: 'Switch the active Inbox view (inbox, needsReply, starred, snoozed, archive, sent).',
+        Description: 'Switch the active Inbox view (inbox, needsReply, starred, snoozed, archive, sent, attachments).',
         ParameterSchema: {
           type: 'object',
           properties: {
             view: {
               type: 'string',
-              enum: ['inbox', 'needsReply', 'starred', 'snoozed', 'archive', 'sent'],
+              enum: ['inbox', 'needsReply', 'starred', 'snoozed', 'archive', 'sent', 'attachments'],
             },
           },
           required: ['view'],

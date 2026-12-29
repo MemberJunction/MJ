@@ -65,3 +65,5 @@ export * from './media/media-validator.js';
 export * from './media/media-anchors.js';
 export * from './media/brand-kit-policy.js';
 export * from './media/tts-catalog.js';
+export * from './diagram/diagram-crdt-codec.js';
+export * from './diagram/diagram-freeze-projection.js';

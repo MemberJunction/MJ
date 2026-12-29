@@ -503,7 +503,7 @@ export class MJInboxWorkspaceController {
 
   public UpdateData(nextData: InboxWorkspaceData): void {
     const wasLoading = Boolean(this.data.IsLoading);
-    const prevKey = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}`;
+    const prevKey = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}|${Boolean(this.streamState.HasAttachmentsOnly)}`;
     this.data = this.cloneData(nextData);
 
     let nextState: InboxStreamFilterState = {
@@ -564,7 +564,7 @@ export class MJInboxWorkspaceController {
       this.ensureValidSelection();
     }
 
-    const nextKey = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}`;
+    const nextKey = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}|${Boolean(this.streamState.HasAttachmentsOnly)}`;
     this.reconcilePendingOutboxSettlementsFromData();
     this.syncView(prevKey !== nextKey);
   }
@@ -1002,7 +1002,8 @@ export class MJInboxWorkspaceController {
   }
 
   private emitViewStateChangedIfNeeded(force = false): void {
-    const key = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}`;
+    const hasAtt = Boolean(this.streamState.HasAttachmentsOnly);
+    const key = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}|${hasAtt}`;
     if (!force && key === this.lastEmittedStateKey) {
       return;
     }
@@ -1012,6 +1013,7 @@ export class MJInboxWorkspaceController {
         this.streamState.ActiveView,
         this.streamState.ChannelTypeID,
         this.streamState.SelectedThreadID,
+        hasAtt,
       ),
     );
   }
@@ -1075,6 +1077,7 @@ export class MJInboxWorkspaceController {
       ActiveView: this.streamState.ActiveView,
       SelectedThreadID: this.streamState.SelectedThreadID,
       UnreadOnly: this.streamState.UnreadOnly,
+      HasAttachmentsOnly: Boolean(this.streamState.HasAttachmentsOnly),
       Density: this.streamState.Density,
       BusyChatCollapseThreshold: this.streamState.BusyChatCollapseThreshold,
     });
@@ -1318,6 +1321,7 @@ export class MJInboxWorkspaceController {
       SelectedThreadID: this.streamState.SelectedThreadID,
       ScrollToSelectedSeq: this.scrollToSelectedSeq,
       UnreadOnly: this.streamState.UnreadOnly,
+      HasAttachmentsOnly: Boolean(this.streamState.HasAttachmentsOnly),
       Density: this.streamState.Density,
       ActiveChannelLabel: activeChannel
         ? FormatFriendlySidebarChannelName(activeChannel, this.data.Accounts)
@@ -1348,6 +1352,12 @@ export class MJInboxWorkspaceController {
       OnToggleUnreadOnly: (next) => {
         this.pinnedReadThreadIDInUnreadView = null;
         this.streamState = { ...this.streamState, UnreadOnly: next };
+        this.ensureValidSelection();
+        this.syncView(true);
+      },
+      OnToggleHasAttachmentsOnly: (next) => {
+        this.pinnedReadThreadIDInUnreadView = null;
+        this.streamState = { ...this.streamState, HasAttachmentsOnly: next };
         this.ensureValidSelection();
         this.syncView(true);
       },
@@ -1994,6 +2004,7 @@ export class MJInboxWorkspaceController {
         Snoozed: this.data.ViewCounts.Snoozed,
         Archive: this.data.ViewCounts.Archive,
         Sent: this.data.ViewCounts.Sent,
+        Attachments: this.data.ViewCounts.Attachments ?? 0,
       };
     }
     return ComputeViewCounts(this.getActiveAccountThreads());
@@ -2049,6 +2060,7 @@ export class MJInboxWorkspaceController {
       counts.Snoozed,
       counts.Archive,
       counts.Sent,
+      counts.Attachments,
       this.data.Rules.length,
       channels,
       accounts,
@@ -2167,6 +2179,7 @@ export class MJInboxWorkspaceController {
       snoozed: counts.Snoozed,
       archive: counts.Archive,
       sent: counts.Sent,
+      attachments: counts.Attachments,
     };
 
     // Views section
@@ -2198,6 +2211,7 @@ export class MJInboxWorkspaceController {
           ActiveUserViewID: matchingStdView?.ID ?? null,
           ActiveUserViewIsCustom: false,
           ChannelTypeID: null,
+          HasAttachmentsOnly: false,
         };
         if (matchingStdView) {
           void this.callbacks.OnSelectUserView?.(matchingStdView);
@@ -2380,6 +2394,7 @@ export class MJInboxWorkspaceController {
         ActiveUserViewIsCustom: false,
         ChannelTypeID: null,
         UnreadOnly: unread,
+        HasAttachmentsOnly: false,
       };
       void this.callbacks.OnSelectUserView?.(null);
       this.ensureValidSelection();
@@ -2390,10 +2405,12 @@ export class MJInboxWorkspaceController {
     const all = action('all', 'inbox', 'All inbox messages', () => select('inbox', false));
     const unread = action('unread', 'envelope', 'Unread', () => select('inbox', true));
     const flagged = action('flagged', 'star', 'Flagged', () => select('starred', false));
+    const attachments = action('attachments', 'paperclip', 'Attachments', () => select('attachments', false));
     const state = this.streamState;
     all.setAttribute('aria-pressed', String(state.ActiveView === 'inbox' && !state.UnreadOnly && !state.ChannelTypeID));
     unread.setAttribute('aria-pressed', String(state.UnreadOnly));
     flagged.setAttribute('aria-pressed', String(state.ActiveView === 'starred'));
+    attachments.setAttribute('aria-pressed', String(state.ActiveView === 'attachments'));
     this.addSlimFlyouts(doc, rail, icons);
     const slimChannels = this.getVisibleLeftRailChannels(
       this.data.ChannelTypes.filter((c) => c.IsActive),
