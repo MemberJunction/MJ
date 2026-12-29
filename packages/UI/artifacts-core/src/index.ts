@@ -44,6 +44,7 @@ export * from './slides/slide-markdown.js';
 export * from './slides/slide-deck-engine.js';
 export * from './collab/collab-types.js';
 export * from './collab/collab-helpers.js';
+export * from './collab/diagram-crdt-codec.js';
 export * from './collab/yjs-crdt-codec.js';
 export * from './context-menus/context-menu.types.js';
 export * from './context-menus/context-menu-position.util.js';

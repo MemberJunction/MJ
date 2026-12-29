@@ -49,13 +49,16 @@ export interface CollaborationMergeConflictEvent {
   LocalUserID?: string;
 }
 
+export type CollaborationRoomKind = 'text' | 'deck' | 'workbook' | 'workflow' | 'diagram';
+
 /**
- * Structural coordinate for live agent presence across Docs, Slides, Sheets, and Whiteboards.
+ * Structural coordinate for live agent presence across Docs, Slides, Sheets, Diagrams, Workflows, and Whiteboards.
  */
-export type ArtifactPresenceDomain = 'spreadsheet' | 'document' | 'slides' | 'whiteboard' | 'workflow' | 'generic';
+export type ArtifactPresenceDomain = 'spreadsheet' | 'document' | 'slides' | 'whiteboard' | 'workflow' | 'diagram' | 'generic';
 
 export interface CollaboratorAgentLocation {
   Domain: ArtifactPresenceDomain;
+  PageID?: string;
   StepID?: string;
   PathID?: string;
   Field?: string;
@@ -69,6 +72,15 @@ export interface CollaboratorAgentLocation {
   BlockID?: string;
   StartLine?: number;
   EndLine?: number;
+}
+
+export interface CollaboratorDiagramPreview {
+  PageID?: string;
+  SelectedIDs?: string[];
+  Cursor?: { X: number; Y: number };
+  DragPreview?: Array<{ ID: string; Position: { X: number; Y: number } }>;
+  ActiveTool?: string;
+  TimestampMs?: number;
 }
 
 /**
@@ -93,6 +105,7 @@ export interface CollaboratorPresence {
   ToolName?: string;
   ActionSummary?: string;
   AgentLocation?: CollaboratorAgentLocation;
+  DiagramPreview?: CollaboratorDiagramPreview;
   TimestampMs?: number;
 }
 
@@ -240,4 +253,6 @@ export interface CollaborationResetConflictDraft {
   LocalDraft: string;
   ResetBaseline: string;
   CapturedAt: string;
+  /** Set when live CRDT reconstruction failed before reset and `LocalDraft` fell back to a prior valid local draft or raw CRDT rows. */
+  RecoveryFallbackReason?: string;
 }

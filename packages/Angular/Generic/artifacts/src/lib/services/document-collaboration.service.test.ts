@@ -684,7 +684,7 @@ describe('DocumentCollaborationService — Round 2 Review (Blocker 1, Blocker 3,
 
   it('R5-6: DispatchAnchoredCommentAgentMention forwards optional conversationId to ExecuteAnchoredCommentAgentMention', async () => {
     const executeSpy = vi.fn(
-      async (_doc: string, _vars?: Record<string, string | number | boolean | null>) => ({
+      async (_doc: string, _vars?: Record<string, string | number | boolean | null>): Promise<Record<string, object> | null> => ({
         ExecuteAnchoredCommentAgentMention: {
           Success: true,
           AgentHandle: 'Sage',
@@ -720,6 +720,52 @@ describe('DocumentCollaborationService — Round 2 Review (Blocker 1, Blocker 3,
       anchorQuote: 'target quote',
       conversationId: 'conv-thread-42',
     });
+    expect(mutationDoc).toContain('SuggestionSaved');
+    expect(mutationDoc).toContain('SuggestionError');
+
+    // Surfaces ReplyBody alongside explicit SuggestionSaved=false and SuggestionError on partial failure (F-3)
+    executeSpy.mockResolvedValueOnce({
+      ExecuteAnchoredCommentAgentMention: {
+        Success: false,
+        AgentHandle: 'Sage',
+        AgentMode: 'suggest',
+        ReplyBody: 'Completed agent advice preserved.',
+        SuggestionSaved: false,
+        SuggestionError: 'Version persistence failed.',
+        ErrorMessage: 'Version persistence failed.',
+      },
+    });
+    const partialFail = await service.DispatchAnchoredCommentAgentMention(
+      'art-1',
+      'Sage',
+      'suggest',
+      '@Sage suggest wording',
+      'Q3 revenue grew',
+      gqlProvider,
+      'conv-thread-42',
+    );
+    expect(partialFail.Success).toBe(false);
+    expect(partialFail.ReplyMessage).toBe('Completed agent advice preserved.');
+    expect(partialFail.SuggestionSaved).toBe(false);
+    expect(partialFail.SuggestionError).toBe('Version persistence failed.');
+
+    // CommitInlineEditOnServer must ONLY request CommitArtifactInlineEditResultOutput fields (never SuggestionSaved/SuggestionError)
+    executeSpy.mockResolvedValueOnce({
+      CommitArtifactInlineEdit: {
+        Success: true,
+        VersionID: 'ver-inline-1',
+        VersionNumber: 2,
+        ErrorMessage: null,
+      },
+    });
+    const inlineCommit = await service.CommitInlineEditOnServer('art-1', '# Updated body', true, gqlProvider);
+    expect(inlineCommit.Success).toBe(true);
+    expect(inlineCommit.VersionID).toBe('ver-inline-1');
+    expect(inlineCommit.VersionNumber).toBe(2);
+    const [commitDoc] = executeSpy.mock.calls[2];
+    expect(commitDoc).toContain('CommitArtifactInlineEdit');
+    expect(commitDoc).not.toContain('SuggestionSaved');
+    expect(commitDoc).not.toContain('SuggestionError');
   });
 
   it('R7: flapping WebSocket that opens and closes before initial sync still caps at MAX_RECONNECT_ATTEMPTS, and structured ErrorCode sets LiveSyncUnavailable', async () => {

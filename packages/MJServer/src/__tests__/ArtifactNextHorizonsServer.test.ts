@@ -708,6 +708,18 @@ describe('MJServer Next Horizons Operations & Lock Enforcement', () => {
         const engine = SlideDeckEngine.Instance;
         const deck = engine.CreateDefaultDeck('Concurrent Slides');
         const content = engine.SerializeDeckSpec(deck);
+        const deckTypeId = '33333333-3333-4333-8333-333333333333';
+        const mockDeckType = Object.defineProperties(
+            Object.create(MJArtifactTypeEntity.prototype) as MJArtifactTypeEntity,
+            {
+                ID: { value: deckTypeId, enumerable: true },
+                Name: { value: 'Presentation', enumerable: true },
+                DriverClass: { value: 'SlideDeckArtifactViewerPlugin', enumerable: true },
+            },
+        );
+        const existingTypes = ArtifactMetadataEngine.Instance.ArtifactTypes;
+        artTypesSpy.mockReturnValue([...existingTypes, mockDeckType]);
+        currentArtifactTypeId = deckTypeId;
         versionsById.set(VERSION_ID, { ID: VERSION_ID, ArtifactID: ARTIFACT_ID, VersionNumber: 1, Content: content });
         const room = await server.GetOrCreateRoom(ARTIFACT_ID, OWNER_USER, currentProvider);
         const mirror = room!.Doc.getText('content');
