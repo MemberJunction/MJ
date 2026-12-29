@@ -188,9 +188,9 @@ function buildAuthoringBadges(
 ): DiagramBadge[] {
     const badges: DiagramBadge[] = [];
     if (step.StartingStep) {
-        badges.push({ Label: 'Start', Value: 'Start', Tone: 'success' });
+        badges.push({ Label: 'Start', Value: '', Tone: 'success' });
     } else if (isTerminal) {
-        badges.push({ Label: 'End', Value: 'End', Tone: 'neutral' });
+        badges.push({ Label: 'End', Value: '', Tone: 'neutral' });
     }
     if (step.Status === 'Disabled') {
         badges.push({ Label: 'Status', Value: 'Disabled', Tone: 'neutral' });
