@@ -33,7 +33,9 @@ import {
 } from '@memberjunction/core';
 import { CompareSlackTs } from '@memberjunction/communication-engine';
 import {
+  ApplyOptimisticMeetingRsvp,
   DeriveCanonicalReactionType,
+  NormalizeMeetingInvite,
   NormalizeReactionEmoji,
   ReactionEmojisEqual,
   RenderInboxMarkdownToSafeHtml,
@@ -41,6 +43,7 @@ import {
   ValidateReactionAgainstCapabilities,
   ValidateSafeHttpsUrl,
   type InboxChannelType,
+  type InboxMeetingInviteModel,
   type InboxReactionCapabilities,
 } from '@memberjunction/inbox-core';
 import {
@@ -926,6 +929,8 @@ export interface InboxThreadSummary {
   ChannelShape?: 'Mail' | 'Conversation' | 'Ticket';
   SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
   ReactionCapabilities?: InboxReactionCapabilities;
+  /** Latest normalized meeting invite metadata on the thread for compact list previews. */
+  MeetingInvite?: InboxMeetingInviteModel | null;
 }
 
 /**
@@ -1578,6 +1583,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   private static readonly senderConfirmLocks = new Map<string, Promise<unknown>>();
   /** Per-message serialization queue preventing overlapping reaction toggles from clobbering MetadataJSON (M2). */
   private static readonly reactionLocks = new Map<string, Promise<unknown>>();
+  /** Per-message serialization queue preventing overlapping RSVP writes from clobbering MetadataJSON. */
+  private static readonly rsvpLocks = new Map<string, Promise<unknown>>();
 
   constructor(options?: {
     HmacSecret?: string;
@@ -2304,6 +2311,216 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       Success: true,
       MessageID: freshMsg.ID,
       Reactions: projectForCaller(updatedReactions),
+    };
+  }
+
+  /**
+   * Submit an RSVP (`Accept`, `TentativelyAccept`, `Decline`) for a meeting invite stored in
+   * `MJ: Inbox Messages.MetadataJSON.meetingInvite` (principal-scoped).
+   * Enforces account/thread ownership, delegates to the channel provider's `RespondToCalendarEvent`,
+   * and atomically updates `MetadataJSON.meetingInvite` with the new response status.
+   */
+  public async RespondToMeetingInvite(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      MessageID: string;
+      Response: InboxCalendarRsvpResponse;
+      Comment?: string;
+    },
+  ): Promise<{
+    Success: boolean;
+    MessageID: string;
+    MeetingInvite?: InboxMeetingInviteModel | null;
+    PropagatedToSource: boolean;
+    ErrorMessage?: string;
+  }> {
+    const messageId = input.MessageID?.trim() ?? '';
+    const response = input.Response;
+    if (
+      !messageId ||
+      (response !== 'Accept' && response !== 'TentativelyAccept' && response !== 'Decline')
+    ) {
+      return {
+        Success: false,
+        MessageID: messageId,
+        PropagatedToSource: false,
+        ErrorMessage: 'MessageID and a valid Response (Accept | TentativelyAccept | Decline) are required.',
+      };
+    }
+
+    const lockKey = messageId.toLowerCase();
+    const previous = InboxService.rsvpLocks.get(lockKey) ?? Promise.resolve();
+    const runTask = previous.then(() =>
+      this.executeSerializedRespondToMeetingInvite(
+        provider,
+        user,
+        messageId,
+        response,
+        input.Comment?.trim() || undefined,
+      ),
+    );
+    const tracked = runTask.catch(() => undefined);
+    InboxService.rsvpLocks.set(lockKey, tracked);
+    try {
+      return await runTask;
+    } finally {
+      if (InboxService.rsvpLocks.get(lockKey) === tracked) {
+        InboxService.rsvpLocks.delete(lockKey);
+      }
+    }
+  }
+
+  private async executeSerializedRespondToMeetingInvite(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    messageId: string,
+    response: InboxCalendarRsvpResponse,
+    comment: string | undefined,
+  ): Promise<{
+    Success: boolean;
+    MessageID: string;
+    MeetingInvite?: InboxMeetingInviteModel | null;
+    PropagatedToSource: boolean;
+    ErrorMessage?: string;
+  }> {
+    const msg = await this.loadMessageForReactionMutation(provider, user, messageId);
+    if (!msg) {
+      return { Success: false, MessageID: messageId, PropagatedToSource: false, ErrorMessage: 'Message not found.' };
+    }
+    const access = await this.LoadAccessibleThread(provider, user, msg.ThreadID, true);
+    if (!access) {
+      return {
+        Success: false,
+        MessageID: messageId,
+        PropagatedToSource: false,
+        ErrorMessage: 'Message thread is not accessible to caller.',
+      };
+    }
+    if (!UUIDsEqual(msg.AccountID, access.Thread.AccountID)) {
+      return {
+        Success: false,
+        MessageID: messageId,
+        PropagatedToSource: false,
+        ErrorMessage: 'Message account mismatch with accessible thread.',
+      };
+    }
+    if (msg.IsDraft) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        PropagatedToSource: false,
+        ErrorMessage: 'Cannot RSVP to an unsent draft message.',
+      };
+    }
+
+    const currentInvite = parseMeetingInviteFromMetadataJson(msg.MetadataJSON);
+    if (!currentInvite) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        PropagatedToSource: false,
+        ErrorMessage: 'Message does not contain a meeting invitation.',
+      };
+    }
+    if (
+      !currentInvite.CanRespond ||
+      currentInvite.MeetingMessageType === 'Cancellation' ||
+      currentInvite.MyResponseStatus === 'Organizer'
+    ) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: false,
+        ErrorMessage: 'This meeting invitation cannot be responded to directly from Inbox.',
+      };
+    }
+
+    const account = await this.loadAccount(provider, user, msg.AccountID);
+    if (!account || !account.IsActive) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: false,
+        ErrorMessage: 'Inbox account not found or inactive.',
+      };
+    }
+    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+    if (!channelType || !channelType.IsActive) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: false,
+        ErrorMessage: 'Channel type not found or inactive.',
+      };
+    }
+
+    const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+    const driver = this.ChannelRegistry.ResolveDriver(channelType);
+    const channelCtx = this.buildChannelContext(
+      provider,
+      user,
+      channelType,
+      account,
+      resolvedPolicy.EffectivePolicy.InternalDomains,
+    );
+
+    const providerRes = await driver.RespondToCalendarEvent(channelCtx, {
+      ThreadProviderID: access.Thread.ProviderThreadID,
+      EventID: currentInvite.EventID,
+      ProviderMessageID: msg.ProviderMessageID,
+      Response: response,
+      Comment: comment,
+    });
+    if (!providerRes.Success) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: false,
+        ErrorMessage: providerRes.ErrorMessage || 'Failed to send meeting response to calendar provider.',
+      };
+    }
+
+    const selfEmail = account.AddressOrHandle?.trim() || user.Email?.trim() || null;
+    const freshMsg = (await this.loadMessageForReactionMutation(provider, user, msg.ID)) ?? msg;
+    let updatedInvite = ApplyOptimisticMeetingRsvp(currentInvite, response, selfEmail);
+    const isSharedNonOwner = isSharedNonOwnerThread(access.Thread, user.ID, access.IsSharedGrant);
+    const saved = await this.persistMessageMetadataJsonTransform(
+      provider,
+      user,
+      freshMsg,
+      (liveBase) => {
+        const liveInvite = parseMeetingInviteFromMetadataJson(liveBase) ?? currentInvite;
+        updatedInvite = ApplyOptimisticMeetingRsvp(
+          providerRes.EventID && !liveInvite.EventID
+            ? { ...liveInvite, EventID: providerRes.EventID }
+            : liveInvite,
+          response,
+          selfEmail,
+        );
+        return { meetingInvite: updatedInvite };
+      },
+      isSharedNonOwner,
+    );
+    if (!saved) {
+      return {
+        Success: false,
+        MessageID: freshMsg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: true,
+        ErrorMessage: freshMsg.LatestResult?.CompleteMessage || 'Failed to persist updated meeting RSVP state.',
+      };
+    }
+
+    return {
+      Success: true,
+      MessageID: freshMsg.ID,
+      MeetingInvite: updatedInvite,
+      PropagatedToSource: true,
     };
   }
 
@@ -17443,6 +17660,14 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const reactionCapabilities = provenance
         ? this.ResolveReactionCapabilitiesForDriver(provenance.ChannelDriverClass, sourceChannelKind)
         : { ...UNSUPPORTED_REACTION_CAPABILITIES };
+      let latestMeetingInvite: InboxMeetingInviteModel | null = null;
+      for (let i = nonDrafts.length - 1; i >= 0; i--) {
+        const parsedInvite = parseMeetingInviteFromMetadataJson(nonDrafts[i]?.MetadataJSON);
+        if (parsedInvite) {
+          latestMeetingInvite = parsedInvite;
+          break;
+        }
+      }
       return {
         ThreadID: thread.ID,
         SenderName: (primary?.SenderName ?? '').trim() || (primary?.SenderAddress ?? '').trim(),
@@ -17458,6 +17683,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         Tags: tagsByThread.Get(thread.ID) ?? [],
         SourceChannelKind: sourceChannelKind,
         ReactionCapabilities: reactionCapabilities,
+        ...(latestMeetingInvite ? { MeetingInvite: latestMeetingInvite } : {}),
         ...(provenance
           ? {
               ChannelTypeID: provenance.ChannelTypeID,
@@ -20744,6 +20970,19 @@ function sortMessagesByEffectiveTime<
     }
     return 0;
   });
+}
+
+function parseMeetingInviteFromMetadataJson(
+  raw: string | null | undefined,
+): InboxMeetingInviteModel | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return NormalizeMeetingInvite((parsed as { meetingInvite?: unknown }).meetingInvite);
+  } catch {
+    return null;
+  }
 }
 
 function parseReactionsFromMetadataJson(raw: string | null | undefined): InboxMessageReaction[] {

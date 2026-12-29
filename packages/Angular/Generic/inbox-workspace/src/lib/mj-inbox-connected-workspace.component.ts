@@ -2046,6 +2046,40 @@ export class MJInboxConnectedWorkspaceComponent
         }
         return res;
       },
+      OnRespondToMeetingInvite: async (request) => {
+        const res = await getAdapter().RespondToMeetingInvite(
+          request.MessageID,
+          request.Response,
+          request.Comment,
+        );
+        if (res.Success && res.MeetingInvite) {
+          const targetMsgIds = new UUIDSet([request.MessageID]);
+          const updatedInvite = res.MeetingInvite;
+          this.WorkspaceData = {
+            ...this.WorkspaceData,
+            Threads: this.WorkspaceData.Threads.map((t) =>
+              t.Messages.some((m) => targetMsgIds.Has(m.ID))
+                ? {
+                    ...t,
+                    MeetingInvite: updatedInvite,
+                    Messages: t.Messages.map((m) =>
+                      targetMsgIds.Has(m.ID)
+                        ? { ...m, MeetingInvite: updatedInvite }
+                        : m,
+                    ),
+                  }
+                : t,
+            ),
+          };
+          this.cdr.markForCheck();
+        } else if (!res.Success) {
+          this.Notification.emit({
+            Message: res.ErrorMessage || 'Unable to send meeting response.',
+            Style: 'error',
+          });
+        }
+        return res;
+      },
       OnResolveParticipantAvatar: (accountID, userIdentifier) =>
         getAdapter().GetParticipantAvatar(accountID, userIdentifier),
       OnSaveTriageSteering: (steering) => this.saveTriageSteeringToUserSettings(steering),
