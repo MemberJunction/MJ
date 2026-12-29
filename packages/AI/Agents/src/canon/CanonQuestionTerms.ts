@@ -186,9 +186,13 @@ export async function FilterUsableCanonGraphs(
 }
 
 /** Builds a `UUIDMap` from `AuthorityTierID` to evidentiary `Rank` (higher number = higher authority). */
-export function BuildAuthorityRankMap(): UUIDMap<number> {
+export function BuildAuthorityRankMap(provider?: IMetadataProvider): UUIDMap<number> {
     const map = new UUIDMap<number>();
-    for (const tier of GraphEngine.Instance.AuthorityTiers) {
+    const tiers =
+        provider && typeof GraphEngine.Instance.GetGraphMetadataForProvider === 'function'
+            ? GraphEngine.Instance.GetGraphMetadataForProvider(provider).AuthorityTiers
+            : GraphEngine.Instance.AuthorityTiers;
+    for (const tier of tiers) {
         if (tier.ID) {
             const rank = typeof tier.Rank === 'number' && Number.isFinite(tier.Rank) ? tier.Rank : 0;
             map.Set(tier.ID, rank);

@@ -385,8 +385,10 @@ export class GetGraphContextAction extends BaseAction {
         if (visibleGraphs.length === 1) {
             return GraphEngine.Instance.Subgraph(visibleGraphs[0].Name, [...seeds], options, params.ContextUser, params.Provider);
         }
-        const scopedConcepts = visibleGraphs.flatMap((g) => GraphEngine.Instance.ConceptsForGraph(g.ID));
-        const conceptById = IndexByUUID(scopedConcepts.length > 0 ? scopedConcepts : GraphEngine.Instance.Concepts);
+        const scopedConcepts = visibleGraphs.flatMap((g) => GraphEngine.Instance.ConceptsForGraph(g.ID, params.Provider));
+        const conceptById = IndexByUUID(
+            scopedConcepts.length > 0 ? scopedConcepts : GraphEngine.Instance.GetConceptsForProvider(params.Provider),
+        );
         const unscopedSeeds: GraphNodeRef[] = [];
         const seedsByGraphId = new UUIDMap<GraphNodeRef[]>();
         for (const seed of seeds) {
@@ -443,12 +445,13 @@ export class GetGraphContextAction extends BaseAction {
         if (question) {
             await this.addTextSeeds(question, GetGraphContextAction.QUESTION_SEEDS, conceptSearch, params, result, pushSeed);
         }
-        const scopedConcepts = visibleGraphs.flatMap((g) => GraphEngine.Instance.ConceptsForGraph(g.ID));
-        const allConceptsById = IndexByUUID(GraphEngine.Instance.Concepts);
+        const scopedConcepts = visibleGraphs.flatMap((g) => GraphEngine.Instance.ConceptsForGraph(g.ID, params.Provider));
+        const providerConcepts = GraphEngine.Instance.GetConceptsForProvider(params.Provider);
+        const allConceptsById = IndexByUUID(providerConcepts);
         const conceptsById = IndexByUUID(
             scopedConcepts.length > 0
                 ? scopedConcepts
-                : GraphEngine.Instance.Concepts.filter((c) => graphIds.Has(c.GraphID)),
+                : providerConcepts.filter((c) => graphIds.Has(c.GraphID)),
         );
         const provider = params.Provider ?? GraphEngine.Instance.ProviderToUse;
         for (const item of ParseGraphActionItemList(rawSeeds)) {

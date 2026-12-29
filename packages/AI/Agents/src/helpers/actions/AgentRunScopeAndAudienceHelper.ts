@@ -27,6 +27,7 @@ import {
     type ActionRunScope,
     type MJActionEntityExtended,
 } from '@memberjunction/actions-base';
+import { AIEngine } from '@memberjunction/aiengine';
 import { DatabaseProviderBase, LogError, type UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { IsPlainObject, UUIDSet, UUIDsEqual } from '@memberjunction/global';
@@ -39,6 +40,7 @@ import type { AgentRunContext } from '../AgentRunContext';
 import type { PromptWithholding, RunContextScope } from '../base-agent-types';
 import type { BaseAgentActionPolicyHelper } from './BaseAgentActionPolicyHelper';
 import { IsUntrustedExternalSenderRun } from './AgentActionPolicyHelper';
+import { IsEngineBoundToProvider } from '../../learning/CanonLearningPromptUtils';
 
 /**
  * Collaborator owned by {@link AgentActionPolicyHelper} implementing audience hydration,
@@ -312,8 +314,14 @@ export class AgentRunScopeAndAudienceHelper {
         if (withhold) {
             return { clientToolDetails: '', appContext: '' };
         }
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
         return {
-            clientToolDetails: ctx.ContextAssembler.BuildClientToolPromptSection(agent, extraData),
+            clientToolDetails: ctx.ContextAssembler.BuildClientToolPromptSection(
+                agent,
+                extraData,
+                activeProvider,
+                ctx?.ExecuteParams?.contextUser
+            ),
             appContext: ctx.ContextAssembler.BuildAppContextSection(extraData),
         };
     }

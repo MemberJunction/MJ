@@ -488,6 +488,7 @@ export class AgentTurnToolsAndFinishIfHelper {
             PromptName: settings.PromptName,
             CancellationToken: params.cancellationToken,
             ExecutionScope: ctx.Hooks.RunPromptExecutionScope(params),
+            Provider: params.provider ?? ctx.ProviderToUse,
         });
         ctx.Hooks.AttachDecisionPromptRun(step, result);
         if (!result.success) {

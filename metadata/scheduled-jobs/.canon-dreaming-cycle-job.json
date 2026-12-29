@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Canon Dreaming Cycle",
-      "Description": "Runs the Run Canon Dreaming Cycle action on a daily schedule when canon.learning.dreamingEnabled is true. Bounded by canon.learning.maxDreamCycleCostUSD and canon.learning.maxDreamSampleScanRows with D33 proposer/falsifier separation. Shipped Disabled until an administrator configures Target AgentName/AgentID and enables both the setting and job.",
+      "Description": "Legacy single-stage scheduled job for Run Canon Dreaming Cycle (superseded by the unified active 'Agent Learning: Canon Cycle Workflow' scheduled job). Canon dreaming ships smart ON (canon.learning.dreamingEnabled = true) with $0 no-op guards; this legacy job remains Disabled by default so it does not double-run alongside the unified workflow job unless an administrator explicitly partitions it by AgentName/AgentID.",
       "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=ActionScheduledJobDriver",
       "CronExpression": "0 15 4 * * *",
       "Timezone": "UTC",

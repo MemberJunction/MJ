@@ -1,0 +1,25 @@
+[
+  {
+    "fields": {
+      "Name": "Knowledge Hub Ingestion and Canon Promotion Workflow",
+      "Description": "Nightly scheduled job driving the org-configured Knowledge Hub: Ingestion and Canon Promotion Workflow (via KnowledgeHub.IngestionWorkflow) to coordinate content autotagging, entity and Canon vector sync, Canon contradiction sweeping, and conditional steward review routing. Shipped Disabled so existing Entity Vector Sync and Canon Contradiction Sweep schedules remain unaffected until an administrator enables the unified workflow.",
+      "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=ActionScheduledJobDriver",
+      "CronExpression": "0 0 3 * * *",
+      "Timezone": "UTC",
+      "Status": "Disabled",
+      "Configuration": {
+        "ActionID": "@lookup:MJ: Actions.Name=Knowledge Hub: Run Ingestion and Canon Workflow",
+        "Params": [
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=RunAutotag&Action=Knowledge Hub: Run Ingestion and Canon Workflow",
+            "ValueType": "Static",
+            "Value": "true"
+          }
+        ]
+      }
+    },
+    "primaryKey": {
+      "ID": "A5F1C2FB-F952-4051-8514-CE24A8D86038"
+    }
+  }
+]

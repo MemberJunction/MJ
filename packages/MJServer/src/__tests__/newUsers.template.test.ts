@@ -76,6 +76,9 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     };
 });
 vi.mock('@memberjunction/core-entities', () => ({ UserInfoEngine: { GetDefaultApplicationsForNewUser: () => [] } }));
+vi.mock('@memberjunction/ai-agents', () => ({
+    ExecuteConfiguredFlowWorkflow: vi.fn(async () => ({ Success: true, DisabledBySetting: false })),
+}));
 
 import { NewUserBase } from '../auth/newUsers.js';
 

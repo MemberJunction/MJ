@@ -89,6 +89,8 @@ export interface InboxThreadListControllerOptions {
   OnLoadMoreThreads?: () => void;
   OnCollapseList?: () => void;
   OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
+  /** Invoked when the user right-clicks a thread row in the middle rail. */
+  OnThreadContextMenu?: (thread: InboxThreadModel, event: MouseEvent) => void;
 }
 
 /** Standalone L1 Vanilla DOM Thread List controller. */
@@ -482,6 +484,20 @@ export class MJInboxThreadListController {
       const threadId = row.dataset['threadId'];
       if (!threadId) return;
       this.handleRowClick(threadId);
+    });
+
+    this.listeners.Add(list, 'contextmenu', (evt) => {
+      if (!this.options.OnThreadContextMenu) return;
+      const target = evt.target;
+      if (!(target instanceof Element)) return;
+      const row = target.closest<HTMLButtonElement>('.mj-inbox-thread-row');
+      if (!row || !list.contains(row)) return;
+      const threadId = row.dataset['threadId'];
+      if (!threadId) return;
+      const thread = this.options.Threads.find((t) => InboxIdsEqual(t.ID, threadId));
+      if (!thread) return;
+      evt.preventDefault();
+      this.options.OnThreadContextMenu(thread, evt as MouseEvent);
     });
 
     const threshold = this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD;
