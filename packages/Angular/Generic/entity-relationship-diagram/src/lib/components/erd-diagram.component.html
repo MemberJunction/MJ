@@ -118,22 +118,22 @@
           </div>
           @if (ExportMenuOpen) {
             <div class="erd-export-menu" role="menu" aria-label="ERD export formats">
-              <button type="button" role="menuitem" (click)="ExportDiagram('vsdx', { Download: true })">
+              <button type="button" role="menuitem" (click)="OnExportFormatSelected('vsdx')">
                 <i class="fa-solid fa-diagram-project" aria-hidden="true"></i> Export .vsdx
               </button>
-              <button type="button" role="menuitem" (click)="ExportDiagram('drawio', { Download: true })">
+              <button type="button" role="menuitem" (click)="OnExportFormatSelected('drawio')">
                 <i class="fa-solid fa-share-nodes" aria-hidden="true"></i> Export .drawio
               </button>
-              <button type="button" role="menuitem" (click)="ExportDiagram('mermaid', { Download: true })">
+              <button type="button" role="menuitem" (click)="OnExportFormatSelected('mermaid')">
                 <i class="fa-solid fa-code" aria-hidden="true"></i> Export Mermaid erDiagram
               </button>
-              <button type="button" role="menuitem" (click)="ExportDiagram('svg', { Download: true })">
+              <button type="button" role="menuitem" (click)="OnExportFormatSelected('svg')">
                 <i class="fa-solid fa-vector-square" aria-hidden="true"></i> Export SVG
               </button>
-              <button type="button" role="menuitem" (click)="ExportDiagram('png', { Download: true })">
+              <button type="button" role="menuitem" (click)="OnExportFormatSelected('png')">
                 <i class="fa-solid fa-image" aria-hidden="true"></i> Export PNG
               </button>
-              <button type="button" role="menuitem" (click)="ExportDiagram('json', { Download: true })">
+              <button type="button" role="menuitem" (click)="OnExportFormatSelected('json')">
                 <i class="fa-solid fa-file-code" aria-hidden="true"></i> Export JSON
               </button>
             </div>
@@ -397,6 +397,17 @@
       }
     </g>
   </svg>
+
+  <!-- Export error notification banner (F-1) -->
+  @if (ExportError) {
+    <div class="erd-export-error" data-testid="erd-export-error" role="alert" aria-live="assertive">
+      <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+      <span class="erd-export-error-text">{{ ExportError }}</span>
+      <button type="button" class="erd-export-error-close" (click)="DismissExportError()" aria-label="Dismiss export error">
+        <i class="fa-solid fa-times" aria-hidden="true"></i>
+      </button>
+    </div>
+  }
 
   <!-- Interactive corner minimap powered by @memberjunction/diagram-core/dom -->
   @if (ShowMinimap && VisibleCount > 0) {

@@ -6,7 +6,9 @@ import {
   OnChanges,
   SimpleChanges,
   ViewChild,
-  ChangeDetectionStrategy
+  ChangeDetectionStrategy,
+  ChangeDetectorRef,
+  inject,
 } from '@angular/core';
 import { EntityInfo } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -23,6 +25,8 @@ import {
 } from '../interfaces/erd-types';
 import {
   BuildERDDataFromEntities,
+  BuildNormalizedDeniedFieldsMap,
+  DeriveDeniedFieldsByEntityId,
   GetOriginalEntityFromERDNode
 } from '../utils/entity-to-erd-adapter';
 
@@ -128,6 +132,7 @@ export interface OpenEntityRecordEvent {
       [headerTitle]="headerTitle"
       [isRefreshing]="isRefreshing"
       [readOnly]="readOnly"
+      [DeniedFieldsByEntityId]="EffectiveDeniedFieldsByEntityId"
       (nodeClick)="onNodeClick($event)"
       (nodeDoubleClick)="onNodeDoubleClick($event)"
       (nodeSelected)="onNodeSelected($event)"
@@ -148,6 +153,9 @@ export interface OpenEntityRecordEvent {
   changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class MJEntityERDComponent extends BaseAngularComponent implements OnChanges {
+  private readonly cdr = inject(ChangeDetectorRef);
+  private _deniedFieldsByEntityId?: ReadonlyMap<string, ReadonlySet<string>>;
+
   @ViewChild(ERDDiagramComponent) ErdDiagram!: ERDDiagramComponent;
 
   /** @deprecated Use {@link ErdDiagram}. */
@@ -384,8 +392,22 @@ export class MJEntityERDComponent extends BaseAngularComponent implements OnChan
 
   /**
    * Optional per-entity map of denied field names omitted for FLS-restricted viewers.
+   * When omitted, automatically derived from `EntityInfo.GetDeniedReadFields(this.ProviderToUse.CurrentUser)`.
    */
-  @Input() DeniedFieldsByEntityId?: ReadonlyMap<string, ReadonlySet<string>>;
+  @Input()
+  public set DeniedFieldsByEntityId(value: ReadonlyMap<string, ReadonlySet<string>> | undefined) {
+    if (value !== this._deniedFieldsByEntityId) {
+      this._deniedFieldsByEntityId = value;
+      this.buildERDData();
+      this.cdr.markForCheck();
+    }
+  }
+  public get DeniedFieldsByEntityId(): ReadonlyMap<string, ReadonlySet<string>> | undefined {
+    return this._deniedFieldsByEntityId;
+  }
+
+  /** Effective UUID-normalized denied-field map forwarded to `<mj-erd-diagram>`. */
+  public EffectiveDeniedFieldsByEntityId: ReadonlyMap<string, ReadonlySet<string>> = new Map();
 
   // ============================================================================
   // OUTPUTS
@@ -517,7 +539,7 @@ export class MJEntityERDComponent extends BaseAngularComponent implements OnChan
   // ============================================================================
 
   ngOnChanges(changes: SimpleChanges): void {
-    // Rebuild ERD data when entities or relationship options change
+    // Rebuild ERD data when entities, provider, or relationship options change
     if (
       changes['entities'] ||
       changes['Entities'] ||
@@ -529,7 +551,8 @@ export class MJEntityERDComponent extends BaseAngularComponent implements OnChan
       changes['IncludeIncoming'] ||
       changes['includeOutgoing'] ||
       changes['IncludeOutgoing'] ||
-      changes['DeniedFieldsByEntityId']
+      changes['DeniedFieldsByEntityId'] ||
+      changes['Provider']
     ) {
       this.buildERDData();
     }
@@ -539,21 +562,51 @@ export class MJEntityERDComponent extends BaseAngularComponent implements OnChan
   // ERD DATA BUILDING
   // ============================================================================
 
+  private resolveEffectiveDeniedFields(allEntities: readonly EntityInfo[]): Map<string, ReadonlySet<string>> {
+    if (this._deniedFieldsByEntityId !== undefined) {
+      return BuildNormalizedDeniedFieldsMap(this._deniedFieldsByEntityId);
+    }
+    const currentUser = this._metadata?.CurrentUser;
+    if (!currentUser) {
+      return new Map<string, ReadonlySet<string>>();
+    }
+    const seen = new Set<EntityInfo>();
+    const combined: EntityInfo[] = [];
+    for (const ent of this.Entities) {
+      if (ent && !seen.has(ent)) {
+        seen.add(ent);
+        combined.push(ent);
+      }
+    }
+    for (const ent of allEntities) {
+      if (ent && !seen.has(ent)) {
+        seen.add(ent);
+        combined.push(ent);
+      }
+    }
+    return DeriveDeniedFieldsByEntityId(combined, currentUser);
+  }
+
   private buildERDData(): void {
     if (!this.Entities || this.Entities.length === 0) {
+      this.EffectiveDeniedFieldsByEntityId = this._deniedFieldsByEntityId !== undefined
+        ? BuildNormalizedDeniedFieldsMap(this._deniedFieldsByEntityId)
+        : new Map();
       this.ErdNodes = [];
       return;
     }
 
     // Use provided allEntities or fall back to Metadata
-    const allEntities = this.AllEntities || this._metadata.Entities;
+    const allEntities = this.AllEntities || this._metadata?.Entities || [];
+    const effectiveDenied = this.resolveEffectiveDeniedFields(allEntities);
+    this.EffectiveDeniedFieldsByEntityId = effectiveDenied;
 
     const result = BuildERDDataFromEntities(this.Entities, {
       allEntities,
       includeIncoming: this.IncludeIncoming,
       includeOutgoing: this.IncludeOutgoing,
       depth: this.Depth,
-      deniedFieldsByEntityId: this.DeniedFieldsByEntityId,
+      deniedFieldsByEntityId: effectiveDenied,
     });
 
     // Note: Links are derived automatically by the ERD diagram component
@@ -724,6 +777,7 @@ export class MJEntityERDComponent extends BaseAngularComponent implements OnChan
    */
   public Refresh(): void {
     this.buildERDData();
+    this.cdr.markForCheck();
     this.ErdDiagram?.refresh();
   }
 

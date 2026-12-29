@@ -529,6 +529,119 @@ function computeStopsBounds(stops: readonly DiagramPoint[], margin: number): Dia
     };
 }
 
+/**
+ * Lightweight uniform spatial hash grid for querying occupied edge label rectangles
+ * in O(local) time during batch routing, avoiding O(E^2) label scans at 1,000+ table scale.
+ */
+export class DiagramLabelSpatialGrid {
+    private readonly cellSize: number;
+    private readonly items: DiagramRect[] = [];
+    private readonly boxes: DiagramIndexedBox[] = [];
+    private readonly cells = new Map<string, number[]>();
+    private readonly oversized: number[] = [];
+    private queryStamp = 0;
+    private seenStamp: number[] = [];
+
+    public constructor(cellSize: number = DEFAULT_OBSTACLE_GRID_CELL_PX) {
+        this.cellSize = Math.max(
+            MIN_OBSTACLE_GRID_CELL_PX,
+            Math.min(MAX_OBSTACLE_GRID_CELL_PX, Number.isFinite(cellSize) ? cellSize : DEFAULT_OBSTACLE_GRID_CELL_PX),
+        );
+    }
+
+    public get Count(): number {
+        return this.items.length;
+    }
+
+    public Insert(rect: DiagramRect): void {
+        if (!Number.isFinite(rect.X) || !Number.isFinite(rect.Y) || rect.Width <= 0 || rect.Height <= 0) {
+            return;
+        }
+        const idx = this.items.length;
+        const box = toEdgeBox(rect, 0);
+        this.items.push(rect);
+        this.boxes.push(box);
+        this.seenStamp.push(0);
+
+        const minCx = Math.floor(box.Left / this.cellSize);
+        const maxCx = Math.floor(box.Right / this.cellSize);
+        const minCy = Math.floor(box.Top / this.cellSize);
+        const maxCy = Math.floor(box.Bottom / this.cellSize);
+        const safeCoords =
+            Number.isSafeInteger(minCx) &&
+            Number.isSafeInteger(maxCx) &&
+            Number.isSafeInteger(minCy) &&
+            Number.isSafeInteger(maxCy);
+        const spanX = maxCx - minCx + 1;
+        const spanY = maxCy - minCy + 1;
+        const spanCells = spanX * spanY;
+        if (!safeCoords || !Number.isFinite(spanCells) || spanX <= 0 || spanY <= 0 || spanCells > MAX_CELLS_PER_OBSTACLE) {
+            this.oversized.push(idx);
+            return;
+        }
+        for (let cy = minCy; cy <= maxCy; cy++) {
+            for (let cx = minCx; cx <= maxCx; cx++) {
+                const k = cellKey(cx, cy);
+                const bucket = this.cells.get(k);
+                if (bucket) bucket.push(idx);
+                else this.cells.set(k, [idx]);
+            }
+        }
+    }
+
+    public QueryRect(box: DiagramIndexedBox): DiagramRect[] {
+        if (this.items.length === 0) return [];
+        this.queryStamp++;
+        if (this.queryStamp >= 0xfffffff0) {
+            this.seenStamp.fill(0);
+            this.queryStamp = 1;
+        }
+        const stamp = this.queryStamp;
+        const found: DiagramRect[] = [];
+
+        const minCx = Math.floor(box.Left / this.cellSize);
+        const maxCx = Math.floor(box.Right / this.cellSize);
+        const minCy = Math.floor(box.Top / this.cellSize);
+        const maxCy = Math.floor(box.Bottom / this.cellSize);
+        const safeCoords =
+            Number.isSafeInteger(minCx) &&
+            Number.isSafeInteger(maxCx) &&
+            Number.isSafeInteger(minCy) &&
+            Number.isSafeInteger(maxCy);
+        const spanX = maxCx - minCx + 1;
+        const spanY = maxCy - minCy + 1;
+        const spanCells = spanX * spanY;
+        const directScanLimit = Math.max(DIRECT_SCAN_CELL_THRESHOLD, this.items.length);
+
+        const tryVisit = (idx: number): void => {
+            if (this.seenStamp[idx] === stamp) return;
+            this.seenStamp[idx] = stamp;
+            if (boxesOverlap(this.boxes[idx]!, box)) {
+                found.push(this.items[idx]!);
+            }
+        };
+
+        if (!safeCoords || !Number.isFinite(spanCells) || spanX <= 0 || spanY <= 0 || spanCells > directScanLimit) {
+            for (let i = 0; i < this.items.length; i++) tryVisit(i);
+            return found;
+        }
+
+        for (let i = 0; i < this.oversized.length; i++) {
+            tryVisit(this.oversized[i]!);
+        }
+        for (let cy = minCy; cy <= maxCy; cy++) {
+            for (let cx = minCx; cx <= maxCx; cx++) {
+                const bucket = this.cells.get(cellKey(cx, cy));
+                if (!bucket) continue;
+                for (let i = 0; i < bucket.length; i++) {
+                    tryVisit(bucket[i]!);
+                }
+            }
+        }
+        return found;
+    }
+}
+
 function pickClosestChannels(sortedClear: readonly number[], refs: readonly number[], maxCount: number): number[] {
     if (sortedClear.length <= maxCount) return [...sortedClear];
     const picked = new Set<number>();

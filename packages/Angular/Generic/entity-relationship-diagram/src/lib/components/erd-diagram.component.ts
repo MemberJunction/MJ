@@ -27,13 +27,18 @@ import {
     NgZone,
     inject,
 } from '@angular/core';
+import { NormalizeUUID } from '@memberjunction/global';
 import {
     AlignDiagramNodes,
+    CanonicalDiagramKey,
     ComputeAlignmentGuides,
+    ComputeDiagramRoutes,
     ComputeFitViewport,
     ComputeGroupBoundsForChildren,
     ComputeMarqueeSelection,
+    DiagramIdMap,
     DiagramIdSet,
+    DiagramIdsEqual,
     DiagramRouteCache,
     DistributeDiagramNodes,
     NormalizeRect,
@@ -41,7 +46,11 @@ import {
     SnapPointToGrid,
     ZoomViewportAtPoint,
     type DiagramAlignment,
+    type DiagramCardinality,
     type DiagramDistributionAxis,
+    type DiagramDocument,
+    type DiagramEdge,
+    type DiagramObstacleRect,
     type DiagramPoint,
     type DiagramRect,
     type DiagramSnapGuide,
@@ -52,10 +61,6 @@ import {
     RenderDiagramMinimap,
     type DiagramMinimapTransform,
 } from '@memberjunction/diagram-core/dom';
-import {
-    DecodeDiagramUtf8,
-    ExportDiagram as ExportCoreDiagram,
-} from '@memberjunction/diagram-core/formats';
 import {
     ERDNode,
     ERDField,
@@ -85,8 +90,15 @@ import {
     type LaidOutBand,
 } from '../layout/compute-erd-layout';
 import { ComputeDagreLayout } from '../layout/compute-dagre-layout';
-import { BuildErdDiagramDocument, RouteErdLayoutWithDiagramCore } from '../layout/diagram-erd';
-import { DownloadErdExport, ExportErdDiagram } from '../utils/erd-export';
+import {
+    BuildErdDiagramDocument,
+    BuildErdHeaderObstacles,
+    DEFAULT_ERD_FIELD_HEIGHT_PX,
+    DEFAULT_ERD_HEADER_HEIGHT_PX,
+    RouteErdLayoutWithDiagramCore,
+} from '../layout/diagram-erd';
+import { BuildNormalizedDeniedFieldsMap, FilterAuthorizedERDFields } from '../utils/entity-to-erd-adapter';
+import { DownloadErdExport, ExportErdDiagram, ExportErdDocumentToSvgString } from '../utils/erd-export';
 
 // ──────────────────────────────────────────────────────────────────────────
 // Internal view-model types
@@ -113,6 +125,16 @@ const DEFAULT_CARD_GRID_SNAP_PX = 10; // Smooth 10px card placement grid when sn
 const POINTER_DRAG_THRESHOLD_PX = 4; // Prevents short click jitter from starting drags.
 /** Default outer padding (px) around the ERD diagram when computing fit-to-view. */
 const FIT_TO_VIEW_PADDING_PX = 60; // Matches existing ERD fit margin around schema bands.
+/** Debounce delay (ms) for ERD search input so dense 1,000-table diagrams do not recompute per keystroke (F-7). */
+const SEARCH_DEBOUNCE_MS = 180; // Keeps typing responsive while avoiding synchronous 1,000-table layout per keypress.
+/** Maximum non-incident edges rerouted synchronously per animation frame during interactive card drag (§6.8, F-7). */
+const DRAG_FRAME_REROUTE_BATCH_SIZE = 32; // Keeps incremental drag viewport frames <= 32 ms while progressive frames finish the rest.
+/** Orthogonal corner radius (px) for incremental drag reroutes matching diagram-erd.ts. */
+const INCREMENTAL_CORNER_RADIUS_PX = 8; // Matches DEFAULT_ERD_CORNER_RADIUS_PX.
+/** Orthogonal port exit stub length (px) for incremental drag reroutes matching diagram-erd.ts. */
+const INCREMENTAL_STUB_OFFSET_PX = 18; // Matches DEFAULT_ERD_STUB_OFFSET_PX.
+/** Obstacle clearance (px) for incremental drag reroutes matching diagram-erd.ts. */
+const INCREMENTAL_CLEARANCE_PX = 12; // Matches DEFAULT_ERD_CLEARANCE_PX.
 
 @Component({
     standalone: false,
@@ -310,6 +332,9 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     /** Emitted after an ERD diagram export completes. */
     @Output() public ExportCompleted = new EventEmitter<ERDExportOutput>();
 
+    /** Emitted when an ERD export fails so hosts and users receive explicit error diagnostics (F-1). */
+    @Output() public ExportFailed = new EventEmitter<{ Format: ERDExportFormat; Error: string }>();
+
     // ─── VIEW CHILDREN ────────────────────────────────────────────────────
 
     @ViewChild('canvasRef', { static: false }) private canvasRef?: ElementRef<SVGSVGElement>;
@@ -351,6 +376,9 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
 
     /** Whether the multi-format export dropdown menu is open. */
     public ExportMenuOpen = false;
+
+    /** Non-null user-visible error message when a diagram export fails (F-1). */
+    public ExportError: string | null = null;
 
     /** ID of the node currently being dragged, if any. */
     public DraggingNodeId: string | null = null;
@@ -471,6 +499,12 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     private boundWindowMove?: (e: MouseEvent) => void;
     private boundWindowUp?: (e: MouseEvent) => void;
     private resizeObserver?: ResizeObserver;
+    private searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    private dragRafId: number | null = null;
+    private pendingDragEvent: MouseEvent | null = null;
+    private progressiveRerouteRafId: number | null = null;
+    private pendingProgressiveEdgeIds: string[] = [];
+    private minimapRafId: number | null = null;
 
     @HostBinding('class.erd-root') readonly rootClass = true;
 
@@ -536,22 +570,54 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     public ngOnDestroy(): void {
         this.resizeObserver?.disconnect();
         this.detachWindowDragListeners();
+        this.cancelScheduledTimersAndFrames();
+    }
+
+    private cancelScheduledTimersAndFrames(): void {
+        if (this.searchDebounceTimer !== null) {
+            clearTimeout(this.searchDebounceTimer);
+            this.searchDebounceTimer = null;
+        }
+        if (this.dragRafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(this.dragRafId);
+            this.dragRafId = null;
+        }
+        this.pendingDragEvent = null;
+        this.cancelProgressiveReroute();
+        if (this.minimapRafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(this.minimapRafId);
+            this.minimapRafId = null;
+        }
+    }
+
+    private cancelProgressiveReroute(): void {
+        if (this.progressiveRerouteRafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(this.progressiveRerouteRafId);
+            this.progressiveRerouteRafId = null;
+        }
+        this.pendingProgressiveEdgeIds = [];
     }
 
     // ─── RECOMPUTATION & INCREMENTAL REROUTE ──────────────────────────────
 
     private recompute(): void {
+        this.cancelProgressiveReroute();
         this.TotalCount = this.Nodes.length;
         const filteredBySchema = this.ActiveSchemas
             ? this.Nodes.filter((n) => this.ActiveSchemas!.has(n.schemaName || '_'))
             : this.Nodes;
 
+        const normalizedDenied = BuildNormalizedDeniedFieldsMap(this.DeniedFieldsByEntityId);
         const q = this.SearchQuery.trim().toLowerCase();
         const filtered = q
-            ? filteredBySchema.filter((n) =>
-                n.name.toLowerCase().includes(q) ||
-                (n.schemaName?.toLowerCase().includes(q) ?? false) ||
-                n.fields.some((f) => f.isAuthorized !== false && f.name.toLowerCase().includes(q)))
+            ? filteredBySchema.filter((n) => {
+                if (n.name.toLowerCase().includes(q) || (n.schemaName?.toLowerCase().includes(q) ?? false)) {
+                    return true;
+                }
+                const denied = normalizedDenied.get(NormalizeUUID(n.id));
+                const authorizedFields = FilterAuthorizedERDFields(n.fields, denied);
+                return authorizedFields.some((f) => f.name.toLowerCase().includes(q));
+            })
             : filteredBySchema;
 
         this.VisibleCount = filtered.length;
@@ -561,7 +627,7 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
             expandedNodeIds: this.expandedNodeIds,
             showAllFields: this.config.showAllFields ?? false,
             RouteCache: this.routeCache,
-            DeniedFieldsByEntityId: this.DeniedFieldsByEntityId,
+            DeniedFieldsByEntityId: normalizedDenied,
             CrowsFoot: this.config.crowsFoot ?? true,
         };
 
@@ -708,7 +774,12 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
 
     private updateHighlightSet(): void {
         const id = this.FocusNodeId ?? this.HoverNodeId;
-        this.HighlightSet = id ? GetNeighbors(this.Nodes, id) : null;
+        if (!id) {
+            this.HighlightSet = null;
+            return;
+        }
+        const sourceNodes = this.Layout.nodes.length > 0 ? this.Layout.nodes : this.Nodes;
+        this.HighlightSet = GetNeighbors(sourceNodes, id);
     }
 
     private updateSelectedEntity(): void {
@@ -855,6 +926,11 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
                 initialPositions.set(n.id, { x: n.x, y: n.y });
             }
         }
+        if (this.dragRafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(this.dragRafId);
+            this.dragRafId = null;
+        }
+        this.pendingDragEvent = null;
         this.nodeDragState = {
             node,
             startClientX: e.clientX,
@@ -869,6 +945,30 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     }
 
     private onNodeDragMove(e: MouseEvent): void {
+        const drag = this.nodeDragState;
+        if (!drag) return;
+
+        // Leading-edge animation-frame coalescing: first move renders immediately, burst moves
+        // arriving within the same frame coalesce to the latest pointer position on the next rAF.
+        if (this.dragRafId !== null) {
+            this.pendingDragEvent = e;
+            return;
+        }
+
+        this.processNodeDragMove(e);
+        if (this.nodeDragState && typeof requestAnimationFrame === 'function') {
+            this.dragRafId = requestAnimationFrame(() => {
+                this.dragRafId = null;
+                const queued = this.pendingDragEvent;
+                this.pendingDragEvent = null;
+                if (queued && this.nodeDragState) {
+                    this.processNodeDragMove(queued);
+                }
+            });
+        }
+    }
+
+    private processNodeDragMove(e: MouseEvent): void {
         const drag = this.nodeDragState;
         if (!drag) return;
         const dxScreen = e.clientX - drag.startClientX;
@@ -916,21 +1016,33 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
 
         const appliedDx = nextPrimary.X - primaryInit.x;
         const appliedDy = nextPrimary.Y - primaryInit.y;
+        const affectedSchemas = new Set<string>();
         const nextNodes = this.Layout.nodes.map((n) => {
             const init = drag.initialPositions.get(n.id);
             if (!init) return n;
             const pos = { x: Math.round(init.x + appliedDx), y: Math.round(init.y + appliedDy) };
             this.customPositions.set(n.id, pos);
+            affectedSchemas.add(n.schemaName || '_');
             return { ...n, x: pos.x, y: pos.y };
         });
 
-        const nextBands = this.recomputeBandBoundsForNodes(nextNodes, this.Layout.bands);
-        this.Layout = this.routeFromPositionedNodes(nextNodes, nextBands);
+        const nextBands = this.recomputeAffectedBands(nextNodes, this.Layout.bands, affectedSchemas);
+        this.applyIncrementalDragReroute(nextNodes, nextBands, drag.initialPositions);
         this.cdr.markForCheck();
-        this.renderMinimap();
+        this.scheduleMinimapRender();
     }
 
     private onNodeDragUp(_e: MouseEvent): void {
+        if (this.dragRafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(this.dragRafId);
+            this.dragRafId = null;
+        }
+        const queued = this.pendingDragEvent;
+        this.pendingDragEvent = null;
+        if (queued && this.nodeDragState) {
+            this.processNodeDragMove(queued);
+        }
+
         const drag = this.nodeDragState;
         this.nodeDragState = null;
         this.DraggingNodeId = null;
@@ -938,6 +1050,7 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
         this.detachWindowDragListeners();
 
         if (drag?.started) {
+            this.flushPendingProgressiveReroutes();
             this.swallowNextSyntheticClick();
             const startPos = drag.initialPositions.get(drag.node.id) ?? { x: drag.node.x, y: drag.node.y };
             const currentNode = this.Layout.nodes.find((n) => n.id === drag.node.id) ?? drag.node;
@@ -948,8 +1061,317 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
                 cancel: false,
             });
             this.StateChange.emit(this.GetState());
+            this.renderMinimap();
         }
         this.cdr.markForCheck();
+    }
+
+    private recomputeAffectedBands(
+        nodes: readonly LaidOutNode[],
+        bands: readonly LaidOutBand[],
+        affectedSchemas: ReadonlySet<string>,
+    ): LaidOutBand[] {
+        if (bands.length === 0) return [];
+        if (affectedSchemas.size === 0) return [...bands];
+        const childrenBySchema = new Map<string, DiagramRect[]>();
+        for (const n of nodes) {
+            const key = n.schemaName || '_';
+            if (!affectedSchemas.has(key)) continue;
+            const list = childrenBySchema.get(key) ?? [];
+            list.push({ X: n.x, Y: n.y, Width: n.width, Height: n.height });
+            childrenBySchema.set(key, list);
+        }
+        return bands.map((band) => {
+            if (!affectedSchemas.has(band.schemaName)) return band;
+            const children = childrenBySchema.get(band.schemaName) ?? [];
+            if (children.length === 0) return band;
+            const resized = ComputeGroupBoundsForChildren(
+                {
+                    ID: `schema:${band.schemaName}`,
+                    Kind: 'group',
+                    Label: band.schemaName,
+                    Position: { X: band.x, Y: band.y },
+                    Size: { Width: band.width, Height: band.height },
+                    Padding: 28,
+                    HeaderHeight: 48,
+                },
+                children,
+            );
+            return {
+                schemaName: band.schemaName,
+                x: resized.Position.X,
+                y: resized.Position.Y,
+                width: resized.Size.Width,
+                height: resized.Size.Height,
+            };
+        });
+    }
+
+    /**
+     * Updates moved node & band geometry in-place, invalidates ONLY incident and intersecting
+     * routes via `DiagramRouteCache`, routes the immediate batch synchronously within the 32ms
+     * frame budget, and queues any remaining non-incident edges for progressive rAF completion.
+     */
+    private applyIncrementalDragReroute(
+        nextNodes: LaidOutNode[],
+        nextBands: LaidOutBand[],
+        movedPositions: ReadonlyMap<string, { x: number; y: number }>,
+    ): void {
+        const baseDoc = this.Layout.diagramDocument;
+        if (!baseDoc) {
+            this.Layout = this.routeFromPositionedNodes(nextNodes, nextBands);
+            return;
+        }
+        this.cancelProgressiveReroute();
+
+        const movedSet = new DiagramIdSet(movedPositions.keys());
+        const nodeById = new DiagramIdMap<LaidOutNode>();
+        for (const n of nextNodes) nodeById.Set(n.id, n);
+        const bandBySchema = new Map<string, LaidOutBand>();
+        for (const b of nextBands) bandBySchema.set(b.schemaName, b);
+
+        const patchedDoc: DiagramDocument = {
+            ...baseDoc,
+            Nodes: baseDoc.Nodes.map((dn) => {
+                if (!movedSet.Has(dn.ID)) return dn;
+                const moved = nodeById.Get(dn.ID);
+                return moved ? { ...dn, Position: { X: moved.x, Y: moved.y } } : dn;
+            }),
+            Groups: baseDoc.Groups.map((dg) => {
+                const band = bandBySchema.get(dg.Label);
+                if (!band) return dg;
+                if (
+                    dg.Position.X === band.x &&
+                    dg.Position.Y === band.y &&
+                    dg.Size.Width === band.width &&
+                    dg.Size.Height === band.height
+                ) {
+                    return dg;
+                }
+                return { ...dg, Position: { X: band.x, Y: band.y }, Size: { Width: band.width, Height: band.height } };
+            }),
+            Edges: baseDoc.Edges.map((edge) => this.updateIncidentEdgeSides(edge, movedSet, nodeById)),
+        };
+
+        const headerObstacles = BuildErdHeaderObstacles(nextBands);
+        const allObstacles: DiagramObstacleRect[] = [
+            ...nextNodes.map((n) => ({ ID: n.id, Kind: 'card' as const, X: n.x, Y: n.y, Width: n.width, Height: n.height })),
+            ...headerObstacles,
+        ];
+        const invalidated = this.routeCache.SetObstacles(allObstacles);
+
+        const incidentIds: string[] = [];
+        const otherInvalidatedIds: string[] = [];
+        for (const edge of patchedDoc.Edges) {
+            const isIncident = movedSet.Has(edge.SourceNodeID) || movedSet.Has(edge.TargetNodeID);
+            if (isIncident) {
+                incidentIds.push(edge.ID);
+            } else if (invalidated.Has(edge.ID)) {
+                otherInvalidatedIds.push(edge.ID);
+            }
+        }
+
+        const immediateCount = Math.max(incidentIds.length, DRAG_FRAME_REROUTE_BATCH_SIZE);
+        const orderedInvalidated = [...incidentIds, ...otherInvalidatedIds];
+        const immediateBatch = orderedInvalidated.slice(0, immediateCount);
+        const deferredBatch = orderedInvalidated.slice(immediateCount);
+
+        const updatedEdges = immediateBatch.length > 0
+            ? this.spliceReroutedEdgeBatch(patchedDoc, nextNodes, this.Layout.edges, headerObstacles, new DiagramIdSet(immediateBatch))
+            : this.Layout.edges;
+
+        this.Layout = this.assembleUpdatedLayout(nextNodes, nextBands, updatedEdges, patchedDoc);
+
+        if (deferredBatch.length > 0) {
+            this.pendingProgressiveEdgeIds = deferredBatch;
+            this.scheduleProgressiveRerouteStep();
+        }
+    }
+
+    private updateIncidentEdgeSides(
+        edge: DiagramEdge,
+        movedSet: DiagramIdSet,
+        nodeById: DiagramIdMap<LaidOutNode>,
+    ): DiagramEdge {
+        if (!movedSet.Has(edge.SourceNodeID) && !movedSet.Has(edge.TargetNodeID)) return edge;
+        const src = nodeById.Get(edge.SourceNodeID);
+        const tgt = nodeById.Get(edge.TargetNodeID);
+        if (!src || !tgt || DiagramIdsEqual(src.id, tgt.id)) return edge;
+        const goingRight = (tgt.x + tgt.width / 2) >= (src.x + src.width / 2);
+        const nextSrcSide: 'left' | 'right' = goingRight ? 'right' : 'left';
+        const nextTgtSide: 'left' | 'right' = goingRight ? 'left' : 'right';
+        if (edge.SourceSide === nextSrcSide && edge.TargetSide === nextTgtSide) return edge;
+        const swapPortSide = (portId: string | undefined, side: 'left' | 'right'): string | undefined => {
+            if (!portId) return portId;
+            if (portId.endsWith(':left') || portId.endsWith(':right')) {
+                return portId.replace(/:(left|right)$/, `:${side}`);
+            }
+            if (portId.endsWith(':hdr-left') || portId.endsWith(':hdr-right')) {
+                return portId.replace(/:hdr-(left|right)$/, `:hdr-${side}`);
+            }
+            return portId;
+        };
+        return {
+            ...edge,
+            SourceSide: nextSrcSide,
+            TargetSide: nextTgtSide,
+            SourcePortID: swapPortSide(edge.SourcePortID, nextSrcSide),
+            TargetPortID: swapPortSide(edge.TargetPortID, nextTgtSide),
+        };
+    }
+
+    private spliceReroutedEdgeBatch(
+        doc: DiagramDocument,
+        nodes: readonly LaidOutNode[],
+        currentEdges: readonly LaidOutEdge[],
+        headerObstacles: readonly DiagramObstacleRect[],
+        batchIds: DiagramIdSet,
+    ): LaidOutEdge[] {
+        const routes = ComputeDiagramRoutes(doc, {
+            Cache: this.routeCache,
+            HeaderObstacles: headerObstacles,
+            IncludeGroupHeaderObstacles: false,
+            OnlyEdgeIDs: batchIds,
+            Radius: INCREMENTAL_CORNER_RADIUS_PX,
+            Offset: INCREMENTAL_STUB_OFFSET_PX,
+            Clearance: INCREMENTAL_CLEARANCE_PX,
+            EstimateLabelSize: (lbl) => ({
+                Width: lbl ? Math.max(24, Math.round(lbl.length * 6.5 + 10)) : 0,
+                Height: 18,
+            }),
+        });
+        const nodeById = new DiagramIdMap<LaidOutNode>();
+        for (const n of nodes) nodeById.Set(n.id, n);
+        const fieldH = this.config.fieldHeight ?? DEFAULT_ERD_FIELD_HEIGHT_PX;
+        const headerH = DEFAULT_ERD_HEADER_HEIGHT_PX;
+
+        return currentEdges.map((existing) => {
+            if (!batchIds.Has(existing.id)) return existing;
+            const routed = routes.Get(existing.id);
+            const src = nodeById.Get(existing.sourceId);
+            const tgt = nodeById.Get(existing.targetId);
+            if (!routed || !src || !tgt) return existing;
+            const fieldIdx = src.visibleFields.findIndex((vf) => vf.name === existing.sourceField.name);
+            const sourceY = fieldIdx >= 0
+                ? src.y + headerH + fieldIdx * fieldH + fieldH / 2
+                : routed.Points[0]?.Y ?? (src.y + src.height / 2);
+            const selfReference = DiagramIdsEqual(src.id, tgt.id);
+            const goingRight = selfReference ? true : (tgt.x + tgt.width / 2) >= (src.x + src.width / 2);
+            return {
+                ...existing,
+                sourceY,
+                points: routed.Points.map((pt: DiagramPoint): [number, number] => [pt.X, pt.Y]),
+                pathD: routed.PathD,
+                selfReference,
+                goingRight,
+                sourceCardinality: (routed.SourceCardinality ?? existing.sourceCardinality) as DiagramCardinality | undefined,
+                targetCardinality: (routed.TargetCardinality ?? existing.targetCardinality) as DiagramCardinality | undefined,
+                labelPoint: { x: routed.LabelPoint.X, y: routed.LabelPoint.Y },
+                degraded: routed.Degraded,
+                usedFallback: routed.UsedFallback ?? false,
+                labelOverlapsObstacle: routed.LabelOverlapsObstacle,
+            };
+        });
+    }
+
+    private assembleUpdatedLayout(
+        nodes: LaidOutNode[],
+        bands: LaidOutBand[],
+        edges: LaidOutEdge[],
+        doc: DiagramDocument,
+    ): ErdLayout {
+        let maxX = 80;
+        let maxY = 80;
+        for (const n of nodes) {
+            maxX = Math.max(maxX, n.x + n.width + 40);
+            maxY = Math.max(maxY, n.y + n.height + 40);
+        }
+        for (const b of bands) {
+            maxX = Math.max(maxX, b.x + b.width + 40);
+            maxY = Math.max(maxY, b.y + b.height + 40);
+        }
+        let degradedCount = 0;
+        let fallbackCount = 0;
+        let labelOverlapCount = 0;
+        for (const e of edges) {
+            if (e.degraded) degradedCount++;
+            if (e.usedFallback) fallbackCount++;
+            if (e.labelOverlapsObstacle) labelOverlapCount++;
+        }
+        return {
+            nodes,
+            edges,
+            bands,
+            totalWidth: maxX,
+            totalHeight: maxY,
+            routeDiagnostics: {
+                TotalEdges: edges.length,
+                DegradedCount: degradedCount,
+                FallbackCount: fallbackCount,
+                LabelOverlapCount: labelOverlapCount,
+            },
+            diagramDocument: doc,
+        };
+    }
+
+    private scheduleProgressiveRerouteStep(): void {
+        if (this.pendingProgressiveEdgeIds.length === 0) return;
+        if (typeof requestAnimationFrame !== 'function') {
+            this.flushPendingProgressiveReroutes();
+            return;
+        }
+        this.progressiveRerouteRafId = requestAnimationFrame(() => {
+            this.progressiveRerouteRafId = null;
+            const doc = this.Layout.diagramDocument;
+            if (!doc || this.pendingProgressiveEdgeIds.length === 0) {
+                this.pendingProgressiveEdgeIds = [];
+                return;
+            }
+            const nextBatch = this.pendingProgressiveEdgeIds.splice(0, DRAG_FRAME_REROUTE_BATCH_SIZE);
+            const headerObstacles = BuildErdHeaderObstacles(this.Layout.bands);
+            const updatedEdges = this.spliceReroutedEdgeBatch(
+                doc,
+                this.Layout.nodes,
+                this.Layout.edges,
+                headerObstacles,
+                new DiagramIdSet(nextBatch),
+            );
+            this.Layout = this.assembleUpdatedLayout(this.Layout.nodes, this.Layout.bands, updatedEdges, doc);
+            this.cdr.markForCheck();
+            if (this.pendingProgressiveEdgeIds.length > 0) {
+                this.scheduleProgressiveRerouteStep();
+            }
+        });
+    }
+
+    private flushPendingProgressiveReroutes(): void {
+        if (this.progressiveRerouteRafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(this.progressiveRerouteRafId);
+            this.progressiveRerouteRafId = null;
+        }
+        const doc = this.Layout.diagramDocument;
+        if (!doc || this.pendingProgressiveEdgeIds.length === 0) {
+            this.pendingProgressiveEdgeIds = [];
+            return;
+        }
+        const remaining = new DiagramIdSet(this.pendingProgressiveEdgeIds);
+        this.pendingProgressiveEdgeIds = [];
+        const headerObstacles = BuildErdHeaderObstacles(this.Layout.bands);
+        const updatedEdges = this.spliceReroutedEdgeBatch(doc, this.Layout.nodes, this.Layout.edges, headerObstacles, remaining);
+        this.Layout = this.assembleUpdatedLayout(this.Layout.nodes, this.Layout.bands, updatedEdges, doc);
+    }
+
+    private scheduleMinimapRender(): void {
+        if (!this.ShowMinimap) return;
+        if (this.minimapRafId !== null) return;
+        if (typeof requestAnimationFrame !== 'function') {
+            this.renderMinimap();
+            return;
+        }
+        this.minimapRafId = requestAnimationFrame(() => {
+            this.minimapRafId = null;
+            this.renderMinimap();
+        });
     }
 
     // ─── ALIGN / DISTRIBUTE (DELEGATED TO DIAGRAM-CORE) ──────────────────
@@ -1253,7 +1675,19 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
 
     public OnSearchChange(value: string): void {
         this.SearchQuery = value;
-        this.recompute();
+        if (this.searchDebounceTimer !== null) {
+            clearTimeout(this.searchDebounceTimer);
+            this.searchDebounceTimer = null;
+        }
+        this.cdr.markForCheck();
+        if (!value.trim()) {
+            this.recompute();
+            return;
+        }
+        this.searchDebounceTimer = setTimeout(() => {
+            this.searchDebounceTimer = null;
+            this.recompute();
+        }, SEARCH_DEBOUNCE_MS);
     }
 
     /** @deprecated Use {@link OnSearchChange}. */
@@ -1262,6 +1696,10 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     }
 
     public OnClearSearch(): void {
+        if (this.searchDebounceTimer !== null) {
+            clearTimeout(this.searchDebounceTimer);
+            this.searchDebounceTimer = null;
+        }
         this.SearchQuery = '';
         this.recompute();
     }
@@ -1299,6 +1737,25 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
         this.cdr.markForCheck();
     }
 
+    public DismissExportError(): void {
+        this.ExportError = null;
+        this.cdr.markForCheck();
+    }
+
+    /** Safe UI handler for toolbar export menu clicks — surfaces failures cleanly without unhandled rejections (F-1). */
+    public async OnExportFormatSelected(format: ERDExportFormat): Promise<void> {
+        try {
+            await this.ExportDiagram(format, { Download: true });
+        } catch (err) {
+            if (!this.ExportError) {
+                const message = err instanceof Error ? err.message : String(err);
+                this.ExportError = `Failed to export ${format.toUpperCase()}: ${message}`;
+                this.ExportFailed.emit({ Format: format, Error: message });
+                this.cdr.markForCheck();
+            }
+        }
+    }
+
     /**
      * Exports the authorized visible ERD layout via `@memberjunction/diagram-core`
      * in `.vsdx`, `.drawio`, Mermaid `erDiagram`, standalone SVG, PNG, or JSON format.
@@ -1308,19 +1765,28 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
         options?: { Download?: boolean; Appearance?: 'light' | 'dark' },
     ): Promise<ERDExportOutput> {
         this.ExportMenuOpen = false;
-        const output = await ExportErdDiagram(this.Layout.nodes, this.Layout.bands, format, {
-            Title: this.HeaderTitle,
-            FileName: this.HeaderTitle || 'erd-diagram',
-            DeniedFieldsByEntityId: this.DeniedFieldsByEntityId,
-            CrowsFoot: this.config.crowsFoot ?? true,
-            Appearance: options?.Appearance ?? 'light',
-        });
-        this.ExportCompleted.emit(output);
-        if (options?.Download) {
-            DownloadErdExport(output);
+        this.ExportError = null;
+        try {
+            const output = await ExportErdDiagram(this.Layout.nodes, this.Layout.bands, format, {
+                Title: this.HeaderTitle,
+                FileName: this.HeaderTitle || 'erd-diagram',
+                DeniedFieldsByEntityId: this.DeniedFieldsByEntityId,
+                CrowsFoot: this.config.crowsFoot ?? true,
+                Appearance: options?.Appearance ?? 'light',
+            });
+            this.ExportCompleted.emit(output);
+            if (options?.Download) {
+                DownloadErdExport(output);
+            }
+            this.cdr.markForCheck();
+            return output;
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            this.ExportError = `Failed to export ${format.toUpperCase()}: ${message}`;
+            this.ExportFailed.emit({ Format: format, Error: message });
+            this.cdr.markForCheck();
+            throw err;
         }
-        this.cdr.markForCheck();
-        return output;
     }
 
     // ─── DERIVED DATA FOR TEMPLATE ───────────────────────────────────────
@@ -1565,8 +2031,18 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
                 DeniedFieldsByEntityId: this.DeniedFieldsByEntityId,
                 CrowsFoot: this.config.crowsFoot ?? true,
             });
-            const exported = ExportCoreDiagram(doc, { Format: 'svg', FileName: this.HeaderTitle || 'erd-diagram' });
-            return DecodeDiagramUtf8(exported.Bytes);
+            const hiddenCounts = new Map<string, number>();
+            for (const n of this.Layout.nodes) {
+                if (n.hasMore && n.fields.length > n.visibleFields.length) {
+                    hiddenCounts.set(CanonicalDiagramKey(n.id), n.fields.length - n.visibleFields.length);
+                }
+            }
+            return ExportErdDocumentToSvgString(doc, {
+                Title: this.HeaderTitle,
+                DeniedFieldsByEntityId: this.DeniedFieldsByEntityId,
+                CrowsFoot: this.config.crowsFoot ?? true,
+                HiddenFieldCounts: hiddenCounts,
+            });
         }
         const svg = this.canvasRef?.nativeElement;
         if (!svg) return '';

@@ -323,7 +323,141 @@ describe('ERDDiagramComponent Diagram-Core Adoption & Exports (PR2-S04)', () => 
         expect(pngOut.Format).toBe('png');
         expect(pngOut.MimeType).toBe('image/png');
         expect(pngOut.Bytes[0]).toBe(0x89);
+        expect(drawnTexts.join(' ')).toContain('MemberName');
+        expect(drawnTexts.join(' ')).toContain('GuildTier');
+        expect(drawnTexts.join(' ')).toContain('FlightCode');
         expect(drawnTexts.join(' ')).not.toContain('SecretDuesAmount');
         expect(drawnTexts.join(' ')).not.toContain('RestrictedTaxID');
+    });
+
+    it('handles uppercase SQL Server GUIDs in ExportAsSVG & all exports, and surfaces export errors in the UI banner (F-1, F-2)', async () => {
+        const MEMBER_UUID = 'D4E5F6A7-B8C9-40DA-8E1F-2A3B4C5D6E7F';
+        const SESSION_UUID = 'E5F6A7B8-C9DA-41EB-9F2A-3B4C5D6E7F80';
+        const upperNodes: ERDNode[] = [
+            {
+                id: MEMBER_UUID,
+                name: 'ICF Coaches',
+                schemaName: 'icf',
+                fields: [
+                    { id: 'F1111111-1111-4111-8111-111111111111', name: 'ID', type: 'uniqueidentifier', isPrimaryKey: true, allowsNull: false },
+                    { id: 'F1111111-1111-4111-8111-111111111112', name: 'CredentialLevel', type: 'nvarchar(80)', isPrimaryKey: false, allowsNull: false },
+                    { id: 'F1111111-1111-4111-8111-111111111113', name: 'HiddenAuditSecret', type: 'nvarchar(64)', isPrimaryKey: false },
+                ],
+            },
+            {
+                id: SESSION_UUID,
+                name: 'ICF Coaching Sessions',
+                schemaName: 'coaching',
+                fields: [
+                    { id: 'F2222222-2222-4222-8222-222222222221', name: 'ID', type: 'uniqueidentifier', isPrimaryKey: true, allowsNull: false },
+                    { id: 'F2222222-2222-4222-8222-222222222222', name: 'CoachID', type: 'uniqueidentifier', isPrimaryKey: false, allowsNull: false, relatedNodeId: MEMBER_UUID, relatedFieldName: 'ID' },
+                    { id: 'F2222222-2222-4222-8222-222222222223', name: 'DurationMinutes', type: 'int', isPrimaryKey: false, allowsNull: false },
+                ],
+            },
+        ];
+        // Lowercase key against uppercase SQL Server GUID
+        const deniedLower = new Map<string, ReadonlySet<string>>([
+            [MEMBER_UUID.toLowerCase(), new Set(['HiddenAuditSecret'])],
+        ]);
+
+        const fixture = renderErd({
+            Nodes: upperNodes,
+            DeniedFieldsByEntityId: deniedLower,
+            config: { showAllFields: true },
+        });
+        const comp = fixture.componentInstance;
+        fixture.detectChanges(false);
+
+        const syncSvg = comp.ExportAsSVG();
+        expect(syncSvg).toContain('<svg');
+        expect(syncSvg).toContain('CredentialLevel');
+        expect(syncSvg).toContain('DurationMinutes');
+        expect(syncSvg).not.toContain('HiddenAuditSecret');
+
+        const archive = CreateErdArchivePort();
+        for (const fmt of ['svg', 'drawio', 'mermaid', 'vsdx', 'json'] as const) {
+            const out = await comp.ExportDiagram(fmt);
+            expect(out.Bytes.byteLength).toBeGreaterThan(0);
+            if (fmt === 'vsdx') {
+                const page1 = DecodeDiagramUtf8(archive.ReadZip(out.Bytes).get('visio/pages/page1.xml')!);
+                const textBodies = Array.from(page1.matchAll(/<Text>([\s\S]*?)<\/Text>/g), (m) => m[1]!).join('\n');
+                expect(textBodies).toContain('CredentialLevel');
+                expect(textBodies).toContain('DurationMinutes');
+                expect(page1).not.toContain('HiddenAuditSecret');
+            } else {
+                const text = DecodeDiagramUtf8(out.Bytes);
+                expect(text).toContain('CredentialLevel');
+                expect(text).toContain('DurationMinutes');
+                expect(text).not.toContain('HiddenAuditSecret');
+            }
+        }
+
+        // Surface export failures in UI banner and emit ExportFailed instead of swallowing rejections
+        const failures: Array<{ Format: string; Error: string }> = [];
+        comp.ExportFailed.subscribe((ev) => failures.push(ev));
+        vi.spyOn(comp, 'ExportDiagram').mockRejectedValueOnce(new Error('Simulated export codec failure'));
+        await comp.OnExportFormatSelected('vsdx');
+        fixture.detectChanges(false);
+
+        expect(comp.ExportError).toContain('Simulated export codec failure');
+        expect(failures).toHaveLength(1);
+        expect(failures[0]!.Format).toBe('vsdx');
+        expect(failures[0]!.Error).toContain('Simulated export codec failure');
+        const alertBanner = query(fixture, '[data-testid="erd-export-error"]');
+        expect(alertBanner).not.toBeNull();
+        expect(alertBanner?.textContent).toContain('Simulated export codec failure');
+
+        comp.DismissExportError();
+        fixture.detectChanges(false);
+        expect(comp.ExportError).toBeNull();
+        expect(query(fixture, '[data-testid="erd-export-error"]')).toBeNull();
+    });
+
+    it('debounces search input and prevents matching fields denied by mixed-case FLS map (F-4, F-7)', () => {
+        vi.useFakeTimers();
+        try {
+            const UPPER_ID = '9A8B7C6D-5E4F-4321-8765-432109876543';
+            const nodes: ERDNode[] = [
+                {
+                    id: UPPER_ID,
+                    name: 'ICF Registry',
+                    schemaName: 'icf_membership',
+                    fields: [
+                        { id: 'reg-id', name: 'ID', type: 'uniqueidentifier', isPrimaryKey: true },
+                        { id: 'reg-badge', name: 'AccreditationCode', type: 'nvarchar(32)', isPrimaryKey: false },
+                        { id: 'reg-denied', name: 'RestrictedTaxID', type: 'nvarchar(32)', isPrimaryKey: false },
+                        { id: 'reg-unauth', name: 'SecretDuesAmount', type: 'decimal(18,2)', isPrimaryKey: false, isAuthorized: false },
+                    ],
+                },
+            ];
+            const fixture = renderErd({
+                Nodes: nodes,
+                DeniedFieldsByEntityId: new Map([[UPPER_ID.toLowerCase(), new Set(['RestrictedTaxID'])]]),
+            });
+            const comp = fixture.componentInstance;
+            fixture.detectChanges(false);
+
+            // Burst keystrokes debounce rather than filtering synchronously on every character
+            comp.OnSearchChange('Rest');
+            comp.OnSearchChange('RestrictedTaxID');
+            expect(comp.Layout.nodes).toHaveLength(1); // Not yet filtered before debounce window
+
+            vi.advanceTimersByTime(200);
+            expect(comp.Layout.nodes).toHaveLength(0); // Denied field must NOT match search
+
+            comp.OnSearchChange('SecretDuesAmount');
+            vi.advanceTimersByTime(200);
+            expect(comp.Layout.nodes).toHaveLength(0); // isAuthorized: false must NOT match search
+
+            comp.OnSearchChange('AccreditationCode');
+            vi.advanceTimersByTime(200);
+            expect(comp.Layout.nodes).toHaveLength(1); // Authorized field matches cleanly
+            expect(comp.Layout.nodes[0]!.id).toBe(UPPER_ID);
+
+            comp.OnClearSearch();
+            expect(comp.Layout.nodes).toHaveLength(1);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

@@ -20,7 +20,9 @@
  */
 
 import dagre from '@dagrejs/dagre';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type { ERDNode, ERDField } from '../interfaces/erd-types';
+import { BuildNormalizedDeniedFieldsMap } from '../utils/entity-to-erd-adapter';
 import type { ErdLayout, ErdLayoutOptions, LaidOutNode } from './compute-erd-layout';
 import { MeasureErdCardFields, RouteErdLayoutWithDiagramCore } from './diagram-erd';
 
@@ -47,13 +49,16 @@ export function ComputeDagreLayout(nodes: ERDNode[], options: DagreLayoutOptions
     const nodeSep = options.NodeSep ?? 80;
     const rankSep = options.RankSep ?? 120;
     const expandedIds = options.expandedNodeIds ?? new Set<string>();
+    const expandedNormalized = new Set<string>(Array.from(expandedIds, (id) => NormalizeUUID(id)));
+    const normalizedDenied = BuildNormalizedDeniedFieldsMap(options.DeniedFieldsByEntityId);
     const showAll = options.showAllFields ?? false;
 
     // Step 1: measure cards using shared authorized field sizing.
     type Measured = { node: ERDNode; authorizedFields: ERDField[]; visibleFields: ERDField[]; hasMore: boolean; height: number };
     const measured: Measured[] = nodes.map(n => {
-        const expanded = expandedIds.has(n.id) || showAll;
-        const denied = options.DeniedFieldsByEntityId?.get(n.id);
+        const normId = NormalizeUUID(n.id);
+        const expanded = expandedIds.has(n.id) || expandedNormalized.has(normId) || showAll;
+        const denied = normalizedDenied.get(normId);
         const { AuthorizedFields, VisibleFields, HasMore, Height } = MeasureErdCardFields(
             n,
             expanded,
@@ -71,18 +76,21 @@ export function ComputeDagreLayout(nodes: ERDNode[], options: DagreLayoutOptions
     g.setGraph({ rankdir: rankDir, nodesep: nodeSep, ranksep: rankSep, marginx: canvasPad, marginy: canvasPad });
     g.setDefaultEdgeLabel(() => ({}));
 
+    const nodeIdByNorm = new Map<string, string>();
     for (const m of measured) {
         g.setNode(m.node.id, { width: nodeW, height: m.height });
+        nodeIdByNorm.set(NormalizeUUID(m.node.id), m.node.id);
     }
 
-    const visibleIds = new Set(measured.map(m => m.node.id));
     for (const m of measured) {
         for (const f of m.authorizedFields) {
-            if (!f.relatedNodeId || !visibleIds.has(f.relatedNodeId)) continue;
+            if (!f.relatedNodeId) continue;
+            const targetKey = nodeIdByNorm.get(NormalizeUUID(f.relatedNodeId));
+            if (!targetKey) continue;
             // Dagre doesn't love self-loops for ranking; skip — they're still
             // rendered via the edge router below.
-            if (f.relatedNodeId === m.node.id) continue;
-            g.setEdge(m.node.id, f.relatedNodeId, { fieldName: f.name }, `${m.node.id}--${f.name}--${f.relatedNodeId}`);
+            if (UUIDsEqual(targetKey, m.node.id)) continue;
+            g.setEdge(m.node.id, targetKey, { fieldName: f.name }, `${m.node.id}--${f.name}--${targetKey}`);
         }
     }
 
@@ -109,7 +117,7 @@ export function ComputeDagreLayout(nodes: ERDNode[], options: DagreLayoutOptions
         FieldHeight: fieldH,
         MoreToggleHeight: moreH,
         RouteCache: options.RouteCache,
-        DeniedFieldsByEntityId: options.DeniedFieldsByEntityId,
+        DeniedFieldsByEntityId: normalizedDenied,
         CrowsFoot: options.CrowsFoot ?? true,
         Direction: rankDir === 'TB' || rankDir === 'BT' ? 'vertical' : 'horizontal',
     });

@@ -53,6 +53,11 @@ const BAND_PAD_BOTTOM_PX = 28;
 const SCHEMA_GAP_X_PX = 84;
 const CANVAS_PAD_PX = 40;
 const MAX_DEGRADED_RATE = 0.02; // §6.8: Degraded / total <= 2% (at most 30 of 1,500)
+const MAX_FALLBACK_RATE = 0.02; // Bounded fallback ceiling: at most 2% of 1,500 links may fall back to highway routing
+const MAX_LABEL_OVERLAP_RATE = 0.25; // Tight real-obstacle + sibling label overlap ceiling on dense 48px-gutter 1,000-table grid
+const MAX_COLD_ROUTE_MS = 4_000; // Cold 1,000-table / 1,500-link routing wall-clock budget (M4 Max measured ~270-360ms)
+const MAX_INCREMENTAL_DRAG_MEDIAN_MS = 32; // §6.8: 32ms viewport frame budget while incrementally rerouting on drag
+const MIN_CACHE_RETENTION_RATIO = 0.9; // Expanding one table card must retain >90% of warm cached routes
 
 interface ErdDensityFixture {
     Document: Pick<DiagramDocument, 'Nodes' | 'Edges' | 'Direction' | 'DefaultRouting' | 'Groups'>;
@@ -291,14 +296,52 @@ describe('ERD 1,000-Table Corridor Routing Density Benchmark (§6.8)', () => {
             }
 
             const degradedRate = degradedCount / doc.Edges.length;
+            const fallbackRate = fallbackCount / doc.Edges.length;
+            const labelOverlapRate = labelOverlapCount / doc.Edges.length;
             expect(uncheckedCrossings).toBe(0);
             expect(degradedCount).toBeLessThanOrEqual(30);
             expect(degradedRate).toBeLessThanOrEqual(MAX_DEGRADED_RATE);
-            expect(fallbackCount).toBeGreaterThanOrEqual(0);
-            expect(labelOverlapCount).toBeGreaterThanOrEqual(0);
-            expect(elapsedMs).toBeLessThan(15_000);
+            expect(fallbackRate).toBeLessThanOrEqual(MAX_FALLBACK_RATE);
+            expect(labelOverlapRate).toBeLessThanOrEqual(MAX_LABEL_OVERLAP_RATE);
+            expect(elapsedMs).toBeLessThan(MAX_COLD_ROUTE_MS);
         });
     }
+
+    it('reroutes a single dragged table card on a 1,000-table / 1,500-link ERD within the 32ms incremental frame budget (§6.8, F-7)', () => {
+        const fixture = buildThousandTableErdFixture(false);
+        const doc = fixture.Document;
+        const cache = new DiagramRouteCache();
+        const estimateLabel = (lbl: string | undefined) => ({ Width: (lbl?.length ?? 0) * 6.5 + 12, Height: 20 });
+
+        // Warm the route cache across all 1,500 edges
+        ComputeDiagramRoutes(doc, { Cache: cache, IncludeGroupHeaderObstacles: true, EstimateLabelSize: estimateLabel });
+        expect(cache.Size).toBe(1500);
+
+        // Warmup step + 9 measured drag steps moving one interior table card
+        let activeDoc = doc;
+        const stepDurationsMs: number[] = [];
+        for (let step = 0; step < 10; step++) {
+            activeDoc = {
+                ...activeDoc,
+                Nodes: activeDoc.Nodes.map((n, idx) =>
+                    idx === 42 ? { ...n, Position: { X: n.Position.X + 8, Y: n.Position.Y + 4 } } : n,
+                ),
+            };
+            const t0 = performance.now();
+            const updated = ComputeDiagramRoutes(activeDoc, {
+                Cache: cache,
+                IncludeGroupHeaderObstacles: true,
+                EstimateLabelSize: estimateLabel,
+            });
+            const dt = performance.now() - t0;
+            expect(updated.Size).toBe(1500);
+            if (step >= 1) stepDurationsMs.push(dt);
+        }
+
+        const sorted = [...stepDurationsMs].sort((a, b) => a - b);
+        const medianMs = sorted[Math.floor(sorted.length / 2)]!;
+        expect(medianMs).toBeLessThanOrEqual(MAX_INCREMENTAL_DRAG_MEDIAN_MS);
+    });
 
     it('keeps >90% of cached routes warm when expanding a single table on a dense schema grid', () => {
         const fixture = buildThousandTableErdFixture(false);
@@ -325,6 +368,6 @@ describe('ERD 1,000-Table Corridor Routing Density Benchmark (§6.8)', () => {
             ...BuildGroupHeaderObstacleRects(subsetGroups),
         ];
         cache.SetObstacles(updatedObstacles);
-        expect(cache.Size).toBeGreaterThan(initialSize * 0.85);
+        expect(cache.Size).toBeGreaterThan(initialSize * MIN_CACHE_RETENTION_RATIO);
     });
 });

@@ -17,8 +17,10 @@
  *   - Self-reference: loop above the source card.
  */
 
+import { NormalizeUUID } from '@memberjunction/global';
 import type { DiagramDocument, DiagramRouteCache } from '@memberjunction/diagram-core';
 import type { ERDCardinality, ERDNode, ERDField, ERDRouteDiagnostics } from '../interfaces/erd-types';
+import { BuildNormalizedDeniedFieldsMap } from '../utils/entity-to-erd-adapter';
 import { MeasureErdCardFields, RouteErdLayoutWithDiagramCore } from './diagram-erd';
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -148,6 +150,8 @@ export function ComputeErdLayout(nodes: ERDNode[], options: ErdLayoutOptions = {
     const bandPadBottom = options.BandPadBottom ?? 28;
     const canvasPad = options.CanvasPad ?? 40;
     const expandedIds = options.expandedNodeIds ?? new Set<string>();
+    const expandedNormalized = new Set<string>(Array.from(expandedIds, (id) => NormalizeUUID(id)));
+    const normalizedDenied = BuildNormalizedDeniedFieldsMap(options.DeniedFieldsByEntityId);
     const showAll = options.showAllFields ?? false;
 
     // 1. Group by schema.
@@ -195,8 +199,9 @@ export function ComputeErdLayout(nodes: ERDNode[], options: ErdLayoutOptions = {
         colLists.forEach((col, colIdx) => {
             let y = 0;
             for (const ent of col) {
-                const expanded = expandedIds.has(ent.id) || showAll;
-                const denied = options.DeniedFieldsByEntityId?.get(ent.id);
+                const normId = NormalizeUUID(ent.id);
+                const expanded = expandedIds.has(ent.id) || expandedNormalized.has(normId) || showAll;
+                const denied = normalizedDenied.get(normId);
                 const { AuthorizedFields, VisibleFields, HasMore, Height } = MeasureErdCardFields(
                     ent,
                     expanded,
@@ -240,7 +245,7 @@ export function ComputeErdLayout(nodes: ERDNode[], options: ErdLayoutOptions = {
         MoreToggleHeight: moreH,
         BandHeaderHeight: Math.max(24, bandTitleH - 14),
         RouteCache: options.RouteCache,
-        DeniedFieldsByEntityId: options.DeniedFieldsByEntityId,
+        DeniedFieldsByEntityId: normalizedDenied,
         CrowsFoot: options.CrowsFoot ?? true,
     });
 

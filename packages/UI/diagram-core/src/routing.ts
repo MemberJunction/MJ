@@ -12,6 +12,7 @@
 import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from './ids.js';
 import {
     DEFAULT_OBSTACLE_GRID_CELL_PX,
+    DiagramLabelSpatialGrid,
     DiagramObstacleSpatialIndex,
     OrthogonalSegmentHitsBox,
     type DiagramIndexedObstacle,
@@ -40,6 +41,7 @@ import type {
 
 export {
     DEFAULT_OBSTACLE_GRID_CELL_PX,
+    DiagramLabelSpatialGrid,
     DiagramObstacleSpatialIndex,
     OrthogonalSegmentHitsBox,
     type DiagramIndexedObstacle,
@@ -113,6 +115,8 @@ export interface DiagramRouteRequest {
     AboveLineGap?: number;
     /** Optional already-placed label bounding boxes so sibling edge pills avoid stacking on top of each other. */
     OccupiedLabelRects?: readonly DiagramRect[];
+    /** Optional spatial grid of already-placed label rectangles for O(local) sibling label queries at scale. */
+    OccupiedLabelGrid?: DiagramLabelSpatialGrid;
     /** Optional user-defined intermediate waypoints. */
     Waypoints?: readonly DiagramPoint[];
     /** Optional shared trunk distance from the source port for fan-out bus routing. */
@@ -212,6 +216,10 @@ const OUTER_CORRIDOR_PADDING_PX = 24;
 const DEFAULT_LABEL_PILL_HEIGHT_PX = 28;
 /** Default fallback half-width (px) for an unmeasured edge label pill. */
 const DEFAULT_MIN_HALF_LABEL_WIDTH_PX = 24;
+/** Maximum candidate label anchor fractions tested per polyline segment to bound dense-graph label placement to O(1). */
+const MAX_LABEL_CANDIDATE_FRACTIONS = 24; // Bounds per-segment candidate evaluation on dense 1,000-table ERDs.
+/** Padding (px) between adjacent edge label pills when scoring sibling label clearance. */
+const LABEL_SIBLING_PADDING_PX = 4; // Keeps neighboring FK edge labels visibly separated.
 /** Spatial corridor margin (px) around endpoints used to prune irrelevant distant obstacles. */
 const CORRIDOR_PRUNE_MARGIN_PX = 220;
 /** Obstacle count above which adaptive corridor tightening activates on medium-density pages. */
@@ -1146,8 +1154,22 @@ export function SelectDiagramLabelAnchor(
         return { Position: 0.5, Point: placed, Rect: makeRect(placed), Overlaps: false };
     }
 
-    const occupiedBoxes = occupiedLabels.map((r) => rectToBox(r, 4));
-    const segmentCheckBoxes = realObstacleBoxes ?? obstacleBoxes;
+    const polyBounds = computePointsBounds(points, undefined, Math.max(halfW, halfH) + LABEL_SIBLING_PADDING_PX + 8);
+    const polyBox: DiagramInflatedBox = {
+        Left: polyBounds.MinX,
+        Right: polyBounds.MaxX,
+        Top: polyBounds.MinY,
+        Bottom: polyBounds.MaxY,
+    };
+    const occupiedBoxes: DiagramInflatedBox[] = [];
+    for (let i = 0; i < occupiedLabels.length; i++) {
+        const r = occupiedLabels[i]!;
+        if (rectsOverlap(r, polyBox)) {
+            occupiedBoxes.push(rectToBox(r, LABEL_SIBLING_PADDING_PX));
+        }
+    }
+    const realBoxes = realObstacleBoxes ?? obstacleBoxes;
+    const hasDistinctHalo = realObstacleBoxes !== undefined;
     const baseSampleFractions = [0.5, 0.35, 0.65, 0.22, 0.78, 0.14, 0.86];
 
     let bestScore = -1;
@@ -1166,16 +1188,18 @@ export function SelectDiagramLabelAnchor(
         const isHoriz = Math.abs(a.Y - b.Y) < 1;
         const isVert = Math.abs(a.X - b.X) < 1;
         const isInterior = segLens.length <= 2 || (i > 0 && i < segLens.length - 1);
-        const segBlocked = segmentBlocked(a, b, segmentCheckBoxes);
+        const segBlocked = segmentBlocked(a, b, realBoxes);
         const offsetAbove = labelPlacement === 'above-line' && isHoriz;
         const sampleFractions = collectLabelSampleFractions(
             a,
             b,
+            len,
             isHoriz,
             isVert,
             halfW,
             halfH,
             occupiedBoxes,
+            realBoxes,
             baseSampleFractions,
         );
 
@@ -1185,7 +1209,8 @@ export function SelectDiagramLabelAnchor(
                 ? { X: wirePt.X, Y: round2(wirePt.Y - halfH - gap) }
                 : wirePt;
             const pillRect = makeRect(pt);
-            const hitsObstacle = obstacleBoxes.some((box) => rectsOverlap(pillRect, box));
+            const hitsReal = realBoxes.some((box) => rectsOverlap(pillRect, box));
+            const hitsHalo = hasDistinctHalo ? obstacleBoxes.some((box) => rectsOverlap(pillRect, box)) : hitsReal;
             const hitsLabel = occupiedBoxes.some((box) => rectsOverlap(pillRect, box));
             const hitsOwnWire = labelPlacement === 'above-line' && polylineIntersectsLabelRect(points, pillRect);
 
@@ -1194,8 +1219,9 @@ export function SelectDiagramLabelAnchor(
             if (isInterior) score *= 1.1;
             if (labelWidth > 0 && isHoriz && len >= labelWidth + 16) score *= 1.5;
             if (Math.abs(frac - 0.5) < 0.01) score *= 1.08;
-            if (hitsLabel) score *= 0.15;
-            if (hitsObstacle) score *= 0.2;
+            if (hitsLabel) score *= 0.08;
+            if (hitsReal) score *= 0.04;
+            else if (hitsHalo) score *= 0.72;
             if (hitsOwnWire) score *= 0.05;
             if (segBlocked) score *= 0.08;
 
@@ -1203,7 +1229,7 @@ export function SelectDiagramLabelAnchor(
                 bestScore = score;
                 bestPos = Math.max(0.14, Math.min(0.86, (acc + len * frac) / totalLen));
                 bestPoint = pt;
-                bestOverlaps = hitsObstacle || hitsLabel || hitsOwnWire;
+                bestOverlaps = hitsReal || hitsLabel || hitsOwnWire;
             }
         }
         acc += len;
@@ -1215,32 +1241,54 @@ export function SelectDiagramLabelAnchor(
 function collectLabelSampleFractions(
     a: DiagramPoint,
     b: DiagramPoint,
+    len: number,
     isHoriz: boolean,
     isVert: boolean,
     halfW: number,
     halfH: number,
     occupiedBoxes: readonly DiagramInflatedBox[],
+    realBoxes: readonly DiagramInflatedBox[],
     baseFractions: readonly number[],
 ): number[] {
-    if (occupiedBoxes.length === 0) return [...baseFractions];
     const fractions = [...baseFractions];
-    if (isHoriz && Math.abs(b.X - a.X) > 1) {
-        const dx = b.X - a.X;
-        for (const box of occupiedBoxes) {
-            for (const targetX of [box.Left - halfW - 4, box.Right + halfW + 4]) {
-                const f = (targetX - a.X) / dx;
-                if (f >= 0.08 && f <= 0.92) fractions.push(f);
-            }
-        }
-    } else if (isVert && Math.abs(b.Y - a.Y) > 1) {
-        const dy = b.Y - a.Y;
-        for (const box of occupiedBoxes) {
-            for (const targetY of [box.Top - halfH - 4, box.Bottom + halfH + 4]) {
-                const f = (targetY - a.Y) / dy;
-                if (f >= 0.08 && f <= 0.92) fractions.push(f);
-            }
-        }
+    if (len >= 180) {
+        fractions.push(0.1, 0.3, 0.7, 0.9);
     }
+    if (occupiedBoxes.length === 0 && realBoxes.length === 0) return fractions;
+
+    const segLeft = Math.min(a.X, b.X) - halfW - 6;
+    const segRight = Math.max(a.X, b.X) + halfW + 6;
+    const segTop = Math.min(a.Y, b.Y) - halfH - 6;
+    const segBottom = Math.max(a.Y, b.Y) + halfH + 6;
+
+    const addEscapeFractions = (boxes: readonly DiagramInflatedBox[]): void => {
+        if (isHoriz && Math.abs(b.X - a.X) > 1) {
+            const dx = b.X - a.X;
+            for (const box of boxes) {
+                if (fractions.length >= MAX_LABEL_CANDIDATE_FRACTIONS) return;
+                if (box.Right < segLeft || box.Left > segRight || box.Bottom < segTop || box.Top > segBottom) continue;
+                for (const targetX of [box.Left - halfW - 4, box.Right + halfW + 4]) {
+                    if (fractions.length >= MAX_LABEL_CANDIDATE_FRACTIONS) return;
+                    const f = (targetX - a.X) / dx;
+                    if (f >= 0.08 && f <= 0.92) fractions.push(f);
+                }
+            }
+        } else if (isVert && Math.abs(b.Y - a.Y) > 1) {
+            const dy = b.Y - a.Y;
+            for (const box of boxes) {
+                if (fractions.length >= MAX_LABEL_CANDIDATE_FRACTIONS) return;
+                if (box.Right < segLeft || box.Left > segRight || box.Bottom < segTop || box.Top > segBottom) continue;
+                for (const targetY of [box.Top - halfH - 4, box.Bottom + halfH + 4]) {
+                    if (fractions.length >= MAX_LABEL_CANDIDATE_FRACTIONS) return;
+                    const f = (targetY - a.Y) / dy;
+                    if (f >= 0.08 && f <= 0.92) fractions.push(f);
+                }
+            }
+        }
+    };
+
+    addEscapeFractions(occupiedBoxes);
+    addEscapeFractions(realBoxes);
     return fractions;
 }
 
@@ -1505,6 +1553,13 @@ export function ComputeOrthogonalRoute(request: DiagramRouteRequest): DiagramRou
     });
     const localRealBoxes = localNearRoute.map((o) => o.Box);
     const localInflatedBoxes = localNearRoute.map((o) => rectToBox(o.Rect, clearance));
+    const localOccupiedLabels = resolveLocalOccupiedLabels(
+        wireBounds,
+        request.LabelWidth ?? 0,
+        request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
+        request.OccupiedLabelGrid,
+        request.OccupiedLabelRects,
+    );
 
     const pathD = BuildRoundedOrthogonalPath(points, radius, localRealBoxes);
     const label = SelectDiagramLabelAnchor(
@@ -1512,7 +1567,7 @@ export function ComputeOrthogonalRoute(request: DiagramRouteRequest): DiagramRou
         localInflatedBoxes,
         request.LabelWidth ?? 0,
         request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
-        request.OccupiedLabelRects ?? [],
+        localOccupiedLabels,
         localRealBoxes,
         request.LabelPlacement,
         request.AboveLineGap,
@@ -2025,8 +2080,14 @@ export interface ComputeDiagramRoutesOptions {
     OmittedSideDefaults?: DiagramOmittedSideDefaults;
     /** Optional explicit header exclusion rectangles (e.g. SQL schema band headers) that routes must avoid. */
     HeaderObstacles?: readonly DiagramObstacleRect[];
-    /** When true, automatically converts `doc.Groups` header strips into obstructing `'header'` rects. */
+    /**
+     * When true (default), converts `doc.Groups` header strips into obstructing `'header'` rects
+     * so routed edges and exporters never cut across SQL schema or swimlane headers (§5.5, F-6).
+     * Pass `false` to opt out.
+     */
     IncludeGroupHeaderObstacles?: boolean;
+    /** Optional subset of edge IDs to route incrementally while reusing cached results for all other edges. */
+    OnlyEdgeIDs?: DiagramIdSet;
 }
 
 /**
@@ -2147,21 +2208,93 @@ export function ResolveEdgeEndpointGeometry(
     };
 }
 
+function filterNonOverlappingHeaderObstacles(
+    headers: readonly DiagramObstacleRect[],
+    cards: readonly DiagramObstacleRect[],
+): DiagramObstacleRect[] {
+    if (headers.length === 0 || cards.length === 0) return [...headers];
+    const cardBoxes = cards.map((c) => rectToBox(c, -0.5));
+    return headers.filter((hdr) => !cardBoxes.some((cb) => rectsOverlap(hdr, cb)));
+}
+
+function resolveLocalOccupiedLabels(
+    bounds: DiagramBounds,
+    labelWidth: number,
+    labelHeight: number,
+    grid?: DiagramLabelSpatialGrid,
+    fallbackList?: readonly DiagramRect[],
+): readonly DiagramRect[] {
+    if (grid) {
+        const padX = Math.max(DEFAULT_MIN_HALF_LABEL_WIDTH_PX, labelWidth / 2) + LABEL_SIBLING_PADDING_PX + 8;
+        const padY = Math.max(10, labelHeight / 2) + LABEL_SIBLING_PADDING_PX + 8;
+        return grid.QueryRect({
+            Left: bounds.MinX - padX,
+            Right: bounds.MaxX + padX,
+            Top: bounds.MinY - padY,
+            Bottom: bounds.MaxY + padY,
+        });
+    }
+    return fallbackList ?? [];
+}
+
+function resolveEdgeEndpointFromPrecomputed(
+    node: Pick<DiagramNode, 'ID' | 'Position' | 'Size' | 'Ports'> & { Kind?: DiagramNode['Kind'] },
+    rect: DiagramRect,
+    placements: readonly DiagramResolvedPortPlacement[],
+    portID: string | undefined,
+    explicitSide: DiagramSide | undefined,
+    direction: 'output' | 'input',
+    defaultFlowDirection: DiagramLayoutDirection,
+    options?: {
+        OppositeRect?: DiagramRect;
+        OmittedSideDefaults?: DiagramOmittedSideDefaults;
+    },
+): { Point: DiagramPoint; Side: DiagramConcreteSide } {
+    if (portID) {
+        const targetKey = CanonicalDiagramKey(portID);
+        for (let i = 0; i < placements.length; i++) {
+            const p = placements[i]!;
+            if (CanonicalDiagramKey(p.Port.ID) === targetKey) {
+                return { Point: p.Point, Side: p.Side };
+            }
+        }
+    }
+    return ResolveEdgeEndpointGeometry(node, rect, portID, explicitSide, direction, defaultFlowDirection, options);
+}
+
 /**
  * Routes all edges in a `DiagramDocument` in a single authoritative pass, sharing
  * obstacle geometry, optional spatial caching, and accumulating occupied label pill rects
- * so sibling labels do not stack on top of one another.
+ * in a spatial hash grid so sibling labels avoid stacking in O(1) local time (§5.5, §6.8).
  */
 export function ComputeDiagramRoutes(
-    doc: Pick<DiagramDocument, 'Nodes' | 'Edges' | 'Direction' | 'DefaultRouting'> & { Groups?: readonly DiagramGroup[] },
+    doc: Pick<DiagramDocument, 'Nodes' | 'Edges' | 'Direction' | 'DefaultRouting'> & {
+        Groups?: readonly DiagramGroup[];
+        SemanticModel?: DiagramDocument['SemanticModel'];
+    },
     options?: ComputeDiagramRoutesOptions,
 ): DiagramIdMap<DiagramRouteResult> {
     const routes = new DiagramIdMap<DiagramRouteResult>();
     const cache = options?.Cache;
     const nodeRects = BuildDiagramObstacleRects(doc.Nodes, options?.MeasuredSizes, options?.FallbackNodeSize);
     const cardObstacles = ResolveDiagramSolidObstacleRects(doc.Nodes, nodeRects);
+    const explicitIncludeHeaders = options?.IncludeGroupHeaderObstacles;
+    const isErDoc = doc.SemanticModel?.Kind === 'er';
+    const eligibleGroups =
+        explicitIncludeHeaders === true
+            ? (doc.Groups ?? [])
+            : explicitIncludeHeaders === false
+              ? []
+              : (doc.Groups ?? []).filter(
+                    (g) => isErDoc || (typeof g.HeaderHeight === 'number' && Number.isFinite(g.HeaderHeight) && g.HeaderHeight > 0),
+                );
+    const rawGroupHeaders = eligibleGroups.length > 0 ? BuildGroupHeaderObstacleRects(eligibleGroups) : [];
+    const groupHeaders =
+        explicitIncludeHeaders === true
+            ? rawGroupHeaders
+            : filterNonOverlappingHeaderObstacles(rawGroupHeaders, cardObstacles);
     const headerObstacles: DiagramObstacleRect[] = [
-        ...(options?.IncludeGroupHeaderObstacles && doc.Groups ? BuildGroupHeaderObstacleRects(doc.Groups) : []),
+        ...groupHeaders,
         ...(options?.HeaderObstacles ?? []).map((h) => ({ ...h, Kind: 'header' as const })),
     ];
     const allObstacles = headerObstacles.length > 0 ? [...cardObstacles, ...headerObstacles] : cardObstacles;
@@ -2172,10 +2305,18 @@ export function ComputeDiagramRoutes(
     if (doc.Edges.length === 0 || doc.Nodes.length === 0) return routes;
 
     const spatialIndex = cache ? cache.GetObstacleIndex() : new DiagramObstacleSpatialIndex(allObstacles);
+    const flowDir = options?.DefaultDirection ?? doc.Direction ?? 'horizontal';
+    const defaultRouting = options?.DefaultRouting ?? doc.DefaultRouting ?? 'orthogonal';
     const nodeByID = new DiagramIdMap<DiagramNode>();
     const rectByID = new DiagramIdMap<DiagramObstacleRect>();
-    for (const node of doc.Nodes) nodeByID.Set(node.ID, node);
-    for (const rect of nodeRects) rectByID.Set(rect.ID, rect);
+    const placementsByNode = new DiagramIdMap<DiagramResolvedPortPlacement[]>();
+    for (let i = 0; i < doc.Nodes.length; i++) {
+        const node = doc.Nodes[i]!;
+        const rect = nodeRects[i]!;
+        nodeByID.Set(node.ID, node);
+        rectByID.Set(node.ID, rect);
+        placementsByNode.Set(node.ID, ComputeDiagramPortPlacements(node, rect, flowDir, options?.OmittedSideDefaults));
+    }
 
     // Pre-index parallel edge counts per unordered node pair for deterministic lane disambiguation
     const pairCounts = new Map<string, number>();
@@ -2190,25 +2331,55 @@ export function ComputeDiagramRoutes(
         pairCounts.set(k, (pairCounts.get(k) ?? 0) + 1);
     }
 
-    const flowDir = options?.DefaultDirection ?? doc.Direction ?? 'horizontal';
-    const defaultRouting = options?.DefaultRouting ?? doc.DefaultRouting ?? 'orthogonal';
-    const occupiedLabels: DiagramRect[] = [];
+    const occupiedLabelGrid = new DiagramLabelSpatialGrid();
+    const onlyEdgeIDs = options?.OnlyEdgeIDs;
+    if (onlyEdgeIDs && cache) {
+        for (const edge of doc.Edges) {
+            if (onlyEdgeIDs.Has(edge.ID)) continue;
+            const warm = cache.GetCachedRoute(edge.ID);
+            if (warm) {
+                routes.Set(edge.ID, warm);
+                if (edge.Label) occupiedLabelGrid.Insert(warm.LabelRect);
+            }
+        }
+    }
 
     for (const edge of doc.Edges) {
+        const pairKey = edgePairKey(edge);
+        const pCount = pairCounts.get(pairKey) ?? 1;
+        const pIdx = pairSeen.get(pairKey) ?? 0;
+        pairSeen.set(pairKey, pIdx + 1);
+
+        if (onlyEdgeIDs && !onlyEdgeIDs.Has(edge.ID) && routes.Has(edge.ID)) {
+            continue;
+        }
+
         const srcNode = nodeByID.Get(edge.SourceNodeID);
         const tgtNode = nodeByID.Get(edge.TargetNodeID);
         const srcRect = rectByID.Get(edge.SourceNodeID);
         const tgtRect = rectByID.Get(edge.TargetNodeID);
         if (!srcNode || !tgtNode || !srcRect || !tgtRect) continue;
 
-        const src = ResolveEdgeEndpointGeometry(srcNode, srcRect, edge.SourcePortID, edge.SourceSide, 'output', flowDir, {
-            OppositeRect: tgtRect,
-            OmittedSideDefaults: options?.OmittedSideDefaults,
-        });
-        const tgt = ResolveEdgeEndpointGeometry(tgtNode, tgtRect, edge.TargetPortID, edge.TargetSide, 'input', flowDir, {
-            OppositeRect: srcRect,
-            OmittedSideDefaults: options?.OmittedSideDefaults,
-        });
+        const src = resolveEdgeEndpointFromPrecomputed(
+            srcNode,
+            srcRect,
+            placementsByNode.Get(srcNode.ID) ?? [],
+            edge.SourcePortID,
+            edge.SourceSide,
+            'output',
+            flowDir,
+            { OppositeRect: tgtRect, OmittedSideDefaults: options?.OmittedSideDefaults },
+        );
+        const tgt = resolveEdgeEndpointFromPrecomputed(
+            tgtNode,
+            tgtRect,
+            placementsByNode.Get(tgtNode.ID) ?? [],
+            edge.TargetPortID,
+            edge.TargetSide,
+            'input',
+            flowDir,
+            { OppositeRect: srcRect, OmittedSideDefaults: options?.OmittedSideDefaults },
+        );
         const labelSize = edge.Label && options?.EstimateLabelSize
             ? options.EstimateLabelSize(edge.Label)
             : { Width: 0, Height: DEFAULT_LABEL_PILL_HEIGHT_PX };
@@ -2222,11 +2393,6 @@ export function ComputeDiagramRoutes(
             edge.Label,
             edge.StrokeWidth,
         );
-
-        const pairKey = edgePairKey(edge);
-        const pCount = pairCounts.get(pairKey) ?? 1;
-        const pIdx = pairSeen.get(pairKey) ?? 0;
-        pairSeen.set(pairKey, pIdx + 1);
 
         const req: Omit<DiagramRouteRequest, 'Obstacles'> = {
             Source: src.Point,
@@ -2242,7 +2408,7 @@ export function ComputeDiagramRoutes(
             LabelHeight: labelSize.Height || DEFAULT_LABEL_PILL_HEIGHT_PX,
             LabelPlacement: labelStyle.LabelPlacement,
             AboveLineGap: labelStyle.AboveLineGap,
-            OccupiedLabelRects: occupiedLabels,
+            OccupiedLabelGrid: occupiedLabelGrid,
             Waypoints: edge.Waypoints,
             SourceObstacleID: srcNode.ID,
             TargetObstacleID: tgtNode.ID,
@@ -2258,10 +2424,18 @@ export function ComputeDiagramRoutes(
             : ComputeDiagramEdgeRoute({ ...req, Obstacles: allObstacles });
         routes.Set(edge.ID, routed);
         if (edge.Label) {
-            occupiedLabels.push(routed.LabelRect);
+            occupiedLabelGrid.Insert(routed.LabelRect);
         }
     }
     return routes;
+}
+
+interface CachedLabelSnapshot {
+    Fingerprint: string;
+    Position: number;
+    Point: DiagramPoint;
+    Rect: DiagramRect;
+    Overlaps: boolean;
 }
 
 interface CachedRouteEntry {
@@ -2275,13 +2449,16 @@ interface CachedRouteEntry {
     Routing: DiagramEdgeRouting;
     SourcePoint: DiagramPoint;
     TargetPoint: DiagramPoint;
+    CachedLabel?: CachedLabelSnapshot;
+    LastResult?: DiagramRouteResult;
 }
 
 /**
  * Incremental spatial route cache keeping interactive dragging fast on dense graphs.
- * Maintains a shared `DiagramObstacleSpatialIndex`, caches wire geometry independently
- * of sibling label occupancy, stores immutable card & header obstacle snapshots, uses
- * per-entry clearance margins, and supports pruning deleted edges on every pass.
+ * Maintains a shared `DiagramObstacleSpatialIndex`, caches wire geometry and clean
+ * label placements independently of global sibling counts, stores immutable card &
+ * header obstacle snapshots, uses per-entry clearance margins, and supports pruning
+ * deleted edges on every pass.
  */
 export class DiagramRouteCache {
     private readonly entries = new DiagramIdMap<CachedRouteEntry>();
@@ -2289,7 +2466,12 @@ export class DiagramRouteCache {
     private obstacleByID = new DiagramIdMap<DiagramObstacleRect>();
     private spatialIndex = new DiagramObstacleSpatialIndex([]);
 
-    public SetObstacles(rects: readonly DiagramObstacleRect[]): void {
+    /**
+     * Synchronizes card and header obstacles, invalidating only incident edges and
+     * routes whose bounding boxes intersect old or new changed obstacle rects.
+     * Returns the canonical set of invalidated edge IDs for targeted incremental rerouting.
+     */
+    public SetObstacles(rects: readonly DiagramObstacleRect[]): DiagramIdSet {
         const changedRects: DiagramRect[] = [];
         const movedNodeKeys = new Set<string>();
         const nextCloned: DiagramObstacleRect[] = [];
@@ -2327,12 +2509,14 @@ export class DiagramRouteCache {
             }
         }
 
+        if (movedNodeKeys.size === 0 && nextCloned.length === this.obstacles.length) {
+            return new DiagramIdSet();
+        }
+
         this.obstacles = nextCloned;
         this.obstacleByID = nextByID;
         this.spatialIndex = new DiagramObstacleSpatialIndex(nextCloned);
-        if (movedNodeKeys.size > 0) {
-            this.invalidateAffected(movedNodeKeys, changedRects);
-        }
+        return this.invalidateAffected(movedNodeKeys, changedRects);
     }
 
     public GetObstacles(): readonly DiagramObstacleRect[] {
@@ -2341,6 +2525,15 @@ export class DiagramRouteCache {
 
     public GetObstacleIndex(): DiagramObstacleSpatialIndex {
         return this.spatialIndex;
+    }
+
+    public HasCachedEdge(edgeID: string): boolean {
+        return this.entries.Has(edgeID);
+    }
+
+    public GetCachedRoute(edgeID: string): DiagramRouteResult | undefined {
+        const entry = this.entries.Get(edgeID);
+        return entry?.LastResult ?? entry?.WireResult;
     }
 
     /** Removes cached entries whose edge IDs are no longer in `activeEdgeIDs`. */
@@ -2375,6 +2568,7 @@ export class DiagramRouteCache {
                 SourceObstacleID: request.SourceObstacleID ?? sourceNodeID,
                 TargetObstacleID: request.TargetObstacleID ?? targetNodeID,
                 OccupiedLabelRects: undefined,
+                OccupiedLabelGrid: undefined,
             };
             const computed = ComputeDiagramEdgeRoute({
                 ...fullRequest,
@@ -2408,53 +2602,83 @@ export class DiagramRouteCache {
             this.entries.Set(edgeID, entry);
         }
 
-        // Query only obstacles touching the route's bounding box for fast local label placement
-        const labelPad = effectiveClearance + Math.max(DEFAULT_MIN_HALF_LABEL_WIDTH_PX, (request.LabelWidth ?? 0) / 2);
-        const localObstacles = this.spatialIndex.QueryRect({
-            Left: entry.WireBounds.MinX - labelPad,
-            Right: entry.WireBounds.MaxX + labelPad,
-            Top: entry.WireBounds.MinY - labelPad,
-            Bottom: entry.WireBounds.MaxY + labelPad,
-        });
-        const localRealBoxes = localObstacles.map((o) => o.Box);
-        const localInflatedBoxes = localObstacles.map((o) => rectToBox(o.Rect, effectiveClearance));
-        const label = entry.Routing === 'curved'
-            ? selectCurvedLabelAnchor(
-                (t: number): DiagramPoint => {
-                    const mt = 1 - t;
-                    const p0 = entry!.SourcePoint;
-                    const c1 = entry!.WireResult.SecondPoint;
-                    const c2 = entry!.WireResult.PenultimatePoint;
-                    const p3 = entry!.TargetPoint;
-                    return {
-                        X: round2(mt * mt * mt * p0.X + 3 * mt * mt * t * c1.X + 3 * mt * t * t * c2.X + t * t * t * p3.X),
-                        Y: round2(mt * mt * mt * p0.Y + 3 * mt * mt * t * c1.Y + 3 * mt * t * t * c2.Y + t * t * t * p3.Y),
-                    };
-                },
-                localRealBoxes,
-                request.LabelWidth ?? 0,
-                request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
-                request.OccupiedLabelRects ?? [],
-                request.LabelPlacement,
-                request.AboveLineGap,
-            )
-            : SelectDiagramLabelAnchor(
-                entry.WireResult.Points,
-                entry.Routing === 'orthogonal' ? localInflatedBoxes : localRealBoxes,
-                request.LabelWidth ?? 0,
-                request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
-                request.OccupiedLabelRects ?? [],
-                localRealBoxes,
-                request.LabelPlacement,
-                request.AboveLineGap,
-            );
+        const labelWidth = request.LabelWidth ?? 0;
+        const labelHeight = request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX;
+        const labelFingerprint = `${round2(labelWidth)}|${round2(labelHeight)}|${request.LabelPlacement ?? 'on-line'}|${request.AboveLineGap ?? ''}`;
+        const localOccupied = resolveLocalOccupiedLabels(
+            entry.WireBounds,
+            labelWidth,
+            labelHeight,
+            request.OccupiedLabelGrid,
+            request.OccupiedLabelRects,
+        );
+
+        let label: { Position: number; Point: DiagramPoint; Rect: DiagramRect; Overlaps: boolean };
+        const cachedLbl = entry.CachedLabel;
+        const canReuseCachedLabel =
+            cachedLbl !== undefined &&
+            cachedLbl.Fingerprint === labelFingerprint &&
+            !cachedLbl.Overlaps &&
+            !localOccupied.some((occ) => rectsOverlap(cachedLbl.Rect, rectToBox(occ, LABEL_SIBLING_PADDING_PX)));
+
+        if (canReuseCachedLabel) {
+            label = cachedLbl;
+        } else {
+            // Query only obstacles touching the route's bounding box for fast local label placement
+            const labelPad = effectiveClearance + Math.max(DEFAULT_MIN_HALF_LABEL_WIDTH_PX, labelWidth / 2);
+            const localObstacles = this.spatialIndex.QueryRect({
+                Left: entry.WireBounds.MinX - labelPad,
+                Right: entry.WireBounds.MaxX + labelPad,
+                Top: entry.WireBounds.MinY - labelPad,
+                Bottom: entry.WireBounds.MaxY + labelPad,
+            });
+            const localRealBoxes = localObstacles.map((o) => o.Box);
+            const localInflatedBoxes = localObstacles.map((o) => rectToBox(o.Rect, effectiveClearance));
+            label = entry.Routing === 'curved'
+                ? selectCurvedLabelAnchor(
+                    (t: number): DiagramPoint => {
+                        const mt = 1 - t;
+                        const p0 = entry!.SourcePoint;
+                        const c1 = entry!.WireResult.SecondPoint;
+                        const c2 = entry!.WireResult.PenultimatePoint;
+                        const p3 = entry!.TargetPoint;
+                        return {
+                            X: round2(mt * mt * mt * p0.X + 3 * mt * mt * t * c1.X + 3 * mt * t * t * c2.X + t * t * t * p3.X),
+                            Y: round2(mt * mt * mt * p0.Y + 3 * mt * mt * t * c1.Y + 3 * mt * t * t * c2.Y + t * t * t * p3.Y),
+                        };
+                    },
+                    localRealBoxes,
+                    labelWidth,
+                    labelHeight,
+                    localOccupied,
+                    request.LabelPlacement,
+                    request.AboveLineGap,
+                )
+                : SelectDiagramLabelAnchor(
+                    entry.WireResult.Points,
+                    entry.Routing === 'orthogonal' ? localInflatedBoxes : localRealBoxes,
+                    labelWidth,
+                    labelHeight,
+                    localOccupied,
+                    localRealBoxes,
+                    request.LabelPlacement,
+                    request.AboveLineGap,
+                );
+            entry.CachedLabel = {
+                Fingerprint: labelFingerprint,
+                Position: label.Position,
+                Point: label.Point,
+                Rect: label.Rect,
+                Overlaps: label.Overlaps,
+            };
+        }
 
         const minX = round2(Math.min(entry.WireBounds.MinX, label.Rect.X));
         const minY = round2(Math.min(entry.WireBounds.MinY, label.Rect.Y));
         const maxX = round2(Math.max(entry.WireBounds.MaxX, label.Rect.X + label.Rect.Width));
         const maxY = round2(Math.max(entry.WireBounds.MaxY, label.Rect.Y + label.Rect.Height));
 
-        return {
+        const result: DiagramRouteResult = {
             ...entry.WireResult,
             LabelPosition: label.Position,
             LabelPoint: label.Point,
@@ -2469,6 +2693,8 @@ export class DiagramRouteCache {
                 Height: Math.max(1, round2(maxY - minY)),
             },
         };
+        entry.LastResult = result;
+        return result;
     }
 
     public InvalidateAll(): void {
@@ -2479,7 +2705,8 @@ export class DiagramRouteCache {
         return this.entries.Size;
     }
 
-    private invalidateAffected(movedNodeKeys: ReadonlySet<string>, changedRects: readonly DiagramRect[]): void {
+    private invalidateAffected(movedNodeKeys: ReadonlySet<string>, changedRects: readonly DiagramRect[]): DiagramIdSet {
+        const invalidated = new DiagramIdSet();
         const toDelete: string[] = [];
         for (const entry of this.entries.Values()) {
             if (movedNodeKeys.has(entry.SourceNodeKey) || movedNodeKeys.has(entry.TargetNodeKey)) {
@@ -2493,14 +2720,49 @@ export class DiagramRouteCache {
                 Height: entry.WireBounds.Height,
             };
             const margin = Math.max(entry.EffectiveClearance, DEFAULT_ORTHOGONAL_CLEARANCE) + 8;
-            if (changedRects.some((r) => rectsOverlap(routeRect, rectToBox(r, margin)))) {
+            const hitsWire = changedRects.some((r) => {
+                const box = rectToBox(r, margin);
+                if (!rectsOverlap(routeRect, box)) return false;
+                if (entry.Routing === 'curved') return true;
+                return polylineIntersectsInflatedBox(entry.WireResult.Points, box);
+            });
+            if (hitsWire) {
                 toDelete.push(entry.EdgeID);
+                continue;
+            }
+            if (entry.CachedLabel) {
+                const lblRect = entry.CachedLabel.Rect;
+                if (changedRects.some((r) => rectsOverlap(lblRect, rectToBox(r, margin)))) {
+                    entry.CachedLabel = undefined;
+                    invalidated.Add(entry.EdgeID);
+                }
             }
         }
         for (const id of toDelete) {
             this.entries.Delete(id);
+            invalidated.Add(id);
+        }
+        return invalidated;
+    }
+}
+
+function polylineIntersectsInflatedBox(points: readonly DiagramPoint[], box: DiagramInflatedBox): boolean {
+    for (let i = 0; i < points.length - 1; i++) {
+        const a = points[i]!;
+        const b = points[i + 1]!;
+        if (Math.abs(a.X - b.X) < 0.5 || Math.abs(a.Y - b.Y) < 0.5) {
+            if (SegmentIntersectsRect(a, b, box)) return true;
+        } else {
+            const segRect: DiagramRect = {
+                X: Math.min(a.X, b.X),
+                Y: Math.min(a.Y, b.Y),
+                Width: Math.abs(b.X - a.X),
+                Height: Math.abs(b.Y - a.Y),
+            };
+            if (rectsOverlap(segRect, box)) return true;
         }
     }
+    return false;
 }
 
 function buildWireFingerprint(request: Omit<DiagramRouteRequest, 'Obstacles'>): string {

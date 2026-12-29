@@ -256,6 +256,44 @@
   color: var(--mj-text-muted);
 }
 
+.erd-export-error {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  max-width: 420px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--mj-status-error-bg);
+  border: 1px solid var(--mj-status-error-border);
+  color: var(--mj-status-error-text);
+  font-size: 12px;
+  line-height: 1.4;
+  z-index: 30;
+}
+
+.erd-export-error-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.erd-export-error-close {
+  border: 0;
+  background: transparent;
+  color: var(--mj-status-error-text);
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.erd-export-error-close:hover {
+  background: color-mix(in srgb, var(--mj-status-error) 14%, transparent);
+}
+
 /* ═══ CANVAS ══════════════════════════════════════════════════════════ */
 
 .erd-canvas-wrap {

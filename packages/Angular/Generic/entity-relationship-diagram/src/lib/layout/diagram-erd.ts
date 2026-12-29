@@ -4,15 +4,19 @@
  * obstructing SQL schema headers, crow's-foot cardinality markers, and corridor-indexed
  * A* orthogonal routing (§5.5).
  */
+import { NormalizeUUID } from '@memberjunction/global';
 import {
+    CanonicalDiagramKey,
     ComputeDiagramRoutes,
+    DiagramIdMap,
+    DiagramIdSet,
+    DiagramIdsEqual,
     DiagramRouteCache,
     DIAGRAM_SCHEMA_VERSION,
     type DiagramCardinality,
     type DiagramDocument,
     type DiagramEdge,
     type DiagramGroup,
-    type DiagramIdMap,
     type DiagramNode,
     type DiagramObstacleRect,
     type DiagramPoint,
@@ -21,7 +25,7 @@ import {
 } from '@memberjunction/diagram-core';
 import type { ERDCardinality, ERDField, ERDLink, ERDNode, ERDRouteDiagnostics } from '../interfaces/erd-types';
 import type { LaidOutBand, LaidOutEdge, LaidOutNode } from './compute-erd-layout';
-import { FilterAuthorizedERDFields } from '../utils/entity-to-erd-adapter';
+import { BuildNormalizedDeniedFieldsMap, FilterAuthorizedERDFields } from '../utils/entity-to-erd-adapter';
 
 /** Default ERD card header row height (px). */
 export const DEFAULT_ERD_HEADER_HEIGHT_PX = 36; // Matches erd-diagram card header strip height.
@@ -58,6 +62,8 @@ export interface ErdDiagramAdapterOptions {
     ShowRelationshipLabels?: boolean;
     CrowsFoot?: boolean;
     Direction?: 'horizontal' | 'vertical';
+    /** Optional subset of edge IDs to route incrementally while reusing cached results for all other edges. */
+    OnlyEdgeIDs?: DiagramIdSet;
 }
 
 /** Result returned by `RouteErdLayoutWithDiagramCore`. */
@@ -240,13 +246,14 @@ export function BuildErdDiagramDocument(
         };
     });
 
-    const nodeById = new Map<string, LaidOutNode>();
+    const normalizedDenied = BuildNormalizedDeniedFieldsMap(options.DeniedFieldsByEntityId);
+    const nodeById = new DiagramIdMap<LaidOutNode>();
     const erEntities: Record<string, { Name: string; Type: string; PK?: boolean; FK?: boolean }[]> = {};
     const diagramNodes: DiagramNode[] = [];
 
     for (const node of nodes) {
-        nodeById.set(node.id, node);
-        const denied = lookupDeniedSet(node.id, options.DeniedFieldsByEntityId);
+        nodeById.Set(node.id, node);
+        const denied = normalizedDenied.get(NormalizeUUID(node.id));
         const authorizedFields = FilterAuthorizedERDFields(node.fields, denied);
         const visibleAuthorized = FilterAuthorizedERDFields(node.visibleFields, denied);
         const sanitizedNode: LaidOutNode = {
@@ -259,7 +266,7 @@ export function BuildErdDiagramDocument(
         const pkCount = authorizedFields.filter((f) => f.isPrimaryKey).length;
         const fkCount = authorizedFields.filter((f) => Boolean(f.relatedNodeId)).length;
 
-        erEntities[node.id] = visibleAuthorized.map((f) => ({
+        erEntities[CanonicalDiagramKey(node.id)] = visibleAuthorized.map((f) => ({
             Name: f.name,
             Type: f.type || 'string',
             ...(f.isPrimaryKey ? { PK: true } : {}),
@@ -290,18 +297,18 @@ export function BuildErdDiagramDocument(
     const showCrowsFoot = options.CrowsFoot ?? true;
 
     for (const src of nodes) {
-        const srcDenied = lookupDeniedSet(src.id, options.DeniedFieldsByEntityId);
+        const srcDenied = normalizedDenied.get(NormalizeUUID(src.id));
         const srcAuthorized = FilterAuthorizedERDFields(src.fields, srcDenied);
         const srcVisible = FilterAuthorizedERDFields(src.visibleFields, srcDenied);
 
         for (const f of srcAuthorized) {
             if (!f.relatedNodeId) continue;
-            const tgt = nodeById.get(f.relatedNodeId);
+            const tgt = nodeById.Get(f.relatedNodeId);
             if (!tgt) continue;
-            const tgtDenied = lookupDeniedSet(tgt.id, options.DeniedFieldsByEntityId);
+            const tgtDenied = normalizedDenied.get(NormalizeUUID(tgt.id));
             const tgtVisible = FilterAuthorizedERDFields(tgt.visibleFields, tgtDenied);
 
-            const isSelf = src.id === tgt.id;
+            const isSelf = DiagramIdsEqual(src.id, tgt.id);
             const goingRight = isSelf ? true : (tgt.x + tgt.width / 2) >= (src.x + src.width / 2);
             const srcSide: 'left' | 'right' = goingRight ? 'right' : 'left';
             const tgtSide: 'left' | 'right' = goingRight ? 'left' : 'right';
@@ -370,6 +377,8 @@ export function RouteErdLayoutWithDiagramCore(
     const routes = ComputeDiagramRoutes(doc, {
         Cache: options.RouteCache,
         HeaderObstacles: headerObstacles,
+        IncludeGroupHeaderObstacles: false,
+        OnlyEdgeIDs: options.OnlyEdgeIDs,
         Radius: DEFAULT_ERD_CORNER_RADIUS_PX,
         Offset: DEFAULT_ERD_STUB_OFFSET_PX,
         Clearance: DEFAULT_ERD_CLEARANCE_PX,
@@ -379,8 +388,8 @@ export function RouteErdLayoutWithDiagramCore(
         }),
     });
 
-    const nodeById = new Map<string, LaidOutNode>();
-    for (const n of nodes) nodeById.set(n.id, n);
+    const nodeById = new DiagramIdMap<LaidOutNode>();
+    for (const n of nodes) nodeById.Set(n.id, n);
 
     const edges: LaidOutEdge[] = [];
     let degradedCount = 0;
@@ -388,12 +397,12 @@ export function RouteErdLayoutWithDiagramCore(
     let labelOverlapCount = 0;
 
     for (const edge of doc.Edges) {
-        const src = nodeById.get(edge.SourceNodeID);
-        const tgt = nodeById.get(edge.TargetNodeID);
+        const src = nodeById.Get(edge.SourceNodeID);
+        const tgt = nodeById.Get(edge.TargetNodeID);
         const routed = routes.Get(edge.ID);
         if (!src || !tgt || !routed) continue;
 
-        const sourceField = src.fields.find((f) => f.name === edge.Label && f.relatedNodeId === tgt.id)
+        const sourceField = src.fields.find((f) => f.name === edge.Label && DiagramIdsEqual(f.relatedNodeId, tgt.id))
             ?? src.fields.find((f) => f.name === edge.Label);
         if (!sourceField) continue;
 
@@ -402,7 +411,7 @@ export function RouteErdLayoutWithDiagramCore(
             ? src.y + headerH + fieldIdx * fieldH + fieldH / 2
             : routed.Points[0]?.Y ?? (src.y + src.height / 2);
 
-        const selfReference = src.id === tgt.id;
+        const selfReference = DiagramIdsEqual(src.id, tgt.id);
         const goingRight = selfReference ? true : (tgt.x + tgt.width / 2) >= (src.x + src.width / 2);
         const tuplePoints: Array<[number, number]> = routed.Points.map((pt: DiagramPoint) => [pt.X, pt.Y]);
 
@@ -445,20 +454,6 @@ export function RouteErdLayoutWithDiagramCore(
 
 function fieldPortKey(field: ERDField): string {
     return (field.id || field.name).replace(/[^a-zA-Z0-9_-]/g, '_');
-}
-
-function lookupDeniedSet(
-    entityId: string,
-    deniedMap?: ReadonlyMap<string, ReadonlySet<string>>,
-): ReadonlySet<string> | undefined {
-    if (!deniedMap) return undefined;
-    const direct = deniedMap.get(entityId);
-    if (direct) return direct;
-    const lower = entityId.trim().toLowerCase();
-    for (const [k, v] of deniedMap.entries()) {
-        if (k.trim().toLowerCase() === lower) return v;
-    }
-    return undefined;
 }
 
 function resolveTargetPortId(

@@ -5,6 +5,7 @@ import {
     ComputeOrthogonalRoute,
     DiagramObstacleSpatialIndex,
     DiagramRouteCache,
+    ExportDiagramToSvg,
     SegmentIntersectsRect,
     type DiagramDocument,
     type DiagramGroup,
@@ -274,5 +275,70 @@ describe('ERD Corridor-Indexed Routing & Cardinality (PR2-S02)', () => {
         expect(hitsAny(route.Points, [tallBlocker, distantCap])).toBe(false);
         expect(typeof route.UsedFallback).toBe('boolean');
         expect(typeof route.LabelOverlapsObstacle).toBe('boolean');
+    });
+
+    it('honors SQL schema header obstacles by default during ComputeDiagramRoutes and ExportDiagramToSvg (F-6)', () => {
+        const groups: DiagramGroup[] = [
+            { ID: 'schema:icf_a', Kind: 'group', Label: 'icf_a', Position: { X: 20, Y: 20 }, Size: { Width: 300, Height: 260 }, HeaderHeight: 40 },
+            { ID: 'schema:icf_b', Kind: 'group', Label: 'icf_b', Position: { X: 380, Y: 20 }, Size: { Width: 300, Height: 260 }, HeaderHeight: 40 },
+            { ID: 'schema:icf_c', Kind: 'group', Label: 'icf_c', Position: { X: 740, Y: 20 }, Size: { Width: 300, Height: 260 }, HeaderHeight: 40 },
+        ];
+        const nodes: DiagramNode[] = [
+            {
+                ID: 'tbl-a1', Kind: 'table', Label: 'Members', GroupID: 'schema:icf_a',
+                Position: { X: 60, Y: 80 }, Size: { Width: 220, Height: 140 },
+                Ports: [{ ID: 'a1-out', Direction: 'output', Side: 'right', OffsetRatio: 0.25 }],
+            },
+            {
+                ID: 'tbl-b1', Kind: 'table', Label: 'Blocker', GroupID: 'schema:icf_b',
+                Position: { X: 420, Y: 80 }, Size: { Width: 220, Height: 140 },
+                Ports: [],
+            },
+            {
+                ID: 'tbl-c1', Kind: 'table', Label: 'Reviews', GroupID: 'schema:icf_c',
+                Position: { X: 780, Y: 80 }, Size: { Width: 220, Height: 140 },
+                Ports: [{ ID: 'c1-in', Direction: 'input', Side: 'left', OffsetRatio: 0.25 }],
+            },
+        ];
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'erd-hdr-export-test',
+            Title: 'ICF Header Exclusion Test',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Groups: groups,
+            Nodes: nodes,
+            Edges: [
+                {
+                    ID: 'e-ac',
+                    SourceNodeID: 'tbl-a1',
+                    SourcePortID: 'a1-out',
+                    TargetNodeID: 'tbl-c1',
+                    TargetPortID: 'c1-in',
+                    Label: 'MemberID',
+                    Routing: 'orthogonal',
+                },
+            ],
+            SemanticModel: {
+                Kind: 'er',
+                Entities: {
+                    'tbl-a1': [{ Name: 'ID', Type: 'uniqueidentifier', PK: true }],
+                    'tbl-b1': [{ Name: 'ID', Type: 'uniqueidentifier', PK: true }],
+                    'tbl-c1': [{ Name: 'ID', Type: 'uniqueidentifier', PK: true }, { Name: 'MemberID', Type: 'uniqueidentifier', FK: true }],
+                },
+            },
+        };
+
+        // Calling ComputeDiagramRoutes WITHOUT explicit HeaderObstacles or IncludeGroupHeaderObstacles (as ExportDiagramToSvg does)
+        const exportedRoutes = ComputeDiagramRoutes(doc);
+        const headerRects = BuildGroupHeaderObstacleRects(groups);
+        const route = exportedRoutes.Get('e-ac')!;
+        expect(route).toBeDefined();
+        expect(route.Degraded).toBe(false);
+        expect(hitsAny(route.Points, headerRects)).toBe(false);
+
+        // ExportDiagramToSvg emits the same header-avoiding path
+        const svg = ExportDiagramToSvg(doc, { UseSemanticTokens: false });
+        expect(svg).toContain(route.PathD);
     });
 });
