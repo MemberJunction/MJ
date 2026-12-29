@@ -14,7 +14,6 @@
       "MJ: Entity Fields": [
         {
           "fields": {
-            "IsNameField": true,
             "IncludeInUserSearchAPI": true
           },
           "primaryKey": {
@@ -50,7 +49,6 @@
       "MJ: Entity Fields": [
         {
           "fields": {
-            "IsNameField": true,
             "IncludeInUserSearchAPI": true
           },
           "primaryKey": {
@@ -96,7 +94,6 @@
       "MJ: Entity Fields": [
         {
           "fields": {
-            "IsNameField": true,
             "IncludeInUserSearchAPI": true
           },
           "primaryKey": {
@@ -148,7 +145,6 @@
       "MJ: Entity Fields": [
         {
           "fields": {
-            "IsNameField": true,
             "IncludeInUserSearchAPI": true
           },
           "primaryKey": {
