@@ -1261,12 +1261,14 @@ import {
     GetVendorBillsAction,
 } from '@memberjunction/actions-bizapps-accounting';
 
-// @memberjunction/meeting-providers (7 classes)
+// @memberjunction/meeting-providers (9 classes)
 import {
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
     MJMeetProvider,
     MJMeetTranscriptSource,
+    NotetakerEdgeProvider,
+    NotetakerGraphContributor,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -3173,6 +3175,8 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GoogleMeetTranscriptSource,
     MJMeetProvider,
     MJMeetTranscriptSource,
+    NotetakerEdgeProvider,
+    NotetakerGraphContributor,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -3365,12 +3369,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     EvaluateSampledAgentRunsDriver,
     IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
-    MaterializationRefreshScheduledJobDriver,
-    NotetakerAudioRetentionJanitorDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MaterializationRefreshScheduledJobDriver,
+    NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
     ScheduledJobEngineTelemetryStatus,
@@ -3569,12 +3573,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     AgentLearningVerifyAndReviewProposalsAction,
     AggregateDataAction,
     AssembleMyBriefingAction,
-    AssignUserRolesAction,
-    AuthAttemptSilentOAuthRefreshAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    AssignUserRolesAction,
+    AuthAttemptSilentOAuthRefreshAction,
     AuthFinalizeConnectedAccountHealthCheckAction,
     AuthNotifyConnectedAccountOwnersAction,
     AuthRunConnectedAccountHealthWorkflowAction,
@@ -3773,12 +3777,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ResolveAudienceAction,
     RetryAction,
     ReverseGeocodeAction,
-    RevertInteractiveFormAction,
-    ReviewCanonProposalsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    RevertInteractiveFormAction,
+    ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
     RunAgentLearningCycleAction,
@@ -3953,7 +3957,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1755;
+export const CLASS_REGISTRATIONS_COUNT = 1757;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -16326,6 +16326,9 @@ importers:
       '@memberjunction/notifications':
         specifier: 6.3.0-edge.7
         version: link:../Communication/notifications
+      '@memberjunction/pii-protection':
+        specifier: 6.3.0-edge.7
+        version: link:../PIIProtection/Core
       '@memberjunction/postgresql-dataprovider':
         specifier: 6.3.0-edge.7
         version: link:../PostgreSQLDataProvider
@@ -16732,6 +16735,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../MJGlobal
+      '@memberjunction/pii-protection':
+        specifier: 6.3.0-edge.7
+        version: link:../PIIProtection/Core
       '@memberjunction/record-set-processor-base':
         specifier: 6.3.0-edge.7
         version: link:../RecordSetProcessor/base
