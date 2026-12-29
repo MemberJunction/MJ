@@ -22,6 +22,7 @@ import {
     AppendImportedDiagramPages,
     DecodeAndVerifyDiagramAnchor,
     EncodeDiagramAnchor,
+    ToStudioSuggestionOverlay,
 } from './diagram-review-utils';
 import { ComputeDiagramStructuralDiff, DiagramDiffComponent } from './diagram-diff.component';
 
@@ -179,6 +180,25 @@ describe('Diagram review, import, card slots, and structural diff (PR1-S36 / §2
             expect(viewExecCall).toBeDefined();
             expect(viewExecCall?.Fields).toEqual(['EntryCode', 'Score']); // Never hardcoded 'ID'
             expect(viewExecCall?.Fields).not.toContain('ID');
+
+            // 5b. Table card returns permitted Columns & Rows and renders accessible table in DiagramCardHostComponent (F-10)
+            const allowedTable = await service.ResolveSingleCard(
+                'node-ok-table',
+                { Kind: 'EntityView', ViewID: 'view-filtered-icf', EntityName: 'ICF: Entries', ValueField: 'Score', Display: 'table' },
+                { Provider: provider, ContextUser: restrictedUser, PermissionEpoch: 'ep-1', SourceVersionID: 'ver-1' },
+            );
+            expect(allowedTable.Status).toBe('ready');
+            expect(allowedTable.Columns).toEqual(['EntryCode', 'Score']);
+            expect(allowedTable.Rows).toHaveLength(5);
+            expect(allowedTable.Rows?.[0]).toEqual(['ICF-1', '96']);
+
+            const tableHostFixture = TestBed.createComponent(DiagramCardHostComponent);
+            tableHostFixture.componentInstance.Display = allowedTable;
+            tableHostFixture.detectChanges();
+            const tblEl = (tableHostFixture.nativeElement as HTMLElement).querySelector('[data-testid="diagram-card-table"]');
+            expect(tblEl?.querySelectorAll('th')).toHaveLength(2);
+            expect(tblEl?.querySelectorAll('tbody tr')).toHaveLength(5);
+            tableHostFixture.destroy();
 
             // 6. Unverified SavedQuery & Artifact cycle remain masked fail-closed
             const unverifiedQuery = await service.ResolveSingleCard(
@@ -390,5 +410,81 @@ describe('Diagram review, import, card slots, and structural diff (PR1-S36 / §2
         const el = fixture.nativeElement as HTMLElement;
         expect(el.querySelector('[data-testid="diagram-structural-diff"]')?.textContent).toContain('~2 modified');
         fixture.destroy();
+    });
+
+    it('derives readable before/after summaries and per-operation VisualOps for add, move, delete, and reroute suggestions (F-5)', () => {
+        const doc = makeDoc('ICF Judging', 'Intake', 80);
+        doc.Nodes.push({
+            ID: 'node-2',
+            Kind: 'process',
+            Label: 'Jury Calibration',
+            Position: { X: 320, Y: 60 },
+            Size: { Width: 180, Height: 70 },
+            Ports: [{ ID: 'in-2', Direction: 'input', Side: 'left' }],
+            PageID: 'page-1',
+            LayerID: 'layer-1',
+        });
+        doc.Edges.push({
+            ID: 'edge-1',
+            SourceNodeID: 'node-1',
+            TargetNodeID: 'node-2',
+            Label: 'Assign',
+            Routing: 'orthogonal',
+            PageID: 'page-1',
+            LayerID: 'layer-1',
+        });
+
+        const addOverlay = ToStudioSuggestionOverlay(doc, {
+            SuggestionID: 's-add',
+            Domain: 'diagram',
+            OriginalSlice: 'ICF Judging',
+            ProposedReplacement: JSON.stringify([
+                { Kind: 'upsert-node', Node: { ID: 'node-3', Kind: 'decision', Label: 'Pass Check?', Position: { X: 520, Y: 80 }, Size: { Width: 160, Height: 90 }, Ports: [], PageID: 'page-1', LayerID: 'layer-1' } },
+            ]),
+            Status: 'Pending',
+        });
+        expect(addOverlay.Kind).toBe('add');
+        expect(addOverlay.OriginalSummary).toContain('None');
+        expect(addOverlay.ProposedSummary).toContain('Pass Check?');
+        expect(addOverlay.VisualOps?.[0].ProposedBounds).toEqual({ X: 520, Y: 80, Width: 160, Height: 90 });
+
+        const moveOverlay = ToStudioSuggestionOverlay(doc, {
+            SuggestionID: 's-move',
+            Domain: 'diagram',
+            ProposedReplacement: JSON.stringify([
+                { Kind: 'upsert-node', Node: { ...doc.Nodes[0], Position: { X: 180, Y: 140 } } },
+            ]),
+            Status: 'Pending',
+        });
+        expect(moveOverlay.Kind).toBe('move');
+        expect(moveOverlay.OriginalSummary).toContain('(80, 60)');
+        expect(moveOverlay.ProposedSummary).toContain('(180, 140)');
+        expect(moveOverlay.VisualOps?.[0].OriginalBounds?.X).toBe(80);
+        expect(moveOverlay.VisualOps?.[0].ProposedBounds?.X).toBe(180);
+
+        const delOverlay = ToStudioSuggestionOverlay(doc, {
+            SuggestionID: 's-del',
+            Domain: 'diagram',
+            ProposedReplacement: JSON.stringify([{ Kind: 'delete-node', NodeID: 'node-2', CascadeEdges: true }]),
+            Status: 'Pending',
+        });
+        expect(delOverlay.Kind).toBe('delete');
+        expect(delOverlay.OriginalSummary).toContain('Jury Calibration');
+        expect(delOverlay.ProposedSummary).toBe('Removed');
+        expect(delOverlay.VisualOps?.[0].OriginalBounds?.X).toBe(320);
+
+        const rerouteOverlay = ToStudioSuggestionOverlay(doc, {
+            SuggestionID: 's-reroute',
+            Domain: 'diagram',
+            ProposedReplacement: JSON.stringify([
+                { Kind: 'upsert-edge', Edge: { ...doc.Edges[0], Routing: 'curved', Waypoints: [{ X: 250, Y: 160 }] } },
+            ]),
+            Status: 'Pending',
+        });
+        expect(rerouteOverlay.Kind).toBe('reroute');
+        expect(rerouteOverlay.OriginalSummary).toContain('0 waypoints');
+        expect(rerouteOverlay.ProposedSummary).toContain('1 waypoints');
+        expect(rerouteOverlay.VisualOps?.[0].OriginalEdgePoints).toHaveLength(2);
+        expect(rerouteOverlay.VisualOps?.[0].ProposedEdgePoints).toHaveLength(3);
     });
 });

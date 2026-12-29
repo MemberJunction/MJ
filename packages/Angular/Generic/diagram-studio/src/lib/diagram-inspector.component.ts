@@ -2,7 +2,9 @@ import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from 
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import {
     DiagramIdsEqual,
+    type DiagramAlignment,
     type DiagramAnnotation,
+    type DiagramDistributionAxis,
     type DiagramDocument,
     type DiagramEdge,
     type DiagramEdgeLineStyle,
@@ -68,6 +70,9 @@ const INSPECTOR_ACCENT_TOKENS: ReadonlyArray<{ Value: string; Label: string }> =
                     </label>
                     <div class="mj-di__coords"><span>X: {{ node.Position.X }}</span><span>Y: {{ node.Position.Y }}</span><span>W: {{ node.Size.Width }}</span><span>H: {{ node.Size.Height }}</span></div>
                     <div class="mj-di__actions">
+                        <button type="button" mjButton variant="outline" size="sm" data-testid="inspector-duplicate-btn" [disabled]="ReadOnly" (click)="DuplicateRequested.emit()">
+                            <i class="fa-solid fa-clone"></i> Duplicate
+                        </button>
                         <button type="button" mjButton variant="outline" size="sm" data-testid="inspector-toggle-node-lock" [disabled]="ReadOnly" (click)="ToggleNodeLock(node)">
                             <i class="fa-solid" [class.fa-lock]="node.Locked" [class.fa-lock-open]="!node.Locked"></i> {{ node.Locked ? 'Unlock' : 'Lock' }}
                         </button>
@@ -75,6 +80,23 @@ const INSPECTOR_ACCENT_TOKENS: ReadonlyArray<{ Value: string; Label: string }> =
                             <i class="fa-solid fa-trash"></i> Delete
                         </button>
                     </div>
+                    @if (SelectedNodeCount >= 2) {
+                        <div class="mj-di__arrange" data-testid="inspector-arrange-section">
+                            <span class="mj-di__label">Arrange ({{ SelectedNodeCount }} shapes)</span>
+                            <div class="mj-di__arrange-grid">
+                                <button type="button" mjButton variant="outline" size="sm" data-testid="inspector-align-left" [disabled]="ReadOnly" (click)="AlignRequested.emit('left')">Left</button>
+                                <button type="button" mjButton variant="outline" size="sm" data-testid="inspector-align-center" [disabled]="ReadOnly" (click)="AlignRequested.emit('center-x')">Center</button>
+                                <button type="button" mjButton variant="outline" size="sm" data-testid="inspector-align-right" [disabled]="ReadOnly" (click)="AlignRequested.emit('right')">Right</button>
+                                <button type="button" mjButton variant="outline" size="sm" data-testid="inspector-align-top" [disabled]="ReadOnly" (click)="AlignRequested.emit('top')">Top</button>
+                                <button type="button" mjButton variant="outline" size="sm" data-testid="inspector-align-middle" [disabled]="ReadOnly" (click)="AlignRequested.emit('center-y')">Middle</button>
+                                <button type="button" mjButton variant="outline" size="sm" data-testid="inspector-align-bottom" [disabled]="ReadOnly" (click)="AlignRequested.emit('bottom')">Bottom</button>
+                            </div>
+                            <div class="mj-di__actions">
+                                <button type="button" mjButton variant="outline" size="sm" data-testid="inspector-distribute-horizontal" [disabled]="ReadOnly || SelectedNodeCount < 3" (click)="DistributeRequested.emit('horizontal')">Distribute H</button>
+                                <button type="button" mjButton variant="outline" size="sm" data-testid="inspector-distribute-vertical" [disabled]="ReadOnly || SelectedNodeCount < 3" (click)="DistributeRequested.emit('vertical')">Distribute V</button>
+                            </div>
+                        </div>
+                    }
                 </div>
             } @else if (SelectedEdge; as edge) {
                 <div class="mj-di__section">
@@ -159,6 +181,8 @@ const INSPECTOR_ACCENT_TOKENS: ReadonlyArray<{ Value: string; Label: string }> =
         .mj-di__input:focus, .mj-di__select:focus, .mj-di__textarea:focus { outline: 2px solid var(--mj-border-focus); outline-offset: 1px; }
         .mj-di__coords { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 8px; padding: 6px 8px; border-radius: 6px; background: var(--mj-bg-surface-sunken); color: var(--mj-text-muted); font-size: 11px; }
         .mj-di__actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
+        .mj-di__arrange { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--mj-border-subtle); }
+        .mj-di__arrange-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
     `],
 })
 export class DiagramInspectorComponent {
@@ -184,6 +208,13 @@ export class DiagramInspectorComponent {
 
     @Output() public readonly OperationsRequested = new EventEmitter<readonly DiagramOperation[]>();
     @Output() public readonly AppearanceChanged = new EventEmitter<'system' | 'light' | 'dark'>();
+    @Output() public readonly DuplicateRequested = new EventEmitter<void>();
+    @Output() public readonly AlignRequested = new EventEmitter<DiagramAlignment>();
+    @Output() public readonly DistributeRequested = new EventEmitter<DiagramDistributionAxis>();
+
+    public get SelectedNodeCount(): number {
+        return this._selection.NodeIDs.length;
+    }
 
     public get SelectedNode(): DiagramNode | null {
         const id = this._selection.NodeIDs[0];

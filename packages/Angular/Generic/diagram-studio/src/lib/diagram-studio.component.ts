@@ -15,22 +15,31 @@ import {
 } from '@angular/core';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import {
+    CloneDiagramValue,
     ComputeDiagramOperationCandidate,
     ComputeDiagramRevision,
+    CreateDiagramId,
+    DiagramIdSet,
     DiagramIdsEqual,
     RESTRICTED_CARD_PLACEHOLDER_LABEL,
     ResolveDiagramExportTheme,
     ScreenToCanvasPoint,
+    type DiagramAlignment,
     type DiagramAnnotation,
     type DiagramBrandThemeInput,
+    type DiagramDistributionAxis,
     type DiagramDocument,
+    type DiagramEdge,
+    type DiagramGroup,
     type DiagramLayer,
     type DiagramLayoutDirection,
+    type DiagramNode,
     type DiagramOperation,
     type DiagramPage,
     type DiagramPoint,
     type DiagramResolvedTheme,
     type DiagramSelection,
+    type DiagramSide,
     type DiagramViewport,
 } from '@memberjunction/diagram-core';
 import {
@@ -106,6 +115,44 @@ export interface DiagramStudioSelectionOverlayBox {
     Height: number;
 }
 
+/** Per-operation visual overlay descriptor projected onto the Studio canvas stage (§2.6). */
+export interface DiagramStudioSuggestionVisualOp {
+    Key: string;
+    Kind: 'add' | 'delete' | 'move' | 'reroute' | 'modify';
+    ElementKind: 'node' | 'edge' | 'group' | 'annotation' | 'meta' | 'page' | 'layer';
+    ElementID?: string;
+    Label: string;
+    BeforeText?: string;
+    AfterText?: string;
+    OriginalBounds?: { X: number; Y: number; Width: number; Height: number };
+    ProposedBounds?: { X: number; Y: number; Width: number; Height: number };
+    OriginalEdgePoints?: ReadonlyArray<DiagramPoint>;
+    ProposedEdgePoints?: ReadonlyArray<DiagramPoint>;
+}
+
+/** Projected box overlay positioned in stage viewport pixels for a pending visual suggestion. */
+export interface DiagramStudioProjectedSuggestionBox {
+    Key: string;
+    SuggestionID: string;
+    Role: 'ghost' | 'delete' | 'move-origin' | 'move-target' | 'modify';
+    Badge: string;
+    Label: string;
+    AriaLabel: string;
+    Left: number;
+    Top: number;
+    Width: number;
+    Height: number;
+}
+
+/** Projected SVG path overlay positioned in stage viewport pixels for rerouted/deleted/added edges and move arrows. */
+export interface DiagramStudioProjectedSuggestionEdge {
+    Key: string;
+    SuggestionID: string;
+    Role: 'edge-old' | 'edge-new' | 'move-arrow';
+    PathD: string;
+    AriaLabel: string;
+}
+
 /** Pending or resolved structural suggestion overlay DTO (§2.6, §5.1). */
 export interface DiagramStudioSuggestionOverlay {
     SuggestionID: string;
@@ -120,6 +167,7 @@ export interface DiagramStudioSuggestionOverlay {
     Status: 'Pending' | 'Accepted' | 'Rejected';
     IsStale?: boolean;
     Bounds?: { X: number; Y: number; Width: number; Height: number };
+    VisualOps?: ReadonlyArray<DiagramStudioSuggestionVisualOp>;
 }
 
 /** Safe, pre-authorized card display DTO rendered inside a diagram card slot (never raw HTML, §2.7, §5.1). */
@@ -129,6 +177,7 @@ export interface DiagramStudioCardDisplay {
     PrimaryValue?: string;
     Subtitle?: string;
     Status?: 'ready' | 'loading' | 'restricted' | 'error';
+    Columns?: ReadonlyArray<string>;
     Rows?: ReadonlyArray<ReadonlyArray<string>>;
     ActionLabel?: string;
     TargetArtifactID?: string;
@@ -195,6 +244,8 @@ const BREAKPOINT_MEDIUM_MAX_PX = 900; // Medium container breakpoint per §5.1.
 const KEYBOARD_NUDGE_PX = 10; // Standard fine keyboard nudge step for accessibility.
 /** Shift+Arrow keyboard nudge increment in CSS pixels. */
 const KEYBOARD_NUDGE_LARGE_PX = 20; // Grid-aligned coarse keyboard nudge step.
+/** Pixel offset applied when duplicating selected elements via toolbar/inspector button. */
+const DUPLICATE_OFFSET_PX = 24; // Keeps duplicated shapes visibly offset from originals.
 
 /**
  * Source-independent L2A standalone Angular Diagram Studio component (`<mj-diagram-studio>`).
@@ -245,6 +296,7 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     private lastCanvasPoint: DiagramPoint | null = null;
     private stagePointerTarget: HTMLElement | null = null;
     private readonly onStagePointerMoveBound = (event: PointerEvent): void => this.handleStagePointerMove(event);
+    private inAlignOrDistribute = false;
     private viewInitialized = false;
     private destroyed = false;
 
@@ -490,6 +542,19 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
         return this._activePageID ?? this._document?.Pages?.[0]?.ID ?? '';
     }
 
+    public get SelectedNodeCount(): number {
+        return this.Selection.NodeIDs.length;
+    }
+
+    public get HasSelection(): boolean {
+        return (
+            this.Selection.NodeIDs.length > 0 ||
+            this.Selection.EdgeIDs.length > 0 ||
+            this.Selection.GroupIDs.length > 0 ||
+            (this.Selection.AnnotationIDs?.length ?? 0) > 0
+        );
+    }
+
     public get VisibleSuggestions(): readonly DiagramStudioSuggestionOverlay[] {
         if (this._viewMode === 'clean-preview') {
             return [];
@@ -498,6 +563,136 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
         return this._suggestions.filter(
             (s) => s.Status === 'Pending' && (!s.PageID || !pageId || DiagramIdsEqual(s.PageID, pageId)),
         );
+    }
+
+    public get ProjectedSuggestionCanvasOverlays(): {
+        Boxes: readonly DiagramStudioProjectedSuggestionBox[];
+        Edges: readonly DiagramStudioProjectedSuggestionEdge[];
+    } {
+        const visible = this.VisibleSuggestions;
+        if (visible.length === 0) return { Boxes: [], Edges: [] };
+        const vp = this.controller?.Viewport ?? { X: 0, Y: 0, Scale: 1 };
+        const boxes: DiagramStudioProjectedSuggestionBox[] = [];
+        const edges: DiagramStudioProjectedSuggestionEdge[] = [];
+        const toScreenRect = (b: { X: number; Y: number; Width: number; Height: number }) => ({
+            Left: Math.round(b.X * vp.Scale + vp.X),
+            Top: Math.round(b.Y * vp.Scale + vp.Y),
+            Width: Math.max(12, Math.round(b.Width * vp.Scale)),
+            Height: Math.max(12, Math.round(b.Height * vp.Scale)),
+        });
+        const toPathD = (pts: ReadonlyArray<DiagramPoint>): string =>
+            pts
+                .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${Math.round(p.X * vp.Scale + vp.X)} ${Math.round(p.Y * vp.Scale + vp.Y)}`)
+                .join(' ');
+
+        for (const sug of visible) {
+            const ops: readonly DiagramStudioSuggestionVisualOp[] =
+                sug.VisualOps && sug.VisualOps.length > 0
+                    ? sug.VisualOps
+                    : sug.Bounds
+                      ? [
+                            {
+                                Key: `${sug.SuggestionID}:fallback`,
+                                Kind: sug.Kind,
+                                ElementKind: 'node',
+                                ElementID: sug.ElementID,
+                                Label: sug.Label,
+                                BeforeText: sug.OriginalSummary,
+                                AfterText: sug.ProposedSummary,
+                                ...(sug.Kind === 'add' ? { ProposedBounds: sug.Bounds } : { OriginalBounds: sug.Bounds }),
+                            },
+                        ]
+                      : [];
+            for (const op of ops) {
+                const desc = [op.Label, op.BeforeText ? `Before: ${op.BeforeText}` : '', op.AfterText ? `After: ${op.AfterText}` : '']
+                    .filter(Boolean)
+                    .join('. ');
+                if (op.Kind === 'add' && op.ProposedBounds) {
+                    boxes.push({
+                        Key: `${sug.SuggestionID}:${op.Key}:ghost`,
+                        SuggestionID: sug.SuggestionID,
+                        Role: 'ghost',
+                        Badge: '+ Add',
+                        Label: op.Label,
+                        AriaLabel: desc,
+                        ...toScreenRect(op.ProposedBounds),
+                    });
+                } else if (op.Kind === 'delete' && op.OriginalBounds) {
+                    boxes.push({
+                        Key: `${sug.SuggestionID}:${op.Key}:delete`,
+                        SuggestionID: sug.SuggestionID,
+                        Role: 'delete',
+                        Badge: '− Delete',
+                        Label: op.Label,
+                        AriaLabel: desc,
+                        ...toScreenRect(op.OriginalBounds),
+                    });
+                } else if (op.Kind === 'move') {
+                    if (op.OriginalBounds) {
+                        boxes.push({
+                            Key: `${sug.SuggestionID}:${op.Key}:from`,
+                            SuggestionID: sug.SuggestionID,
+                            Role: 'move-origin',
+                            Badge: 'From',
+                            Label: op.Label,
+                            AriaLabel: `Original position. ${desc}`,
+                            ...toScreenRect(op.OriginalBounds),
+                        });
+                    }
+                    if (op.ProposedBounds) {
+                        boxes.push({
+                            Key: `${sug.SuggestionID}:${op.Key}:to`,
+                            SuggestionID: sug.SuggestionID,
+                            Role: 'move-target',
+                            Badge: '→ Move',
+                            Label: op.Label,
+                            AriaLabel: `Proposed position. ${desc}`,
+                            ...toScreenRect(op.ProposedBounds),
+                        });
+                    }
+                    if (op.OriginalBounds && op.ProposedBounds) {
+                        const fromPt = { X: op.OriginalBounds.X + op.OriginalBounds.Width / 2, Y: op.OriginalBounds.Y + op.OriginalBounds.Height / 2 };
+                        const toPt = { X: op.ProposedBounds.X + op.ProposedBounds.Width / 2, Y: op.ProposedBounds.Y + op.ProposedBounds.Height / 2 };
+                        edges.push({
+                            Key: `${sug.SuggestionID}:${op.Key}:arrow`,
+                            SuggestionID: sug.SuggestionID,
+                            Role: 'move-arrow',
+                            PathD: toPathD([fromPt, toPt]),
+                            AriaLabel: desc,
+                        });
+                    }
+                } else if (op.Kind === 'modify' && (op.ProposedBounds || op.OriginalBounds)) {
+                    boxes.push({
+                        Key: `${sug.SuggestionID}:${op.Key}:modify`,
+                        SuggestionID: sug.SuggestionID,
+                        Role: 'modify',
+                        Badge: '~ Edit',
+                        Label: op.Label,
+                        AriaLabel: desc,
+                        ...toScreenRect((op.ProposedBounds ?? op.OriginalBounds)!),
+                    });
+                }
+                if (op.OriginalEdgePoints && op.OriginalEdgePoints.length >= 2) {
+                    edges.push({
+                        Key: `${sug.SuggestionID}:${op.Key}:edge-old`,
+                        SuggestionID: sug.SuggestionID,
+                        Role: 'edge-old',
+                        PathD: toPathD(op.OriginalEdgePoints),
+                        AriaLabel: `Original connector. ${desc}`,
+                    });
+                }
+                if (op.ProposedEdgePoints && op.ProposedEdgePoints.length >= 2) {
+                    edges.push({
+                        Key: `${sug.SuggestionID}:${op.Key}:edge-new`,
+                        SuggestionID: sug.SuggestionID,
+                        Role: 'edge-new',
+                        PathD: toPathD(op.ProposedEdgePoints),
+                        AriaLabel: `Proposed connector. ${desc}`,
+                    });
+                }
+            }
+        }
+        return { Boxes: boxes, Edges: edges };
     }
 
     public get ActivePageCollaborators(): readonly DiagramStudioCollaborator[] {
@@ -686,19 +881,54 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     }
 
     public OnStencilAdd(stencil: DiagramStencilDefinition): void {
-        if (this._readOnly || !this._document) return;
+        if (this.IsMutationBlocked || !this._document) return;
         const pageId = this.EffectiveActivePageID;
         const layerId = this.ActivePageLayers.find((l) => !l.Locked && l.Visible)?.ID ?? this.ActivePageLayers[0]?.ID;
-        const offset = ((this._document.Nodes.length % 6) * 28);
+        if (stencil.Kind === 'swimlane' || stencil.Kind === 'group') {
+            const offset = (this._document.Groups.length % 6) * 28;
+            const groupOp: DiagramOperation = {
+                Type: 'add_group',
+                Group: {
+                    Kind: stencil.Kind === 'swimlane' ? 'swimlane' : 'group',
+                    Label: stencil.DefaultLabel,
+                    ...(stencil.DefaultSubtitle ? { Subtitle: stencil.DefaultSubtitle } : {}),
+                    ...(stencil.AccentColor ? { AccentColor: stencil.AccentColor } : {}),
+                    Position: { X: 140 + offset, Y: 120 + offset },
+                    Size: { ...stencil.DefaultSize },
+                    ...(pageId ? { PageID: pageId } : {}),
+                    ...(layerId ? { LayerID: layerId } : {}),
+                },
+            };
+            this.emitControlledOperations([groupOp], `add-${stencil.Kind}`);
+            if (this.IsDrawerOrCompact) this.CloseOverlay();
+            return;
+        }
+        const offset = (this._document.Nodes.length % 6) * 28;
+        const nodeId = CreateDiagramId('node');
+        const horizontal = this._document.Direction === 'horizontal';
+        const inputSide: DiagramSide = horizontal ? 'left' : 'top';
+        const outputSide: DiagramSide = horizontal ? 'right' : 'bottom';
+        const targetPageId =
+            stencil.Kind === 'page-reference'
+                ? stencil.DefaultTargetPageID ??
+                  (this._document.Pages ?? []).find((p) => !pageId || !DiagramIdsEqual(p.ID, pageId))?.ID
+                : undefined;
         const op: DiagramOperation = {
             Type: 'add_node',
             Node: {
+                ID: nodeId,
                 Kind: stencil.Kind,
                 Label: stencil.DefaultLabel,
-                Subtitle: stencil.DefaultSubtitle,
-                AccentColor: stencil.AccentColor,
+                ...(stencil.DefaultSubtitle ? { Subtitle: stencil.DefaultSubtitle } : {}),
+                ...(stencil.AccentColor ? { AccentColor: stencil.AccentColor } : {}),
                 Position: { X: 140 + offset, Y: 120 + offset },
                 Size: { ...stencil.DefaultSize },
+                Ports: [
+                    { ID: `${nodeId}-in`, Direction: 'input', Side: inputSide, Multiple: true },
+                    { ID: `${nodeId}-out`, Direction: 'output', Side: outputSide, Multiple: true },
+                ],
+                ...(targetPageId ? { TargetPageID: targetPageId } : {}),
+                ...(stencil.Kind === 'card' && stencil.DefaultCard ? { Card: CloneDiagramValue(stencil.DefaultCard) } : {}),
                 ...(pageId ? { PageID: pageId } : {}),
                 ...(layerId ? { LayerID: layerId } : {}),
             },
@@ -709,8 +939,39 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
         }
     }
 
+    public OnDuplicateSelected(): void {
+        if (this.IsMutationBlocked || !this._document || !this.HasSelection) return;
+        const ops = this.buildDuplicateSelectionOperations(this._document, this.Selection);
+        if (ops.length > 0) {
+            this.emitControlledOperations(ops, 'duplicate');
+        }
+        if (this.IsDrawerOrCompact) this.CloseOverlay();
+    }
+
+    public OnAlignSelected(alignment: DiagramAlignment): void {
+        if (this.IsMutationBlocked || !this.controller || this.SelectedNodeCount < 2) return;
+        this.inAlignOrDistribute = true;
+        try {
+            this.controller.AlignSelected(alignment);
+        } finally {
+            this.inAlignOrDistribute = false;
+        }
+        if (this.IsDrawerOrCompact) this.CloseOverlay();
+    }
+
+    public OnDistributeSelected(axis: DiagramDistributionAxis): void {
+        if (this.IsMutationBlocked || !this.controller || this.SelectedNodeCount < 3) return;
+        this.inAlignOrDistribute = true;
+        try {
+            this.controller.DistributeSelected(axis);
+        } finally {
+            this.inAlignOrDistribute = false;
+        }
+        if (this.IsDrawerOrCompact) this.CloseOverlay();
+    }
+
     public OnAddAnnotation(kind: DiagramAnnotation['Kind']): void {
-        if (this._readOnly || !this._document) return;
+        if (this.IsMutationBlocked || !this._document) return;
         const pageId = this.EffectiveActivePageID;
         const layerId = this.ActivePageLayers.find((l) => !l.Locked && l.Visible)?.ID ?? this.ActivePageLayers[0]?.ID;
         const op: DiagramOperation = {
@@ -732,7 +993,7 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     }
 
     public OnAddPage(): void {
-        if (this._readOnly || !this._document) return;
+        if (this.IsMutationBlocked || !this._document) return;
         const nextOrder = this.Pages.length;
         const op: DiagramOperation = {
             Type: 'add_page',
@@ -746,6 +1007,13 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
         this.cancelInFlightLayout();
         this._activePageID = pageId;
         this.controller?.SetActivePage(pageId);
+        const emptySelection: DiagramSelection = { NodeIDs: [], EdgeIDs: [], GroupIDs: [], AnnotationIDs: [] };
+        if (this.controller) {
+            this.controller.Select(emptySelection);
+        } else {
+            this.Selection = emptySelection;
+            this.SelectionChanged.emit(emptySelection);
+        }
         this.ActivePageChanged.emit(pageId);
         this.emitPresenceActivity();
         this.cdr.markForCheck();
@@ -1000,27 +1268,46 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
 
     @HostListener('keydown', ['$event'])
     public OnHostKeyDown(event: KeyboardEvent): void {
-        if (event.defaultPrevented) {
-            return;
-        }
         const target = event.target as HTMLElement | null;
         if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+            return;
+        }
+        const meta = event.metaKey || event.ctrlKey;
+        const lower = event.key.toLowerCase();
+        // Route undo/redo before defaultPrevented because canvas InteractionManager calls preventDefault() on Ctrl/Cmd+Z and Ctrl+Y (F-3).
+        if (meta && !event.altKey && (lower === 'z' || (lower === 'y' && !event.shiftKey))) {
+            if (!this.IsMutationBlocked && this._viewMode === 'edit') {
+                event.preventDefault();
+                if (lower === 'y' || event.shiftKey) {
+                    this.RedoRequested.emit();
+                } else {
+                    this.UndoRequested.emit();
+                }
+            }
+            return;
+        }
+        if (event.defaultPrevented) {
             return;
         }
         if (event.key === 'Escape') {
             if (this.ActiveOverlay !== 'none') {
                 event.preventDefault();
                 this.CloseOverlay();
-            }
-            return;
-        }
-        const meta = event.metaKey || event.ctrlKey;
-        if (meta && event.key.toLowerCase() === 'z' && !this.IsMutationBlocked && this._viewMode === 'edit') {
-            event.preventDefault();
-            if (event.shiftKey) {
-                this.RedoRequested.emit();
-            } else {
-                this.UndoRequested.emit();
+            } else if (
+                this.Selection.NodeIDs.length > 0 ||
+                this.Selection.EdgeIDs.length > 0 ||
+                this.Selection.GroupIDs.length > 0 ||
+                (this.Selection.AnnotationIDs?.length ?? 0) > 0
+            ) {
+                event.preventDefault();
+                const emptySelection: DiagramSelection = { NodeIDs: [], EdgeIDs: [], GroupIDs: [], AnnotationIDs: [] };
+                if (this.controller) {
+                    this.controller.Select(emptySelection);
+                } else {
+                    this.Selection = emptySelection;
+                    this.SelectionChanged.emit(emptySelection);
+                    this.cdr.markForCheck();
+                }
             }
             return;
         }
@@ -1096,11 +1383,28 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
         controller.On('BeforeNodeMove', (args) => {
             if (groupMoveSuppressNodes) return;
             if (!this._document || this.IsMutationBlocked) { args.Cancel = true; return; }
+            // Mixed node+annotation drags/nudges follow synchronously with OperationsRequested('move-elements') (F-7).
+            if (!this.inAlignOrDistribute && this.hasUnlockedSelectedAnnotation()) return;
             const nodePositions: Record<string, DiagramPoint> = {};
             for (const m of args.Moves) nodePositions[m.NodeID] = { ...m.To };
             if (Object.keys(nodePositions).length > 0) {
                 this.emitControlledOperations([{ Type: 'move_elements', NodePositions: nodePositions }], 'move-nodes');
             }
+        });
+
+        controller.On('BeforeDocumentMutation', (args) => {
+            if (args.Reason !== 'paste') return;
+            if (!this._document || this.IsMutationBlocked) { args.Cancel = true; return; }
+            const pasteOps = this.buildPasteOperations(this._document, args.ProposedDocument);
+            if (pasteOps.length === 0) return;
+            this.cancelInFlightLayout();
+            this.OperationsRequested.emit({
+                Operations: pasteOps,
+                ProposedDocument: args.ProposedDocument,
+                ExpectedRevision: ComputeDiagramRevision(this._document),
+                Reason: 'paste',
+                ViewMode: this._viewMode,
+            });
         });
 
         controller.On('BeforeEdgeCreate', (args) => {
@@ -1224,6 +1528,10 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
             wrapper.appendChild(subEl);
         }
 
+        if (dto.Rows && dto.Rows.length > 0) {
+            wrapper.appendChild(this.buildSafeCardTableElement(doc, dto));
+        }
+
         if (dto.TargetArtifactID || dto.TargetEntityName) {
             const btn = doc.createElement('button');
             btn.type = 'button';
@@ -1245,6 +1553,158 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
         }
 
         slotContainer.appendChild(wrapper);
+    }
+
+    private buildSafeCardTableElement(doc: Document, dto: DiagramStudioCardDisplay): HTMLElement {
+        const wrap = doc.createElement('div');
+        wrap.className = 'mj-studio-card-slot__table-wrap';
+        const table = doc.createElement('table');
+        table.className = 'mj-studio-card-slot__table';
+        table.setAttribute('data-testid', 'studio-card-table');
+        table.setAttribute('aria-label', `${dto.Title || 'Card'} rows`);
+
+        if (dto.Columns && dto.Columns.length > 0) {
+            const thead = doc.createElement('thead');
+            const headerRow = doc.createElement('tr');
+            for (const col of dto.Columns) {
+                const th = doc.createElement('th');
+                th.scope = 'col';
+                th.textContent = col;
+                headerRow.appendChild(th);
+            }
+            thead.appendChild(headerRow);
+            table.appendChild(thead);
+        }
+
+        const tbody = doc.createElement('tbody');
+        for (const row of dto.Rows ?? []) {
+            const tr = doc.createElement('tr');
+            for (const cell of row) {
+                const td = doc.createElement('td');
+                td.textContent = cell;
+                tr.appendChild(td);
+            }
+            tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        wrap.appendChild(table);
+        return wrap;
+    }
+
+    private hasUnlockedSelectedAnnotation(): boolean {
+        const doc = this._document;
+        if (!doc) return false;
+        const selectedIds = this.controller?.Selection.AnnotationIDs ?? this.Selection.AnnotationIDs ?? [];
+        if (selectedIds.length === 0) return false;
+        const pageId = this.EffectiveActivePageID;
+        const lockedLayers = new DiagramIdSet(
+            (doc.Layers ?? []).filter((l) => (!pageId || DiagramIdsEqual(l.PageID, pageId)) && l.Locked).map((l) => l.ID),
+        );
+        const selSet = new DiagramIdSet(selectedIds);
+        return (doc.Annotations ?? []).some(
+            (ann) => selSet.Has(ann.ID) && !ann.Locked && !lockedLayers.Has(ann.LayerID),
+        );
+    }
+
+    private buildPasteOperations(before: DiagramDocument, after: DiagramDocument): DiagramOperation[] {
+        const ops: DiagramOperation[] = [];
+        const beforeGroups = new DiagramIdSet(before.Groups.map((g) => g.ID));
+        const beforeNodes = new DiagramIdSet(before.Nodes.map((n) => n.ID));
+        const beforeEdges = new DiagramIdSet(before.Edges.map((e) => e.ID));
+        const beforeAnns = new DiagramIdSet((before.Annotations ?? []).map((a) => a.ID));
+        for (const group of after.Groups) {
+            if (!beforeGroups.Has(group.ID)) ops.push({ Type: 'add_group', Group: CloneDiagramValue(group) });
+        }
+        for (const node of after.Nodes) {
+            if (!beforeNodes.Has(node.ID)) ops.push({ Type: 'add_node', Node: CloneDiagramValue(node) });
+        }
+        for (const edge of after.Edges) {
+            if (!beforeEdges.Has(edge.ID)) ops.push({ Type: 'add_edge', Edge: CloneDiagramValue(edge) });
+        }
+        for (const ann of after.Annotations ?? []) {
+            if (!beforeAnns.Has(ann.ID)) ops.push({ Type: 'add_annotation', Annotation: CloneDiagramValue(ann) });
+        }
+        return ops;
+    }
+
+    private buildDuplicateSelectionOperations(doc: DiagramDocument, sel: DiagramSelection): DiagramOperation[] {
+        const ops: DiagramOperation[] = [];
+        const pageId = this.EffectiveActivePageID;
+        const editableLayer = this.ActivePageLayers.find((l) => !l.Locked && l.Visible)?.ID ?? this.ActivePageLayers[0]?.ID;
+        const selGroupIds = new DiagramIdSet(sel.GroupIDs);
+        const selNodeIds = new DiagramIdSet(sel.NodeIDs);
+        const selAnnIds = new DiagramIdSet(sel.AnnotationIDs ?? []);
+
+        const groupIdMap = new Map<string, string>();
+        for (const g of doc.Groups) {
+            if (selGroupIds.Has(g.ID)) groupIdMap.set(g.ID, CreateDiagramId('group'));
+        }
+        for (const g of doc.Groups) {
+            const nextId = groupIdMap.get(g.ID);
+            if (!nextId) continue;
+            const cloned: DiagramGroup = {
+                ...CloneDiagramValue(g),
+                ID: nextId,
+                Position: { X: g.Position.X + DUPLICATE_OFFSET_PX, Y: g.Position.Y + DUPLICATE_OFFSET_PX },
+                ParentGroupID: g.ParentGroupID ? (groupIdMap.get(g.ParentGroupID) ?? null) : null,
+                ...(pageId ? { PageID: pageId } : {}),
+                ...(editableLayer ? { LayerID: editableLayer } : {}),
+            };
+            ops.push({ Type: 'add_group', Group: cloned });
+        }
+
+        const nodeIdMap = new Map<string, string>();
+        const portIdMap = new Map<string, string>();
+        for (const n of doc.Nodes) {
+            if (!selNodeIds.Has(n.ID)) continue;
+            const nextNodeId = CreateDiagramId('node');
+            nodeIdMap.set(n.ID, nextNodeId);
+            const clonedPorts = (n.Ports ?? []).map((p) => {
+                const nextPortId = CreateDiagramId('port');
+                portIdMap.set(`${n.ID}::${p.ID}`, nextPortId);
+                return { ...p, ID: nextPortId };
+            });
+            const cloned: DiagramNode = {
+                ...CloneDiagramValue(n),
+                ID: nextNodeId,
+                Position: { X: n.Position.X + DUPLICATE_OFFSET_PX, Y: n.Position.Y + DUPLICATE_OFFSET_PX },
+                Ports: clonedPorts,
+                GroupID: n.GroupID ? (groupIdMap.get(n.GroupID) ?? null) : null,
+                ...(pageId ? { PageID: pageId } : {}),
+                ...(editableLayer ? { LayerID: editableLayer } : {}),
+            };
+            ops.push({ Type: 'add_node', Node: cloned });
+        }
+
+        for (const e of doc.Edges) {
+            const src = nodeIdMap.get(e.SourceNodeID);
+            const tgt = nodeIdMap.get(e.TargetNodeID);
+            if (!src || !tgt) continue;
+            const cloned: DiagramEdge = {
+                ...CloneDiagramValue(e),
+                ID: CreateDiagramId('edge'),
+                SourceNodeID: src,
+                TargetNodeID: tgt,
+                ...(e.SourcePortID ? { SourcePortID: portIdMap.get(`${e.SourceNodeID}::${e.SourcePortID}`) } : {}),
+                ...(e.TargetPortID ? { TargetPortID: portIdMap.get(`${e.TargetNodeID}::${e.TargetPortID}`) } : {}),
+                ...(e.Waypoints ? { Waypoints: e.Waypoints.map((pt) => ({ X: pt.X + DUPLICATE_OFFSET_PX, Y: pt.Y + DUPLICATE_OFFSET_PX })) } : {}),
+                ...(pageId ? { PageID: pageId } : {}),
+                ...(editableLayer ? { LayerID: editableLayer } : {}),
+            };
+            ops.push({ Type: 'add_edge', Edge: cloned });
+        }
+
+        for (const a of doc.Annotations ?? []) {
+            if (!selAnnIds.Has(a.ID)) continue;
+            const cloned = CloneDiagramValue(a);
+            cloned.ID = CreateDiagramId('note');
+            cloned.Position = { X: a.Position.X + DUPLICATE_OFFSET_PX, Y: a.Position.Y + DUPLICATE_OFFSET_PX };
+            if (pageId) cloned.PageID = pageId;
+            if (editableLayer) cloned.LayerID = editableLayer;
+            delete cloned.Anchor;
+            ops.push({ Type: 'add_annotation', Annotation: cloned });
+        }
+        return ops;
     }
 
     private emitControlledOperations(operations: readonly DiagramOperation[], reason: string): void {

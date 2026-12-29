@@ -12,10 +12,13 @@ export {
     type DiagramStudioOutlineRow,
     type DiagramStudioOverlayKind,
     type DiagramStudioPresenceEvent,
+    type DiagramStudioProjectedSuggestionBox,
+    type DiagramStudioProjectedSuggestionEdge,
     type DiagramStudioRailTab,
     type DiagramStudioReviewEvent,
     type DiagramStudioSelectionOverlayBox,
     type DiagramStudioSuggestionOverlay,
+    type DiagramStudioSuggestionVisualOp,
     type DiagramStudioViewMode,
     type DiagramStudioViewportEvent,
 } from './lib/diagram-studio.component.js';

@@ -13,6 +13,17 @@
         <button type="button" mjButton variant="icon" size="sm" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" data-testid="studio-redo-btn" [disabled]="IsMutationBlocked || ViewMode !== 'edit' || !CanRedo" (click)="RedoRequested.emit()">
           <i class="fa-solid fa-rotate-right"></i>
         </button>
+        <button type="button" mjButton variant="icon" size="sm" title="Duplicate selection (Ctrl+D)" aria-label="Duplicate selection" data-testid="studio-duplicate-btn" [disabled]="IsMutationBlocked || !HasSelection" (click)="OnDuplicateSelected()">
+          <i class="fa-solid fa-clone"></i>
+        </button>
+        @if (SelectedNodeCount >= 2 && !IsMutationBlocked) {
+          <div class="mj-ds__arrange-group" role="group" aria-label="Align and distribute shapes" data-testid="studio-arrange-toolbar">
+            <button type="button" mjButton variant="icon" size="sm" title="Align left" aria-label="Align left" data-testid="studio-align-left-btn" (click)="OnAlignSelected('left')"><i class="fa-solid fa-align-left"></i></button>
+            <button type="button" mjButton variant="icon" size="sm" title="Align top" aria-label="Align top" data-testid="studio-align-top-btn" (click)="OnAlignSelected('top')"><i class="fa-solid fa-arrow-up-short-wide"></i></button>
+            <button type="button" mjButton variant="icon" size="sm" title="Distribute horizontally" aria-label="Distribute horizontally" data-testid="studio-distribute-h-btn" [disabled]="SelectedNodeCount < 3" (click)="OnDistributeSelected('horizontal')"><i class="fa-solid fa-arrows-left-right"></i></button>
+            <button type="button" mjButton variant="icon" size="sm" title="Distribute vertically" aria-label="Distribute vertically" data-testid="studio-distribute-v-btn" [disabled]="SelectedNodeCount < 3" (click)="OnDistributeSelected('vertical')"><i class="fa-solid fa-arrows-up-down"></i></button>
+          </div>
+        }
         <button type="button" mjButton variant="outline" size="sm" data-testid="studio-auto-layout-btn" [disabled]="IsMutationBlocked || IsLayoutRunning" (click)="OnAutoLayout(Document?.Direction === 'horizontal' ? 'horizontal' : 'vertical')">
           <i class="fa-solid fa-diagram-project"></i><span>{{ IsLayoutRunning ? 'Laying out…' : 'Auto-Layout' }}</span>
         </button>
@@ -118,6 +129,50 @@
       }
 
       @if (VisibleSuggestions.length > 0) {
+        @let canvasOverlays = ProjectedSuggestionCanvasOverlays;
+        @if (canvasOverlays.Boxes.length > 0 || canvasOverlays.Edges.length > 0) {
+          <div class="mj-ds__suggestion-canvas-layer" data-testid="diagram-suggestion-canvas-layer" role="region" aria-label="Pending visual suggestion overlays on canvas">
+            @if (canvasOverlays.Edges.length > 0) {
+              <svg class="mj-ds__suggestion-canvas-svg" data-testid="suggestion-canvas-svg">
+                @for (edge of canvasOverlays.Edges; track edge.Key) {
+                  <path
+                    class="mj-ds__suggestion-edge"
+                    [class.mj-ds__suggestion-edge--old]="edge.Role === 'edge-old'"
+                    [class.mj-ds__suggestion-edge--new]="edge.Role === 'edge-new'"
+                    [class.mj-ds__suggestion-edge--move-arrow]="edge.Role === 'move-arrow'"
+                    [attr.data-testid]="edge.Role === 'move-arrow' ? 'suggestion-move-arrow' : edge.Role === 'edge-old' ? 'suggestion-edge-old' : 'suggestion-edge-new'"
+                    [attr.data-suggestion-id]="edge.SuggestionID"
+                    [attr.d]="edge.PathD"
+                    [attr.aria-label]="edge.AriaLabel"
+                  />
+                }
+              </svg>
+            }
+            @for (box of canvasOverlays.Boxes; track box.Key) {
+              <div
+                class="mj-ds__suggestion-box"
+                [class.mj-ds__suggestion-box--ghost]="box.Role === 'ghost'"
+                [class.mj-ds__suggestion-box--delete]="box.Role === 'delete'"
+                [class.mj-ds__suggestion-box--move-origin]="box.Role === 'move-origin'"
+                [class.mj-ds__suggestion-box--move-target]="box.Role === 'move-target'"
+                [class.mj-ds__suggestion-box--modify]="box.Role === 'modify'"
+                [attr.data-testid]="box.Role === 'ghost' ? 'suggestion-ghost-box' : box.Role === 'delete' ? 'suggestion-delete-outline' : box.Role === 'move-origin' ? 'suggestion-move-origin' : box.Role === 'move-target' ? 'suggestion-move-target' : 'suggestion-modify-outline'"
+                [attr.data-suggestion-id]="box.SuggestionID"
+                [attr.data-overlay-role]="box.Role"
+                [attr.aria-label]="box.AriaLabel"
+                [style.left.px]="box.Left"
+                [style.top.px]="box.Top"
+                [style.width.px]="box.Width"
+                [style.height.px]="box.Height"
+              >
+                <span class="mj-ds__suggestion-box-tag">{{ box.Badge }}</span>
+                @if (box.Role === 'ghost' || box.Role === 'move-target') {
+                  <span class="mj-ds__suggestion-box-label">{{ box.Label }}</span>
+                }
+              </div>
+            }
+          </div>
+        }
         <div class="mj-ds__suggestion-overlay" data-testid="diagram-suggestion-overlays" aria-label="Pending visual suggestions">
           @for (sug of VisibleSuggestions; track sug.SuggestionID) {
             <div class="mj-ds__suggestion-card" [attr.data-suggestion-kind]="sug.Kind" [attr.data-suggestion-id]="sug.SuggestionID">
@@ -145,6 +200,9 @@
       @if (IsDrawerOrCompact && ActiveOverlay === 'overflow') {
         <div class="mj-ds__overflow-menu" data-testid="studio-overflow-menu" role="menu">
           <button type="button" mjButton variant="flat" size="sm" [disabled]="IsMutationBlocked || ViewMode !== 'edit' || !CanRedo" (click)="RedoRequested.emit(); CloseOverlay()"><i class="fa-solid fa-rotate-right"></i> Redo</button>
+          <button type="button" mjButton variant="flat" size="sm" [disabled]="IsMutationBlocked || !HasSelection" (click)="OnDuplicateSelected()"><i class="fa-solid fa-clone"></i> Duplicate</button>
+          <button type="button" mjButton variant="flat" size="sm" [disabled]="IsMutationBlocked || SelectedNodeCount < 2" (click)="OnAlignSelected('left')"><i class="fa-solid fa-align-left"></i> Align Left</button>
+          <button type="button" mjButton variant="flat" size="sm" [disabled]="IsMutationBlocked || SelectedNodeCount < 3" (click)="OnDistributeSelected('horizontal')"><i class="fa-solid fa-arrows-left-right"></i> Distribute Horizontally</button>
           <button type="button" mjButton variant="flat" size="sm" [disabled]="IsMutationBlocked || IsLayoutRunning" (click)="OnAutoLayout('vertical'); CloseOverlay()"><i class="fa-solid fa-diagram-project"></i> Auto-Layout</button>
           <button type="button" mjButton variant="flat" size="sm" [disabled]="IsMutationBlocked" (click)="OnImportClick()"><i class="fa-solid fa-file-import"></i> Import</button>
           <button type="button" mjButton variant="flat" size="sm" (click)="SelectRailTab('inspector')"><i class="fa-solid fa-sliders"></i> Inspector</button>
@@ -169,7 +227,17 @@
         </div>
         <div class="mj-ds__rail-body">
           @if (ActiveRailTab === 'inspector') {
-            <mj-diagram-inspector [Document]="Document" [Selection]="Selection" [ReadOnly]="IsMutationBlocked" [Appearance]="Appearance" (OperationsRequested)="OnInspectorOperations($event)" (AppearanceChanged)="OnAppearanceChange($event)" />
+            <mj-diagram-inspector
+              [Document]="Document"
+              [Selection]="Selection"
+              [ReadOnly]="IsMutationBlocked"
+              [Appearance]="Appearance"
+              (OperationsRequested)="OnInspectorOperations($event)"
+              (AppearanceChanged)="OnAppearanceChange($event)"
+              (DuplicateRequested)="OnDuplicateSelected()"
+              (AlignRequested)="OnAlignSelected($event)"
+              (DistributeRequested)="OnDistributeSelected($event)"
+            />
           } @else if (ActiveRailTab === 'layers') {
             <div class="mj-ds__layers" data-testid="diagram-layers-panel">
               <div class="mj-ds__layers-head">

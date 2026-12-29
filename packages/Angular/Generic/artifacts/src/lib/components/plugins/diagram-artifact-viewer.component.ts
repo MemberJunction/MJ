@@ -50,6 +50,7 @@ import {
     ProjectDiagramPresenceToViewport,
     type CollaboratorPresence,
     type CommentAgentMode,
+    type DiagramCrdtOperation,
     type DocumentAnchoredThread,
 } from '@memberjunction/artifacts-core';
 import {
@@ -97,6 +98,7 @@ import {
     BuildDiagramCrdtOpsFromDiff,
     ComputeDiagramSuggestionTargetHash,
     DeriveDiagramSuggestionCandidate,
+    DescribeDiagramSuggestionBefore,
     EncodeDiagramAnchor,
     IsDiagramSuggestionStale,
     ToStudioSuggestionOverlay,
@@ -118,6 +120,33 @@ const DIAGRAM_EXPORT_OPTIONS: ReadonlyArray<ArtifactExportOption> = [
 
 const MAX_HYDRATED_THREADS = 200; // Matches Docs/Slides anchored thread fetch cap
 const MAX_HYDRATED_THREAD_DETAILS = 500; // Matches Docs/Slides conversation detail fetch cap
+const LOCAL_COMMIT_DEBOUNCE_MS = 600; // Coalesces rapid local edits (e.g. nudges) into one serialized version save (F-2)
+
+/** Server-backed suggestion proposal contract matching `ApplyServerSuggestionProposal` (F-1). */
+interface DiagramSuggestionProposalRequest {
+    SuggestionID?: string;
+    Anchor: Record<string, unknown>;
+    OriginalSlice: string;
+    ProposedReplacement: string;
+    Rationale: string;
+    ExpectedRevisionHash?: string;
+    Operations?: readonly DiagramCrdtOperation[];
+}
+
+interface DiagramSuggestionProposalResult {
+    HandledByServer: boolean;
+    Success: boolean;
+    SuggestionID?: string;
+    ErrorMessage?: string;
+}
+
+interface CollaborationServiceProposalCapable {
+    ProposeArtifactSuggestion?: (
+        artifactId: string,
+        proposal: DiagramSuggestionProposalRequest,
+        options?: { ProviderOverride?: IMetadataProvider | null },
+    ) => Promise<DiagramSuggestionProposalResult>;
+}
 
 /**
  * Viewer plugin for native MJ Diagrams (`DiagramArtifactViewerPlugin`, §2.2, §5.1).
@@ -135,6 +164,16 @@ const MAX_HYDRATED_THREAD_DETAILS = 500; // Matches Docs/Slides conversation det
                 <div class="mj-dav__banner" data-testid="diagram-historical-banner">
                     <i class="fa-solid fa-clock-rotate-left"></i>
                     <span>Viewing historical version v{{ artifactVersion.VersionNumber }} (read-only)</span>
+                </div>
+            } @else if (LiveSyncStatusBanner; as syncMsg) {
+                <div
+                    class="mj-dav__banner"
+                    [class.mj-dav__banner--warning]="AccessRevoked || LiveSyncUnavailable"
+                    role="status"
+                    data-testid="diagram-collab-status-banner"
+                >
+                    <i class="fa-solid" [class.fa-lock]="AccessRevoked" [class.fa-triangle-exclamation]="LiveSyncUnavailable && !AccessRevoked" [class.fa-rotate]="!AccessRevoked && !LiveSyncUnavailable"></i>
+                    <span>{{ syncMsg }}</span>
                 </div>
             }
 
@@ -212,6 +251,7 @@ const MAX_HYDRATED_THREAD_DETAILS = 500; // Matches Docs/Slides conversation det
         .mj-dav { display: flex; flex-direction: column; flex: 1; height: 100%; min-height: 0; position: relative; background: var(--mj-bg-page); color: var(--mj-text-primary); }
         .mj-dav > mj-diagram-studio { flex: 1 1 0%; min-height: 0; }
         .mj-dav__banner { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--mj-status-info-bg); color: var(--mj-status-info-text); border-bottom: 1px solid var(--mj-status-info-border); font-size: 12px; font-weight: 600; }
+        .mj-dav__banner--warning { background: var(--mj-status-warning-bg); color: var(--mj-status-warning-text); border-bottom-color: var(--mj-status-warning-border); }
         .mj-dav__error { display: flex; align-items: center; gap: 8px; margin: 16px; padding: 12px; border-radius: 8px; background: var(--mj-status-error-bg); color: var(--mj-status-error-text); border: 1px solid var(--mj-status-error-border); font-size: 13px; }
         .mj-dav__import-overlay { position: absolute; top: 12px; left: 12px; right: 12px; z-index: var(--mj-z-drawer); max-width: 560px; margin: 0 auto; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22); }
     `],
@@ -254,16 +294,28 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     public ShowImportPanel = false;
     public CanUndo = false;
     public CanRedo = false;
+    public CollaborationStatus = 'idle';
+    public LiveSyncUnavailable = false;
+    public AccessRevoked = false;
     public readonly WorkerFactory = GetRegisteredDiagramLayoutWorkerFactory();
 
     private session: DocumentCollaborationSession | null = null;
     private sessionController: DiagramSessionController | null = null;
     private sessionSubscriptions: Subscription[] = [];
     private activeSessionArtifactID: string | null = null;
+    private loadedArtifactID: string | null = null;
+    private lastSavedVersionNumber = 0;
+    private localEditSequence = 0;
+    private lastEmittedCommitSequence = 0;
+    private pendingLocalCommitTimer: ReturnType<typeof setTimeout> | null = null;
+    private pendingLocalCommitContent: string | null = null;
+    private pendingLocalCommitSequence = 0;
+    private appearanceUserSelected = false;
     private localUndoStack: DiagramDocument[] = [];
     private localRedoStack: DiagramDocument[] = [];
     private loadSequence = 0;
     private cardResolveSequence = 0;
+    private isInitialized = false;
     private isDestroyed = false;
     private storedSuggestionsById = new Map<string, StoredDiagramSuggestionRecord>();
     private inFlightReviewIds = new Set<string>();
@@ -280,7 +332,41 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     public override get SupportsVersionDiff(): boolean { return true; }
     public override GetVersionDiffComponentType(): Type<IArtifactVersionDiffViewer> { return DiagramDiffComponent; }
     public override GetExportOptions(): ArtifactExportOption[] { return [...DIAGRAM_EXPORT_OPTIONS]; }
-    public get EffectiveReadOnly(): boolean { return this.IsHistoricalVersion || this.readonly; }
+    public get IsWaitingForInitialSync(): boolean {
+        return Boolean(
+            this.session &&
+            this.session.Transport !== 'local-only' &&
+            this.session.HasCompletedInitialSync === false,
+        );
+    }
+
+    public get LiveSyncStatusBanner(): string | null {
+        if (this.AccessRevoked || this.CollaborationStatus === 'revoked') {
+            return 'Access revoked — this diagram is now read-only.';
+        }
+        if (this.LiveSyncUnavailable) {
+            return 'Live collaboration sync is unavailable — editing is paused until reconnected.';
+        }
+        if (this.IsWaitingForInitialSync) {
+            return 'Syncing live diagram room — editing unlocks once initial sync completes.';
+        }
+        if (this.session && this.session.Transport !== 'local-only' && !this.session.CanMutateDocument) {
+            return 'Live collaboration session is read-only.';
+        }
+        return null;
+    }
+
+    public get EffectiveReadOnly(): boolean {
+        if (this.IsHistoricalVersion || this.readonly || this.AccessRevoked || this.LiveSyncUnavailable) {
+            return true;
+        }
+        if (this.session && this.session.Transport !== 'local-only') {
+            if (this.session.HasCompletedInitialSync === false || !this.session.CanMutateDocument) {
+                return true;
+            }
+        }
+        return false;
+    }
     public get EffectiveShowShareAction(): boolean { return this._canShare && !this.IsHistoricalVersion && Boolean(this.artifactVersion?.ArtifactID); }
     public get CurrentRevisionHash(): string { return this.ActiveDocument ? ComputeDiagramRevision(this.ActiveDocument) : ''; }
 
@@ -307,11 +393,13 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     }
 
     public ngOnInit(): void {
+        this.isInitialized = true;
         if (this.artifactVersion) void this.loadFromVersion(this.artifactVersion);
     }
 
     public ngOnDestroy(): void {
         this.isDestroyed = true;
+        this.cancelPendingLocalCommit();
         this.clearAgentCompletionCleanups();
         this.clearPresenceTimer();
         this.teardownSession();
@@ -319,6 +407,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     }
 
     protected override onArtifactVersionChanged(_prev: MJArtifactVersionEntity | undefined, current: MJArtifactVersionEntity): void {
+        if (!this.isInitialized) return;
         void this.loadFromVersion(current);
     }
 
@@ -392,9 +481,16 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     }
 
     public OnOperationsRequested(event: DiagramStudioOperationsEvent): boolean {
-        if (this.EffectiveReadOnly || !this.ActiveDocument) return false;
+        if (!this.ActiveDocument) return false;
         const effectiveMode = event.ViewMode ?? this.StudioViewMode;
         if (effectiveMode === 'clean-preview' || effectiveMode === 'diff') return false;
+        if (effectiveMode === 'suggest') {
+            if (this.IsHistoricalVersion || this.AccessRevoked || this.LiveSyncUnavailable || this.IsWaitingForInitialSync) {
+                return false;
+            }
+        } else if (this.EffectiveReadOnly) {
+            return false;
+        }
 
         const prevDoc = this.ActiveDocument;
         const nextDoc =
@@ -417,11 +513,26 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
 
     public OnUndo(): void {
         if (this.EffectiveReadOnly || this.StudioViewMode !== 'edit') return;
+        if (this.session && this.session.Transport !== 'local-only') {
+            if (!this.canMutateLiveSession()) return;
+            if (this.sessionController!.Undo()) {
+                this.ActiveDocument = this.sessionController!.ReadMaterialized()?.Document ?? this.ActiveDocument;
+                this.CanUndo = this.session.CanUndo;
+                this.CanRedo = this.session.CanRedo;
+                this.refreshSuggestionsOverlay();
+                this.cdr.markForCheck();
+            }
+            return;
+        }
         if (this.sessionController && this.session?.CanMutateDocument) {
             if (this.sessionController.Undo()) {
                 this.ActiveDocument = this.sessionController.ReadMaterialized()?.Document ?? this.ActiveDocument;
                 this.CanUndo = this.session.CanUndo;
                 this.CanRedo = this.session.CanRedo;
+                this.localEditSequence++;
+                if (this.ActiveDocument) {
+                    this.scheduleLocalCommit(ExportDiagramToJson(this.ActiveDocument, false), this.localEditSequence);
+                }
                 this.refreshSuggestionsOverlay();
                 this.cdr.markForCheck();
             }
@@ -433,19 +544,35 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             this.ActiveDocument = prev;
             this.CanUndo = this.localUndoStack.length > 0;
             this.CanRedo = this.localRedoStack.length > 0;
+            this.localEditSequence++;
             this.refreshSuggestionsOverlay();
-            this.ContentCommitted.emit(ExportDiagramToJson(prev, false));
+            this.scheduleLocalCommit(ExportDiagramToJson(prev, false), this.localEditSequence);
             this.cdr.markForCheck();
         }
     }
 
     public OnRedo(): void {
         if (this.EffectiveReadOnly || this.StudioViewMode !== 'edit') return;
+        if (this.session && this.session.Transport !== 'local-only') {
+            if (!this.canMutateLiveSession()) return;
+            if (this.sessionController!.Redo()) {
+                this.ActiveDocument = this.sessionController!.ReadMaterialized()?.Document ?? this.ActiveDocument;
+                this.CanUndo = this.session.CanUndo;
+                this.CanRedo = this.session.CanRedo;
+                this.refreshSuggestionsOverlay();
+                this.cdr.markForCheck();
+            }
+            return;
+        }
         if (this.sessionController && this.session?.CanMutateDocument) {
             if (this.sessionController.Redo()) {
                 this.ActiveDocument = this.sessionController.ReadMaterialized()?.Document ?? this.ActiveDocument;
                 this.CanUndo = this.session.CanUndo;
                 this.CanRedo = this.session.CanRedo;
+                this.localEditSequence++;
+                if (this.ActiveDocument) {
+                    this.scheduleLocalCommit(ExportDiagramToJson(this.ActiveDocument, false), this.localEditSequence);
+                }
                 this.refreshSuggestionsOverlay();
                 this.cdr.markForCheck();
             }
@@ -457,10 +584,25 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             this.ActiveDocument = next;
             this.CanUndo = this.localUndoStack.length > 0;
             this.CanRedo = this.localRedoStack.length > 0;
+            this.localEditSequence++;
             this.refreshSuggestionsOverlay();
-            this.ContentCommitted.emit(ExportDiagramToJson(next, false));
+            this.scheduleLocalCommit(ExportDiagramToJson(next, false), this.localEditSequence);
             this.cdr.markForCheck();
         }
+    }
+
+    /** Immediately flushes any debounced local-only edit to `ContentCommitted` (explicit save / unmount boundary). */
+    public FlushPendingLocalCommit(): void {
+        if (this.pendingLocalCommitTimer) {
+            clearTimeout(this.pendingLocalCommitTimer);
+            this.pendingLocalCommitTimer = null;
+        }
+        const content = this.pendingLocalCommitContent;
+        const seq = this.pendingLocalCommitSequence;
+        this.pendingLocalCommitContent = null;
+        if (!content || this.isDestroyed || this.EffectiveReadOnly) return;
+        this.lastEmittedCommitSequence = Math.max(this.lastEmittedCommitSequence, seq);
+        this.ContentCommitted.emit(content);
     }
 
     public OnStudioNavigation(event: DiagramStudioNavigationEvent): void {
@@ -576,6 +718,9 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             this.storedSuggestionsById.set(event.SuggestionID, { ...stored, Status: finalStatus });
 
             if (event.Decision === 'accept' && candidateDoc) {
+                if (typeof res.VersionNumber === 'number' && res.VersionNumber > this.lastSavedVersionNumber) {
+                    this.lastSavedVersionNumber = res.VersionNumber;
+                }
                 if (this.sessionController && this.session?.Transport === 'websocket') {
                     const fromRoom = this.sessionController.ReadMaterialized()?.Document;
                     const roomUpdated = fromRoom && ComputeDiagramRevision(fromRoom) !== ComputeDiagramRevision(prevDoc);
@@ -808,6 +953,22 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
 
     public OnAppearanceChanged(appearance: 'system' | 'light' | 'dark'): void {
         this.Appearance = appearance;
+        this.appearanceUserSelected = true;
+        if (
+            !this.EffectiveReadOnly &&
+            this.ActiveDocument &&
+            this.StudioViewMode !== 'clean-preview' &&
+            this.StudioViewMode !== 'diff' &&
+            this.ActiveDocument.Theme?.Appearance !== appearance
+        ) {
+            const nextTheme = { ...(this.ActiveDocument.Theme ?? {}), Appearance: appearance };
+            this.OnOperationsRequested({
+                Operations: [{ Type: 'update_document', Changes: { Theme: nextTheme } }],
+                ExpectedRevision: this.CurrentRevisionHash,
+                Reason: 'change-appearance',
+                ViewMode: this.StudioViewMode,
+            });
+        }
         this.cdr.markForCheck();
     }
 
@@ -845,6 +1006,38 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         this.cdr.markForCheck();
     }
 
+    private canMutateLiveSession(): boolean {
+        return Boolean(
+            this.sessionController &&
+            this.session &&
+            !this.session.IsDestroyed &&
+            this.session.CanMutateDocument &&
+            this.session.HasCompletedInitialSync !== false &&
+            !this.LiveSyncUnavailable &&
+            !this.AccessRevoked,
+        );
+    }
+
+    private scheduleLocalCommit(serialized: string, sequence: number): void {
+        this.pendingLocalCommitContent = serialized;
+        this.pendingLocalCommitSequence = sequence;
+        if (this.pendingLocalCommitTimer) {
+            clearTimeout(this.pendingLocalCommitTimer);
+        }
+        this.pendingLocalCommitTimer = setTimeout(() => {
+            this.pendingLocalCommitTimer = null;
+            this.FlushPendingLocalCommit();
+        }, LOCAL_COMMIT_DEBOUNCE_MS);
+    }
+
+    private cancelPendingLocalCommit(): void {
+        if (this.pendingLocalCommitTimer) {
+            clearTimeout(this.pendingLocalCommitTimer);
+            this.pendingLocalCommitTimer = null;
+        }
+        this.pendingLocalCommitContent = null;
+    }
+
     private commitEditDocument(prevDoc: DiagramDocument, nextDoc: DiagramDocument): boolean {
         let serialized: string;
         try {
@@ -854,7 +1047,27 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         } catch {
             return false;
         }
-        if (this.sessionController && this.session?.CanMutateDocument) {
+
+        // Live WebSocket room: NEVER fall back to local-only edits if syncing, unavailable, or revoked (F-6),
+        // and let the room persist working state / versions without emitting ContentCommitted per gesture (F-2).
+        if (this.session && this.session.Transport !== 'local-only') {
+            if (!this.canMutateLiveSession()) {
+                return false;
+            }
+            const committed = this.sessionController!.CommitGesture(nextDoc, prevDoc);
+            if (!committed) return false;
+            this.ActiveDocument = this.sessionController!.ReadMaterialized()?.Document ?? nextDoc;
+            this.CanUndo = this.session.CanUndo;
+            this.CanRedo = this.session.CanRedo;
+            this.refreshSuggestionsOverlay();
+            void this.resolveDiagramCards(this.ActiveDocument);
+            this.cdr.markForCheck();
+            return true;
+        }
+
+        // Local-only / standalone path: coalesce rapid gestures via debounced serialized save (F-2).
+        if (this.sessionController && this.session) {
+            if (!this.session.CanMutateDocument) return false;
             const committed = this.sessionController.CommitGesture(nextDoc, prevDoc);
             if (!committed) return false;
             this.ActiveDocument = this.sessionController.ReadMaterialized()?.Document ?? nextDoc;
@@ -867,8 +1080,9 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             this.CanUndo = this.localUndoStack.length > 0;
             this.CanRedo = false;
         }
+        this.localEditSequence++;
         this.refreshSuggestionsOverlay();
-        this.ContentCommitted.emit(serialized);
+        this.scheduleLocalCommit(serialized, this.localEditSequence);
         void this.resolveDiagramCards(this.ActiveDocument);
         this.cdr.markForCheck();
         return true;
@@ -917,7 +1131,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                 ...(anchorElementId ? { elementId: anchorElementId } : {}),
                 anchorKey: encoded.AnchorKey,
             },
-            OriginalSlice: prevDoc.Title || 'Diagram',
+            OriginalSlice: DescribeDiagramSuggestionBefore(prevDoc, crdtOps),
             ProposedReplacement: JSON.stringify(crdtOps),
             Operations: crdtOps,
             Rationale: `Proposed ${reason || 'diagram edit'}`,
@@ -931,46 +1145,45 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         const persisted = await this.persistProposedSuggestion(draftRecord);
         if (!persisted || this.isDestroyed) return;
 
-        this.storedSuggestionsById.set(suggestionId, draftRecord);
+        this.storedSuggestionsById.set(draftRecord.SuggestionID, draftRecord);
         this.refreshSuggestionsOverlay();
         this.cdr.markForCheck();
     }
 
+    /**
+     * Routes Suggest-mode proposals through the server collaboration service (`ApplyServerSuggestionProposal`)
+     * rather than mutating an immutable saved `MJ: Artifact Versions` row from the browser (F-1).
+     */
     private async persistProposedSuggestion(record: StoredDiagramSuggestionRecord): Promise<boolean> {
-        const provider = this.ProviderToUse;
-        const user = provider?.CurrentUser;
-        const versionId = this.artifactVersion?.ID?.trim();
-        if (!provider || !user || !versionId) {
-            this.ReviewError = 'Cannot persist suggestion: authenticated provider and saved artifact version are required.';
+        const artifactId = this.artifactVersion?.ArtifactID?.trim();
+        const proposalService = this.collabService as (DocumentCollaborationService & CollaborationServiceProposalCapable) | null;
+        if (!artifactId || !proposalService || typeof proposalService.ProposeArtifactSuggestion !== 'function') {
+            this.ReviewError =
+                'Cannot propose suggestion: server suggestion proposal endpoint (ProposeArtifactSuggestion) is unavailable.';
             this.cdr.markForCheck();
             return false;
         }
         try {
-            const verEntity = await provider.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', user);
-            const loaded = await verEntity.Load(versionId);
-            if (!loaded) {
-                this.ReviewError = 'Unable to load artifact version to record suggestion.';
+            const res = await proposalService.ProposeArtifactSuggestion(
+                artifactId,
+                {
+                    SuggestionID: record.SuggestionID,
+                    Anchor: record.Anchor ?? {},
+                    OriginalSlice: record.OriginalSlice ?? '',
+                    ProposedReplacement: record.ProposedReplacement ?? '',
+                    Rationale: record.Rationale ?? '',
+                    ExpectedRevisionHash: record.ExpectedRevisionHash,
+                    Operations: record.Operations,
+                },
+                { ProviderOverride: this.ProviderToUse },
+            );
+            if (!res.HandledByServer || !res.Success) {
+                this.ReviewError = res.ErrorMessage || 'Server rejected proposed suggestion.';
                 this.cdr.markForCheck();
                 return false;
             }
-            const baseConfig = this.parseVersionConfigObject(verEntity.Configuration);
-            const existing = Array.isArray(baseConfig['suggestions'])
-                ? (baseConfig['suggestions'] as Array<Record<string, unknown>>).filter(
-                      (s) => s && typeof s === 'object' && s['SuggestionID'] !== record.SuggestionID,
-                  )
-                : [];
-            existing.push(record as unknown as Record<string, unknown>);
-            verEntity.Configuration = JSON.stringify({ ...baseConfig, suggestions: existing });
-            const saved = await verEntity.Save();
-            if (!saved) {
-                this.ReviewError = verEntity.LatestResult?.CompleteMessage || 'Permission denied or failed to save suggestion.';
-                this.cdr.markForCheck();
-                return false;
-            }
-            try {
-                this.artifactVersion.Configuration = verEntity.Configuration;
-            } catch {
-                // Ignore read-only stub descriptor in isolated tests
+            if (res.SuggestionID && res.SuggestionID.trim()) {
+                record.SuggestionID = res.SuggestionID.trim();
             }
             this.ReviewError = null;
             return true;
@@ -986,28 +1199,73 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         this.LoadError = null;
         this.ReviewError = null;
         this.ImportError = null;
-        this.ShowImportPanel = false;
 
         try {
             const raw = this.getContent().trim();
             const parsed = raw ? ImportDiagramFromJson(raw) : this.createBlankDiagram(version);
             if (seq !== this.loadSequence || this.isDestroyed) return;
 
-            this.ActiveDocument = parsed;
-            this.ActivePageID = parsed.Pages?.[0]?.ID ?? null;
-            this.Appearance = parsed.Theme?.Appearance ?? 'system';
+            const incomingArtifactId = version.ArtifactID?.trim() || null;
+            const isSameArtifact = Boolean(
+                incomingArtifactId &&
+                this.loadedArtifactID &&
+                UUIDsEqual(incomingArtifactId, this.loadedArtifactID),
+            );
+            const incomingVerNum = typeof version.VersionNumber === 'number' ? version.VersionNumber : 0;
+
+            if (!isSameArtifact || this.IsHistoricalVersion) {
+                this.cancelPendingLocalCommit();
+                this.ShowImportPanel = false;
+                this.localUndoStack = [];
+                this.localRedoStack = [];
+                this.localEditSequence = 0;
+                this.lastEmittedCommitSequence = 0;
+                this.appearanceUserSelected = false;
+                this.AccessRevoked = false;
+                this.LiveSyncUnavailable = false;
+                this.loadedArtifactID = incomingArtifactId;
+                this.lastSavedVersionNumber = incomingVerNum;
+                this.ActiveDocument = parsed;
+                this.ActivePageID = parsed.Pages?.[0]?.ID ?? null;
+                this.Appearance = parsed.Theme?.Appearance ?? 'system';
+            } else {
+                // Same artifact refreshed after a save: keep active page, appearance, and newer local/live edits (F-2).
+                this.lastSavedVersionNumber = Math.max(this.lastSavedVersionNumber, incomingVerNum);
+                const hasActiveLiveRoom = Boolean(
+                    this.session &&
+                    !this.session.IsDestroyed &&
+                    this.session.Transport !== 'local-only' &&
+                    UUIDsEqual(this.activeSessionArtifactID, incomingArtifactId),
+                );
+                const hasNewerLocalEdits =
+                    this.pendingLocalCommitContent !== null || this.localEditSequence > this.lastEmittedCommitSequence;
+                if (!hasActiveLiveRoom && !hasNewerLocalEdits) {
+                    this.ActiveDocument = parsed;
+                }
+                const effectiveDoc = this.ActiveDocument ?? parsed;
+                if (
+                    !this.ActivePageID ||
+                    !(effectiveDoc.Pages ?? []).some((p) => DiagramIdsEqual(p.ID, this.ActivePageID!))
+                ) {
+                    this.ActivePageID = effectiveDoc.Pages?.[0]?.ID ?? null;
+                }
+                if (parsed.Theme?.Appearance && !hasNewerLocalEdits && !hasActiveLiveRoom && !this.appearanceUserSelected) {
+                    this.Appearance = parsed.Theme.Appearance;
+                }
+            }
 
             if (this.IsHistoricalVersion) {
                 this.teardownSession();
             } else {
-                this.bindLiveCollaborationSession(version, parsed);
+                this.bindLiveCollaborationSession(version, this.ActiveDocument ?? parsed);
             }
 
             this.hydrateSuggestionsFromSources(version);
 
+            const docForAsync = this.ActiveDocument ?? parsed;
             await Promise.all([
-                this.loadBrandKitTheme(parsed, seq),
-                this.resolveDiagramCards(parsed),
+                this.loadBrandKitTheme(docForAsync, seq),
+                this.resolveDiagramCards(docForAsync),
                 this.hydrateAnchoredThreads(version.ArtifactID, seq),
             ]);
             if (seq === this.loadSequence && !this.isDestroyed) {
@@ -1015,6 +1273,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             }
         } catch (err) {
             if (seq !== this.loadSequence || this.isDestroyed) return;
+            this.cancelPendingLocalCommit();
             this.teardownSession();
             this.ActiveDocument = null;
             this.LoadError = err instanceof Error ? err.message : 'Unable to parse Diagram artifact content.';
@@ -1028,19 +1287,25 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             this.teardownSession();
             return;
         }
-        if (this.activeSessionArtifactID === artifactId && this.session && !this.session.IsDestroyed) {
+        const provider = this.ProviderToUse;
+        const hasRemoteBackend =
+            typeof this.collabService.HasCollaborationBackend === 'function'
+                ? this.collabService.HasCollaborationBackend(provider)
+                : false;
+        const needsRemoteUpgrade = Boolean(hasRemoteBackend && this.session?.Transport === 'local-only');
+        if (
+            !needsRemoteUpgrade &&
+            this.activeSessionArtifactID === artifactId &&
+            this.session &&
+            !this.session.IsDestroyed
+        ) {
             this.session.SetCanEdit(!this.EffectiveReadOnly);
             return;
         }
         this.teardownSession();
 
         const serialized = ExportDiagramToJson(parsed, false);
-        const provider = this.ProviderToUse;
         const currentUser = provider?.CurrentUser;
-        const hasRemoteBackend =
-            typeof this.collabService.HasCollaborationBackend === 'function'
-                ? this.collabService.HasCollaborationBackend(provider)
-                : false;
         const session = this.collabService.CreateSession(
             artifactId,
             serialized,
@@ -1052,12 +1317,22 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         this.session = session;
         this.activeSessionArtifactID = artifactId;
         this.sessionController = new DiagramSessionController(session);
+        this.LiveSyncUnavailable = Boolean(session.LiveSyncUnavailable);
+        this.CollaborationStatus = session.Status ?? (hasRemoteBackend ? 'connecting' : 'local-only');
+        this.AccessRevoked = this.CollaborationStatus === 'revoked';
 
         this.sessionSubscriptions.push(
             session.ContentChanged$.subscribe((content: string) => {
                 if (!content || this.isDestroyed) return;
                 try {
-                    this.ActiveDocument = ImportDiagramFromJson(content);
+                    const nextDoc = ImportDiagramFromJson(content);
+                    this.ActiveDocument = nextDoc;
+                    if (
+                        !this.ActivePageID ||
+                        !(nextDoc.Pages ?? []).some((p) => DiagramIdsEqual(p.ID, this.ActivePageID!))
+                    ) {
+                        this.ActivePageID = nextDoc.Pages?.[0]?.ID ?? null;
+                    }
                     this.CanUndo = session.CanUndo;
                     this.CanRedo = session.CanRedo;
                     this.refreshSuggestionsOverlay();
@@ -1075,6 +1350,53 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             session.CanUndo$.subscribe((canUndo: boolean) => { this.CanUndo = canUndo; this.cdr.markForCheck(); }),
             session.CanRedo$.subscribe((canRedo: boolean) => { this.CanRedo = canRedo; this.cdr.markForCheck(); }),
         );
+        if (session.OnLiveSyncUnavailable$) {
+            this.sessionSubscriptions.push(
+                session.OnLiveSyncUnavailable$.subscribe((unavailable: boolean) => {
+                    if (this.isDestroyed) return;
+                    this.LiveSyncUnavailable = Boolean(unavailable);
+                    if (this.LiveSyncUnavailable) {
+                        this.cancelPendingLocalCommit();
+                        this.clearPresenceTimer();
+                    }
+                    this.cdr.markForCheck();
+                }),
+            );
+        }
+        if (session.StatusChanged$) {
+            this.sessionSubscriptions.push(
+                session.StatusChanged$.subscribe((status) => {
+                    if (this.isDestroyed) return;
+                    this.CollaborationStatus = status;
+                    if (status === 'revoked') {
+                        this.AccessRevoked = true;
+                        this.cancelPendingLocalCommit();
+                        this.clearPresenceTimer();
+                        this.clearAgentCompletionCleanups();
+                        this.ShowImportPanel = false;
+                        this.cardResolveSequence++;
+                        this.CardDisplays = {};
+                        this.diagramCardService.ClearCacheForProvider(this.ProviderToUse);
+                        if (this.StudioViewMode === 'edit' || this.StudioViewMode === 'suggest') {
+                            this.StudioViewMode = 'clean-preview';
+                        }
+                    }
+                    this.cdr.markForCheck();
+                }),
+            );
+        }
+        if (session.VersionSaved$) {
+            this.sessionSubscriptions.push(
+                session.VersionSaved$.subscribe(({ versionNumber }) => {
+                    if (this.isDestroyed || !this.ActiveDocument) return;
+                    if (versionNumber > this.lastSavedVersionNumber) {
+                        this.lastSavedVersionNumber = versionNumber;
+                        this.ContentCommitted.emit(ExportDiagramToJson(this.ActiveDocument, false));
+                    }
+                    this.cdr.markForCheck();
+                }),
+            );
+        }
         if (session.SuggestionsChanged$) {
             this.sessionSubscriptions.push(
                 session.SuggestionsChanged$.subscribe(() => {
@@ -1357,6 +1679,8 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         if (this.session && !this.session.IsDestroyed) this.session.Destroy();
         this.session = null;
         this.activeSessionArtifactID = null;
+        this.CollaborationStatus = 'idle';
+        this.LiveSyncUnavailable = false;
         this.rawCollaborators = [];
         this.Collaborators = [];
     }

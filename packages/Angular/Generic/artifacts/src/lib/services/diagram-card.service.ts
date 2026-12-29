@@ -206,6 +206,11 @@ export class DiagramCardService {
                 }
             }
 
+            const permittedTableColumns =
+                card.Display === 'table'
+                    ? fields.filter((f) => entityInfo.IsFieldReadableByUser(f, user))
+                    : [];
+
             return {
                 OwnerID: ownerId,
                 Title: viewRow.Name?.trim() || entityInfo.DisplayNameOrName,
@@ -215,9 +220,10 @@ export class DiagramCardService {
                         ? `Top ${rows.length} of ${totalCount} rows`
                         : entityInfo.DisplayNameOrName,
                 Status: 'ready',
-                ...(card.Display === 'table' && canonicalValueField
+                ...(card.Display === 'table' && permittedTableColumns.length > 0
                     ? {
-                          Rows: rows.map((r) => [String(r[canonicalValueField!] ?? '—')]),
+                          Columns: permittedTableColumns,
+                          Rows: rows.map((r) => permittedTableColumns.map((col) => String(r[col] ?? '—'))),
                       }
                     : {}),
                 ActionLabel: 'Open Entity',

@@ -37,11 +37,26 @@ import type { DiagramStudioCardDisplay } from '@memberjunction/ng-diagram-studio
                     <div class="mj-dch__kpi" data-testid="diagram-card-value">{{ Display.PrimaryValue }}</div>
                 }
                 @if (Display.Rows && Display.Rows.length > 0) {
-                    <ul class="mj-dch__rows">
-                        @for (row of Display.Rows; track $index) {
-                            <li>{{ row.join(' · ') }}</li>
+                    <table class="mj-dch__table" data-testid="diagram-card-table" [attr.aria-label]="Display.Title + ' rows'">
+                        @if (Display.Columns && Display.Columns.length > 0) {
+                            <thead>
+                                <tr>
+                                    @for (col of Display.Columns; track col) {
+                                        <th scope="col">{{ col }}</th>
+                                    }
+                                </tr>
+                            </thead>
                         }
-                    </ul>
+                        <tbody>
+                            @for (row of Display.Rows; track $index) {
+                                <tr>
+                                    @for (cell of row; track $index) {
+                                        <td>{{ cell }}</td>
+                                    }
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
                 }
                 @if (Display.TargetArtifactID || Display.TargetEntityName) {
                     <div class="mj-dch__footer">
@@ -98,10 +113,22 @@ import type { DiagramStudioCardDisplay } from '@memberjunction/ng-diagram-studio
             font-weight: 700;
             color: var(--mj-brand-primary);
         }
-        .mj-dch__rows {
-            margin: 0;
-            padding-left: 16px;
+        .mj-dch__table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 11px;
+            color: var(--mj-text-primary);
+        }
+        .mj-dch__table th,
+        .mj-dch__table td {
+            padding: 3px 6px;
+            text-align: left;
+            border-bottom: 1px solid var(--mj-border-subtle);
+        }
+        .mj-dch__table th {
+            font-weight: 600;
             color: var(--mj-text-secondary);
+            background: var(--mj-bg-surface);
         }
         .mj-dch__footer {
             display: flex;

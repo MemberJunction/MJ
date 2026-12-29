@@ -15,6 +15,7 @@ import { ImportDiagram } from '@memberjunction/diagram-core/formats';
 import { CreateDiagramArchiveAdapter, PopulateDiagramCrdt, type CollaboratorPresence } from '@memberjunction/artifacts-core';
 import { BaseArtifactViewerPluginComponent, type NavigationRequest } from '../base-artifact-viewer.component';
 import { ArtifactTypePluginViewerComponent } from '../artifact-type-plugin-viewer.component';
+import { ArtifactViewerPanelComponent } from '../artifact-viewer-panel.component';
 import { DiagramDiffComponent } from '../diagram/diagram-diff.component';
 import { DiagramReviewComponent } from '../diagram/diagram-review.component';
 import {
@@ -459,41 +460,97 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
         }
     });
 
-    it('keeps document & revision unchanged in Suggest mode while persisting a pending suggestion (F-4)', async () => {
+    it('routes Suggest-mode proposals through server ProposeArtifactSuggestion (never mutating immutable saved versions) and accepts via server review transaction (F-1, F-4)', async () => {
         const user = { ID: 'user-reviewer', Name: 'ICF Reviewer' } as UserInfo;
-        let savedConfig: string | null = null;
+        const versionSaveSpy = vi.fn(async function (this: { IsSaved: boolean; LatestResult?: { CompleteMessage: string } }) {
+            if (this.IsSaved) {
+                this.LatestResult = { CompleteMessage: 'Permission denied: saved artifact versions are immutable; create a new version instead.' };
+                return false;
+            }
+            return true;
+        });
         const provider = {
             CurrentUser: user,
             EntityByName: () => undefined,
             GetEntityObject: vi.fn(async () => ({
+                IsSaved: true,
                 Configuration: null as string | null,
                 Load: vi.fn().mockResolvedValue(true),
-                Save: vi.fn(async function (this: { Configuration: string | null }) {
-                    savedConfig = this.Configuration;
-                    return true;
-                }),
+                Save: versionSaveSpy,
             })),
         } as unknown as IMetadataProvider;
 
         const commitSpy = vi.fn(() => true);
         const ydoc = new Y.Doc();
+        const initialDoc = createIcfDiagram();
+        PopulateDiagramCrdt(ydoc, initialDoc);
+        const sharedSuggestionsMap = ydoc.getMap<string>('suggestions');
+        const suggestionsChanged$ = new Subject<void>();
+
+        // Simulated server-authoritative ApplyServerSuggestionProposal + ApplyServerReviewTransaction pair
+        const serverStore = new Map<string, StoredDiagramSuggestionRecord>();
+        const proposeSpy = vi.fn(
+            async (
+                artifactId: string,
+                proposal: {
+                    SuggestionID?: string;
+                    Anchor: Record<string, unknown>;
+                    OriginalSlice: string;
+                    ProposedReplacement: string;
+                    Rationale: string;
+                    ExpectedRevisionHash?: string;
+                },
+            ) => {
+                const sid = proposal.SuggestionID || 'srv-sug-1';
+                const stored: StoredDiagramSuggestionRecord = {
+                    SuggestionID: sid,
+                    Domain: 'diagram',
+                    ArtifactID: artifactId,
+                    Anchor: proposal.Anchor,
+                    OriginalSlice: proposal.OriginalSlice,
+                    ProposedReplacement: proposal.ProposedReplacement,
+                    Rationale: proposal.Rationale,
+                    ExpectedRevisionHash: proposal.ExpectedRevisionHash,
+                    AuthorName: user.Name,
+                    Status: 'Pending',
+                };
+                serverStore.set(sid, stored);
+                sharedSuggestionsMap.set(sid, JSON.stringify(stored));
+                suggestionsChanged$.next();
+                return { HandledByServer: true, Success: true, SuggestionID: sid };
+            },
+        );
+        const reviewSpy = vi.fn(async (_artifactId: string, suggestionId: string, decision: 'accept' | 'reject', opts?: { ProposedContent?: string }) => {
+            const existing = serverStore.get(suggestionId);
+            if (!existing) return { HandledByServer: true, Success: false, ErrorMessage: 'Suggestion not found' };
+            const status = decision === 'accept' ? ('Accepted' as const) : ('Rejected' as const);
+            const updated = { ...existing, Status: status };
+            serverStore.set(suggestionId, updated);
+            sharedSuggestionsMap.set(suggestionId, JSON.stringify(updated));
+            if (decision === 'accept' && opts?.ProposedContent) {
+                PopulateDiagramCrdt(ydoc, JSON.parse(opts.ProposedContent) as DiagramDocument);
+            }
+            return { HandledByServer: true, Success: true, Status: status, VersionSaved: true, VersionNumber: 2 };
+        });
+
         const mockSession = {
             ArtifactID: 'art-sug-1',
             YDoc: ydoc,
             Awareness: { getLocalState: () => ({}), setLocalStateField: vi.fn() },
             CanMutateDocument: true,
+            HasCompletedInitialSync: true,
             CanUndo: false,
             CanRedo: false,
             IsDestroyed: false,
-            Transport: 'local-only' as const,
+            Transport: 'websocket' as const,
             RoomKind: 'diagram' as const,
             ContentChanged$: new Subject<string>(),
             CollaboratorsChanged$: new Subject<CollaboratorPresence[]>(),
             CanUndo$: new Subject<boolean>(),
             CanRedo$: new Subject<boolean>(),
-            SuggestionsChanged$: new Subject<void>(),
+            SuggestionsChanged$: suggestionsChanged$,
             CommentsInvalidated$: new Subject<unknown>(),
-            GetSharedSuggestionsRaw: () => new Map<string, string>(),
+            GetSharedSuggestionsRaw: () => new Map(Array.from(sharedSuggestionsMap.entries())),
             SetCanEdit: vi.fn(),
             StopUndoCapture: vi.fn(),
             Undo: () => false,
@@ -505,14 +562,22 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
         TestBed.configureTestingModule({
             declarations: [DiagramArtifactViewerComponent],
             imports: [DiagramStudioComponent, DiagramReviewComponent, DiagramImportComponent],
-            providers: [{ provide: DocumentCollaborationService, useValue: { CreateSession: () => mockSession } }],
+            providers: [
+                {
+                    provide: DocumentCollaborationService,
+                    useValue: {
+                        CreateSession: () => mockSession,
+                        ProposeArtifactSuggestion: proposeSpy,
+                        ReviewArtifactSuggestion: reviewSpy,
+                    },
+                },
+            ],
         });
 
         const fixture = TestBed.createComponent(DiagramArtifactViewerComponent);
         const comp = fixture.componentInstance;
         comp.Provider = provider;
         comp.readonly = false;
-        const initialDoc = createIcfDiagram();
         comp.artifactVersion = {
             ID: 'ver-sug-1',
             ArtifactID: 'art-sug-1',
@@ -541,15 +606,30 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
         });
         await new Promise((r) => setTimeout(r, 0));
 
+        // Immutability check: saved version entity Save() MUST NEVER be called by the client
+        expect(versionSaveSpy).not.toHaveBeenCalled();
+        expect(proposeSpy).toHaveBeenCalledTimes(1);
         // Document, revision, CRDT, and ContentCommitted MUST NOT change in suggest mode
         expect(comp.CurrentRevisionHash).toBe(revBefore);
         expect(comp.ActiveDocument?.Nodes[0].Position).toEqual({ X: 80, Y: 60 });
         expect(commitSpy).not.toHaveBeenCalled();
         expect(committed).toHaveLength(0);
-        // Pending structured suggestion WAS created and persisted
+        // Pending suggestion has readable before/after summary (F-5) and lives in shared room map
         expect(comp.Suggestions).toHaveLength(1);
         expect(comp.Suggestions[0].Status).toBe('Pending');
-        expect(savedConfig).toContain('suggestions');
+        expect(comp.Suggestions[0].OriginalSummary).toContain('(80, 60)');
+        expect(comp.Suggestions[0].ProposedSummary).toContain('(260, 120)');
+        expect(sharedSuggestionsMap.size).toBe(1);
+
+        // Now accept the server-stored suggestion through ReviewArtifactSuggestion
+        await comp.OnReviewAction({
+            SuggestionID: comp.Suggestions[0].SuggestionID,
+            Decision: 'accept',
+            ExpectedTargetHash: revBefore,
+        });
+        expect(reviewSpy).toHaveBeenCalledTimes(1);
+        expect(comp.ActiveDocument?.Nodes[0].Position).toEqual({ X: 260, Y: 120 });
+        expect(comp.Suggestions[0].Status).toBe('Accepted');
 
         fixture.destroy();
         ydoc.destroy();
@@ -791,6 +871,352 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
         expect(comp.Collaborators).toHaveLength(1);
         expect(comp.Collaborators[0].Name).toBe('Marc Laurent');
         expect(comp.Collaborators[0].ViewportPoint).toBeDefined();
+
+        fixture.destroy();
+        ydoc.destroy();
+    });
+
+    it('preserves active page 2 and coalesces saves in a panel-hosted two-page edit loop (F-2, F-9)', async () => {
+        const twoPageDoc: DiagramDocument = {
+            ...createIcfDiagram(),
+            Pages: [
+                { ID: 'page-1', Name: 'Page 1', Order: 0 },
+                { ID: 'page-2', Name: 'Page 2', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'layer-1', PageID: 'page-1', Name: 'Base 1', Order: 0, Visible: true, Locked: false },
+                { ID: 'layer-2', PageID: 'page-2', Name: 'Base 2', Order: 0, Visible: true, Locked: false },
+            ],
+            Nodes: [
+                ...createIcfDiagram().Nodes,
+                {
+                    ID: 'node-p2',
+                    Kind: 'process',
+                    Label: 'Page 2 Review',
+                    Position: { X: 100, Y: 100 },
+                    Size: { Width: 180, Height: 70 },
+                    Ports: [],
+                    PageID: 'page-2',
+                    LayerID: 'layer-2',
+                },
+            ],
+        };
+
+        // 1. Live WebSocket session: edits commit to Yjs room without emitting ContentCommitted per gesture
+        const ydoc = new Y.Doc();
+        PopulateDiagramCrdt(ydoc, twoPageDoc);
+        const versionSaved$ = new Subject<{ versionNumber: number }>();
+        const wsSession = {
+            ArtifactID: 'art-p2-live',
+            YDoc: ydoc,
+            Awareness: { getLocalState: () => ({}), setLocalStateField: vi.fn() },
+            CanMutateDocument: true,
+            HasCompletedInitialSync: true,
+            LiveSyncUnavailable: false,
+            Status: 'connected',
+            CanUndo: false,
+            CanRedo: false,
+            IsDestroyed: false,
+            Transport: 'websocket' as const,
+            RoomKind: 'diagram' as const,
+            ContentChanged$: new Subject<string>(),
+            CollaboratorsChanged$: new Subject<CollaboratorPresence[]>(),
+            CanUndo$: new Subject<boolean>(),
+            CanRedo$: new Subject<boolean>(),
+            OnLiveSyncUnavailable$: new Subject<boolean>(),
+            StatusChanged$: new Subject<string>(),
+            VersionSaved$: versionSaved$,
+            SuggestionsChanged$: new Subject<void>(),
+            CommentsInvalidated$: new Subject<unknown>(),
+            GetSharedSuggestionsRaw: () => new Map<string, string>(),
+            SetCanEdit: vi.fn(),
+            StopUndoCapture: vi.fn(),
+            Undo: () => false,
+            Redo: () => false,
+            CommitDiagramDocument: vi.fn((next: DiagramDocument) => PopulateDiagramCrdt(ydoc, next)),
+            Connect: vi.fn(async () => undefined),
+            Destroy: vi.fn(),
+        };
+
+        TestBed.configureTestingModule({
+            declarations: [DiagramArtifactViewerComponent],
+            imports: [DiagramStudioComponent, DiagramReviewComponent, DiagramImportComponent],
+            providers: [
+                {
+                    provide: DocumentCollaborationService,
+                    useValue: { HasCollaborationBackend: () => true, CreateSession: () => wsSession },
+                },
+            ],
+        });
+
+        const liveFixture = TestBed.createComponent(DiagramArtifactViewerComponent);
+        const liveComp = liveFixture.componentInstance;
+        liveComp.readonly = false;
+        liveComp.artifactVersion = {
+            ID: 'ver-p2-1',
+            ArtifactID: 'art-p2-live',
+            VersionNumber: 1,
+            Name: 'Two Page Live',
+            Content: ExportDiagramToJson(twoPageDoc, false),
+        } as MJArtifactVersionEntity;
+        liveFixture.detectChanges();
+
+        const liveCommits: string[] = [];
+        liveComp.ContentCommitted.subscribe((c) => liveCommits.push(c));
+        liveComp.OnActivePageChanged('page-2');
+
+        liveComp.OnOperationsRequested({
+            Operations: [{ Type: 'move_elements', NodePositions: { 'node-p2': { X: 140, Y: 100 } } }],
+            ExpectedRevision: liveComp.CurrentRevisionHash,
+            Reason: 'move-nodes',
+        });
+        liveComp.OnOperationsRequested({
+            Operations: [{ Type: 'move_elements', NodePositions: { 'node-p2': { X: 180, Y: 100 } } }],
+            ExpectedRevision: liveComp.CurrentRevisionHash,
+            Reason: 'move-nodes',
+        });
+
+        expect(liveCommits).toHaveLength(0); // Live room persists; zero per-gesture version spam
+        expect(liveComp.ActivePageID).toBe('page-2');
+        expect(liveComp.ActiveDocument?.Nodes.find((n) => n.ID === 'node-p2')?.Position.X).toBe(180);
+
+        // Appearance change commits Theme.Appearance through the normal edit path (F-9)
+        liveComp.OnAppearanceChanged('dark');
+        expect(liveComp.ActiveDocument?.Theme?.Appearance).toBe('dark');
+        liveFixture.destroy();
+        ydoc.destroy();
+
+        // 2. Panel-hosted local-only mode: two rapid edits on page 2 coalesce into 1 saved version and keep page 2 + appearance
+        TestBed.resetTestingModule();
+        TestBed.configureTestingModule({
+            declarations: [DiagramArtifactViewerComponent],
+            imports: [DiagramStudioComponent, DiagramReviewComponent, DiagramImportComponent],
+        });
+        const localFixture = TestBed.createComponent(DiagramArtifactViewerComponent);
+        const localComp = localFixture.componentInstance;
+        localComp.readonly = false;
+        const initialVer = {
+            ID: 'ver-local-1',
+            ArtifactID: 'art-p2-local',
+            VersionNumber: 1,
+            Name: 'Two Page Local',
+            Content: ExportDiagramToJson(twoPageDoc, false),
+        } as MJArtifactVersionEntity;
+        localComp.artifactVersion = initialVer;
+        localFixture.detectChanges();
+
+        // Host through real ArtifactViewerPanelComponent.OnPluginContentCommitted
+        const savedVersions: Array<{ VersionNumber: number; Content: string }> = [];
+        const panel = Object.create(ArtifactViewerPanelComponent.prototype) as ArtifactViewerPanelComponent;
+        Reflect.set(panel, 'Artifact', { ID: 'art-p2-local', Name: 'Two Page Local', Type: 'Diagram' });
+        Reflect.set(panel, 'CurrentUser', { ID: 'user-claire', Name: 'Claire Dubois' });
+        Reflect.set(panel, 'canEdit', true);
+        Reflect.set(panel, 'IsHistoricalVersion', false);
+        Reflect.set(panel, 'AllVersions', [initialVer]);
+        Reflect.set(panel, 'artifactVersionIds', [initialVer.ID]);
+        Reflect.set(panel, 'artifactVersion', initialVer);
+        Reflect.set(panel, 'fullVersionCache', new Map());
+        Reflect.set(panel, 'activeScope', 'all');
+        Reflect.set(panel, 'cdr', { detectChanges: vi.fn(), markForCheck: vi.fn() });
+        Reflect.set(panel, 'notificationService', { CreateSimpleNotification: vi.fn() });
+        Reflect.set(panel, 'loadScopedVersionSnapshot', vi.fn(async () => ({ allVersions: [initialVer], visibleVersions: [initialVer] })));
+        Reflect.set(panel, 'resolveCurrentThumbnailPolicy', vi.fn(() => ({ TypeEntity: null, AllTypes: [], Policy: { Enabled: false, Mode: 'Structural', MaskLiveDataBlocks: true } })));
+        Reflect.set(panel, 'emitVersionSavedEvent', vi.fn());
+        Reflect.set(panel, 'formatJSON', (s: string) => s);
+        Reflect.set(panel, 'isCommittingPluginContent', false);
+        Reflect.set(panel, 'queuedPluginCommitContent', null);
+        const panelProvider = {
+            GetEntityObject: vi.fn(async () => {
+                const ver: Record<string, unknown> = {
+                    ID: `ver-local-${savedVersions.length + 2}`,
+                    VersionNumber: 0,
+                    Content: '',
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => {
+                        savedVersions.push({ VersionNumber: Number(ver['VersionNumber']), Content: String(ver['Content']) });
+                        return true;
+                    }),
+                };
+                return ver;
+            }),
+        };
+        Object.defineProperty(panel, 'ProviderToUse', { value: panelProvider, configurable: true });
+        Reflect.set(panel, 'Provider', panelProvider);
+        const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: [{ ID: 'ver-max', VersionNumber: savedVersions.length + 1 }],
+            })),
+        } as unknown as RunView);
+
+        try {
+            const panelCommits: Promise<void>[] = [];
+            localComp.ContentCommitted.subscribe((serialized) => {
+                panelCommits.push(
+                    panel.OnPluginContentCommitted(serialized).then(() => {
+                        // Mirror panel passing the newly saved version back into the reused plugin component
+                        const latest = Reflect.get(panel, 'artifactVersion') as MJArtifactVersionEntity;
+                        localComp.artifactVersion = latest;
+                    }),
+                );
+            });
+
+            localComp.OnActivePageChanged('page-2');
+            localComp.OnAppearanceChanged('dark');
+            localComp.OnOperationsRequested({
+                Operations: [{ Type: 'move_elements', NodePositions: { 'node-p2': { X: 140, Y: 100 } } }],
+                ExpectedRevision: localComp.CurrentRevisionHash,
+                Reason: 'move-nodes',
+            });
+            localComp.OnOperationsRequested({
+                Operations: [{ Type: 'move_elements', NodePositions: { 'node-p2': { X: 220, Y: 100 } } }],
+                ExpectedRevision: localComp.CurrentRevisionHash,
+                Reason: 'move-nodes',
+            });
+
+            // Flush debounced save once: both page-2 edits + appearance coalesce into ONE new version
+            localComp.FlushPendingLocalCommit();
+            await Promise.all(panelCommits);
+            await Promise.resolve();
+
+            expect(savedVersions).toHaveLength(1);
+            expect(savedVersions[0].VersionNumber).toBe(2);
+            expect(localComp.ActivePageID).toBe('page-2');
+            expect(localComp.Appearance).toBe('dark');
+            expect(localComp.ActiveDocument?.Theme?.Appearance).toBe('dark');
+            expect(localComp.ActiveDocument?.Nodes.find((n) => n.ID === 'node-p2')?.Position.X).toBe(220);
+        } finally {
+            rvSpy.mockRestore();
+            localFixture.destroy();
+        }
+    });
+
+    it('keeps Studio read-only with visible status while syncing, unavailable, or revoked without falling back to local edits (F-6)', async () => {
+        const ydoc = new Y.Doc();
+        const initialDoc = createIcfDiagram();
+        PopulateDiagramCrdt(ydoc, initialDoc);
+        const unavailable$ = new Subject<boolean>();
+        const status$ = new Subject<string>();
+        const contentChanged$ = new Subject<string>();
+        const clearCacheSpy = vi.fn();
+
+        const wsSession = {
+            ArtifactID: 'art-sync-1',
+            YDoc: ydoc,
+            Awareness: { getLocalState: () => ({}), setLocalStateField: vi.fn() },
+            CanMutateDocument: false,
+            HasCompletedInitialSync: false,
+            LiveSyncUnavailable: false,
+            Status: 'connecting',
+            CanUndo: false,
+            CanRedo: false,
+            IsDestroyed: false,
+            Transport: 'websocket' as const,
+            RoomKind: 'diagram' as const,
+            ContentChanged$: contentChanged$,
+            CollaboratorsChanged$: new Subject<CollaboratorPresence[]>(),
+            CanUndo$: new Subject<boolean>(),
+            CanRedo$: new Subject<boolean>(),
+            OnLiveSyncUnavailable$: unavailable$,
+            StatusChanged$: status$,
+            SuggestionsChanged$: new Subject<void>(),
+            CommentsInvalidated$: new Subject<unknown>(),
+            GetSharedSuggestionsRaw: () => new Map<string, string>(),
+            SetCanEdit: vi.fn(),
+            StopUndoCapture: vi.fn(),
+            Undo: () => false,
+            Redo: () => false,
+            CommitDiagramDocument: vi.fn((next: DiagramDocument) => PopulateDiagramCrdt(ydoc, next)),
+            Connect: vi.fn(async () => undefined),
+            Destroy: vi.fn(),
+        };
+
+        TestBed.configureTestingModule({
+            declarations: [DiagramArtifactViewerComponent],
+            imports: [DiagramStudioComponent, DiagramReviewComponent, DiagramImportComponent],
+            providers: [
+                { provide: DiagramCardService, useValue: { ResolveCards: vi.fn(async () => ({})), ClearCacheForProvider: clearCacheSpy } },
+                { provide: DocumentCollaborationService, useValue: { HasCollaborationBackend: () => true, CreateSession: () => wsSession } },
+            ],
+        });
+
+        const fixture = TestBed.createComponent(DiagramArtifactViewerComponent);
+        const comp = fixture.componentInstance;
+        comp.Provider = { CurrentUser: { ID: 'u1', Name: 'Claire' } } as unknown as IMetadataProvider;
+        comp.readonly = false;
+        comp.artifactVersion = {
+            ID: 'ver-sync-1',
+            ArtifactID: 'art-sync-1',
+            VersionNumber: 1,
+            Name: 'Sync Guard Test',
+            Content: ExportDiagramToJson(initialDoc, false),
+        } as MJArtifactVersionEntity;
+        fixture.detectChanges();
+
+        const committed: string[] = [];
+        comp.ContentCommitted.subscribe((c) => committed.push(c));
+
+        // 1. Before initial sync completes: Studio is read-only with visible status banner; edits do NOT fall back to local stack
+        expect(comp.EffectiveReadOnly).toBe(true);
+        expect(comp.LiveSyncStatusBanner).toContain('Syncing');
+        expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="diagram-collab-status-banner"]')).not.toBeNull();
+        expect(
+            comp.OnOperationsRequested({
+                Operations: [{ Type: 'move_elements', NodePositions: { 'node-intake': { X: 200, Y: 60 } } }],
+                ExpectedRevision: comp.CurrentRevisionHash,
+                Reason: 'move-nodes',
+            }),
+        ).toBe(false);
+        expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(80);
+        expect(committed).toHaveLength(0);
+
+        // 2. Initial sync completes -> editing unlocks
+        wsSession.HasCompletedInitialSync = true;
+        wsSession.CanMutateDocument = true;
+        status$.next('connected');
+        fixture.detectChanges();
+        expect(comp.EffectiveReadOnly).toBe(false);
+        expect(
+            comp.OnOperationsRequested({
+                Operations: [{ Type: 'move_elements', NodePositions: { 'node-intake': { X: 120, Y: 60 } } }],
+                ExpectedRevision: comp.CurrentRevisionHash,
+                Reason: 'move-nodes',
+            }),
+        ).toBe(true);
+        expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(120);
+
+        // 3. LiveSyncUnavailable -> read-only with banner, edits refused
+        unavailable$.next(true);
+        fixture.detectChanges();
+        expect(comp.EffectiveReadOnly).toBe(true);
+        expect(comp.LiveSyncStatusBanner).toContain('unavailable');
+        expect(
+            comp.OnOperationsRequested({
+                Operations: [{ Type: 'move_elements', NodePositions: { 'node-intake': { X: 220, Y: 60 } } }],
+                ExpectedRevision: comp.CurrentRevisionHash,
+                Reason: 'move-nodes',
+            }),
+        ).toBe(false);
+        expect(comp.ActiveDocument?.Nodes[0].Position.X).toBe(120);
+
+        // 4. Revoke -> AccessRevoked=true, read-only banner, card cache cleared, import panel closed, edits refused
+        unavailable$.next(false);
+        wsSession.CanMutateDocument = false;
+        comp.ShowImportPanel = true;
+        status$.next('revoked');
+        fixture.detectChanges();
+        expect(comp.AccessRevoked).toBe(true);
+        expect(comp.EffectiveReadOnly).toBe(true);
+        expect(comp.ShowImportPanel).toBe(false);
+        expect(clearCacheSpy).toHaveBeenCalled();
+        expect(comp.LiveSyncStatusBanner).toContain('revoked');
+        expect(
+            comp.OnOperationsRequested({
+                Operations: [{ Type: 'move_elements', NodePositions: { 'node-intake': { X: 260, Y: 60 } } }],
+                ExpectedRevision: comp.CurrentRevisionHash,
+                Reason: 'move-nodes',
+            }),
+        ).toBe(false);
 
         fixture.destroy();
         ydoc.destroy();

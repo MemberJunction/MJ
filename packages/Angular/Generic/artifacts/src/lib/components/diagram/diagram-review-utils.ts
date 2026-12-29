@@ -30,7 +30,10 @@ import {
     ValidateDiagramCrdtOperationShape,
     type DiagramCrdtOperation,
 } from '@memberjunction/artifacts-core';
-import type { DiagramStudioSuggestionOverlay } from '@memberjunction/ng-diagram-studio';
+import type {
+    DiagramStudioSuggestionOverlay,
+    DiagramStudioSuggestionVisualOp,
+} from '@memberjunction/ng-diagram-studio';
 
 /** Maximum character length of `MJ: Conversations.AnchorKey` (`NVARCHAR(255)`, §2.6). */
 export const MAX_DIAGRAM_ANCHOR_KEY_LENGTH = 255; // Matches MJ: Conversations DocBlock AnchorKey width (§2.6).
@@ -485,51 +488,333 @@ export function BuildDiagramCrdtOpsFromDiff(before: DiagramDocument, after: Diag
     return ops;
 }
 
-/** Converts a raw stored Diagram suggestion into a Studio overlay DTO with live staleness check. */
+function nodeCenterPoint(node: DiagramNode): DiagramPoint {
+    return { X: Math.round(node.Position.X + node.Size.Width / 2), Y: Math.round(node.Position.Y + node.Size.Height / 2) };
+}
+
+function buildEdgePolyline(nodes: readonly DiagramNode[], edge: DiagramEdge): DiagramPoint[] | undefined {
+    const src = nodes.find((n) => DiagramIdsEqual(n.ID, edge.SourceNodeID));
+    const tgt = nodes.find((n) => DiagramIdsEqual(n.ID, edge.TargetNodeID));
+    if (!src || !tgt) return undefined;
+    return [nodeCenterPoint(src), ...(edge.Waypoints ?? []).map((pt) => ({ X: pt.X, Y: pt.Y })), nodeCenterPoint(tgt)];
+}
+
+function resolveNodeDisplayName(nodes: readonly DiagramNode[], id: string): string {
+    return nodes.find((n) => DiagramIdsEqual(n.ID, id))?.Label || id;
+}
+
+function buildVisualOpsForSuggestion(
+    doc: DiagramDocument,
+    ops: readonly DiagramCrdtOperation[],
+): DiagramStudioSuggestionVisualOp[] {
+    const candidateNodes = [...doc.Nodes];
+    for (const op of ops) {
+        if (op.Kind === 'upsert-node') {
+            const idx = candidateNodes.findIndex((n) => DiagramIdsEqual(n.ID, op.Node.ID));
+            if (idx >= 0) candidateNodes[idx] = op.Node;
+            else candidateNodes.push(op.Node);
+        }
+    }
+
+    const visualOps: DiagramStudioSuggestionVisualOp[] = [];
+    for (let i = 0; i < ops.length; i++) {
+        const op = ops[i];
+        const key = `${op.Kind}:${i}`;
+        if (op.Kind === 'upsert-node') {
+            const prev = doc.Nodes.find((n) => DiagramIdsEqual(n.ID, op.Node.ID));
+            const nextRect = { X: op.Node.Position.X, Y: op.Node.Position.Y, Width: op.Node.Size.Width, Height: op.Node.Size.Height };
+            if (!prev) {
+                visualOps.push({
+                    Key: key,
+                    Kind: 'add',
+                    ElementKind: 'node',
+                    ElementID: op.Node.ID,
+                    Label: op.Node.Label || op.Node.ID,
+                    BeforeText: 'None (new shape)',
+                    AfterText: `Add ${op.Node.Kind} "${op.Node.Label}" at (${Math.round(op.Node.Position.X)}, ${Math.round(op.Node.Position.Y)})`,
+                    ProposedBounds: nextRect,
+                });
+            } else {
+                const prevRect = { X: prev.Position.X, Y: prev.Position.Y, Width: prev.Size.Width, Height: prev.Size.Height };
+                const moved = prev.Position.X !== op.Node.Position.X || prev.Position.Y !== op.Node.Position.Y;
+                const beforeParts: string[] = [];
+                const afterParts: string[] = [];
+                if (prev.Label !== op.Node.Label) {
+                    beforeParts.push(`"${prev.Label}"`);
+                    afterParts.push(`"${op.Node.Label}"`);
+                }
+                if (prev.Kind !== op.Node.Kind) {
+                    beforeParts.push(`kind ${prev.Kind}`);
+                    afterParts.push(`kind ${op.Node.Kind}`);
+                }
+                if (moved) {
+                    beforeParts.push(`(${Math.round(prev.Position.X)}, ${Math.round(prev.Position.Y)})`);
+                    afterParts.push(`(${Math.round(op.Node.Position.X)}, ${Math.round(op.Node.Position.Y)})`);
+                }
+                if (prev.Size.Width !== op.Node.Size.Width || prev.Size.Height !== op.Node.Size.Height) {
+                    beforeParts.push(`${Math.round(prev.Size.Width)}×${Math.round(prev.Size.Height)}`);
+                    afterParts.push(`${Math.round(op.Node.Size.Width)}×${Math.round(op.Node.Size.Height)}`);
+                }
+                if (beforeParts.length === 0) {
+                    beforeParts.push(`"${prev.Label}"`);
+                    afterParts.push(`"${op.Node.Label}" (updated)`);
+                }
+                visualOps.push({
+                    Key: key,
+                    Kind: moved ? 'move' : 'modify',
+                    ElementKind: 'node',
+                    ElementID: op.Node.ID,
+                    Label: op.Node.Label || prev.Label || op.Node.ID,
+                    BeforeText: `${prev.Label}: ${beforeParts.join(', ')}`,
+                    AfterText: `${op.Node.Label}: ${afterParts.join(', ')}`,
+                    OriginalBounds: prevRect,
+                    ProposedBounds: nextRect,
+                });
+            }
+        } else if (op.Kind === 'delete-node') {
+            const prev = doc.Nodes.find((n) => DiagramIdsEqual(n.ID, op.NodeID));
+            visualOps.push({
+                Key: key,
+                Kind: 'delete',
+                ElementKind: 'node',
+                ElementID: op.NodeID,
+                Label: prev?.Label || op.NodeID,
+                BeforeText: prev
+                    ? `${prev.Kind} "${prev.Label}" at (${Math.round(prev.Position.X)}, ${Math.round(prev.Position.Y)})`
+                    : `Shape ${op.NodeID}`,
+                AfterText: 'Removed',
+                ...(prev ? { OriginalBounds: { X: prev.Position.X, Y: prev.Position.Y, Width: prev.Size.Width, Height: prev.Size.Height } } : {}),
+            });
+        } else if (op.Kind === 'upsert-edge') {
+            const prev = doc.Edges.find((e) => DiagramIdsEqual(e.ID, op.Edge.ID));
+            const nextSrc = resolveNodeDisplayName(candidateNodes, op.Edge.SourceNodeID);
+            const nextTgt = resolveNodeDisplayName(candidateNodes, op.Edge.TargetNodeID);
+            const propPts = buildEdgePolyline(candidateNodes, op.Edge);
+            if (!prev) {
+                visualOps.push({
+                    Key: key,
+                    Kind: 'add',
+                    ElementKind: 'edge',
+                    ElementID: op.Edge.ID,
+                    Label: op.Edge.Label || `${nextSrc} → ${nextTgt}`,
+                    BeforeText: 'None (new connector)',
+                    AfterText: `Connect "${nextSrc}" → "${nextTgt}"${op.Edge.Label ? ` ("${op.Edge.Label}")` : ''}`,
+                    ...(propPts ? { ProposedEdgePoints: propPts } : {}),
+                });
+            } else {
+                const prevSrc = resolveNodeDisplayName(doc.Nodes, prev.SourceNodeID);
+                const prevTgt = resolveNodeDisplayName(doc.Nodes, prev.TargetNodeID);
+                const origPts = buildEdgePolyline(doc.Nodes, prev);
+                const rerouted =
+                    !DiagramIdsEqual(prev.SourceNodeID, op.Edge.SourceNodeID) ||
+                    !DiagramIdsEqual(prev.TargetNodeID, op.Edge.TargetNodeID) ||
+                    prev.Routing !== op.Edge.Routing ||
+                    JSON.stringify(prev.Waypoints ?? []) !== JSON.stringify(op.Edge.Waypoints ?? []);
+                visualOps.push({
+                    Key: key,
+                    Kind: rerouted ? 'reroute' : 'modify',
+                    ElementKind: 'edge',
+                    ElementID: op.Edge.ID,
+                    Label: op.Edge.Label || prev.Label || `${nextSrc} → ${nextTgt}`,
+                    BeforeText: `Connector "${prev.Label || prev.ID}" (${prevSrc} → ${prevTgt}, ${prev.Routing ?? doc.DefaultRouting ?? 'orthogonal'}, ${prev.Waypoints?.length ?? 0} waypoints)`,
+                    AfterText: `Connector "${op.Edge.Label || op.Edge.ID}" (${nextSrc} → ${nextTgt}, ${op.Edge.Routing ?? doc.DefaultRouting ?? 'orthogonal'}, ${op.Edge.Waypoints?.length ?? 0} waypoints)`,
+                    ...(origPts ? { OriginalEdgePoints: origPts } : {}),
+                    ...(propPts ? { ProposedEdgePoints: propPts } : {}),
+                });
+            }
+        } else if (op.Kind === 'delete-edge') {
+            const prev = doc.Edges.find((e) => DiagramIdsEqual(e.ID, op.EdgeID));
+            const origPts = prev ? buildEdgePolyline(doc.Nodes, prev) : undefined;
+            const prevSrc = prev ? resolveNodeDisplayName(doc.Nodes, prev.SourceNodeID) : '';
+            const prevTgt = prev ? resolveNodeDisplayName(doc.Nodes, prev.TargetNodeID) : '';
+            visualOps.push({
+                Key: key,
+                Kind: 'delete',
+                ElementKind: 'edge',
+                ElementID: op.EdgeID,
+                Label: prev?.Label || (prev ? `${prevSrc} → ${prevTgt}` : op.EdgeID),
+                BeforeText: prev ? `Connector "${prev.Label || prev.ID}" (${prevSrc} → ${prevTgt})` : `Connector ${op.EdgeID}`,
+                AfterText: 'Removed',
+                ...(origPts ? { OriginalEdgePoints: origPts } : {}),
+            });
+        } else if (op.Kind === 'upsert-group') {
+            const prev = doc.Groups.find((g) => DiagramIdsEqual(g.ID, op.Group.ID));
+            const nextRect = { X: op.Group.Position.X, Y: op.Group.Position.Y, Width: op.Group.Size.Width, Height: op.Group.Size.Height };
+            const moved = Boolean(prev && (prev.Position.X !== op.Group.Position.X || prev.Position.Y !== op.Group.Position.Y));
+            visualOps.push({
+                Key: key,
+                Kind: !prev ? 'add' : moved ? 'move' : 'modify',
+                ElementKind: 'group',
+                ElementID: op.Group.ID,
+                Label: op.Group.Label || op.Group.ID,
+                BeforeText: !prev
+                    ? `None (new ${op.Group.Kind})`
+                    : `${prev.Kind} "${prev.Label}" at (${Math.round(prev.Position.X)}, ${Math.round(prev.Position.Y)})`,
+                AfterText: `${op.Group.Kind} "${op.Group.Label}" at (${Math.round(op.Group.Position.X)}, ${Math.round(op.Group.Position.Y)})`,
+                ...(prev ? { OriginalBounds: { X: prev.Position.X, Y: prev.Position.Y, Width: prev.Size.Width, Height: prev.Size.Height } } : {}),
+                ProposedBounds: nextRect,
+            });
+        } else if (op.Kind === 'delete-group') {
+            const prev = doc.Groups.find((g) => DiagramIdsEqual(g.ID, op.GroupID));
+            visualOps.push({
+                Key: key,
+                Kind: 'delete',
+                ElementKind: 'group',
+                ElementID: op.GroupID,
+                Label: prev?.Label || op.GroupID,
+                BeforeText: prev ? `${prev.Kind} "${prev.Label}"` : `Group ${op.GroupID}`,
+                AfterText: 'Removed',
+                ...(prev ? { OriginalBounds: { X: prev.Position.X, Y: prev.Position.Y, Width: prev.Size.Width, Height: prev.Size.Height } } : {}),
+            });
+        } else if (op.Kind === 'upsert-annotation') {
+            const prev = (doc.Annotations ?? []).find((a) => DiagramIdsEqual(a.ID, op.Annotation.ID));
+            const nextRect = { X: op.Annotation.Position.X, Y: op.Annotation.Position.Y, Width: op.Annotation.Size.Width, Height: op.Annotation.Size.Height };
+            const moved = Boolean(prev && (prev.Position.X !== op.Annotation.Position.X || prev.Position.Y !== op.Annotation.Position.Y));
+            visualOps.push({
+                Key: key,
+                Kind: !prev ? 'add' : moved ? 'move' : 'modify',
+                ElementKind: 'annotation',
+                ElementID: op.Annotation.ID,
+                Label: op.Annotation.Text || op.Annotation.ID,
+                BeforeText: !prev
+                    ? `None (new ${op.Annotation.Kind})`
+                    : `${prev.Kind} "${prev.Text}" at (${Math.round(prev.Position.X)}, ${Math.round(prev.Position.Y)})`,
+                AfterText: `${op.Annotation.Kind} "${op.Annotation.Text}" at (${Math.round(op.Annotation.Position.X)}, ${Math.round(op.Annotation.Position.Y)})`,
+                ...(prev ? { OriginalBounds: { X: prev.Position.X, Y: prev.Position.Y, Width: prev.Size.Width, Height: prev.Size.Height } } : {}),
+                ProposedBounds: nextRect,
+            });
+        } else if (op.Kind === 'delete-annotation') {
+            const prev = (doc.Annotations ?? []).find((a) => DiagramIdsEqual(a.ID, op.AnnotationID));
+            visualOps.push({
+                Key: key,
+                Kind: 'delete',
+                ElementKind: 'annotation',
+                ElementID: op.AnnotationID,
+                Label: prev?.Text || op.AnnotationID,
+                BeforeText: prev ? `${prev.Kind} "${prev.Text}"` : `Annotation ${op.AnnotationID}`,
+                AfterText: 'Removed',
+                ...(prev ? { OriginalBounds: { X: prev.Position.X, Y: prev.Position.Y, Width: prev.Size.Width, Height: prev.Size.Height } } : {}),
+            });
+        } else if (op.Kind === 'set-meta') {
+            const keys = Object.keys(op.Changes);
+            visualOps.push({
+                Key: key,
+                Kind: 'modify',
+                ElementKind: 'meta',
+                Label: `Diagram settings (${keys.join(', ')})`,
+                BeforeText: keys.map((k) => `${k}: ${JSON.stringify((doc as unknown as Record<string, unknown>)[k] ?? null)}`).join(', '),
+                AfterText: keys.map((k) => `${k}: ${JSON.stringify((op.Changes as Record<string, unknown>)[k] ?? null)}`).join(', '),
+            });
+        } else if (op.Kind === 'upsert-page' || op.Kind === 'delete-page') {
+            const pid = op.Kind === 'upsert-page' ? op.Page.ID : op.PageID;
+            const prev = (doc.Pages ?? []).find((p) => DiagramIdsEqual(p.ID, pid));
+            visualOps.push({
+                Key: key,
+                Kind: op.Kind === 'delete-page' ? 'delete' : prev ? 'modify' : 'add',
+                ElementKind: 'page',
+                ElementID: pid,
+                Label: op.Kind === 'upsert-page' ? op.Page.Name : (prev?.Name ?? pid),
+                BeforeText: prev ? `Page "${prev.Name}"` : 'None (new page)',
+                AfterText: op.Kind === 'delete-page' ? 'Removed' : `Page "${op.Page.Name}"`,
+            });
+        } else if (op.Kind === 'upsert-layer' || op.Kind === 'delete-layer') {
+            const lid = op.Kind === 'upsert-layer' ? op.Layer.ID : op.LayerID;
+            const prev = (doc.Layers ?? []).find((l) => DiagramIdsEqual(l.ID, lid));
+            visualOps.push({
+                Key: key,
+                Kind: op.Kind === 'delete-layer' ? 'delete' : prev ? 'modify' : 'add',
+                ElementKind: 'layer',
+                ElementID: lid,
+                Label: op.Kind === 'upsert-layer' ? op.Layer.Name : (prev?.Name ?? lid),
+                BeforeText: prev ? `Layer "${prev.Name}"` : 'None (new layer)',
+                AfterText: op.Kind === 'delete-layer' ? 'Removed' : `Layer "${op.Layer.Name}"`,
+            });
+        }
+    }
+    return visualOps;
+}
+
+/** Summarizes the target elements affected by a CRDT operation list for human-readable `OriginalSlice` metadata (F-5). */
+export function DescribeDiagramSuggestionBefore(doc: DiagramDocument, ops: readonly DiagramCrdtOperation[]): string {
+    const visualOps = buildVisualOpsForSuggestion(doc, ops);
+    const joined = visualOps.map((v) => v.BeforeText).filter((s): s is string => Boolean(s)).join('; ');
+    return (joined || doc.Title || 'Diagram').slice(0, 220);
+}
+
+/** Converts a raw stored Diagram suggestion into a Studio overlay DTO with live staleness check and per-operation visual overlays (F-5). */
 export function ToStudioSuggestionOverlay(doc: DiagramDocument, record: StoredDiagramSuggestionRecord): DiagramStudioSuggestionOverlay {
     const anchor = extractAnchor(record.Anchor);
     const ops = ExtractDiagramCrdtOpsFromSuggestion(record);
     const status = NormalizeArtifactSuggestionStatus(record.Status);
-    let kind: DiagramStudioSuggestionOverlay['Kind'] = 'modify';
-    let elementId = anchor?.ElementID;
+    const visualOps = ops && ops.length > 0 ? buildVisualOpsForSuggestion(doc, ops) : [];
+    const primaryOp = visualOps[0];
+    let kind: DiagramStudioSuggestionOverlay['Kind'] = primaryOp?.Kind ?? 'modify';
+    let elementId = primaryOp?.ElementID ?? anchor?.ElementID;
     let pageId = anchor?.PageID;
-    if (ops && ops.length > 0) {
+
+    if (!pageId && ops && ops.length > 0) {
         const first = ops[0];
-        if (first.Kind.startsWith('delete-')) {
-            kind = 'delete';
-            elementId ??= first.Kind === 'delete-node' ? first.NodeID : first.Kind === 'delete-edge' ? first.EdgeID : first.Kind === 'delete-group' ? first.GroupID : first.Kind === 'delete-annotation' ? first.AnnotationID : undefined;
-        } else if (first.Kind === 'upsert-node') {
-            const prev = doc.Nodes.find((n) => DiagramIdsEqual(n.ID, first.Node.ID));
-            kind = !prev ? 'add' : prev.Position.X !== first.Node.Position.X || prev.Position.Y !== first.Node.Position.Y ? 'move' : 'modify';
-            elementId ??= first.Node.ID;
-            pageId ??= first.Node.PageID;
-        } else if (first.Kind === 'upsert-edge') {
-            kind = doc.Edges.some((e) => DiagramIdsEqual(e.ID, first.Edge.ID)) ? 'reroute' : 'add';
-            elementId ??= first.Edge.ID;
-            pageId ??= first.Edge.PageID;
-        } else if (first.Kind === 'upsert-group' || first.Kind === 'upsert-annotation') {
-            const id = first.Kind === 'upsert-group' ? first.Group.ID : first.Annotation.ID;
-            const exists = first.Kind === 'upsert-group' ? doc.Groups.some((g) => DiagramIdsEqual(g.ID, id)) : (doc.Annotations ?? []).some((a) => DiagramIdsEqual(a.ID, id));
-            kind = exists ? 'modify' : 'add';
-            elementId ??= id;
-        }
+        if (first.Kind === 'upsert-node') pageId = first.Node.PageID;
+        else if (first.Kind === 'upsert-edge') pageId = first.Edge.PageID;
+        else if (first.Kind === 'upsert-group') pageId = first.Group.PageID;
+        else if (first.Kind === 'upsert-annotation') pageId = first.Annotation.PageID;
+        else if (first.Kind === 'delete-node') pageId = doc.Nodes.find((n) => DiagramIdsEqual(n.ID, first.NodeID))?.PageID;
+        else if (first.Kind === 'delete-edge') pageId = doc.Edges.find((e) => DiagramIdsEqual(e.ID, first.EdgeID))?.PageID;
     }
+
     const targetNode = elementId ? doc.Nodes.find((n) => DiagramIdsEqual(n.ID, elementId)) : undefined;
+    const rawOriginal = record.OriginalSlice?.trim();
+    const rawProposed =
+        record.ProposedReplacement &&
+        !record.ProposedReplacement.trim().startsWith('[') &&
+        !record.ProposedReplacement.trim().startsWith('{')
+            ? record.ProposedReplacement.trim()
+            : undefined;
+
+    const derivedBefore = visualOps.map((v) => v.BeforeText).filter((s): s is string => Boolean(s)).join('; ');
+    const derivedAfter = visualOps.map((v) => v.AfterText).filter((s): s is string => Boolean(s)).join('; ');
+    const originalSummary = (derivedBefore || rawOriginal || '').slice(0, 180) || undefined;
+    const proposedSummary = (derivedAfter || rawProposed || '').slice(0, 180) || undefined;
+
+    // For non-op label replacement suggestions on an element, synthesize a single modify overlay box.
+    const effectiveVisualOps: DiagramStudioSuggestionVisualOp[] =
+        visualOps.length > 0
+            ? visualOps
+            : targetNode
+              ? [
+                    {
+                        Key: `${record.SuggestionID}:target`,
+                        Kind: kind,
+                        ElementKind: 'node',
+                        ElementID: targetNode.ID,
+                        Label: targetNode.Label,
+                        BeforeText: originalSummary,
+                        AfterText: proposedSummary,
+                        OriginalBounds: { X: targetNode.Position.X, Y: targetNode.Position.Y, Width: targetNode.Size.Width, Height: targetNode.Size.Height },
+                        ProposedBounds: { X: targetNode.Position.X, Y: targetNode.Position.Y, Width: targetNode.Size.Width, Height: targetNode.Size.Height },
+                    },
+                ]
+              : [];
+
+    const fallbackBounds =
+        primaryOp?.ProposedBounds ??
+        primaryOp?.OriginalBounds ??
+        (targetNode ? { X: targetNode.Position.X, Y: targetNode.Position.Y, Width: targetNode.Size.Width, Height: targetNode.Size.Height } : undefined);
+
     return {
         SuggestionID: record.SuggestionID,
         Kind: kind,
         ...(pageId ? { PageID: pageId } : {}),
         ...(elementId ? { ElementID: elementId } : {}),
-        Label: record.Rationale?.trim() || (elementId ? `Suggested ${kind} on ${targetNode?.Label ?? elementId}` : `Suggested ${kind}`),
-        ...(record.OriginalSlice ? { OriginalSummary: record.OriginalSlice.slice(0, 140) } : {}),
-        ...(record.ProposedReplacement && !record.ProposedReplacement.trim().startsWith('[') && !record.ProposedReplacement.trim().startsWith('{')
-            ? { ProposedSummary: record.ProposedReplacement.slice(0, 140) }
-            : {}),
+        Label: record.Rationale?.trim() || (elementId ? `Suggested ${kind} on ${targetNode?.Label ?? primaryOp?.Label ?? elementId}` : `Suggested ${kind}`),
+        ...(originalSummary ? { OriginalSummary: originalSummary } : {}),
+        ...(proposedSummary ? { ProposedSummary: proposedSummary } : {}),
         ...(record.Rationale ? { Rationale: record.Rationale } : {}),
         AuthorName: record.AuthorName?.trim() || 'Collaborator',
         Status: status,
         IsStale: status === 'Pending' ? IsDiagramSuggestionStale(doc, record) : false,
-        ...(targetNode ? { Bounds: { X: targetNode.Position.X, Y: targetNode.Position.Y, Width: targetNode.Size.Width, Height: targetNode.Size.Height } } : {}),
+        ...(fallbackBounds ? { Bounds: fallbackBounds } : {}),
+        ...(effectiveVisualOps.length > 0 ? { VisualOps: effectiveVisualOps } : {}),
     };
 }
 

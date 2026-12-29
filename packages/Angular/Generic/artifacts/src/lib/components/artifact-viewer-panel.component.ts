@@ -1756,11 +1756,39 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     });
   }
 
+  private isCommittingPluginContent = false;
+  private queuedPluginCommitContent: string | null = null;
+
   /**
    * Synchronizes the panel's version list or persists a new `MJArtifactVersionEntity` when an
-   * inline-editable viewer plugin emits `ContentCommitted`.
+   * inline-editable viewer plugin emits `ContentCommitted`. Serializes overlapping calls so
+   * concurrent gestures can never compute the same `MAX(VersionNumber) + 1` (F-2).
    */
   public async OnPluginContentCommitted(serializedContent: string): Promise<void> {
+    if (!this.Artifact || !this.CurrentUser || !this.canEdit || this.IsHistoricalVersion) {
+      return;
+    }
+    if (this.isCommittingPluginContent) {
+      this.queuedPluginCommitContent = serializedContent;
+      return;
+    }
+    this.isCommittingPluginContent = true;
+    try {
+      await this.commitSinglePluginContent(serializedContent);
+      while (this.queuedPluginCommitContent != null) {
+        const next = this.queuedPluginCommitContent;
+        this.queuedPluginCommitContent = null;
+        if (!this.Artifact || !this.CurrentUser || !this.canEdit || this.IsHistoricalVersion) {
+          break;
+        }
+        await this.commitSinglePluginContent(next);
+      }
+    } finally {
+      this.isCommittingPluginContent = false;
+    }
+  }
+
+  private async commitSinglePluginContent(serializedContent: string): Promise<void> {
     if (!this.Artifact || !this.CurrentUser || !this.canEdit || this.IsHistoricalVersion) {
       return;
     }
