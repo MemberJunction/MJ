@@ -9,7 +9,14 @@ import {
     GovernedArtifactService,
     ResolvePresenceDomain
 } from '@memberjunction/ai-agents';
-import { IsMediaArtifactTypeName, ParseMediaProjectContent } from '@memberjunction/artifacts-core';
+import {
+    IsMediaArtifactTypeName,
+    ParseMediaProjectContent,
+    type ArtifactSuggestionDomain,
+    type MediaKind,
+    type MediaProjectSpec,
+    type MediaSuggestionTargetKind
+} from '@memberjunction/artifacts-core';
 import type { ArtifactJsonValue, ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { IMetadataProvider, IsUniqueViolation, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
@@ -863,13 +870,18 @@ export class DocumentCollaborationResolver extends ResolverBase {
             : '';
 
         let matchedAnchorMetadataRaw: string | null | undefined;
+        let matchedAnchorType: string | null | undefined;
         if (normalizedConversationId.length > 0) {
             const rv = RunView.FromMetadataProvider(provider);
-            const threadCheck = await rv.RunView<{ ID: string; AnchorMetadata?: string | null }>(
+            const threadCheck = await rv.RunView<{
+                ID: string;
+                AnchorType?: string | null;
+                AnchorMetadata?: string | null;
+            }>(
                 {
                     EntityName: 'MJ: Conversations',
                     ExtraFilter: `ID='${EscapeSQLString(normalizedConversationId)}' AND LinkedRecordID='${EscapeSQLString(normalizedArtifactId)}'${linkedEntityFilter} AND AnchorType IS NOT NULL`,
-                    Fields: ['ID', 'AnchorMetadata'],
+                    Fields: ['ID', 'AnchorType', 'AnchorMetadata'],
                     MaxRows: 1,
                     SkipTotalRowCount: true,
                     ResultType: 'simple'
@@ -888,6 +900,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 };
             }
             matchedAnchorMetadataRaw = matchedThread.AnchorMetadata;
+            matchedAnchorType = matchedThread.AnchorType;
         }
 
         const resolvedAgent = await this.resolveAgentByHandle(normalizedHandle, user, provider);
@@ -1154,13 +1167,24 @@ export class DocumentCollaborationResolver extends ResolverBase {
                     proposedReplacement,
                     rationale: finalReply,
                     agentName: agent.Name ?? normalizedHandle,
-                    rawAnchorMetadata: matchedAnchorMetadataRaw
+                    rawAnchorMetadata: matchedAnchorMetadataRaw,
+                    anchorType: matchedAnchorType
                 });
                 if (!persistResult.Persisted && persistResult.RejectedReason) {
+                    await this.persistAnchoredAgentReplyIfThreadExists(
+                        provider,
+                        user,
+                        normalizedArtifactId,
+                        trimmedQuote,
+                        agent.ID,
+                        finalReply,
+                        normalizedConversationId || undefined
+                    );
                     return {
                         Success: false,
                         AgentHandle: normalizedHandle,
                         AgentMode: normalizedMode,
+                        ReplyBody: finalReply,
                         ErrorMessage: `Media suggestion rejected: ${persistResult.RejectedReason}`
                     };
                 }
@@ -1649,15 +1673,25 @@ export class DocumentCollaborationResolver extends ResolverBase {
             rationale: string;
             agentName: string;
             rawAnchorMetadata?: string | null;
+            anchorType?: string | null;
         }
     ): Promise<{ Persisted: boolean; RejectedReason?: string }> {
         try {
             const artifactTypeName = await this.lookupArtifactTypeName(provider, user, params.artifactId);
+            const parsedMediaSpec = ParseMediaProjectContent(params.currentContent);
             const isMediaArtifact =
-                IsMediaArtifactTypeName(artifactTypeName) ||
-                ParseMediaProjectContent(params.currentContent) !== null;
-            const domain = this.resolveSuggestionDomainFromMetadata(artifactTypeName, params.rawAnchorMetadata);
-            const record = this.buildStructuredSuggestionRecord(domain, user, params);
+                IsMediaArtifactTypeName(artifactTypeName) || parsedMediaSpec !== null;
+            const domain = this.resolveSuggestionDomainFromMetadata(
+                artifactTypeName,
+                params.rawAnchorMetadata,
+                isMediaArtifact,
+                params.anchorType
+            );
+            const record = this.buildStructuredSuggestionRecord(domain, user, {
+                ...params,
+                artifactTypeName,
+                parsedMediaSpec
+            });
             const existing = await this.loadExistingSuggestions(provider, user, params.artifactId);
             let nextSuggestions: Array<Record<string, ArtifactJsonValue>> = [
                 ...existing.filter((item) => item.SuggestionID !== record.SuggestionID),
@@ -1708,52 +1742,138 @@ export class DocumentCollaborationResolver extends ResolverBase {
         }
     }
 
-    private parseSuggestionAnchorFields(rawAnchorMetadata?: string | null): {
+    private pickAnchorString(...candidates: Array<unknown>): string | undefined {
+        for (const candidate of candidates) {
+            if (typeof candidate === 'string' && candidate.trim().length > 0) {
+                return candidate.trim();
+            }
+        }
+        return undefined;
+    }
+
+    private pickAnchorNonNegInt(...candidates: Array<unknown>): number | undefined {
+        for (const candidate of candidates) {
+            if (typeof candidate === 'number' && Number.isInteger(candidate) && candidate >= 0) {
+                return candidate;
+            }
+        }
+        return undefined;
+    }
+
+    private pickAnchorUnitNumber(...candidates: Array<unknown>): number | undefined {
+        for (const candidate of candidates) {
+            if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 0 && candidate <= 1) {
+                return candidate;
+            }
+        }
+        return undefined;
+    }
+
+    private parseRawAnchorJson(rawAnchorMetadata?: string | null): Record<string, unknown> {
+        if (!rawAnchorMetadata || !rawAnchorMetadata.trim()) {
+            return {};
+        }
+        try {
+            const parsed = JSON.parse(rawAnchorMetadata) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                return parsed as Record<string, unknown>;
+            }
+        } catch {
+            // Non-JSON metadata; rely on structured parser output only.
+        }
+        return {};
+    }
+
+    private parseSuggestionAnchorFields(
+        rawAnchorMetadata?: string | null,
+        anchorType?: string | null
+    ): {
+        Domain?: string;
+        AnchorType?: string;
         BlockID?: string;
         SheetID?: string;
         Range?: string;
         SlideID?: string;
         RegionID?: string;
+        MediaKind?: MediaKind;
+        MediaTargetKind?: MediaSuggestionTargetKind;
+        BeatID?: string;
+        SlotKey?: string;
+        LineID?: string;
+        IterationID?: string;
+        VariantID?: string;
+        StartOffsetTicks?: number;
+        EndOffsetTicks?: number;
+        RegionX?: number;
+        RegionY?: number;
+        RegionWidth?: number;
+        RegionHeight?: number;
     } {
-        if (!rawAnchorMetadata || !rawAnchorMetadata.trim()) {
-            return {};
-        }
-        const structured = DocumentLiveBlockEngine.Instance.ParseArtifactCommentAnchor(rawAnchorMetadata);
-        let rawJson: {
-            BlockID?: string;
-            blockId?: string;
-            SheetID?: string;
-            sheetId?: string;
-            Range?: string;
-            range?: string;
-            SlideID?: string;
-            slideId?: string;
-            RegionID?: string;
-            regionId?: string;
-        } = {};
-        try {
-            const parsed = JSON.parse(rawAnchorMetadata) as typeof rawJson;
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                rawJson = parsed;
-            }
-        } catch {
-            // Non-JSON metadata; rely on structured parser output only.
-        }
-        const pick = (a?: string, b?: string, c?: string): string | undefined => {
-            for (const candidate of [a, b, c]) {
-                if (typeof candidate === 'string' && candidate.trim().length > 0) {
-                    return candidate.trim();
-                }
-            }
-            return undefined;
-        };
+        const structured =
+            rawAnchorMetadata && rawAnchorMetadata.trim()
+                ? DocumentLiveBlockEngine.Instance.ParseArtifactCommentAnchor(rawAnchorMetadata)
+                : null;
+        const rawJson = this.parseRawAnchorJson(rawAnchorMetadata);
+        const rawMediaKind = this.pickAnchorString(rawJson['MediaKind'], rawJson['mediaKind']);
+        const mediaKind: MediaKind | undefined =
+            rawMediaKind === 'image' || rawMediaKind === 'video' || rawMediaKind === 'audio'
+                ? rawMediaKind
+                : undefined;
+        const rawTargetKind = this.pickAnchorString(rawJson['MediaTargetKind'], rawJson['mediaTargetKind']);
+        const mediaTargetKind: MediaSuggestionTargetKind | undefined =
+            rawTargetKind === 'beat-slot' || rawTargetKind === 'narration-line' || rawTargetKind === 'image-prompt'
+                ? rawTargetKind
+                : undefined;
+
         return {
-            BlockID: pick(structured?.BlockID, rawJson.BlockID, rawJson.blockId),
-            SheetID: pick(structured?.SheetID, rawJson.SheetID, rawJson.sheetId),
-            Range: pick(structured?.Range, rawJson.Range, rawJson.range),
-            SlideID: pick(structured?.SlideID, rawJson.SlideID, rawJson.slideId),
-            RegionID: pick(structured?.RegionID, rawJson.RegionID, rawJson.regionId)
+            Domain: this.pickAnchorString(rawJson['Domain'], rawJson['domain']),
+            AnchorType: this.pickAnchorString(rawJson['AnchorType'], rawJson['anchorType'], anchorType ?? undefined),
+            BlockID: this.pickAnchorString(structured?.BlockID, rawJson['BlockID'], rawJson['blockId']),
+            SheetID: this.pickAnchorString(structured?.SheetID, rawJson['SheetID'], rawJson['sheetId']),
+            Range: this.pickAnchorString(structured?.Range, rawJson['Range'], rawJson['range']),
+            SlideID: this.pickAnchorString(structured?.SlideID, rawJson['SlideID'], rawJson['slideId']),
+            RegionID: this.pickAnchorString(structured?.RegionID, rawJson['RegionID'], rawJson['regionId']),
+            MediaKind: mediaKind,
+            MediaTargetKind: mediaTargetKind,
+            BeatID: this.pickAnchorString(rawJson['BeatID'], rawJson['beatId']),
+            SlotKey: this.pickAnchorString(rawJson['SlotKey'], rawJson['slotKey']),
+            LineID: this.pickAnchorString(rawJson['LineID'], rawJson['lineId']),
+            IterationID: this.pickAnchorString(rawJson['IterationID'], rawJson['iterationId']),
+            VariantID: this.pickAnchorString(rawJson['VariantID'], rawJson['variantId']),
+            StartOffsetTicks: this.pickAnchorNonNegInt(rawJson['StartOffsetTicks'], rawJson['startOffsetTicks']),
+            EndOffsetTicks: this.pickAnchorNonNegInt(rawJson['EndOffsetTicks'], rawJson['endOffsetTicks']),
+            RegionX: this.pickAnchorUnitNumber(rawJson['RegionX'], rawJson['regionX'], rawJson['X'], rawJson['x']),
+            RegionY: this.pickAnchorUnitNumber(rawJson['RegionY'], rawJson['regionY'], rawJson['Y'], rawJson['y']),
+            RegionWidth: this.pickAnchorUnitNumber(
+                rawJson['RegionWidth'],
+                rawJson['regionWidth'],
+                rawJson['Width'],
+                rawJson['width']
+            ),
+            RegionHeight: this.pickAnchorUnitNumber(
+                rawJson['RegionHeight'],
+                rawJson['regionHeight'],
+                rawJson['Height'],
+                rawJson['height']
+            )
         };
+    }
+
+    private hasMediaAnchorFields(
+        parsed: ReturnType<DocumentCollaborationResolver['parseSuggestionAnchorFields']>
+    ): boolean {
+        return Boolean(
+            parsed.Domain?.toLowerCase() === 'media' ||
+            parsed.AnchorType === 'TimelineRange' ||
+            parsed.AnchorType === 'ImageRegion' ||
+            parsed.MediaKind ||
+            parsed.MediaTargetKind ||
+            parsed.BeatID ||
+            parsed.SlotKey ||
+            parsed.LineID ||
+            parsed.IterationID ||
+            parsed.VariantID
+        );
     }
 
     private async lookupArtifactTypeName(
@@ -1783,19 +1903,25 @@ export class DocumentCollaborationResolver extends ResolverBase {
 
     private resolveSuggestionDomainFromMetadata(
         artifactTypeName?: string,
-        rawAnchorMetadata?: string | null
-    ): 'document' | 'spreadsheet' | 'slides' {
-        if (rawAnchorMetadata) {
-            const parsedAnchor = this.parseSuggestionAnchorFields(rawAnchorMetadata);
-            if (parsedAnchor.SheetID || parsedAnchor.Range) {
-                return 'spreadsheet';
-            }
-            if (parsedAnchor.SlideID || parsedAnchor.RegionID) {
-                return 'slides';
-            }
-            if (parsedAnchor.BlockID) {
-                return 'document';
-            }
+        rawAnchorMetadata?: string | null,
+        isMediaArtifact?: boolean,
+        anchorType?: string | null
+    ): ArtifactSuggestionDomain {
+        const parsedAnchor = this.parseSuggestionAnchorFields(rawAnchorMetadata, anchorType);
+        if (this.hasMediaAnchorFields(parsedAnchor)) {
+            return 'media';
+        }
+        if (parsedAnchor.SheetID || parsedAnchor.Range) {
+            return 'spreadsheet';
+        }
+        if (parsedAnchor.SlideID || parsedAnchor.RegionID) {
+            return 'slides';
+        }
+        if (isMediaArtifact || IsMediaArtifactTypeName(artifactTypeName)) {
+            return 'media';
+        }
+        if (parsedAnchor.BlockID) {
+            return 'document';
         }
         const resolved = ResolvePresenceDomain(artifactTypeName);
         if (resolved === 'spreadsheet' || resolved === 'slides' || resolved === 'document') {
@@ -1804,8 +1930,165 @@ export class DocumentCollaborationResolver extends ResolverBase {
         return 'document';
     }
 
+    private resolveMediaKindForSuggestion(
+        parsedAnchor: ReturnType<DocumentCollaborationResolver['parseSuggestionAnchorFields']>,
+        artifactTypeName?: string,
+        parsedMediaSpec?: MediaProjectSpec | null
+    ): MediaKind | undefined {
+        if (parsedAnchor.MediaKind) {
+            return parsedAnchor.MediaKind;
+        }
+        if (parsedMediaSpec) {
+            return parsedMediaSpec.MediaKind;
+        }
+        const normalizedType = (artifactTypeName ?? '').trim().toLowerCase();
+        if (normalizedType === 'image production') return 'image';
+        if (normalizedType === 'video production') return 'video';
+        if (normalizedType === 'audio production') return 'audio';
+        if (parsedAnchor.IterationID || parsedAnchor.VariantID || parsedAnchor.AnchorType === 'ImageRegion') {
+            return 'image';
+        }
+        if (parsedAnchor.SlotKey) {
+            return 'video';
+        }
+        return undefined;
+    }
+
+    private resolveFallbackLineIdForBeat(
+        parsedMediaSpec: MediaProjectSpec | null | undefined,
+        beatId: string,
+        anchorQuote: string
+    ): string | undefined {
+        if (!parsedMediaSpec || parsedMediaSpec.MediaKind === 'image') {
+            return undefined;
+        }
+        const timeline = parsedMediaSpec.MediaKind === 'audio' ? parsedMediaSpec.Audio : parsedMediaSpec.Video;
+        const activeLineIds = Object.values(timeline.LineMetaById)
+            .filter((meta) => !meta.DeletedAt && meta.BeatID === beatId)
+            .map((meta) => meta.LineID);
+        if (activeLineIds.length === 0) {
+            return undefined;
+        }
+        const quote = anchorQuote.trim();
+        const exactMatch = activeLineIds.find((id) => (timeline.NarrationLinesById[id] ?? '').trim() === quote);
+        if (exactMatch) {
+            return exactMatch;
+        }
+        const substringMatch = activeLineIds.find((id) => (timeline.NarrationLinesById[id] ?? '').includes(quote));
+        if (substringMatch) {
+            return substringMatch;
+        }
+        return activeLineIds.length === 1 ? activeLineIds[0] : undefined;
+    }
+
+    private applyMediaFieldsToSuggestionRecord(
+        record: Record<string, ArtifactJsonValue>,
+        anchor: Record<string, ArtifactJsonValue>,
+        parsedAnchor: ReturnType<DocumentCollaborationResolver['parseSuggestionAnchorFields']>,
+        user: UserInfo,
+        params: {
+            anchorQuote: string;
+            proposedReplacement: string;
+            artifactTypeName?: string;
+            parsedMediaSpec?: MediaProjectSpec | null;
+        }
+    ): void {
+        const mediaKind = this.resolveMediaKindForSuggestion(
+            parsedAnchor,
+            params.artifactTypeName,
+            params.parsedMediaSpec
+        );
+        const beatId = parsedAnchor.BeatID;
+        const slotKey = parsedAnchor.SlotKey;
+        const lineId =
+            parsedAnchor.LineID ??
+            (beatId && !slotKey
+                ? this.resolveFallbackLineIdForBeat(params.parsedMediaSpec, beatId, params.anchorQuote)
+                : undefined);
+        const variantId = parsedAnchor.VariantID;
+        const variantIterationId =
+            variantId && params.parsedMediaSpec?.MediaKind === 'image'
+                ? params.parsedMediaSpec.Image.VariantsById[variantId]?.IterationID
+                : undefined;
+        const iterationId = parsedAnchor.IterationID ?? variantIterationId;
+        const targetKind: MediaSuggestionTargetKind | undefined =
+            parsedAnchor.MediaTargetKind ??
+            (beatId && slotKey
+                ? 'beat-slot'
+                : lineId
+                  ? 'narration-line'
+                  : iterationId || variantId
+                    ? 'image-prompt'
+                    : undefined);
+
+        if (mediaKind) {
+            anchor['mediaKind'] = mediaKind;
+            record['MediaKind'] = mediaKind;
+        }
+        if (targetKind) {
+            anchor['mediaTargetKind'] = targetKind;
+            record['MediaTargetKind'] = targetKind;
+        }
+        if (beatId) {
+            anchor['beatId'] = beatId;
+            record['BeatID'] = beatId;
+        }
+        if (slotKey) {
+            anchor['slotKey'] = slotKey;
+            record['SlotKey'] = slotKey;
+        }
+        if (lineId) {
+            anchor['lineId'] = lineId;
+            record['LineID'] = lineId;
+        }
+        if (iterationId) {
+            anchor['iterationId'] = iterationId;
+            record['IterationID'] = iterationId;
+        }
+        if (variantId) {
+            anchor['variantId'] = variantId;
+            record['VariantID'] = variantId;
+        }
+        this.applyMediaBoundsToAnchor(anchor, parsedAnchor);
+        record['AuthorID'] = user.ID;
+        record['IsAgent'] = true;
+        record['OriginalValue'] = params.anchorQuote;
+        record['ProposedValue'] = params.proposedReplacement;
+    }
+
+    private applyMediaBoundsToAnchor(
+        anchor: Record<string, ArtifactJsonValue>,
+        parsedAnchor: ReturnType<DocumentCollaborationResolver['parseSuggestionAnchorFields']>
+    ): void {
+        const { StartOffsetTicks, EndOffsetTicks, RegionX, RegionY, RegionWidth, RegionHeight } = parsedAnchor;
+        const validTickOrder =
+            StartOffsetTicks === undefined ||
+            EndOffsetTicks === undefined ||
+            EndOffsetTicks >= StartOffsetTicks;
+        if (validTickOrder) {
+            if (StartOffsetTicks !== undefined) {
+                anchor['startOffsetTicks'] = StartOffsetTicks;
+            }
+            if (EndOffsetTicks !== undefined) {
+                anchor['endOffsetTicks'] = EndOffsetTicks;
+            }
+        }
+        if (RegionX !== undefined) {
+            anchor['regionX'] = RegionX;
+        }
+        if (RegionY !== undefined) {
+            anchor['regionY'] = RegionY;
+        }
+        if (RegionWidth !== undefined && (RegionX === undefined || RegionX + RegionWidth <= 1)) {
+            anchor['regionWidth'] = RegionWidth;
+        }
+        if (RegionHeight !== undefined && (RegionY === undefined || RegionY + RegionHeight <= 1)) {
+            anchor['regionHeight'] = RegionHeight;
+        }
+    }
+
     private buildStructuredSuggestionRecord(
-        domain: 'document' | 'spreadsheet' | 'slides',
+        domain: ArtifactSuggestionDomain,
         user: UserInfo,
         params: {
             artifactId: string;
@@ -1814,9 +2097,12 @@ export class DocumentCollaborationResolver extends ResolverBase {
             rationale: string;
             agentName: string;
             rawAnchorMetadata?: string | null;
+            anchorType?: string | null;
+            artifactTypeName?: string;
+            parsedMediaSpec?: MediaProjectSpec | null;
         }
     ): Record<string, ArtifactJsonValue> {
-        const parsedAnchor = this.parseSuggestionAnchorFields(params.rawAnchorMetadata);
+        const parsedAnchor = this.parseSuggestionAnchorFields(params.rawAnchorMetadata, params.anchorType);
         const blockId = parsedAnchor.BlockID;
         const sheetId = parsedAnchor.SheetID;
         const range = parsedAnchor.Range;
@@ -1856,7 +2142,9 @@ export class DocumentCollaborationResolver extends ResolverBase {
             CreatedAt: new Date().toISOString(),
             Status: 'Pending'
         };
-        if (domain === 'document') {
+        if (domain === 'media') {
+            this.applyMediaFieldsToSuggestionRecord(record, anchor, parsedAnchor, user, params);
+        } else if (domain === 'document') {
             if (blockId) {
                 record['BlockID'] = blockId;
             }

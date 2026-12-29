@@ -825,6 +825,34 @@ export function ScanValueForProhibitedMediaContent(
   return issues;
 }
 
+function scanProhibitedString(
+  text: string,
+  path: string,
+  errors: MediaValidationIssue[],
+  skipRawBase64RunCheck: boolean,
+): void {
+  if (ContainsProhibitedMediaDataUri(text)) {
+    errors.push({
+      Code: 'PROHIBITED_BASE64_MEDIA',
+      Path: path,
+      Message: 'Inline base64/media data URIs (data:*;base64, data:image/, data:video/, data:audio/) are forbidden; store binaries in MJ: Files and reference by FileID.',
+    });
+  } else if (!skipRawBase64RunCheck && ContainsProhibitedRawBase64Blob(text)) {
+    errors.push({
+      Code: 'PROHIBITED_BASE64_MEDIA',
+      Path: path,
+      Message: 'Raw base64 binary payloads are forbidden inside MediaProjectSpec; store binaries in MJ: Files and reference by FileID.',
+    });
+  }
+  if (ContainsProhibitedRawHtmlBlob(text)) {
+    errors.push({
+      Code: 'PROHIBITED_RAW_HTML',
+      Path: path,
+      Message: 'Raw HTML/SVG source blobs are forbidden inside MediaProjectSpec.',
+    });
+  }
+}
+
 function scanValueForProhibitedContent(
   value: unknown,
   path: string,
@@ -842,26 +870,7 @@ function scanValueForProhibitedContent(
   }
 
   if (typeof value === 'string') {
-    if (ContainsProhibitedMediaDataUri(value)) {
-      errors.push({
-        Code: 'PROHIBITED_BASE64_MEDIA',
-        Path: path,
-        Message: 'Inline base64/media data URIs (data:*;base64, data:image/, data:video/, data:audio/) are forbidden; store binaries in MJ: Files and reference by FileID.',
-      });
-    } else if (!skipRawBase64RunCheck && ContainsProhibitedRawBase64Blob(value)) {
-      errors.push({
-        Code: 'PROHIBITED_BASE64_MEDIA',
-        Path: path,
-        Message: 'Raw base64 binary payloads are forbidden inside MediaProjectSpec; store binaries in MJ: Files and reference by FileID.',
-      });
-    }
-    if (ContainsProhibitedRawHtmlBlob(value)) {
-      errors.push({
-        Code: 'PROHIBITED_RAW_HTML',
-        Path: path,
-        Message: 'Raw HTML/SVG source blobs are forbidden inside MediaProjectSpec.',
-      });
-    }
+    scanProhibitedString(value, path, errors, skipRawBase64RunCheck);
     return;
   }
 
@@ -879,6 +888,8 @@ function scanValueForProhibitedContent(
   for (const [key, child] of Object.entries(value)) {
     const childPath = path ? `${path}.${key}` : key;
     const lowered = key.toLowerCase();
+
+    scanProhibitedString(key, childPath, errors, skipRawBase64RunCheck);
 
     if (PROHIBITED_WORD_TIMING_KEYS.has(lowered) && child !== undefined) {
       errors.push({

@@ -2245,5 +2245,46 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
         await assertClientEditAndFlushSucceed(syncHydrateEnv.room, 'Claire Dubois verified post-hydrate-sync edit.');
       },
     );
+
+    it('does not charge legacy VideoGenerationSpec 1.0 text bytes against Media suggestion budget while keeping HTML/WordTimings/512 KiB suggestion checks (F-1)', async () => {
+      const legacyBaseObj = JSON.parse(buildLegacyVideoJson('ICF legacy over-cap video')) as Record<string, unknown>;
+      legacyBaseObj['OutputManifest'] = {
+        Videos: { '16:9': { Format: '16:9', InlineBase64: 'B'.repeat(650_000) } },
+      };
+      const legacyOverCapJson = JSON.stringify(legacyBaseObj);
+      expect(Buffer.byteLength(legacyOverCapJson, 'utf8')).toBeGreaterThan(MEDIA_YJS_MAX_BYTES);
+
+      // 1. Cold artifact (no live room) with legacy 1.0 Content > 512 KiB
+      const coldResult = server.ValidateMediaSuggestionsForArtifact(
+        ARTIFACT_ID,
+        [makeValidSuggestion('sug-legacy-cold'), makeSvgSuggestion('sug-legacy-svg'), makeWordTimingsSuggestion('sug-legacy-wt')],
+        { fallbackContent: legacyOverCapJson, replace: true },
+      );
+      expect(coldResult.AcceptedSuggestions).toHaveLength(1);
+      expect((coldResult.AcceptedSuggestions[0] as { SuggestionID?: string }).SuggestionID).toBe('sug-legacy-cold');
+      expect(coldResult.RejectedSuggestions.map((r) => r.SuggestionID)).toEqual(['sug-legacy-svg', 'sug-legacy-wt']);
+
+      // Over-512-KiB suggestion batch itself is still capped on cold legacy 1.0 artifact
+      const coldCapResult = server.ValidateMediaSuggestionsForArtifact(
+        ARTIFACT_ID,
+        makeOverCapSuggestions(),
+        { fallbackContent: legacyOverCapJson, replace: true },
+      );
+      expect(coldCapResult.AcceptedSuggestions.length).toBeGreaterThan(45);
+      expect(coldCapResult.AcceptedSuggestions.length).toBeLessThan(60);
+      expect(coldCapResult.RejectedSuggestions.length).toBe(60 - coldCapResult.AcceptedSuggestions.length);
+
+      // 2. Live non-Media room (IsMedia === false, legacy 1.0 > 512 KiB in Y.Text('content'))
+      const liveLegacyEnv = await openRoom('Video Production', legacyOverCapJson);
+      expect(liveLegacyEnv.room.IsMedia).toBe(false);
+      const liveResult = server.ValidateMediaSuggestionsForArtifact(
+        ARTIFACT_ID,
+        [makeValidSuggestion('sug-legacy-live'), makeSvgSuggestion('sug-legacy-live-svg')],
+        { fallbackContent: legacyOverCapJson, replace: true },
+      );
+      expect(liveResult.AcceptedSuggestions).toHaveLength(1);
+      expect((liveResult.AcceptedSuggestions[0] as { SuggestionID?: string }).SuggestionID).toBe('sug-legacy-live');
+      expect(liveResult.RejectedSuggestions.map((r) => r.SuggestionID)).toEqual(['sug-legacy-live-svg']);
+    });
   });
 });

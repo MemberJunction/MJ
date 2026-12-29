@@ -944,33 +944,81 @@ function hasLiveContentInSharedType(shared: YDocSharedType): boolean {
   return hasLiveSequenceItems(shared);
 }
 
-function scanDecodedJsonValue(
-  rawJson: string,
-  pathPrefix: string,
-  requireValidJson: boolean,
+const MEDIA_META_SCALAR_KEYS: ReadonlySet<string> = new Set([
+  'StructuredInitialized',
+  'SpecVersion',
+  'ProjectID',
+  'Title',
+  'MediaKind',
+  'TimebaseTicksPerSecond',
+  'BrandKitID',
+  'BrandKitVersionID',
+  'CreatedAt',
+  'UpdatedAt',
+  'AudioTargetLoudnessLufs',
+  'AudioMaxDurationSeconds',
+  'AudioOutputFormat',
+  'AudioIncludeCaptions',
+  'AudioIncludeWaveformPeaks',
+  'VideoStatus',
+  'VideoCompanyID',
+  'VideoCaptionsMode',
+  'VideoNarrationEnabled',
+]);
+
+function scanRawStringProhibitedContent(
+  rawText: string,
+  entryLabel: string,
   errors: string[],
   skipRawBase64RunCheck: boolean = false,
 ): void {
-  const trimmed = rawJson.trim();
+  if (ContainsProhibitedMediaDataUri(rawText)) {
+    errors.push(`${entryLabel} contains a prohibited inline base64 media data URI.`);
+  } else if (!skipRawBase64RunCheck && ContainsProhibitedRawBase64Blob(rawText)) {
+    errors.push(`${entryLabel} contains a prohibited raw base64 binary payload.`);
+  }
+  if (ContainsProhibitedRawHtmlBlob(rawText)) {
+    errors.push(`${entryLabel} contains a prohibited raw HTML/SVG source blob.`);
+  }
+}
+
+function scanYMapStringEntry(
+  rawValue: string,
+  entryLabel: string,
+  pathPrefix: string,
+  options: {
+    RequireValidJson: boolean;
+    ForcePlainString?: boolean;
+    SkipRawBase64RunCheck?: boolean;
+  },
+  errors: string[],
+): void {
+  const skipRawBase64 = options.SkipRawBase64RunCheck === true;
+  if (options.ForcePlainString) {
+    scanRawStringProhibitedContent(rawValue, entryLabel, errors, skipRawBase64);
+    return;
+  }
+
+  const trimmed = rawValue.trim();
   const looksStructured = trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('"');
-  if (!requireValidJson && !looksStructured) {
-    return;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawJson);
-  } catch {
-    if (requireValidJson) {
-      errors.push(`${pathPrefix} must be valid UTF-8 JSON.`);
+  if (looksStructured || options.RequireValidJson) {
+    try {
+      const parsed: unknown = JSON.parse(rawValue);
+      const issues = ScanValueForProhibitedMediaContent(parsed, pathPrefix, {
+        SkipRawBase64RunCheck: skipRawBase64,
+      });
+      for (const issue of issues) {
+        errors.push(`${issue.Path || pathPrefix}: ${issue.Message}`);
+      }
+      return;
+    } catch {
+      if (options.RequireValidJson) {
+        errors.push(`${pathPrefix} must be valid UTF-8 JSON.`);
+      }
     }
-    return;
   }
-  const issues = ScanValueForProhibitedMediaContent(parsed, pathPrefix, {
-    SkipRawBase64RunCheck: skipRawBase64RunCheck,
-  });
-  for (const issue of issues) {
-    errors.push(`${issue.Path || pathPrefix}: ${issue.Message}`);
-  }
+
+  scanRawStringProhibitedContent(rawValue, entryLabel, errors, skipRawBase64);
 }
 
 function scanServerMetaRoot(doc: Y.Doc, errors: string[]): void {
@@ -992,15 +1040,17 @@ function scanServerMetaRoot(doc: Y.Doc, errors: string[]): void {
     }
     if (typeof value === 'string') {
       const isServerVersionVectorEntry = key.startsWith('art:');
-      if (ContainsProhibitedMediaDataUri(value)) {
-        errors.push(`Y.Map('meta') entry "${key}" contains a prohibited inline base64 media data URI.`);
-      } else if (!isServerVersionVectorEntry && ContainsProhibitedRawBase64Blob(value)) {
-        errors.push(`Y.Map('meta') entry "${key}" contains a prohibited raw base64 binary payload.`);
-      }
-      if (ContainsProhibitedRawHtmlBlob(value)) {
-        errors.push(`Y.Map('meta') entry "${key}" contains a prohibited raw HTML/SVG source blob.`);
-      }
-      scanDecodedJsonValue(value, `meta.${key}`, false, errors, isServerVersionVectorEntry);
+      scanYMapStringEntry(
+        value,
+        `Y.Map('meta') entry "${key}"`,
+        `meta.${key}`,
+        {
+          RequireValidJson: false,
+          ForcePlainString: isServerVersionVectorEntry,
+          SkipRawBase64RunCheck: isServerVersionVectorEntry,
+        },
+        errors,
+      );
     }
   });
 }
@@ -1019,15 +1069,7 @@ function scanNarrationYTextEntry(key: string, value: Y.Text, errors: string[]): 
       return;
     }
   }
-  const text = value.toString();
-  if (ContainsProhibitedMediaDataUri(text)) {
-    errors.push(`Narration line "${key}" contains a prohibited inline base64 media data URI.`);
-  } else if (ContainsProhibitedRawBase64Blob(text)) {
-    errors.push(`Narration line "${key}" contains a prohibited raw base64 binary payload.`);
-  }
-  if (ContainsProhibitedRawHtmlBlob(text)) {
-    errors.push(`Narration line "${key}" contains a prohibited raw HTML/SVG source blob.`);
-  }
+  scanRawStringProhibitedContent(value.toString(), `Narration line "${key}"`, errors);
 }
 
 /**
@@ -1037,15 +1079,13 @@ function scanNarrationYTextEntry(key: string, value: Y.Text, errors: string[]): 
  */
 export function ValidateMediaSuggestionEntry(suggestionId: string, rawJson: string): string[] {
   const errors: string[] = [];
-  if (ContainsProhibitedMediaDataUri(rawJson)) {
-    errors.push(`Y.Map('suggestions') entry "${suggestionId}" contains a prohibited inline base64 media data URI.`);
-  } else if (ContainsProhibitedRawBase64Blob(rawJson)) {
-    errors.push(`Y.Map('suggestions') entry "${suggestionId}" contains a prohibited raw base64 binary payload.`);
-  }
-  if (ContainsProhibitedRawHtmlBlob(rawJson)) {
-    errors.push(`Y.Map('suggestions') entry "${suggestionId}" contains a prohibited raw HTML/SVG source blob.`);
-  }
-  scanDecodedJsonValue(rawJson, `suggestions.${suggestionId}`, true, errors);
+  scanYMapStringEntry(
+    rawJson,
+    `Y.Map('suggestions') entry "${suggestionId}"`,
+    `suggestions.${suggestionId}`,
+    { RequireValidJson: true },
+    errors,
+  );
   return errors;
 }
 
@@ -1084,20 +1124,22 @@ function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
 
   for (const mapName of MEDIA_STRING_MAP_NAMES) {
     const yMap = doc.getMap<unknown>(mapName);
+    const isMediaMetaMap = mapName === MEDIA_YJS_MAP_NAMES.MediaMeta;
     yMap.forEach((value, key) => {
       if (typeof value !== 'string') {
         errors.push(`Y.Map('${mapName}') entry "${key}" must be a UTF-8 string (binary or non-string values are forbidden).`);
         return;
       }
-      if (ContainsProhibitedMediaDataUri(value)) {
-        errors.push(`Y.Map('${mapName}') entry "${key}" contains a prohibited inline base64 media data URI.`);
-      } else if (ContainsProhibitedRawBase64Blob(value)) {
-        errors.push(`Y.Map('${mapName}') entry "${key}" contains a prohibited raw base64 binary payload.`);
-      }
-      if (ContainsProhibitedRawHtmlBlob(value)) {
-        errors.push(`Y.Map('${mapName}') entry "${key}" contains a prohibited raw HTML/SVG source blob.`);
-      }
-      scanDecodedJsonValue(value, `${mapName}.${key}`, false, errors);
+      scanYMapStringEntry(
+        value,
+        `Y.Map('${mapName}') entry "${key}"`,
+        `${mapName}.${key}`,
+        {
+          RequireValidJson: false,
+          ForcePlainString: isMediaMetaMap && MEDIA_META_SCALAR_KEYS.has(key),
+        },
+        errors,
+      );
     });
   }
 

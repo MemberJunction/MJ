@@ -1366,6 +1366,28 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
 
         const probeDoc = new Y.Doc();
         try {
+            if (liveRoom && liveRoom.IsMedia !== true) {
+                // Active non-Media room (e.g. legacy VideoGenerationSpec 1.0 text room): never charge
+                // legacy text bytes against the Media Yjs budget, while still checking HTML/base64/WordTimings
+                // content rules and enforcing the 512 KiB cap on the suggestions themselves.
+                if (options?.replace !== true) {
+                    const liveSuggestions = liveRoom.Doc.getMap<unknown>('suggestions');
+                    const probeSuggestions = probeDoc.getMap<string>('suggestions');
+                    liveSuggestions.forEach((val, key) => {
+                        if (typeof val === 'string') {
+                            probeSuggestions.set(key, val);
+                        }
+                    });
+                }
+                const filtered = FilterMediaSuggestionsForYDoc(probeDoc, entries, {
+                    Replace: options?.replace === true
+                });
+                return {
+                    AcceptedSuggestions: mapAccepted(filtered.AcceptedEntries),
+                    RejectedSuggestions: filtered.RejectedSuggestions
+                };
+            }
+
             const fallbackContent = options?.fallbackContent ?? '';
             if (fallbackContent && ParseMediaProjectContent(fallbackContent) !== null) {
                 const writeRes = WriteMediaProjectToYDocDetailed(probeDoc, fallbackContent, { Transact: false });
@@ -1379,6 +1401,16 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         }))
                     };
                 }
+                const filtered = FilterMediaSuggestionsForYDoc(probeDoc, entries, { Replace: true });
+                return {
+                    AcceptedSuggestions: mapAccepted(filtered.AcceptedEntries),
+                    RejectedSuggestions: filtered.RejectedSuggestions
+                };
+            }
+            if (fallbackContent && isLegacyVideoGenerationSpecJson(fallbackContent)) {
+                // Cold legacy VideoGenerationSpec 1.0 artifact: legacy text rooms are not subject to the
+                // Media Yjs cap, so do not charge legacy text bytes against the suggestion budget; still
+                // enforce HTML/base64/WordTimings checks and the 512 KiB cap on the suggestions themselves.
                 const filtered = FilterMediaSuggestionsForYDoc(probeDoc, entries, { Replace: true });
                 return {
                     AcceptedSuggestions: mapAccepted(filtered.AcceptedEntries),

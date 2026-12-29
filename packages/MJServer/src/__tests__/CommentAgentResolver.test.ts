@@ -57,8 +57,12 @@ import {
 } from '@memberjunction/ai-agents';
 import {
     CreateAudioMediaProjectSpec,
+    CreateImageMediaProjectSpec,
+    CreateVideoMediaProjectSpec,
     GenerateOrderKeySequence,
-    MEDIA_YJS_MAX_BYTES
+    MEDIA_YJS_MAX_BYTES,
+    NormalizeMediaSuggestion,
+    type ArtifactSuggestionRecord
 } from '@memberjunction/artifacts-core';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { EntityInfo, RunView, UserInfo, type IMetadataProvider } from '@memberjunction/core';
@@ -782,8 +786,17 @@ describe('DocumentCollaborationResolver A19 & structured suggestions', () => {
         );
         expect(svgRes.Success).toBe(false);
         expect(svgRes.ErrorMessage).toMatch(/Media suggestion rejected/i);
+        expect(svgRes.ReplyBody).toBe('Added SVG diagram badge.');
         expect(svgSavedVersions).toHaveLength(0);
         expect(svgMutationEvents).toHaveLength(0);
+        // F-1: Agent reply is still persisted even when only the suggestion is rejected
+        expect(svgSavedDetails).toHaveLength(1);
+        expect(svgSavedDetails[0]).toMatchObject({
+            ConversationID: CONVERSATION_ID,
+            Role: 'AI',
+            Message: 'Added SVG diagram badge.',
+            MarkedServerAuthored: true
+        });
 
         // 2. Over-512-KiB suggestion (existing 51 x 10 KB + new 10 KB replacement) must be rejected BEFORE saving Configuration
         const existingFiftyOne = Array.from({ length: 51 }, (_, idx) => ({
@@ -848,8 +861,17 @@ describe('DocumentCollaborationResolver A19 & structured suggestions', () => {
         );
         expect(capRes.Success).toBe(false);
         expect(capRes.ErrorMessage).toMatch(/Media suggestion rejected/i);
+        expect(capRes.ReplyBody).toBe('Expanded Q3 mobility analysis.');
         expect(capSavedVersions).toHaveLength(0);
         expect(capMutationEvents).toHaveLength(0);
+        // F-1: Agent reply is still persisted even when only the suggestion is rejected
+        expect(capSavedDetails).toHaveLength(1);
+        expect(capSavedDetails[0]).toMatchObject({
+            ConversationID: CONVERSATION_ID,
+            Role: 'AI',
+            Message: 'Expanded Q3 mobility analysis.',
+            MarkedServerAuthored: true
+        });
 
         // 3. Valid Media suggestion alongside a pre-existing poisoned WordTimings entry strips ONLY the WordTimings entry and saves the clean suggestion
         const validSavedDetails: SavedDetailRecord[] = [];
@@ -912,12 +934,445 @@ describe('DocumentCollaborationResolver A19 & structured suggestions', () => {
         expect(validRes.Success).toBe(true);
         expect(validSavedVersions).toHaveLength(1);
         const savedCfg = JSON.parse(validSavedVersions[0].Configuration ?? '{}') as {
-            suggestions?: Array<Record<string, unknown>>;
+            suggestions?: Array<ArtifactSuggestionRecord>;
         };
         expect(savedCfg.suggestions).toHaveLength(1);
-        expect(savedCfg.suggestions?.[0]?.['SuggestionID']).not.toBe('sug-poison-wt');
-        expect(savedCfg.suggestions?.[0]?.['ProposedReplacement']).toBe('Welcome to the Q3 ICF regional mobility briefing.');
+        expect(savedCfg.suggestions?.[0]?.SuggestionID).not.toBe('sug-poison-wt');
+        expect(savedCfg.suggestions?.[0]?.Domain).toBe('media');
+        expect(savedCfg.suggestions?.[0]?.ProposedReplacement).toBe('Welcome to the Q3 ICF regional mobility briefing.');
+        const normalizedValid = NormalizeMediaSuggestion(savedCfg.suggestions![0]);
+        expect(normalizedValid).not.toBeNull();
+        expect(normalizedValid).toMatchObject({
+            TargetKind: 'narration-line',
+            MediaKind: 'audio',
+            BeatID: 'beat-1',
+            LineID: 'line-1',
+            ProposedValue: 'Welcome to the Q3 ICF regional mobility briefing.',
+            IsAgent: true
+        });
         expect(Buffer.byteLength(validSavedVersions[0].Configuration ?? '', 'utf8')).toBeLessThan(MEDIA_YJS_MAX_BYTES);
         expect(validMutationEvents).toHaveLength(1);
+    });
+
+    it('accepts a small valid suggestion and saves both suggestion and reply on a legacy Video Production 1.0 artifact over 512 KiB (F-1)', async () => {
+        const legacyVideoOver512KiB = JSON.stringify({
+            SpecVersion: '1.0',
+            Status: 'Delivered',
+            Archetype: { Name: 'KPI Briefing' },
+            Film: {
+                OneSentence: 'ICF Q3 corridor briefing highlights regional bus rapid transit gains.',
+                Audience: 'ICF Directors',
+                Purpose: 'Executive quarterly review',
+                DurationSeconds: 45,
+                Formats: ['16:9'],
+                Language: 'en-US'
+            },
+            Assets: { Approved: [], Required: [], GenerationRequests: [], NeverInvent: [] },
+            Style: { Palette: { Primary: '#1e3a8a', Accent: '#0f766e', Background: '#ffffff', Text: '#111827' } },
+            Beats: [
+                {
+                    BeatID: 'beat-1',
+                    Label: 'Opening',
+                    StartSec: 0,
+                    EndSec: 12,
+                    Purpose: 'Set Q3 ridership headline'
+                }
+            ],
+            DataBindings: [],
+            Audio: {
+                CaptionsMode: 'Sidecar',
+                NarrationLines: [
+                    { LineID: 'line-1', BeatID: 'beat-1', Text: 'ICF regional transit ridership grew 18 percent.' }
+                ]
+            },
+            Render: { Renderer: 'HyperFrames', Fps: 30, Seed: 1, Quality: 'Standard' },
+            Interaction: { Mode: 'HumanReview', MaxRepairRounds: 2 },
+            Deliverables: { Formats: ['16:9'], Poster: true, ContactSheets: true, SourceBundle: false, Captions: true },
+            Review: { Gates: [], Rounds: [] },
+            // Legacy Video Studio 1.0 inline base64 MP4 fallback payload (>512 KiB)
+            OutputManifest: {
+                Videos: {
+                    '16:9': {
+                        Format: '16:9',
+                        InlineBase64: 'A'.repeat(620_000)
+                    }
+                }
+            }
+        });
+        expect(Buffer.byteLength(legacyVideoOver512KiB, 'utf8')).toBeGreaterThan(MEDIA_YJS_MAX_BYTES);
+
+        const resolver = new DocumentCollaborationResolver();
+        const user = makeUser({ Name: 'Claire Dubois', Email: 'claire.dubois@icf.example' });
+        const savedDetails: SavedDetailRecord[] = [];
+        const savedVersions: Array<{ ID: string; Configuration: string | null }> = [];
+        const mutationEvents: ArtifactLiveMutationEvent[] = [];
+
+        SetArtifactLiveMutationHook((evt) => {
+            mutationEvents.push(evt);
+        });
+        SetArtifactLiveContentReaderHook(async () => ({
+            Content: legacyVideoOver512KiB,
+            VersionNumber: 2,
+            VersionID: VERSION_ID
+        }));
+        vi.spyOn(ArtifactCollaborationServer.Instance, 'GetRoomContent').mockResolvedValue(legacyVideoOver512KiB);
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValue({
+            success: true,
+            payload: {
+                reply: 'Tightened the opening ridership stat for executive clarity.',
+                replacement: 'ICF regional transit ridership rose 18 percent across 14 corridors.'
+            },
+            agentRun: { ID: 'run-legacy-video-suggest', Status: 'Completed' }
+        } as never);
+
+        const provider = createMockProvider({
+            entities: [makeArtifactEntityInfo()],
+            artifacts: [{ ID: ARTIFACT_ID, Name: 'ICF Legacy Q3 Video', Type: 'Video Production' }],
+            conversations: [
+                {
+                    ID: CONVERSATION_ID,
+                    LinkedEntityID: ARTIFACT_ENTITY_ID,
+                    LinkedRecordID: ARTIFACT_ID,
+                    AnchorType: 'TimelineRange',
+                    AnchorMetadata: JSON.stringify({
+                        AnchorType: 'TimelineRange',
+                        BeatID: 'beat-1',
+                        LineID: 'line-1',
+                        StartOffsetTicks: 0,
+                        EndOffsetTicks: 4_500,
+                        QuotedText: 'ICF regional transit ridership grew 18 percent.'
+                    })
+                }
+            ],
+            versions: [{ ID: VERSION_ID, VersionNumber: 2, Content: legacyVideoOver512KiB, Configuration: null }],
+            savedDetails,
+            savedVersions
+        });
+
+        const res = await resolver.ExecuteAnchoredCommentAgentMention(
+            ARTIFACT_ID,
+            'EditorAgent',
+            'suggest',
+            '@EditorAgent tighten ridership line',
+            'ICF regional transit ridership grew 18 percent.',
+            makeContext(user, provider),
+            CONVERSATION_ID
+        );
+
+        expect(res.Success).toBe(true);
+        expect(res.ReplyBody).toBe('Tightened the opening ridership stat for executive clarity.');
+        expect(savedDetails).toHaveLength(1);
+        expect(savedDetails[0]).toMatchObject({
+            ConversationID: CONVERSATION_ID,
+            Role: 'AI',
+            Message: 'Tightened the opening ridership stat for executive clarity.',
+            MarkedServerAuthored: true
+        });
+        expect(savedVersions).toHaveLength(1);
+        expect(mutationEvents).toHaveLength(1);
+
+        const parsedCfg = JSON.parse(savedVersions[0].Configuration ?? '{}') as {
+            suggestions?: ArtifactSuggestionRecord[];
+        };
+        expect(parsedCfg.suggestions).toHaveLength(1);
+        const normalized = NormalizeMediaSuggestion(parsedCfg.suggestions![0]);
+        expect(normalized).not.toBeNull();
+        expect(normalized).toMatchObject({
+            TargetKind: 'narration-line',
+            MediaKind: 'video',
+            BeatID: 'beat-1',
+            LineID: 'line-1',
+            StartOffsetTicks: 0,
+            EndOffsetTicks: 4_500,
+            ProposedValue: 'ICF regional transit ridership rose 18 percent across 14 corridors.',
+            IsAgent: true
+        });
+
+        // HTML/SVG suggestion on the same >512 KiB legacy Video artifact is still rejected, while reply is persisted
+        const svgDetails: SavedDetailRecord[] = [];
+        const svgVersions: Array<{ ID: string; Configuration: string | null }> = [];
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValueOnce({
+            success: true,
+            payload: {
+                reply: 'Avoid inline SVG in legacy narration suggestions.',
+                replacement: '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'
+            },
+            agentRun: { ID: 'run-legacy-video-svg', Status: 'Completed' }
+        } as never);
+        const svgProvider = createMockProvider({
+            entities: [makeArtifactEntityInfo()],
+            artifacts: [{ ID: ARTIFACT_ID, Name: 'ICF Legacy Q3 Video', Type: 'Video Production' }],
+            conversations: [
+                {
+                    ID: CONVERSATION_ID,
+                    LinkedEntityID: ARTIFACT_ENTITY_ID,
+                    LinkedRecordID: ARTIFACT_ID,
+                    AnchorType: 'TimelineRange',
+                    AnchorMetadata: JSON.stringify({
+                        BeatID: 'beat-1',
+                        LineID: 'line-1',
+                        StartOffsetTicks: 0,
+                        EndOffsetTicks: 4_500
+                    })
+                }
+            ],
+            versions: [{ ID: VERSION_ID, VersionNumber: 2, Content: legacyVideoOver512KiB, Configuration: null }],
+            savedDetails: svgDetails,
+            savedVersions: svgVersions
+        });
+        const svgRes = await resolver.ExecuteAnchoredCommentAgentMention(
+            ARTIFACT_ID,
+            'EditorAgent',
+            'suggest',
+            '@EditorAgent add graphic',
+            'ICF regional transit ridership grew 18 percent.',
+            makeContext(user, svgProvider),
+            CONVERSATION_ID
+        );
+        expect(svgRes.Success).toBe(false);
+        expect(svgRes.ErrorMessage).toMatch(/Media suggestion rejected/i);
+        expect(svgVersions).toHaveLength(0);
+        expect(svgDetails).toHaveLength(1);
+        expect(svgDetails[0].Message).toBe('Avoid inline SVG in legacy narration suggestions.');
+    });
+
+    it('persists Domain "media" with Media anchor fields that round-trip cleanly through NormalizeMediaSuggestion for beat-slot, narration-line, and image-prompt (F-2)', async () => {
+        const resolver = new DocumentCollaborationResolver();
+        const user = makeUser({ Name: 'Claire Dubois', Email: 'claire.dubois@icf.example' });
+        const [orderKey] = GenerateOrderKeySequence(1);
+
+        const videoSpec = CreateVideoMediaProjectSpec(
+            'icf-video-f2',
+            'ICF Annual Forum Video',
+            {
+                OneSentence: 'ICF Annual Forum keynote highlights.',
+                Audience: 'ICF Members',
+                Purpose: 'Member briefing',
+                DurationSeconds: 30,
+                Formats: ['16:9'],
+                Language: 'en-US'
+            },
+            { CreatedAt: '2026-10-10T09:00:00.000Z' }
+        );
+        videoSpec.Video.BeatsById['beat-2'] = { BeatID: 'beat-2', OrderKey: orderKey, Label: 'KPI Reveal', DurationTicks: 8_000 };
+        videoSpec.Video.NarrationLinesById['line-2'] = 'Regional bus corridors expanded.';
+        videoSpec.Video.LineMetaById['line-2'] = { LineID: 'line-2', BeatID: 'beat-2', OrderKey: orderKey, DurationTicks: 7_000 };
+        const videoJson = JSON.stringify(videoSpec);
+
+        const imageSpec = CreateImageMediaProjectSpec(
+            'icf-image-f2',
+            'ICF Civic Plaza Hero',
+            {
+                Objective: 'Cover visual for ICF Mobility Report',
+                Audience: 'ICF Board',
+                Subject: 'Sunlit pedestrian transit plaza with electric tram',
+                StylePreset: 'editorial',
+                AspectRatio: '16:9',
+                OutputFormat: 'webp'
+            },
+            { CreatedAt: '2026-10-10T09:00:00.000Z' }
+        );
+        imageSpec.Image.IterationsById['iter-1'] = {
+            IterationID: 'iter-1',
+            OrderKey: orderKey,
+            Prompt: 'Sunlit civic transit plaza at golden hour',
+            EditMode: 'generate',
+            CreatedAt: '2026-10-10T09:00:00.000Z'
+        };
+        imageSpec.Image.VariantsById['var-1a'] = {
+            VariantID: 'var-1a',
+            IterationID: 'iter-1',
+            FileID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            Width: 1920,
+            Height: 1080,
+            Format: 'webp',
+            IsSelected: true,
+            IsPublished: false
+        };
+        const imageJson = JSON.stringify(imageSpec);
+
+        // 1. Video beat-slot suggestion
+        const slotVersions: Array<{ ID: string; Configuration: string | null }> = [];
+        SetArtifactLiveContentReaderHook(async () => ({ Content: videoJson, VersionNumber: 1, VersionID: VERSION_ID }));
+        vi.spyOn(ArtifactCollaborationServer.Instance, 'GetRoomContent').mockResolvedValue(videoJson);
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValueOnce({
+            success: true,
+            payload: {
+                reply: 'Cite exact ICF ridership metric in beat headline slot.',
+                replacement: 'ICF Q3 Civic Transit Ridership +18%'
+            },
+            agentRun: { ID: 'run-f2-slot', Status: 'Completed' }
+        } as never);
+        const slotProvider = createMockProvider({
+            entities: [makeArtifactEntityInfo()],
+            artifacts: [{ ID: ARTIFACT_ID, Name: 'ICF Annual Forum Video', Type: 'Video Production' }],
+            conversations: [
+                {
+                    ID: CONVERSATION_ID,
+                    LinkedEntityID: ARTIFACT_ENTITY_ID,
+                    LinkedRecordID: ARTIFACT_ID,
+                    AnchorType: 'TimelineRange',
+                    AnchorMetadata: JSON.stringify({
+                        BeatID: 'beat-2',
+                        SlotKey: 'headline',
+                        StartOffsetTicks: 500,
+                        EndOffsetTicks: 3_500,
+                        QuotedText: 'Q3 Growth'
+                    })
+                }
+            ],
+            versions: [{ ID: VERSION_ID, VersionNumber: 1, Content: videoJson, Configuration: null }],
+            savedDetails: [],
+            savedVersions: slotVersions
+        });
+        const slotRes = await resolver.ExecuteAnchoredCommentAgentMention(
+            ARTIFACT_ID,
+            'EditorAgent',
+            'suggest',
+            '@EditorAgent sharpen headline slot',
+            'Q3 Growth',
+            makeContext(user, slotProvider),
+            CONVERSATION_ID
+        );
+        expect(slotRes.Success).toBe(true);
+        const slotPersisted = (JSON.parse(slotVersions[0].Configuration ?? '{}') as { suggestions: ArtifactSuggestionRecord[] })
+            .suggestions[0];
+        expect(slotPersisted.Domain).toBe('media');
+        const slotNormalized = NormalizeMediaSuggestion(slotPersisted);
+        expect(slotNormalized).not.toBeNull();
+        expect(slotNormalized).toMatchObject({
+            TargetKind: 'beat-slot',
+            MediaKind: 'video',
+            BeatID: 'beat-2',
+            SlotKey: 'headline',
+            StartOffsetTicks: 500,
+            EndOffsetTicks: 3_500,
+            OriginalValue: 'Q3 Growth',
+            ProposedValue: 'ICF Q3 Civic Transit Ridership +18%',
+            IsAgent: true
+        });
+
+        // 2. Video/Audio narration-line suggestion with explicit LineID and time range
+        const lineVersions: Array<{ ID: string; Configuration: string | null }> = [];
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValueOnce({
+            success: true,
+            payload: {
+                reply: 'Clarify corridor scope in voiceover.',
+                replacement: 'Regional bus corridors expanded across 14 partner municipalities.'
+            },
+            agentRun: { ID: 'run-f2-line', Status: 'Completed' }
+        } as never);
+        const lineProvider = createMockProvider({
+            entities: [makeArtifactEntityInfo()],
+            artifacts: [{ ID: ARTIFACT_ID, Name: 'ICF Annual Forum Video', Type: 'Video Production' }],
+            conversations: [
+                {
+                    ID: CONVERSATION_ID,
+                    LinkedEntityID: ARTIFACT_ENTITY_ID,
+                    LinkedRecordID: ARTIFACT_ID,
+                    AnchorType: 'TimelineRange',
+                    AnchorMetadata: JSON.stringify({
+                        AnchorType: 'TimelineRange',
+                        BeatID: 'beat-2',
+                        LineID: 'line-2',
+                        StartOffsetTicks: 1_000,
+                        EndOffsetTicks: 5_000
+                    })
+                }
+            ],
+            versions: [{ ID: VERSION_ID, VersionNumber: 1, Content: videoJson, Configuration: null }],
+            savedDetails: [],
+            savedVersions: lineVersions
+        });
+        const lineRes = await resolver.ExecuteAnchoredCommentAgentMention(
+            ARTIFACT_ID,
+            'EditorAgent',
+            'suggest',
+            '@EditorAgent tighten narration line',
+            'Regional bus corridors expanded.',
+            makeContext(user, lineProvider),
+            CONVERSATION_ID
+        );
+        expect(lineRes.Success).toBe(true);
+        const linePersisted = (JSON.parse(lineVersions[0].Configuration ?? '{}') as { suggestions: ArtifactSuggestionRecord[] })
+            .suggestions[0];
+        expect(linePersisted.Domain).toBe('media');
+        const lineNormalized = NormalizeMediaSuggestion(linePersisted);
+        expect(lineNormalized).not.toBeNull();
+        expect(lineNormalized).toMatchObject({
+            TargetKind: 'narration-line',
+            MediaKind: 'video',
+            BeatID: 'beat-2',
+            LineID: 'line-2',
+            StartOffsetTicks: 1_000,
+            EndOffsetTicks: 5_000,
+            ProposedValue: 'Regional bus corridors expanded across 14 partner municipalities.',
+            IsAgent: true
+        });
+
+        // 3. Image Production ImageRegion suggestion carrying VariantID, enriched IterationID, and normalized [0..1] box
+        const imgVersions: Array<{ ID: string; Configuration: string | null }> = [];
+        SetArtifactLiveContentReaderHook(async () => ({ Content: imageJson, VersionNumber: 1, VersionID: VERSION_ID }));
+        vi.spyOn(ArtifactCollaborationServer.Instance, 'GetRoomContent').mockResolvedValue(imageJson);
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValueOnce({
+            success: true,
+            payload: {
+                reply: 'Improve WCAG AA contrast in the lower-right logo safe zone.',
+                replacement: 'Soften lower-right stone floor shadows for ICF logo legibility'
+            },
+            agentRun: { ID: 'run-f2-img', Status: 'Completed' }
+        } as never);
+        const imgProvider = createMockProvider({
+            entities: [makeArtifactEntityInfo()],
+            artifacts: [{ ID: ARTIFACT_ID, Name: 'ICF Civic Plaza Hero', Type: 'Image Production' }],
+            conversations: [
+                {
+                    ID: CONVERSATION_ID,
+                    LinkedEntityID: ARTIFACT_ENTITY_ID,
+                    LinkedRecordID: ARTIFACT_ID,
+                    AnchorType: 'ImageRegion',
+                    AnchorMetadata: JSON.stringify({
+                        AnchorType: 'ImageRegion',
+                        VariantID: 'var-1a',
+                        X: 0.7,
+                        Y: 0.75,
+                        Width: 0.25,
+                        Height: 0.2,
+                        Label: 'Logo safe area'
+                    })
+                }
+            ],
+            versions: [{ ID: VERSION_ID, VersionNumber: 1, Content: imageJson, Configuration: null }],
+            savedDetails: [],
+            savedVersions: imgVersions
+        });
+        const imgRes = await resolver.ExecuteAnchoredCommentAgentMention(
+            ARTIFACT_ID,
+            'EditorAgent',
+            'suggest',
+            '@EditorAgent fix logo contrast',
+            'Sunlit stone floor in lower right',
+            makeContext(user, imgProvider),
+            CONVERSATION_ID
+        );
+        expect(imgRes.Success).toBe(true);
+        const imgPersisted = (JSON.parse(imgVersions[0].Configuration ?? '{}') as { suggestions: ArtifactSuggestionRecord[] })
+            .suggestions[0];
+        expect(imgPersisted.Domain).toBe('media');
+        const imgNormalized = NormalizeMediaSuggestion(imgPersisted);
+        expect(imgNormalized).not.toBeNull();
+        expect(imgNormalized).toMatchObject({
+            TargetKind: 'image-prompt',
+            MediaKind: 'image',
+            IterationID: 'iter-1',
+            VariantID: 'var-1a',
+            RegionX: 0.7,
+            RegionY: 0.75,
+            RegionWidth: 0.25,
+            RegionHeight: 0.2,
+            OriginalValue: 'Sunlit stone floor in lower right',
+            ProposedValue: 'Soften lower-right stone floor shadows for ICF logo legibility',
+            IsAgent: true
+        });
     });
 });

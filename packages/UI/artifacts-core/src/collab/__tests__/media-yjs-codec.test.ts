@@ -23,6 +23,7 @@ import {
   UpsertImageVariantInYDoc,
   UpsertMediaBeatInYDoc,
   UpsertMediaNarrationLineMetaInYDoc,
+  ValidateMediaProjectSpec,
   ValidateMediaSuggestionEntry,
   ValidateMediaYDocState,
   WriteMediaProjectToYDoc,
@@ -689,6 +690,94 @@ describe('media-yjs-codec (Pure L0 Yjs CRDT)', () => {
         expect(emptyRes.Validation.Valid).toBe(true);
       } finally {
         emptyDoc.destroy();
+      }
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('agrees with ValidateMediaProjectSpec when benign tag tokens appear in separate fields while rejecting single-field HTML, key-smuggled HTML, and malformed JSON HTML (F-3)', () => {
+    const spec = makeAudioFixture();
+    spec.Audio.BeatsById['beat-1'] = {
+      ...spec.Audio.BeatsById['beat-1'],
+      Notes: 'Use <style> here',
+      Purpose: 'and close </style> there',
+    };
+
+    // Exact F-3 repro: ValidateMediaProjectSpec and Yjs codec must agree on cross-field tag tokens
+    const specValidation = ValidateMediaProjectSpec(spec);
+    expect(specValidation.Valid).toBe(true);
+
+    const doc = new Y.Doc();
+    try {
+      const writeRes = WriteMediaProjectToYDocDetailed(doc, spec);
+      expect(writeRes.Written).toBe(true);
+      expect(writeRes.Errors).toEqual([]);
+      expect(ValidateMediaYDocState(doc).Valid).toBe(true);
+
+      const roundTripped = ReadMediaProjectFromYDoc(doc) as AudioMediaProjectSpec | null;
+      expect(roundTripped?.Audio.BeatsById['beat-1'].Notes).toBe('Use <style> here');
+      expect(roundTripped?.Audio.BeatsById['beat-1'].Purpose).toBe('and close </style> there');
+
+      // Suggestions with benign tag tokens split across OriginalValue / ProposedValue are also accepted
+      const crossFieldSuggestionJson = JSON.stringify({
+        SuggestionID: 'sug-cross-field',
+        OriginalValue: 'Use <style> here',
+        ProposedValue: 'and close </style> there',
+      });
+      expect(ValidateMediaSuggestionEntry('sug-cross-field', crossFieldSuggestionJson)).toEqual([]);
+      const filterRes = FilterMediaSuggestionsForYDoc(
+        doc,
+        [{ SuggestionID: 'sug-cross-field', SerializedJson: crossFieldSuggestionJson }],
+        { Replace: true },
+      );
+      expect(filterRes.AcceptedEntries.map((e) => e.SuggestionID)).toEqual(['sug-cross-field']);
+      expect(filterRes.RejectedSuggestions).toEqual([]);
+
+      // Negative 1: paired <style>...</style> inside a single field still fails BOTH validator and codec
+      const singleFieldHtmlSpec = structuredClone(spec);
+      singleFieldHtmlSpec.Audio.BeatsById['beat-1'].Notes = 'Use <style>body{color:red}</style> here';
+      expect(ValidateMediaProjectSpec(singleFieldHtmlSpec).Valid).toBe(false);
+      const singleFieldDoc = new Y.Doc();
+      try {
+        expect(WriteMediaProjectToYDocDetailed(singleFieldDoc, singleFieldHtmlSpec).Written).toBe(false);
+      } finally {
+        singleFieldDoc.destroy();
+      }
+
+      // Negative 2: HTML smuggled inside a JSON object key fails BOTH validator and suggestion/Yjs scanners
+      const keySmuggledJson = JSON.stringify({
+        SuggestionID: 'sug-key-html',
+        '<script>alert(1)</script>': 'harmless value',
+      });
+      expect(ValidateMediaSuggestionEntry('sug-key-html', keySmuggledJson).length).toBeGreaterThan(0);
+
+      // Negative 3: malformed non-JSON string inserted directly into beatsById or suggestions falls back to raw scan
+      const malformedDoc = new Y.Doc();
+      try {
+        Y.applyUpdate(malformedDoc, Y.encodeStateAsUpdate(doc));
+        malformedDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.BeatsById).set(
+          'beat-corrupt',
+          '{"Notes":"<script>alert(1)</script>',
+        );
+        const malformedCheck = ValidateMediaYDocState(malformedDoc);
+        expect(malformedCheck.Valid).toBe(false);
+        expect(malformedCheck.Errors.some((e) => /HTML\/SVG/i.test(e))).toBe(true);
+      } finally {
+        malformedDoc.destroy();
+      }
+      const malformedSugErrors = ValidateMediaSuggestionEntry('sug-malformed', '{"ProposedValue":"<svg></svg>');
+      expect(malformedSugErrors.length).toBeGreaterThan(0);
+
+      // Negative 4: scalar mediaMeta.Title containing JSON-shaped HTML still fails BOTH validator and codec
+      const jsonTitleSpec = structuredClone(spec);
+      jsonTitleSpec.Title = '{"a":"<style>","b":"</style>"}';
+      expect(ValidateMediaProjectSpec(jsonTitleSpec).Valid).toBe(false);
+      const jsonTitleDoc = new Y.Doc();
+      try {
+        expect(WriteMediaProjectToYDocDetailed(jsonTitleDoc, jsonTitleSpec).Written).toBe(false);
+      } finally {
+        jsonTitleDoc.destroy();
       }
     } finally {
       doc.destroy();
