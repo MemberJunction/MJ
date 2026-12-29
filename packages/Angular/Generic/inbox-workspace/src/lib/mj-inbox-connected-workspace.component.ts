@@ -1781,6 +1781,12 @@ export class MJInboxConnectedWorkspaceComponent
         }
         return ok;
       },
+      OnLoadRelatedContext: (threadID, options) =>
+        getAdapter().GetRelatedContextForThread(threadID, options),
+      OnConfirmRelatedContext: (threadID, request) =>
+        getAdapter().ConfirmRelatedContextForThread(threadID, request),
+      OnDismissRelatedContext: (threadID, request) =>
+        getAdapter().DismissRelatedContextForThread(threadID, request),
       OnAttachToRecord: async (submission) => {
         const res = await getAdapter().AttachToRecord(submission);
         if (res.Success && submission.ThreadID) {

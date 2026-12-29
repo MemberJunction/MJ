@@ -749,6 +749,32 @@ function makeFakeStep(
     return step;
 }
 
+/** Publishes a tour twice with a change in between, on a new database. Returns the IDs of both versions. */
+async function publishTwoVersions(tourId: string): Promise<Array<string | undefined>> {
+    const provider = new InMemoryTourMockProvider();
+    const user = makeUser();
+    const tour = await provider.GetEntityObject<MJTourEntity>('MJ: Tours', user);
+    tour.SetMany(
+        {
+            ID: tourId,
+            TourKey: 'core.welcome',
+            Name: 'Welcome to MJ',
+            Status: 'Active',
+            DefaultGuideMode: 'Visual',
+            AllowAgentActions: false,
+            Priority: 100,
+            RunInAuthenticatedHosts: true,
+        },
+        true,
+    );
+    provider.Tours.push(tour);
+
+    const first = await TourPublisherService.Instance.SnapshotIfChanged(tour, user, provider);
+    tour.Name = 'Welcome to MemberJunction';
+    const second = await TourPublisherService.Instance.SnapshotIfChanged(tour, user, provider);
+    return [first.TourVersionId, second.TourVersionId];
+}
+
 describe('TourPublisherService — canonical hash idempotency & version increment', () => {
     it('CanonicalizeJsonValue produces identical hashes regardless of key ordering', () => {
         const a = CanonicalizeJsonValue({ b: 2, a: { y: true, x: 'hi' } });
@@ -834,6 +860,47 @@ describe('TourPublisherService — canonical hash idempotency & version incremen
         expect(r3.UnchangedSnapshot).toBe(false);
         expect(provider.Versions).toHaveLength(2);
         expect(tour.CurrentVersionID).toBe(r3.TourVersionId);
+    });
+
+    it('gives a version the same ID on every database', async () => {
+        // SQL Server returns IDs in upper case, PostgreSQL in lower case.
+        const onSQLServer = await publishTwoVersions('ABCDEF01-2345-4678-9ABC-DEF012345678');
+        const onPostgreSQL = await publishTwoVersions('abcdef01-2345-4678-9abc-def012345678');
+
+        expect(onSQLServer).toEqual(onPostgreSQL);
+        expect(onSQLServer[0]).not.toBe(onSQLServer[1]);
+    });
+
+    it('gives the same content hash for a component ID in upper case and in lower case', () => {
+        const hashWithComponent = (componentId: string): string =>
+            ComputeCanonicalTourContentHash({
+                TourKey: 'core.welcome',
+                Name: 'Welcome',
+                DefaultGuideMode: 'Visual',
+                AllowAgentActions: false,
+                Steps: [
+                    {
+                        ID: '44444444-4444-4444-8444-444444444444',
+                        StepKey: 'intro',
+                        Sequence: 1,
+                        StepTypeID: '22222222-2222-4222-8222-222222222222',
+                        StepTypeName: 'Component',
+                        StepTypeDriverClass: 'Component',
+                        StepTypeComponentID: componentId,
+                        Title: 'Intro',
+                        Placement: 'Auto',
+                        Mode: 'Guide',
+                        OnMissing: 'Center',
+                        IsOptional: false,
+                    },
+                ],
+                Paths: [],
+            });
+
+        // The hash that published versions have: they come from SQL Server, which returns upper case.
+        const publishedHash = '73a974a9fc14fe8205aa5524cd5d832f29db6833e68ab6aa115c85c81840981c';
+        expect(hashWithComponent('ABCDEF01-2345-4678-9ABC-DEF012345678')).toBe(publishedHash);
+        expect(hashWithComponent('abcdef01-2345-4678-9abc-def012345678')).toBe(publishedHash);
     });
 });
 

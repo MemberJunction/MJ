@@ -8,6 +8,9 @@ import {
   type IMetadataProvider,
 } from '@memberjunction/core';
 import {
+  GraphConfirmRelatedContextOperation,
+  GraphDismissRelatedContextOperation,
+  GraphGetRelatedContextOperation,
   InboxArchiveOrSnoozeOperation,
   InboxAttachToRecordOperation,
   InboxCancelUndoOutboxOperation,
@@ -56,7 +59,13 @@ import {
   ResolvePreviewFieldInputType,
   SelectPreviewCandidateFields,
   type RecordPreviewData,
+  type RelatedContextConfirmRequest,
+  type RelatedContextConfirmResult,
+  type RelatedContextDismissRequest,
+  type RelatedContextDismissResult,
+  type RelatedContextPanelItem,
 } from '@memberjunction/record-preview-core';
+import type { InboxRelatedContextLoadResult } from '@memberjunction/inbox-core/dom';
 import {
   BuildEffectiveInternalDomains,
   CreateFailClosedGovernancePolicy,
@@ -3019,6 +3028,138 @@ export class InboxRemoteDataAdapter {
       { provider: this.provider },
     );
     return Boolean(res.Success && res.Output?.Success);
+  }
+
+  /** Load Stage 1 + Stage 2 Decision Model Related Context for an Inbox thread (`Graph.GetRelatedContext`). */
+  public async GetRelatedContextForThread(
+    threadID: string,
+    options?: { BypassCache?: boolean },
+  ): Promise<InboxRelatedContextLoadResult> {
+    const res = await new GraphGetRelatedContextOperation().Execute(
+      {
+        SourceEntityName: 'MJ: Inbox Threads',
+        SourceRecordID: threadID,
+        ContributorKey: 'Inbox',
+        BypassCache: options?.BypassCache ?? false,
+      },
+      { provider: this.provider },
+    );
+    const out = res.Output;
+    if (!res.Success || !out) {
+      return {
+        Success: false,
+        Items: [],
+        ErrorMessage: res.ErrorMessage || 'Failed to load related context.',
+      };
+    }
+    // Map server DTO items explicitly field-by-field so contract drift is caught at compile time (zero unsafe casts).
+    const mappedItems: RelatedContextPanelItem[] = (out.Items ?? []).map((item) => {
+      const resolvedEntityID =
+        item.TargetKind === 'ExternalStorageFile'
+          ? item.EntityID
+          : item.EntityID?.trim() || this.resolveEntityInfoById(item.EntityID, item.EntityName)?.ID;
+      return {
+        Key: item.Key,
+        EntityName: item.EntityName,
+        RecordID: item.RecordID,
+        EntityID: resolvedEntityID,
+        Title: item.Title,
+        Snippet: item.Snippet ?? '',
+        TargetKind: item.TargetKind,
+        RelationType: item.RelationType,
+        Section: item.Section,
+        EpistemicTier: item.EpistemicTier,
+        Confidence: item.Confidence,
+        Rationale: item.Rationale ?? '',
+        IsConfirmed: item.IsConfirmed,
+        IsPrivate: item.IsPrivate,
+        SourceLanes: Array.isArray(item.SourceLanes) ? [...item.SourceLanes] : [],
+        EntityIcon: item.EntityIcon ?? null,
+        EntityDisplayName: item.EntityDisplayName,
+        GraphID: item.GraphID ?? null,
+        GraphName: item.GraphName ?? null,
+        StorageAccountID: item.StorageAccountID ?? null,
+        StorageObjectID: item.StorageObjectID ?? null,
+        StoragePath: item.StoragePath ?? null,
+        StorageContentType: item.StorageContentType ?? null,
+        EdgeID: item.EdgeID ?? null,
+        EdgeTypeName: item.EdgeTypeName ?? null,
+        Weight: item.Weight ?? null,
+        ContributorKey: item.ContributorKey ?? null,
+      };
+    });
+    return {
+      Success: out.Success,
+      Items: mappedItems,
+      ClassifierModelUsed: out.ClassifierModelUsed,
+      FilteredNoiseCount: out.FilteredNoiseCount,
+      ErrorMessage: out.ErrorMessage,
+    };
+  }
+
+  /** Promote a Related Context item to a locked directed Approved edge (`Graph.ConfirmRelatedContext`). */
+  public async ConfirmRelatedContextForThread(
+    threadID: string,
+    request: RelatedContextConfirmRequest,
+  ): Promise<RelatedContextConfirmResult> {
+    const { Item, EdgeTypeName } = request;
+    const res = await new GraphConfirmRelatedContextOperation().Execute(
+      {
+        SourceEntityName: 'MJ: Inbox Threads',
+        SourceRecordID: threadID,
+        TargetEntityName: Item.EntityName,
+        TargetRecordID: Item.RecordID,
+        TargetKind: Item.TargetKind,
+        EdgeTypeName,
+        Title: Item.Title,
+        Rationale: Item.Rationale,
+        Confidence: Item.Confidence,
+        StorageAccountID: Item.StorageAccountID ?? undefined,
+        StorageObjectID: Item.StorageObjectID ?? undefined,
+        StoragePath: Item.StoragePath ?? undefined,
+        StorageContentType: Item.StorageContentType ?? undefined,
+        ContributorKey: Item.ContributorKey ?? 'Inbox',
+        SourceLanes: [...Item.SourceLanes],
+      },
+      { provider: this.provider },
+    );
+    const out = res.Output;
+    return {
+      Success: Boolean(res.Success && out?.Success),
+      EdgeID: out?.EdgeID ?? null,
+      EdgeTypeName: out?.EdgeTypeName ?? EdgeTypeName,
+      Weight: out?.Weight ?? 1.0,
+      ErrorMessage: out?.ErrorMessage ?? res.ErrorMessage,
+    };
+  }
+
+  /** Persist a Status = 'Rejected', Weight = 0.0 dismissal edge (`Graph.DismissRelatedContext`). */
+  public async DismissRelatedContextForThread(
+    threadID: string,
+    request: RelatedContextDismissRequest,
+  ): Promise<RelatedContextDismissResult> {
+    const { Item, Reason } = request;
+    const res = await new GraphDismissRelatedContextOperation().Execute(
+      {
+        SourceEntityName: 'MJ: Inbox Threads',
+        SourceRecordID: threadID,
+        TargetEntityName: Item.EntityName,
+        TargetRecordID: Item.RecordID,
+        TargetKind: Item.TargetKind,
+        Title: Item.Title,
+        Reason,
+        StorageAccountID: Item.StorageAccountID ?? undefined,
+        StorageObjectID: Item.StorageObjectID ?? undefined,
+        StoragePath: Item.StoragePath ?? undefined,
+        ContributorKey: Item.ContributorKey ?? 'Inbox',
+      },
+      { provider: this.provider },
+    );
+    const out = res.Output;
+    return {
+      Success: Boolean(res.Success && out?.Success),
+      ErrorMessage: out?.ErrorMessage ?? res.ErrorMessage,
+    };
   }
 
   /** Attach thread/message as Private Link or redacted Shared Snapshot. */
