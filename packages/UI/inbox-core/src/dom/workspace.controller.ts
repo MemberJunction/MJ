@@ -11,8 +11,12 @@
  * - Dedicated load-error UI with Retry distinct from 0-accounts onboarding CTA
  */
 
+import { IsChatStreamThread } from '../engines/chat-stream.engine.js';
 import {
   CreateThreadReplyDraft,
+  IsChatChannelThread,
+  IsUuidIdentifier,
+  NormalizeRecipientClassification,
   type InboxComposerDraftState,
 } from '../engines/compose-reply.engine.js';
 import { ResolveInboxKeyboardCommand } from '../engines/keyboard-shortcuts.engine.js';
@@ -333,6 +337,10 @@ export class MJInboxWorkspaceController {
     { Ticket: InboxOutboxTicketModel; Attempts: number }
   >();
   private readonly notifiedOutboxFailureIds = new Set<string>();
+  private readonly readActionSeqByThread = new Map<string, number>();
+  private readonly inFlightAutoReadThreads = new Set<string>();
+  /** Keeps a thread that was just auto-marked read pinned in the UnreadOnly stream until the user navigates away. */
+  private pinnedReadThreadIDInUnreadView: string | null = null;
   private readonly cancellingOutboxIds = new Set<string>();
   private revocationEpoch = 0;
   private readonly pendingUndoDraftsByMessageId = new Map<string, InboxComposerDraftState>();
@@ -469,6 +477,7 @@ export class MJInboxWorkspaceController {
   public UpdateCurrentUserAddress(address: string | null): void {
     this.currentUserAddress = address;
     this.composerCtrl?.Update({ CurrentUserAddress: address });
+    this.threadDetailCtrl?.Update({ CurrentUserAddress: address });
   }
 
   /** Apply persisted or updated multi-pane layout dimensions & collapsed states without firing `OnLayoutChange`. */
@@ -656,6 +665,9 @@ export class MJInboxWorkspaceController {
     this.outboxSettlementTimers.clear();
     this.pendingOutboxSettlements.clear();
     this.notifiedOutboxFailureIds.clear();
+    this.readActionSeqByThread.clear();
+    this.inFlightAutoReadThreads.clear();
+    this.pinnedReadThreadIDInUnreadView = null;
     this.cancellingOutboxIds.clear();
     this.pendingUndoDraftsByMessageId.clear();
     this.restoredUndoneMessageIds.clear();
@@ -747,8 +759,45 @@ export class MJInboxWorkspaceController {
     return this.data.Threads.filter((t) => !inactiveAccountIds.has(t.AccountID.toLowerCase()));
   }
 
+  /**
+   * Select visible threads for the active stream while keeping a thread that was just
+   * auto-marked read on click/keyboard-open pinned in the `UnreadOnly` list until the user
+   * navigates away, so clicking an unread item never yanks it out from under the reader.
+   */
+  private selectVisibleThreadsForStream(activeAccountThreads: ReadonlyArray<InboxThreadModel>): InboxThreadModel[] {
+    const visible = SelectVisibleThreads(activeAccountThreads, this.streamState);
+    if (!this.streamState.UnreadOnly || !this.pinnedReadThreadIDInUnreadView) {
+      return visible;
+    }
+    const pinnedId = this.pinnedReadThreadIDInUnreadView;
+    if (visible.some((t) => InboxIdsEqual(t.ID, pinnedId))) {
+      return visible;
+    }
+    const withoutUnread = SelectVisibleThreads(activeAccountThreads, {
+      ...this.streamState,
+      UnreadOnly: false,
+    });
+    const pinnedThread = withoutUnread.find((t) => InboxIdsEqual(t.ID, pinnedId));
+    if (!pinnedThread) {
+      this.pinnedReadThreadIDInUnreadView = null;
+      return visible;
+    }
+    const pinnedIdx = withoutUnread.findIndex((t) => InboxIdsEqual(t.ID, pinnedId));
+    const merged = [...visible];
+    // Re-insert in its natural stream position so the row never jumps.
+    const insertAt = merged.findIndex(
+      (t) => withoutUnread.findIndex((w) => InboxIdsEqual(w.ID, t.ID)) > pinnedIdx,
+    );
+    if (insertAt === -1) {
+      merged.push(pinnedThread);
+    } else {
+      merged.splice(insertAt, 0, pinnedThread);
+    }
+    return merged;
+  }
+
   private ensureValidSelection(): void {
-    const visible = SelectVisibleThreads(this.getActiveAccountThreads(), this.streamState);
+    const visible = this.selectVisibleThreadsForStream(this.getActiveAccountThreads());
     if (visible.length === 0) {
       this.streamState = { ...this.streamState, SelectedThreadID: null };
       return;
@@ -1024,7 +1073,7 @@ export class MJInboxWorkspaceController {
     this.applyLayoutStyles();
 
     const activeAccountThreads = this.getActiveAccountThreads();
-    const visibleThreads = SelectVisibleThreads(activeAccountThreads, this.streamState);
+    const visibleThreads = this.selectVisibleThreadsForStream(activeAccountThreads);
     const activeChannel = this.streamState.ChannelTypeID
       ? this.data.ChannelTypes.find((c) => InboxIdsEqual(c.ID, this.streamState.ChannelTypeID))
       : null;
@@ -1035,6 +1084,7 @@ export class MJInboxWorkspaceController {
       null;
 
     // Update persistent child controllers WITHOUT destroying them
+    const currentUserAddresses = this.collectCurrentUserAddresses();
     this.threadListCtrl?.Update({
       Threads: visibleThreads,
       TotalCount: this.data.TotalThreadCount,
@@ -1046,17 +1096,21 @@ export class MJInboxWorkspaceController {
         ? FormatFriendlySidebarChannelName(activeChannel, this.data.Accounts)
         : null,
       BusyChatCollapseThreshold: this.streamState.BusyChatCollapseThreshold,
+      CurrentUserAddresses: currentUserAddresses,
       OnBeforeThreadSelect: (args) => this.callbacks.OnBeforeThreadSelect?.(args),
       OnAfterThreadSelect: (args) => {
         this.pendingSelectedThreadID = null;
         if (!InboxIdsEqual(this.streamState.SelectedThreadID, args.ThreadID)) {
           this.isComposerExpanded = false;
+          this.pinnedReadThreadIDInUnreadView = null;
         }
         this.streamState = { ...this.streamState, SelectedThreadID: args.ThreadID };
         this.callbacks.OnAfterThreadSelect?.(args);
+        this.autoMarkThreadReadOnOpen(args.ThreadID);
         this.syncView(true);
       },
       OnToggleUnreadOnly: (next) => {
+        this.pinnedReadThreadIDInUnreadView = null;
         this.streamState = { ...this.streamState, UnreadOnly: next };
         this.ensureValidSelection();
         this.syncView(true);
@@ -1091,8 +1145,14 @@ export class MJInboxWorkspaceController {
         ? this.messageActionOffers
         : [];
 
+    if (this.readerPaneEl) {
+      this.readerPaneEl.dataset['threadMode'] =
+        selectedThread && IsChatStreamThread(selectedThread) ? 'chat' : 'email';
+    }
+
     this.threadDetailCtrl?.Update({
       Thread: selectedThread,
+      CurrentUserAddress: this.currentUserAddress,
       AccountAddress: selectedAccountAddress,
       BusyChatCollapseThreshold: this.streamState.BusyChatCollapseThreshold,
       HiddenUndoneMessageIDs: [...this.restoredUndoneMessageIds],
@@ -1107,6 +1167,10 @@ export class MJInboxWorkspaceController {
       OnExecuteThreadAction: (threadID, action) => this.executeThreadAction(threadID, action),
       OnRetryHydrateThread: this.callbacks.OnRetryHydrateThread,
       OnOpenAttachModal: (thread) => this.attachModalCtrl?.Open(thread),
+      OnReplyToMessage: () => this.composerCtrl?.FocusEditor(),
+      OnQuoteMessage: (message, snippet) =>
+        this.composerCtrl?.InsertQuotedMessage(message.SenderName, snippet),
+      OnNotifyInfo: (msg) => this.pushToast(msg, 'info'),
       HtmlEmailCanvasMode: this.layoutPrefs.HtmlEmailCanvasMode ?? 'match-theme',
       OnGetAttachmentContent: this.callbacks.OnGetAttachmentContent,
       OnPreviewAttachment: (message, attachment) => {
@@ -1214,6 +1278,9 @@ export class MJInboxWorkspaceController {
       OnAfterDraftReply: this.callbacks.OnAfterDraftReply,
       OnDraftReply: this.callbacks.OnDraftReply,
     });
+
+    // Re-anchor chat stream scroll AFTER composer dock has finished sizing so final messages are never cut off.
+    this.threadDetailCtrl?.EnsureChatAnchoredAtBottom();
 
     if (this.rightRailSlotEl) {
       this.populateAgentSlot(doc, this.rightRailSlotEl, 'RightRailSlot');
@@ -1427,6 +1494,9 @@ export class MJInboxWorkspaceController {
           ChannelTypeID: null,
           SelectedThreadID: threadID,
         };
+        if (loaded) {
+          this.autoMarkThreadReadOnOpen(threadID);
+        }
         this.syncView(true);
       },
       OnRecordOpenRequested: this.callbacks.OnRecordOpenRequested,
@@ -2773,6 +2843,11 @@ export class MJInboxWorkspaceController {
       return;
     }
 
+    if (action === 'MarkRead' || action === 'MarkUnread') {
+      const key = threadID.trim().toLowerCase();
+      this.readActionSeqByThread.set(key, (this.readActionSeqByThread.get(key) ?? 0) + 1);
+    }
+
     let ok = false;
     let errorMessage: string | null = null;
     try {
@@ -2795,15 +2870,91 @@ export class MJInboxWorkspaceController {
     }
   }
 
+  /**
+   * Optimistically mark an unread thread read when the user explicitly opens/selects it,
+   * while invoking the host's `OnThreadAction(threadID, 'MarkRead')` so server DB and
+   * underlying channel providers (Outlook, Teams, Gmail, Slack) stay in two-way sync.
+   * Rolls back cleanly if the server request fails and no newer read toggle superseded it.
+   */
+  private autoMarkThreadReadOnOpen(threadID: string): void {
+    const target = this.data.Threads.find((t) => InboxIdsEqual(t.ID, threadID));
+    if (!target || target.IsRead) {
+      return;
+    }
+    const key = threadID.trim().toLowerCase();
+    if (this.inFlightAutoReadThreads.has(key)) {
+      return;
+    }
+
+    const before = new BeforeThreadActionEventArgs(threadID, 'MarkRead');
+    this.callbacks.OnBeforeThreadAction?.(before);
+    if (before.Cancel) {
+      return;
+    }
+
+    const prevIsRead = target.IsRead;
+    const prevUnreadCount = target.UnreadCount;
+    const seq = (this.readActionSeqByThread.get(key) ?? 0) + 1;
+    this.readActionSeqByThread.set(key, seq);
+    this.inFlightAutoReadThreads.add(key);
+
+    // Optimistic local state update; pin thread in UnreadOnly view so UpdateData never jumps away.
+    if (this.streamState.UnreadOnly) {
+      this.pinnedReadThreadIDInUnreadView = threadID;
+    }
+    this.data.Threads = this.data.Threads.map((t) =>
+      InboxIdsEqual(t.ID, threadID) ? { ...t, IsRead: true, UnreadCount: 0 } : t,
+    );
+
+    if (!this.callbacks.OnThreadAction) {
+      this.inFlightAutoReadThreads.delete(key);
+      this.callbacks.OnAfterThreadAction?.(new AfterThreadActionEventArgs(threadID, 'MarkRead', true, null));
+      return;
+    }
+
+    void Promise.resolve()
+      .then(() => this.callbacks.OnThreadAction!(threadID, 'MarkRead'))
+      .then((ok) => {
+        this.callbacks.OnAfterThreadAction?.(
+          new AfterThreadActionEventArgs(threadID, 'MarkRead', Boolean(ok), null),
+        );
+        if (!ok && !this.isDestroyed && this.readActionSeqByThread.get(key) === seq) {
+          this.data.Threads = this.data.Threads.map((t) =>
+            InboxIdsEqual(t.ID, threadID)
+              ? { ...t, IsRead: prevIsRead, UnreadCount: prevUnreadCount }
+              : t,
+          );
+          this.syncView(false);
+        }
+      })
+      .catch((err: unknown) => {
+        const errorMessage = err instanceof Error ? err.message : String(err);
+        this.callbacks.OnAfterThreadAction?.(
+          new AfterThreadActionEventArgs(threadID, 'MarkRead', false, errorMessage),
+        );
+        if (!this.isDestroyed && this.readActionSeqByThread.get(key) === seq) {
+          this.data.Threads = this.data.Threads.map((t) =>
+            InboxIdsEqual(t.ID, threadID)
+              ? { ...t, IsRead: prevIsRead, UnreadCount: prevUnreadCount }
+              : t,
+          );
+          this.syncView(false);
+        }
+      })
+      .finally(() => {
+        this.inFlightAutoReadThreads.delete(key);
+      });
+  }
+
   private applyLocalThreadAction(threadID: string, action: InboxThreadActionKind): void {
     const prevSelected = this.streamState.SelectedThreadID;
     this.data.Threads = this.data.Threads.map((t) => {
       if (!InboxIdsEqual(t.ID, threadID)) return t;
       switch (action) {
         case 'MarkRead':
-          return { ...t, IsRead: true };
+          return { ...t, IsRead: true, UnreadCount: 0 };
         case 'MarkUnread':
-          return { ...t, IsRead: false };
+          return { ...t, IsRead: false, UnreadCount: Math.max(1, t.UnreadCount ?? 0) };
         case 'Archive':
           return { ...t, Status: 'Archived' };
         case 'Reopen':
@@ -3438,10 +3589,30 @@ export class MJInboxWorkspaceController {
     return ok;
   }
 
+  private collectCurrentUserAddresses(): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const push = (raw: string | null | undefined): void => {
+      const cleaned = (raw ?? '').trim().toLowerCase();
+      if (!cleaned || seen.has(cleaned)) return;
+      seen.add(cleaned);
+      out.push(cleaned);
+    };
+    push(this.currentUserAddress);
+    for (const acct of this.data.Accounts) {
+      // Never treat an OrgShared mailbox address as the individual signed-in user's personal address,
+      // so teammate replies sent from a shared inbox aren't misattributed as "You: ".
+      if (acct.AccountScope === 'OrgShared') continue;
+      push(acct.AddressOrHandle);
+    }
+    return out;
+  }
+
   private handleDraftResentInPlace(
     draftMessageID: string,
     result: InboxSendResultModel,
   ): void {
+    const RESENT_SNIPPET_PREVIEW_CHARS = 160; // matches server-side thread snippet preview width
     const msgKey = draftMessageID.toLowerCase();
     const resentAtIso = new Date().toISOString();
     this.restoredUndoneMessageIds.delete(msgKey);
@@ -3458,9 +3629,21 @@ export class MJInboxWorkspaceController {
         SentOrReceivedAt: resentAtIso,
       };
       const remaining = t.Messages.filter((m) => !InboxIdsEqual(m.ID, draftMessageID));
+      const resentSnippet = (updatedTarget.BodyPlainText || '').trim().slice(0, RESENT_SNIPPET_PREVIEW_CHARS);
       return {
         ...t,
-        ...(result.OutboxState === 'Sent' ? { LastActivityAt: resentAtIso } : {}),
+        ...(result.OutboxState === 'Sent'
+          ? {
+              LastActivityAt: resentAtIso,
+              ...(resentSnippet ? { Snippet: resentSnippet } : {}),
+              IsRead: true,
+              UnreadCount: 0,
+              LastMessageDirection: 'Outbound' as const,
+              LastMessageSenderName: updatedTarget.SenderName,
+              LastMessageSenderAddress: updatedTarget.SenderAddress,
+              LastMessageIsCurrentUser: true,
+            }
+          : {}),
         Messages: [...remaining, updatedTarget],
       };
     });
@@ -3558,23 +3741,50 @@ export class MJInboxWorkspaceController {
     message: InboxMessageModel,
     mode: InboxComposerDraftState['Mode'],
   ): InboxComposerDraftState {
-    const to = message.Recipients.filter((r) => (r.Role ?? 'To') === 'To').map((r) => ({ ...r }));
-    const cc = message.Recipients.filter((r) => r.Role === 'CC').map((r) => ({ ...r }));
-    const bcc = message.Recipients.filter((r) => r.Role === 'BCC').map((r) => ({ ...r }));
     const acctAddr =
       this.data.Accounts.find((a) => InboxIdsEqual(a.ID, thread.AccountID))?.AddressOrHandle ?? null;
     const fallbackReply =
       mode === 'compose'
         ? null
         : CreateThreadReplyDraft(thread, mode, this.currentUserAddress, acctAddr);
+    const isChatReply = Boolean(fallbackReply?.IsChatReply && mode !== 'forward');
+    const resolvedAccountAddress = fallbackReply?.AccountAddress ?? acctAddr ?? this.currentUserAddress ?? null;
+    const internalDomains = this.data.Governance.EffectivePolicy.InternalDomains ?? [];
+    const sanitizeParticipant = (r: InboxMessageModel['Recipients'][number]) =>
+      isChatReply && IsUuidIdentifier(r.Address)
+        ? {
+            ...r,
+            ExternalUserID: r.ExternalUserID ?? r.Address,
+            Address: '',
+            IsExternal: Boolean(r.IsExternal),
+          }
+        : { ...r };
+    const to = NormalizeRecipientClassification(
+      message.Recipients.filter((r) => (r.Role ?? 'To') === 'To').map(sanitizeParticipant),
+      internalDomains,
+      resolvedAccountAddress,
+      isChatReply,
+    );
+    const cc = NormalizeRecipientClassification(
+      message.Recipients.filter((r) => r.Role === 'CC').map(sanitizeParticipant),
+      internalDomains,
+      resolvedAccountAddress,
+      isChatReply,
+    );
+    const bcc = NormalizeRecipientClassification(
+      message.Recipients.filter((r) => r.Role === 'BCC').map(sanitizeParticipant),
+      internalDomains,
+      resolvedAccountAddress,
+      isChatReply,
+    );
     const hasExplicitRecipients = to.length + cc.length + bcc.length > 0;
     return {
       Mode: mode,
       AccountID: thread.AccountID,
       ThreadID: mode === 'compose' ? null : thread.ID,
       To: hasExplicitRecipients ? to : (fallbackReply?.To ?? []),
-      CC: hasExplicitRecipients ? cc : (fallbackReply?.CC ?? []),
-      BCC: hasExplicitRecipients ? bcc : [],
+      CC: isChatReply ? [] : hasExplicitRecipients ? cc : (fallbackReply?.CC ?? []),
+      BCC: isChatReply ? [] : hasExplicitRecipients ? bcc : [],
       Subject: message.Subject || fallbackReply?.Subject || thread.Subject,
       BodyPlainText: message.BodyPlainText,
       Attachments: (message.Attachments ?? []).map((a) => ({
@@ -3584,6 +3794,8 @@ export class MJInboxWorkspaceController {
       ExternalAcknowledged: false,
       IsDraftingAI: false,
       ServerAudienceHash: null,
+      IsChatReply: isChatReply,
+      AccountAddress: resolvedAccountAddress,
       SourceDraftMessageID: message.ID,
       SourceDraftAccountID: thread.AccountID,
     };
@@ -3597,23 +3809,42 @@ export class MJInboxWorkspaceController {
         : payload.MessageKind === 'Forward'
           ? 'forward'
           : 'reply';
+    const accountId = thread?.AccountID ?? this.data.Accounts[0]?.ID ?? '';
+    const acctAddr =
+      this.data.Accounts.find((a) => InboxIdsEqual(a.ID, accountId))?.AddressOrHandle ?? null;
+    const isChatReply = Boolean(thread && IsChatChannelThread(thread) && mode !== 'forward');
+    const fallbackChatTo =
+      isChatReply && thread && payload.Recipients.length === 0
+        ? CreateThreadReplyDraft(thread, mode, this.currentUserAddress, acctAddr).To
+        : [];
     return {
       Mode: mode,
-      AccountID: thread?.AccountID ?? this.data.Accounts[0]?.ID ?? '',
+      AccountID: accountId,
       ThreadID: payload.ThreadID,
-      To: payload.Recipients.filter((r) => (r.Role ?? 'To') === 'To').map((r) => ({ ...r })),
-      CC: payload.Recipients.filter((r) => r.Role === 'CC').map((r) => ({ ...r })),
-      BCC: payload.Recipients.filter((r) => r.Role === 'BCC').map((r) => ({ ...r })),
+      To:
+        payload.Recipients.length > 0
+          ? payload.Recipients.filter((r) => (r.Role ?? 'To') === 'To').map((r) => ({ ...r }))
+          : fallbackChatTo,
+      CC: isChatReply
+        ? []
+        : payload.Recipients.filter((r) => r.Role === 'CC').map((r) => ({ ...r })),
+      BCC: isChatReply
+        ? []
+        : payload.Recipients.filter((r) => r.Role === 'BCC').map((r) => ({ ...r })),
       Subject: payload.Subject,
       BodyPlainText: payload.BodyPlainText,
       Attachments: (payload.Attachments ?? []).map((a) => ({ ...a })),
       ExternalAcknowledged: false,
       IsDraftingAI: false,
       ServerAudienceHash: payload.ExpectedAudienceHash ?? null,
+      IsChatReply: isChatReply,
+      AccountAddress: acctAddr ?? this.currentUserAddress ?? null,
     };
   }
 
   private buildComposeDraftFromSubmission(payload: InboxComposeSubmission): InboxComposerDraftState {
+    const acctAddr =
+      this.data.Accounts.find((a) => InboxIdsEqual(a.ID, payload.AccountID))?.AddressOrHandle ?? null;
     return {
       Mode: 'compose',
       AccountID: payload.AccountID,
@@ -3627,6 +3858,7 @@ export class MJInboxWorkspaceController {
       ExternalAcknowledged: false,
       IsDraftingAI: false,
       ServerAudienceHash: payload.ExpectedAudienceHash ?? null,
+      AccountAddress: acctAddr ?? this.currentUserAddress ?? null,
     };
   }
 
@@ -3733,8 +3965,9 @@ export class MJInboxWorkspaceController {
         break;
       case 'NextThread':
       case 'PrevThread': {
+        const navVisible = this.selectVisibleThreadsForStream(this.getActiveAccountThreads());
         const nextId = ResolveAdjacentThreadID(
-          visible,
+          navVisible,
           this.streamState.SelectedThreadID,
           command === 'NextThread' ? 'next' : 'prev',
         );
@@ -3743,8 +3976,10 @@ export class MJInboxWorkspaceController {
           this.callbacks.OnBeforeThreadSelect?.(before);
           if (before.Cancel) break;
           const prev = this.streamState.SelectedThreadID;
+          this.pinnedReadThreadIDInUnreadView = null;
           this.streamState = { ...this.streamState, SelectedThreadID: nextId };
           this.callbacks.OnAfterThreadSelect?.(new AfterThreadSelectEventArgs(nextId, prev));
+          this.autoMarkThreadReadOnOpen(nextId);
           this.syncView(true);
         }
         break;
@@ -3760,12 +3995,21 @@ export class MJInboxWorkspaceController {
         this.composerCtrl?.FocusEditor();
         break;
       case 'ReplyAll':
-        this.composerCtrl?.SetMode('replyAll');
-        this.composerCtrl?.FocusEditor();
+        if (current && IsChatChannelThread(current)) {
+          this.composerCtrl?.SetMode('reply');
+          this.composerCtrl?.FocusEditor();
+        } else {
+          this.composerCtrl?.SetMode('replyAll');
+          this.composerCtrl?.FocusEditor();
+        }
         break;
       case 'Forward':
-        this.composerCtrl?.SetMode('forward');
-        this.composerCtrl?.FocusEditor();
+        if (current && IsChatChannelThread(current)) {
+          this.pushToast('Forwarding is not supported on chat threads.', 'info');
+        } else {
+          this.composerCtrl?.SetMode('forward');
+          this.composerCtrl?.FocusEditor();
+        }
         break;
       case 'AttachToRecord':
         if (current) {

@@ -25,7 +25,7 @@
                   (ContextChanged)="OnContext($event)" (AskAgentManagerRequested)="ToggleManager()"
                   (RecordOpenRequested)="OnOpenInvocationRecord($event)" (RunLiveRequested)="RunPublished($event)"
                   (ConnectAccountRequested)="ConnectAccount($event)" (DraftPublished)="OnPublished($event)"
-                  (CloseRequested)="OnBackToCatalog()" />
+                  (DraftCloned)="OnDraftCloned($event)" (CloseRequested)="OnBackToCatalog()" />
               }
             </as-split-area>
             <as-split-area [size]="AgentManagerOpen ? 32 : 0" [visible]="AgentManagerOpen" [minSize]="22">

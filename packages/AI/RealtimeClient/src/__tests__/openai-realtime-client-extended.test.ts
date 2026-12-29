@@ -192,6 +192,101 @@ describe('OpenAIRealtimeClient (extended)', () => {
             channel.EmitServer({ type: 'response.output_audio_transcript.done', transcript: 'plain reply' });
             expect(transcripts).toEqual([{ Role: 'Assistant', Text: 'plain reply', IsFinal: true, Kind: 'normal' }]);
         });
+
+        it('preserves FIFO narration/normal kinds when SendText cancels an unconfirmed narration create', () => {
+            const { transcripts } = collect(client);
+            client.RequestSpokenUpdate('narration update'); // s0: unconfirmed local narration
+            client.SendText('user typed turn'); // cancels s0, queues s1: local normal
+
+            // s0 response.created arrives first and must be tagged narration
+            channel.EmitServer({ type: 'response.created' });
+            channel.EmitServer({ type: 'response.output_audio_transcript.done', transcript: 'Working on it.' });
+            channel.EmitServer({ type: 'response.done' });
+
+            // s1 response.created arrives second and must be tagged normal
+            channel.EmitServer({ type: 'response.created' });
+            channel.EmitServer({ type: 'response.output_audio_transcript.done', transcript: 'Here is your answer.' });
+            channel.EmitServer({ type: 'response.done' });
+
+            expect(transcripts).toEqual([
+                { Role: 'Assistant', Text: 'Working on it.', IsFinal: true, Kind: 'narration' },
+                { Role: 'Assistant', Text: 'Here is your answer.', IsFinal: true, Kind: 'normal' },
+            ]);
+        });
+
+        it('preserves FIFO normal/narration kinds when RequestSpokenUpdate follows CancelActiveResponse on an unconfirmed normal create', () => {
+            const { transcripts } = collect(client);
+            client.SendText('user typed turn'); // s0: unconfirmed local normal
+            client.CancelActiveResponse();
+            client.RequestSpokenUpdate('narration update'); // s1: unconfirmed local narration
+
+            // s0 response.created arrives first and must stay normal
+            channel.EmitServer({ type: 'response.created' });
+            channel.EmitServer({ type: 'response.output_audio_transcript.done', transcript: 'Normal answer.' });
+            channel.EmitServer({ type: 'response.done' });
+
+            // s1 response.created arrives second and must be narration
+            channel.EmitServer({ type: 'response.created' });
+            channel.EmitServer({ type: 'response.output_audio_transcript.done', transcript: 'Progress note.' });
+            channel.EmitServer({ type: 'response.done' });
+
+            expect(transcripts).toEqual([
+                { Role: 'Assistant', Text: 'Normal answer.', IsFinal: true, Kind: 'normal' },
+                { Role: 'Assistant', Text: 'Progress note.', IsFinal: true, Kind: 'narration' },
+            ]);
+        });
+
+        it('keeps trailing transcript of a confirmed narration tagged narration after SendText cancels it', () => {
+            const { transcripts } = collect(client);
+            client.RequestSpokenUpdate('narration update');
+            channel.EmitServer({ type: 'response.created' }); // narration confirmed active
+            client.SendText('interrupt with typed turn'); // cancels draining narration + sends normal create
+
+            // Trailing transcript of the cancelled narration arrives before its response.done
+            channel.EmitServer({ type: 'response.output_audio_transcript.done', transcript: 'Almost done…' });
+            channel.EmitServer({ type: 'response.done', response: { status: 'cancelled' } });
+
+            // The replacement normal response arrives
+            channel.EmitServer({ type: 'response.created' });
+            channel.EmitServer({ type: 'response.output_audio_transcript.done', transcript: 'Typed reply.' });
+            channel.EmitServer({ type: 'response.done' });
+
+            expect(transcripts).toEqual([
+                { Role: 'Assistant', Text: 'Almost done…', IsFinal: true, Kind: 'narration' },
+                { Role: 'Assistant', Text: 'Typed reply.', IsFinal: true, Kind: 'normal' },
+            ]);
+        });
+
+        it('does not clear busy lock or pending local create on response_cancel_not_active or item-delete errors', () => {
+            const { states } = collect(client);
+            channel.EmitServer({ type: 'response.created' }); // s0: VAD response active
+            client.SendText('follow up'); // sends response.cancel + response.create (s1)
+            states.length = 0;
+
+            // s0 finishes on the wire before response.cancel reaches the server
+            channel.EmitServer({ type: 'response.done' });
+            expect(client.IsBusy).toBe(true);
+
+            // Server reports response_cancel_not_active for the raced cancel, plus an unrelated item-delete error
+            channel.EmitServer({
+                type: 'error',
+                error: { code: 'response_cancel_not_active', message: 'Cancellation failed: no active response found' },
+            });
+            channel.EmitServer({
+                type: 'error',
+                error: { code: 'item_delete_invalid_item_id', message: 'Item not found' },
+            });
+
+            // s1 is still pending on the server: busy lock must remain held and state must not flip to listening
+            expect(client.IsBusy).toBe(true);
+            expect(states).not.toContain('listening');
+
+            // s1 completes normally
+            channel.EmitServer({ type: 'response.created' });
+            channel.EmitServer({ type: 'response.done' });
+            expect(client.IsBusy).toBe(false);
+            expect(states.at(-1)).toBe('listening');
+        });
     });
 
     // ── Send queueing under concurrency ────────────────────────────────────────

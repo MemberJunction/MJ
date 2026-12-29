@@ -6419,4 +6419,751 @@ describe('Connected Inbox layout preferences', () => {
       fixture.destroy();
     }
   });
+
+  it('hydrates latest Teams chatParticipants from newest synced message and sends empty RecipientsJSON with verified ExpectedAudienceHash on Teams reply', async () => {
+    const chTeamsId = '44000000-0000-4000-8000-000000000001';
+    const acctTeamsId = '54000000-0000-4000-8000-000000000001';
+    const thrTeamsId = '74000000-0000-4000-8000-000000000001';
+    const replyCalls: Array<Record<string, unknown>> = [];
+
+    const provider = createMockProvider(async (key, input) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: chTeamsId,
+                  Name: 'TeamsDelegatedChat',
+                  DisplayName: 'Microsoft Teams Chat',
+                  DriverClass: 'TeamsDelegatedChat',
+                  Category: 'Chat',
+                  AuthMode: 'OAuthDelegated',
+                  CapabilitiesJSON: JSON.stringify({ Shape: 'Conversation', SupportsReactions: true }),
+                  Icon: 'fa-brands fa-microsoft',
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: acctTeamsId,
+                  ChannelTypeID: chTeamsId,
+                  ChannelType: 'TeamsDelegatedChat',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'Alex — Teams',
+                  AddressOrHandle: 'alex@bluecypress.io',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                },
+              ]),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: thrTeamsId,
+                  AccountID: acctTeamsId,
+                  ProviderThreadID: 'teams-19:group@thread.v2',
+                  Subject: 'Partner Sync',
+                  Snippet: 'Welcome Vendor Guest!',
+                  Status: 'Open',
+                  IsRead: false,
+                  IsStarred: false,
+                  NeedsReply: true,
+                  IsExternalAudience: true,
+                  PromotionState: 'None',
+                  MessageCount: 2,
+                },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([
+                {
+                  ThreadID: thrTeamsId,
+                  SenderName: 'Sam Patel',
+                  SenderAddress: 'sam@bluecypress.io',
+                  Participants: [],
+                  HasSentMessage: false,
+                  MessagesPerHour: 1,
+                  MentionsCurrentUser: false,
+                  Tags: [],
+                  SourceChannelKind: 'Teams',
+                },
+              ]),
+              TotalCount: 1,
+            },
+          };
+        case 'Inbox.GetThread':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: thrTeamsId,
+                AccountID: acctTeamsId,
+                ProviderThreadID: 'teams-19:group@thread.v2',
+                Subject: 'Partner Sync',
+                Status: 'Open',
+                IsRead: false,
+                IsStarred: false,
+                NeedsReply: true,
+                IsExternalAudience: true,
+                PromotionState: 'None',
+                MessageCount: 2,
+              }),
+              // Oldest message only had internal Sam; newest synced message includes newly joined external guest!
+              MessagesJSON: JSON.stringify([
+                {
+                  ID: 'msg-old',
+                  ThreadID: thrTeamsId,
+                  MessageKind: 'Original',
+                  Direction: 'Inbound',
+                  SourceChannelKind: 'Teams',
+                  SenderName: 'Sam Patel',
+                  SenderAddress: 'sam@bluecypress.io',
+                  RecipientsJSON: '[]',
+                  Subject: 'Partner Sync',
+                  BodyPlainText: 'Initial internal kick-off.',
+                  ReceivedAt: '2026-12-28T15:00:00Z',
+                  OutboxState: 'None',
+                  MetadataJSON: JSON.stringify({
+                    chatParticipants: [
+                      { Name: 'Alex Morgan', Address: 'alex@bluecypress.io', IsSelf: true, IsExternal: false },
+                      { Name: 'Sam Patel', Address: 'sam@bluecypress.io', IsSelf: false, IsExternal: false },
+                    ],
+                  }),
+                },
+                {
+                  ID: 'msg-new',
+                  ThreadID: thrTeamsId,
+                  MessageKind: 'Reply',
+                  Direction: 'Inbound',
+                  SourceChannelKind: 'Teams',
+                  SenderName: 'Sam Patel',
+                  SenderAddress: 'sam@bluecypress.io',
+                  RecipientsJSON: '[]',
+                  Subject: 'Partner Sync',
+                  BodyPlainText: 'Welcome Vendor Guest!',
+                  ReceivedAt: '2026-12-28T16:00:00Z',
+                  OutboxState: 'None',
+                  MetadataJSON: JSON.stringify({
+                    chatParticipants: [
+                      { Name: 'Alex Morgan', Address: 'alex@bluecypress.io', IsSelf: true, IsExternal: false },
+                      { Name: 'Sam Patel', Address: 'sam@bluecypress.io', IsSelf: false, IsExternal: false },
+                      { Name: 'Vendor Guest', Address: 'guest@partner.io', IsSelf: false, IsExternal: true },
+                    ],
+                  }),
+                },
+              ]),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+              AudienceHash: 'hmac-teams-latest-roster',
+            },
+          };
+        case 'Inbox.ReplyToThread':
+          replyCalls.push(input as Record<string, unknown>);
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              ThreadID: thrTeamsId,
+              MessageID: 'msg-teams-sent-99',
+              OutboxState: 'Sent',
+              AudienceHash: 'hmac-teams-latest-roster',
+            },
+          };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              EffectivePolicyJSON: JSON.stringify({
+                InternalDomains: ['bluecypress.io'],
+                RequireExternalSendConfirm: true,
+                UndoWindowSeconds: 0,
+              }),
+              LockedByTierJSON: '{}',
+              AppliedPolicyIDsJSON: '[]',
+            },
+          };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const adapter = new InboxRemoteDataAdapter(provider);
+    const workspaceData = await adapter.LoadWorkspaceData();
+    const hydrated = await adapter.HydrateThread(
+      workspaceData.Threads[0]!,
+      workspaceData.Accounts,
+      ['bluecypress.io'],
+    );
+
+    // Must extract chatParticipants from the NEWEST message (including Vendor Guest), NOT the oldest message!
+    expect(hydrated.Participants.map((p) => p.Address)).toContain('guest@partner.io');
+    expect(hydrated.AudienceHash).toBe('hmac-teams-latest-roster');
+
+    const draft = CreateThreadReplyDraft(hydrated, 'reply', 'alex@bluecypress.io', 'alex@bluecypress.io');
+    const unackedVal = ValidateComposerDraft({ ...draft, BodyPlainText: 'Hi everyone!' }, workspaceData.Governance);
+    expect(unackedVal.HasExternalRecipients).toBe(true);
+    expect(unackedVal.RequiresExternalAck).toBe(true);
+    expect(unackedVal.CanSend).toBe(false);
+
+    const ackedDraft = { ...draft, BodyPlainText: 'Hi everyone!', ExternalAcknowledged: true };
+    const ackedVal = ValidateComposerDraft(ackedDraft, workspaceData.Governance);
+    expect(ackedVal.CanSend).toBe(true);
+
+    const sendRes = await adapter.ReplyToThread(BuildReplySubmission(ackedDraft, ackedVal));
+    expect(sendRes.Success).toBe(true);
+    expect(replyCalls).toHaveLength(1);
+    expect(replyCalls[0]).toMatchObject({
+      ThreadID: thrTeamsId,
+      MessageKind: 'Reply',
+      RecipientsJSON: '[]',
+      ExpectedAudienceHash: 'hmac-teams-latest-roster',
+      ExternalAcknowledged: true,
+    });
+
+    // M14: Re-hydrating when server intentionally returns no AudienceHash (source unavailable) MUST clear stale hash!
+    const providerNoHash = createMockProvider(async (key) => {
+      if (key === 'Inbox.GetThread') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: thrTeamsId,
+              AccountID: acctTeamsId,
+              ProviderThreadID: 'teams-19:group@thread.v2',
+              Subject: 'Partner Sync',
+              Status: 'Open',
+              IsRead: false,
+              IsStarred: false,
+              NeedsReply: true,
+              IsExternalAudience: true,
+              PromotionState: 'None',
+              MessageCount: 2,
+            }),
+            MessagesJSON: '[]',
+            LinksJSON: '[]',
+            ReanchoredLinksJSON: '[]',
+            TagsJSON: '[]',
+          },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+    });
+    const rehydratedNoHash = await new InboxRemoteDataAdapter(providerNoHash).HydrateThread(
+      hydrated,
+      workspaceData.Accounts,
+      ['bluecypress.io'],
+    );
+    expect(rehydratedNoHash.AudienceHash).toBeNull();
+
+    // R2-M9 + R3-M6: Unsent Queued/Failed messages MUST NOT pollute derived thread.Participants EVEN when fallback summary has stale participants!
+    const thrQueuedId = '99000000-0000-4000-8000-000000000098';
+    const sendDraftOps: Array<Record<string, unknown>> = [];
+    const providerQueuedOnly = createMockProvider(async (key, input) => {
+      if (key === 'Inbox.SendDraft') {
+        sendDraftOps.push({ ...input });
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: { Success: true, MessageID: 'draft-chat-m2', OutboxState: 'Sent' },
+        };
+      }
+      if (key === 'Inbox.GetThread') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: thrQueuedId,
+              AccountID: acctTeamsId,
+              ProviderThreadID: 'email-queued-only',
+              Subject: 'Queued Outbound Thread',
+              Status: 'Open',
+              IsRead: true,
+              IsStarred: false,
+              NeedsReply: false,
+              IsExternalAudience: true,
+              PromotionState: 'None',
+              MessageCount: 1,
+            }),
+            MessagesJSON: JSON.stringify([
+              {
+                ID: '99100000-0000-4000-8000-000000000098',
+                ThreadID: thrQueuedId,
+                AccountID: acctTeamsId,
+                Direction: 'Outbound',
+                MessageKind: 'Original',
+                SourceChannelKind: 'Email',
+                SenderName: 'Alex Morgan',
+                SenderAddress: 'alex@bluecypress.io',
+                // R3-M8: Address-only recipient (no Name property) must normalize safely without crashing!
+                RecipientsJSON: JSON.stringify([
+                  { Address: 'queued@outside.io', Role: 'To', IsExternal: true },
+                ]),
+                Subject: 'Queued Outbound Thread',
+                BodyPlainText: 'Still in undo outbox',
+                ReceivedAt: '2026-12-28T16:10:00Z',
+                IsDraft: false,
+                OutboxState: 'Queued Undo',
+                IsExternalAudience: true,
+              },
+            ]),
+            LinksJSON: '[]',
+            ReanchoredLinksJSON: '[]',
+            TagsJSON: '[]',
+          },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+    });
+    const queuedAdapter = new InboxRemoteDataAdapter(providerQueuedOnly);
+    const hydratedQueued = await queuedAdapter.HydrateThread(
+      {
+        ...hydrated,
+        ID: thrQueuedId,
+        ChannelShape: 'Mail',
+        ChannelDriverClass: 'OutlookGraph',
+        SourceChannelKind: 'Email',
+        // Stale fallback summary participants MUST NOT leak when all hydrated messages are unsent (R3-M6)!
+        Participants: [{ Name: 'Stale Summary', Address: 'queued@outside.io', Role: 'To', IsExternal: true }],
+      },
+      workspaceData.Accounts,
+      ['bluecypress.io'],
+    );
+    expect(hydratedQueued.Participants).toHaveLength(0);
+    expect(hydratedQueued.Messages[0]?.Recipients[0]?.Name).toBe('queued@outside.io');
+
+    // R3-M2 + R4-M2: Chat SendDraft (`IsChatReply: true`) with empty Recipients omits RecipientsJSON
+    // so server preserves explicit MJ Collaboration additions, while Email SendDraft with empty
+    // Recipients sends `RecipientsJSON: "[]"` so server rejects it loudly!
+    await queuedAdapter.SendDraft({
+      MessageID: 'draft-chat-m2',
+      AccountID: acctTeamsId,
+      ThreadID: thrTeamsId,
+      MessageKind: 'Reply',
+      Recipients: [],
+      Subject: 'Launch Room',
+      BodyPlainText: 'Sending saved collaboration draft',
+      Attachments: [],
+      ExpectedAudienceHash: 'hmac-collab-1',
+      ExternalAcknowledged: false,
+      IsChatReply: true,
+    });
+    await queuedAdapter.SendDraft({
+      MessageID: 'draft-email-m2',
+      AccountID: acctTeamsId,
+      ThreadID: thrQueuedId,
+      MessageKind: 'Reply',
+      Recipients: [],
+      Subject: 'Email Draft',
+      BodyPlainText: 'Empty email recipients',
+      Attachments: [],
+      ExpectedAudienceHash: null,
+      ExternalAcknowledged: false,
+      IsChatReply: false,
+    });
+    expect(sendDraftOps).toHaveLength(2);
+    expect(Object.prototype.hasOwnProperty.call(sendDraftOps[0], 'RecipientsJSON')).toBe(false);
+    expect(sendDraftOps[1]?.RecipientsJSON).toBe('[]');
+
+    // R4-H7 + R4-H11 + R4-H12 + R4-M10 + R4-L2:
+    // 1) PreviewAudience forwards DraftMessageID and fails closed when server returns empty/malformed RecipientsJSON
+    // 2) HydrateThread maps AudienceRecipientsJSON, skips BCC and draft chatParticipants, returns [] on 0 messages, and tolerates [null]
+    const previewInputs: Array<Record<string, unknown>> = [];
+    const providerR4 = createMockProvider(async (opKey, input) => {
+      if (opKey === 'Inbox.PreviewAudience') {
+        previewInputs.push(input);
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Success: true,
+            RecipientsJSON: '[]',
+            HasExternalRecipient: false,
+            AudienceHash: 'hmac-should-not-install',
+          },
+        };
+      }
+      if (opKey === 'Inbox.GetThread') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: thrTeamsId,
+              AccountID: acctTeamsId,
+              ProviderThreadID: 'teams-19:r4-test@thread.v2',
+              Subject: 'R4 Adapter Check',
+              Status: 'Open',
+              IsRead: true,
+              IsStarred: false,
+              NeedsReply: false,
+              IsExternalAudience: true,
+              MessageCount: 0,
+            }),
+            MessagesJSON: JSON.stringify([null]),
+            LinksJSON: '[]',
+            ReanchoredLinksJSON: '[]',
+            TagsJSON: '[]',
+            AudienceHash: 'hmac-r4-auth',
+            AudienceRecipientsJSON: JSON.stringify([
+              { Name: 'Verified Peer', Address: 'peer@outside.io', Role: 'To', IsExternal: true },
+            ]),
+          },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+    });
+    const adapterR4 = new InboxRemoteDataAdapter(providerR4);
+    const badPreview = await adapterR4.PreviewAudience({
+      AccountID: acctTeamsId,
+      ThreadID: thrTeamsId,
+      DraftMessageID: 'draft-r4-preview-1',
+      MessageKind: 'Reply',
+      Recipients: [],
+    });
+    expect(previewInputs[0]?.DraftMessageID).toBe('draft-r4-preview-1');
+    expect(badPreview.Success).toBe(false);
+    expect(badPreview.AudienceHash).toBeNull();
+    expect(badPreview.Recipients).toEqual([]);
+
+    const hydratedR4 = await adapterR4.HydrateThread(
+      {
+        ...hydrated,
+        ID: thrTeamsId,
+        Participants: [{ Name: 'Stale', Address: 'stale@outside.io', Role: 'To', IsExternal: true }],
+      },
+      workspaceData.Accounts,
+      ['bluecypress.io'],
+    );
+    expect(hydratedR4.Participants).toEqual([]);
+    expect(hydratedR4.AudienceHash).toBe('hmac-r4-auth');
+    expect(hydratedR4.AudienceRecipients?.map((r) => r.Address)).toEqual(['peer@outside.io']);
+
+    // R5-H12 + R5-M5:
+    // 1) PreviewAudience rejects Role: 'From' and string IsExternal: "false"
+    // 2) HydrateThread error clears BOTH AudienceHash AND AudienceRecipients
+    // 3) Malformed/empty AudienceRecipientsJSON clears BOTH AudienceHash AND AudienceRecipients
+    let r5OpCall = 0;
+    const providerR5 = createMockProvider(async (opKey) => {
+      if (opKey === 'Inbox.PreviewAudience') {
+        r5OpCall++;
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Success: true,
+            RecipientsJSON:
+              r5OpCall === 1
+                ? JSON.stringify([{ Name: 'FromOnly', Address: 'from@outside.io', Role: 'From', IsExternal: true }])
+                : JSON.stringify([{ Name: 'StrBool', Address: 'peer@outside.io', Role: 'To', IsExternal: 'false' }]),
+            HasExternalRecipient: true,
+            AudienceHash: 'hmac-bad-r5',
+          },
+        };
+      }
+      if (opKey === 'Inbox.GetThread') {
+        r5OpCall++;
+        if (r5OpCall === 3) {
+          return { Success: false, ResultCode: 'ERROR', ErrorMessage: 'Access denied' };
+        }
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: thrTeamsId,
+              AccountID: acctTeamsId,
+              ProviderThreadID: 'teams-19:r5-malformed@thread.v2',
+              Subject: 'Malformed Roster',
+              Status: 'Open',
+              IsRead: true,
+              IsStarred: false,
+              NeedsReply: false,
+              IsExternalAudience: true,
+              MessageCount: 0,
+            }),
+            MessagesJSON: '[]',
+            LinksJSON: '[]',
+            ReanchoredLinksJSON: '[]',
+            TagsJSON: '[]',
+            AudienceHash: 'hmac-orphaned-should-clear',
+            AudienceRecipientsJSON: '{bad-json',
+          },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+    });
+    const adapterR5 = new InboxRemoteDataAdapter(providerR5);
+    const fromRolePreview = await adapterR5.PreviewAudience({
+      AccountID: acctTeamsId,
+      ThreadID: thrTeamsId,
+      MessageKind: 'Reply',
+      Recipients: [],
+    });
+    expect(fromRolePreview.Success).toBe(false);
+    expect(fromRolePreview.AudienceHash).toBeNull();
+
+    const strBoolPreview = await adapterR5.PreviewAudience({
+      AccountID: acctTeamsId,
+      ThreadID: thrTeamsId,
+      MessageKind: 'Reply',
+      Recipients: [],
+    });
+    expect(strBoolPreview.Success).toBe(false);
+    expect(strBoolPreview.AudienceHash).toBeNull();
+
+    const failedHydrate = await adapterR5.HydrateThread(hydratedR4, workspaceData.Accounts, ['bluecypress.io']);
+    expect(failedHydrate.AudienceHash).toBeNull();
+    expect(failedHydrate.AudienceRecipients).toBeNull();
+
+    const malformedRosterHydrate = await adapterR5.HydrateThread(hydratedR4, workspaceData.Accounts, ['bluecypress.io']);
+    expect(malformedRosterHydrate.AudienceHash).toBeNull();
+    expect(malformedRosterHydrate.AudienceRecipients).toBeNull();
+  });
+
+  it('Teams attachments & outbound reply preview (L3A round-trip): renders SharePoint PDF attachment card, strips <attachment> tags, rejects javascript: URLs, and prefixes "You: " on outbound Teams reply', async () => {
+    const provider = createMockProvider(async (opKey) => {
+      switch (opKey) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: 'ch-teams',
+                  Name: 'TeamsDelegatedChat',
+                  DisplayName: 'Microsoft Teams',
+                  DriverClass: 'TeamsDelegatedChat',
+                  Category: 'First Party',
+                  AuthMode: 'OAuth2',
+                  CapabilitiesJSON: JSON.stringify({ Shape: 'Conversation', SupportsAttachments: true }),
+                  Icon: 'fa-solid fa-comments',
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: 'acct-teams',
+                  ChannelTypeID: 'ch-teams',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'Claire — Teams',
+                  AddressOrHandle: 'claire@cheese-federation.org',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                },
+              ]),
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: 'thr-teams-dm-1',
+                  AccountID: 'acct-teams',
+                  Subject: 'Marcus Chen',
+                  Snippet: "Let's run both in parallel",
+                  LastMessageAt: '2026-12-28T15:25:00.000Z',
+                  MessageCount: 2,
+                  IsRead: true,
+                  UnreadCount: 0,
+                  IsStarred: false,
+                  NeedsReply: false,
+                  IsExternalAudience: false,
+                  PromotionState: 'None',
+                  Status: 'Open',
+                },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([
+                {
+                  ThreadID: 'thr-teams-dm-1',
+                  SenderName: 'Marcus Chen',
+                  SenderAddress: 'marcus@cheese-federation.org',
+                  LastMessageDirection: 'Outbound',
+                  LastMessageSenderName: 'Claire Dubois',
+                  LastMessageSenderAddress: 'claire@cheese-federation.org',
+                  Participants: [
+                    { Name: 'Marcus Chen', Address: 'marcus@cheese-federation.org', IsExternal: false },
+                    { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', IsExternal: false },
+                  ],
+                  HasSentMessage: true,
+                  MessagesPerHour: 1,
+                  MentionsCurrentUser: false,
+                  Tags: [],
+                  ChannelTypeID: 'ch-teams',
+                  ChannelDisplayName: 'Microsoft Teams',
+                  ChannelDriverClass: 'TeamsDelegatedChat',
+                  ChannelShape: 'Conversation',
+                  SourceChannelKind: 'Teams',
+                },
+              ]),
+              TotalCount: 1,
+            },
+          };
+        case 'Inbox.GetThread':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: 'thr-teams-dm-1',
+                AccountID: 'acct-teams',
+                Subject: 'Marcus Chen',
+                Snippet: "Let's run both in parallel",
+                LastMessageAt: '2026-12-28T15:25:00.000Z',
+                MessageCount: 2,
+                IsRead: true,
+                UnreadCount: 0,
+                IsStarred: false,
+                NeedsReply: false,
+                IsExternalAudience: false,
+                PromotionState: 'None',
+                Status: 'Open',
+              }),
+              MessagesJSON: JSON.stringify([
+                {
+                  ID: 'msg-teams-1',
+                  ThreadID: 'thr-teams-dm-1',
+                  Direction: 'Inbound',
+                  MessageKind: 'Original',
+                  SourceChannelKind: 'Teams',
+                  SenderName: 'Marcus Chen',
+                  SenderAddress: 'marcus@cheese-federation.org',
+                  RecipientsJSON: JSON.stringify([
+                    { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', IsExternal: false },
+                  ]),
+                  Subject: 'Marcus Chen',
+                  BodyPlainText: 'Floorplan attached.',
+                  BodyHTML: '<div><attachment id="att-sp-pdf"></attachment><p>Floorplan attached.</p></div>',
+                  AttachmentsJSON: JSON.stringify([
+                    {
+                      ID: 'att-sp-pdf',
+                      FileName: 'icf-pavilion-floorplan.pdf',
+                      ContentType: 'reference',
+                      SizeBytes: 0,
+                      IsInline: false,
+                      ExternalUrl: 'https://icf.sharepoint.com/sites/events/icf-pavilion-floorplan.pdf',
+                      AttachmentKind: 'Reference',
+                      SourceLabel: 'SharePoint',
+                    },
+                    {
+                      ID: 'att-js-bad',
+                      FileName: 'bad-link.pdf',
+                      ContentType: 'reference',
+                      SizeBytes: 0,
+                      IsInline: false,
+                      ExternalUrl: 'javascript:alert(1)',
+                      AttachmentKind: 'Reference',
+                    },
+                  ]),
+                  ReceivedAt: '2026-12-28T15:10:00.000Z',
+                  IsDraft: false,
+                  OutboxState: 'None',
+                },
+                {
+                  ID: 'msg-teams-2',
+                  ThreadID: 'thr-teams-dm-1',
+                  Direction: 'Outbound',
+                  MessageKind: 'Reply',
+                  SourceChannelKind: 'Teams',
+                  SenderName: 'Claire Dubois',
+                  SenderAddress: 'claire@cheese-federation.org',
+                  RecipientsJSON: JSON.stringify([
+                    { Name: 'Marcus Chen', Address: 'marcus@cheese-federation.org', IsExternal: false },
+                  ]),
+                  Subject: 'Marcus Chen',
+                  BodyPlainText: "Let's run both in parallel",
+                  SentAt: '2026-12-28T15:25:00.000Z',
+                  ReceivedAt: '2026-12-28T15:25:00.000Z',
+                  IsDraft: false,
+                  OutboxState: 'Sent',
+                },
+              ]),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+              AudienceHash: 'aud-teams-1',
+            },
+          };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' },
+          };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    try {
+      await fixture.componentInstance.Refresh();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+
+      // 1. Middle-rail row shows Marcus Chen (no unread dot) + "You: Let's run both in parallel"
+      const row = el.querySelector<HTMLElement>('[data-testid="inbox-thread-row-thr-teams-dm-1"]')!;
+      expect(row).not.toBeNull();
+      expect(row.querySelector('.mj-inbox-thread-sender')?.textContent).toBe('Marcus Chen');
+      expect(row.querySelector('.mj-inbox-unread-dot')).toBeNull();
+      expect(row.querySelector('[data-testid="inbox-thread-snippet-speaker"]')?.textContent).toBe('You: ');
+      expect(row.querySelector('.mj-inbox-thread-snippet')?.textContent).toBe("You: Let's run both in parallel");
+
+      // 2. Thread-header attachment card (message 1 is collapsed as older message in 2-msg thread)
+      //    renders the SharePoint PDF as a safe target="_blank" rel="noopener noreferrer" link with PDF badge!
+      const pdfLink = el.querySelector<HTMLAnchorElement>('[data-testid="inbox-thread-attachment-att-sp-pdf"]')!;
+      expect(pdfLink).not.toBeNull();
+      expect(pdfLink.tagName).toBe('A');
+      expect(pdfLink.href).toBe('https://icf.sharepoint.com/sites/events/icf-pavilion-floorplan.pdf');
+      expect(pdfLink.target).toBe('_blank');
+      expect(pdfLink.rel).toBe('noopener noreferrer');
+      expect(pdfLink.querySelector('[data-testid="inbox-attachment-badge-att-sp-pdf"]')?.textContent).toBe('PDF');
+      expect(pdfLink.textContent).toContain('icf-pavilion-floorplan.pdf');
+      expect(pdfLink.textContent).toContain('SharePoint');
+
+      // 3. Malicious javascript: attachment is stripped by InboxRemoteDataAdapter (NEVER an <a> with javascript: href!)
+      const badAtt = el.querySelector<HTMLElement>('[data-testid="inbox-thread-attachment-att-js-bad"]')!;
+      expect(badAtt).not.toBeNull();
+      expect(badAtt.tagName).toBe('BUTTON');
+      expect(badAtt.getAttribute('href')).toBeNull();
+    } finally {
+      fixture.destroy();
+    }
+  });
 });

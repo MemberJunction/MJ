@@ -203,13 +203,30 @@ export class MediaWorkerSession {
         this.forwardRoomEvents(client);
 
         const result = await client.connect(args);
+        if (this.client !== client) {
+            await this.disconnectStaleClient(client);
+            return;
+        }
 
         // Seed the main thread's roster with everyone already in the room (participantConnected only
         // fires for LATER joins). Sent before `connected` so getParticipants() is right the moment
         // connect() resolves.
         const participants = await client.getParticipants();
+        if (this.client !== client) {
+            await this.disconnectStaleClient(client);
+            return;
+        }
         this.port.postMessage({ type: 'rosterSnapshot', participants });
         this.port.postMessage({ type: 'connected', id, result });
+    }
+
+    /** Disconnects a room client that was superseded or cleared while connecting. */
+    private async disconnectStaleClient(client: TelemetryRoomClient): Promise<void> {
+        try {
+            await client.disconnect();
+        } catch (err) {
+            LogError(`[MediaWorkerSession] stale client disconnect failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
     }
 
     /**

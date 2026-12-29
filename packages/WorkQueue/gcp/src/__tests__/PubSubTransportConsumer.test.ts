@@ -167,4 +167,57 @@ describe('PubSubTransportConsumer settles & ack-deadline extension', () => {
         expect(consumer.TrackedCount).toBe(0);
         await consumer.Close();
     });
+
+    it('cleans up tracked entries on ExtendLease loss, settle errors, DeadLetter publish errors, AcknowledgeCancel, and expired leases', async () => {
+        // 1. ExtendLease returning Lost (expired lease) removes tracked entry
+        await publish(20);
+        const [dExpired] = await consumer.Receive(1, 0, signal);
+        expect(consumer.TrackedCount).toBe(1);
+        fake.Advance(61);
+        expect(await consumer.ExtendLease(dExpired, 60)).toBe('Lost');
+        expect(consumer.TrackedCount).toBe(0);
+
+        // 2. ExtendLease non-retryable error removes tracked entry
+        await publish(21);
+        const [dNonRetry] = await consumer.Receive(1, 0, signal);
+        fake.FailNext('ModifyAckDeadline', new GcpGatewayError('denied', 'GRPC_7', false));
+        expect(await consumer.ExtendLease(dNonRetry, 60)).toBe('Lost');
+        expect(consumer.TrackedCount).toBe(0);
+        await fake.Acknowledge({ SubscriptionName: r.SubscriptionName, AckIds: [dNonRetry.LeaseToken] });
+
+        // 3. Settle gateway error removes tracked entry (Pub/Sub redelivers with a new AckId)
+        await publish(22);
+        const [dSettleErr] = await consumer.Receive(1, 0, signal);
+        fake.FailNext('Acknowledge', new GcpGatewayError('unavailable', 'GRPC_14', true));
+        const settleRes = await consumer.Complete(dSettleErr);
+        expect(settleRes.Kind).toBe('Failed');
+        expect(consumer.TrackedCount).toBe(0);
+        await fake.Acknowledge({ SubscriptionName: r.SubscriptionName, AckIds: [dSettleErr.LeaseToken] });
+
+        // 4. DeadLetter publish error removes tracked entry
+        await publish(23);
+        const [dDlqErr] = await consumer.Receive(1, 0, signal);
+        fake.FailNext('Publish', new GcpGatewayError('dlq down', 'GRPC_14', true));
+        const dlqRes = await consumer.DeadLetter(dDlqErr, 'Fatal', 'bad');
+        expect(dlqRes.Kind).toBe('Failed');
+        expect(consumer.TrackedCount).toBe(0);
+        await fake.Acknowledge({ SubscriptionName: r.SubscriptionName, AckIds: [dDlqErr.LeaseToken] });
+
+        // 5. AcknowledgeCancel removes tracked entry
+        await publish(24);
+        const [dCancel] = await consumer.Receive(1, 0, signal);
+        expect(await consumer.AcknowledgeCancel(dCancel)).toEqual({ Kind: 'LeaseLost', DeliveryID: dCancel.DeliveryID });
+        expect(consumer.TrackedCount).toBe(0);
+        await fake.Acknowledge({ SubscriptionName: r.SubscriptionName, AckIds: [dCancel.LeaseToken] });
+
+        // 6. Horizon-only abort (never settled/extended) is pruned on subsequent Adopt once past deadline + grace
+        await publish(25);
+        await consumer.Receive(1, 0, signal);
+        expect(consumer.TrackedCount).toBe(1);
+        fake.Advance(120);
+        await publish(26);
+        const deliveries = await consumer.Receive(1, 0, signal);
+        expect(deliveries).toHaveLength(1);
+        expect(consumer.TrackedCount).toBe(1);
+    });
 });

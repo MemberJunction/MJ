@@ -1,0 +1,1005 @@
+[
+  {
+    "fields": {
+      "Name": "Create Dashboard",
+      "Config": {
+        "sideEffectLevel": "write-recoverable"
+      },
+      "Description": "Creates a new Config MJ: Dashboards record owned by the calling user in either Golden Layout (default) or Card Grid layout mode. Validates panel configurations for View, Query, Artifact, WebURL, and Component part types, enforces entity permissions and read-only agent policy ceilings, and returns DashboardID, DeepLinkUrl, and an OpenResourceCommand button.",
+      "DriverClass": "Create Dashboard",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-table-cells-large",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Name",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Display name for the new dashboard.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "4C577447-F2B2-436A-92E1-E571FFF836B5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Description",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional description of what the dashboard displays.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "758D3284-4A76-43A3-9FE2-4923CBE55697"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CategoryID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Dashboard Categories UUID to organize the dashboard.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "36CAEA14-9043-4E7A-8878-568ADD8772DE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LayoutMode",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Layout mode: 'golden-layout' (default resizable rows/columns/tabs) or 'card-grid' (12-column responsive bento card grid).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6928BE55-1D5E-496B-873E-5B74CD74F5CB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Panels",
+            "Type": "Both",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Array of panel definitions: { Title, PartType ('View'|'Query'|'Artifact'|'WebURL'|'Component'), Config, PanelID?, Icon?, Position?, WidthPct?, HeightPct?, ColSpan?, RowSpan?, HeightPx?, Order?, StartNewRow? }.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "07EF6E36-3C29-478E-A866-EE8C735C7BE5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Settings",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Optional dashboard-level settings ({ theme, showHeaders, enablePopout, enableMaximize, enableDragDrop, enableResize }).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F0468323-D8DD-470D-A185-02EB3D6234E8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Columns",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Card Grid column count (default 12). Applies when LayoutMode is 'card-grid'.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "024A566D-3479-4EBE-A45F-E237A163FFFF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GapPx",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Card Grid gap in pixels (default 16). Applies when LayoutMode is 'card-grid'.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5AA83095-9B83-4EDE-801D-F470C4B3F784"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DashboardID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "UUID of the newly created MJ: Dashboards record.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1DD6997B-C7B6-446A-A6CC-C271594CEFBB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DashboardName",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Name of the created dashboard.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1D6D6805-459A-4C77-A7A7-E41DFE892BAF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PanelCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of panels persisted on the dashboard.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "66D1A0B8-97EC-49F6-B08E-01930301212E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LayoutTree",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Simplified Golden Layout tree when LayoutMode is 'golden-layout'.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F7335F56-C1A7-4C72-AC4B-9BBB61402708"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DeepLinkUrl",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Canonical Explorer deep-link URL (/app/Dashboards/dashboard/<id>).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "20D17DF8-75C8-43CC-8349-956BFA179768"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OpenResourceCommand",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Ready-to-emit OpenResourceCommand payload for opening the dashboard directly from chat.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4AF4AE7A-1ED0-4296-886A-93F0EE2A9AFF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DraftDashboardSpec",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Sanitized draft dashboard specification returned when a read-only agent policy blocks saving.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D5A4A821-5C91-4A06-9BF7-E121544887B7"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Dashboard created successfully."
+          },
+          "primaryKey": {
+            "ID": "CBF690E6-8684-4AEB-85C2-1125EA24D51D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PANEL_CONFIG",
+            "IsSuccess": false,
+            "Description": "One or more panel configurations failed validation."
+          },
+          "primaryKey": {
+            "ID": "DF3653C8-6516-4456-B9CE-65193CDA5A89"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PERMISSION_DENIED",
+            "IsSuccess": false,
+            "Description": "Calling user lacks Create permission on MJ: Dashboards."
+          },
+          "primaryKey": {
+            "ID": "7D066D5F-96CA-47D4-BC7E-8A4951FCA1C6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POLICY_DENIED",
+            "IsSuccess": false,
+            "Description": "Read-only or agent policy blocked saving; inspect DraftDashboardSpec."
+          },
+          "primaryKey": {
+            "ID": "94BB9CE9-7901-49E9-8EA3-511E8BBB4E9C"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "C034EA57-EA76-4EB5-8C8F-CE5DB9E74323"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Update Dashboard",
+      "Config": {
+        "sideEffectLevel": "write-recoverable"
+      },
+      "Description": "Updates an existing Config MJ: Dashboards record that the calling user owns or can edit. Supports metadata updates, full panel replacement, layout mode switching, and incremental panel operations (AddPanels, RemovePanelIDs, UpdatePanels, MovePanels, ResizePanels) for both Golden Layout and Card Grid dashboards.",
+      "DriverClass": "Update Dashboard",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-pen-to-square",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DashboardID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "UUID of the dashboard to update. Either DashboardID or DashboardName is required.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5E56A6CB-14AF-4B10-BC8B-4BCA778FDF71"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DashboardName",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Current name of the dashboard to update (case-insensitive lookup when DashboardID is omitted).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A8502976-0B94-4A90-9770-D5F423BB587A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Name",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional new display name for the dashboard.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "196DBD89-53B8-4FA9-AB76-9DA66D935E3A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Description",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional new description.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B8663BEB-72CD-49C5-89E3-F823C39ADEDD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CategoryID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional new MJ: Dashboard Categories UUID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FA604420-0CDC-4CE2-A2E7-68250B227439"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LayoutMode",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional layout mode ('golden-layout' or 'card-grid') when rebuilding panels.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A33260C6-4F4F-476F-BD29-9B5D1484886E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Panels",
+            "Type": "Both",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Optional full replacement array of panels (cannot be combined with incremental panel operations).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "174A195E-06F8-4276-A07F-F85DFDA40E9E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AddPanels",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Panels to add incrementally to the existing dashboard layout.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5E484A3B-7222-43A5-BB99-F6C0318DA0E9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RemovePanelIDs",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Panel IDs (or titles) to remove from the dashboard.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7145C832-A077-4A12-9391-5D734029CD30"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UpdatePanels",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Panel updates: { panelId, title?, icon?, config?, colSpan?, rowSpan?, heightPx?, order?, startNewRow? }.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B8840E8B-0624-44E7-A055-BBA79161014E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MovePanels",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Panel moves: { panelId, position: { relativeTo, placement } | { placement: 'end' } }. placement is left, right, above, below, or tab (tab: Golden Layout only).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DD87706A-B439-4946-BC7D-F23962F6F11D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ResizePanels",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Panel resizes: { panelId, widthPct?, heightPct? }. Golden Layout: 5-95. Card Grid: widthPct only, up to 100, set to the nearest column span; for height use UpdatePanels with heightPx.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CBF026ED-C8C4-4933-9E0C-17AB927A93D8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Settings",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Optional dashboard-level settings patch.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "13D2229E-0BC7-4E6E-B99D-4B1D5DAA737E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PanelCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of panels on the updated dashboard.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "132B6D51-0B09-4A6B-A47A-DFCC7B910B24"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LayoutTree",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Simplified Golden Layout tree when LayoutMode is 'golden-layout'.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CCB0532C-05A1-4B12-844C-B460B5EFA6AB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DeepLinkUrl",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Canonical Explorer deep-link URL.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4AB58D5B-3065-4EEF-B2F7-2323FE69166E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OpenResourceCommand",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Ready-to-emit OpenResourceCommand payload for opening the updated dashboard.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7BA43E8D-1CCC-4252-BA48-3A5286D1867E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DraftDashboardSpec",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Sanitized draft dashboard specification returned when a read-only agent policy blocks saving.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8E38E8CA-9C8F-4E13-8421-2F35ADD66795"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Dashboard updated successfully."
+          },
+          "primaryKey": {
+            "ID": "61293C71-C8FF-4E4E-9CCA-895F6B44DDBD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "DASHBOARD_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "No accessible dashboard matched the provided DashboardID or DashboardName."
+          },
+          "primaryKey": {
+            "ID": "ADC9545F-E1A2-45A1-9D80-F702C67A40E2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNSUPPORTED_DASHBOARD_TYPE",
+            "IsSuccess": false,
+            "Description": "Only Type='Config' dashboards can be updated with this action."
+          },
+          "primaryKey": {
+            "ID": "3DCF8D02-7D0D-4122-A24C-CB9BCC31B816"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PERMISSION_DENIED",
+            "IsSuccess": false,
+            "Description": "Calling user lacks edit permission on the target dashboard."
+          },
+          "primaryKey": {
+            "ID": "31045065-5CA4-48CF-9C48-A9DA3DE0CC91"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "3A684DF3-58CC-4BC4-BC08-46DF1923028C"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Get Dashboard",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
+      "Description": "Reads a single accessible MJ: Dashboards record by ID or name, returning metadata, layout mode, parsed panel summaries, Golden Layout simplified tree, caller access rights, DeepLinkUrl, and OpenResourceCommand.",
+      "DriverClass": "Get Dashboard",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-eye",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DashboardID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "UUID of the dashboard to read. Either DashboardID or DashboardName is required.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8EC28FAA-1440-4938-9D2C-BA62B2D08E8B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DashboardName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Case-insensitive dashboard name lookup when DashboardID is omitted.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3925F007-6E64-41C3-BD0F-D0C91A48B9D5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Dashboard",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Dashboard metadata summary (ID, Name, Description, Type, Scope, CategoryID, CategoryName, Owner, CreatedAt, UpdatedAt).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "02E0E636-7F88-4A28-AA82-C6EE45828404"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LayoutMode",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Resolved layout mode ('golden-layout' or 'card-grid').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "68FDA406-E64A-4BC0-AABE-2272E8D33001"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Panels",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Parsed panels on the dashboard with IDs, titles, part types, and configurations.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8FE294BB-887D-49BC-AF84-04E7151D5D9C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LayoutTree",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Simplified Golden Layout tree when LayoutMode is 'golden-layout'.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CAF5C014-AD75-4B19-85C2-60DC6676355F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Access",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Effective permissions for the calling user (CanRead, CanEdit, CanDelete, CanShare, IsOwner, PermissionSource).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "44B0C2B6-E956-444F-A08A-6552AA7F878A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DeepLinkUrl",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Canonical Explorer deep-link URL.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "523EC5B9-DE6D-425F-938B-1771CA729AAF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OpenResourceCommand",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Ready-to-emit OpenResourceCommand payload for opening the dashboard.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E33AA519-FDBA-4339-9CB4-1CB7EBC13FB9"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Dashboard retrieved successfully."
+          },
+          "primaryKey": {
+            "ID": "E7522EA5-7E28-40FA-801E-92FF3D57FB15"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "DASHBOARD_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "No accessible dashboard matched the provided DashboardID or DashboardName."
+          },
+          "primaryKey": {
+            "ID": "07D61696-18D5-492E-9480-19E1E81DD49B"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "458E09DC-BEC6-47DC-8B67-35AD298A5CA3"
+    }
+  },
+  {
+    "fields": {
+      "Name": "List Dashboards",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
+      "Description": "Lists MJ: Dashboards accessible to the calling user with optional filtering by search text, category, type, or layout mode. Returns summaries with panel counts, editability, DeepLinkUrl, and OpenResourceCommand.",
+      "DriverClass": "List Dashboards",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-list",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SearchText",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional case-insensitive filter matching dashboard name or description.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B235638F-8C97-42DA-9C71-8B97ED95EB66"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CategoryID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Dashboard Categories UUID filter.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "93581350-1F7F-4DCD-9294-3276D7849F0C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Type",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional dashboard Type filter ('Config', 'Code', 'Dynamic Code').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "86A1DC5F-8050-4887-ACD8-E4FF917DCC0D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LayoutMode",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional layout mode filter ('golden-layout' or 'card-grid').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CBCF279F-39F1-46D1-A473-5EAB87151E78"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxRows",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum number of dashboards to return (default 50, max 200).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "00748742-0749-4819-A6B5-6FD73E454C05"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Dashboards",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "List of accessible dashboard summaries with deep links and OpenResourceCommand payloads.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BC4CAC13-834C-4A01-AF41-D4633949DD18"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TotalCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total number of matching accessible dashboards.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7A184418-387E-4FBA-8ACC-A24D8CAC257B"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Accessible dashboards listed successfully."
+          },
+          "primaryKey": {
+            "ID": "BAF8AF39-FA35-4E43-975F-2C995206AA84"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "CE8CAC1E-96FD-4B0F-BB66-511E231289B7"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Search Dashboard Sources",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
+      "Description": "Searches artifacts, saved views, approved queries, readable entities, and published components that the calling user can place on a Config dashboard. Returns ranked matches with fitsDashboard flags and ready-to-use suggestedConfig objects for Create Dashboard or Update Dashboard.",
+      "DriverClass": "Search Dashboard Sources",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-magnifying-glass-chart",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Query",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Search text to match against source names and descriptions. Leave empty to list top sources of each requested kind.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A9D75743-DA15-4B9F-9303-C33E927AC1AC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Kinds",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Optional subset of source kinds to search: 'artifact', 'view', 'query', 'entity', 'component'. Defaults to all five.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "ECC6D095-A2BB-4FE9-A7D3-A1A46B104C32"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Limit",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum matches per source kind (default 10, max 25).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "384D3F69-7862-4A24-94ED-79BFED6FB08B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Results",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Ranked dashboard source matches ({ kind, id, name, description, type, fitsDashboard, suggestedConfig }).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3F0894D4-4764-4173-98B2-5C7C7A740FDA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TotalCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total number of matching sources returned.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F531FE00-662A-46AD-9F64-56E73A9FF0BE"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Dashboard sources searched successfully."
+          },
+          "primaryKey": {
+            "ID": "1BF08D31-B400-47D4-9446-7F64D207F66C"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "C43D7ED4-0BDB-42B1-BCC9-EF535ABFDC58"
+    }
+  }
+]

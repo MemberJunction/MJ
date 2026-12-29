@@ -26,11 +26,20 @@ import { AssertAuth0Configured, DEFAULT_AUTH0_SCOPES, Env } from '@/config/env';
 /** expo-secure-store key holding the persisted Auth0 token bundle (JSON). */
 const STORE_KEY = 'mj-auth0-tokens';
 
+/** Monotonic counter incremented when stored tokens are cleared; cancels a sign-in in flight. */
+let clearEpoch = 0;
+
+/** Monotonic counter incremented when tokens are cleared or a sign-in stores new ones; cancels a refresh in flight. */
+let sessionEpoch = 0;
+
+/** Monotonic counter incremented on every persist call to distinguish newer sign-ins. */
+let writeEpoch = 0;
+
+/** Single-flight refresh promise scoped to the active session epoch. */
+let inFlightRefresh: { epoch: number; promise: Promise<Auth0Tokens> } | null = null;
+
 /** OIDC scopes mandatory on native mobile so both `idToken` and rotating refresh tokens are issued. */
 const MANDATORY_NATIVE_AUTH0_SCOPES: readonly string[] = ['openid', 'profile', 'offline_access'];
-
-/** Monotonic session generation incremented on sign-out/clear and new login so stale refreshes never re-persist. */
-let auth0SessionGeneration = 0;
 
 /**
  * Unions requested Auth0 scopes (from `GET /auth/providers` or `Env.auth0Scopes`) with
@@ -200,6 +209,7 @@ export async function ExchangeAuth0Code(
     serverUrl?: string,
 ): Promise<Auth0Tokens> {
     const resolved = resolveEffectiveAuth0Config(config);
+    const epoch = clearEpoch;
     const resp = await exchangeCodeAsync(
         {
             clientId: resolved.ClientId,
@@ -209,14 +219,24 @@ export async function ExchangeAuth0Code(
         },
         GetAuth0Discovery(resolved.Domain),
     );
+    if (clearEpoch !== epoch) {
+        throw new Error('Auth0 sign-in cancelled because credentials were cleared.');
+    }
     const tokens = bundleFromResponse(resp, {
         Domain: resolved.Domain,
         ClientId: resolved.ClientId,
         Scopes: resolved.Scopes ?? MergeMandatoryAuth0Scopes(DEFAULT_AUTH0_SCOPES),
         ServerUrl: serverUrl,
     });
-    auth0SessionGeneration += 1;
+    startNewSession();
+    const myWriteEpoch = writeEpoch + 1;
     await PersistAuth0Tokens(tokens);
+    if (clearEpoch !== epoch) {
+        if (writeEpoch === myWriteEpoch) {
+            await SecureStore.deleteItemAsync(STORE_KEY).catch(() => undefined);
+        }
+        throw new Error('Auth0 sign-in cancelled because credentials were cleared.');
+    }
     ClearFreshLoginRequired();
     return tokens;
 }
@@ -254,8 +274,15 @@ export async function SignInWithAuth0Provider(
     return ExchangeAuth0Code(code, verifier, resolved, serverUrl);
 }
 
+/** Detaches any refresh in flight from the stored credentials, which now belong to a new session or to none. */
+function startNewSession(): void {
+    sessionEpoch += 1;
+    inFlightRefresh = null;
+}
+
 /** Persist the token bundle to expo-secure-store (keychain on iOS). */
 export async function PersistAuth0Tokens(tokens: Auth0Tokens): Promise<void> {
+    writeEpoch += 1;
     await SecureStore.setItemAsync(STORE_KEY, JSON.stringify(tokens));
 }
 
@@ -284,7 +311,8 @@ export async function loadAuth0Tokens(): Promise<Auth0Tokens | null> {
 
 /** Delete the persisted token bundle from secure-store (best-effort; swallows errors). */
 export async function ClearAuth0Tokens(): Promise<void> {
-    auth0SessionGeneration += 1;
+    clearEpoch += 1;
+    startNewSession();
     await SecureStore.deleteItemAsync(STORE_KEY).catch(() => undefined);
 }
 
@@ -309,49 +337,75 @@ export function DoesAuth0TokenMatchServer(
 /**
  * Exchange the stored refresh token for a fresh bundle (rotating refresh
  * tokens) using the stored provider's `domain`/`clientId`/`scopes` (or `Env` fallback)
- * and persist the refreshed bundle while preserving its server binding.
+ * and persist the refreshed bundle while preserving its server binding. Concurrent calls
+ * within the same session share one refresh request; clearing credentials or signing in
+ * again cancels it.
+ * @returns The refreshed (and persisted) {@link Auth0Tokens}.
+ * @throws If no refresh token is stored, credentials were cleared or replaced, or the refresh is rejected.
  */
 export async function RefreshAuth0Tokens(): Promise<Auth0Tokens> {
-    const refreshGen = auth0SessionGeneration;
-    const current = await LoadAuth0Tokens();
-    if (refreshGen !== auth0SessionGeneration) {
-        throw new Error('Auth0 session was cleared during token refresh.');
+    const epoch = sessionEpoch;
+    if (inFlightRefresh && inFlightRefresh.epoch === epoch) {
+        return inFlightRefresh.promise;
     }
-    if (!current?.refreshToken) {
-        throw new Error('No Auth0 refresh token — re-authentication required.');
-    }
-    const resolved =
-        current.domain && current.clientId
-            ? resolveEffectiveAuth0Config({
-                  Domain: current.domain,
-                  ClientId: current.clientId,
-                  Scopes: current.scopes,
-              })
-            : resolveEffectiveAuth0Config();
+    let entry: { epoch: number; promise: Promise<Auth0Tokens> } | null = null;
+    const run = (async (): Promise<Auth0Tokens> => {
+        try {
+            const current = await LoadAuth0Tokens();
+            if (sessionEpoch !== epoch) {
+                throw new Error('Auth0 credentials were cleared during token refresh (cancelled or replaced).');
+            }
+            if (!current?.refreshToken) {
+                throw new Error('No Auth0 refresh token — re-authentication required.');
+            }
+            const resolved =
+                current.domain && current.clientId
+                    ? resolveEffectiveAuth0Config({
+                          Domain: current.domain,
+                          ClientId: current.clientId,
+                          Scopes: current.scopes,
+                      })
+                    : resolveEffectiveAuth0Config();
 
-    const mergedScopes = resolved.Scopes ?? MergeMandatoryAuth0Scopes(DEFAULT_AUTH0_SCOPES);
-    const resp = await refreshAsync(
-        {
-            clientId: resolved.ClientId,
-            refreshToken: current.refreshToken,
-            scopes: [...mergedScopes],
-        },
-        GetAuth0Discovery(resolved.Domain),
-    );
-    if (refreshGen !== auth0SessionGeneration) {
-        throw new Error('Auth0 session was cleared during token refresh.');
-    }
-    const tokens = bundleFromResponse(resp, {
-        Domain: resolved.Domain,
-        ClientId: resolved.ClientId,
-        Scopes: mergedScopes,
-        ServerUrl: current.serverUrl,
-    });
-    if (!tokens.refreshToken && current.refreshToken) {
-        tokens.refreshToken = current.refreshToken;
-    }
-    await PersistAuth0Tokens(tokens);
-    return tokens;
+            const mergedScopes = resolved.Scopes ?? MergeMandatoryAuth0Scopes(DEFAULT_AUTH0_SCOPES);
+            const resp = await refreshAsync(
+                {
+                    clientId: resolved.ClientId,
+                    refreshToken: current.refreshToken,
+                    scopes: [...mergedScopes],
+                },
+                GetAuth0Discovery(resolved.Domain),
+            );
+            if (sessionEpoch !== epoch) {
+                throw new Error('Auth0 credentials were cleared during token refresh (cancelled or replaced).');
+            }
+            const tokens = bundleFromResponse(resp, {
+                Domain: resolved.Domain,
+                ClientId: resolved.ClientId,
+                Scopes: mergedScopes,
+                ServerUrl: current.serverUrl,
+            });
+            if (!tokens.refreshToken && current.refreshToken) {
+                tokens.refreshToken = current.refreshToken;
+            }
+            const myWriteEpoch = writeEpoch + 1;
+            await PersistAuth0Tokens(tokens);
+            if (sessionEpoch !== epoch) {
+                if (writeEpoch === myWriteEpoch) {
+                    await SecureStore.deleteItemAsync(STORE_KEY).catch(() => undefined);
+                }
+                throw new Error('Auth0 credentials were cleared during token refresh (cancelled or replaced).');
+            }
+            return tokens;
+        } finally {
+            if (entry && inFlightRefresh === entry) {
+                inFlightRefresh = null;
+            }
+        }
+    })();
+    entry = { epoch, promise: run };
+    inFlightRefresh = entry;
+    return run;
 }
 
 /** @deprecated Use {@link RefreshAuth0Tokens}. */

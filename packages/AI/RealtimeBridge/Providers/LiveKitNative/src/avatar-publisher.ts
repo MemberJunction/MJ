@@ -207,11 +207,11 @@ export class AvatarPublisher {
      */
     public Retire(): void {
         this.Dispose();
-        this.state = 'retired';
     }
 
-    /** Stops the decoders and the frame clock. The room's teardown takes the track down. */
+    /** Stops the decoders and the frame clock, and retires the publisher. The room's teardown takes the track down. */
     public Dispose(): void {
+        this.state = 'retired';
         this.stopTicker();
         this.video?.Dispose();
         this.audio?.Dispose();
@@ -219,6 +219,9 @@ export class AvatarPublisher {
         this.audio = null;
         this.frames = [];
         this.waiting.length = 0;
+        this.pendingShow = null;
+        this.pendingMoof = null;
+        this.unsyncedAnchor = null;
     }
 
     // ── Start ───────────────────────────────────────────────────────────────────
@@ -372,6 +375,9 @@ export class AvatarPublisher {
      * the avatar down (a dead voice decoder too: the audio-only session brings the voice back as PCM).
      */
     private onDecoderFailure(kind: 'video' | 'audio', reason: string): void {
+        if (this.state === 'retired') {
+            return;
+        }
         LogError(`[AvatarPublisher] ${reason}`);
         const at = this.now();
         const recent = this.failures[kind].filter((t) => at - t < AVATAR_DECODER_FAILURE_WINDOW_MS);
@@ -419,6 +425,9 @@ export class AvatarPublisher {
     /** Shows the newest frame that is due; earlier due frames are dropped (late frames are not burst out). */
     private tick(): void {
         this.ticker = null;
+        if (this.state !== 'running') {
+            return;
+        }
         const played = this.options.Voice.PlayedMs();
         const now = this.now();
         let due: AvatarVideoFrame | null = null;
@@ -488,6 +497,7 @@ export class AvatarPublisher {
 
     private onPublished(): void {
         if (this.state !== 'running') {
+            this.pendingShow = null;
             void this.options.Video.Unpublish().catch(() => undefined);
             return;
         }
@@ -501,8 +511,12 @@ export class AvatarPublisher {
     }
 
     private onPublishFailed(err: unknown): void {
-        LogError(`[AvatarPublisher] the room refused the avatar's camera track: ${err instanceof Error ? err.message : String(err)}`);
         this.publishing = 'no';
+        this.pendingShow = null;
+        if (this.state !== 'running') {
+            return;
+        }
+        LogError(`[AvatarPublisher] the room refused the avatar's camera track: ${err instanceof Error ? err.message : String(err)}`);
         this.fallBack('publish-failed');
     }
 

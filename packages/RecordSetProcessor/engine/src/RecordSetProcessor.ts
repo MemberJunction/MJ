@@ -11,11 +11,13 @@ import { BaseSingleton } from '@memberjunction/global';
 import { IMetadataProvider, LogError, Metadata } from '@memberjunction/core';
 import {
     IProcessRunTracker,
+    IRecordProcessor,
     ProcessCursor,
     ProcessRunMeta,
     ProcessRunResult,
     ProcessRunStatusValue,
     ProcessRunSummary,
+    RecordIDs,
     RecordProcessorContext,
     RecordRef,
     RecordResult,
@@ -356,7 +358,7 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
         }
 
         // P1-7c Two-phase batch execution seam (e.g. InferProcessor dedup across distinct keys)
-        if (typeof options.Processor.ProcessBatch === 'function') {
+        if (this.supportsProcessBatch(options.Processor)) {
             const batchStarted = Date.now();
             let batchResults: Map<string, RecordResult>;
             try {
@@ -367,7 +369,7 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
                     batchResults = new Map();
                     for (let i = 0; i < eligibleRecords.length; i++) {
                         const res = rawBatchResults[i] ?? { Status: 'Failed', ErrorMessage: 'No result returned for record' };
-                        batchResults.set(eligibleRecords[i].RecordID, res);
+                        batchResults.set(eligibleRecords[i].DeliveryID ?? eligibleRecords[i].RecordID, res);
                     }
                 } else {
                     batchResults = new Map();
@@ -376,14 +378,14 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
                 const errMsg = e instanceof Error ? e.message : String(e);
                 batchResults = new Map();
                 for (const r of eligibleRecords) {
-                    batchResults.set(r.RecordID, { Status: 'Failed', ErrorMessage: errMsg });
+                    batchResults.set(r.DeliveryID ?? r.RecordID, { Status: 'Failed', ErrorMessage: errMsg });
                 }
             }
 
             const totalDuration = Date.now() - batchStarted;
             const perRecordDuration = Math.round(totalDuration / Math.max(1, eligibleRecords.length));
 
-            const watermarkWrites: Array<() => Promise<void>> = [];
+            const watermarkWritesByRecord = new Map<string, Parameters<WatermarkService['UpdateWatermark']>[0]>();
             for (const record of eligibleRecords) {
                 const lookupKey = record.DeliveryID && batchResults.has(record.DeliveryID) ? record.DeliveryID : record.RecordID;
                 if (!batchResults.has(lookupKey) && options.Signal?.aborted) {
@@ -407,11 +409,10 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
                     counts.Success++;
                     const decision = watermarkDecisions?.get(record.RecordID);
                     if (!options.DryRun && decision?.BasisHash && options.RecordProcessID && options.EntityID) {
-                        const params = {
+                        watermarkWritesByRecord.set(RecordIDs.Key(record.RecordID), {
                             RecordProcessID: options.RecordProcessID, EntityID: options.EntityID, RecordID: record.RecordID, BasisHash: decision.BasisHash,
                             ExistingWatermark: decision.ExistingWatermark, ContextUser: options.ContextUser, Provider: ctx.provider,
-                        };
-                        watermarkWrites.push(() => this.updateWatermark(params));
+                        });
                     }
                 } else if (result.Status === 'Skipped') {
                     counts.Skipped++;
@@ -423,7 +424,11 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
                 this.holdRunForLogRow(result, ctx.logRowsInFlight);
                 await ctx.tracker.RecordResult(ctx.handle, record, result, options.ContextUser, ctx.provider);
             }
-            await this.runWithConcurrency(watermarkWrites, BATCH_WATERMARK_WRITE_CONCURRENCY, (write) => write());
+            await this.runWithConcurrency(
+                Array.from(watermarkWritesByRecord.values()),
+                BATCH_WATERMARK_WRITE_CONCURRENCY,
+                (params) => this.updateWatermark(params),
+            );
             return;
         }
 
@@ -496,6 +501,17 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
         };
 
         await this.runWithConcurrency(eligibleRecords, ctx.maxConcurrency, worker);
+    }
+
+    /** Whether the processor (or a decorator's wrapped inner processor) supports `ProcessBatch`. */
+    private supportsProcessBatch(processor: IRecordProcessor): processor is IRecordProcessor & Required<Pick<IRecordProcessor, 'ProcessBatch'>> {
+        if (typeof processor.ProcessBatch !== 'function') {
+            return false;
+        }
+        if ('CanProcessBatch' in processor && typeof (processor as { CanProcessBatch?: unknown }).CanProcessBatch === 'function') {
+            return (processor as { CanProcessBatch: () => boolean }).CanProcessBatch() !== false;
+        }
+        return true;
     }
 
     /**

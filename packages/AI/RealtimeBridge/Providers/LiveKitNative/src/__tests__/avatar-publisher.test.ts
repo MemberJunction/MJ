@@ -463,4 +463,41 @@ describe('AvatarPublisher — failures', () => {
         feed(t, 4);
         expect(t.decoders.Videos).toHaveLength(1);
     });
+
+    it('suppresses late ffmpeg probe results after Dispose()', async () => {
+        let resolveProbe: (r: FfmpegProbeResult) => void = () => undefined;
+        const t = setup();
+        const statuses: NativeAvatarStatus[] = [];
+        const slow = new AvatarPublisher({
+            Voice: t.voice,
+            Video: t.outlet,
+            SampleRate: 24000,
+            OnStatus: (s) => statuses.push(s),
+            Probe: () => new Promise((r) => { resolveProbe = r; }),
+            Decoders: t.decoders,
+        });
+        slow.Dispose();
+        resolveProbe({ Available: false, Reason: 'ffmpeg missing' });
+        await Settle();
+        expect(statuses).toEqual([]);
+        expect(t.decoders.Videos).toHaveLength(0);
+    });
+
+    it('unpublishes and suppresses status and capture when Video.Publish() resolves after Dispose()', async () => {
+        const t = setup();
+        let release: () => void = () => undefined;
+        t.outlet.PublishGate = new Promise<void>((r) => {
+            release = r;
+        });
+        await Settle();
+        feed(t, 6);
+        decodeAll(t);
+        await playTo(t, 1); // first frame starts Video.Publish() with pendingShow set
+        t.publisher.Dispose();
+        release();
+        await Settle();
+        expect(t.outlet.Unpublished).toBe(1);
+        expect(t.outlet.Captured).toHaveLength(0);
+        expect(t.statuses).toEqual([]);
+    });
 });

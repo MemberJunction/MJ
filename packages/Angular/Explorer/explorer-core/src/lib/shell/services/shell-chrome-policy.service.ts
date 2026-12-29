@@ -681,7 +681,7 @@ export class ShellChromePolicyService implements OnDestroy {
         if (!user) {
             return false;
         }
-        if (user.Type === 'Owner') {
+        if (user.IsOwner) {
             return true;
         }
         const roles = Array.isArray(user.UserRoles) ? user.UserRoles : [];

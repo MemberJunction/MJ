@@ -242,6 +242,113 @@ export function ResolveAdjacentThreadID(
   return visibleThreads[nextIndex]?.ID ?? null;
 }
 
+/** Attribution prefix resolved for a middle-rail thread list preview snippet. */
+export interface InboxThreadPreviewAttribution {
+  /** Speaker prefix label without trailing `: ` (e.g. `'You'` or `'Marco Bellini'`), or `null` when no prefix should be shown. */
+  SpeakerPrefix: string | null;
+  /** True when the latest message driving `Snippet` was sent by the connected account / current user. */
+  IsSelf: boolean;
+}
+
+/**
+ * Resolve the middle-rail snippet attribution prefix for a thread row so the preview
+ * NEVER attributes the user's own outbound reply to another participant:
+ * - If the latest message is Outbound (or sender address matches the connected account / self),
+ *   returns `{ SpeakerPrefix: 'You', IsSelf: true }` (unless the snippet is empty or already prefixed).
+ * - In multi-party group chats (`isGroupConversation === true`) when another participant spoke last,
+ *   returns their display name when distinct from the displayed group title.
+ * - In 1:1 threads when another participant spoke last and matches the row header, returns `null`
+ *   (or prefixes their name if `LastMessageSenderName` differs from `thread.SenderName`).
+ */
+export function ResolveThreadPreviewAttribution(
+  thread: Pick<
+    InboxThreadModel,
+    | 'Snippet'
+    | 'SenderName'
+    | 'SenderAddress'
+    | 'Subject'
+    | 'Participants'
+    | 'Messages'
+    | 'LastMessageDirection'
+    | 'LastMessageSenderName'
+    | 'LastMessageSenderAddress'
+    | 'LastMessageIsCurrentUser'
+  >,
+  isGroupConversation: boolean,
+  currentUserAddresses?: ReadonlyArray<string | null | undefined>,
+  displayedGroupTitle?: string | null,
+): InboxThreadPreviewAttribution {
+  const rawSnippet = (thread.Snippet ?? '').trim();
+  const latestReal = GetLatestRealInboxMessage(thread);
+  const effectiveDirection = thread.LastMessageDirection ?? latestReal?.Direction ?? null;
+
+  const selfAddresses = new Set<string>();
+  for (const addr of currentUserAddresses ?? []) {
+    const cleaned = (addr ?? '').trim().toLowerCase();
+    if (cleaned) selfAddresses.add(cleaned);
+  }
+  for (const pt of thread.Participants ?? []) {
+    if (pt.IsSelf && pt.Address?.trim()) {
+      selfAddresses.add(pt.Address.trim().toLowerCase());
+    }
+  }
+
+  const lastSenderAddress = (
+    thread.LastMessageSenderAddress ??
+    latestReal?.SenderAddress ??
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  const isLastSenderSelfAddress =
+    lastSenderAddress.length > 0 && selfAddresses.has(lastSenderAddress);
+  const isSelf =
+    typeof thread.LastMessageIsCurrentUser === 'boolean'
+      ? thread.LastMessageIsCurrentUser
+      : effectiveDirection === 'Outbound' || isLastSenderSelfAddress;
+
+  if (isSelf) {
+    if (!rawSnippet || /^you\s*:/i.test(rawSnippet)) {
+      return { SpeakerPrefix: null, IsSelf: true };
+    }
+    return { SpeakerPrefix: 'You', IsSelf: true };
+  }
+
+  const lastSpeaker = (
+    thread.LastMessageSenderName ??
+    latestReal?.SenderName ??
+    thread.SenderName ??
+    ''
+  ).trim();
+  const isMeaningfulSpeaker =
+    lastSpeaker.length > 0 &&
+    lastSpeaker !== '(Sender loading...)' &&
+    !rawSnippet.toLowerCase().startsWith(`${lastSpeaker.toLowerCase()}:`);
+
+  if (!isMeaningfulSpeaker) {
+    return { SpeakerPrefix: null, IsSelf: false };
+  }
+
+  if (isGroupConversation) {
+    const titleLower = (displayedGroupTitle ?? '').trim().toLowerCase();
+    if (titleLower && titleLower === lastSpeaker.toLowerCase()) {
+      return { SpeakerPrefix: null, IsSelf: false };
+    }
+    return { SpeakerPrefix: lastSpeaker, IsSelf: false };
+  }
+
+  const headerSenderLower = (thread.SenderName ?? '').trim().toLowerCase();
+  if (
+    thread.LastMessageSenderName &&
+    headerSenderLower.length > 0 &&
+    lastSpeaker.toLowerCase() !== headerSenderLower
+  ) {
+    return { SpeakerPrefix: lastSpeaker, IsSelf: false };
+  }
+
+  return { SpeakerPrefix: null, IsSelf: false };
+}
+
 /** Validate an incoming query-param string into a safe {@link InboxViewKey}. */
 export function ParseInboxViewKey(raw: string | null | undefined): InboxViewKey {
   switch (raw) {

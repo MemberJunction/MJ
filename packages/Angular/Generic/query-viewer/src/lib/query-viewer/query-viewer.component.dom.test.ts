@@ -189,6 +189,11 @@ interface State {
   ActiveDisplayConfig?: IDisplayConfiguration | null;
   LastError?: string | null;
   HasRun?: boolean;
+  ShowHeader?: boolean;
+  ShowExecutionMetadata?: boolean;
+  ShowToolbar?: boolean;
+  ExecutionTimeMs?: number | null;
+  QueryData?: Record<string, unknown>[];
   QueryTotalRowCount?: number;
   ActiveViewType?: string;
   SelectionMode?: QueryGridSelectionMode;
@@ -211,6 +216,11 @@ const render = (state: State = {}) =>
       if (state.ViewTypeID !== undefined) c.ViewTypeID = state.ViewTypeID;
       if (state.LastError !== undefined) c.LastError = state.LastError;
       if (state.HasRun !== undefined) c.HasRun = state.HasRun;
+      if (state.ShowHeader !== undefined) c.ShowHeader = state.ShowHeader;
+      if (state.ShowExecutionMetadata !== undefined) c.ShowExecutionMetadata = state.ShowExecutionMetadata;
+      if (state.ShowToolbar !== undefined) c.ShowToolbar = state.ShowToolbar;
+      if (state.ExecutionTimeMs !== undefined) c.ExecutionTimeMs = state.ExecutionTimeMs;
+      if (state.QueryData !== undefined) c.QueryData = state.QueryData;
       if (state.QueryTotalRowCount !== undefined) c.QueryTotalRowCount = state.QueryTotalRowCount;
       if (state.ActiveViewType !== undefined) c.ActiveViewType = state.ActiveViewType;
       if (state.SelectionMode !== undefined) c.SelectionMode = state.SelectionMode;
@@ -752,6 +762,86 @@ describe('QueryViewerComponent (DOM)', () => {
     expect(actionBtns(render({ QueryInfo: query_([{ Name: 'p1' }]), queryId: 'q1' })).length).toBeGreaterThanOrEqual(2);
   });
 
+  it('hides the query header when ShowHeader and ShowExecutionMetadata are false and the query has no parameters', () => {
+    const f = render({ QueryInfo: query_([]), queryId: 'q1', ShowHeader: false, ShowExecutionMetadata: false, ExecutionTimeMs: 42 });
+    expect(query(f, '.query-header')).toBeNull();
+    expect(query(f, '.query-name')).toBeNull();
+    expect(query(f, '.execution-stats')).toBeNull();
+  });
+
+  it('shows compact execution timing stats when ShowHeader is false and ShowExecutionMetadata is true', () => {
+    const f = render({ QueryInfo: query_([]), queryId: 'q1', ShowHeader: false, ShowExecutionMetadata: true, ExecutionTimeMs: 42 });
+    expect(query(f, '.query-header')).toBeNull();
+    expect(query(f, '.query-name')).toBeNull();
+    expect(text(f, '.execution-stats')).toContain('42ms');
+  });
+
+  it('shows only a compact parameters bar without the title when ShowHeader is false and the query has parameters', () => {
+    const f = render({ QueryInfo: query_([{ Name: 'p1' }]), queryId: 'q1', ShowHeader: false, ShowToolbar: true });
+    expect(query(f, '.query-name')).toBeNull();
+    expect(query(f, '.query-header-compact-params')).not.toBeNull();
+  });
+
+  it('hides execution timing stats when ShowExecutionMetadata is false', () => {
+    const f = render({
+      QueryInfo: query_([]),
+      queryId: 'q1',
+      ShowHeader: true,
+      ShowExecutionMetadata: false,
+      ExecutionTimeMs: 82,
+    });
+    expect(query(f, '.query-header')).not.toBeNull();
+    expect(query(f, '.execution-stats')).toBeNull();
+  });
+
+  it('shows the Export button in the compact bar without the title when ShowHeader is false and ShowToolbar is true', () => {
+    const f = render({
+      QueryInfo: query_([]),
+      queryId: 'q1',
+      ShowHeader: false,
+      ShowToolbar: true,
+      ShowExecutionMetadata: false,
+      QueryData: [{ ID: 1 }],
+    });
+
+    expect(query(f, '.query-header')).toBeNull();
+    expect(query(f, '.query-name')).toBeNull();
+    const exportBtn = query(f, '.query-header-compact-params .qv-export-snapshot-btn') as HTMLButtonElement | null;
+    expect(exportBtn).not.toBeNull();
+    expect(exportBtn!.disabled).toBe(false);
+
+    const openExportSpy = vi.spyOn(f.componentInstance, 'OpenExportDialog');
+    exportBtn!.click();
+    expect(openExportSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the Excel export dropdown in the compact bar when ShowHeader is false, ShowToolbar is true, and CanOpenInExcel is true', () => {
+    vi.spyOn(QueryViewerComponent.prototype, 'CanOpenInExcel', 'get').mockReturnValue(true);
+    const f = render({
+      QueryInfo: query_([]),
+      queryId: 'q1',
+      ShowHeader: false,
+      ShowToolbar: true,
+      ShowExecutionMetadata: false,
+    });
+
+    expect(query(f, '.query-header')).toBeNull();
+    expect(query(f, '.query-header-compact-params .qv-excel-trigger')).not.toBeNull();
+  });
+
+  it('hides the compact bar and Export button when ShowHeader, ShowToolbar, and ShowExecutionMetadata are all false', () => {
+    const f = render({
+      QueryInfo: query_([]),
+      queryId: 'q1',
+      ShowHeader: false,
+      ShowToolbar: false,
+      ShowExecutionMetadata: false,
+    });
+    expect(query(f, '.query-header')).toBeNull();
+    expect(query(f, '.query-header-compact-params')).toBeNull();
+    expect(query(f, '.qv-export-snapshot-btn')).toBeNull();
+  });
+
   it('F-8c: aborts persistDisplayState without writing when queryId changes mid-await', async () => {
     const setSettingSpy = vi.fn().mockResolvedValue(true);
     vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue({
@@ -920,6 +1010,7 @@ describe('QueryViewerComponent (DOM)', () => {
     expect(f.componentInstance.LiveAnnouncement).toBe('View saved.');
     expect(notifySpy).not.toHaveBeenCalled();
   });
+
   it('opens Configure Display & Drill-Downs drawer, passes LastRunParameters as ParentQueryParameters, and persists Grid masterDetail + Chart drilldownTarget to ActiveDisplayConfig', () => {
     const f = render({
       QueryInfo: QUERY,

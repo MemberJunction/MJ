@@ -1425,4 +1425,161 @@ describe('HarnessCredentialResolver & HarnessAgentBase Cloud Integration', () =>
         const resumedId = await agent.FindResumableForTest('Google Antigravity (Cloud)', 'run');
         expect(resumedId).toBe('int-detached-555');
     });
+
+    it('cancels remote session and never polls when EndSession() races with Turn 1 or Turn 2 submitTurnRequest or poll sleep', async () => {
+        // 1. Turn 1: EndSession() fires while submitTurnRequest is in flight, and transport resolves running anyway
+        let resolveSubmit1!: (res: ReturnType<typeof jsonHttpResponse>) => void;
+        const cancelUrls1: string[] = [];
+        let pollCount1 = 0;
+
+        const transport1 = new MockCloudHttpTransport((req) => {
+            if (req.Method === 'POST' && req.Url.endsWith('/interactions')) {
+                return new Promise((resolve) => {
+                    resolveSubmit1 = resolve;
+                });
+            }
+            if (req.Method === 'POST' && req.Url.includes(':cancel')) {
+                cancelUrls1.push(req.Url);
+                return jsonHttpResponse({ status: 'cancelled' });
+            }
+            if (req.Method === 'GET') {
+                pollCount1++;
+                return jsonHttpResponse({ id: 'int-race-1', status: 'in_progress' });
+            }
+            return jsonHttpResponse({});
+        });
+
+        const adapter1 = new AntigravityCloudAdapter(transport1);
+        await adapter1.StartSession({
+            Environment: { GEMINI_API_KEY: 'test-key' },
+            WorkspacePath: '/tmp',
+            Executor: { Run: () => { throw new Error('unused'); } },
+            CloudOptions: { pollIntervalMs: 5, turnWaitBudgetMs: 5000, waitMode: 'bounded-poll' },
+        });
+
+        const iter1 = adapter1.RunTurn('turn 1')[Symbol.asyncIterator]();
+        const next1 = iter1.next();
+        await Promise.resolve();
+
+        // Simulate timeout-driven EndSession() + iterator.return() while submit is still in flight
+        await adapter1.EndSession();
+        const returnPromise1 = iter1.return?.();
+        resolveSubmit1(
+            jsonHttpResponse({
+                id: 'int-race-1',
+                status: 'in_progress',
+                outputs: [{ type: 'thought', text: 'thinking' }],
+            }),
+        );
+        await Promise.all([next1, returnPromise1]);
+
+        expect(cancelUrls1.some((u) => u.includes('int-race-1'))).toBe(true);
+        expect(pollCount1).toBe(0);
+
+        // 2. Turn 2 (after Turn 1 completed): EndSession() during submitTurnRequest must STILL cancel Turn 2
+        let resolveSubmit2!: (res: ReturnType<typeof jsonHttpResponse>) => void;
+        let submitCalls2 = 0;
+        const cancelUrls2: string[] = [];
+        const transport2 = new MockCloudHttpTransport((req) => {
+            if (req.Method === 'POST' && req.Url.endsWith('/interactions')) {
+                submitCalls2++;
+                if (submitCalls2 === 1) {
+                    return jsonHttpResponse({
+                        id: 'int-t1-done',
+                        status: 'completed',
+                        outputs: [{ type: 'text', text: 'done 1' }],
+                    });
+                }
+                return new Promise((resolve) => {
+                    resolveSubmit2 = resolve;
+                });
+            }
+            if (req.Method === 'POST' && req.Url.includes(':cancel')) {
+                cancelUrls2.push(req.Url);
+                return jsonHttpResponse({ status: 'cancelled' });
+            }
+            return jsonHttpResponse({});
+        });
+
+        const adapter2 = new AntigravityCloudAdapter(transport2);
+        await adapter2.StartSession({
+            Environment: { GEMINI_API_KEY: 'test-key' },
+            WorkspacePath: '/tmp',
+            Executor: { Run: () => { throw new Error('unused'); } },
+            CloudOptions: { pollIntervalMs: 5, turnWaitBudgetMs: 5000, waitMode: 'bounded-poll' },
+        });
+        for await (const _ev of adapter2.RunTurn('turn 1')) {
+            // drain turn 1 (completed)
+        }
+        expect(adapter2.LastExecutionState).toBe('completed');
+
+        const iter2 = adapter2.RunTurn('turn 2')[Symbol.asyncIterator]();
+        const next2 = iter2.next();
+        await Promise.resolve();
+        await adapter2.EndSession();
+        const returnPromise2 = iter2.return?.();
+        resolveSubmit2(jsonHttpResponse({ id: 'int-t2-running', status: 'in_progress' }));
+        await Promise.all([next2, returnPromise2]);
+
+        expect(cancelUrls2.some((u) => u.includes('int-t2-running'))).toBe(true);
+
+        // 3. EndSession() during waitWithAbort must abort sleep immediately and NEVER poll after close
+        let pollCount3 = 0;
+        let sleepSignalAborted = false;
+        let releaseSleep!: () => void;
+        const sleepStarted = new Promise<void>((resolve) => {
+            releaseSleep = resolve;
+        });
+        const cancelUrls3: string[] = [];
+        const transport3 = new MockCloudHttpTransport((req) => {
+            if (req.Method === 'POST' && req.Url.endsWith('/interactions')) {
+                return jsonHttpResponse({ id: 'int-sleep-1', status: 'in_progress' });
+            }
+            if (req.Method === 'POST' && req.Url.includes(':cancel')) {
+                cancelUrls3.push(req.Url);
+                return jsonHttpResponse({ status: 'cancelled' });
+            }
+            if (req.Method === 'GET') {
+                pollCount3++;
+                return jsonHttpResponse({ id: 'int-sleep-1', status: 'in_progress' });
+            }
+            return jsonHttpResponse({});
+        });
+
+        const adapter3 = new AntigravityCloudAdapter(transport3);
+        adapter3.SetSleepImpl((_ms, signal) => {
+            releaseSleep();
+            return new Promise<void>((resolve) => {
+                if (signal?.aborted) {
+                    sleepSignalAborted = true;
+                    resolve();
+                    return;
+                }
+                if (signal) {
+                    signal.addEventListener('abort', () => {
+                        sleepSignalAborted = true;
+                        resolve();
+                    }, { once: true });
+                } else {
+                    setTimeout(resolve, 10);
+                }
+            });
+        });
+        await adapter3.StartSession({
+            Environment: { GEMINI_API_KEY: 'test-key' },
+            WorkspacePath: '/tmp',
+            Executor: { Run: () => { throw new Error('unused'); } },
+            CloudOptions: { pollIntervalMs: 60_000, turnWaitBudgetMs: 120_000, waitMode: 'bounded-poll' },
+        });
+
+        const iter3 = adapter3.RunTurn('turn sleep')[Symbol.asyncIterator]();
+        const next3 = iter3.next();
+        await sleepStarted;
+        await adapter3.EndSession();
+        await next3;
+
+        expect(sleepSignalAborted).toBe(true);
+        expect(pollCount3).toBe(0);
+        expect(cancelUrls3.some((u) => u.includes('int-sleep-1'))).toBe(true);
+    });
 });

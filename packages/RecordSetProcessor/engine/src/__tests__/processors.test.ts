@@ -6,11 +6,11 @@
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { BaseEntity, EntityFieldRules, EntityInfo, UserInfo, type EntityFieldRulesResult } from '@memberjunction/core';
+import { BaseEntity, CompositeKey, EntityFieldRules, EntityInfo, UserInfo, type EntityFieldRulesResult } from '@memberjunction/core';
 import { EntitiesOnlyProvider } from '@memberjunction/unit-testing';
-import { RecordRef } from '@memberjunction/record-set-processor-base';
+import { ArraySource, IProcessRunTracker, RecordRef, RecordResult, RunHandle } from '@memberjunction/record-set-processor-base';
 import { ActionEngineServer } from '@memberjunction/actions';
-import { ActionRecordProcessor, AgentRecordProcessor, FieldRulesProcessor, WriteBackProcessor } from '../index';
+import { ActionRecordProcessor, AgentRecordProcessor, FieldRulesProcessor, RecordSetProcessor, WatermarkService, WriteBackProcessor } from '../index';
 import { TemplateEngineServer } from '@memberjunction/templates';
 
 const record: RecordRef = { EntityID: 'ENT-1', RecordID: 'c1', Record: { ID: 'c1', Name: 'Ada', Tier: 3 } };
@@ -145,6 +145,192 @@ describe('WriteBackProcessor.ProcessBatch — inner result shapes', () => {
         const out = await wrapped.ProcessBatch(recordsIn, ctx);
         expect(out.get('a')?.ErrorMessage).toBe('No result returned from batch processor');
         expect(out.get('b')?.ErrorMessage).toBe('only-b');
+    });
+});
+
+describe('WriteBackProcessor — per-record isolation, abort checks, and DeliveryID keying', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    /** A minimal provider whose single entity loads via InnerLoad and records committed saves by RecordID. */
+    function writeBackProvider(committed: string[]) {
+        const entity = new EntityInfo({
+            ID: 'E',
+            Name: 'Widgets',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, Type: 'nvarchar', TSType: 'string' },
+                { Name: 'Score', Type: 'int', TSType: 'number' },
+            ],
+        });
+        class TestWidget extends BaseEntity {
+            private readonly values: Record<string, unknown> = { ID: '', Score: null };
+            public override async InnerLoad(key: CompositeKey): Promise<boolean> {
+                this.values.ID = String(key.KeyValuePairs[0]?.Value ?? '');
+                this.values.Score = null;
+                return true;
+            }
+            public override Get(field: string): unknown {
+                return this.values[field];
+            }
+            public override Set(field: string, value: unknown): void {
+                this.values[field] = value;
+            }
+            public override async Save(): Promise<boolean> {
+                committed.push(String(this.values.ID));
+                return true;
+            }
+        }
+        const provider = new EntitiesOnlyProvider([entity]);
+        vi.spyOn(provider, 'GetEntityObject').mockImplementation(async () => new TestWidget(entity));
+        return provider;
+    }
+
+    it('never marks an already-committed record as Failed when a later per-record inner.ProcessRecord throws', async () => {
+        const committed: string[] = [];
+        const provider = writeBackProvider(committed);
+        const watermarkUpdated: string[] = [];
+
+        vi.spyOn(WatermarkService.Instance, 'CheckBatchWatermarks').mockResolvedValue(
+            new Map([
+                ['r0', { ShouldSkip: false, BasisHash: 'h0' }],
+                ['r1', { ShouldSkip: false, BasisHash: 'h1' }],
+            ]),
+        );
+        vi.spyOn(WatermarkService.Instance, 'UpdateWatermark').mockImplementation(async (p) => {
+            watermarkUpdated.push(p.RecordID);
+        });
+
+        // Per-record inner processor (no ProcessBatch): r0 succeeds and commits write-back, r1 throws uncaught
+        const inner = {
+            ProcessRecord: async (r: RecordRef): Promise<RecordResult> => {
+                if (r.RecordID === 'r1') {
+                    throw new Error('inner blew up on r1');
+                }
+                return { Status: 'Succeeded', ResultPayload: { score: 42 } };
+            },
+        };
+        const wrapped = new WriteBackProcessor(inner, { fields: { Score: '$.score' } });
+
+        const settled: Array<{ recordID: string; status: string }> = [];
+        const tracker: IProcessRunTracker = {
+            BeginRun: async () => ({ ProcessRunID: 'run-wb-1' } as RunHandle),
+            RecordResult: async (_h, rec, res) => {
+                settled.push({ recordID: rec.RecordID, status: res.Status });
+            },
+            Checkpoint: async () => true,
+            CompleteRun: async () => undefined,
+            LoadResumeCursor: async () => undefined,
+        };
+
+        const runResult = await RecordSetProcessor.Instance.Process({
+            Source: new ArraySource([{ EntityID: 'E', RecordID: 'r0' }, { EntityID: 'E', RecordID: 'r1' }], 'E'),
+            Processor: wrapped,
+            Tracker: tracker,
+            ContextUser: new UserInfo(),
+            Provider: provider,
+            RecordProcessID: 'RP-WB',
+            EntityID: 'E',
+            BatchSize: 2,
+            ErrorThresholdPercent: 100,
+        });
+
+        expect(committed).toEqual(['r0']);
+        expect(settled).toEqual([
+            { recordID: 'r0', status: 'Succeeded' },
+            { recordID: 'r1', status: 'Failed' },
+        ]);
+        expect(runResult.Success).toBe(1);
+        expect(runResult.Error).toBe(1);
+        expect(watermarkUpdated).toEqual(['r0']);
+    });
+
+    it('isolates per-record throws, honors context/record Signals, and keys by DeliveryID in direct ProcessBatch fallback', async () => {
+        const committed: string[] = [];
+        const provider = writeBackProvider(committed);
+        const runCtrl = new AbortController();
+        const recAbortCtrl = new AbortController();
+        recAbortCtrl.abort('lease lost');
+
+        const innerCalls: string[] = [];
+        const inner = {
+            ProcessRecord: async (r: RecordRef): Promise<RecordResult> => {
+                innerCalls.push(`${r.RecordID}:${r.DeliveryID ?? ''}`);
+                if (r.DeliveryID === 'del-throw') {
+                    throw new Error('boom on second delivery');
+                }
+                if (r.DeliveryID === 'del-stop') {
+                    runCtrl.abort('shutdown');
+                }
+                return { Status: 'Succeeded', ResultPayload: { score: 7 } };
+            },
+        };
+        const wrapped = new WriteBackProcessor(inner, { fields: { Score: '$.score' } });
+        const batch: RecordRef[] = [
+            { EntityID: 'E', RecordID: 'same', DeliveryID: 'del-ok' },
+            { EntityID: 'E', RecordID: 'same', DeliveryID: 'del-throw' },
+            { EntityID: 'E', RecordID: 'r-aborted', DeliveryID: 'del-aborted', Signal: recAbortCtrl.signal },
+            { EntityID: 'E', RecordID: 'r-stop', DeliveryID: 'del-stop' },
+            { EntityID: 'E', RecordID: 'r-unreached', DeliveryID: 'del-unreached' },
+        ];
+
+        const out = await wrapped.ProcessBatch(batch, {
+            ContextUser: new UserInfo(),
+            Provider: provider,
+            Signal: runCtrl.signal,
+        });
+
+        expect(out.get('del-ok')?.Status).toBe('Succeeded');
+        expect(out.get('del-throw')?.Status).toBe('Failed');
+        expect(out.get('del-throw')?.ErrorMessage).toContain('boom on second delivery');
+        expect(out.get('del-aborted')?.Status).toBe('Skipped');
+        expect(out.get('del-stop')?.Status).toBe('Succeeded');
+        expect(out.has('del-unreached')).toBe(false);
+        expect(innerCalls).toEqual(['same:del-ok', 'same:del-throw', 'r-stop:del-stop']);
+        expect(committed).toEqual(['same', 'r-stop']);
+    });
+
+    it('uses per-record concurrency and per-record context in RecordSetProcessor when wrapping a non-batch processor', async () => {
+        const committed: string[] = [];
+        const provider = writeBackProvider(committed);
+        let inFlight = 0;
+        let peakInFlight = 0;
+        const observedDeliveryIDs: Array<string | undefined> = [];
+
+        const inner = {
+            ProcessRecord: async (_r: RecordRef, ctx: { DeliveryID?: string }): Promise<RecordResult> => {
+                inFlight++;
+                peakInFlight = Math.max(peakInFlight, inFlight);
+                observedDeliveryIDs.push(ctx.DeliveryID);
+                await new Promise((res) => setTimeout(res, 15));
+                inFlight--;
+                return { Status: 'Succeeded', ResultPayload: { score: 9 } };
+            },
+        };
+        const wrapped = new WriteBackProcessor(inner, { fields: { Score: '$.score' } });
+
+        await RecordSetProcessor.Instance.Process({
+            Source: new ArraySource(
+                [
+                    { EntityID: 'E', RecordID: 'r0', DeliveryID: 'd0' },
+                    { EntityID: 'E', RecordID: 'r1', DeliveryID: 'd1' },
+                ],
+                'E',
+            ),
+            Processor: wrapped,
+            Tracker: {
+                BeginRun: async () => ({ ProcessRunID: 'run-conc' }),
+                RecordResult: async () => undefined,
+                Checkpoint: async () => true,
+                CompleteRun: async () => undefined,
+                LoadResumeCursor: async () => undefined,
+            },
+            ContextUser: new UserInfo(),
+            Provider: provider,
+            BatchSize: 2,
+            MaxConcurrency: 2,
+        });
+
+        expect(peakInFlight).toBe(2);
+        expect(observedDeliveryIDs.sort()).toEqual(['d0', 'd1']);
     });
 });
 

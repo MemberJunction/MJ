@@ -36,6 +36,7 @@
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/graph": "6.3.0-edge.7",
     "@memberjunction/pii-protection": "6.3.0-edge.7",
+    "@memberjunction/record-set-processor-base": "6.3.0-edge.7",
     "@memberjunction/rubrics": "6.3.0-edge.7",
     "@memberjunction/search-engine": "6.3.0-edge.7",
     "@memberjunction/storage": "6.3.0-edge.7",
