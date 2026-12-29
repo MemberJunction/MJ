@@ -12381,6 +12381,52 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private readonly _inLoadPreRunViewHook = new AsyncLocalStorage<boolean>();
 
     /**
+     * Builds a literal primary-key `ExtraFilter` (`[ID] = '...'`) to pass into `PreRunView` hooks
+     * during `Load()`, so hooks that require an explicit single-record scope (such as
+     * `ConversationPreRunViewHook`'s audited `Support & Compliance` scope) can recognize the target
+     * record ID without relying on ambient access.
+     */
+    private buildLoadHookPrimaryKeyFilter(entityInfo: EntityInfo, compositeKey: CompositeKey): string {
+        if (!entityInfo.PrimaryKeys?.length || !compositeKey?.KeyValuePairs?.length) {
+            return '';
+        }
+        const clauses: string[] = [];
+        for (const pk of entityInfo.PrimaryKeys) {
+            const pair = compositeKey.KeyValuePairs.find(
+                (kv) =>
+                    kv.FieldName.trim().toLowerCase() === pk.Name.trim().toLowerCase() ||
+                    kv.FieldName.trim().toLowerCase() === pk.CodeName.trim().toLowerCase(),
+            );
+            if (!pair || pair.Value === null || pair.Value === undefined) {
+                return '';
+            }
+            let literal: string;
+            if (pk.NeedsQuotes) {
+                literal = `'${EscapeSQLString(String(pair.Value))}'`;
+            } else if (typeof pair.Value === 'boolean') {
+                literal = pair.Value ? '1' : '0';
+            } else if (typeof pair.Value === 'number' && Number.isFinite(pair.Value)) {
+                literal = String(pair.Value);
+            } else if (typeof pair.Value === 'string') {
+                const trimmed = pair.Value.trim();
+                if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+                    literal = trimmed;
+                } else if (/^true$/i.test(trimmed)) {
+                    literal = '1';
+                } else if (/^false$/i.test(trimmed)) {
+                    literal = '0';
+                } else {
+                    return '';
+                }
+            } else {
+                return '';
+            }
+            clauses.push(`${this.QuoteIdentifier(pk.Name)} = ${literal}`);
+        }
+        return clauses.join(' AND ');
+    }
+
+    /**
      * Loads a single entity record by composite key, with optional relationship loading.
      * Uses dialect-neutral quoting for all SQL construction.
      */
@@ -12393,7 +12439,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const entityInfo = entity.EntityInfo;
 
         // Enforce registered PreRunView hooks (e.g., tenant scoping, AlternateBaseView overrides,
-        // impersonation denials) on non-system single-record loads without breaking internal system loads.
+        // impersonation denials, and scoped Support & Compliance access) on non-system single-record
+        // loads without breaking internal system loads.
         let hookedParams: RunViewParams | undefined;
         let hookExtraFilter = '';
         let hookSecurityPredicates: string[] = [];
@@ -12403,10 +12450,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             !this._inLoadPreRunViewHook.getStore() &&
             GetDataHooks<PreRunViewHook>('PreRunView').length > 0
         ) {
+            const pkHookFilter = this.buildLoadHookPrimaryKeyFilter(entityInfo, compositeKey);
             hookedParams = await this._inLoadPreRunViewHook.run(true, () =>
                 this.RunPreRunViewHooks(
                     {
                         EntityName: entityInfo.Name,
+                        ...(pkHookFilter ? { ExtraFilter: pkHookFilter } : {}),
                         ResultType: 'simple',
                         MaxRows: 1,
                     },
@@ -12415,7 +12464,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             );
             this.ResolvePlatformSQLInParams(hookedParams);
             const rawHookExtraFilter = typeof hookedParams.ExtraFilter === 'string' ? hookedParams.ExtraFilter.trim() : '';
-            if (rawHookExtraFilter.length > 0) {
+            if (rawHookExtraFilter.length > 0 && rawHookExtraFilter !== pkHookFilter) {
                 const transformed = this.TransformExternalSQLClause(rawHookExtraFilter, entityInfo).trim();
                 this.AssertClauseFragmentIsSingleStatement(transformed, 'ExtraFilter');
                 this.AssertClauseBalanced(transformed, 'ExtraFilter');
@@ -12425,6 +12474,26 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 .map((p) => p.trim())
                 .filter((p) => p.length > 0);
         }
+
+        // Apply any per-request security session scope attached by PreRunView hooks (e.g.
+        // Support & Compliance SupportScopeConversationID) onto a per-call user clone so
+        // app-layer RLS and native DB session stamping see the narrow scope without mutating `user`.
+        const sessionScope = hookedParams ? GetServerSecuritySessionScope(hookedParams) : undefined;
+        const effectiveUser =
+            sessionScope && user
+                ? (Object.assign(
+                      Object.create(Object.getPrototypeOf(user) as object),
+                      user,
+                      {
+                          SupportAccessScope: {
+                              ...(sessionScope.SupportScopeUserID ? { UserID: sessionScope.SupportScopeUserID } : {}),
+                              ...(sessionScope.SupportScopeConversationID
+                                  ? { ConversationID: sessionScope.SupportScopeConversationID }
+                                  : {}),
+                          },
+                      },
+                  ) as UserInfo)
+                : user;
 
         // ── External data source dispatch ──
         // Entities backed by an external data source have no MJ view/sproc, so proxy the
@@ -12436,7 +12505,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // entityRelationshipsToLoad is ignored here.
         if (entityInfo.ExternalDataSourceID) {
             // Refuse rather than silently bypass Row-Level Security or PreRunView predicates (a remote system can't enforce them).
-            this.assertExternalReadAllowedUnderRLS(entityInfo, user);
+            this.assertExternalReadAllowedUnderRLS(entityInfo, effectiveUser);
             if (hookExtraFilter.length > 0 || hookSecurityPredicates.length > 0) {
                 throw new Error(
                     `External Load refused for '${entityInfo.Name}': PreRunView hooks injected SQL row predicates that an external data source cannot enforce.`,
@@ -12446,7 +12515,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const externalResult = await externalRouter.LoadExternalRecord<Record<string, unknown>>(
                 entityInfo,
                 compositeKey,
-                user,
+                effectiveUser,
                 this,
             );
             if (!externalResult.Success) {
@@ -12454,25 +12523,25 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             if (externalResult.Results && externalResult.Results.length > 0) {
                 // Same post-processing MJ-DB Load applies (field decryption + datetime normalization).
-                const processed = await this.PostProcessRows(externalResult.Results as Record<string, unknown>[], entityInfo, user);
+                const processed = await this.PostProcessRows(externalResult.Results as Record<string, unknown>[], entityInfo, effectiveUser);
                 return processed.length > 0 ? processed[0] : null;
             }
             return null;
         }
 
         const effectiveTarget = hookedParams
-            ? await this.resolveEffectiveBaseViewTarget(entityInfo, hookedParams, user)
+            ? await this.resolveEffectiveBaseViewTarget(entityInfo, hookedParams, effectiveUser)
             : { schemaName: entityInfo.SchemaName, viewName: entityInfo.BaseView };
 
         // Collect Read row filters first so RLS placeholder indices (0..k-1) precede PK parameters (k..)
         // without colliding on positional dialects like PostgreSQL ($1, $2, ...).
         let rlsWhereClause = '';
         let rlsParameters: RowFilterBoundParameter[] = [];
-        if (user) {
+        if (effectiveUser) {
             const rlsBinder = this.CreateRowFilterParameterBinder();
-            const skipRoleClause = this.shouldSkipAppLayerRoleRLSForVerifiedNativeRead(entityInfo, user, false);
+            const skipRoleClause = this.shouldSkipAppLayerRoleRLSForVerifiedNativeRead(entityInfo, effectiveUser, false);
             const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
-                user,
+                effectiveUser,
                 EntityPermissionType.Read,
                 '',
                 rlsBinder ?? undefined,
@@ -12488,7 +12557,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     entityInfo,
                     effectiveTarget.viewName,
                     effectiveTarget.schemaName,
-                    user,
+                    effectiveUser,
                     rlsBinder,
                 );
             }
@@ -12515,12 +12584,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // next save skips them and the stored values survive.
         //
         // Unrestricted users keep the literal `SELECT *` — byte-identical SQL, no plan churn.
-        const selectList = this.buildFieldSecuritySelectList(entityInfo, user);
+        const selectList = this.buildFieldSecuritySelectList(entityInfo, effectiveUser);
         const sql = `SELECT ${selectList} FROM ${this.QuoteSchemaAndView(effectiveTarget.schemaName, effectiveTarget.viewName)} WHERE ${fullWhere}`;
         const combinedParams = [...rlsParameters, ...pkClause.parameters];
         const queryParams = combinedParams.length > 0 ? combinedParams : undefined;
-        const rawData = await this.ExecuteSQL<Record<string, unknown>>(sql, queryParams, undefined, user);
-        const d = await this.PostProcessRows(rawData, entityInfo, user);
+        const rawData = await this.ExecuteSQL<Record<string, unknown>>(sql, queryParams, undefined, effectiveUser);
+        const d = await this.PostProcessRows(rawData, entityInfo, effectiveUser);
 
         if (d && d.length > 0) {
             const ret = this.TrimFixedWidthValues(entityInfo, d[0]);
@@ -12551,7 +12620,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         relEntityInfo,
                         ret[entity.FirstPrimaryKey.Name], // first-pk-ok: relationship join field is a single-column FK target
                         entity.FirstPrimaryKey.NeedsQuotes, // first-pk-ok: relationship join field is a single-column FK target
-                        user,
+                        effectiveUser,
                         entityInfo.FirstPrimaryKey, // first-pk-ok: relationship join field is a single-column FK target
                     );
                     if (relBuilt === null) {
@@ -12563,10 +12632,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         relBuilt.sql,
                         relBuilt.parameters.length > 0 ? relBuilt.parameters : undefined,
                         undefined,
-                        user,
+                        effectiveUser,
                     );
                     if (rawRelData && rawRelData.length > 0) {
-                        ret[rel] = await this.PostProcessRows(rawRelData, relEntityInfo, user);
+                        ret[rel] = await this.PostProcessRows(rawRelData, relEntityInfo, effectiveUser);
                     }
                 }
             }

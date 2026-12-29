@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+    AttachServerSecuritySessionScope,
     BaseEntity,
     ClearAllDataHooks,
     ClearPreRunViewProtectedEntities,
@@ -9,6 +10,7 @@ import {
     GetPreRunViewProtectedEntities,
     RegisterDataHook,
     RegisterPreRunViewProtectedEntity,
+    RowLevelSecurityFilterInfo,
     UserInfo,
     UserRoleInfo,
     WellKnownUserSource,
@@ -85,7 +87,7 @@ function makeContentItemEntity(): EntityInfo {
 }
 
 class StubGDP extends GenericDatabaseProvider {
-    public readonly ExecutedSQL: Array<{ sql: string; params: unknown }> = [];
+    public readonly ExecutedSQL: Array<{ sql: string; params: unknown; contextUser?: UserInfo }> = [];
     public RowsToReturn: Record<string, unknown>[] = [];
     protected readonly _dialect = new SQLServerDialect();
 
@@ -94,8 +96,8 @@ class StubGDP extends GenericDatabaseProvider {
     public override get DatabaseConnection(): unknown { return {}; }
     public override get InstanceConnectionString(): string { return 'stub'; }
 
-    public override async ExecuteSQL<T>(query: string, params?: unknown): Promise<T[]> {
-        this.ExecutedSQL.push({ sql: query, params });
+    public override async ExecuteSQL<T>(query: string, params?: unknown, _options?: unknown, contextUser?: UserInfo): Promise<T[]> {
+        this.ExecutedSQL.push({ sql: query, params, contextUser });
         return this.RowsToReturn as unknown as T[];
     }
     protected override async PostProcessRows(rows: Record<string, unknown>[]): Promise<Record<string, unknown>[]> {
@@ -324,5 +326,73 @@ describe('SEC-02: ClientClauseScreen & GenericDatabaseProvider.Load PreRunView e
         const sqlTexts = provider.ExecutedSQL.map((e) => e.sql);
         expect(sqlTexts.some((s) => s.includes("([OrganizationID] = 'org-a')"))).toBe(true);
         expect(sqlTexts.some((s) => s.includes("([OrganizationID] = 'org-b')"))).toBe(true);
+    });
+
+    it('GenericDatabaseProvider.Load passes the PK ExtraFilter to PreRunView and applies SupportAccessScope onto a cloned user without mutating the caller', async () => {
+        const supportRoleId = '9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02';
+        const supportFilterId = 'BD7674B5-B7F7-4AB6-B171-E1C824C66C48';
+        const convId = '7439FD30-B322-4209-BE0E-0C7898F3831B';
+        const supportUser = new UserInfo(null, {
+            ID: 'user-support-sec02',
+            Name: 'Support Agent',
+            Email: 'support@example.com',
+            Type: 'User',
+            UserRoles: [new UserRoleInfo({ UserID: 'user-support-sec02', RoleID: supportRoleId })],
+        });
+        const supportFilter = new RowLevelSecurityFilterInfo({
+            ID: supportFilterId,
+            Name: 'Support Compliance: Scoped Conversations',
+            FilterText: "([UserID] = '{{SupportScopeUserID}}' OR [ID] = '{{SupportScopeConversationID}}')",
+        });
+        const convEntity = new EntityInfo({
+            ID: 'ent-conversations',
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                {
+                    ID: 'fld-conv-id',
+                    EntityID: 'ent-conversations',
+                    Sequence: 1,
+                    Name: 'ID',
+                    Entity: 'MJ: Conversations',
+                    Type: 'uniqueidentifier',
+                    IsPrimaryKey: true,
+                },
+            ],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: 'ent-conversations',
+                    RoleID: supportRoleId,
+                    CanRead: true,
+                    ReadRLSFilterID: supportFilterId,
+                }),
+            ],
+        });
+        vi.spyOn(convEntity.Permissions[0], 'ReadRLSFilterObject', 'get').mockReturnValue(supportFilter);
+
+        const provider = new StubGDP();
+        provider.RowsToReturn = [{ ID: convId }];
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockReturnValue(false);
+
+        const observedFilters: Array<string | undefined> = [];
+        RegisterDataHook('PreRunView', (params: RunViewParams) => {
+            observedFilters.push(typeof params.ExtraFilter === 'string' ? params.ExtraFilter : undefined);
+            return AttachServerSecuritySessionScope(params, {
+                SupportScopeConversationID: convId.toLowerCase(),
+            });
+        });
+
+        const mockEntity = { EntityInfo: convEntity } as unknown as BaseEntity;
+        const row = await provider.Load(mockEntity, CompositeKey.FromID(convId), null, supportUser);
+
+        expect(row).not.toBeNull();
+        expect(observedFilters).toEqual([`[ID] = '${convId}'`]);
+        expect(provider.ExecutedSQL).toHaveLength(1);
+        expect(provider.ExecutedSQL[0].contextUser?.SupportAccessScope?.ConversationID).toBe(convId.toLowerCase());
+        expect(provider.ExecutedSQL[0].sql).toContain(`[ID] = '${convId.toLowerCase()}'`);
+        expect(provider.ExecutedSQL[0].sql).not.toContain('[ID] = NULL');
+        expect(supportUser.SupportAccessScope).toBeUndefined();
     });
 });

@@ -245,6 +245,49 @@ describe('SEC-02: EntityResolver, BaseServerMiddleware.PreDelete, MustLoadTruthF
         expect(runViewCalls[0].BypassCache).toBe(true);
     });
 
+    it('GetEntityRecord on MJ: Conversations routes through RunView with [ID] = ... so Support & Compliance hooks can scope and return the row', async () => {
+        const convEntity = makeEntity('MJ: Conversations');
+        const executeSQL = vi.fn();
+        const convId = '7439FD30-B322-4209-BE0E-0C7898F3831B';
+        const runViewCalls: RunViewParams[] = [];
+        const provider = {
+            EntityByName: () => convEntity,
+            QuoteIdentifier: (n: string) => `[${n}]`,
+            QuoteSchemaAndView: (s: string, v: string) => `[${s}].[${v}]`,
+            BuildParameterPlaceholder: (i: number) => `@p${i}`,
+            ExecuteSQL: executeSQL,
+            RunView: vi.fn(async (params: RunViewParams) => {
+                runViewCalls.push(params);
+                return {
+                    Success: true,
+                    Results: [{ ID: convId, Name: 'Foreign conversation' }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                };
+            }),
+        } as unknown as DatabaseProviderBase;
+
+        RegisterDataHook('PreRunView', (params: RunViewParams) => params);
+
+        const resolver = new TestEntityResolver();
+        const ctx = {
+            providers: [{ type: 'Read-Only', provider }],
+            userPayload: { email: USER.Email, userRecord: USER, sessionId: 's1' },
+        } as unknown as AppContext;
+
+        const result = await resolver.GetEntityRecord('MJ: Conversations', [{ FieldName: 'ID', Value: convId }], ctx);
+
+        expect(executeSQL).not.toHaveBeenCalled();
+        expect(runViewCalls).toHaveLength(1);
+        expect(runViewCalls[0].EntityName).toBe('MJ: Conversations');
+        expect(runViewCalls[0].ExtraFilter).toBe(`[ID] = '${convId}'`);
+        expect(result).not.toBeNull();
+        expect(result?.EntityName).toBe('MJ: Conversations');
+        expect(JSON.parse(result!.Data)).toEqual({ ID: convId, Name: 'Foreign conversation' });
+    });
+
     it('GetEntityRecord formats boolean primary keys as 1/0 (SQL Server safe) when routing via RunView', async () => {
         const boolPkEntity = new EntityInfo({
             ID: 'ent-bool-pk',
