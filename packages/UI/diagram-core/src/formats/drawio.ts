@@ -8,10 +8,12 @@ import {
     type DiagramGroup, type DiagramLayer, type DiagramNode, type DiagramPage, type DiagramPoint,
 } from '../types.js';
 import {
-    AssertFormatNotAborted, BumpImportedElements, DecodeDiagramBase64Strict, DecodeDiagramUtf8,
-    EncodeDiagramBase64, EncodeDiagramUtf8, EnforceStrictExport, EscapeFormatXml, FailFormat,
-    FormatIdAllocator, MeasureUtf8ByteLength, ResolveConcreteColorOrFallback, ResolveConcreteExportTheme,
-    RoundFormatPx, SanitizeExportFileStem, SanitizeFormatId, StripHtmlToPlainText,
+    AssertFormatNotAborted, BumpImportedElements, CollectUnemittedAnnotationFieldLosses,
+    CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses,
+    DecodeDiagramBase64Strict, DecodeDiagramUtf8, EncodeDiagramBase64, EncodeDiagramUtf8,
+    EnforceStrictExport, EscapeFormatXmlAttribute, FailFormat, FormatIdAllocator, MeasureUtf8ByteLength,
+    ResolveConcreteColorOrFallback, ResolveConcreteExportTheme, RoundFormatPx, SanitizeExportFileStem,
+    SanitizeFormatId, StripHtmlToPlainText,
     type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
     type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
@@ -312,19 +314,19 @@ function collectRawMxCells(
         AssertFormatNotAborted(signal, 'drawio');
         if (child.LocalName === 'mxCell') {
             BumpImportedElements(totalElements, limits, 'drawio', child.Location);
-            out.push(parseSingleMxCell(child));
+            out.push(parseSingleMxCell(child, undefined, undefined, signal));
         } else if (child.LocalName === 'UserObject' || child.LocalName === 'object') {
             const inner = FindXmlChild(child, 'mxCell');
             if (inner) {
                 BumpImportedElements(totalElements, limits, 'drawio', child.Location);
-                out.push(parseSingleMxCell(inner, GetXmlAttribute(child, 'id')?.trim(), GetXmlAttribute(child, 'label')));
+                out.push(parseSingleMxCell(inner, GetXmlAttribute(child, 'id')?.trim(), GetXmlAttribute(child, 'label'), signal));
             }
         }
     }
     return out;
 }
 
-function parseSingleMxCell(cellEl: StrictXmlElement, overrideId?: string, overrideLabel?: string): RawMxCell {
+function parseSingleMxCell(cellEl: StrictXmlElement, overrideId?: string, overrideLabel?: string, signal?: DiagramAbortSignalLike): RawMxCell {
     const style = ParseMxStyle(GetXmlAttribute(cellEl, 'style'));
     const rawValue = overrideLabel ?? GetXmlAttribute(cellEl, 'value') ?? '';
     const geom = FindXmlChild(cellEl, 'mxGeometry');
@@ -347,7 +349,7 @@ function parseSingleMxCell(cellEl: StrictXmlElement, overrideId?: string, overri
     }
     return {
         ID: overrideId || GetXmlAttribute(cellEl, 'id')?.trim() || '',
-        Value: style.Html ? StripHtmlToPlainText(rawValue) : rawValue,
+        Value: style.Html ? StripHtmlToPlainText(rawValue, signal) : rawValue,
         Style: style, Vertex: GetXmlAttribute(cellEl, 'vertex') === '1', Edge: GetXmlAttribute(cellEl, 'edge') === '1',
         Parent: GetXmlAttribute(cellEl, 'parent')?.trim() || undefined, Source: GetXmlAttribute(cellEl, 'source')?.trim() || undefined,
         Target: GetXmlAttribute(cellEl, 'target')?.trim() || undefined, Visible: GetXmlAttribute(cellEl, 'visible') !== '0',
@@ -377,9 +379,9 @@ export function ExportDrawioDiagram(doc: DiagramDocument, options: DiagramExport
         );
         if (compress) {
             const b64 = EncodeDiagramBase64(options.Archive!.DeflateRaw(EncodeDiagramUtf8(encodeURIComponent(modelXml))));
-            return `  <diagram id="${EscapeFormatXml(page.ID)}" name="${EscapeFormatXml(page.Name)}">${b64}</diagram>`;
+            return `  <diagram id="${EscapeFormatXmlAttribute(page.ID)}" name="${EscapeFormatXmlAttribute(page.Name)}">${b64}</diagram>`;
         }
-        return `  <diagram id="${EscapeFormatXml(page.ID)}" name="${EscapeFormatXml(page.Name)}">\n${modelXml}\n  </diagram>`;
+        return `  <diagram id="${EscapeFormatXmlAttribute(page.ID)}" name="${EscapeFormatXmlAttribute(page.Name)}">\n${modelXml}\n  </diagram>`;
     });
 
     const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<mxfile host="MemberJunction">\n${chunks.join('\n')}\n</mxfile>`;
@@ -402,40 +404,46 @@ function renderMxGraphModelXml(
     layers.forEach((l, i) => {
         const cid = i === 0 ? '1' : `layer-${i + 1}`;
         layerCell.Set(l.ID, cid);
-        cells.push(`      <mxCell id="${cid}" value="${EscapeFormatXml(l.Name)}" parent="0"${l.Visible ? '' : ' visible="0"'}${l.Locked ? ' locked="1"' : ''}/>`);
+        cells.push(`      <mxCell id="${cid}" value="${EscapeFormatXmlAttribute(l.Name)}" parent="0"${l.Visible ? '' : ' visible="0"'}${l.Locked ? ' locked="1"' : ''}/>`);
     });
     const groupById = new DiagramIdMap<DiagramGroup>();
     const groupCell = new DiagramIdMap<string>(), nodeCell = new DiagramIdMap<string>();
     let seq = 2;
     for (const g of groups) { groupById.Set(g.ID, g); groupCell.Set(g.ID, `g_${seq++}`); }
     for (const g of groups) {
+        CollectUnemittedGroupFieldLosses(g, page.ID, 'DRAWIO', losses);
         const pg = g.ParentGroupID ? groupById.Get(g.ParentGroupID) : undefined;
         const parent = pg ? groupCell.Get(pg.ID)! : layerCell.Get(g.LayerID) ?? '1';
         const rx = pg ? RoundFormatPx(g.Position.X - pg.Position.X) : RoundFormatPx(g.Position.X);
         const ry = pg ? RoundFormatPx(g.Position.Y - pg.Position.Y) : RoundFormatPx(g.Position.Y);
         const style = FormatMxVertexStyle(g.Kind, theme.SurfaceCard, ResolveConcreteColorOrFallback(g.AccentColor, theme.BorderStrong), theme.TextPrimary);
-        cells.push(`      <mxCell id="${groupCell.Get(g.ID)!}" value="${EscapeFormatXml(g.Label)}" style="${EscapeFormatXml(style)}" vertex="1" parent="${parent}"><mxGeometry x="${rx}" y="${ry}" width="${RoundFormatPx(g.Size.Width)}" height="${RoundFormatPx(g.Size.Height)}" as="geometry"/></mxCell>`);
+        cells.push(`      <mxCell id="${groupCell.Get(g.ID)!}" value="${EscapeFormatXmlAttribute(g.Label)}" style="${EscapeFormatXmlAttribute(style)}" vertex="1" parent="${parent}"><mxGeometry x="${rx}" y="${ry}" width="${RoundFormatPx(g.Size.Width)}" height="${RoundFormatPx(g.Size.Height)}" as="geometry"/></mxCell>`);
     }
     for (const n of nodes) {
         const cid = `n_${seq++}`;
         nodeCell.Set(n.ID, cid);
         if (n.Card) losses.push({ Code: 'DRAWIO_CARD_FLATTENED', Message: `Data card on node '${n.ID}' exported as plain vertex.`, PageID: page.ID, ElementID: n.ID });
+        CollectUnemittedNodeFieldLosses(n, page.ID, 'DRAWIO', losses, { IncludeTargetPage: true });
         const pg = n.GroupID ? groupById.Get(n.GroupID) : undefined;
         const parent = pg ? groupCell.Get(pg.ID)! : layerCell.Get(n.LayerID) ?? '1';
         const rx = pg ? RoundFormatPx(n.Position.X - pg.Position.X) : RoundFormatPx(n.Position.X);
         const ry = pg ? RoundFormatPx(n.Position.Y - pg.Position.Y) : RoundFormatPx(n.Position.Y);
         const style = FormatMxVertexStyle(n.Kind, theme.Surface, ResolveConcreteColorOrFallback(n.AccentColor, theme.Accent), theme.TextPrimary);
-        cells.push(`      <mxCell id="${cid}" value="${EscapeFormatXml(n.Label)}" style="${EscapeFormatXml(style)}" vertex="1" parent="${parent}"><mxGeometry x="${rx}" y="${ry}" width="${RoundFormatPx(n.Size.Width)}" height="${RoundFormatPx(n.Size.Height)}" as="geometry"/></mxCell>`);
+        cells.push(`      <mxCell id="${cid}" value="${EscapeFormatXmlAttribute(n.Label)}" style="${EscapeFormatXmlAttribute(style)}" vertex="1" parent="${parent}"><mxGeometry x="${rx}" y="${ry}" width="${RoundFormatPx(n.Size.Width)}" height="${RoundFormatPx(n.Size.Height)}" as="geometry"/></mxCell>`);
     }
     for (const a of notes) {
+        if (a.Card) losses.push({ Code: 'DRAWIO_CARD_FLATTENED', Message: `Data card on annotation '${a.ID}' exported as plain vertex.`, PageID: page.ID, ElementID: a.ID });
+        if (a.Anchor) losses.push({ Code: 'DRAWIO_ANNOTATION_ANCHOR_FLATTENED', Message: `Annotation anchor on '${a.ID}' cannot be represented in mxGraph export.`, PageID: page.ID, ElementID: a.ID });
+        CollectUnemittedAnnotationFieldLosses(a, page.ID, 'DRAWIO', losses);
         const style = a.Kind === 'label' ? `text;html=0;strokeColor=none;fillColor=none;fontColor=${theme.TextPrimary};` : FormatMxVertexStyle(a.Kind, theme.Surface, theme.BorderStrong, theme.TextPrimary);
-        cells.push(`      <mxCell id="a_${seq++}" value="${EscapeFormatXml(a.Text)}" style="${EscapeFormatXml(style)}" vertex="1" parent="${layerCell.Get(a.LayerID) ?? '1'}"><mxGeometry x="${RoundFormatPx(a.Position.X)}" y="${RoundFormatPx(a.Position.Y)}" width="${RoundFormatPx(a.Size.Width)}" height="${RoundFormatPx(a.Size.Height)}" as="geometry"/></mxCell>`);
+        cells.push(`      <mxCell id="a_${seq++}" value="${EscapeFormatXmlAttribute(a.Text)}" style="${EscapeFormatXmlAttribute(style)}" vertex="1" parent="${layerCell.Get(a.LayerID) ?? '1'}"><mxGeometry x="${RoundFormatPx(a.Position.X)}" y="${RoundFormatPx(a.Position.Y)}" width="${RoundFormatPx(a.Size.Width)}" height="${RoundFormatPx(a.Size.Height)}" as="geometry"/></mxCell>`);
     }
     const nodeById = new DiagramIdMap<DiagramNode>();
     for (const n of nodes) nodeById.Set(n.ID, n);
     for (const e of edges) {
         const src = nodeCell.Get(e.SourceNodeID), tgt = nodeCell.Get(e.TargetNodeID);
         if (!src || !tgt) continue;
+        CollectUnemittedEdgeFieldLosses(e, page.ID, 'DRAWIO', losses);
         const sp: string[] = [e.Routing === 'straight' ? 'edgeStyle=none' : 'edgeStyle=orthogonalEdgeStyle'];
         if (e.Routing === 'curved') sp.push('curved=1');
         if (e.LineStyle === 'dashed') sp.push('dashed=1');
@@ -450,7 +458,7 @@ function renderMxGraphModelXml(
         if (exRes.Ratios) sp.push(`exitX=${exRes.Ratios.X}`, `exitY=${exRes.Ratios.Y}`);
         if (enRes.Ratios) sp.push(`entryX=${enRes.Ratios.X}`, `entryY=${enRes.Ratios.Y}`);
         const pts = e.Waypoints?.length ? `<Array as="points">${e.Waypoints.map((pt) => `<mxPoint x="${RoundFormatPx(pt.X)}" y="${RoundFormatPx(pt.Y)}"/>`).join('')}</Array>` : '';
-        cells.push(`      <mxCell id="e_${seq++}" value="${EscapeFormatXml(e.Label ?? '')}" style="${EscapeFormatXml(sp.join(';') + ';')}" edge="1" parent="${layerCell.Get(e.LayerID) ?? '1'}" source="${src}" target="${tgt}"><mxGeometry relative="1" as="geometry">${pts}</mxGeometry></mxCell>`);
+        cells.push(`      <mxCell id="e_${seq++}" value="${EscapeFormatXmlAttribute(e.Label ?? '')}" style="${EscapeFormatXmlAttribute(sp.join(';') + ';')}" edge="1" parent="${layerCell.Get(e.LayerID) ?? '1'}" source="${src}" target="${tgt}"><mxGeometry relative="1" as="geometry">${pts}</mxGeometry></mxCell>`);
     }
     return `    <mxGraphModel>\n      <root>\n${cells.join('\n')}\n      </root>\n    </mxGraphModel>`;
 }

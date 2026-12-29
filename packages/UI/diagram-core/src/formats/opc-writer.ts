@@ -10,7 +10,7 @@ import {
     type DiagramArchiveEntry,
     type DiagramArchivePort,
 } from './archive-port.js';
-import { EncodeDiagramUtf8, EscapeFormatXml } from './contract.js';
+import { EncodeDiagramUtf8, EscapeFormatXmlAttribute } from './contract.js';
 import {
     DRAWING_CONTENT_TYPES,
     OPC_CONTENT_TYPES_NAMESPACE,
@@ -87,7 +87,7 @@ export class OpcPackageBuilder {
         const sortedPaths = [...this.overrides.keys()].sort();
         for (const path of sortedPaths) {
             const ct = this.overrides.get(path)!;
-            lines.push(`<Override PartName="/${EscapeFormatXml(path)}" ContentType="${EscapeFormatXml(ct)}"/>`);
+            lines.push(`<Override PartName="/${EscapeFormatXmlAttribute(path)}" ContentType="${EscapeFormatXmlAttribute(ct)}"/>`);
         }
         lines.push('</Types>');
         return lines.join('\n');
@@ -101,7 +101,7 @@ function renderRelationshipsXml(rels: readonly PendingRel[]): string {
     ];
     for (const rel of rels) {
         lines.push(
-            `<Relationship Id="${EscapeFormatXml(rel.Id)}" Type="${EscapeFormatXml(rel.Type)}" Target="${EscapeFormatXml(rel.Target)}"/>`,
+            `<Relationship Id="${EscapeFormatXmlAttribute(rel.Id)}" Type="${EscapeFormatXmlAttribute(rel.Type)}" Target="${EscapeFormatXmlAttribute(rel.Target)}"/>`,
         );
     }
     lines.push('</Relationships>');

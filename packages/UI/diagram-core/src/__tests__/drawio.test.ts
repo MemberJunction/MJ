@@ -353,4 +353,117 @@ describe('PR1-S12: Compressed and plain mxGraph (.drawio) codec', () => {
         expect(new Set(colRes.Document.Nodes.map((n) => n.ID)).size).toBe(2);
         expect(colRes.Document.Edges).toHaveLength(1);
     });
+
+    it('Cycle 3 F-1: handles adversarial unclosed tags, comments, and ampersands in html=1 cells in linear time with abort support', () => {
+        const makeDrawio = (rawHtml: string): string => {
+            const escaped = rawHtml.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            return `<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="n1" value="${escaped}" style="rounded=1;html=1;" vertex="1" parent="1"><mxGeometry x="10" y="10" width="120" height="60" as="geometry"/></mxCell></root></mxGraphModel>`;
+        };
+
+        for (const payload of [
+            '<a '.repeat(20_000),
+            '<!--'.repeat(15_000),
+            '&'.repeat(60_000),
+            '&abcdefghijklm'.repeat(4_500),
+            `${'<a '.repeat(15_000)}">`,
+        ]) {
+            const xml = makeDrawio(payload);
+            const t0 = performance.now();
+            const res = ImportDrawioDiagram(xml);
+            const elapsedMs = performance.now() - t0;
+            expect(elapsedMs).toBeLessThan(500);
+            expect(res.Document.Nodes).toHaveLength(1);
+        }
+
+        // Honors abort signal during HTML stripping
+        const abortXml = makeDrawio('<a '.repeat(20_000));
+        expect(() => ImportDrawioDiagram(abortXml, { Signal: { aborted: true } })).toThrow(/ABORTED/);
+    });
+
+    it('Cycle 3 F-8 & F-9: preserves multi-line and tab labels across plain/compressed round trips and reports page-reference & metadata losses under Strict', () => {
+        const archive = createDeflatePort();
+        const multilineDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-multiline',
+            Title: 'ICF Multiline Labels',
+            Pages: [{ ID: 'p1', Name: 'Line A\nLine B', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Layer\tOne', Order: 0, Visible: true, Locked: false }],
+            Groups: [
+                {
+                    ID: 'g1', PageID: 'p1', LayerID: 'l1', Kind: 'group', Label: 'Group 1\nSubhead',
+                    Position: { X: 20, Y: 20 }, Size: { Width: 420, Height: 180 },
+                },
+            ],
+            Nodes: [
+                {
+                    ID: 'n1', PageID: 'p1', LayerID: 'l1', GroupID: 'g1', Kind: 'process', Label: 'Line one\nLine two',
+                    Position: { X: 40, Y: 60 }, Size: { Width: 160, Height: 64 }, Ports: [],
+                },
+                {
+                    ID: 'n2', PageID: 'p1', LayerID: 'l1', GroupID: 'g1', Kind: 'process', Label: 'Col A\tCol B\nRow 2',
+                    Position: { X: 240, Y: 60 }, Size: { Width: 160, Height: 64 }, Ports: [],
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', TargetNodeID: 'n2',
+                    Label: 'Step 1\nStep 2',
+                },
+            ],
+            Annotations: [
+                {
+                    ID: 'a1', PageID: 'p1', LayerID: 'l1', Kind: 'sticky', Text: 'Note 1\nNote 2',
+                    Position: { X: 40, Y: 220 }, Size: { Width: 140, Height: 60 },
+                },
+            ],
+        };
+
+        // Plain round trip
+        const plain = ExportDrawioDiagram(multilineDoc, { Format: 'drawio', Strict: true });
+        expect(DecodeDiagramUtf8(plain.Bytes)).toContain('Line one&#10;Line two');
+        const fromPlain = ImportDrawioDiagram(plain.Bytes);
+        expect(fromPlain.Document.Pages?.[0]?.Name).toBe('Line A\nLine B');
+        expect(fromPlain.Document.Layers?.[0]?.Name).toBe('Layer\tOne');
+        expect(fromPlain.Document.Groups[0]?.Label).toBe('Group 1\nSubhead');
+        expect(fromPlain.Document.Nodes.find((n) => n.Label === 'Line one\nLine two')).toBeDefined();
+        expect(fromPlain.Document.Nodes.find((n) => n.Label === 'Col A\tCol B\nRow 2')).toBeDefined();
+        expect(fromPlain.Document.Edges[0]?.Label).toBe('Step 1\nStep 2');
+        expect(fromPlain.Document.Nodes.some((n) => n.Label === 'Note 1\nNote 2')).toBe(true);
+
+        // Compressed round trip
+        const compressed = ExportDrawioDiagram(multilineDoc, { Format: 'drawio', CompressDrawio: true, Archive: archive, Strict: true });
+        const fromCompressed = ImportDrawioDiagram(compressed.Bytes, { Archive: archive });
+        expect(fromCompressed.Document.Nodes.find((n) => n.Label === 'Line one\nLine two')).toBeDefined();
+        expect(fromCompressed.Document.Nodes.find((n) => n.Label === 'Col A\tCol B\nRow 2')).toBeDefined();
+        expect(fromCompressed.Document.Edges[0]?.Label).toBe('Step 1\nStep 2');
+
+        // F-8: page-reference target and unemitted node metadata report losses and fail closed under Strict
+        const lossyDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-lossy-drawio',
+            Title: 'Lossy Check',
+            Pages: [
+                { ID: 'p1', Name: 'Page 1', Order: 0 },
+                { ID: 'p2', Name: 'Page 2', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'L2', Order: 0, Visible: true, Locked: false },
+            ],
+            Groups: [],
+            Nodes: [
+                {
+                    ID: 'n-ref', PageID: 'p1', LayerID: 'l1', Kind: 'page-reference', TargetPageID: 'p2',
+                    Label: 'Jump to Approval', Subtitle: 'Secondary flow', Description: 'Detailed step',
+                    Status: 'warning', Icon: 'fa-arrow-right', Badges: [{ Label: 'Tier', Value: 'Gold' }],
+                    Position: { X: 40, Y: 40 }, Size: { Width: 160, Height: 64 }, Ports: [],
+                },
+            ],
+            Edges: [],
+        };
+        const lossyOut = ExportDrawioDiagram(lossyDoc, { Format: 'drawio' });
+        expect(lossyOut.Losses.some((l) => l.Code === 'DRAWIO_PAGE_REFERENCE_TARGET_LOST')).toBe(true);
+        expect(lossyOut.Losses.some((l) => l.Code === 'DRAWIO_NODE_METADATA_LOST' && l.Message.includes('Subtitle'))).toBe(true);
+        expect(() => ExportDrawioDiagram(lossyDoc, { Format: 'drawio', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+    });
 });

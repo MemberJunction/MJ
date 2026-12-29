@@ -1,14 +1,14 @@
 /**
  * ReDoS-safe Mermaid `stateDiagram` reader and writer (§3.2, PR1-S14).
  */
-import { CanonicalDiagramKey, DiagramIdMap } from '../ids.js';
+import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
 import { ComputeHierarchicalLayout } from '../layout.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument, type DiagramEdge, type DiagramLayoutDirection, type DiagramNode } from '../types.js';
 import {
-    BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, SanitizeExportFileStem,
-    type DiagramExportOptions, type DiagramExportResult, type DiagramFormatDiagnostic,
-    type DiagramImportOptions, type DiagramImportResult,
+    BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
+    SanitizeExportFileStem, type DiagramExportOptions, type DiagramExportResult, type DiagramFormatDiagnostic,
+    type DiagramFormatLocation, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
 import { CollectMermaidExportScope, EscapeMermaidLabel, MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine } from './mermaid-lexer.js';
@@ -30,39 +30,52 @@ export function ParseMermaidStateLines(lines: readonly MermaidSourceLine[], limi
         FailFormat('MERMAID_INVALID_HEADER', `Expected 'stateDiagram' header, got '${header}'.`, 'mermaid', { File: fileName, Line: lines[0]!.Line, Column: lines[0]!.Column });
     }
 
-    const pageId = 'page-1', layerId = 'layer-1';
-    const nodes = new DiagramIdMap<DiagramNode>(), nodeOrder: DiagramNode[] = [], edges: DiagramEdge[] = [];
-    const semanticStates: Record<string, { Kind: StateKind; ParentID?: string }> = {};
-    const transitions: string[] = [], compositeStack: string[] = [], warnings: DiagramFormatDiagnostic[] = [];
-    let direction: DiagramLayoutDirection = 'vertical', startSeq = 0, endSeq = 0, edgeSeq = 0;
+    const authoredNodes = new DiagramIdMap<DiagramNode>(), nodeOrder: DiagramNode[] = [];
+    const semByNode = new Map<DiagramNode, { Kind: StateKind; ParentNode?: DiagramNode }>();
+    const pseudoEntries: Array<{ Node: DiagramNode; Kind: 'start' | 'end' }> = [];
+    const pendingTransitions: Array<{ Src: DiagramNode; Tgt: DiagramNode; Label?: string }> = [];
+    const compositeStack: DiagramNode[] = [], warnings: DiagramFormatDiagnostic[] = [], losses: DiagramFormatDiagnostic[] = [];
+    let direction: DiagramLayoutDirection = 'vertical';
     const counter = { Count: 0 };
 
     const ensureState = (id: string, kind: StateKind, label: string | undefined, line: MermaidSourceLine): DiagramNode => {
         const canonical = CanonicalDiagramKey(id);
-        const existing = nodes.Get(canonical);
-        const parentId = compositeStack[compositeStack.length - 1];
+        const existing = authoredNodes.Get(canonical);
+        const parentNode = compositeStack[compositeStack.length - 1];
         if (existing) {
             if (label !== undefined) existing.Label = label;
             if (kind === 'choice') existing.Kind = 'decision';
-            if (kind === 'start' || kind === 'end') existing.Kind = 'start-end';
-            const sem = semanticStates[canonical];
+            const sem = semByNode.get(existing);
             if (sem) {
                 if (kind !== 'state') sem.Kind = kind;
-                if (!sem.ParentID && parentId && parentId !== canonical) sem.ParentID = parentId;
+                if (!sem.ParentNode && parentNode && parentNode !== existing) sem.ParentNode = parentNode;
             }
             return existing;
         }
         BumpImportedElements(counter, limits, 'mermaid', { File: fileName, Line: line.Line, Column: line.Column });
-        const pseudo = kind === 'start' || kind === 'end' || kind === 'choice';
+        const pseudo = kind === 'choice';
         const node: DiagramNode = {
-            ID: canonical, PageID: pageId, LayerID: layerId,
-            Kind: kind === 'choice' ? 'decision' : kind === 'start' || kind === 'end' ? 'start-end' : 'process',
-            Label: label ?? (kind === 'start' ? 'Start' : kind === 'end' ? 'End' : canonical),
+            ID: canonical, PageID: '', LayerID: '',
+            Kind: kind === 'choice' ? 'decision' : 'process',
+            Label: label ?? canonical,
             Position: { X: 0, Y: 0 }, Size: { Width: pseudo ? PSEUDO_STATE_SIZE : DEFAULT_STATE_W, Height: pseudo ? PSEUDO_STATE_SIZE : DEFAULT_STATE_H }, Ports: [],
         };
-        nodes.Set(canonical, node);
+        authoredNodes.Set(canonical, node);
         nodeOrder.push(node);
-        semanticStates[canonical] = { Kind: kind, ...(parentId && parentId !== canonical ? { ParentID: parentId } : {}) };
+        semByNode.set(node, { Kind: kind, ...(parentNode && parentNode !== node ? { ParentNode: parentNode } : {}) });
+        return node;
+    };
+
+    const createPseudoState = (kind: 'start' | 'end', line: MermaidSourceLine): DiagramNode => {
+        BumpImportedElements(counter, limits, 'mermaid', { File: fileName, Line: line.Line, Column: line.Column });
+        const parentNode = compositeStack[compositeStack.length - 1];
+        const node: DiagramNode = {
+            ID: '', PageID: '', LayerID: '', Kind: 'start-end', Label: kind === 'start' ? 'Start' : 'End',
+            Position: { X: 0, Y: 0 }, Size: { Width: PSEUDO_STATE_SIZE, Height: PSEUDO_STATE_SIZE }, Ports: [],
+        };
+        nodeOrder.push(node);
+        pseudoEntries.push({ Node: node, Kind: kind });
+        semByNode.set(node, { Kind: kind, ...(parentNode ? { ParentNode: parentNode } : {}) });
         return node;
     };
 
@@ -100,17 +113,27 @@ export function ParseMermaidStateLines(lines: readonly MermaidSourceLine[], limi
             const rest = text.slice(6).trim();
             if (rest.endsWith('{')) {
                 if (compositeStack.length >= limits.MermaidMaxNestingDepth) FailFormat('MERMAID_NESTING_LIMIT_EXCEEDED', `Composite state nesting exceeded limit (${limits.MermaidMaxNestingDepth}).`, 'mermaid', loc);
-                const parsed = parseStateAlias(rest.slice(0, -1).trim());
-                compositeStack.push(ensureState(parsed.ID, 'composite', parsed.Label, line).ID);
+                const parsed = parseStateDeclaration(rest.slice(0, -1).trim(), loc);
+                if (parsed.Stereotype) FailFormat('MERMAID_UNKNOWN_STATE_STEREOTYPE', `Composite state '${parsed.ID}' cannot carry stereotype '<<${parsed.Stereotype}>>'.`, 'mermaid', loc);
+                compositeStack.push(ensureState(parsed.ID, 'composite', parsed.Label, line));
                 continue;
             }
-            if (rest.includes('<<choice>>')) {
-                const parsed = parseStateAlias(rest.replace('<<choice>>', '').trim());
+            const parsed = parseStateDeclaration(rest, loc);
+            if (parsed.Stereotype === 'choice') {
                 ensureState(parsed.ID, 'choice', parsed.Label, line);
-                continue;
+            } else if (parsed.Stereotype === 'fork' || parsed.Stereotype === 'join') {
+                const node = ensureState(parsed.ID, 'state', parsed.Label, line);
+                losses.push({
+                    Code: 'MERMAID_STATE_STEREOTYPE_FLATTENED',
+                    Message: `State stereotype '<<${parsed.Stereotype}>>' on '${parsed.ID}' was imported as a plain state.`,
+                    ElementID: node.ID,
+                    Location: loc,
+                });
+            } else if (parsed.Stereotype) {
+                FailFormat('MERMAID_UNKNOWN_STATE_STEREOTYPE', `Unsupported state stereotype '<<${parsed.Stereotype}>>' on line ${line.Line}.`, 'mermaid', loc);
+            } else {
+                ensureState(parsed.ID, 'state', parsed.Label, line);
             }
-            const parsed = parseStateAlias(rest);
-            ensureState(parsed.ID, 'state', parsed.Label, line);
             continue;
         }
         const arrowIdx = text.indexOf('-->');
@@ -119,22 +142,49 @@ export function ParseMermaidStateLines(lines: readonly MermaidSourceLine[], limi
             const colon = after.indexOf(':');
             const right = (colon >= 0 ? after.slice(0, colon) : after).trim();
             const label = colon >= 0 ? UnescapeMermaidLabel(after.slice(colon + 1).trim()) : undefined;
-            const src = left === '[*]' ? ensureState(`start-${++startSeq}`, 'start', 'Start', line) : ensureState(left, 'state', undefined, line);
-            const tgt = right === '[*]' ? ensureState(`end-${++endSeq}`, 'end', 'End', line) : ensureState(right, 'state', undefined, line);
+            const src = left === '[*]' ? createPseudoState('start', line) : ensureState(assertValidStateId(left, loc), 'state', undefined, line);
+            const tgt = right === '[*]' ? createPseudoState('end', line) : ensureState(assertValidStateId(right, loc), 'state', undefined, line);
             BumpImportedElements(counter, limits, 'mermaid', loc);
-            const edgeId = `transition-${++edgeSeq}`;
-            edges.push({ ID: edgeId, PageID: pageId, LayerID: layerId, SourceNodeID: src.ID, TargetNodeID: tgt.ID, ...(label ? { Label: label } : {}), EndMarker: 'arrow' });
-            transitions.push(edgeId);
+            pendingTransitions.push({ Src: src, Tgt: tgt, Label: label });
             continue;
         }
         const descColon = text.indexOf(':');
         if (descColon > 0 && !text.slice(0, descColon).trim().includes(' ')) {
-            ensureState(text.slice(0, descColon).trim(), 'state', UnescapeMermaidLabel(text.slice(descColon + 1).trim()), line);
+            const stateId = assertValidStateId(text.slice(0, descColon).trim(), loc);
+            ensureState(stateId, 'state', UnescapeMermaidLabel(text.slice(descColon + 1).trim()), line);
             continue;
         }
         FailFormat('MERMAID_STATE_SYNTAX_ERROR', `Unrecognized stateDiagram statement on line ${line.Line}.`, 'mermaid', loc);
     }
-    if (compositeStack.length > 0) FailFormat('MERMAID_UNCLOSED_COMPOSITE_STATE', `Unclosed composite state '${compositeStack[compositeStack.length - 1]}'.`, 'mermaid', { File: fileName });
+    if (compositeStack.length > 0) FailFormat('MERMAID_UNCLOSED_COMPOSITE_STATE', `Unclosed composite state '${compositeStack[compositeStack.length - 1]!.ID}'.`, 'mermaid', { File: fileName });
+
+    const idAlloc = new FormatIdAllocator();
+    for (const node of authoredNodes.Values()) idAlloc.Reserve(node.ID);
+    let startSeq = 0, endSeq = 0;
+    for (const pseudo of pseudoEntries) {
+        pseudo.Node.ID = pseudo.Kind === 'start'
+            ? idAlloc.Allocate(`start-${++startSeq}`, 'start')
+            : idAlloc.Allocate(`end-${++endSeq}`, 'end');
+    }
+    const pageId = idAlloc.Allocate('page-1', 'page');
+    const layerId = idAlloc.Allocate('layer-1', 'layer');
+    const semanticStates: Record<string, { Kind: StateKind; ParentID?: string }> = {};
+    for (const node of nodeOrder) {
+        node.PageID = pageId;
+        node.LayerID = layerId;
+        const sem = semByNode.get(node)!;
+        semanticStates[node.ID] = { Kind: sem.Kind, ...(sem.ParentNode ? { ParentID: sem.ParentNode.ID } : {}) };
+    }
+    for (const loss of losses) loss.PageID = pageId;
+    const transitions: string[] = [];
+    const edges: DiagramEdge[] = pendingTransitions.map((tr, idx) => {
+        const edgeId = idAlloc.Allocate(`transition-${idx + 1}`, 'transition');
+        transitions.push(edgeId);
+        return {
+            ID: edgeId, PageID: pageId, LayerID: layerId, SourceNodeID: tr.Src.ID, TargetNodeID: tr.Tgt.ID,
+            ...(tr.Label ? { Label: tr.Label } : {}), EndMarker: 'arrow',
+        };
+    });
 
     const layout = ComputeHierarchicalLayout(nodeOrder, edges, { Direction: direction });
     for (const node of nodeOrder) { const p = layout.Positions.get(node.ID); if (p) node.Position = { X: p.X, Y: p.Y }; }
@@ -144,18 +194,55 @@ export function ParseMermaidStateLines(lines: readonly MermaidSourceLine[], limi
         Pages: [{ ID: pageId, Name: 'Page 1', Order: 0 }], Layers: [{ ID: layerId, PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false }],
         Nodes: nodeOrder, Edges: edges, Groups: [], SemanticModel: { Kind: 'state', States: semanticStates, Transitions: transitions },
     };
-    return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'mermaid', Warnings: warnings, Losses: [] };
+    return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'mermaid', Warnings: warnings, Losses: losses };
 }
 
-function parseStateAlias(body: string): { ID: string; Label: string } {
-    if (body.startsWith('"')) {
-        const close = body.indexOf('"', 1);
-        if (close > 0) {
-            const label = UnescapeMermaidLabel(body.slice(1, close)), rest = body.slice(close + 1).trim();
-            return rest.toLowerCase().startsWith('as ') ? { ID: rest.slice(3).trim(), Label: label } : { ID: label.replace(/[^a-zA-Z0-9_-]/g, '_'), Label: label };
-        }
+function assertValidStateId(rawId: string, loc: DiagramFormatLocation): string {
+    const trimmed = rawId.trim();
+    if (!trimmed || /[\s<>[\]{}":;\\/]/.test(trimmed)) {
+        FailFormat('MERMAID_INVALID_STATE_ID', `Invalid state identifier '${rawId}'.`, 'mermaid', loc);
     }
-    return { ID: body, Label: body };
+    return trimmed;
+}
+
+function parseStateDeclaration(body: string, loc: DiagramFormatLocation): { ID: string; Label: string; Stereotype?: string } {
+    if (body.startsWith('"')) {
+        const close = findClosingQuote(body, 1);
+        if (close < 0) FailFormat('MERMAID_UNTERMINATED_STRING', 'Unterminated quoted state label.', 'mermaid', loc);
+        const label = UnescapeMermaidLabel(body.slice(1, close));
+        const after = body.slice(close + 1).trim();
+        if (!after) {
+            const derived = label.replace(/[^a-zA-Z0-9_-]/g, '_');
+            return { ID: assertValidStateId(derived, loc), Label: label };
+        }
+        if (!after.toLowerCase().startsWith('as ')) {
+            FailFormat('MERMAID_STATE_SYNTAX_ERROR', `Expected 'as <id>' after quoted state label, got '${after}'.`, 'mermaid', loc);
+        }
+        const tail = splitStateStereotype(after.slice(3).trim(), loc);
+        return { ID: assertValidStateId(tail.IdPart, loc), Label: label, ...(tail.Stereotype ? { Stereotype: tail.Stereotype } : {}) };
+    }
+    const tail = splitStateStereotype(body, loc);
+    const id = assertValidStateId(tail.IdPart, loc);
+    return { ID: id, Label: id, ...(tail.Stereotype ? { Stereotype: tail.Stereotype } : {}) };
+}
+
+function findClosingQuote(text: string, from: number): number {
+    for (let i = from; i < text.length; i++) {
+        if (text[i] === '"' && text[i - 1] !== '\\') return i;
+    }
+    return -1;
+}
+
+function splitStateStereotype(raw: string, loc: DiagramFormatLocation): { IdPart: string; Stereotype?: string } {
+    const stereoStart = raw.indexOf('<<');
+    if (stereoStart < 0) return { IdPart: raw.trim() };
+    const idPart = raw.slice(0, stereoStart).trim();
+    const stereoText = raw.slice(stereoStart).trim();
+    const match = /^<<([^<>]+)>>$/.exec(stereoText);
+    if (!match) FailFormat('MERMAID_UNKNOWN_STATE_STEREOTYPE', `Malformed state stereotype '${stereoText}'.`, 'mermaid', loc);
+    const stereotype = match[1]!.trim().toLowerCase();
+    if (!stereotype) FailFormat('MERMAID_UNKNOWN_STATE_STEREOTYPE', 'Empty state stereotype "<<>>" is invalid.', 'mermaid', loc);
+    return { IdPart: idPart, Stereotype: stereotype };
 }
 
 export function ExportMermaidStateDiagram(doc: DiagramDocument, options: DiagramExportOptions): DiagramExportResult {
@@ -178,7 +265,10 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
         }
     });
 
+    const connectedNodeIds = new DiagramIdSet();
     for (const e of pageEdges) {
+        connectedNodeIds.Add(e.SourceNodeID);
+        connectedNodeIds.Add(e.TargetNodeID);
         if (
             e.LineStyle === 'dashed' || e.LineStyle === 'dotted' ||
             e.SourceCardinality || e.TargetCardinality ||
@@ -186,6 +276,41 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
             (e.EndMarker && e.EndMarker !== 'arrow')
         ) {
             losses.push({ Code: 'MERMAID_RELATION_FLATTENED', Message: `Transition '${e.ID}' styling or markers were flattened to a plain state transition.`, PageID: scope.PageID, ElementID: e.ID });
+        }
+    }
+
+    for (const node of pageNodes) {
+        const k = kindById.Get(node.ID);
+        if (k === 'start' || k === 'end') {
+            if (!connectedNodeIds.Has(node.ID)) {
+                losses.push({
+                    Code: 'MERMAID_ISOLATED_PSEUDOSTATE_OMITTED',
+                    Message: `Isolated ${k} pseudostate '${node.ID}' cannot be represented in Mermaid stateDiagram without a transition.`,
+                    PageID: scope.PageID,
+                    ElementID: node.ID,
+                });
+            } else {
+                const lbl = node.Label.trim();
+                const defaultLbl = k === 'start' ? 'Start' : 'End';
+                if (lbl && lbl !== defaultLbl && lbl !== '[*]') {
+                    losses.push({
+                        Code: 'MERMAID_PSEUDOSTATE_LABEL_OMITTED',
+                        Message: `Label '${node.Label}' on ${k} pseudostate '${node.ID}' becomes '[*]' in Mermaid stateDiagram.`,
+                        PageID: scope.PageID,
+                        ElementID: node.ID,
+                    });
+                }
+            }
+        } else if (k === 'choice') {
+            const sid = symbols.Lookup(node.ID)!;
+            if (node.Label && node.Label !== sid) {
+                losses.push({
+                    Code: 'MERMAID_STATE_LABEL_OMITTED',
+                    Message: `Label '${node.Label}' on choice state '${node.ID}' cannot be represented on 'state ${sid} <<choice>>'.`,
+                    PageID: scope.PageID,
+                    ElementID: node.ID,
+                });
+            }
         }
     }
 
@@ -205,8 +330,13 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
                 lines.push(node.Label && node.Label !== sid ? `${indent}state "${EscapeMermaidLabel(node.Label)}" as ${sid} {` : `${indent}state ${sid} {`);
                 emitScope(node.ID, `${indent}    `);
                 lines.push(`${indent}}`);
-            } else if (k === 'choice') lines.push(`${indent}state ${sid} <<choice>>`);
-            else if (node.Label && node.Label !== sid) lines.push(`${indent}state "${EscapeMermaidLabel(node.Label)}" as ${sid}`);
+            } else if (k === 'choice') {
+                lines.push(`${indent}state ${sid} <<choice>>`);
+            } else if (node.Label && node.Label !== sid) {
+                lines.push(`${indent}state "${EscapeMermaidLabel(node.Label)}" as ${sid}`);
+            } else {
+                lines.push(`${indent}state ${sid}`);
+            }
         }
         for (const e of pageEdges) {
             if (emittedEdges.has(e.ID)) continue;

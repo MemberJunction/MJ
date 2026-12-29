@@ -5,7 +5,7 @@
 import type { DiagramSvgExportTheme } from '../export.js';
 import { CanonicalDiagramKey, DiagramIdSet } from '../ids.js';
 import { CheckDiagramColor } from '../model-validation.js';
-import type { DiagramDocument } from '../types.js';
+import type { DiagramAnnotation, DiagramDocument, DiagramEdge, DiagramGroup, DiagramNode } from '../types.js';
 import type { DiagramArchivePort } from './archive-port.js';
 import type { DiagramFormatLimits } from './limits.js';
 
@@ -316,65 +316,121 @@ export function EscapeFormatXml(raw: string): string {
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }
 
-export function StripHtmlToPlainText(raw: string): string {
+/** Escapes XML attribute values, encoding TAB/LF/CR as numeric character references so XML attribute normalization preserves whitespace. */
+export function EscapeFormatXmlAttribute(raw: string): string {
+    return EscapeFormatXml(raw)
+        .replace(/\t/g, '&#9;')
+        .replace(/\n/g, '&#10;')
+        .replace(/\r/g, '&#13;');
+}
+
+const HTML_ABORT_CHECK_INTERVAL = 4096; // Check abort signal every 4,096 scan steps to stay responsive on large labels
+const MAX_ENTITY_TOKEN_LENGTH = 12; // Bound HTML entity ';' search to 12 chars preventing quadratic scans on repeated '&'
+
+export function StripHtmlToPlainText(raw: string, signal?: DiagramAbortSignalLike): string {
+    AssertFormatNotAborted(signal);
     if (!raw) return '';
-    let out = '', i = 0;
+    const outParts: string[] = [];
+    let hasOutput = false;
+    let endsWithNewline = false;
+    const appendText = (chunk: string): void => {
+        if (!chunk) return;
+        outParts.push(chunk);
+        hasOutput = true;
+        endsWithNewline = chunk.charCodeAt(chunk.length - 1) === 10;
+    };
+
+    let i = 0;
+    let steps = 0;
     let skipUntilTag: 'script' | 'style' | null = null;
+    let noCommentEnd = false;
+    let noClosingGt = false;
+
     while (i < raw.length) {
+        if ((++steps & (HTML_ABORT_CHECK_INTERVAL - 1)) === 0) AssertFormatNotAborted(signal);
         const lt = raw.indexOf('<', i);
-        if (lt < 0) { if (!skipUntilTag) out += decodeBasicEntities(raw.slice(i)); break; }
-        if (!skipUntilTag && lt > i) out += decodeBasicEntities(raw.slice(i, lt));
+        if (lt < 0) {
+            if (!skipUntilTag) appendText(decodeBasicEntities(raw.slice(i), signal));
+            break;
+        }
+        if (!skipUntilTag && lt > i) appendText(decodeBasicEntities(raw.slice(i, lt), signal));
+        if (noClosingGt) {
+            if (!skipUntilTag) appendText(decodeBasicEntities(raw.slice(lt), signal));
+            break;
+        }
         if (raw.startsWith('<!--', lt)) {
-            const endComment = raw.indexOf('-->', lt + 4);
-            if (endComment < 0) { if (!skipUntilTag) out += '<'; i = lt + 1; continue; }
-            i = endComment + 3;
+            if (!noCommentEnd) {
+                const endComment = raw.indexOf('-->', lt + 4);
+                if (endComment >= 0) {
+                    i = endComment + 3;
+                    continue;
+                }
+                noCommentEnd = true;
+            }
+            if (!skipUntilTag) appendText('<');
+            i = lt + 1;
             continue;
         }
-        const tag = matchHtmlTag(raw, lt);
-        if (!tag) {
-            if (!skipUntilTag) out += '<';
+        const match = matchHtmlTag(raw, lt);
+        if (match.Kind === 'none') {
+            if (match.NoGtRemaining) {
+                noClosingGt = true;
+                if (!skipUntilTag) appendText(decodeBasicEntities(raw.slice(lt), signal));
+                break;
+            }
+            if (!skipUntilTag) appendText('<');
             i = lt + 1;
             continue;
         }
         if (skipUntilTag) {
-            if (tag.Closing && tag.Name === skipUntilTag) skipUntilTag = null;
-        } else if (!tag.Closing && (tag.Name === 'script' || tag.Name === 'style')) {
-            if (!tag.SelfClosing) skipUntilTag = tag.Name;
-        } else if ((tag.Name === 'br' || tag.Name === 'p' || tag.Name === 'div' || tag.Name === 'li') && out.length > 0 && !out.endsWith('\n')) {
-            out += '\n';
+            if (match.Closing && match.Name === skipUntilTag) skipUntilTag = null;
+        } else if (!match.Closing && (match.Name === 'script' || match.Name === 'style')) {
+            if (!match.SelfClosing) skipUntilTag = match.Name;
+        } else if ((match.Name === 'br' || match.Name === 'p' || match.Name === 'div' || match.Name === 'li') && hasOutput && !endsWithNewline) {
+            appendText('\n');
         }
-        i = tag.EndIndex;
+        i = match.EndIndex;
     }
-    return out.replace(/\r\n?/g, '\n').trim();
+    return outParts.join('').replace(/\r\n?/g, '\n').trim();
 }
 
-function matchHtmlTag(raw: string, lt: number): { Name: string; Closing: boolean; SelfClosing: boolean; EndIndex: number } | null {
+type HtmlTagMatch =
+    | { Kind: 'tag'; Name: string; Closing: boolean; SelfClosing: boolean; EndIndex: number }
+    | { Kind: 'none'; NoGtRemaining: boolean };
+
+function matchHtmlTag(raw: string, lt: number): HtmlTagMatch {
     let pos = lt + 1;
-    if (pos >= raw.length) return null;
+    if (pos >= raw.length) return { Kind: 'none', NoGtRemaining: false };
     const closing = raw[pos] === '/';
     if (closing) pos++;
     const isDecl = !closing && raw[pos] === '!';
     if (isDecl) pos++;
     const nameStart = pos;
-    if (pos >= raw.length || !isAsciiAlpha(raw.charCodeAt(pos))) return null;
+    if (pos >= raw.length || !isAsciiAlpha(raw.charCodeAt(pos))) return { Kind: 'none', NoGtRemaining: false };
     pos++;
     while (pos < raw.length && isTagNameChar(raw.charCodeAt(pos))) pos++;
     const name = raw.slice(nameStart, pos).toLowerCase();
     const afterName = raw[pos];
-    if (afterName !== undefined && afterName !== '>' && afterName !== '/' && !isHtmlSpace(afterName)) return null;
+    if (afterName !== undefined && afterName !== '>' && afterName !== '/' && !isHtmlSpace(afterName)) {
+        return { Kind: 'none', NoGtRemaining: false };
+    }
     let quote: string | null = null;
+    let sawGt = false;
     while (pos < raw.length) {
         const ch = raw[pos]!;
         if (quote) {
             if (ch === quote) quote = null;
+            else if (ch === '>') sawGt = true;
         } else if (ch === '"' || ch === "'") {
             quote = ch;
+        } else if (ch === '<') {
+            return { Kind: 'none', NoGtRemaining: false };
         } else if (ch === '>') {
-            return { Name: name, Closing: closing, SelfClosing: !closing && raw[pos - 1] === '/', EndIndex: pos + 1 };
+            return { Kind: 'tag', Name: name, Closing: closing, SelfClosing: !closing && raw[pos - 1] === '/', EndIndex: pos + 1 };
         }
         pos++;
     }
-    return null;
+    return { Kind: 'none', NoGtRemaining: !sawGt };
 }
 
 function isAsciiAlpha(ch: number): boolean {
@@ -389,19 +445,107 @@ function isHtmlSpace(ch: string): boolean {
     return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
 }
 
-function decodeBasicEntities(text: string): string {
+function decodeBasicEntities(text: string, signal?: DiagramAbortSignalLike): string {
     if (!text.includes('&')) return text;
-    let out = '', i = 0;
+    const outParts: string[] = [];
+    let i = 0;
+    let steps = 0;
     while (i < text.length) {
+        if ((++steps & (HTML_ABORT_CHECK_INTERVAL - 1)) === 0) AssertFormatNotAborted(signal);
         const amp = text.indexOf('&', i);
-        if (amp < 0) { out += text.slice(i); break; }
-        out += text.slice(i, amp);
-        const semi = text.indexOf(';', amp + 1);
-        if (semi < 0 || semi - amp > 12) { out += '&'; i = amp + 1; continue; }
-        out += decodeEntityToken(text.slice(amp + 1, semi));
+        if (amp < 0) { outParts.push(text.slice(i)); break; }
+        if (amp > i) outParts.push(text.slice(i, amp));
+        const maxSemi = Math.min(text.length, amp + MAX_ENTITY_TOKEN_LENGTH + 1);
+        let semi = -1;
+        for (let p = amp + 1; p < maxSemi; p++) {
+            const code = text.charCodeAt(p);
+            if (code === 59) { semi = p; break; }
+            if (code === 38) break;
+        }
+        if (semi < 0) { outParts.push('&'); i = amp + 1; continue; }
+        outParts.push(decodeEntityToken(text.slice(amp + 1, semi)));
         i = semi + 1;
     }
-    return out;
+    return outParts.join('');
+}
+
+/** Records honest loss diagnostics for rich DiagramNode fields that detached foreign formats cannot serialize. */
+export function CollectUnemittedNodeFieldLosses(
+    node: DiagramNode,
+    pageId: string,
+    codePrefix: string,
+    losses: DiagramFormatDiagnostic[],
+    options: { IncludeTargetPage?: boolean } = {},
+): void {
+    const dropped: string[] = [];
+    if (node.Subtitle?.trim()) dropped.push('Subtitle');
+    if (node.Description?.trim()) dropped.push('Description');
+    if (node.Status && node.Status !== 'default') dropped.push('Status');
+    if (node.StatusMessage?.trim()) dropped.push('StatusMessage');
+    if (node.Badges && node.Badges.length > 0) dropped.push('Badges');
+    if (node.Icon?.trim()) dropped.push('Icon');
+    if (node.Locked === true) dropped.push('Locked');
+    if (node.Collapsed === true) dropped.push('Collapsed');
+    if (dropped.length > 0) {
+        losses.push({
+            Code: `${codePrefix}_NODE_METADATA_LOST`,
+            Message: `Node '${node.ID}' field(s) (${dropped.join(', ')}) cannot be represented in ${codePrefix} export.`,
+            PageID: pageId,
+            ElementID: node.ID,
+        });
+    }
+    if (options.IncludeTargetPage && node.TargetPageID) {
+        losses.push({
+            Code: `${codePrefix}_PAGE_REFERENCE_TARGET_LOST`,
+            Message: `Page-reference target '${node.TargetPageID}' on node '${node.ID}' cannot be represented in ${codePrefix} export.`,
+            PageID: pageId,
+            ElementID: node.ID,
+        });
+    }
+}
+
+/** Records honest loss diagnostics for rich DiagramGroup, DiagramEdge, and DiagramAnnotation fields omitted by foreign writers. */
+export function CollectUnemittedGroupFieldLosses(group: DiagramGroup, pageId: string, codePrefix: string, losses: DiagramFormatDiagnostic[]): void {
+    const dropped: string[] = [];
+    if (group.Subtitle?.trim()) dropped.push('Subtitle');
+    if (group.Locked === true) dropped.push('Locked');
+    if (group.Collapsed === true) dropped.push('Collapsed');
+    if (dropped.length > 0) {
+        losses.push({
+            Code: `${codePrefix}_GROUP_METADATA_LOST`,
+            Message: `Group '${group.ID}' field(s) (${dropped.join(', ')}) cannot be represented in ${codePrefix} export.`,
+            PageID: pageId,
+            ElementID: group.ID,
+        });
+    }
+}
+
+export function CollectUnemittedEdgeFieldLosses(edge: DiagramEdge, pageId: string, codePrefix: string, losses: DiagramFormatDiagnostic[]): void {
+    const dropped: string[] = [];
+    if (edge.LabelDetail?.trim()) dropped.push('LabelDetail');
+    if (edge.Animated === true) dropped.push('Animated');
+    if (dropped.length > 0) {
+        losses.push({
+            Code: `${codePrefix}_EDGE_METADATA_LOST`,
+            Message: `Edge '${edge.ID}' field(s) (${dropped.join(', ')}) cannot be represented in ${codePrefix} export.`,
+            PageID: pageId,
+            ElementID: edge.ID,
+        });
+    }
+}
+
+export function CollectUnemittedAnnotationFieldLosses(annotation: DiagramAnnotation, pageId: string, codePrefix: string, losses: DiagramFormatDiagnostic[]): void {
+    const dropped: string[] = [];
+    if (annotation.Tone) dropped.push('Tone');
+    if (annotation.Locked === true) dropped.push('Locked');
+    if (dropped.length > 0) {
+        losses.push({
+            Code: `${codePrefix}_ANNOTATION_METADATA_LOST`,
+            Message: `Annotation '${annotation.ID}' field(s) (${dropped.join(', ')}) cannot be represented in ${codePrefix} export.`,
+            PageID: pageId,
+            ElementID: annotation.ID,
+        });
+    }
 }
 
 function decodeEntityToken(entity: string): string {

@@ -371,4 +371,99 @@ describe('PR1-S11: OPC .vsdx writer and independent glue verification', () => {
         };
         expect(() => ExportVsdxDiagram(cardDoc, { Format: 'vsdx', Archive: archive, Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
     });
+
+    it('Cycle 3 F-8 & F-13: writes connector PinX/PinY/Width/Height/LocPinX/LocPinY verified by an independent pin-transform reader and reports page-reference & metadata losses', () => {
+        const archive = createLocalZipPort();
+        const doc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-vsdx-connector-pins',
+            Title: 'ICF Connector Transform Verification',
+            Pages: [{ ID: 'p1', Name: 'Main', Order: 0, Size: { Width: 960, Height: 720 } }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Left', Position: { X: 96, Y: 144 }, Size: { Width: 192, Height: 96 }, Ports: [] },
+                { ID: 'n2', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Right', Position: { X: 480, Y: 288 }, Size: { Width: 192, Height: 96 }, Ports: [] },
+                { ID: 'n3', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Above', Position: { X: 480, Y: 48 }, Size: { Width: 192, Height: 96 }, Ports: [] },
+            ],
+            Edges: [
+                // Diagonal forward with waypoint
+                { ID: 'e-diag', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', TargetNodeID: 'n2', Waypoints: [{ X: 384, Y: 192 }] },
+                // Reversed diagonal (ex < bx, ey < by in canvas / ey > by in Visio Y-up)
+                { ID: 'e-rev', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n2', TargetNodeID: 'n1' },
+                // Vertical (ex === bx)
+                { ID: 'e-vert', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n2', TargetNodeID: 'n3' },
+            ],
+        };
+
+        const exported = ExportVsdxDiagram(doc, { Format: 'vsdx', Archive: archive, Strict: true });
+        const pkg = new OpcPackageReader(exported.Bytes, archive, DEFAULT_DIAGRAM_FORMAT_LIMITS);
+        const NS = DRAWING_XML_NAMESPACE;
+        const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
+        // 1. Verify connector master declares all 6 transform cells
+        const mastersXml = pkg.ReadPartXml('visio/masters/masters.xml', new Set([NS, R]));
+        const connMasterEl = FindXmlChildren(mastersXml, 'Master', NS).find((m) => GetXmlAttribute(m, 'NameU') === 'Dynamic Connector')!;
+        const connMasterRel = GetXmlAttribute(FindXmlChild(connMasterEl, 'Rel', NS)!, 'id', R)!;
+        const connMasterXml = pkg.ReadPartXml(pkg.ResolveTargetById('visio/masters/masters.xml', connMasterRel)!, new Set([NS]));
+        const connMasterShape = FindXmlChild(FindXmlChild(connMasterXml, 'Shapes', NS)!, 'Shape', NS)!;
+        const masterCells = new Map(FindXmlChildren(connMasterShape, 'Cell', NS).map((c) => [GetXmlAttribute(c, 'N')!, Number(GetXmlAttribute(c, 'V'))]));
+        for (const requiredCell of ['PinX', 'PinY', 'Width', 'Height', 'LocPinX', 'LocPinY']) {
+            expect(Number.isFinite(masterCells.get(requiredCell))).toBe(true);
+        }
+        expect(masterCells.get('PinX')! - masterCells.get('LocPinX')!).toBeCloseTo(0, 4);
+        expect(masterCells.get('PinY')! - masterCells.get('LocPinY')!).toBeCloseTo(0, 4);
+
+        // 2. Independent pin-transform reader: reconstruct every connector exclusively via PinX/PinY/LocPinX/LocPinY + Geometry rows
+        const page1Xml = pkg.ReadPartXml('visio/pages/page1.xml', new Set([NS]));
+        const shapes = FindXmlChildren(FindXmlChild(page1Xml, 'Shapes', NS)!, 'Shape', NS);
+        const connShapes = shapes.filter((s) => GetXmlAttribute(s, 'NameU') === 'Dynamic Connector');
+        expect(connShapes).toHaveLength(3);
+        for (const sh of connShapes) {
+            const cells = new Map(FindXmlChildren(sh, 'Cell', NS).map((c) => [GetXmlAttribute(c, 'N')!, Number(GetXmlAttribute(c, 'V'))]));
+            for (const requiredCell of ['PinX', 'PinY', 'Width', 'Height', 'LocPinX', 'LocPinY']) {
+                expect(Number.isFinite(cells.get(requiredCell))).toBe(true);
+            }
+            const originX = cells.get('PinX')! - cells.get('LocPinX')!;
+            const originY = cells.get('PinY')! - cells.get('LocPinY')!;
+            const geom = FindXmlChildren(sh, 'Section', NS).find((s) => GetXmlAttribute(s, 'N') === 'Geometry')!;
+            const rows = FindXmlChildren(geom, 'Row', NS).map((row) => {
+                const rc = new Map(FindXmlChildren(row, 'Cell', NS).map((c) => [GetXmlAttribute(c, 'N')!, Number(GetXmlAttribute(c, 'V'))]));
+                return { X: originX + rc.get('X')!, Y: originY + rc.get('Y')! };
+            });
+            expect(rows[0]!.X).toBeCloseTo(cells.get('BeginX')!, 3);
+            expect(rows[0]!.Y).toBeCloseTo(cells.get('BeginY')!, 3);
+            expect(rows[rows.length - 1]!.X).toBeCloseTo(cells.get('EndX')!, 3);
+            expect(rows[rows.length - 1]!.Y).toBeCloseTo(cells.get('EndY')!, 3);
+        }
+
+        // 3. F-8: page-reference target and unemitted node metadata report losses and fail closed under Strict
+        const lossyDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-vsdx-lossy',
+            Title: 'Lossy VSDX',
+            Pages: [
+                { ID: 'p1', Name: 'P1', Order: 0 },
+                { ID: 'p2', Name: 'P2', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'L2', Order: 0, Visible: true, Locked: false },
+            ],
+            Groups: [],
+            Nodes: [
+                {
+                    ID: 'n-ref', PageID: 'p1', LayerID: 'l1', Kind: 'page-reference', TargetPageID: 'p2',
+                    Label: 'Off-Page Link', Subtitle: 'Secondary review', Description: 'Committee escalation',
+                    Status: 'warning', Icon: 'fa-link', Badges: [{ Label: 'Priority', Value: 'High' }],
+                    Position: { X: 40, Y: 40 }, Size: { Width: 160, Height: 64 }, Ports: [],
+                },
+            ],
+            Edges: [],
+        };
+        const lossyOut = ExportVsdxDiagram(lossyDoc, { Format: 'vsdx', Archive: archive });
+        expect(lossyOut.Losses.some((l) => l.Code === 'VSDX_PAGE_REFERENCE_TARGET_LOST')).toBe(true);
+        expect(lossyOut.Losses.some((l) => l.Code === 'VSDX_NODE_METADATA_LOST' && l.Message.includes('Subtitle'))).toBe(true);
+        expect(() => ExportVsdxDiagram(lossyDoc, { Format: 'vsdx', Archive: archive, Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+    });
 });

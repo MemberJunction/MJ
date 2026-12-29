@@ -454,4 +454,95 @@ describe('PR1-S13: Standard Import (.lucid) codec and budgets', () => {
         expect(reFree?.SourceSide).toBeUndefined();
         expect(reFree?.TargetSide).toBeUndefined();
     });
+
+    it('Cycle 3 F-2: handles large nested group hierarchies in near-linear time, de-duplicates items, budgets memberships, and checks abort', () => {
+        // 1. Adversarial membership bomb (2,000 groups x 20 duplicate items = 40,000 raw items > 20,000 membership budget) fails fast
+        const bombGroups = Array.from({ length: 2_000 }, (_, i) => ({
+            id: `g${i}`,
+            items: Array.from({ length: 20 }, () => 'g0'),
+        }));
+        const bombJson = JSON.stringify({ version: 1, pages: [{ id: 'p1', shapes: [], groups: bombGroups, lines: [] }] });
+        const tBomb = performance.now();
+        expect(() => ImportLucidDiagram(bombJson)).toThrow(/ELEMENT_LIMIT_EXCEEDED/);
+        expect(performance.now() - tBomb).toBeLessThan(500);
+
+        // 2. Scaling valid nested hierarchy: 1,500 nested groups in a chain with duplicate refs & cycle back-edges completes fast
+        const chainGroups = Array.from({ length: 1_500 }, (_, i) => ({
+            id: `g${i}`,
+            items: i + 1 < 1_500 ? [`g${i + 1}`, `g${i + 1}`, 'g0'] : ['g0', 'g1'],
+        }));
+        const chainJson = JSON.stringify({
+            version: 1,
+            pages: [{
+                id: 'p1',
+                shapes: [{ id: 's1', type: 'process', boundingBox: { x: 20, y: 20, w: 120, h: 60 }, text: 'Leaf' }],
+                groups: chainGroups,
+                lines: [],
+            }],
+        });
+        const tChain = performance.now();
+        const res = ImportLucidDiagram(chainJson);
+        expect(performance.now() - tChain).toBeLessThan(500);
+        expect(res.Document.Groups).toHaveLength(1_500);
+        // Root g0 has no parent (cycle back-edge rejected); g1..g1499 form an acyclic chain
+        const g0 = res.Document.Groups.find((g) => g.ID === 'page-p1-g-g0');
+        const g1 = res.Document.Groups.find((g) => g.ID === 'page-p1-g-g1');
+        expect(g0?.ParentGroupID).toBeUndefined();
+        expect(g1?.ParentGroupID).toBe('page-p1-g-g0');
+
+        // 3. Respects abort signal
+        expect(() => ImportLucidDiagram(chainJson, { Signal: { aborted: true } })).toThrow(/ABORTED/);
+    });
+
+    it('Cycle 3 F-8: round-trips page-reference targetPageId cleanly under Strict and reports losses for unemitted node metadata', () => {
+        const refDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-si-pageref',
+            Title: 'ICF Page Reference',
+            Pages: [
+                { ID: 'p1', Name: 'Primary', Order: 0 },
+                { ID: 'p2', Name: 'Escalation', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'L2', Order: 0, Visible: true, Locked: false },
+            ],
+            Groups: [],
+            Nodes: [
+                {
+                    ID: 'n-link', PageID: 'p1', LayerID: 'l1', Kind: 'page-reference', TargetPageID: 'p2',
+                    Label: 'Open Escalation', Position: { X: 40, Y: 40 }, Size: { Width: 150, Height: 60 }, Ports: [],
+                },
+            ],
+            Edges: [],
+        };
+
+        // Emits targetPageId with 0 losses and round-trips cleanly
+        const strictOut = ExportLucidDiagram(refDoc, { Format: 'lucid', Strict: true });
+        expect(strictOut.Losses).toHaveLength(0);
+        const raw = JSON.parse(DecodeDiagramUtf8(strictOut.Bytes)) as { pages: Array<{ shapes: Array<Record<string, unknown>> }> };
+        expect(raw.pages[0]?.shapes[0]?.targetPageId).toBe('p2');
+
+        const reopened = ImportLucidDiagram(strictOut.Bytes);
+        expect(reopened.Losses).toHaveLength(0);
+        const reNode = reopened.Document.Nodes[0]!;
+        expect(reNode.Kind).toBe('page-reference');
+        expect(reNode.TargetPageID).toBe(reopened.Document.Pages?.[1]?.ID);
+
+        // Unemitted node metadata fields report LUCID_NODE_METADATA_LOST and fail Strict:true
+        const metaDoc: DiagramDocument = {
+            ...refDoc,
+            Nodes: [{
+                ...refDoc.Nodes[0]!,
+                Subtitle: 'Escalation handoff',
+                Description: 'ICF chair review',
+                Status: 'warning',
+                Icon: 'fa-share',
+                Badges: [{ Label: 'Owner', Value: 'Claire' }],
+            }],
+        };
+        const metaOut = ExportLucidDiagram(metaDoc, { Format: 'lucid' });
+        expect(metaOut.Losses.some((l) => l.Code === 'LUCID_NODE_METADATA_LOST' && l.Message.includes('Subtitle'))).toBe(true);
+        expect(() => ExportLucidDiagram(metaDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+    });
 });

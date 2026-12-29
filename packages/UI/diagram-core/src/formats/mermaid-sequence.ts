@@ -5,8 +5,9 @@ import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramAnnotation, type DiagramDocument, type DiagramEdge, type DiagramNode, type DiagramSequenceEvent } from '../types.js';
 import {
-    BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, SanitizeExportFileStem,
-    type DiagramExportOptions, type DiagramExportResult, type DiagramImportOptions, type DiagramImportResult,
+    BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
+    SanitizeExportFileStem, type DiagramExportOptions, type DiagramExportResult,
+    type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
 import { CollectMermaidExportScope, EscapeMermaidLabel, MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine } from './mermaid-lexer.js';
@@ -30,15 +31,19 @@ export function ImportMermaidSequenceDiagram(input: string | Uint8Array, options
     return ParseMermaidSequenceLines(Lines, Limits, options.FileName);
 }
 
+type OpenFragmentKind = 'loop' | 'alt' | 'opt' | 'par' | 'phase';
+type PendingSeqEvent =
+    | { Kind: 'call' | 'return'; Edge: DiagramEdge }
+    | { Kind: 'note'; Annotation: DiagramAnnotation }
+    | { Kind: OpenFragmentKind | 'else' | 'end'; Label?: string };
+
 export function ParseMermaidSequenceLines(lines: readonly MermaidSourceLine[], limits: Readonly<DiagramFormatLimits>, fileName?: string): DiagramImportResult {
     if (lines.length === 0 || lines[0]!.Text.split(/\s+/)[0] !== 'sequenceDiagram') {
         FailFormat('MERMAID_INVALID_HEADER', "Expected 'sequenceDiagram' header.", 'mermaid', { File: fileName });
     }
-    const pageId = 'page-1', layerId = 'layer-1';
     const participants: string[] = [], nodeById = new DiagramIdMap<DiagramNode>(), nodes: DiagramNode[] = [], edges: DiagramEdge[] = [], annotations: DiagramAnnotation[] = [];
-    const events: DiagramSequenceEvent[] = [], fragmentStack: string[] = [];
+    const pendingEvents: PendingSeqEvent[] = [], fragmentStack: OpenFragmentKind[] = [];
     const counter = { Count: 0 };
-    let msgSeq = 0, noteSeq = 0;
 
     const ensureParticipant = (rawId: string, label: string | undefined, isActor: boolean, line: MermaidSourceLine): DiagramNode => {
         const canonical = CanonicalDiagramKey(rawId);
@@ -46,7 +51,7 @@ export function ParseMermaidSequenceLines(lines: readonly MermaidSourceLine[], l
         if (existing) { if (label) existing.Label = label; if (isActor) existing.Kind = 'actor'; return existing; }
         BumpImportedElements(counter, limits, 'mermaid', { File: fileName, Line: line.Line, Column: line.Column });
         const node: DiagramNode = {
-            ID: canonical, PageID: pageId, LayerID: layerId, Kind: isActor ? 'actor' : 'lifeline', Label: label ?? rawId,
+            ID: canonical, PageID: '', LayerID: '', Kind: isActor ? 'actor' : 'lifeline', Label: label ?? rawId,
             Position: { X: 40 + participants.length * LIFELINE_SPACING_X, Y: 40 }, Size: { Width: LIFELINE_WIDTH, Height: LIFELINE_HEIGHT }, Ports: [],
         };
         nodeById.Set(canonical, node);
@@ -66,18 +71,26 @@ export function ParseMermaidSequenceLines(lines: readonly MermaidSourceLine[], l
         if (lower === 'end') {
             if (fragmentStack.length === 0) FailFormat('MERMAID_UNMATCHED_END', 'Unexpected "end" outside sequence control fragment.', 'mermaid', loc);
             fragmentStack.pop();
-            events.push({ Kind: 'end' });
+            pendingEvents.push({ Kind: 'end' });
             continue;
         }
         const frag = parseFragmentStart(text, lower);
         if (frag) {
-            if (frag.Kind === 'else') {
-                if (fragmentStack.length === 0) FailFormat('MERMAID_UNMATCHED_ELSE', 'Unexpected "else"/"and" outside control fragment.', 'mermaid', loc);
+            if (frag.Keyword === 'and') {
+                if (fragmentStack.length === 0) FailFormat('MERMAID_UNMATCHED_ELSE', 'Unexpected "and" outside "par" control fragment.', 'mermaid', loc);
+                if (fragmentStack[fragmentStack.length - 1] !== 'par') {
+                    FailFormat('MERMAID_INVALID_FRAGMENT_DIVIDER', `Sequence "and" divider is only valid inside "par", not "${fragmentStack[fragmentStack.length - 1]}".`, 'mermaid', loc);
+                }
+            } else if (frag.Keyword === 'else') {
+                if (fragmentStack.length === 0) FailFormat('MERMAID_UNMATCHED_ELSE', 'Unexpected "else" outside "alt" control fragment.', 'mermaid', loc);
+                if (fragmentStack[fragmentStack.length - 1] !== 'alt') {
+                    FailFormat('MERMAID_INVALID_FRAGMENT_DIVIDER', `Sequence "else" divider is only valid inside "alt", not "${fragmentStack[fragmentStack.length - 1]}".`, 'mermaid', loc);
+                }
             } else {
                 if (fragmentStack.length >= limits.MermaidMaxNestingDepth) FailFormat('MERMAID_NESTING_LIMIT_EXCEEDED', `Control fragment nesting exceeded limit (${limits.MermaidMaxNestingDepth}).`, 'mermaid', loc);
-                fragmentStack.push(frag.Kind);
+                fragmentStack.push(frag.Event.Kind as OpenFragmentKind);
             }
-            events.push(frag);
+            pendingEvents.push(frag.Event);
             continue;
         }
         if (lower.startsWith('note ')) {
@@ -86,13 +99,13 @@ export function ParseMermaidSequenceLines(lines: readonly MermaidSourceLine[], l
             const anchorId = extractNoteParticipant(text.slice(5, colon).trim());
             const target = anchorId ? ensureParticipant(anchorId, undefined, false, line) : nodes[0];
             BumpImportedElements(counter, limits, 'mermaid', loc);
-            const annId = `note-${++noteSeq}`;
-            annotations.push({
-                ID: annId, PageID: pageId, LayerID: layerId, Kind: 'sticky', Text: UnescapeMermaidLabel(text.slice(colon + 1).trim()),
-                Position: { X: (target?.Position.X ?? 40) + 20, Y: 110 + events.length * EVENT_STEP_Y }, Size: { Width: NOTE_WIDTH, Height: NOTE_HEIGHT },
-                ...(target ? { Anchor: { Kind: 'node', PageID: pageId, ElementID: target.ID } } : {}),
-            });
-            events.push({ Kind: 'note', AnnotationID: annId });
+            const ann: DiagramAnnotation = {
+                ID: '', PageID: '', LayerID: '', Kind: 'sticky', Text: UnescapeMermaidLabel(text.slice(colon + 1).trim()),
+                Position: { X: (target?.Position.X ?? 40) + 20, Y: 110 + pendingEvents.length * EVENT_STEP_Y }, Size: { Width: NOTE_WIDTH, Height: NOTE_HEIGHT },
+                ...(target ? { Anchor: { Kind: 'node', PageID: '', ElementID: target.ID } } : {}),
+            };
+            annotations.push(ann);
+            pendingEvents.push({ Kind: 'note', Annotation: ann });
             continue;
         }
         if (lower.startsWith('activate ') || lower.startsWith('deactivate ') || lower === 'autonumber') continue;
@@ -100,16 +113,42 @@ export function ParseMermaidSequenceLines(lines: readonly MermaidSourceLine[], l
         if (msg) {
             const src = ensureParticipant(msg.From, undefined, false, line), tgt = ensureParticipant(msg.To, undefined, false, line);
             BumpImportedElements(counter, limits, 'mermaid', loc);
-            const edgeId = `msg-${++msgSeq}`;
-            edges.push({ ID: edgeId, PageID: pageId, LayerID: layerId, SourceNodeID: src.ID, TargetNodeID: tgt.ID, ...(msg.Label ? { Label: msg.Label } : {}), LineStyle: msg.Dashed ? 'dashed' : 'solid', EndMarker: msg.Open ? 'open-arrow' : 'arrow' });
-            events.push({ Kind: msg.Kind, EdgeID: edgeId });
+            const edge: DiagramEdge = {
+                ID: '', PageID: '', LayerID: '', SourceNodeID: src.ID, TargetNodeID: tgt.ID,
+                ...(msg.Label ? { Label: msg.Label } : {}), LineStyle: msg.Dashed ? 'dashed' : 'solid', EndMarker: msg.Open ? 'open-arrow' : 'arrow',
+            };
+            edges.push(edge);
+            pendingEvents.push({ Kind: msg.Kind, Edge: edge });
             continue;
         }
         FailFormat('MERMAID_SEQUENCE_SYNTAX_ERROR', `Unrecognized sequenceDiagram statement on line ${line.Line}.`, 'mermaid', loc);
     }
     if (fragmentStack.length > 0) FailFormat('MERMAID_UNCLOSED_FRAGMENT', `Unclosed sequence fragment '${fragmentStack[fragmentStack.length - 1]}'.`, 'mermaid', { File: fileName });
-    const h = Math.max(LIFELINE_HEIGHT, 160 + events.length * EVENT_STEP_Y);
-    for (const n of nodes) n.Size.Height = h;
+
+    const idAlloc = new FormatIdAllocator();
+    for (const n of nodes) idAlloc.Reserve(n.ID);
+    const pageId = idAlloc.Allocate('page-1', 'page');
+    const layerId = idAlloc.Allocate('layer-1', 'layer');
+    const h = Math.max(LIFELINE_HEIGHT, 160 + pendingEvents.length * EVENT_STEP_Y);
+    for (const n of nodes) { n.PageID = pageId; n.LayerID = layerId; n.Size.Height = h; }
+    for (let idx = 0; idx < annotations.length; idx++) {
+        const ann = annotations[idx]!;
+        ann.ID = idAlloc.Allocate(`note-${idx + 1}`, 'note');
+        ann.PageID = pageId;
+        ann.LayerID = layerId;
+        if (ann.Anchor) ann.Anchor.PageID = pageId;
+    }
+    for (let idx = 0; idx < edges.length; idx++) {
+        const edge = edges[idx]!;
+        edge.ID = idAlloc.Allocate(`msg-${idx + 1}`, 'msg');
+        edge.PageID = pageId;
+        edge.LayerID = layerId;
+    }
+    const events: DiagramSequenceEvent[] = pendingEvents.map((pe) => {
+        if ('Edge' in pe) return { Kind: pe.Kind, EdgeID: pe.Edge.ID };
+        if ('Annotation' in pe) return { Kind: 'note', AnnotationID: pe.Annotation.ID };
+        return pe;
+    });
 
     const rawDoc: DiagramDocument = {
         SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: `mermaid-seq-${SanitizeExportFileStem(fileName, 'sequence')}`,
@@ -121,14 +160,14 @@ export function ParseMermaidSequenceLines(lines: readonly MermaidSourceLine[], l
     return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'mermaid', Warnings: [], Losses: [] };
 }
 
-function parseFragmentStart(text: string, lower: string): DiagramSequenceEvent | null {
-    const map: ReadonlyArray<[string, 'loop' | 'alt' | 'else' | 'opt' | 'par' | 'phase']> = [
+function parseFragmentStart(text: string, lower: string): { Event: { Kind: OpenFragmentKind | 'else'; Label?: string }; Keyword: string } | null {
+    const map: ReadonlyArray<[string, OpenFragmentKind | 'else']> = [
         ['loop', 'loop'], ['alt', 'alt'], ['else', 'else'], ['opt', 'opt'], ['par', 'par'], ['and', 'else'], ['rect', 'phase'],
     ];
     for (const [prefix, kind] of map) {
         if (lower === prefix || lower.startsWith(`${prefix} `) || lower.startsWith(`${prefix}\t`)) {
             const label = UnescapeMermaidLabel(text.slice(prefix.length).trim());
-            return label ? { Kind: kind, Label: label } : { Kind: kind };
+            return { Event: label ? { Kind: kind, Label: label } : { Kind: kind }, Keyword: prefix };
         }
     }
     return null;
@@ -177,6 +216,7 @@ export function ExportMermaidSequenceDiagram(doc: DiagramDocument, options: Diag
     }
     let indentLevel = 1;
     const indent = (): string => '    '.repeat(indentLevel);
+    const openFragments: OpenFragmentKind[] = [];
     const events: DiagramSequenceEvent[] = sem?.Events ?? pageEdges.map((e) => ({ Kind: e.LineStyle === 'dashed' ? 'return' : 'call', EdgeID: e.ID }));
     const emittedNotes = new DiagramIdSet();
 
@@ -204,14 +244,37 @@ export function ExportMermaidSequenceDiagram(doc: DiagramDocument, options: Diag
                 lines.push(`${indent()}Note right of ${anchorId}: ${EscapeMermaidLabel(note.Text)}`);
             }
         } else if (ev.Kind === 'end') {
+            if (openFragments.length === 0) {
+                losses.push({ Code: 'MERMAID_UNMATCHED_END', Message: 'Unmatched sequence "end" event omitted on export.', PageID: scope.PageID });
+                continue;
+            }
+            openFragments.pop();
             indentLevel = Math.max(1, indentLevel - 1);
             lines.push(`${indent()}end`);
         } else if (ev.Kind === 'else') {
-            lines.push(`${'    '.repeat(Math.max(1, indentLevel - 1))}else${ev.Label ? ` ${EscapeMermaidLabel(ev.Label)}` : ''}`);
+            const innermost = openFragments[openFragments.length - 1];
+            if (innermost === 'par') {
+                lines.push(`${'    '.repeat(Math.max(1, indentLevel - 1))}and${ev.Label ? ` ${EscapeMermaidLabel(ev.Label)}` : ''}`);
+            } else if (innermost === 'alt') {
+                lines.push(`${'    '.repeat(Math.max(1, indentLevel - 1))}else${ev.Label ? ` ${EscapeMermaidLabel(ev.Label)}` : ''}`);
+            } else {
+                losses.push({
+                    Code: 'MERMAID_INVALID_FRAGMENT_DIVIDER',
+                    Message: `Sequence branch divider inside '${innermost ?? 'root'}' cannot be emitted in Mermaid sequenceDiagram.`,
+                    PageID: scope.PageID,
+                });
+            }
         } else {
+            openFragments.push(ev.Kind);
             lines.push(`${indent()}${ev.Kind === 'phase' ? 'rect' : ev.Kind}${ev.Label ? ` ${EscapeMermaidLabel(ev.Label)}` : ''}`);
             indentLevel++;
         }
+    }
+    while (openFragments.length > 0) {
+        const unclosed = openFragments.pop()!;
+        indentLevel = Math.max(1, indentLevel - 1);
+        lines.push(`${indent()}end`);
+        losses.push({ Code: 'MERMAID_UNCLOSED_FRAGMENT', Message: `Unclosed sequence fragment '${unclosed}' was auto-closed on export.`, PageID: scope.PageID });
     }
     for (const a of pageNotes) {
         if (!emittedNotes.Has(a.ID)) {

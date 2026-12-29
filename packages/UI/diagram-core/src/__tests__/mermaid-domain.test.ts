@@ -238,4 +238,190 @@ describe('PR1-S15: Mermaid sequence, class, and ER dialects', () => {
         expect(lossyEr.Losses.some((l) => l.Code === 'MERMAID_CARD_OMITTED')).toBe(true);
         expect(() => ExportMermaidErDiagram(lossyErDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
     });
+
+    it('Cycle 3 F-3: round-trips sequence par/and (including nested alt/else) with real Mermaid parser and rejects misplaced dividers', async () => {
+        const mermaid = await loadRealMermaidParser();
+        const parSrc = `sequenceDiagram
+    participant Claire
+    participant Jury
+    participant Audit
+    par Scoring Track
+        Claire->>Jury: Submit Blind Flight
+        alt Complete
+            Jury-->>Claire: Medal Draft
+        else Missing
+            Jury-->>Claire: Hold Notice
+        end
+    and Audit Track
+        Claire->>Audit: Log Provenance
+    end`;
+        await expect(mermaid.parse(parSrc)).resolves.toBeTruthy();
+
+        const imported = ImportMermaidSequenceDiagram(parSrc);
+        const exported = ExportMermaidSequenceDiagram(imported.Document, { Format: 'mermaid', Strict: true });
+        const emitted = DecodeDiagramUtf8(exported.Bytes);
+        expect(emitted).toContain('par Scoring Track');
+        expect(emitted).toContain('and Audit Track');
+        expect(emitted).toContain('else Missing');
+        await expect(mermaid.parse(emitted)).resolves.toBeTruthy();
+
+        const reimported = ImportMermaidSequenceDiagram(emitted);
+        expect(reimported.Document.Edges).toHaveLength(4);
+        if (reimported.Document.SemanticModel?.Kind === 'sequence') {
+            expect(reimported.Document.SemanticModel.Events.filter((e) => e.Kind === 'par')).toHaveLength(1);
+            expect(reimported.Document.SemanticModel.Events.filter((e) => e.Kind === 'alt')).toHaveLength(1);
+            expect(reimported.Document.SemanticModel.Events.filter((e) => e.Kind === 'else')).toHaveLength(2);
+        }
+
+        // Reject 'and' outside 'par' and 'else' outside 'alt'
+        expect(() =>
+            ImportMermaidSequenceDiagram('sequenceDiagram\n    participant A\n    alt X\n        A->>A: 1\n    and Y\n        A->>A: 2\n    end'),
+        ).toThrow(/MERMAID_INVALID_FRAGMENT_DIVIDER/);
+        expect(() =>
+            ImportMermaidSequenceDiagram('sequenceDiagram\n    participant A\n    par X\n        A->>A: 1\n    else Y\n        A->>A: 2\n    end'),
+        ).toThrow(/MERMAID_INVALID_FRAGMENT_DIVIDER/);
+        expect(() =>
+            ImportMermaidSequenceDiagram('sequenceDiagram\n    participant A\n    loop Daily\n        A->>A: 1\n    else Bad\n    end'),
+        ).toThrow(/MERMAID_INVALID_FRAGMENT_DIVIDER/);
+    });
+
+    it('Cycle 3 F-4: avoids generated-ID collisions in sequence, class, and ER diagrams', () => {
+        const seq = ImportMermaidSequenceDiagram(`sequenceDiagram
+    participant msg-1
+    participant page-1
+    participant layer-1
+    participant note-1
+    msg-1->>page-1: hello
+    Note right of note-1: audit note
+    layer-1-->>msg-1: ack`);
+        expect(seq.Document.Nodes.map((n) => n.ID).sort()).toEqual(['layer-1', 'msg-1', 'note-1', 'page-1']);
+        expect(seq.Document.Edges).toHaveLength(2);
+        expect(seq.Document.Annotations).toHaveLength(1);
+
+        const cls = ImportMermaidClassDiagram(`classDiagram
+    rel-1 --> page-1
+    layer-1 --|> rel-1`);
+        expect(cls.Document.Nodes.map((n) => n.ID).sort()).toEqual(['layer-1', 'page-1', 'rel-1']);
+        expect(cls.Document.Edges).toHaveLength(2);
+
+        const er = ImportMermaidErDiagram(`erDiagram
+    er-rel-1 ||--o{ page-1 : "links"
+    layer-1 ||--|| er-rel-1 : "owns"`);
+        expect(er.Document.Nodes.map((n) => n.ID).sort()).toEqual(['er-rel-1', 'layer-1', 'page-1']);
+        expect(er.Document.Edges).toHaveLength(2);
+    });
+
+    it('Cycle 3 F-5 & F-11: tokenizes class relations left-to-right for all spaced/unspaced operators, honors aggregation, multiplicities, and stereotypes', async () => {
+        const mermaid = await loadRealMermaidParser();
+
+        // F-5: left class ending in 'o' is not corrupted by 'o--'
+        const videoArrow = ImportMermaidClassDiagram('classDiagram\n    Video-->Clip');
+        expect(videoArrow.Document.Nodes.map((n) => n.ID).sort()).toEqual(['Clip', 'Video']);
+        expect(videoArrow.Document.Edges[0]?.EndMarker).toBe('arrow');
+
+        const videoLink = ImportMermaidClassDiagram('classDiagram\n    Video--Clip');
+        expect(videoLink.Document.Nodes.map((n) => n.ID).sort()).toEqual(['Clip', 'Video']);
+        expect(videoLink.Document.Edges[0]?.EndMarker).toBe('none');
+
+        // Unspaced '--oClip' parses as 'Video -- oClip' (matching Mermaid 11.12.2); spaced '--o Clip' is aggregation
+        const videoNoBoundary = ImportMermaidClassDiagram('classDiagram\n    Video--oClip');
+        expect(videoNoBoundary.Document.Nodes.map((n) => n.ID).sort()).toEqual(['Video', 'oClip']);
+        const videoWithBoundary = ImportMermaidClassDiagram('classDiagram\n    Video--o Clip');
+        expect(videoWithBoundary.Document.Nodes.map((n) => n.ID).sort()).toEqual(['Clip', 'Video']);
+        expect(videoWithBoundary.Document.Edges[0]?.StartMarker).toBe('open-diamond');
+
+        // Spaced and unspaced fixtures for every operator
+        const allOperators: ReadonlyArray<[string, boolean]> = [
+            ['<|--', false], ['--|>', false], ['<|..', false], ['..|>', false],
+            ['*--', false], ['--*', false], ['*..', false], ['..*', false],
+            ['o--', true], ['--o', true], ['o..', true], ['..o', true],
+            ['-->', false], ['<--', false], ['..>', false], ['<..', false],
+            ['--', false], ['..', false],
+        ];
+        for (const [op, needsBoundary] of allOperators) {
+            const spacedSrc = `classDiagram\n    Video ${op} Clip`;
+            const spacedRes = ImportMermaidClassDiagram(spacedSrc);
+            expect(spacedRes.Document.Nodes.map((n) => n.ID).sort()).toEqual(['Clip', 'Video']);
+            expect(spacedRes.Document.Edges).toHaveLength(1);
+            if (!needsBoundary) {
+                const unspacedRes = ImportMermaidClassDiagram(`classDiagram\n    Video${op}Clip`);
+                expect(unspacedRes.Document.Nodes.map((n) => n.ID).sort()).toEqual(['Clip', 'Video']);
+                expect(unspacedRes.Document.Edges).toHaveLength(1);
+            }
+        }
+
+        // F-11: aggregation round-trips as 'o--' with open-diamond start marker
+        const aggIn = ImportMermaidClassDiagram('classDiagram\n    Pond o-- Duck');
+        expect(aggIn.Document.Edges[0]?.StartMarker).toBe('open-diamond');
+        const aggOut = ExportMermaidClassDiagram(aggIn.Document, { Format: 'mermaid', Strict: true });
+        const aggText = DecodeDiagramUtf8(aggOut.Bytes);
+        expect(aggText).toContain('Pond o-- Duck');
+        await expect(mermaid.parse(aggText)).resolves.toBeTruthy();
+
+        // F-11: multiplicities map to cardinalities and round-trip; unmapped multiplicities & stereotypes record losses
+        const multIn = ImportMermaidClassDiagram(`classDiagram
+    class Customer {
+        <<interface>>
+        +string Name
+    }
+    <<service>> Ticket
+    Customer "1" --> "*" Ticket : submits
+    Customer "2..5" --> "0..1" AuditLog : tracks`);
+        expect(multIn.Losses.filter((l) => l.Code === 'MERMAID_CLASS_STEREOTYPE_OMITTED')).toHaveLength(2);
+        expect(multIn.Losses.filter((l) => l.Code === 'MERMAID_CLASS_MULTIPLICITY_DROPPED')).toHaveLength(1);
+
+        const submits = multIn.Document.Edges.find((e) => e.Label === 'submits')!;
+        expect(submits.SourceCardinality).toBe('one');
+        expect(submits.TargetCardinality).toBe('zero-or-many');
+        const tracks = multIn.Document.Edges.find((e) => e.Label === 'tracks')!;
+        expect(tracks.SourceCardinality).toBeUndefined();
+        expect(tracks.TargetCardinality).toBe('zero-or-one');
+
+        const multOut = ExportMermaidClassDiagram(multIn.Document, { Format: 'mermaid', Strict: true });
+        const multText = DecodeDiagramUtf8(multOut.Bytes);
+        expect(multText).toContain('Customer "1" --> "0..*" Ticket : submits');
+        await expect(mermaid.parse(multText)).resolves.toBeTruthy();
+        const multRe = ImportMermaidClassDiagram(multText);
+        expect(multRe.Document.Edges.find((e) => e.Label === 'submits')?.SourceCardinality).toBe('one');
+        expect(multRe.Document.Edges.find((e) => e.Label === 'submits')?.TargetCardinality).toBe('zero-or-many');
+    });
+
+    it('Cycle 3 F-10: exports ER entity labels via Mermaid alias syntax, validates with real Mermaid parser, and preserves labels on re-import', async () => {
+        const mermaid = await loadRealMermaidParser();
+        const doc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-er-aliases',
+            Title: 'ICF ER Aliases',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: 'Customer Account', Position: { X: 0, Y: 0 }, Size: { Width: 200, Height: 80 }, Ports: [] },
+                { ID: 'n2', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: 'Order & Invoice; #1', Position: { X: 300, Y: 0 }, Size: { Width: 200, Height: 80 }, Ports: [] },
+            ],
+            Edges: [
+                {
+                    ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', TargetNodeID: 'n2',
+                    Label: 'places', SourceCardinality: 'one', TargetCardinality: 'zero-or-many',
+                },
+            ],
+            SemanticModel: {
+                Kind: 'er',
+                Entities: {
+                    n1: [{ Name: 'id', Type: 'uuid', PK: true }],
+                    n2: [],
+                },
+            },
+        };
+
+        const exported = ExportMermaidErDiagram(doc, { Format: 'mermaid', Strict: true });
+        const emitted = DecodeDiagramUtf8(exported.Bytes);
+        expect(emitted).toContain('n1["Customer Account"] {');
+        expect(emitted).toContain('n2["Order #38; Invoice#59; #35;1"]');
+        await expect(mermaid.parse(emitted)).resolves.toBeTruthy();
+
+        const reimported = ImportMermaidErDiagram(emitted);
+        expect(reimported.Document.Nodes.find((n) => n.ID === 'n1')?.Label).toBe('Customer Account');
+        expect(reimported.Document.Nodes.find((n) => n.ID === 'n2')?.Label).toBe('Order & Invoice; #1');
+    });
 });

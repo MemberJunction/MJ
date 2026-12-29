@@ -5,7 +5,8 @@
 import { DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from '../ids.js';
 import type { DiagramAnnotation, DiagramDocument, DiagramEdge, DiagramGroup, DiagramNode } from '../types.js';
 import {
-    AssertFormatNotAborted, DecodeDiagramUtf8, FailFormat, MeasureUtf8ByteLength,
+    AssertFormatNotAborted, CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses,
+    CollectUnemittedNodeFieldLosses, DecodeDiagramUtf8, FailFormat, MeasureUtf8ByteLength,
     type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramFormatDiagnostic,
     type DiagramFormatLocation, type DiagramMermaidDialect,
 } from './contract.js';
@@ -258,12 +259,16 @@ export function CollectMermaidExportScope(
     }
     for (const n of nodes) {
         if (n.Card) losses.push({ Code: 'MERMAID_CARD_OMITTED', Message: `Data card on node '${n.ID}' cannot be represented in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: n.ID });
+        CollectUnemittedNodeFieldLosses(n, pageId, 'MERMAID', losses, { IncludeTargetPage: true });
     }
-    if (!supportsGroups) {
+    if (supportsGroups) {
+        for (const g of groups) CollectUnemittedGroupFieldLosses(g, pageId, 'MERMAID', losses);
+    } else {
         for (const g of groups) {
             losses.push({ Code: 'MERMAID_GROUP_OMITTED', Message: `Group '${g.Label}' was omitted in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: g.ID });
         }
     }
+    for (const e of edges) CollectUnemittedEdgeFieldLosses(e, pageId, 'MERMAID', losses);
     if (!supportsAnnotations) {
         for (const a of annotations) {
             losses.push({ Code: 'MERMAID_ANNOTATION_OMITTED', Message: `Annotation '${a.ID}' was omitted in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: a.ID });

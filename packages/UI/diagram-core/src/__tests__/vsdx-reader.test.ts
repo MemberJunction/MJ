@@ -500,4 +500,68 @@ describe('PR1-S10: OPC .vsdx drawing reader', () => {
         expect(edge11.TargetPortID).toBe(`${nodeB.ID}-conn-0`);
         expect(res.Losses.some((l) => l.Code === 'VSDX_MISSING_GLUED_PORT' && l.ElementID === edge11.ID)).toBe(true);
     });
+
+    it('Cycle 3 F-12: warns on rotated or flipped .vsdx shapes and computes port sides from transformed coordinates', () => {
+        const archive = createTestArchivePort();
+        const NS = 'http://schemas.microsoft.com/office/visio/2012/main';
+        const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
+        const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+
+        const zip = archive.WriteZip([
+            { Name: '[Content_Types].xml', Data: EncodeDiagramUtf8(`<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`) },
+            { Name: '_rels/.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/></Relationships>`) },
+            { Name: 'visio/document.xml', Data: EncodeDiagramUtf8(`<VisioDocument xmlns="${NS}"/>`) },
+            { Name: 'visio/_rels/document.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/></Relationships>`) },
+            { Name: 'visio/pages/pages.xml', Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}"><Page ID="0" Name="Transforms"><PageSheet><Cell N="PageWidth" V="10"/><Cell N="PageHeight" V="8"/></PageSheet><Rel r:id="rId1"/></Page></Pages>`) },
+            { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+            {
+                Name: 'visio/pages/page1.xml',
+                Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes>
+                    <Shape ID="1" NameU="Process" Type="Shape">
+                        <Cell N="PinX" V="3"/><Cell N="PinY" V="4"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/>
+                        <Cell N="LocPinX" V="1"/><Cell N="LocPinY" V="0.5"/><Cell N="Angle" V="${Math.PI / 2}"/>
+                        <Section N="Connection">
+                            <Row IX="0" N="RightRotatedTop"><Cell N="X" V="2"/><Cell N="Y" V="0.5"/></Row>
+                        </Section>
+                        <Text>Rotated 90</Text>
+                    </Shape>
+                    <Shape ID="2" NameU="Process" Type="Shape">
+                        <Cell N="PinX" V="6"/><Cell N="PinY" V="4"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/>
+                        <Cell N="LocPinX" V="1"/><Cell N="LocPinY" V="0.5"/><Cell N="FlipX" V="1"/>
+                        <Section N="Connection">
+                            <Row IX="0" N="RightFlippedLeft"><Cell N="X" V="2"/><Cell N="Y" V="0.5"/></Row>
+                        </Section>
+                        <Text>Flipped X</Text>
+                    </Shape>
+                    <Shape ID="3" NameU="Process" Type="Shape">
+                        <Cell N="PinX" V="8"/><Cell N="PinY" V="4"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/>
+                        <Cell N="LocPinX" V="1"/><Cell N="LocPinY" V="0.5"/>
+                        <Section N="Connection">
+                            <Row IX="0" N="PlainRight"><Cell N="X" V="2"/><Cell N="Y" V="0.5"/></Row>
+                        </Section>
+                        <Text>Plain Shape</Text>
+                    </Shape>
+                </Shapes></PageContents>`),
+            },
+        ]);
+
+        const res = ImportVsdxDiagram(zip, { Archive: archive });
+        const rotated = res.Document.Nodes.find((n) => n.Label === 'Rotated 90')!;
+        const flipped = res.Document.Nodes.find((n) => n.Label === 'Flipped X')!;
+        const plain = res.Document.Nodes.find((n) => n.Label === 'Plain Shape')!;
+
+        // 90 deg CCW rotation swaps 2x1 -> 1x2 inches (96x192 px) and moves right port to top
+        expect(rotated.Size).toEqual({ Width: 96, Height: 192 });
+        expect(rotated.Ports[0]?.Side).toBe('top');
+        expect(rotated.Ports[0]?.OffsetRatio).toBe(0.5);
+
+        // Horizontal flip moves right port to left
+        expect(flipped.Ports[0]?.Side).toBe('left');
+        expect(flipped.Ports[0]?.OffsetRatio).toBe(0.5);
+
+        // Plain shape stays right with no transform warning
+        expect(plain.Ports[0]?.Side).toBe('right');
+        expect(res.Warnings.filter((w) => w.Code === 'VSDX_SHAPE_TRANSFORM_APPROXIMATED').map((w) => w.ElementID).sort()).toEqual([flipped.ID, rotated.ID].sort());
+    });
 });

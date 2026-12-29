@@ -1,7 +1,7 @@
 /**
  * ReDoS-safe Mermaid `flowchart` / `graph` reader and writer (§3.2, PR1-S14).
  */
-import { DiagramIdMap } from '../ids.js';
+import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
 import { AutoSizeDiagramGroups, ComputeHierarchicalLayout } from '../layout.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import {
@@ -9,9 +9,9 @@ import {
     type DiagramGroup, type DiagramLayoutDirection, type DiagramMarkerKind, type DiagramNode, type DiagramShapeKind,
 } from '../types.js';
 import {
-    BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, SanitizeExportFileStem,
-    SanitizeFormatId, type DiagramExportOptions, type DiagramExportResult, type DiagramFormatDiagnostic,
-    type DiagramImportOptions, type DiagramImportResult,
+    BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
+    SanitizeExportFileStem, SanitizeFormatId, type DiagramExportOptions, type DiagramExportResult,
+    type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
 import {
@@ -58,36 +58,53 @@ export function ParseMermaidFlowchartLines(lines: readonly MermaidSourceLine[], 
     }
     const rawDir = (headerParts[1] ?? 'TD').toUpperCase();
     const docDirection: DiagramLayoutDirection = rawDir === 'LR' || rawDir === 'RL' ? 'horizontal' : 'vertical';
-    const pageId = 'page-1', layerId = 'layer-1';
-    const nodes = new DiagramIdMap<DiagramNode>(), nodeOrder: DiagramNode[] = [], groups: DiagramGroup[] = [], edges: DiagramEdge[] = [];
+    const idAlloc = new FormatIdAllocator();
+    const nodes = new DiagramIdMap<DiagramNode>(), nodeOrder: DiagramNode[] = [], groups: DiagramGroup[] = [];
+    const pendingEdges: Array<{ SourceNodeID: string; TargetNodeID: string; Conn: ParsedConnector }> = [];
     const subgraphDirections: Record<string, 'TB' | 'TD' | 'LR'> = {};
-    const groupStack: string[] = [], warnings: DiagramFormatDiagnostic[] = [];
+    const groupStack: string[] = [], warnings: DiagramFormatDiagnostic[] = [], losses: DiagramFormatDiagnostic[] = [];
     const counter = { Count: 0 };
-    let edgeSeq = 0;
 
-    const ensureNode = (ep: ParsedEndpoint, line: MermaidSourceLine): DiagramNode => {
+    const allStatements: MermaidSourceLine[] = [...firstLineStmts.slice(1)];
+    for (let li = 1; li < lines.length; li++) allStatements.push(...SplitMermaidStatements(lines[li]!));
+
+    const subgraphAuthoredIds = new DiagramIdSet();
+    const subgraphByStmtIdx = new Map<number, { ID: string; Label: string }>();
+    let subgraphCount = 0;
+    for (let idx = 0; idx < allStatements.length; idx++) {
+        const text = allStatements[idx]!.Text, lower = text.toLowerCase();
+        if (lower.startsWith('subgraph ') || lower.startsWith('subgraph\t')) {
+            subgraphCount++;
+            const rawSub = parseSubgraphHeader(text.slice('subgraph'.length).trim(), subgraphCount);
+            subgraphAuthoredIds.Add(rawSub.ID);
+            const uniqueGroupId = idAlloc.Allocate(rawSub.ID, `subgraph-${subgraphCount}`);
+            subgraphByStmtIdx.set(idx, { ID: uniqueGroupId, Label: rawSub.Label });
+        }
+    }
+
+    const resolveEndpoint = (ep: ParsedEndpoint, line: MermaidSourceLine): { IsSubgraph: boolean; ID: string } => {
+        if (subgraphAuthoredIds.Has(ep.ID)) return { IsSubgraph: true, ID: ep.ID };
         const existing = nodes.Get(ep.ID);
         if (existing) {
             if (ep.Label !== undefined) existing.Label = ep.Label;
             if (ep.Kind !== undefined) existing.Kind = ep.Kind;
             if (!existing.GroupID && groupStack.length > 0) existing.GroupID = groupStack[groupStack.length - 1];
-            return existing;
+            return { IsSubgraph: false, ID: existing.ID };
         }
         BumpImportedElements(counter, limits, 'mermaid', { File: fileName, Line: line.Line, Column: line.Column });
         const created: DiagramNode = {
-            ID: ep.ID, PageID: pageId, LayerID: layerId, Kind: ep.Kind ?? 'process', Label: ep.Label ?? ep.ID,
+            ID: ep.ID, PageID: '', LayerID: '', Kind: ep.Kind ?? 'process', Label: ep.Label ?? ep.ID,
             Position: { X: 0, Y: 0 }, Size: { Width: DEFAULT_NODE_W, Height: DEFAULT_NODE_H }, Ports: [],
             ...(groupStack.length > 0 ? { GroupID: groupStack[groupStack.length - 1] } : {}),
         };
+        idAlloc.Reserve(created.ID);
         nodes.Set(created.ID, created);
         nodeOrder.push(created);
-        return created;
+        return { IsSubgraph: false, ID: created.ID };
     };
 
-    const allStatements: MermaidSourceLine[] = [...firstLineStmts.slice(1)];
-    for (let li = 1; li < lines.length; li++) allStatements.push(...SplitMermaidStatements(lines[li]!));
-
-    for (const stmt of allStatements) {
+    for (let idx = 0; idx < allStatements.length; idx++) {
+        const stmt = allStatements[idx]!;
         const text = stmt.Text, lower = text.toLowerCase();
         const loc = { File: fileName, Line: stmt.Line, Column: stmt.Column };
         if (lower === 'end') {
@@ -95,30 +112,51 @@ export function ParseMermaidFlowchartLines(lines: readonly MermaidSourceLine[], 
             groupStack.pop();
             continue;
         }
-        if (lower.startsWith('subgraph ') || lower.startsWith('subgraph\t')) {
+        const sub = subgraphByStmtIdx.get(idx);
+        if (sub) {
             if (groupStack.length >= limits.MermaidMaxNestingDepth) FailFormat('MERMAID_NESTING_LIMIT_EXCEEDED', `Subgraph nesting exceeded limit (${limits.MermaidMaxNestingDepth}).`, 'mermaid', loc);
             BumpImportedElements(counter, limits, 'mermaid', loc);
-            const sub = parseSubgraphHeader(text.slice('subgraph'.length).trim(), groups.length + 1);
             const parentGroupId = groupStack[groupStack.length - 1];
-            groups.push({ ID: sub.ID, PageID: pageId, LayerID: layerId, Kind: 'group', Label: sub.Label, Position: { X: 0, Y: 0 }, Size: { Width: 260, Height: 160 }, ...(parentGroupId ? { ParentGroupID: parentGroupId } : {}) });
+            groups.push({ ID: sub.ID, PageID: '', LayerID: '', Kind: 'group', Label: sub.Label, Position: { X: 0, Y: 0 }, Size: { Width: 260, Height: 160 }, ...(parentGroupId ? { ParentGroupID: parentGroupId } : {}) });
             groupStack.push(sub.ID);
             continue;
         }
         if (lower.startsWith('direction ') || lower.startsWith('direction\t')) {
             const dirVal = text.slice('direction'.length).trim().toUpperCase();
-            if (groupStack.length > 0 && (dirVal === 'TB' || dirVal === 'TD' || dirVal === 'LR')) subgraphDirections[groupStack[groupStack.length - 1]!] = dirVal;
+            if (groupStack.length > 0 && (dirVal === 'TB' || dirVal === 'TD' || dirVal === 'LR')) {
+                subgraphDirections[CanonicalDiagramKey(groupStack[groupStack.length - 1]!)] = dirVal;
+            }
             continue;
         }
         if (lower.startsWith('classdef ') || lower.startsWith('class ') || lower.startsWith('style ') || lower.startsWith('linkstyle ')) {
             warnings.push({ Code: 'MERMAID_STYLE_DIRECTIVE_SKIPPED', Message: `Styling statement on line ${stmt.Line} was skipped during structural import.`, Location: loc });
             continue;
         }
-        parseFlowStatement(stmt, fileName, ensureNode, (srcId, tgtId, conn) => {
+        parseFlowStatement(stmt, fileName, resolveEndpoint, (src, tgt, conn) => {
+            if (src.IsSubgraph || tgt.IsSubgraph) {
+                losses.push({
+                    Code: 'MERMAID_SUBGRAPH_EDGE_OMITTED',
+                    Message: `Edge '${src.ID} -> ${tgt.ID}' targets subgraph '${src.IsSubgraph ? src.ID : tgt.ID}' and was omitted because edges must connect nodes.`,
+                    Location: loc,
+                });
+                return;
+            }
             BumpImportedElements(counter, limits, 'mermaid', loc);
-            edges.push({ ID: `edge-${++edgeSeq}`, PageID: pageId, LayerID: layerId, SourceNodeID: srcId, TargetNodeID: tgtId, ...(conn.Label ? { Label: conn.Label } : {}), LineStyle: conn.LineStyle, StartMarker: conn.StartMarker, EndMarker: conn.EndMarker });
+            pendingEdges.push({ SourceNodeID: src.ID, TargetNodeID: tgt.ID, Conn: conn });
         });
     }
     if (groupStack.length > 0) FailFormat('MERMAID_UNCLOSED_SUBGRAPH', `Unclosed subgraph '${groupStack[groupStack.length - 1]}' missing matching "end".`, 'mermaid', { File: fileName });
+
+    const pageId = idAlloc.Allocate('page-1', 'page');
+    const layerId = idAlloc.Allocate('layer-1', 'layer');
+    for (const node of nodeOrder) { node.PageID = pageId; node.LayerID = layerId; }
+    for (const group of groups) { group.PageID = pageId; group.LayerID = layerId; }
+    const edges: DiagramEdge[] = pendingEdges.map((pe, i) => ({
+        ID: idAlloc.Allocate(`edge-${i + 1}`, 'edge'), PageID: pageId, LayerID: layerId,
+        SourceNodeID: pe.SourceNodeID, TargetNodeID: pe.TargetNodeID,
+        ...(pe.Conn.Label ? { Label: pe.Conn.Label } : {}),
+        LineStyle: pe.Conn.LineStyle, StartMarker: pe.Conn.StartMarker, EndMarker: pe.Conn.EndMarker,
+    }));
 
     const layout = ComputeHierarchicalLayout(nodeOrder, edges, { Direction: docDirection });
     for (const node of nodeOrder) { const p = layout.Positions.get(node.ID); if (p) node.Position = { X: p.X, Y: p.Y }; }
@@ -129,7 +167,7 @@ export function ParseMermaidFlowchartLines(lines: readonly MermaidSourceLine[], 
         Nodes: nodeOrder, Edges: edges, Groups: groups, SemanticModel: { Kind: 'flowchart', Directions: subgraphDirections },
     };
     if (groups.length > 0) rawDoc.Groups = AutoSizeDiagramGroups(rawDoc);
-    return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'mermaid', Warnings: warnings, Losses: [] };
+    return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'mermaid', Warnings: warnings, Losses: losses };
 }
 
 function parseSubgraphHeader(rest: string, index: number): { ID: string; Label: string } {
@@ -145,13 +183,13 @@ function parseSubgraphHeader(rest: string, index: number): { ID: string; Label: 
 
 function parseFlowStatement(
     stmt: MermaidSourceLine, fileName: string | undefined,
-    ensureNode: (ep: ParsedEndpoint, line: MermaidSourceLine) => DiagramNode,
-    addEdge: (srcId: string, tgtId: string, conn: ParsedConnector) => void,
+    resolveEndpoint: (ep: ParsedEndpoint, line: MermaidSourceLine) => { IsSubgraph: boolean; ID: string },
+    addEdge: (src: { IsSubgraph: boolean; ID: string }, tgt: { IsSubgraph: boolean; ID: string }, conn: ParsedConnector) => void,
 ): void {
     const text = stmt.Text;
     const first = readNodeGroup(text, 0, stmt, fileName);
     if (!first) FailFormat('MERMAID_SYNTAX_ERROR', `Unable to parse flowchart statement: '${text.slice(0, 60)}'.`, 'mermaid', { File: fileName, Line: stmt.Line, Column: stmt.Column });
-    let curNodes = first.Endpoints.map((ep) => ensureNode(ep, stmt));
+    let curEndpoints = first.Endpoints.map((ep) => resolveEndpoint(ep, stmt));
     let cursor = skipSpaces(text, first.NextIndex);
     while (cursor < text.length) {
         const prev = cursor;
@@ -160,13 +198,13 @@ function parseFlowStatement(
         cursor = skipSpaces(text, conn.NextIndex);
         const nextGroup = readNodeGroup(text, cursor, stmt, fileName);
         if (!nextGroup) FailFormat('MERMAID_MISSING_TARGET', 'Expected target node after flowchart connector.', 'mermaid', { File: fileName, Line: stmt.Line, Column: stmt.Column + cursor, Offset: stmt.Offset + cursor });
-        const nextNodes = nextGroup.Endpoints.map((ep) => ensureNode(ep, stmt));
-        for (const srcNode of curNodes) {
-            for (const tgtNode of nextNodes) {
-                addEdge(srcNode.ID, tgtNode.ID, conn);
+        const nextEndpoints = nextGroup.Endpoints.map((ep) => resolveEndpoint(ep, stmt));
+        for (const srcEp of curEndpoints) {
+            for (const tgtEp of nextEndpoints) {
+                addEdge(srcEp, tgtEp, conn);
             }
         }
-        curNodes = nextNodes;
+        curEndpoints = nextEndpoints;
         cursor = skipSpaces(text, nextGroup.NextIndex);
         GuardMermaidProgress(prev, cursor, { File: fileName, Line: stmt.Line, Column: stmt.Column + cursor });
     }

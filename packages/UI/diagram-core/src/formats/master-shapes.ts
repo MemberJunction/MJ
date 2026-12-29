@@ -39,6 +39,7 @@ export interface DrawingMasterDefinition {
 }
 
 export const IDENTITY_DRAWING_TRANSFORM: Readonly<DrawingAffineTransform> = Object.freeze({ A: 1, B: 0, C: 0, D: 1, E: 0, F: 0 });
+const TRANSFORM_EPSILON = 1e-6; // Floating-point tolerance for detecting non-trivial rotation or reflection
 
 const APPROX_GEOM_TYPES: ReadonlySet<string> = new Set(['NURBSTo', 'SplineStart', 'SplineKnot', 'EllipticalArcTo', 'ArcTo']);
 
@@ -194,6 +195,16 @@ export function ComposeShapeLocalTransform(parent: Readonly<DrawingAffineTransfo
     };
 }
 
+/** Returns true when a composed 2D affine transform includes rotation, shear, or horizontal/vertical reflection. */
+export function HasDrawingRotationOrFlip(t: Readonly<DrawingAffineTransform>): boolean {
+    return (
+        Math.abs(t.B) > TRANSFORM_EPSILON ||
+        Math.abs(t.C) > TRANSFORM_EPSILON ||
+        t.A < -TRANSFORM_EPSILON ||
+        t.D < -TRANSFORM_EPSILON
+    );
+}
+
 export function ApplyDrawingTransform(t: Readonly<DrawingAffineTransform>, x: number, y: number): DiagramPoint {
     return { X: t.A * x + t.C * y + t.E, Y: t.B * x + t.D * y + t.F };
 }
@@ -217,10 +228,29 @@ export function ComputeShapeCanvasRect(t: Readonly<DrawingAffineTransform>, wIn:
     return { X: RoundFormatPx(minX), Y: RoundFormatPx(minY), Width: Math.max(1, RoundFormatPx(maxX - minX)), Height: Math.max(1, RoundFormatPx(maxY - minY)) };
 }
 
-export function BuildPortsFromConnectionPoints(nodeId: string, points: readonly DrawingConnectionPoint[], wIn: number, hIn: number): DiagramPort[] {
+export function BuildPortsFromConnectionPoints(
+    nodeId: string,
+    points: readonly DrawingConnectionPoint[],
+    wIn: number,
+    hIn: number,
+    transform?: Readonly<DrawingAffineTransform>,
+    pageHeightInches?: number,
+    canvasRect?: Readonly<{ X: number; Y: number; Width: number; Height: number }>,
+): DiagramPort[] {
     const safeW = Math.max(0.01, wIn), safeH = Math.max(0.01, hIn);
+    const useTransformed = Boolean(transform && pageHeightInches !== undefined && canvasRect && canvasRect.Width > 0 && canvasRect.Height > 0);
     return points.map((pt) => {
-        const rx = clamp01(pt.X / safeW), ry = clamp01(1 - pt.Y / safeH);
+        let rx: number;
+        let ry: number;
+        if (useTransformed) {
+            const pagePt = ApplyDrawingTransform(transform!, pt.X, pt.Y);
+            const canvasPt = DrawingInchesToCanvasPoint(pagePt.X, pagePt.Y, pageHeightInches!);
+            rx = clamp01((canvasPt.X - canvasRect!.X) / canvasRect!.Width);
+            ry = clamp01((canvasPt.Y - canvasRect!.Y) / canvasRect!.Height);
+        } else {
+            rx = clamp01(pt.X / safeW);
+            ry = clamp01(1 - pt.Y / safeH);
+        }
         const min = Math.min(rx, 1 - rx, ry, 1 - ry);
         const side: DiagramSide = min === rx ? 'left' : min === 1 - rx ? 'right' : min === ry ? 'top' : 'bottom';
         return {

@@ -243,4 +243,109 @@ describe('PR1-S14: ReDoS-safe Mermaid lexer, flowchart, and state dialects', () 
         const reState = ImportMermaidStateDiagram(stateText);
         expect(reState.Document.Edges[0]?.Label).toBe('Check & sign; #3 <10>');
     });
+
+    it('Cycle 3 F-4: handles flowchart edges targeting subgraphs (before or after declaration) and authored IDs matching generated IDs', () => {
+        const afterSub = ImportMermaidFlowchart(`flowchart TD
+    subgraph one
+        A --> B
+    end
+    C --> one`);
+        expect(afterSub.Document.Groups.map((g) => g.ID)).toEqual(['one']);
+        expect(afterSub.Document.Nodes.map((n) => n.ID).sort()).toEqual(['A', 'B', 'C']);
+        expect(afterSub.Document.Edges).toHaveLength(1);
+        expect(afterSub.Losses.some((l) => l.Code === 'MERMAID_SUBGRAPH_EDGE_OMITTED')).toBe(true);
+
+        const beforeSub = ImportMermaidFlowchart(`flowchart TD
+    C --> one
+    subgraph one
+        A --> B
+    end`);
+        expect(beforeSub.Document.Groups.map((g) => g.ID)).toEqual(['one']);
+        expect(beforeSub.Document.Nodes.map((n) => n.ID).sort()).toEqual(['A', 'B', 'C']);
+        expect(beforeSub.Document.Edges).toHaveLength(1);
+        expect(beforeSub.Losses.some((l) => l.Code === 'MERMAID_SUBGRAPH_EDGE_OMITTED')).toBe(true);
+
+        const collidingFlow = ImportMermaidFlowchart('flowchart LR\n    edge-1 --> page-1\n    layer-1 --> edge-1');
+        expect(collidingFlow.Document.Nodes.map((n) => n.ID).sort()).toEqual(['edge-1', 'layer-1', 'page-1']);
+        expect(collidingFlow.Document.Edges).toHaveLength(2);
+
+        const collidingState = ImportMermaidStateDiagram('stateDiagram\n    [*] --> start-1\n    transition-1 --> page-1\n    layer-1 --> end-1\n    end-1 --> [*]');
+        expect(collidingState.Document.Nodes.some((n) => n.ID === 'transition-1')).toBe(true);
+        expect(collidingState.Document.Nodes.some((n) => n.ID === 'page-1')).toBe(true);
+        expect(collidingState.Document.Nodes.some((n) => n.ID === 'start-1')).toBe(true);
+        expect(collidingState.Document.Nodes.some((n) => n.ID === 'end-1')).toBe(true);
+        expect(collidingState.Document.Edges).toHaveLength(4);
+    });
+
+    it('Cycle 3 F-6 & F-7: preserves isolated states and composite parent membership on round trip, reports pseudostate losses, and handles <<fork>>/<<join>>/invalid stereotypes', async () => {
+        const mermaid = await loadRealMermaidParser();
+
+        // F-6: isolated state + composite child referenced by root transition preserve exact IDs and ParentIDs
+        const stateSrc = `stateDiagram
+    state Active {
+        state Running
+    }
+    Running --> Done
+    state Lonely`;
+        const imported = ImportMermaidStateDiagram(stateSrc);
+        const exported = ExportMermaidStateDiagram(imported.Document, { Format: 'mermaid', Strict: true });
+        const emitted = DecodeDiagramUtf8(exported.Bytes);
+        await expect(mermaid.parse(emitted)).resolves.toBeTruthy();
+
+        const reimported = ImportMermaidStateDiagram(emitted);
+        expect(reimported.Document.Nodes.map((n) => n.ID).sort()).toEqual(imported.Document.Nodes.map((n) => n.ID).sort());
+        expect(reimported.Document.SemanticModel?.Kind).toBe('state');
+        if (imported.Document.SemanticModel?.Kind === 'state' && reimported.Document.SemanticModel?.Kind === 'state') {
+            expect(reimported.Document.SemanticModel.States['Running']?.ParentID).toBe('Active');
+            expect(reimported.Document.SemanticModel.States['Lonely']?.ParentID).toBeUndefined();
+            expect(reimported.Document.SemanticModel.States).toEqual(imported.Document.SemanticModel.States);
+        }
+
+        // F-6: isolated start/end pseudostate and custom-labeled start pseudostate report losses and fail Strict:true
+        const pseudoLossDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-state-pseudo-loss',
+            Title: 'Pseudo Loss',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 's-conn', PageID: 'p1', LayerID: 'l1', Kind: 'start-end', Label: 'Custom Begin', Position: { X: 0, Y: 0 }, Size: { Width: 44, Height: 44 }, Ports: [] },
+                { ID: 's-iso', PageID: 'p1', LayerID: 'l1', Kind: 'start-end', Label: 'Start', Position: { X: 0, Y: 100 }, Size: { Width: 44, Height: 44 }, Ports: [] },
+                { ID: 'Review', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Review', Position: { X: 160, Y: 0 }, Size: { Width: 140, Height: 50 }, Ports: [] },
+            ],
+            Edges: [{ ID: 't1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 's-conn', TargetNodeID: 'Review' }],
+            SemanticModel: {
+                Kind: 'state',
+                States: { 's-conn': { Kind: 'start' }, 's-iso': { Kind: 'start' }, Review: { Kind: 'state' } },
+                Transitions: ['t1'],
+            },
+        };
+        const pseudoOut = ExportMermaidStateDiagram(pseudoLossDoc, { Format: 'mermaid' });
+        expect(pseudoOut.Losses.some((l) => l.Code === 'MERMAID_ISOLATED_PSEUDOSTATE_OMITTED')).toBe(true);
+        expect(pseudoOut.Losses.some((l) => l.Code === 'MERMAID_PSEUDOSTATE_LABEL_OMITTED')).toBe(true);
+        expect(() => ExportMermaidStateDiagram(pseudoLossDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // F-7: <<fork>> and <<join>> import cleanly with losses and no bogus extra node; invalid stereotypes/IDs fail closed
+        const forkJoinSrc = `stateDiagram-v2
+    state fork_state <<fork>>
+    state join_state <<join>>
+    [*] --> fork_state
+    fork_state --> A
+    fork_state --> B
+    A --> join_state
+    B --> join_state
+    join_state --> [*]`;
+        await expect(mermaid.parse(forkJoinSrc)).resolves.toBeTruthy();
+        const forkRes = ImportMermaidStateDiagram(forkJoinSrc);
+        expect(forkRes.Document.Nodes.some((n) => n.ID.includes('<<'))).toBe(false);
+        expect(forkRes.Document.Nodes.filter((n) => n.ID === 'fork_state')).toHaveLength(1);
+        expect(forkRes.Document.Nodes.filter((n) => n.ID === 'join_state')).toHaveLength(1);
+        expect(forkRes.Losses.filter((l) => l.Code === 'MERMAID_STATE_STEREOTYPE_FLATTENED')).toHaveLength(2);
+
+        expect(() => ImportMermaidStateDiagram('stateDiagram\n    state bad_node <<mystery>>')).toThrow(/MERMAID_UNKNOWN_STATE_STEREOTYPE/);
+        expect(() => ImportMermaidStateDiagram('stateDiagram\n    state bad_node <<fork')).toThrow(/MERMAID_UNKNOWN_STATE_STEREOTYPE/);
+        expect(() => ImportMermaidStateDiagram('stateDiagram\n    state two words')).toThrow(/MERMAID_INVALID_STATE_ID/);
+        expect(() => ImportMermaidStateDiagram('stateDiagram\n    state bad<id>')).toThrow(/MERMAID_INVALID_STATE_ID/);
+    });
 });

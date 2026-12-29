@@ -34,6 +34,7 @@ import {
     ComputeShapeCanvasRect,
     DRAWING_PX_PER_INCH,
     DrawingInchesToCanvasPoint,
+    HasDrawingRotationOrFlip,
     IDENTITY_DRAWING_TRANSFORM,
     IndexMasterShapes,
     ParseDrawingShapeElement,
@@ -235,6 +236,14 @@ function processShape(
 
     if (shape.HasApproximatedGeometry) state.Warnings.push({ Code: 'VSDX_APPROXIMATED_GEOMETRY', Message: `Shape '${elementId}' uses curved/NURBS geometry approximated to standard stencil bounds.`, PageID: state.PageID, ElementID: elementId });
     if (shape.HasUnsupportedEffect) state.Warnings.push({ Code: 'VSDX_UNSUPPORTED_EFFECT', Message: `Shape '${elementId}' shadow or gradient effect was omitted.`, PageID: state.PageID, ElementID: elementId });
+    if (HasDrawingRotationOrFlip(localTransform)) {
+        state.Warnings.push({
+            Code: 'VSDX_SHAPE_TRANSFORM_APPROXIMATED',
+            Message: `Rotation or flip transform on shape '${elementId}' was flattened to axis-aligned bounds.`,
+            PageID: state.PageID,
+            ElementID: elementId,
+        });
+    }
 
     if (shape.Type === 'Group' && shape.Children.length > 0) {
         const kind = ClassifyDrawingShapeKind(shape, masterName) === 'swimlane' ? 'swimlane' : 'group';
@@ -255,7 +264,7 @@ function processShape(
     const node: DiagramNode = {
         ID: elementId, PageID: state.PageID, LayerID: layerId, Kind: kind,
         Label: shape.Text || shape.Name || 'Shape', Position: { X: rect.X, Y: rect.Y }, Size: { Width: rect.Width, Height: rect.Height },
-        Ports: BuildPortsFromConnectionPoints(elementId, shape.ConnectionPoints, widthIn, heightIn),
+        Ports: BuildPortsFromConnectionPoints(elementId, shape.ConnectionPoints, widthIn, heightIn, localTransform, state.PageHeightInches, rect),
         ...(parentGroupId ? { GroupID: parentGroupId } : {}), ...(accent ? { AccentColor: accent } : {}),
     };
     state.Nodes.push(node);

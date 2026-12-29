@@ -1,7 +1,7 @@
 /**
  * Standard Import version 1 (`.lucid`) reader and writer (§3.1–3.2, PR1-S13).
  */
-import { DiagramIdMap, DiagramIdsEqual } from '../ids.js';
+import { DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from '../ids.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import {
     DIAGRAM_SCHEMA_VERSION, type DiagramDocument, type DiagramEdge, type DiagramGroup,
@@ -9,10 +9,12 @@ import {
 } from '../types.js';
 import { ToDiagramArchiveLimits } from './archive-port.js';
 import {
-    AssertFormatNotAborted, BumpImportedElements, DecodeDiagramUtf8, EncodeDiagramUtf8,
-    EnforceStrictExport, FailFormat, FormatIdAllocator, IsZipSignature, ParseBoundedJson,
-    ResolveConcreteColorOrFallback, ResolveConcreteExportTheme, RoundFormatPx, SanitizeExportFileStem,
-    SanitizeFormatId, SanitizeImportedColor, type DiagramExportOptions, type DiagramExportResult,
+    AssertFormatNotAborted, BumpImportedElements, CollectUnemittedAnnotationFieldLosses,
+    CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses,
+    DecodeDiagramUtf8, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
+    IsZipSignature, ParseBoundedJson, ResolveConcreteColorOrFallback, ResolveConcreteExportTheme,
+    RoundFormatPx, SanitizeExportFileStem, SanitizeFormatId, SanitizeImportedColor,
+    type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
     type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits, type DiagramFormatLimits } from './limits.js';
@@ -24,6 +26,7 @@ import {
 } from './standard-shapes.js';
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
+const MEMBERSHIP_BUDGET_MULTIPLIER = 2; // Cap total group/layer membership entries at 2x MaxImportedElements to prevent membership flooding
 type PlainRecord = Record<string, unknown>;
 function asRecord(val: unknown): PlainRecord | undefined {
     return typeof val === 'object' && val !== null && !Array.isArray(val) ? (val as PlainRecord) : undefined;
@@ -42,6 +45,7 @@ export function ImportLucidDiagram(input: string | Uint8Array, options: DiagramI
     const pages: DiagramPage[] = [], layers: DiagramLayer[] = [], allNodes: DiagramNode[] = [], allGroups: DiagramGroup[] = [], allEdges: DiagramEdge[] = [];
     const warnings: DiagramFormatDiagnostic[] = [], losses: DiagramFormatDiagnostic[] = [];
     const totalElements = { Count: 0 };
+    const totalMemberships = { Count: 0 };
     const idAlloc = new FormatIdAllocator();
     const pageIdByRawId = new Map<string, string>();
     const parsedPages: Array<{ Obj: PlainRecord; PageID: string }> = [];
@@ -59,7 +63,10 @@ export function ImportLucidDiagram(input: string | Uint8Array, options: DiagramI
     }
     for (const { Obj: pageObj, PageID: pageId } of parsedPages) {
         AssertFormatNotAborted(options.Signal, 'lucid');
-        importStandardPage(pageObj, pageId, pageIdByRawId, limits, idAlloc, totalElements, layers, allNodes, allGroups, allEdges, warnings, losses);
+        importStandardPage(
+            pageObj, pageId, pageIdByRawId, limits, options.Signal, idAlloc, totalElements, totalMemberships,
+            layers, allNodes, allGroups, allEdges, warnings, losses,
+        );
     }
 
     const title = (typeof root.title === 'string' && root.title.trim()) || SanitizeExportFileStem(options.FileName, pages[0]?.Name ?? 'Imported Standard Diagram');
@@ -99,13 +106,22 @@ function extractDocumentJsonText(input: string | Uint8Array, options: DiagramImp
 }
 
 function importStandardPage(
-    pageObj: PlainRecord, pageId: string, pageIdByRawId: ReadonlyMap<string, string>, limits: Readonly<DiagramFormatLimits>, idAlloc: FormatIdAllocator,
-    totalElements: { Count: number }, layersOut: DiagramLayer[], nodesOut: DiagramNode[], groupsOut: DiagramGroup[],
+    pageObj: PlainRecord, pageId: string, pageIdByRawId: ReadonlyMap<string, string>, limits: Readonly<DiagramFormatLimits>,
+    signal: DiagramAbortSignalLike | undefined, idAlloc: FormatIdAllocator,
+    totalElements: { Count: number }, totalMemberships: { Count: number },
+    layersOut: DiagramLayer[], nodesOut: DiagramNode[], groupsOut: DiagramGroup[],
     edgesOut: DiagramEdge[], warnings: DiagramFormatDiagnostic[], losses: DiagramFormatDiagnostic[],
 ): void {
+    const maxMemberships = limits.MaxImportedElements * MEMBERSHIP_BUDGET_MULTIPLIER;
+    const bumpMembership = (): void => {
+        if (++totalMemberships.Count > maxMemberships) {
+            FailFormat('ELEMENT_LIMIT_EXCEEDED', `Standard Import membership count exceeded budget (${maxMemberships}).`, 'lucid', { File: 'document.json' });
+        }
+    };
     const itemLayerMap = new Map<string, string>();
     const pageLayers: DiagramLayer[] = [];
     for (const rawLayer of Array.isArray(pageObj.layers) ? pageObj.layers : []) {
+        AssertFormatNotAborted(signal, 'lucid');
         const lObj = asRecord(rawLayer);
         if (!lObj) continue;
         const rawLid = typeof lObj.id === 'string' && lObj.id.trim() ? lObj.id.trim() : String(pageLayers.length + 1);
@@ -117,6 +133,7 @@ function importStandardPage(
         });
         const layerItems = Array.isArray(lObj.items) ? lObj.items : Array.isArray(lObj.itemIds) ? lObj.itemIds : [];
         for (const itemId of layerItems) {
+            bumpMembership();
             if (typeof itemId === 'string' && itemId.trim()) itemLayerMap.set(itemId.trim(), layerId);
         }
     }
@@ -127,6 +144,7 @@ function importStandardPage(
 
     const nodeByRawId = new Map<string, DiagramNode>(), shapeLayerByRawId = new Map<string, string>();
     for (const [i, rawShape] of (Array.isArray(pageObj.shapes) ? pageObj.shapes : []).entries()) {
+        AssertFormatNotAborted(signal, 'lucid');
         const sObj = asRecord(rawShape);
         if (!sObj) continue;
         BumpImportedElements(totalElements, limits, 'lucid');
@@ -173,10 +191,22 @@ function importStandardPage(
     const groupByRawId = new Map<string, DiagramGroup>();
     const groupRecords: Array<{ RawId: string; Obj: PlainRecord; Group: DiagramGroup; MemberRawIds: string[] }> = [];
     for (const { Obj: gObj, Index: i } of rawGroups) {
+        AssertFormatNotAborted(signal, 'lucid');
         BumpImportedElements(totalElements, limits, 'lucid');
         const rawId = typeof gObj.id === 'string' && gObj.id.trim() ? gObj.id.trim() : `group-${i + 1}`;
         const memberRaw = Array.isArray(gObj.items) ? gObj.items : Array.isArray(gObj.members) ? gObj.members : Array.isArray(gObj.itemIds) ? gObj.itemIds : [];
-        const memberRawIds = memberRaw.filter((m): m is string => typeof m === 'string' && m.trim().length > 0).map((m) => m.trim());
+        const seenMembers = new Set<string>();
+        const memberRawIds: string[] = [];
+        for (const m of memberRaw) {
+            bumpMembership();
+            if (typeof m === 'string') {
+                const trimmed = m.trim();
+                if (trimmed && !seenMembers.has(trimmed)) {
+                    seenMembers.add(trimmed);
+                    memberRawIds.push(trimmed);
+                }
+            }
+        }
         const groupId = idAlloc.Allocate(`${pageId}-g-${SanitizeFormatId(rawId, i + 1)}`, `${pageId}-g`);
         const firstNode = memberRawIds.map((m) => nodeByRawId.get(m)).find((n): n is DiagramNode => Boolean(n));
         const groupLayerId = itemLayerMap.get(rawId) ?? firstNode?.LayerID ?? defaultLayerId;
@@ -188,44 +218,79 @@ function importStandardPage(
         groupByRawId.set(rawId, group);
         groupRecords.push({ RawId: rawId, Obj: gObj, Group: group, MemberRawIds: memberRawIds });
     }
-    const allPageGroups = groupRecords.map((r) => r.Group);
     const groupMembersById = new DiagramIdMap<{ Nodes: DiagramNode[]; Groups: DiagramGroup[] }>();
+    const ufParent = new DiagramIdMap<string>();
+    const findGroupRoot = (groupId: string): string => {
+        let root = groupId;
+        while (true) {
+            const p = ufParent.Get(root);
+            if (!p || DiagramIdsEqual(p, root)) break;
+            root = p;
+        }
+        let cur = groupId;
+        while (!DiagramIdsEqual(cur, root)) {
+            const next = ufParent.Get(cur)!;
+            ufParent.Set(cur, root);
+            cur = next;
+        }
+        return root;
+    };
     for (const rec of groupRecords) {
+        AssertFormatNotAborted(signal, 'lucid');
         const memberNodes: DiagramNode[] = [];
         const memberGroups: DiagramGroup[] = [];
         for (const mid of rec.MemberRawIds) {
+            AssertFormatNotAborted(signal, 'lucid');
             const n = nodeByRawId.get(mid);
             if (n) { n.LayerID = rec.Group.LayerID; n.GroupID = rec.Group.ID; memberNodes.push(n); continue; }
             const childG = groupByRawId.get(mid);
-            if (childG && !DiagramIdsEqual(childG.ID, rec.Group.ID) && !createsGroupCycle(childG, rec.Group, allPageGroups)) {
+            if (
+                childG &&
+                !childG.ParentGroupID &&
+                !DiagramIdsEqual(childG.ID, rec.Group.ID) &&
+                !DiagramIdsEqual(findGroupRoot(childG.ID), findGroupRoot(rec.Group.ID))
+            ) {
                 childG.LayerID = rec.Group.LayerID;
                 childG.ParentGroupID = rec.Group.ID;
+                ufParent.Set(childG.ID, findGroupRoot(rec.Group.ID));
                 memberGroups.push(childG);
             }
         }
         groupMembersById.Set(rec.Group.ID, { Nodes: memberNodes, Groups: memberGroups });
     }
-    const computedBounds = new DiagramIdMap<boolean>();
+    const computedBounds = new DiagramIdSet();
     const recById = new DiagramIdMap<(typeof groupRecords)[number]>();
     for (const rec of groupRecords) recById.Set(rec.Group.ID, rec);
-    const computeGroupBoundsRecursive = (rec: (typeof groupRecords)[number]): void => {
-        if (computedBounds.Get(rec.Group.ID)) return;
-        computedBounds.Set(rec.Group.ID, true);
-        const members = groupMembersById.Get(rec.Group.ID);
-        for (const childG of members?.Groups ?? []) {
-            const childRec = recById.Get(childG.ID);
-            if (childRec) computeGroupBoundsRecursive(childRec);
+    for (const rootRec of groupRecords) {
+        if (computedBounds.Has(rootRec.Group.ID)) continue;
+        const stack: Array<{ Rec: (typeof groupRecords)[number]; Expanded: boolean }> = [{ Rec: rootRec, Expanded: false }];
+        const active = new DiagramIdSet();
+        while (stack.length > 0) {
+            AssertFormatNotAborted(signal, 'lucid');
+            const top = stack.pop()!;
+            if (computedBounds.Has(top.Rec.Group.ID)) continue;
+            const members = groupMembersById.Get(top.Rec.Group.ID);
+            if (!top.Expanded) {
+                active.Add(top.Rec.Group.ID);
+                stack.push({ Rec: top.Rec, Expanded: true });
+                for (const childG of members?.Groups ?? []) {
+                    if (!computedBounds.Has(childG.ID) && !active.Has(childG.ID)) {
+                        const childRec = recById.Get(childG.ID);
+                        if (childRec) stack.push({ Rec: childRec, Expanded: false });
+                    }
+                }
+            } else {
+                const bounds = computeGroupBox(top.Rec.Obj, [...(members?.Nodes ?? []), ...(members?.Groups ?? [])]);
+                top.Rec.Group.Position = { X: bounds.X, Y: bounds.Y };
+                top.Rec.Group.Size = { Width: bounds.Width, Height: bounds.Height };
+                computedBounds.Add(top.Rec.Group.ID);
+            }
         }
-        const bounds = computeGroupBox(rec.Obj, [...(members?.Nodes ?? []), ...(members?.Groups ?? [])]);
-        rec.Group.Position = { X: bounds.X, Y: bounds.Y };
-        rec.Group.Size = { Width: bounds.Width, Height: bounds.Height };
-    };
-    for (const rec of groupRecords) {
-        computeGroupBoundsRecursive(rec);
-        groupsOut.push(rec.Group);
     }
+    for (const rec of groupRecords) groupsOut.push(rec.Group);
 
     for (const [i, rawLine] of (Array.isArray(pageObj.lines) ? pageObj.lines : []).entries()) {
+        AssertFormatNotAborted(signal, 'lucid');
         const lObj = asRecord(rawLine);
         if (!lObj) continue;
         const rawId = typeof lObj.id === 'string' && lObj.id.trim() ? lObj.id.trim() : `line-${i + 1}`;
@@ -271,20 +336,6 @@ function importStandardPage(
             ...(waypoints.length > 0 ? { Waypoints: waypoints } : {}),
         });
     }
-}
-
-function createsGroupCycle(child: DiagramGroup, candidateParent: DiagramGroup, allGroups: readonly DiagramGroup[]): boolean {
-    const byId = new DiagramIdMap<DiagramGroup>();
-    for (const g of allGroups) byId.Set(g.ID, g);
-    let cur: string | null | undefined = candidateParent.ParentGroupID;
-    const seen = new Set<string>();
-    while (cur) {
-        if (DiagramIdsEqual(cur, child.ID)) return true;
-        if (seen.has(cur)) break;
-        seen.add(cur);
-        cur = byId.Get(cur)?.ParentGroupID;
-    }
-    return false;
 }
 
 function extractFirstNonEmptyString(...values: unknown[]): string {
@@ -368,9 +419,11 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
         const shapes = [
             ...pageNodes.map((n) => {
                 if (n.Card) losses.push({ Code: 'LUCID_CARD_FLATTENED', Message: `Data card on node '${n.ID}' exported as standard shape.`, PageID: page.ID, ElementID: n.ID });
+                CollectUnemittedNodeFieldLosses(n, page.ID, 'LUCID', losses);
                 layerItems.Get(n.LayerID)?.push(n.ID);
                 return {
                     id: n.ID, type: MapKindToStandardShapeType(n.Kind),
+                    ...(n.TargetPageID ? { targetPageId: n.TargetPageID } : {}),
                     boundingBox: { x: RoundFormatPx(n.Position.X), y: RoundFormatPx(n.Position.Y), w: RoundFormatPx(n.Size.Width), h: RoundFormatPx(n.Size.Height) },
                     text: n.Label,
                     style: { fill: { type: 'color', color: theme.Surface }, stroke: { color: ResolveConcreteColorOrFallback(n.AccentColor, theme.Accent), width: 2 } },
@@ -379,6 +432,7 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
             ...pageNotes.map((a) => {
                 if (a.Card) losses.push({ Code: 'LUCID_CARD_FLATTENED', Message: `Data card on annotation '${a.ID}' exported as standard shape.`, PageID: page.ID, ElementID: a.ID });
                 if (a.Anchor) losses.push({ Code: 'LUCID_ANNOTATION_ANCHOR_FLATTENED', Message: `Annotation anchor on '${a.ID}' cannot be represented in Standard Import.`, PageID: page.ID, ElementID: a.ID });
+                CollectUnemittedAnnotationFieldLosses(a, page.ID, 'LUCID', losses);
                 layerItems.Get(a.LayerID)?.push(a.ID);
                 return {
                     id: a.ID, type: a.Kind === 'callout' ? 'callout' : a.Kind === 'label' ? 'text' : 'stickyNote',
@@ -389,6 +443,7 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
             }),
         ];
         const groups = pageGroups.map((g) => {
+            CollectUnemittedGroupFieldLosses(g, page.ID, 'LUCID', losses);
             layerItems.Get(g.LayerID)?.push(g.ID);
             const items = [
                 ...pageNodes.filter((n) => n.GroupID && DiagramIdsEqual(n.GroupID, g.ID)).map((n) => n.ID),
@@ -397,6 +452,7 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
             return { id: g.ID, items, ...(g.Label ? { note: g.Label } : {}) };
         });
         const lines = pageEdges.map((e) => {
+            CollectUnemittedEdgeFieldLosses(e, page.ID, 'LUCID', losses);
             layerItems.Get(e.LayerID)?.push(e.ID);
             const lineType = MapRoutingToStandardLineType(e.Routing);
             const srcPos = PortOrSideToStandardPosition(nodeById.Get(e.SourceNodeID), e.SourcePortID, e.SourceSide);

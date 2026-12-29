@@ -7,6 +7,7 @@ import {
     DiagramFormatError,
     EncodeDiagramBase64,
     EncodeDiagramUtf8,
+    EscapeFormatXmlAttribute,
     FormatIdAllocator,
     GetXmlAttribute,
     NormalizeDiagramArchivePath,
@@ -149,6 +150,9 @@ describe('PR1-S09: Strict XML reader, policy limits, JSON/Base64/OPC bounds', ()
         expect(StripHtmlToPlainText('Amount < 500 EUR')).toBe('Amount < 500 EUR');
         expect(StripHtmlToPlainText('Rate <10% or >20%')).toBe('Rate <10% or >20%');
         expect(StripHtmlToPlainText('<span>A &lt; B and C < 10</span>')).toBe('A < B and C < 10');
+        expect(EscapeFormatXmlAttribute('Line 1\nLine 2\tCol\rCR')).toBe('Line 1&#10;Line 2&#9;Col&#13;CR');
+        const parsedAttr = ParseStrictXmlTree(`<root v="${EscapeFormatXmlAttribute('Line 1\nLine 2\tCol')}"/>`);
+        expect(GetXmlAttribute(parsedAttr, 'v')).toBe('Line 1\nLine 2\tCol');
     });
 
     it('allocates distinct sanitized IDs in amortized O(1) time and trims UTF-8 previews on character boundaries', () => {
