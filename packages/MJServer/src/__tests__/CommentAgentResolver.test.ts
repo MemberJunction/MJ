@@ -1148,7 +1148,7 @@ describe('DocumentCollaborationResolver A19 & structured suggestions', () => {
                 OneSentence: 'ICF Annual Forum keynote highlights.',
                 Audience: 'ICF Members',
                 Purpose: 'Member briefing',
-                DurationSeconds: 30,
+                TargetDurationTicks: 30_000,
                 Formats: ['16:9'],
                 Language: 'en-US'
             },
