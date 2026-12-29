@@ -6426,7 +6426,6 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       case 'redirect':
       case 'dismissed':
       default:
-        this.pendingAppUrl = null;
         this.redirectToFallbackApp(availableApps);
         break;
     }
@@ -6624,9 +6623,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
   /**
    * Redirect to a working app (fallback used by the app-access dialogs): declared-default
-   * app first, then the rest of the user's apps in order.
+   * app first, then the rest of the user's apps in order. Gives up on the link that led here, so that
+   * adding another app later does not reopen it.
    */
   private async redirectToFallbackApp(apps: BaseApplication[]): Promise<void> {
+    this.pendingAppUrl = null;
     for (const app of this.landingCandidates(apps)) {
       try {
         await this.navigateToApp(app);

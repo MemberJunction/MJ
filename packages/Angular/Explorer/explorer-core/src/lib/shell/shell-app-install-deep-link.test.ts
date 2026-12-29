@@ -13,6 +13,7 @@ import { ShellComponent } from './shell.component';
  * shell suites here do.
  */
 const APP = { ID: 'app-1', Name: 'Planning' };
+const FALLBACK_APP = { ID: 'app-home', Name: 'Home' };
 const LINK = '/app/planning/Plan%20%26%20Align?plan=p1&tab=critical-numbers';
 
 function harness(url: string, changed = true) {
@@ -21,7 +22,7 @@ function harness(url: string, changed = true) {
     const calls = {
         reopen: vi.fn(),
         openAppHome: vi.fn().mockResolvedValue(undefined),
-        fallback: vi.fn(),
+        openFallback: vi.fn().mockResolvedValue(undefined),
         completeProcessing: vi.fn(),
     };
     const router = { url };
@@ -30,7 +31,8 @@ function harness(url: string, changed = true) {
     open['pendingAppUrl'] = null;
     open['appManager'] = {
         CheckAppAccess: () => ({ status: 'not_installed', message: '', appName: APP.Name, appId: APP.ID }),
-        GetAllApps: () => [],
+        GetAllApps: () => [FALLBACK_APP],
+        GetDefaultLandingApp: () => null,
         InstallAppForUser: vi.fn().mockImplementation(async () => {
             // Adding the app re-emits the app list, and that handler can move the router off the link.
             router.url = '/app/planning';
@@ -42,13 +44,17 @@ function harness(url: string, changed = true) {
     open['AppAccessDialog'] = { show: vi.fn(), completeProcessing: calls.completeProcessing };
     open['reopenPage'] = calls.reopen;
     open['waitForAppAndNavigate'] = calls.openAppHome;
-    open['redirectToFallbackApp'] = calls.fallback;
-    const run = shell as unknown as { handleAppAccessError(path: string, apps: unknown[]): Promise<void> };
-    return { shell, calls, ask: () => run.handleAppAccessError('planning', []) };
+    // Only the real fallback calls this here: opening the added app goes through the stub above.
+    open['navigateToApp'] = calls.openFallback;
+    const run = shell as unknown as { handleAppAccessError(path: string, apps: unknown[]): Promise<void>; HandleLayoutError(): void };
+    return { shell, calls, ask: () => run.handleAppAccessError('planning', [FALLBACK_APP]), layoutError: () => run.HandleLayoutError(), pendingLink: () => open['pendingAppUrl'], removeDialog: () => (open['AppAccessDialog'] = undefined) };
 }
 
 describe('adding or enabling an app from a link', () => {
-    afterEach(() => vi.restoreAllMocks());
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    });
 
     it.each(['install', 'enable'] as const)('%s: opens the link the user came with', async (action) => {
         const h = harness(LINK);
@@ -83,15 +89,33 @@ describe('adding or enabling an app from a link', () => {
         await h.ask();
         await h.shell.OnAppAccessDialogResult({ action, appId: APP.ID });
         expect(h.calls.reopen).not.toHaveBeenCalled();
-        expect(h.calls.fallback).toHaveBeenCalledOnce();
-        expect((h.shell as unknown as Record<string, unknown>)['pendingAppUrl']).toBeNull();
+        expect(h.calls.openFallback).toHaveBeenCalledOnce();
+        expect(h.pendingLink()).toBeNull();
     });
 
     it('declining forgets the link, so adding an app later from the app switcher does not reopen it', async () => {
         const h = harness(LINK);
         await h.ask();
         await h.shell.OnAppAccessDialogResult({ action: 'dismissed' });
-        expect(h.calls.fallback).toHaveBeenCalledOnce();
+        expect(h.calls.openFallback).toHaveBeenCalledOnce();
+        await h.shell.OnAppAccessDialogResult({ action: 'install', appId: 'app-2' });
+        expect(h.calls.reopen).not.toHaveBeenCalled();
+        expect(h.calls.openAppHome).toHaveBeenCalledWith('app-2');
+    });
+
+    it.each([
+        ['the prompt cannot be shown', async (h: ReturnType<typeof harness>) => { h.removeDialog(); await h.ask(); }],
+        ['the layout fails and no dialog can be shown', async (h: ReturnType<typeof harness>) => { await h.ask(); vi.runAllTimers(); h.removeDialog(); h.layoutError(); }],
+    ])('forgets the link when %s', async (_when, arrange) => {
+        vi.useFakeTimers();
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const h = harness(LINK);
+        await arrange(h);
+        expect(h.pendingLink()).toBe(LINK);
+        await vi.runAllTimersAsync();
+        expect(h.calls.openFallback).toHaveBeenCalledExactlyOnceWith(FALLBACK_APP);
+        expect(h.pendingLink()).toBeNull();
+        // A prompt for another app later must not bring the old link back.
         await h.shell.OnAppAccessDialogResult({ action: 'install', appId: 'app-2' });
         expect(h.calls.reopen).not.toHaveBeenCalled();
         expect(h.calls.openAppHome).toHaveBeenCalledWith('app-2');
