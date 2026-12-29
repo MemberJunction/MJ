@@ -234,6 +234,12 @@ const DENSE_CORRIDOR_MARGIN_TIGHT_PX = 84; // Tight local gutter band before sin
 const CORRIDOR_WIDEN_MULTIPLIER = 2.5; // Single widening pass before full-index highway fallback (§5.5).
 /** Minimum terminal stub length (px) reserved for crow's-foot / ER cardinality markers when space allows. */
 const MIN_CARDINALITY_STUB_PX = 18; // Clears 14-16px crow's-foot / one-or-many marker glyphs before first elbow.
+/** Default terminal stub length (px) reserved for non-cardinality markers when placing edge labels. */
+const DEFAULT_TERMINAL_MARKER_STUB_PX = 14; // Keeps edge labels clear of standard arrowhead/diamond glyphs.
+/** Half-thickness (px) of crow's-foot cardinality marker exclusion boxes during edge label placement. */
+const CARDINALITY_MARKER_HALF_THICKNESS_PX = 8; // Covers half of 10-14px crow's-foot marker height plus visual margin.
+/** Half-thickness (px) of standard terminal marker exclusion boxes during edge label placement. */
+const DEFAULT_MARKER_HALF_THICKNESS_PX = 7; // Covers half of standard arrowhead marker height plus visual margin.
 /** Lane separation increment (px) for parallel edges sharing the same node pair. */
 const PARALLEL_LANE_STEP_PX = 6; // Visually separates parallel FK lines within shared inter-column gutters.
 /** Default group/schema header band height (px) when building obstructing header rects. */
@@ -502,6 +508,62 @@ function isCardinalityMarker(marker: DiagramMarkerKind | undefined, cardinality:
         marker === 'zero-or-many' ||
         marker === 'one-or-many'
     );
+}
+
+function buildTerminalMarkerBox(
+    tip: DiagramPoint,
+    neighbor: DiagramPoint,
+    length: number,
+    halfThickness: number,
+): DiagramInflatedBox | null {
+    const dx = neighbor.X - tip.X;
+    const dy = neighbor.Y - tip.Y;
+    const segLen = Math.hypot(dx, dy);
+    if (segLen < 1) return null;
+    const span = Math.min(length, segLen);
+    const ux = dx / segLen;
+    const uy = dy / segLen;
+    const endX = tip.X + ux * span;
+    const endY = tip.Y + uy * span;
+    const padX = Math.abs(uy) > 0.5 ? halfThickness : 0;
+    const padY = Math.abs(ux) > 0.5 ? halfThickness : 0;
+    return {
+        Left: round2(Math.min(tip.X, endX) - padX),
+        Right: round2(Math.max(tip.X, endX) + padX),
+        Top: round2(Math.min(tip.Y, endY) - padY),
+        Bottom: round2(Math.max(tip.Y, endY) + padY),
+    };
+}
+
+function buildTerminalMarkerBoxes(
+    points: readonly DiagramPoint[],
+    request: Pick<DiagramRouteRequest, 'StartMarker' | 'EndMarker' | 'SourceCardinality' | 'TargetCardinality'>,
+): DiagramInflatedBox[] {
+    if (points.length < 2) return [];
+    const boxes: DiagramInflatedBox[] = [];
+    const hasSrcCard = isCardinalityMarker(request.StartMarker, request.SourceCardinality);
+    const hasSrcMarker = hasSrcCard || (request.StartMarker !== undefined && request.StartMarker !== 'none');
+    if (hasSrcMarker) {
+        const box = buildTerminalMarkerBox(
+            points[0]!,
+            points[1]!,
+            hasSrcCard ? MIN_CARDINALITY_STUB_PX : DEFAULT_TERMINAL_MARKER_STUB_PX,
+            hasSrcCard ? CARDINALITY_MARKER_HALF_THICKNESS_PX : DEFAULT_MARKER_HALF_THICKNESS_PX,
+        );
+        if (box) boxes.push(box);
+    }
+    const hasTgtCard = isCardinalityMarker(request.EndMarker, request.TargetCardinality);
+    const hasTgtMarker = hasTgtCard || (request.EndMarker !== undefined && request.EndMarker !== 'none');
+    if (hasTgtMarker) {
+        const box = buildTerminalMarkerBox(
+            points[points.length - 1]!,
+            points[points.length - 2]!,
+            hasTgtCard ? MIN_CARDINALITY_STUB_PX : DEFAULT_TERMINAL_MARKER_STUB_PX,
+            hasTgtCard ? CARDINALITY_MARKER_HALF_THICKNESS_PX : DEFAULT_MARKER_HALF_THICKNESS_PX,
+        );
+        if (box) boxes.push(box);
+    }
+    return boxes;
 }
 
 function buildEffectiveObstacleIndex(request: DiagramRouteRequest): DiagramObstacleSpatialIndex {
@@ -1562,13 +1624,16 @@ export function ComputeOrthogonalRoute(request: DiagramRouteRequest): DiagramRou
     );
 
     const pathD = BuildRoundedOrthogonalPath(points, radius, localRealBoxes);
+    const terminalMarkerBoxes = buildTerminalMarkerBoxes(points, request);
+    const labelRealBoxes = terminalMarkerBoxes.length > 0 ? [...localRealBoxes, ...terminalMarkerBoxes] : localRealBoxes;
+    const labelInflatedBoxes = terminalMarkerBoxes.length > 0 ? [...localInflatedBoxes, ...terminalMarkerBoxes] : localInflatedBoxes;
     const label = SelectDiagramLabelAnchor(
         points,
-        localInflatedBoxes,
+        labelInflatedBoxes,
         request.LabelWidth ?? 0,
         request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
         localOccupiedLabels,
-        localRealBoxes,
+        labelRealBoxes,
         request.LabelPlacement,
         request.AboveLineGap,
     );
@@ -1737,23 +1802,46 @@ export function ComputeCurvedRoute(request: DiagramRouteRequest): DiagramRouteRe
     };
 
     const midPoint = evalCurve(0.5);
+    const xExt = computeCubicBezierExtrema1D(request.Source.X, c1.X, c2.X, request.Target.X);
+    const yExt = computeCubicBezierExtrema1D(request.Source.Y, c1.Y, c2.Y, request.Target.Y);
+    const wireMinX = round2(xExt.Min - ROUTE_STROKE_MARKER_MARGIN_PX);
+    const wireMinY = round2(yExt.Min - ROUTE_STROKE_MARKER_MARGIN_PX);
+    const wireMaxX = round2(xExt.Max + ROUTE_STROKE_MARKER_MARGIN_PX);
+    const wireMaxY = round2(yExt.Max + ROUTE_STROKE_MARKER_MARGIN_PX);
+    const wireBounds: DiagramBounds = {
+        MinX: wireMinX,
+        MinY: wireMinY,
+        MaxX: wireMaxX,
+        MaxY: wireMaxY,
+        Width: Math.max(1, round2(wireMaxX - wireMinX)),
+        Height: Math.max(1, round2(wireMaxY - wireMinY)),
+    };
+    const labelWidth = request.LabelWidth ?? 0;
+    const labelHeight = request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX;
+    const localOccupiedLabels = resolveLocalOccupiedLabels(
+        wireBounds,
+        labelWidth,
+        labelHeight,
+        request.OccupiedLabelGrid,
+        request.OccupiedLabelRects,
+    );
     const obstacleBoxes = request.Obstacles.map((o) => rectToBox(o, 0));
+    const terminalMarkerBoxes = buildTerminalMarkerBoxes([request.Source, c1, c2, request.Target], request);
+    const labelObstacles = terminalMarkerBoxes.length > 0 ? [...obstacleBoxes, ...terminalMarkerBoxes] : obstacleBoxes;
     const label = selectCurvedLabelAnchor(
         evalCurve,
-        obstacleBoxes,
-        request.LabelWidth ?? 0,
-        request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
-        request.OccupiedLabelRects ?? [],
+        labelObstacles,
+        labelWidth,
+        labelHeight,
+        localOccupiedLabels,
         request.LabelPlacement,
         request.AboveLineGap,
     );
 
-    const xExt = computeCubicBezierExtrema1D(request.Source.X, c1.X, c2.X, request.Target.X);
-    const yExt = computeCubicBezierExtrema1D(request.Source.Y, c1.Y, c2.Y, request.Target.Y);
-    const minX = round2(Math.min(xExt.Min - ROUTE_STROKE_MARKER_MARGIN_PX, label.Rect.X));
-    const minY = round2(Math.min(yExt.Min - ROUTE_STROKE_MARKER_MARGIN_PX, label.Rect.Y));
-    const maxX = round2(Math.max(xExt.Max + ROUTE_STROKE_MARKER_MARGIN_PX, label.Rect.X + label.Rect.Width));
-    const maxY = round2(Math.max(yExt.Max + ROUTE_STROKE_MARKER_MARGIN_PX, label.Rect.Y + label.Rect.Height));
+    const minX = round2(Math.min(wireMinX, label.Rect.X));
+    const minY = round2(Math.min(wireMinY, label.Rect.Y));
+    const maxX = round2(Math.max(wireMaxX, label.Rect.X + label.Rect.Width));
+    const maxY = round2(Math.max(wireMaxY, label.Rect.Y + label.Rect.Height));
 
     return {
         PathD: pathD,
@@ -1788,14 +1876,26 @@ export function ComputeStraightRoute(request: DiagramRouteRequest): DiagramRoute
     const raw: DiagramPoint[] = [request.Source, ...(request.Waypoints ?? []), request.Target];
     const points = raw.map((p) => ({ X: round2(p.X), Y: round2(p.Y) }));
     const pathD = points.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.X} ${p.Y}`).join(' ');
+    const wireBounds = computePointsBounds(points);
+    const labelWidth = request.LabelWidth ?? 0;
+    const labelHeight = request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX;
+    const localOccupiedLabels = resolveLocalOccupiedLabels(
+        wireBounds,
+        labelWidth,
+        labelHeight,
+        request.OccupiedLabelGrid,
+        request.OccupiedLabelRects,
+    );
     const obstacleBoxes = request.Obstacles.map((o) => rectToBox(o, 0));
+    const terminalMarkerBoxes = buildTerminalMarkerBoxes(points, request);
+    const labelObstacles = terminalMarkerBoxes.length > 0 ? [...obstacleBoxes, ...terminalMarkerBoxes] : obstacleBoxes;
     const label = SelectDiagramLabelAnchor(
         points,
-        obstacleBoxes,
-        request.LabelWidth ?? 0,
-        request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
-        request.OccupiedLabelRects ?? [],
-        undefined,
+        labelObstacles,
+        labelWidth,
+        labelHeight,
+        localOccupiedLabels,
+        labelObstacles,
         request.LabelPlacement,
         request.AboveLineGap,
     );
@@ -2350,7 +2450,7 @@ export function ComputeDiagramRoutes(
         const pIdx = pairSeen.get(pairKey) ?? 0;
         pairSeen.set(pairKey, pIdx + 1);
 
-        if (onlyEdgeIDs && !onlyEdgeIDs.Has(edge.ID) && routes.Has(edge.ID)) {
+        if (onlyEdgeIDs && !onlyEdgeIDs.Has(edge.ID)) {
             continue;
         }
 
@@ -2634,6 +2734,12 @@ export class DiagramRouteCache {
             });
             const localRealBoxes = localObstacles.map((o) => o.Box);
             const localInflatedBoxes = localObstacles.map((o) => rectToBox(o.Rect, effectiveClearance));
+            const markerPoints = entry.Routing === 'curved'
+                ? [entry.SourcePoint, entry.WireResult.SecondPoint, entry.WireResult.PenultimatePoint, entry.TargetPoint]
+                : entry.WireResult.Points;
+            const terminalMarkerBoxes = buildTerminalMarkerBoxes(markerPoints, request);
+            const labelRealBoxes = terminalMarkerBoxes.length > 0 ? [...localRealBoxes, ...terminalMarkerBoxes] : localRealBoxes;
+            const labelInflatedBoxes = terminalMarkerBoxes.length > 0 ? [...localInflatedBoxes, ...terminalMarkerBoxes] : localInflatedBoxes;
             label = entry.Routing === 'curved'
                 ? selectCurvedLabelAnchor(
                     (t: number): DiagramPoint => {
@@ -2647,7 +2753,7 @@ export class DiagramRouteCache {
                             Y: round2(mt * mt * mt * p0.Y + 3 * mt * mt * t * c1.Y + 3 * mt * t * t * c2.Y + t * t * t * p3.Y),
                         };
                     },
-                    localRealBoxes,
+                    labelRealBoxes,
                     labelWidth,
                     labelHeight,
                     localOccupied,
@@ -2656,11 +2762,11 @@ export class DiagramRouteCache {
                 )
                 : SelectDiagramLabelAnchor(
                     entry.WireResult.Points,
-                    entry.Routing === 'orthogonal' ? localInflatedBoxes : localRealBoxes,
+                    entry.Routing === 'orthogonal' ? labelInflatedBoxes : labelRealBoxes,
                     labelWidth,
                     labelHeight,
                     localOccupied,
-                    localRealBoxes,
+                    labelRealBoxes,
                     request.LabelPlacement,
                     request.AboveLineGap,
                 );

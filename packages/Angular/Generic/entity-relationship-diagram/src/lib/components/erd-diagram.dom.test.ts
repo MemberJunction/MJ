@@ -1,10 +1,17 @@
 import { describe, it, expect, vi } from 'vitest';
 import { renderComponentFixture, query, queryAll, StubEmptyStateComponent } from '@memberjunction/ng-test-utils';
+import {
+    DiagramIdsEqual,
+    SegmentIntersectsRect,
+    type DiagramInflatedBox,
+    type DiagramRect,
+} from '@memberjunction/diagram-core';
 import { DecodeDiagramUtf8, ImportVsdxDiagram } from '@memberjunction/diagram-core/formats';
 import type { DiagramCanvas2DContextLike, DiagramCanvasLike } from '@memberjunction/diagram-core/dom';
 import { ERDDiagramComponent } from './erd-diagram.component';
+import { BuildErdHeaderObstacles } from '../layout/diagram-erd';
 import { CreateErdArchivePort, ExportErdDiagram } from '../utils/erd-export';
-import type { ERDNode, ERDNodeDragEvent, ERDState } from '../interfaces/erd-types';
+import type { ERDField, ERDNode, ERDNodeDragEvent, ERDState } from '../interfaces/erd-types';
 
 /**
  * PR2-S04 DOM & Export Verification Suite for `<mj-erd-diagram>` (§5.5):
@@ -89,16 +96,17 @@ describe('ERDDiagramComponent Diagram-Core Adoption & Exports (PR2-S04)', () => 
         const typeTexts = queryAll(fixture, '.erd-field-type').map((el) => el.textContent?.trim());
         expect(typeTexts).toContain('uniqueidentifier');
 
-        // Crow's-foot cardinality markers on orthogonal edges
+        // Crow's-foot cardinality markers on orthogonal edges (F-3: child side stays zero-or-many; NOT NULL applies to parent side)
         const edges = queryAll(fixture, 'path.erd-edge');
         expect(edges.length).toBe(3);
         const producerEdge = edges.find((e) => e.getAttribute('data-edge-id')?.includes('ProducerMemberID'))!;
         const stewardEdge = edges.find((e) => e.getAttribute('data-edge-id')?.includes('StewardMemberID'))!;
-        expect(producerEdge.getAttribute('data-source-cardinality')).toBe('one-or-many');
+        expect(producerEdge.getAttribute('data-source-cardinality')).toBe('zero-or-many');
         expect(producerEdge.getAttribute('data-target-cardinality')).toBe('one');
-        expect(producerEdge.getAttribute('marker-start')).toContain('erd-card-one-or-many');
+        expect(producerEdge.getAttribute('marker-start')).toContain('erd-card-zero-or-many');
         expect(producerEdge.getAttribute('marker-end')).toContain('erd-card-one');
         expect(stewardEdge.getAttribute('data-source-cardinality')).toBe('zero-or-many');
+        expect(stewardEdge.getAttribute('data-target-cardinality')).toBe('zero-or-one');
         expect(stewardEdge.classList.contains('erd-edge-optional')).toBe(true);
 
         // Expand "+N more fields" increases card height and reveals authorized non-key columns
@@ -469,5 +477,295 @@ describe('ERDDiagramComponent Diagram-Core Adoption & Exports (PR2-S04)', () => 
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it('carries forward pending progressive reroutes on a >32-FK hub drag with multiple moves per frame and leaves zero unflagged crossings after mouse-up (F-1)', () => {
+        // Construct 46 tables in one schema where hub-0 has 40 incident FKs (> DRAG_FRAME_REROUTE_BATCH_SIZE=32)
+        // plus non-incident cross-column edges spanning across the hub's drag trajectory.
+        const hubNodes: ERDNode[] = [];
+        const totalTables = 46;
+        const hubFields: ERDField[] = [
+            { id: 'hub-pk', name: 'ID', type: 'uniqueidentifier', isPrimaryKey: true, allowsNull: false },
+        ];
+        for (let i = 1; i <= 40; i++) {
+            hubFields.push({
+                id: `hub-fk-${i}`,
+                name: `RefTable${i}ID`,
+                type: 'uniqueidentifier',
+                isPrimaryKey: false,
+                allowsNull: i % 2 === 0,
+                relatedNodeId: `tbl-${i}`,
+                relatedFieldName: 'ID',
+            });
+        }
+        hubNodes.push({
+            id: 'tbl-0',
+            name: 'ICF_Hub_Central',
+            schemaName: 'icf_scale',
+            fields: hubFields,
+        });
+        for (let i = 1; i < totalTables; i++) {
+            const fields: ERDField[] = [
+                { id: `t${i}-pk`, name: 'ID', type: 'uniqueidentifier', isPrimaryKey: true, allowsNull: false },
+            ];
+            // Non-incident cross-edges spanning across columns so dragging tbl-0 invalidates many non-incident wires
+            if (i >= 2 && i <= 42) {
+                const partner = ((i + 7) % (totalTables - 1)) + 1;
+                if (partner !== i) {
+                    fields.push({
+                        id: `t${i}-peer`,
+                        name: `Peer${partner}ID`,
+                        type: 'uniqueidentifier',
+                        isPrimaryKey: false,
+                        allowsNull: false,
+                        relatedNodeId: `tbl-${partner}`,
+                        relatedFieldName: 'ID',
+                    });
+                }
+            }
+            hubNodes.push({
+                id: `tbl-${i}`,
+                name: `ICF_Table_${String(i).padStart(2, '0')}`,
+                schemaName: 'icf_scale',
+                fields,
+            });
+        }
+
+        const rafQueue = new Map<number, FrameRequestCallback>();
+        let nextRafId = 1;
+        const origRaf = globalThis.requestAnimationFrame;
+        const origCancel = globalThis.cancelAnimationFrame;
+        globalThis.requestAnimationFrame = ((cb: FrameRequestCallback): number => {
+            const id = nextRafId++;
+            rafQueue.set(id, cb);
+            return id;
+        }) as typeof requestAnimationFrame;
+        globalThis.cancelAnimationFrame = ((id: number): void => {
+            rafQueue.delete(id);
+        }) as typeof cancelAnimationFrame;
+
+        const flushFrame = (): void => {
+            const ids = [...rafQueue.keys()];
+            for (const id of ids) {
+                const cb = rafQueue.get(id);
+                if (!cb) continue; // Cancelled by an earlier callback in the same frame
+                rafQueue.delete(id);
+                cb(16);
+            }
+        };
+
+        try {
+            const fixture = renderErd({
+                Nodes: hubNodes,
+                DeniedFieldsByEntityId: undefined,
+                config: { showSnapGuides: false },
+            });
+            const comp = fixture.componentInstance;
+            fixture.detectChanges(false);
+            comp.transform = { x: 0, y: 0, k: 1 };
+
+            const hub = comp.Layout.nodes.find((n) => n.id === 'tbl-0')!;
+            expect(comp.Layout.edges.filter((e) => e.sourceId === 'tbl-0' || e.targetId === 'tbl-0').length).toBeGreaterThanOrEqual(40);
+
+            // Pick a non-incident edge with a long horizontal segment (>= 180px) so dragging the 220px hub
+            // onto it on Move 1 invalidates & defers it behind the 40 incident edges, and shifting slightly
+            // along the same segment on Move 2 leaves the stale pre-drag Layout wire crossing the hub!
+            let targetSeg: { midX: number; y: number; edgeId: string } | null = null;
+            for (const edge of comp.Layout.edges) {
+                if (edge.sourceId === 'tbl-0' || edge.targetId === 'tbl-0') continue;
+                for (let i = 0; i < edge.points.length - 1; i++) {
+                    const [x1, y1] = edge.points[i]!;
+                    const [x2, y2] = edge.points[i + 1]!;
+                    if (Math.abs(y1 - y2) < 1 && Math.abs(x2 - x1) >= 180) {
+                        targetSeg = { midX: (x1 + x2) / 2, y: y1, edgeId: edge.id };
+                        break;
+                    }
+                }
+                if (targetSeg) break;
+            }
+            expect(targetSeg).not.toBeNull();
+            const dxToWire = Math.round(targetSeg!.midX - (hub.x + hub.width / 2));
+            const dyToWire = Math.round(targetSeg!.y - (hub.y + hub.height / 2));
+
+            // Drive two moves per animation frame:
+            //  - Move 1 drops the 40-FK hub directly onto targetSeg's wire (deferring non-incident edges)
+            //  - Move 2 arrives within the same animation frame (+2px jitter, snapping to the same 10px cell
+            //    or shifting along the wire) right before mouseup, cancelling Move 1's pending progressive batch!
+            comp.OnNodeMouseDown(hub, new MouseEvent('mousedown', { button: 0, clientX: 100, clientY: 100 }));
+            window.dispatchEvent(new MouseEvent('mousemove', { clientX: 100 + dxToWire, clientY: 100 + dyToWire }));
+            window.dispatchEvent(new MouseEvent('mousemove', { clientX: 100 + dxToWire + 2, clientY: 100 + dyToWire + 1 }));
+            window.dispatchEvent(new MouseEvent('mouseup', { clientX: 100 + dxToWire + 2, clientY: 100 + dyToWire + 1 }));
+            flushFrame();
+
+            // Verify every Layout edge matches the incremental route cache AND has zero unflagged
+            // intersections with non-endpoint cards & schema headers after mouse-up
+            const headers = BuildErdHeaderObstacles(comp.Layout.bands);
+            const unflaggedCrossings: string[] = [];
+            let degradedCount = 0;
+            for (const edge of comp.Layout.edges) {
+                const cached = comp.GetCachedRoute(edge.id);
+                expect(cached).toBeDefined();
+                expect(edge.pathD).toBe(cached!.PathD);
+                expect(Boolean(edge.degraded)).toBe(cached!.Degraded);
+                expect(Boolean(edge.labelOverlapsObstacle)).toBe(cached!.LabelOverlapsObstacle);
+                if (edge.degraded) {
+                    degradedCount++;
+                    continue;
+                }
+                const nonEndpointBoxes: DiagramInflatedBox[] = [];
+                for (const n of comp.Layout.nodes) {
+                    if (DiagramIdsEqual(n.id, edge.sourceId) || DiagramIdsEqual(n.id, edge.targetId)) continue;
+                    nonEndpointBoxes.push({ Left: n.x, Right: n.x + n.width, Top: n.y, Bottom: n.y + n.height });
+                }
+                for (const h of headers) {
+                    nonEndpointBoxes.push({ Left: h.X, Right: h.X + h.Width, Top: h.Y, Bottom: h.Y + h.Height });
+                }
+                let hits = false;
+                for (let i = 0; i < edge.points.length - 1 && !hits; i++) {
+                    const a = { X: edge.points[i]![0], Y: edge.points[i]![1] };
+                    const b = { X: edge.points[i + 1]![0], Y: edge.points[i + 1]![1] };
+                    for (const box of nonEndpointBoxes) {
+                        if (SegmentIntersectsRect(a, b, box)) {
+                            hits = true;
+                            break;
+                        }
+                    }
+                }
+                if (hits) unflaggedCrossings.push(edge.id);
+            }
+            expect(unflaggedCrossings).toEqual([]);
+            expect(comp.Layout.routeDiagnostics?.DegradedCount).toBe(degradedCount);
+        } finally {
+            globalThis.requestAnimationFrame = origRaf;
+            globalThis.cancelAnimationFrame = origCancel;
+        }
+    });
+
+    it('never paints resting FK labels over table cards or terminal cardinality markers, while revealing full names on edge hover/focus (F-4)', () => {
+        // Mirrors Entity Form (narrow 48px intra-schema gutter) AND DatabaseDesigner preview (136px cross-schema gap with focusNodeId set)
+        const nodes: ERDNode[] = [
+            {
+                id: 'agents',
+                name: 'MJ: AI Agents',
+                schemaName: '__mj',
+                fields: [
+                    { id: 'a-pk', name: 'ID', type: 'uniqueidentifier', isPrimaryKey: true, allowsNull: false },
+                    { id: 'a-p1', name: 'ContextCompressionPromptID', type: 'uniqueidentifier', isPrimaryKey: false, allowsNull: true, relatedNodeId: 'prompts', relatedFieldName: 'ID' },
+                    { id: 'a-p2', name: 'ConversationSummaryPromptID', type: 'uniqueidentifier', isPrimaryKey: false, allowsNull: true, relatedNodeId: 'prompts', relatedFieldName: 'ID' },
+                ],
+            },
+            {
+                id: 'prompts',
+                name: 'MJ: AI Prompts',
+                schemaName: '__mj',
+                fields: [
+                    { id: 'p-pk', name: 'ID', type: 'uniqueidentifier', isPrimaryKey: true, allowsNull: false },
+                    { id: 'p-name', name: 'Name', type: 'nvarchar(255)', isPrimaryKey: false, allowsNull: false },
+                ],
+            },
+            {
+                id: 'org',
+                name: 'Organization',
+                schemaName: '__mj_BizAppsCommon',
+                fields: [
+                    { id: 'o-pk', name: 'ID', type: 'uniqueidentifier', isPrimaryKey: true, allowsNull: false },
+                    { id: 'o-name', name: 'Name', type: 'nvarchar(255)', isPrimaryKey: false, allowsNull: false },
+                ],
+            },
+            {
+                id: 'sessions',
+                name: 'ICF: Coaching Sessions',
+                schemaName: 'icf',
+                fields: [
+                    { id: 's-pk', name: 'ID', type: 'uniqueidentifier', isPrimaryKey: true, allowsNull: false },
+                    { id: 's-coach', name: 'CoachUserID', type: 'uniqueidentifier', isPrimaryKey: false, allowsNull: false, relatedNodeId: 'prompts', relatedFieldName: 'ID' },
+                    { id: 's-org', name: 'ChapterOrganizationID', type: 'uniqueidentifier', isPrimaryKey: false, allowsNull: true, relatedNodeId: 'org', relatedFieldName: 'ID' },
+                ],
+            },
+        ];
+
+        const fixture = renderErd({
+            Nodes: nodes,
+            DeniedFieldsByEntityId: undefined,
+            FocusNodeId: 'sessions',
+            config: { showAllFields: true },
+        });
+        const comp = fixture.componentInstance;
+        fixture.detectChanges(false);
+
+        const rectsOverlap = (a: DiagramRect, b: DiagramRect): boolean =>
+            a.X + a.Width > b.X && a.X < b.X + b.Width && a.Y + a.Height > b.Y && a.Y < b.Y + b.Height;
+
+        const cardRects: DiagramRect[] = comp.Layout.nodes.map((n) => ({
+            X: n.x,
+            Y: n.y,
+            Width: n.width,
+            Height: n.height,
+        }));
+
+        // Resting labels (even with FocusNodeId set!) must NEVER intersect any table card or 18px terminal marker stub
+        const labelGroups = queryAll(fixture, 'g.erd-edge-label');
+        for (const grp of labelGroups) {
+            const bg = grp.querySelector('rect.erd-edge-label-bg')!;
+            expect(bg).not.toBeNull();
+            const pillRect: DiagramRect = {
+                X: Number(bg.getAttribute('x')),
+                Y: Number(bg.getAttribute('y')),
+                Width: Number(bg.getAttribute('width')),
+                Height: Number(bg.getAttribute('height')),
+            };
+            for (const card of cardRects) {
+                expect(rectsOverlap(pillRect, card)).toBe(false);
+            }
+            const edgeId = grp.getAttribute('data-edge-id');
+            const edge = comp.Layout.edges.find((e) => e.id === edgeId);
+            if (edge && edge.points.length >= 2) {
+                const startPt = edge.points[0]!;
+                const nextPt = edge.points[1]!;
+                const endPt = edge.points[edge.points.length - 1]!;
+                const prevPt = edge.points[edge.points.length - 2]!;
+                const makeStubRect = (tip: [number, number], nb: [number, number]): DiagramRect => {
+                    const dx = nb[0] - tip[0];
+                    const dy = nb[1] - tip[1];
+                    const len = Math.hypot(dx, dy) || 1;
+                    const span = Math.min(18, len);
+                    const ex = tip[0] + (dx / len) * span;
+                    const ey = tip[1] + (dy / len) * span;
+                    return {
+                        X: Math.min(tip[0], ex) - (Math.abs(dy / len) > 0.5 ? 7 : 0),
+                        Y: Math.min(tip[1], ey) - (Math.abs(dx / len) > 0.5 ? 7 : 0),
+                        Width: Math.abs(ex - tip[0]) + (Math.abs(dy / len) > 0.5 ? 14 : 0),
+                        Height: Math.abs(ey - tip[1]) + (Math.abs(dx / len) > 0.5 ? 14 : 0),
+                    };
+                };
+                expect(rectsOverlap(pillRect, makeStubRect(startPt, nextPt))).toBe(false);
+                expect(rectsOverlap(pillRect, makeStubRect(endPt, prevPt))).toBe(false);
+            }
+        }
+
+        // Hovering or keyboard-focusing a cramped edge reveals its full untruncated FK name in the overlay
+        const crampedEdge = comp.Layout.edges.find((e) => e.sourceField.name === 'ContextCompressionPromptID')!;
+        expect(crampedEdge).toBeDefined();
+        const hitPath = query(fixture, `path.erd-edge-hit[data-edge-id="${crampedEdge.id}"]`);
+        expect(hitPath).not.toBeNull();
+        hitPath!.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+        fixture.detectChanges(false);
+
+        const overlayText = query(fixture, 'g.erd-edge-labels-overlay .erd-edge-label-text')?.textContent?.trim();
+        expect(overlayText).toBe('ContextCompressionPromptID');
+
+        hitPath!.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
+        fixture.detectChanges(false);
+        expect(query(fixture, 'g.erd-edge-labels-overlay .erd-edge-label-text')).toBeNull();
+
+        // Keyboard focus/blur also reveals and dismisses the full FK label cleanly
+        hitPath!.dispatchEvent(new FocusEvent('focus'));
+        fixture.detectChanges(false);
+        expect(query(fixture, 'g.erd-edge-labels-overlay .erd-edge-label-text')?.textContent?.trim()).toBe(
+            'ContextCompressionPromptID',
+        );
+        hitPath!.dispatchEvent(new FocusEvent('blur'));
+        fixture.detectChanges(false);
+        expect(query(fixture, 'g.erd-edge-labels-overlay .erd-edge-label-text')).toBeNull();
     });
 });

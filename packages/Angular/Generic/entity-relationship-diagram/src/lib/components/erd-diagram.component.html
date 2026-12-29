@@ -242,8 +242,55 @@
             [attr.data-target-cardinality]="edge.targetCardinality ?? null"
             [attr.marker-start]="EdgeStartMarker(edge)"
             [attr.marker-end]="EdgeEndMarker(edge)" />
+          <path
+            [attr.d]="EdgePath(edge)"
+            fill="none"
+            class="erd-edge-hit"
+            [attr.data-edge-id]="edge.id"
+            tabindex="0"
+            role="img"
+            [attr.aria-label]="edge.sourceField.name"
+            (mouseenter)="OnEdgeMouseEnter(edge)"
+            (mouseleave)="OnEdgeMouseLeave(edge)"
+            (focus)="OnEdgeFocus(edge)"
+            (blur)="OnEdgeBlur(edge)">
+            <title>{{ edge.sourceField.name }}</title>
+          </path>
         }
       </g>
+
+      <!-- Resting edge labels (unobstructed or cleanly truncated clear of cards & terminal markers; painted beneath cards) -->
+      @if (ShowEdgeLabels) {
+        <g class="erd-edge-labels">
+          @for (edge of Layout.edges; track TrackByEdge($index, edge)) {
+            @let pos = EdgeLabelPosition(edge);
+            @if (pos) {
+              <g
+                class="erd-edge-label"
+                [attr.data-edge-id]="edge.id"
+                [attr.data-truncated]="pos.truncated ? 'true' : null"
+                [class.erd-edge-label-active]="IsEdgeActive(edge)"
+                [class.erd-edge-label-dimmed]="IsEdgeDimmed(edge)"
+                (mouseenter)="OnEdgeMouseEnter(edge)"
+                (mouseleave)="OnEdgeMouseLeave(edge)">
+                <title>{{ pos.fullText }}</title>
+                <rect
+                  [attr.x]="pos.x - pos.w / 2"
+                  [attr.y]="pos.y - pos.h / 2"
+                  [attr.width]="pos.w"
+                  [attr.height]="pos.h"
+                  rx="3"
+                  class="erd-edge-label-bg" />
+                <text
+                  [attr.x]="pos.x"
+                  [attr.y]="pos.y + 4"
+                  text-anchor="middle"
+                  class="erd-edge-label-text">{{ pos.text }}</text>
+              </g>
+            }
+          }
+        </g>
+      }
 
       <!-- Nodes (rich table-field cards with PK/FK badges, types, expand/collapse) -->
       <g class="erd-nodes">
@@ -335,32 +382,29 @@
         }
       </g>
 
-      <!-- Edge labels (rendered above cards so long FK names never clip behind card frames) -->
+      <!-- On-demand edge label overlay (reveals full untruncated FK name above cards on edge hover/focus) -->
       @if (ShowEdgeLabels) {
-        <g class="erd-edge-labels">
-          @for (edge of Layout.edges; track TrackByEdge($index, edge)) {
-            @let pos = EdgeLabelPosition(edge);
-            @if (pos) {
-              <g
-                class="erd-edge-label"
-                [class.erd-edge-label-active]="IsEdgeActive(edge)"
-                [class.erd-edge-label-dimmed]="IsEdgeDimmed(edge)">
-                <rect
-                  [attr.x]="pos.x - pos.w / 2 - 4"
-                  [attr.y]="pos.y - 8"
-                  [attr.width]="pos.w + 8"
-                  height="16"
-                  rx="3"
-                  class="erd-edge-label-bg" />
-                <text
-                  [attr.x]="pos.x"
-                  [attr.y]="pos.y + 4"
-                  text-anchor="middle"
-                  class="erd-edge-label-text">{{ edge.sourceField.name }}</text>
-              </g>
-            }
-          }
-        </g>
+        @let hoverLbl = HoveredEdgeLabel;
+        @if (hoverLbl) {
+          <g class="erd-edge-labels-overlay">
+            <g
+              class="erd-edge-label erd-edge-label-active erd-edge-label-overlay"
+              [attr.data-edge-id]="hoverLbl.edge.id">
+              <rect
+                [attr.x]="hoverLbl.x - hoverLbl.w / 2"
+                [attr.y]="hoverLbl.y - hoverLbl.h / 2"
+                [attr.width]="hoverLbl.w"
+                [attr.height]="hoverLbl.h"
+                rx="3"
+                class="erd-edge-label-bg" />
+              <text
+                [attr.x]="hoverLbl.x"
+                [attr.y]="hoverLbl.y + 4"
+                text-anchor="middle"
+                class="erd-edge-label-text">{{ hoverLbl.text }}</text>
+            </g>
+          </g>
+        }
       }
 
       <!-- Magnetic alignment snap guides -->

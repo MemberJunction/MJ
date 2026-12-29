@@ -53,6 +53,7 @@ import {
     type DiagramObstacleRect,
     type DiagramPoint,
     type DiagramRect,
+    type DiagramRouteResult,
     type DiagramSnapGuide,
     type DiagramViewport,
 } from '@memberjunction/diagram-core';
@@ -93,9 +94,12 @@ import { ComputeDagreLayout } from '../layout/compute-dagre-layout';
 import {
     BuildErdDiagramDocument,
     BuildErdHeaderObstacles,
+    ComputeErdEdgeLabels,
     DEFAULT_ERD_FIELD_HEIGHT_PX,
     DEFAULT_ERD_HEADER_HEIGHT_PX,
+    EstimateErdLabelSize,
     RouteErdLayoutWithDiagramCore,
+    type ErdEdgeLabelPlacement,
 } from '../layout/diagram-erd';
 import { BuildNormalizedDeniedFieldsMap, FilterAuthorizedERDFields } from '../utils/entity-to-erd-adapter';
 import { DownloadErdExport, ExportErdDiagram, ExportErdDocumentToSvgString } from '../utils/erd-export';
@@ -400,6 +404,9 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     /** @deprecated Use {@link HoverNodeId}. */
     public set hoverNodeId(value: string | null) { this.HoverNodeId = value; }
 
+    /** Edge currently hovered or keyboard-focused so cramped/truncated FK names reveal in full (F-4). */
+    public HoveredEdgeId: string | null = null;
+
     /** Cached layout — recomputed when nodes, filter, search or expansion changes. */
     public Layout: ErdLayout = { nodes: [], edges: [], bands: [], totalWidth: 0, totalHeight: 0 };
     /** @deprecated Use {@link Layout}. */
@@ -515,6 +522,10 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     private progressiveRerouteRafId: number | null = null;
     private pendingProgressiveEdgeIds: string[] = [];
     private minimapRafId: number | null = null;
+    private cachedEdgeLabelsLayoutRef: ErdLayout | null = null;
+    private cachedEdgeLabelsHoverKey: string | null = null;
+    private cachedEdgeLabelsCrowsFoot = true;
+    private cachedEdgeLabels = new DiagramIdMap<ErdEdgeLabelPlacement>();
 
     @HostBinding('class.erd-root') readonly rootClass = true;
 
@@ -533,6 +544,7 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
                 this.expandedNodeIds = new Set();
                 this.SelectedNodeIds = new Set();
                 this.HoverNodeId = null;
+                this.HoveredEdgeId = null;
                 this.customPositions.clear();
                 this.routeCache.InvalidateAll();
             }
@@ -600,12 +612,21 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
         }
     }
 
-    private cancelProgressiveReroute(): void {
+    private cancelProgressiveRerouteTimerOnly(): void {
         if (this.progressiveRerouteRafId !== null && typeof cancelAnimationFrame === 'function') {
             cancelAnimationFrame(this.progressiveRerouteRafId);
             this.progressiveRerouteRafId = null;
         }
+    }
+
+    private cancelProgressiveReroute(): void {
+        this.cancelProgressiveRerouteTimerOnly();
         this.pendingProgressiveEdgeIds = [];
+    }
+
+    /** Read-only diagnostic accessor returning the current incremental route cached for `edgeId`. */
+    public GetCachedRoute(edgeId: string): DiagramRouteResult | undefined {
+        return this.routeCache.GetCachedRoute(edgeId);
     }
 
     // ─── RECOMPUTATION & INCREMENTAL REROUTE ──────────────────────────────
@@ -753,6 +774,7 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
         this.SelectedNodeId = null;
         this.SelectedNodeIds = new Set();
         this.HoverNodeId = null;
+        this.HoveredEdgeId = null;
         this.updateHighlightSet();
         this.updateSelectedEntity();
         if (hadSelection) this.NodeDeselected.emit();
@@ -1132,7 +1154,12 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
             this.Layout = this.routeFromPositionedNodes(nextNodes, nextBands);
             return;
         }
-        this.cancelProgressiveReroute();
+        // Carry forward any unfinished progressive reroute edge IDs from prior moves rather than
+        // dropping them (F-1): edges evicted on an earlier move are absent from routeCache and
+        // would otherwise never be reported by the next SetObstacles() call.
+        this.cancelProgressiveRerouteTimerOnly();
+        const priorPendingIds = new DiagramIdSet(this.pendingProgressiveEdgeIds);
+        this.pendingProgressiveEdgeIds = [];
 
         const movedSet = new DiagramIdSet(movedPositions.keys());
         const nodeById = new DiagramIdMap<LaidOutNode>();
@@ -1176,7 +1203,11 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
             const isIncident = movedSet.Has(edge.SourceNodeID) || movedSet.Has(edge.TargetNodeID);
             if (isIncident) {
                 incidentIds.push(edge.ID);
-            } else if (invalidated.Has(edge.ID)) {
+            } else if (
+                invalidated.Has(edge.ID) ||
+                priorPendingIds.Has(edge.ID) ||
+                !this.routeCache.HasCachedEdge(edge.ID)
+            ) {
                 otherInvalidatedIds.push(edge.ID);
             }
         }
@@ -1245,10 +1276,7 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
             Radius: INCREMENTAL_CORNER_RADIUS_PX,
             Offset: INCREMENTAL_STUB_OFFSET_PX,
             Clearance: INCREMENTAL_CLEARANCE_PX,
-            EstimateLabelSize: (lbl) => ({
-                Width: lbl ? Math.max(24, Math.round(lbl.length * 6.5 + 10)) : 0,
-                Height: 18,
-            }),
+            EstimateLabelSize: EstimateErdLabelSize,
         });
         const nodeById = new DiagramIdMap<LaidOutNode>();
         for (const n of nodes) nodeById.Set(n.id, n);
@@ -1355,17 +1383,27 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     }
 
     private flushPendingProgressiveReroutes(): void {
-        if (this.progressiveRerouteRafId !== null && typeof cancelAnimationFrame === 'function') {
-            cancelAnimationFrame(this.progressiveRerouteRafId);
-            this.progressiveRerouteRafId = null;
-        }
+        this.cancelProgressiveRerouteTimerOnly();
         const doc = this.Layout.diagramDocument;
-        if (!doc || this.pendingProgressiveEdgeIds.length === 0) {
+        if (!doc) {
             this.pendingProgressiveEdgeIds = [];
             return;
         }
         const remaining = new DiagramIdSet(this.pendingProgressiveEdgeIds);
         this.pendingProgressiveEdgeIds = [];
+        // Reconcile every Layout edge with routeCache so no evicted or drifted edge can survive drop (F-1)
+        for (const edge of this.Layout.edges) {
+            const cached = this.routeCache.GetCachedRoute(edge.id);
+            if (
+                !cached ||
+                cached.PathD !== edge.pathD ||
+                Boolean(cached.Degraded) !== Boolean(edge.degraded) ||
+                Boolean(cached.LabelOverlapsObstacle) !== Boolean(edge.labelOverlapsObstacle)
+            ) {
+                remaining.Add(edge.id);
+            }
+        }
+        if (remaining.Size === 0) return;
         const headerObstacles = BuildErdHeaderObstacles(this.Layout.bands);
         const updatedEdges = this.spliceReroutedEdgeBatch(doc, this.Layout.nodes, this.Layout.edges, headerObstacles, remaining);
         this.Layout = this.assembleUpdatedLayout(this.Layout.nodes, this.Layout.bands, updatedEdges, doc);
@@ -1854,27 +1892,94 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
         return this.ShowEdgeLabels;
     }
 
-    public EdgeLabelPosition(edge: LaidOutEdge): { x: number; y: number; w: number } | null {
-        if (edge.selfReference) return null;
-        const w = Math.max(20, edge.sourceField.name.length * 6.5);
-        if (edge.labelPoint && Number.isFinite(edge.labelPoint.x) && Number.isFinite(edge.labelPoint.y)) {
-            return { x: edge.labelPoint.x, y: edge.labelPoint.y, w };
-        }
-        const pts = edge.points;
-        if (pts.length < 2) return null;
+    public OnEdgeMouseEnter(edge: LaidOutEdge): void {
+        if (this.HoveredEdgeId === edge.id) return;
+        this.HoveredEdgeId = edge.id;
+        this.cdr.markForCheck();
+    }
 
-        let bestIdx = 0;
-        let bestLen = 0;
-        for (let i = 0; i < pts.length - 1; i++) {
-            const [x1, y1] = pts[i]!;
-            const [x2, y2] = pts[i + 1]!;
-            if (Math.abs(y2 - y1) > 0.5) continue;
-            const len = Math.abs(x2 - x1);
-            if (len > bestLen) { bestLen = len; bestIdx = i; }
+    public OnEdgeMouseLeave(edge: LaidOutEdge): void {
+        if (this.HoveredEdgeId !== edge.id) return;
+        this.HoveredEdgeId = null;
+        this.cdr.markForCheck();
+    }
+
+    public OnEdgeFocus(edge: LaidOutEdge): void {
+        this.OnEdgeMouseEnter(edge);
+    }
+
+    public OnEdgeBlur(edge: LaidOutEdge): void {
+        this.OnEdgeMouseLeave(edge);
+    }
+
+    private ensureEdgeLabelPlacements(): DiagramIdMap<ErdEdgeLabelPlacement> {
+        const crowsFoot = this.config.crowsFoot ?? true;
+        if (
+            this.cachedEdgeLabelsLayoutRef !== this.Layout ||
+            this.cachedEdgeLabelsHoverKey !== this.HoveredEdgeId ||
+            this.cachedEdgeLabelsCrowsFoot !== crowsFoot
+        ) {
+            this.cachedEdgeLabels = ComputeErdEdgeLabels(this.Layout.edges, this.Layout.nodes, this.Layout.bands, {
+                CrowsFoot: crowsFoot,
+                HoveredEdgeId: this.HoveredEdgeId,
+            });
+            this.cachedEdgeLabelsLayoutRef = this.Layout;
+            this.cachedEdgeLabelsHoverKey = this.HoveredEdgeId;
+            this.cachedEdgeLabelsCrowsFoot = crowsFoot;
         }
-        const [x1, y1] = pts[bestIdx]!;
-        const [x2, y2] = pts[bestIdx + 1]!;
-        return { x: (x1 + x2) / 2, y: (y1 + y2) / 2, w };
+        return this.cachedEdgeLabels;
+    }
+
+    /**
+     * Returns the resting (unobstructed or cleanly truncated) label placement for an edge,
+     * or `null` when the label would overlap a table card, schema header, terminal marker
+     * stub, or sibling label (or while it is elevated into `HoveredEdgeLabel`).
+     */
+    public EdgeLabelPosition(edge: LaidOutEdge): {
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+        text: string;
+        fullText: string;
+        truncated: boolean;
+    } | null {
+        if (edge.selfReference) return null;
+        const placement = this.ensureEdgeLabelPlacements().Get(edge.id);
+        if (!placement || placement.Hovered) return null;
+        return {
+            x: placement.X,
+            y: placement.Y,
+            w: placement.Width,
+            h: placement.Height,
+            text: placement.Text,
+            fullText: placement.FullText,
+            truncated: placement.Truncated,
+        };
+    }
+
+    /** Full untruncated FK label pill shown in the top overlay when hovering or focusing an edge (F-4). */
+    public get HoveredEdgeLabel(): {
+        edge: LaidOutEdge;
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+        text: string;
+    } | null {
+        if (!this.HoveredEdgeId) return null;
+        const edge = this.Layout.edges.find((e) => DiagramIdsEqual(e.id, this.HoveredEdgeId!));
+        if (!edge || edge.selfReference) return null;
+        const placement = this.ensureEdgeLabelPlacements().Get(edge.id);
+        if (!placement) return null;
+        return {
+            edge,
+            x: placement.X,
+            y: placement.Y,
+            w: placement.Width,
+            h: placement.Height,
+            text: placement.FullText,
+        };
     }
 
     /** @deprecated Use {@link EdgeLabelPosition}. */
@@ -1905,6 +2010,7 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     public isNeighbour(nodeId: string): boolean { return this.IsNeighbour(nodeId); }
 
     public IsEdgeActive(edge: LaidOutEdge): boolean {
+        if (this.HoveredEdgeId && DiagramIdsEqual(this.HoveredEdgeId, edge.id)) return true;
         return Boolean(this.HighlightSet && this.HighlightSet.has(edge.sourceId) && this.HighlightSet.has(edge.targetId));
     }
     /** @deprecated Use {@link IsEdgeActive}. */

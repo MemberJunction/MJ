@@ -54,9 +54,12 @@ import type { ERDExportFormat, ERDExportOutput } from '../interfaces/erd-types';
 import type { LaidOutBand, LaidOutNode } from '../layout/compute-erd-layout';
 import {
     BuildErdDiagramDocument,
+    ComputeErdEdgeLabels,
     DEFAULT_ERD_FIELD_HEIGHT_PX,
     DEFAULT_ERD_HEADER_HEIGHT_PX,
+    EstimateErdLabelSize,
     type ErdDiagramAdapterOptions,
+    type ErdEdgeLabelPlacement,
 } from '../layout/diagram-erd';
 
 /** PKZIP local file header signature (little-endian). */
@@ -302,10 +305,7 @@ function computeErdExportRoutes(doc: DiagramDocument): DiagramIdMap<DiagramRoute
         Radius: ERD_EXPORT_CORNER_RADIUS_PX,
         Offset: ERD_EXPORT_STUB_OFFSET_PX,
         Clearance: ERD_EXPORT_CLEARANCE_PX,
-        EstimateLabelSize: (lbl) => ({
-            Width: lbl ? Math.max(24, Math.round(lbl.length * 6.5 + 12)) : 0,
-            Height: 18,
-        }),
+        EstimateLabelSize: EstimateErdLabelSize,
     });
 }
 
@@ -458,6 +458,7 @@ function buildRoutedSceneEdge(
     docEdge: DiagramEdge,
     route: DiagramRouteResult,
     theme: DiagramResolvedTheme,
+    labelPlacement?: ErdEdgeLabelPlacement,
 ): DiagramSceneEdge {
     const startTip = route.Points[0]!;
     const endTip = route.Points[route.Points.length - 1]!;
@@ -488,14 +489,22 @@ function buildRoutedSceneEdge(
         startMarker?.TrimDistance ?? 0,
         endMarker?.TrimDistance ?? 0,
     );
-    const labelText = docEdge.Label?.trim() ?? '';
-    const labelLayout = labelText
+    const labelText = labelPlacement ? labelPlacement.Text : '';
+    const labelRect: DiagramRect | undefined = labelPlacement
+        ? {
+              X: r2(labelPlacement.X - labelPlacement.Width / 2),
+              Y: r2(labelPlacement.Y - labelPlacement.Height / 2),
+              Width: r2(labelPlacement.Width),
+              Height: r2(labelPlacement.Height),
+          }
+        : undefined;
+    const labelLayout = labelText && labelRect
         ? LayoutDiagramText(labelText, {
               Box: {
-                  X: route.LabelRect.X + 4,
-                  Y: route.LabelRect.Y + 2,
-                  Width: Math.max(12, route.LabelRect.Width - 8),
-                  Height: Math.max(12, route.LabelRect.Height - 4),
+                  X: labelRect.X + 4,
+                  Y: labelRect.Y + 2,
+                  Width: Math.max(12, labelRect.Width - 8),
+                  Height: Math.max(12, labelRect.Height - 4),
               },
               FontFamily: theme.BodyFont,
               FontSize: 11,
@@ -511,6 +520,12 @@ function buildRoutedSceneEdge(
     let minY = route.Bounds.MinY;
     let maxX = route.Bounds.MaxX;
     let maxY = route.Bounds.MaxY;
+    if (labelRect) {
+        minX = Math.min(minX, labelRect.X);
+        minY = Math.min(minY, labelRect.Y);
+        maxX = Math.max(maxX, labelRect.X + labelRect.Width);
+        maxY = Math.max(maxY, labelRect.Y + labelRect.Height);
+    }
     for (const m of [startMarker, endMarker]) {
         const mb = m ? ComputeDiagramPathsBounds(m.Paths) : null;
         if (mb) {
@@ -540,11 +555,11 @@ function buildRoutedSceneEdge(
         Degraded: route.Degraded,
         StartMarker: startMarker,
         EndMarker: endMarker,
-        LabelBounds: labelText ? { ...route.LabelRect } : undefined,
-        LabelFill: labelText ? theme.Surface : undefined,
-        LabelBorder: labelText ? EnsureDiagramContrast(theme.BorderStrong, [theme.Surface], MIN_GRAPHICAL_CONTRAST_RATIO) : undefined,
+        LabelBounds: labelRect,
+        LabelFill: labelRect ? theme.Surface : undefined,
+        LabelBorder: labelRect ? EnsureDiagramContrast(theme.BorderStrong, [theme.Surface], MIN_GRAPHICAL_CONTRAST_RATIO) : undefined,
         LabelRuns: labelLayout ? labelLayout.Runs : [],
-        LabelTruncated: labelLayout ? labelLayout.Truncated : false,
+        LabelTruncated: Boolean(labelPlacement?.Truncated || labelLayout?.Truncated),
     };
 }
 
@@ -573,11 +588,54 @@ export function BuildErdExportScene(
         docEdgeByKey.set(CanonicalDiagramKey(edge.ID), edge);
     }
 
+    const layoutNodesForLabels: LaidOutNode[] = doc.Nodes.map((n) => ({
+        id: n.ID,
+        name: n.Label,
+        schemaName: n.Subtitle,
+        x: n.Position.X,
+        y: n.Position.Y,
+        width: n.Size.Width,
+        height: n.Size.Height,
+        fields: [],
+        visibleFields: [],
+        hasMore: false,
+    }));
+    const layoutBandsForLabels: LaidOutBand[] = doc.Groups.map((g) => ({
+        schemaName: g.Label,
+        x: g.Position.X,
+        y: g.Position.Y,
+        width: g.Size.Width,
+        height: g.Size.Height,
+    }));
+    const laidOutEdgesForLabels = doc.Edges.flatMap((docEdge) => {
+        const route = routes.Get(docEdge.ID);
+        if (!route) return [];
+        const srcKey = CanonicalDiagramKey(docEdge.SourceNodeID);
+        const tgtKey = CanonicalDiagramKey(docEdge.TargetNodeID);
+        return [{
+            id: docEdge.ID,
+            sourceId: docEdge.SourceNodeID,
+            targetId: docEdge.TargetNodeID,
+            sourceY: route.Points[0]?.Y ?? 0,
+            points: route.Points.map((pt): [number, number] => [pt.X, pt.Y]),
+            selfReference: srcKey === tgtKey,
+            goingRight: (route.Points[route.Points.length - 1]?.X ?? 0) >= (route.Points[0]?.X ?? 0),
+            sourceField: { id: docEdge.ID, name: docEdge.Label ?? '', isPrimaryKey: false },
+            labelPoint: { x: route.LabelPoint.X, y: route.LabelPoint.Y },
+            degraded: route.Degraded,
+            labelOverlapsObstacle: route.LabelOverlapsObstacle,
+        }];
+    });
+    const exportLabels = ComputeErdEdgeLabels(laidOutEdgesForLabels, layoutNodesForLabels, layoutBandsForLabels, {
+        CrowsFoot: options.CrowsFoot ?? true,
+        HoveredEdgeId: null,
+    });
+
     const updatedEdges: DiagramSceneEdge[] = baseScene.Edges.map((edgeScene) => {
         const docEdge = docEdgeByKey.get(CanonicalDiagramKey(edgeScene.ID));
         const route = routes.Get(edgeScene.ID);
         if (!docEdge || !route) return edgeScene;
-        return buildRoutedSceneEdge(edgeScene, docEdge, route, theme);
+        return buildRoutedSceneEdge(edgeScene, docEdge, route, theme, exportLabels.Get(docEdge.ID));
     });
 
     const updatedNodes: DiagramSceneNode[] = baseScene.Nodes.map((nodeScene) => {

@@ -3,6 +3,7 @@ import {
     BuildGroupHeaderObstacleRects,
     ComputeDiagramRoutes,
     ComputeOrthogonalRoute,
+    DiagramIdSet,
     DiagramObstacleSpatialIndex,
     DiagramRouteCache,
     ExportDiagramToSvg,
@@ -340,5 +341,118 @@ describe('ERD Corridor-Indexed Routing & Cardinality (PR2-S02)', () => {
         // ExportDiagramToSvg emits the same header-avoiding path
         const svg = ExportDiagramToSvg(doc, { UseSemanticTokens: false });
         expect(svg).toContain(route.PathD);
+    });
+
+    it('strictly honors OnlyEdgeIDs without re-caching evicted edges outside the batch (F-1)', () => {
+        const cache = new DiagramRouteCache();
+        const baseNodes: DiagramNode[] = [
+            { ID: 'n1', Kind: 'table', Label: 'Hub', Position: { X: 0, Y: 0 }, Size: { Width: 120, Height: 80 }, Ports: [] },
+            { ID: 'n2', Kind: 'table', Label: 'Left', Position: { X: 260, Y: 0 }, Size: { Width: 120, Height: 80 }, Ports: [] },
+            { ID: 'n3', Kind: 'table', Label: 'Right', Position: { X: 260, Y: 220 }, Size: { Width: 120, Height: 80 }, Ports: [] },
+        ];
+        const baseDoc: Pick<DiagramDocument, 'Nodes' | 'Edges' | 'Direction' | 'DefaultRouting'> = {
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Nodes: baseNodes,
+            Edges: [
+                { ID: 'e-incident', SourceNodeID: 'n1', TargetNodeID: 'n2', Label: 'HubRef' },
+                { ID: 'e-other', SourceNodeID: 'n2', TargetNodeID: 'n3', Label: 'OtherRef' },
+            ],
+        };
+        ComputeDiagramRoutes(baseDoc, { Cache: cache });
+        expect(cache.HasCachedEdge('e-incident')).toBe(true);
+        expect(cache.HasCachedEdge('e-other')).toBe(true);
+
+        // Move n1 across e-other's vertical path so SetObstacles evicts both edges
+        const movedNodes = baseNodes.map((n) => (n.ID === 'n1' ? { ...n, Position: { X: 260, Y: 100 } } : n));
+        const evicted = cache.SetObstacles(
+            movedNodes.map((n) => ({ ID: n.ID, Kind: 'card', X: n.Position.X, Y: n.Position.Y, Width: n.Size.Width, Height: n.Size.Height })),
+        );
+        expect(evicted.Has('e-incident')).toBe(true);
+        expect(evicted.Has('e-other')).toBe(true);
+        expect(cache.HasCachedEdge('e-other')).toBe(false);
+
+        // Incremental pass routing ONLY e-incident must NOT silently compute/re-cache e-other
+        const partial = ComputeDiagramRoutes(
+            { ...baseDoc, Nodes: movedNodes },
+            { Cache: cache, OnlyEdgeIDs: new DiagramIdSet(['e-incident']) },
+        );
+        expect(partial.Has('e-incident')).toBe(true);
+        expect(partial.Has('e-other')).toBe(false);
+        expect(cache.HasCachedEdge('e-other')).toBe(false);
+    });
+
+    it('keeps orthogonal edge labels clear of terminal cardinality marker stubs and flags cramped labels (F-4)', () => {
+        const srcCard: DiagramObstacleRect = { ID: 'src', Kind: 'card', X: 0, Y: 40, Width: 220, Height: 120 };
+        const tgtCard: DiagramObstacleRect = { ID: 'tgt', Kind: 'card', X: 356, Y: 40, Width: 220, Height: 120 };
+
+        // 136px gap between cards: 18px start marker stub (220..238) and 18px end marker stub (338..356)
+        // A 76px label fits cleanly between 238 and 338 without touching either marker stub
+        const mediumRoute = ComputeOrthogonalRoute({
+            Source: { X: 220, Y: 100 },
+            SourceSide: 'right',
+            Target: { X: 356, Y: 100 },
+            TargetSide: 'left',
+            Obstacles: [srcCard, tgtCard],
+            SourceObstacleID: 'src',
+            TargetObstacleID: 'tgt',
+            StartMarker: 'zero-or-many',
+            EndMarker: 'zero-or-one',
+            SourceCardinality: 'zero-or-many',
+            TargetCardinality: 'zero-or-one',
+            LabelWidth: 76,
+            LabelHeight: 18,
+        });
+        expect(mediumRoute.LabelOverlapsObstacle).toBe(false);
+        expect(mediumRoute.LabelRect.X).toBeGreaterThanOrEqual(220 + 18);
+        expect(mediumRoute.LabelRect.X + mediumRoute.LabelRect.Width).toBeLessThanOrEqual(356 - 18);
+
+        // A 116px label fits between cards (136px) ONLY by overlapping the 18px terminal marker stubs -> must flag overlap!
+        const stubOverlapRoute = ComputeOrthogonalRoute({
+            Source: { X: 220, Y: 100 },
+            SourceSide: 'right',
+            Target: { X: 356, Y: 100 },
+            TargetSide: 'left',
+            Obstacles: [srcCard, tgtCard],
+            SourceObstacleID: 'src',
+            TargetObstacleID: 'tgt',
+            StartMarker: 'zero-or-many',
+            EndMarker: 'zero-or-one',
+            SourceCardinality: 'zero-or-many',
+            TargetCardinality: 'zero-or-one',
+            LabelWidth: 116,
+            LabelHeight: 18,
+        });
+        expect(stubOverlapRoute.LabelOverlapsObstacle).toBe(true);
+
+        // Cached routing must agree with uncached routing on terminal marker stub overlap
+        const cache = new DiagramRouteCache();
+        const doc: Pick<DiagramDocument, 'Nodes' | 'Edges' | 'Direction' | 'DefaultRouting'> = {
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Nodes: [
+                { ID: 'src', Kind: 'table', Label: 'Src', Position: { X: 0, Y: 40 }, Size: { Width: 220, Height: 120 }, Ports: [{ ID: 'src:r', Direction: 'output', Side: 'right', OffsetRatio: 0.5 }] },
+                { ID: 'tgt', Kind: 'table', Label: 'Tgt', Position: { X: 356, Y: 40 }, Size: { Width: 220, Height: 120 }, Ports: [{ ID: 'tgt:l', Direction: 'input', Side: 'left', OffsetRatio: 0.5 }] },
+            ],
+            Edges: [
+                {
+                    ID: 'e-stub',
+                    SourceNodeID: 'src',
+                    SourcePortID: 'src:r',
+                    TargetNodeID: 'tgt',
+                    TargetPortID: 'tgt:l',
+                    Label: 'ChapterOrganizationID',
+                    StartMarker: 'zero-or-many',
+                    EndMarker: 'zero-or-one',
+                    SourceCardinality: 'zero-or-many',
+                    TargetCardinality: 'zero-or-one',
+                },
+            ],
+        };
+        const cachedRoute = ComputeDiagramRoutes(doc, {
+            Cache: cache,
+            EstimateLabelSize: () => ({ Width: 116, Height: 18 }),
+        }).Get('e-stub')!;
+        expect(cachedRoute.LabelOverlapsObstacle).toBe(true);
     });
 });

@@ -372,10 +372,23 @@
 
 .erd-edge-dimmed { opacity: 0.18; }
 
+.erd-edge-hit {
+  stroke: transparent;
+  stroke-width: 12;
+  pointer-events: stroke;
+  cursor: pointer;
+  outline: none;
+}
+
 /* Edge labels */
 .erd-edge-label {
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
   transition: opacity .15s;
+}
+
+.erd-edge-label-overlay {
+  pointer-events: none;
 }
 
 .erd-edge-label-bg {
@@ -396,6 +409,15 @@
 
 .erd-edge-label-active .erd-edge-label-text {
   fill: var(--mj-brand-primary);
+}
+
+.erd-edge-label-overlay .erd-edge-label-bg {
+  stroke-width: 1.1;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.14));
+}
+
+.erd-edge-label-overlay .erd-edge-label-text {
+  font-weight: 600;
 }
 
 .erd-edge-label-dimmed { opacity: 0.18; }

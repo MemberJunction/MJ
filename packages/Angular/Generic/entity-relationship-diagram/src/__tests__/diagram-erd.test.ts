@@ -127,10 +127,10 @@ describe('ERD Diagram-Core Adapter & Layout Routing (PR2-S03)', () => {
             SchemaOrder: ['icf_membership', 'icf_competitions', 'icf_committees'],
         });
 
-        // Multiple FKs (ProducerMemberID non-null -> one-or-many / one; StewardMemberID nullable -> zero-or-many / zero-or-one)
+        // Multiple FKs (ProducerMemberID non-null -> zero-or-many / one; StewardMemberID nullable -> zero-or-many / zero-or-one)
         const prodEdge = layout.edges.find((e) => e.sourceField.name === 'ProducerMemberID')!;
         const stewEdge = layout.edges.find((e) => e.sourceField.name === 'StewardMemberID')!;
-        expect(prodEdge.sourceCardinality).toBe('one-or-many');
+        expect(prodEdge.sourceCardinality).toBe('zero-or-many');
         expect(prodEdge.targetCardinality).toBe('one');
         expect(stewEdge.sourceCardinality).toBe('zero-or-many');
         expect(stewEdge.targetCardinality).toBe('zero-or-one');
@@ -217,9 +217,25 @@ describe('ERD Diagram-Core Adapter & Layout Routing (PR2-S03)', () => {
         expect(entry.fields.some((f) => f.name === 'StewardMemberID')).toBe(false);
         expect(entry.fields.some((f) => f.name === 'JudgingScore')).toBe(false);
         expect(layout.edges.some((e) => e.sourceField.name === 'StewardMemberID')).toBe(false);
-        expect(ResolveErdCardinality({ id: 'x', name: 'X', isPrimaryKey: false, allowsNull: false }, 'one-to-one')).toEqual({
-            SourceCardinality: 'one',
+        expect(ResolveErdCardinality({ id: 'x', name: 'X', isPrimaryKey: false, allowsNull: false })).toEqual({
+            SourceCardinality: 'zero-or-many',
             TargetCardinality: 'one',
+        });
+        expect(ResolveErdCardinality({ id: 'x', name: 'X', isPrimaryKey: false, allowsNull: true })).toEqual({
+            SourceCardinality: 'zero-or-many',
+            TargetCardinality: 'zero-or-one',
+        });
+        expect(ResolveErdCardinality({ id: 'x', name: 'X', isPrimaryKey: false, allowsNull: false }, 'one-to-one')).toEqual({
+            SourceCardinality: 'zero-or-one',
+            TargetCardinality: 'one',
+        });
+        expect(ResolveErdCardinality({ id: 'x', name: 'X', isPrimaryKey: false, allowsNull: true }, 'one-to-one')).toEqual({
+            SourceCardinality: 'zero-or-one',
+            TargetCardinality: 'zero-or-one',
+        });
+        expect(ResolveErdCardinality({ id: 'x', name: 'X', isPrimaryKey: false, allowsNull: false }, 'many-to-many')).toEqual({
+            SourceCardinality: 'zero-or-many',
+            TargetCardinality: 'zero-or-many',
         });
     });
 
@@ -369,6 +385,9 @@ describe('ERD Diagram-Core Adapter & Layout Routing (PR2-S03)', () => {
         const jsonText = DecodeDiagramUtf8(jsonOut.Bytes);
         expect(jsonText).toContain('CredentialLevel');
         expect(jsonText).toContain('DurationMinutes');
+        expect(jsonText).toContain('"SourceCardinality": "zero-or-many"');
+        expect(jsonText).toContain('"TargetCardinality": "one"');
+        expect(jsonText).not.toContain('"one-or-many"');
         expect(jsonText).not.toContain('SecretCoachingFee');
         expect(jsonText).not.toContain('RestrictedTaxCode');
 
