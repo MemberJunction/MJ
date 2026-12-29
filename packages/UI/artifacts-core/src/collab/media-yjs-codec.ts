@@ -22,6 +22,7 @@ import * as Y from 'yjs';
 import {
   MEDIA_DEFAULT_AUDIO_MAX_DURATION_SECONDS,
   MEDIA_DEFAULT_TARGET_LOUDNESS_LUFS,
+  MEDIA_PROJECT_MAX_SERIALIZED_BYTES,
   MEDIA_PROJECT_SPEC_VERSION,
   MEDIA_TICKS_PER_SECOND,
   type AudioProductionBrief,
@@ -42,9 +43,11 @@ import {
   type MediaSlottedBeatModuleSpec,
   type MediaSourceRef,
   type MediaSpeakerSpec,
+  type VideoImportedTimingSnapshot,
   type VideoProductionBrief,
   type VideoProductionSpec,
 } from '../media/media-project-spec.js';
+import { ComputeMediaMasterTimeline } from '../media/media-timeline.js';
 import {
   ContainsProhibitedMediaDataUri,
   ContainsProhibitedRawBase64Blob,
@@ -101,6 +104,8 @@ export interface MediaYDocWriteResult {
   Errors: string[];
   StateByteLength: number;
   SpecByteLength: number;
+  /** Reconstructed `MediaProjectSpec` read back after writing when produced by {@link ValidateMediaProjectYjsRoundTrip}. */
+  RoundTrippedSpec?: MediaProjectSpec | null;
 }
 
 /** Options controlling how {@link WriteMediaProjectToYDoc} mutates a `Y.Doc`. */
@@ -378,6 +383,7 @@ function writeKindSpecificPayload(
   setOrDeleteMetaJson(meta, 'VideoDeliverables', spec.Video.Deliverables);
   setOrDeleteMetaJson(meta, 'VideoReview', spec.Video.Review);
   setOrDeleteMetaJson(meta, 'VideoOutputManifest', spec.Video.OutputManifest);
+  setOrDeleteMetaJson(meta, 'VideoImportedTiming', spec.Video.ImportedTiming);
   syncPrefixedMetaRecords(meta, SLOTTED_MODULE_PREFIX, spec.Video.SlottedModulesById);
   syncStringJsonMap(beatsMap, spec.Video.BeatsById);
   syncNarrationLinesMap(linesMap, spec.Video.NarrationLinesById, replaceNarrationTextObjects);
@@ -418,6 +424,7 @@ function clearVideoMetaKeys(meta: Y.Map<string>): void {
     'VideoDeliverables',
     'VideoReview',
     'VideoOutputManifest',
+    'VideoImportedTiming',
   ]) {
     if (meta.has(key)) {
       meta.delete(key);
@@ -593,7 +600,8 @@ export function ValidateMediaProjectYjsRoundTrip(
 ): MediaYDocWriteResult {
   const probe = new Y.Doc();
   try {
-    return WriteMediaProjectToYDocDetailed(probe, specOrJson);
+    const result = WriteMediaProjectToYDocDetailed(probe, specOrJson);
+    return result.Written ? { ...result, RoundTrippedSpec: ReadMediaProjectFromYDoc(probe) } : result;
   } finally {
     probe.destroy();
   }
@@ -828,6 +836,7 @@ function readVideoVariantFromDoc(
   const deliverables = safeParseJson<VideoProductionSpec['Deliverables']>(readMetaString(meta, 'VideoDeliverables')) ?? undefined;
   const review = safeParseJson<Record<string, unknown>>(readMetaString(meta, 'VideoReview')) ?? undefined;
   const outputManifest = safeParseJson<Record<string, unknown>>(readMetaString(meta, 'VideoOutputManifest')) ?? undefined;
+  const importedTiming = safeParseJson<VideoImportedTimingSnapshot>(readMetaString(meta, 'VideoImportedTiming')) ?? undefined;
   const companyId = readMetaString(meta, 'VideoCompanyID');
 
   const video: VideoProductionSpec = {
@@ -837,6 +846,7 @@ function readVideoVariantFromDoc(
     Brief: brief,
     ...timeline,
     ...(Object.keys(slottedModules.Records).length > 0 ? { SlottedModulesById: slottedModules.Records } : {}),
+    ...(importedTiming ? { ImportedTiming: importedTiming } : {}),
     CaptionsMode: captionsMode,
     ...(narrationEnabled !== undefined ? { NarrationEnabled: narrationEnabled } : {}),
     ...(stateList ? { StateList: stateList } : {}),
@@ -1048,21 +1058,27 @@ function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
 
 /**
  * Validates a Media collaboration `Y.Doc` fail-closed:
- * - Encoded Yjs state bytes must not exceed `MEDIA_YJS_MAX_BYTES` (512 KiB)
+ * - Encoded Yjs state bytes must not exceed `MEDIA_YJS_MAX_BYTES` (512 KiB) — returned early before any content scan
  * - Legacy `Y.Text('content')` and non-Media maps (`workflowDraft`, `slidesById`, `worksheetsById`) must be empty
  * - All map values must be strictly typed (strings / `Y.Text`), with zero binary or base64 payloads
  * - Reconstructed `MediaProjectSpec` must pass `ValidateMediaProjectSpec`
  */
 export function ValidateMediaYDocState(doc: Y.Doc): MediaYDocValidationResult {
-  const errors: string[] = [];
   const stateBytes = Y.encodeStateAsUpdate(doc);
   const stateByteLength = stateBytes.byteLength;
 
   if (stateByteLength > MEDIA_YJS_MAX_BYTES) {
-    errors.push(
-      `Yjs Media state (${stateByteLength} bytes) exceeds the ${MEDIA_YJS_MAX_BYTES}-byte (512 KiB) cap.`,
-    );
+    return {
+      Valid: false,
+      Errors: [
+        `Yjs Media state (${stateByteLength} bytes) exceeds the ${MEDIA_YJS_MAX_BYTES}-byte (512 KiB) cap.`,
+      ],
+      StateByteLength: stateByteLength,
+      SpecByteLength: 0,
+    };
   }
+
+  const errors: string[] = [];
 
   if (doc.getText('content').length > 0) {
     errors.push("Media rooms must use keyed Y.Maps exclusively; legacy Y.Text('content') must remain empty.");
@@ -1100,6 +1116,124 @@ export function ValidateMediaYDocState(doc: Y.Doc): MediaYDocValidationResult {
     StateByteLength: stateByteLength,
     SpecByteLength: specResult.SerializedByteLength,
   };
+}
+
+/** Diagnostic snapshot used to determine whether a client edit reduces an existing post-merge Media violation. */
+interface MediaYDocViolationMetrics {
+  StateExcessBytes: number;
+  SpecExcessBytes: number;
+  AudioDurationExcessTicks: number;
+  RawErrors: Set<string>;
+  OtherSpecErrors: Set<string>;
+  HasDisallowedRootMaps: boolean;
+  HasReconstructedSpec: boolean;
+}
+
+/** Outcome of {@link EvaluateMediaYDocRecovery}. */
+export interface MediaYDocRecoveryEvaluation {
+  IsRecovery: boolean;
+  Reason?: string;
+}
+
+function computeAudioDurationExcessTicks(spec: MediaProjectSpec | null): number {
+  if (!spec || spec.MediaKind !== 'audio') {
+    return 0;
+  }
+  const maxSec = spec.Audio.MaxDurationSeconds;
+  if (typeof maxSec !== 'number' || !Number.isFinite(maxSec) || maxSec <= 0) {
+    return 0;
+  }
+  const ticksPerSec =
+    Number.isInteger(spec.TimebaseTicksPerSecond) && spec.TimebaseTicksPerSecond > 0
+      ? spec.TimebaseTicksPerSecond
+      : MEDIA_TICKS_PER_SECOND;
+  const capTicks = Math.round(maxSec * ticksPerSec);
+  const timeline = ComputeMediaMasterTimeline(spec);
+  return Math.max(0, timeline.TotalDurationTicks - capTicks);
+}
+
+function measureMediaYDocViolations(doc: Y.Doc): MediaYDocViolationMetrics {
+  const stateBytes = Y.encodeStateAsUpdate(doc).byteLength;
+  const hasDisallowedRootMaps =
+    doc.getText('content').length > 0 ||
+    doc.getMap('workflowDraft').size > 0 ||
+    doc.getMap('slidesById').size > 0 ||
+    doc.getMap('worksheetsById').size > 0;
+
+  const rawErrorList: string[] = [];
+  scanRawYMapEntries(doc, rawErrorList);
+  const rawErrors = new Set<string>(rawErrorList);
+
+  const spec = ReadMediaProjectFromYDoc(doc);
+  let specExcessBytes = 0;
+  const otherSpecErrors = new Set<string>();
+  if (spec) {
+    const specResult = ValidateMediaProjectSpec(spec, { SkipSizeCapCheck: true });
+    specExcessBytes = Math.max(0, specResult.SerializedByteLength - MEDIA_PROJECT_MAX_SERIALIZED_BYTES);
+    for (const issue of specResult.Errors) {
+      if (issue.Code !== 'PAYLOAD_TOO_LARGE' && issue.Code !== 'DURATION_EXCEEDS_CAP') {
+        otherSpecErrors.add(`${issue.Code}:${issue.Path}:${issue.Message}`);
+      }
+    }
+  }
+
+  return {
+    StateExcessBytes: Math.max(0, stateBytes - MEDIA_YJS_MAX_BYTES),
+    SpecExcessBytes: specExcessBytes,
+    AudioDurationExcessTicks: computeAudioDurationExcessTicks(spec),
+    RawErrors: rawErrors,
+    OtherSpecErrors: otherSpecErrors,
+    HasDisallowedRootMaps: hasDisallowedRootMaps,
+    HasReconstructedSpec: spec !== null,
+  };
+}
+
+function isSubsetOf(candidate: ReadonlySet<string>, baseline: ReadonlySet<string>): boolean {
+  for (const item of candidate) {
+    if (!baseline.has(item)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Evaluates whether transitioning a Media collaboration room from an already-invalid `beforeDoc`
+ * (e.g. after a concurrent multi-instance relay merge exceeded `MaxDurationSeconds` or `512 KiB`)
+ * to `afterDoc` strictly reduces at least one active violation without introducing any new
+ * structural, cap, or prohibited-content errors.
+ */
+export function EvaluateMediaYDocRecovery(beforeDoc: Y.Doc, afterDoc: Y.Doc): MediaYDocRecoveryEvaluation {
+  const before = measureMediaYDocViolations(beforeDoc);
+  const after = measureMediaYDocViolations(afterDoc);
+
+  if (after.HasDisallowedRootMaps) {
+    return { IsRecovery: false, Reason: 'Recovery edit cannot introduce legacy text or non-Media maps.' };
+  }
+  if (before.HasReconstructedSpec && !after.HasReconstructedSpec) {
+    return { IsRecovery: false, Reason: 'Recovery edit cannot corrupt MediaProjectSpec structure.' };
+  }
+  if (!isSubsetOf(after.RawErrors, before.RawErrors) || !isSubsetOf(after.OtherSpecErrors, before.OtherSpecErrors)) {
+    return { IsRecovery: false, Reason: 'Recovery edit cannot introduce new validation or prohibited-content errors.' };
+  }
+  if (
+    after.StateExcessBytes > before.StateExcessBytes ||
+    after.SpecExcessBytes > before.SpecExcessBytes ||
+    after.AudioDurationExcessTicks > before.AudioDurationExcessTicks
+  ) {
+    return { IsRecovery: false, Reason: 'Recovery edit must not worsen size or duration violations.' };
+  }
+
+  const reducedViolation =
+    after.StateExcessBytes < before.StateExcessBytes ||
+    after.SpecExcessBytes < before.SpecExcessBytes ||
+    after.AudioDurationExcessTicks < before.AudioDurationExcessTicks ||
+    after.RawErrors.size < before.RawErrors.size ||
+    after.OtherSpecErrors.size < before.OtherSpecErrors.size;
+
+  return reducedViolation
+    ? { IsRecovery: true }
+    : { IsRecovery: false, Reason: 'Edit does not reduce the active Media validation violation.' };
 }
 
 /** Surgically upserts one beat into `beatsById` without touching sibling beats. */

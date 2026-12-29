@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
+import * as decoding from 'lib0/decoding';
+import WebSocket from 'ws';
+import * as mjCore from '@memberjunction/core';
 import { UserInfo, type IMetadataProvider, type IRunViewProvider, type RunViewParams } from '@memberjunction/core';
 import { ArtifactMetadataEngine, ArtifactPermissionEngine } from '@memberjunction/core-entities';
 import {
@@ -22,7 +25,13 @@ import {
   type VideoMediaProjectSpec,
 } from '@memberjunction/artifacts-core';
 import { BytesToBase64 } from '@memberjunction/global';
-import { ArtifactCollaborationServer, type CollaborationRoom } from '../collaboration/ArtifactCollaborationServer.js';
+import {
+  ArtifactCollaborationServer,
+  YJS_MESSAGE_CONTROL,
+  type CollaborationControlFrame,
+  type CollaborationRoom,
+} from '../collaboration/ArtifactCollaborationServer.js';
+import { InMemoryYjsRelayBus, InMemoryYjsRoomRelay } from '../collaboration/YjsRoomRelay.js';
 
 vi.mock('../config.js', () => ({ configInfo: { apiBasePath: '/', cors: { allowedOrigins: ['*'] } } }));
 vi.mock('../context.js', () => ({ getUserPayload: vi.fn(async () => null) }));
@@ -702,9 +711,12 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
     const v2Draft = buildAudioBase();
     v2Draft.Audio.NarrationLinesById['line-1'] = 'Welcome';
 
+    class MediaRestoreNodeA extends MediaRoomServer {}
+    class MediaRestoreNodeB extends MediaRoomServer {}
+
     // Case 1: Identical prior state ('Welcome') on two nodes restoring v1 ('Welcome to the ICF briefing')
-    const nodeA = new MediaRoomServer();
-    const nodeB = new MediaRoomServer();
+    const nodeA = new MediaRestoreNodeA();
+    const nodeB = new MediaRestoreNodeB();
     try {
       const dbA = createRoomStorage('Audio Production', JSON.stringify(v2Draft));
       const dbB = createRoomStorage('Audio Production', JSON.stringify(v2Draft));
@@ -824,5 +836,273 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
     Y.applyUpdate(room.Doc, initUpdate, 'human');
     expect(ValidateMediaYDocState(room.Doc).Valid).toBe(true);
     expect(ReadMediaProjectFromYDoc(room.Doc)).toEqual(initialSpec);
+  });
+
+  it('validates merged Media state across two relayed instances, logs + notifies clients on concurrent cap overflow, and allows violation-reducing recovery edits (F-5)', async () => {
+    const base = buildAudioBase();
+    base.Audio.BeatsById = {
+      'beat-1': { BeatID: 'beat-1', OrderKey: GenerateOrderKeySequence(1)[0], Label: 'Base 100s', DurationTicks: 100_000 },
+    };
+    base.Audio.NarrationLinesById = {};
+    base.Audio.LineMetaById = {};
+    const baseJson = JSON.stringify(base);
+
+    class MediaDurationRelayNodeA extends MediaRoomServer {}
+    class MediaDurationRelayNodeB extends MediaRoomServer {}
+
+    const bus = new InMemoryYjsRelayBus();
+    const origPublish = bus.Publish.bind(bus);
+    let holdRelay = false;
+    const heldMessages: Parameters<typeof origPublish>[0][] = [];
+    bus.Publish = async (msg) => {
+      if (holdRelay) {
+        heldMessages.push(msg);
+        return 0;
+      }
+      return await origPublish(msg);
+    };
+    const flushHeldRelay = async () => {
+      holdRelay = false;
+      const queued = heldMessages.splice(0, heldMessages.length);
+      for (const msg of queued) {
+        await origPublish(msg);
+      }
+    };
+
+    const relayA = new InMemoryYjsRoomRelay(bus, 'media-node-a');
+    const relayB = new InMemoryYjsRoomRelay(bus, 'media-node-b');
+    const nodeA = new MediaDurationRelayNodeA();
+    const nodeB = new MediaDurationRelayNodeB();
+    nodeA.SetRoomRelay(relayA);
+    nodeB.SetRoomRelay(relayB);
+
+    const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => {});
+
+    const attachControlCollector = (room: CollaborationRoom): CollaborationControlFrame[] => {
+      const frames: CollaborationControlFrame[] = [];
+      const fakeSocket = {
+        readyState: WebSocket.OPEN,
+        send(data: Uint8Array) {
+          const dec = decoding.createDecoder(data);
+          if (decoding.readVarUint(dec) === YJS_MESSAGE_CONTROL) {
+            frames.push(JSON.parse(decoding.readVarString(dec)) as CollaborationControlFrame);
+          }
+        },
+      } as unknown as WebSocket;
+      room.Connections.add({
+        Socket: fakeSocket,
+        User: CLAIRE,
+        CanEdit: true,
+        IsOwner: true,
+        ControlledClientIDs: new Set<number>(),
+      } as unknown as CollaborationRoom['Connections'] extends Set<infer C> ? C : never);
+      return frames;
+    };
+
+    try {
+      const dbA = createRoomStorage('Audio Production', baseJson);
+      const dbB = createRoomStorage('Audio Production', baseJson);
+      nodeA.SetMetadataProviderOverride(dbA.provider);
+      nodeB.SetMetadataProviderOverride(dbB.provider);
+
+      const roomA = (await nodeA.GetOrCreateRoom(ARTIFACT_ID, CLAIRE))!;
+      const roomB = (await nodeB.GetOrCreateRoom(ARTIFACT_ID, CLAIRE))!;
+      expect(roomA).not.toBe(roomB);
+      const controlsA = attachControlCollector(roomA);
+      const controlsB = attachControlCollector(roomB);
+
+      // Concurrent individually valid edits on two servers while relay messages are in flight (each 100s + 500s = 600s <= 900s)
+      const beatAKey = GenerateOrderKeyBetween(base.Audio.BeatsById['beat-1'].OrderKey, null, { ClientToken: 'node-a' });
+      const beatBKey = GenerateOrderKeyBetween(base.Audio.BeatsById['beat-1'].OrderKey, null, { ClientToken: 'node-b' });
+      const updateA = buildClientDelta(roomA, (doc) => {
+        UpsertMediaBeatInYDoc(doc, { BeatID: 'beat-a', OrderKey: beatAKey, Label: 'Node A 500s', DurationTicks: 500_000 });
+      });
+      const updateB = buildClientDelta(roomB, (doc) => {
+        UpsertMediaBeatInYDoc(doc, { BeatID: 'beat-b', OrderKey: beatBKey, Label: 'Node B 500s', DurationTicks: 500_000 });
+      });
+
+      expect(nodeA.CheckIncomingUpdate(roomA, CLAIRE, updateA).Allowed).toBe(true);
+      expect(nodeB.CheckIncomingUpdate(roomB, CLAIRE, updateB).Allowed).toBe(true);
+
+      holdRelay = true;
+      Y.applyUpdate(roomA.Doc, updateA, 'human');
+      Y.applyUpdate(roomB.Doc, updateB, 'human');
+      await flushHeldRelay();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      // Merged state on BOTH servers is 1100s > 900s -> invalid, logged, and clients notified
+      expect(ValidateMediaYDocState(roomA.Doc).Valid).toBe(false);
+      expect(ValidateMediaYDocState(roomB.Doc).Valid).toBe(false);
+      expect(controlsA.some((f) => f.action === 'merge-conflict' && f.message?.includes('900'))).toBe(true);
+      expect(controlsB.some((f) => f.action === 'merge-conflict' && f.message?.includes('900'))).toBe(true);
+      expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Merged Media state failed validation'));
+
+      // Flush and compaction log and fail closed while over cap
+      logErrorSpy.mockClear();
+      expect(await nodeA.FlushWorkingState(ARTIFACT_ID, CLAIRE)).toBe(false);
+      expect(await nodeA.CompactRoomToArtifactVersion(ARTIFACT_ID, CLAIRE)).toEqual({ Saved: false });
+      expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining('FlushWorkingState skipped'));
+      expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining('CompactRoomToArtifactVersion skipped'));
+
+      // Non-reducing edit (rename) and worsening edit (adding 50s beat) are REJECTED while invalid
+      const nonReducingUpdate = buildClientDelta(roomA, (doc) => {
+        UpsertMediaBeatInYDoc(doc, { BeatID: 'beat-a', OrderKey: beatAKey, Label: 'Renamed Only', DurationTicks: 500_000 });
+      });
+      expect(nodeA.CheckIncomingUpdate(roomA, CLAIRE, nonReducingUpdate).Allowed).toBe(false);
+
+      const worseningUpdate = buildClientDelta(roomA, (doc) => {
+        UpsertMediaBeatInYDoc(doc, {
+          BeatID: 'beat-c',
+          OrderKey: GenerateOrderKeyBetween(beatBKey, null, { ClientToken: 'c' }),
+          Label: 'Extra 50s',
+          DurationTicks: 50_000,
+        });
+      });
+      expect(nodeA.CheckIncomingUpdate(roomA, CLAIRE, worseningUpdate).Allowed).toBe(false);
+
+      // Step 1 recovery: shortening beat-a (500s -> 350s; total 1100s -> 950s, still > 900s) is ALLOWED
+      const partialRecovery = buildClientDelta(roomA, (doc) => {
+        UpsertMediaBeatInYDoc(doc, { BeatID: 'beat-a', OrderKey: beatAKey, Label: 'Node A 350s', DurationTicks: 350_000 });
+      });
+      expect(nodeA.CheckIncomingUpdate(roomA, CLAIRE, partialRecovery).Allowed).toBe(true);
+      Y.applyUpdate(roomA.Doc, partialRecovery, 'human');
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      // Step 2 recovery: shortening beat-b (500s -> 400s; total 950s -> 850s <= 900s) restores valid room state on BOTH nodes
+      const finalRecovery = buildClientDelta(roomB, (doc) => {
+        UpsertMediaBeatInYDoc(doc, { BeatID: 'beat-b', OrderKey: beatBKey, Label: 'Node B 400s', DurationTicks: 400_000 });
+      });
+      expect(nodeB.CheckIncomingUpdate(roomB, CLAIRE, finalRecovery).Allowed).toBe(true);
+      Y.applyUpdate(roomB.Doc, finalRecovery, 'human');
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      expect(ValidateMediaYDocState(roomA.Doc).Valid).toBe(true);
+      expect(ValidateMediaYDocState(roomB.Doc).Valid).toBe(true);
+      expect(ReadMediaProjectFromYDoc(roomA.Doc)).toEqual(ReadMediaProjectFromYDoc(roomB.Doc));
+
+      // Persistence now succeeds again on recovered room
+      expect(await nodeA.FlushWorkingState(ARTIFACT_ID, CLAIRE)).toBe(true);
+      const compactRes = await nodeA.CompactRoomToArtifactVersion(ARTIFACT_ID, CLAIRE);
+      expect(compactRes.Saved).toBe(true);
+    } finally {
+      await nodeA.Shutdown();
+      await nodeB.Shutdown();
+    }
+  });
+
+  it('logs, notifies clients, and permits staged byte-trim recovery when relayed concurrent edits exceed the 512 KiB Media cap (F-5)', async () => {
+    const base = buildAudioBase();
+    const baseJson = JSON.stringify(base);
+
+    class MediaSizeRelayNodeA extends MediaRoomServer {}
+    class MediaSizeRelayNodeB extends MediaRoomServer {}
+
+    const bus = new InMemoryYjsRelayBus();
+    const origPublish = bus.Publish.bind(bus);
+    let holdRelay = false;
+    const heldMessages: Parameters<typeof origPublish>[0][] = [];
+    bus.Publish = async (msg) => {
+      if (holdRelay) {
+        heldMessages.push(msg);
+        return 0;
+      }
+      return await origPublish(msg);
+    };
+    const flushHeldRelay = async () => {
+      holdRelay = false;
+      const queued = heldMessages.splice(0, heldMessages.length);
+      for (const msg of queued) {
+        await origPublish(msg);
+      }
+    };
+
+    const relayA = new InMemoryYjsRoomRelay(bus, 'size-node-a');
+    const relayB = new InMemoryYjsRoomRelay(bus, 'size-node-b');
+    const nodeA = new MediaSizeRelayNodeA();
+    const nodeB = new MediaSizeRelayNodeB();
+    nodeA.SetRoomRelay(relayA);
+    nodeB.SetRoomRelay(relayB);
+
+    const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => {});
+    const controlsA: CollaborationControlFrame[] = [];
+
+    try {
+      const dbA = createRoomStorage('Audio Production', baseJson);
+      const dbB = createRoomStorage('Audio Production', baseJson);
+      nodeA.SetMetadataProviderOverride(dbA.provider);
+      nodeB.SetMetadataProviderOverride(dbB.provider);
+
+      const roomA = (await nodeA.GetOrCreateRoom(ARTIFACT_ID, CLAIRE))!;
+      const roomB = (await nodeB.GetOrCreateRoom(ARTIFACT_ID, CLAIRE))!;
+      expect(roomA).not.toBe(roomB);
+      roomA.Connections.add({
+        Socket: {
+          readyState: WebSocket.OPEN,
+          send(data: Uint8Array) {
+            const dec = decoding.createDecoder(data);
+            if (decoding.readVarUint(dec) === YJS_MESSAGE_CONTROL) {
+              controlsA.push(JSON.parse(decoding.readVarString(dec)) as CollaborationControlFrame);
+            }
+          },
+        } as unknown as WebSocket,
+        User: CLAIRE,
+        CanEdit: true,
+        IsOwner: true,
+        ControlledClientIDs: new Set<number>(),
+      } as unknown as CollaborationRoom['Connections'] extends Set<infer C> ? C : never);
+
+      // Two individually valid ~300 KiB prose edits (non-base64 due to spaces) on separate servers
+      const chunk300k = 'ICF policy note '.repeat(19_000); // ~304 KB
+      const updateA = buildClientDelta(roomA, (doc) => {
+        UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', chunk300k, 'local');
+      });
+      const updateB = buildClientDelta(roomB, (doc) => {
+        UpdateMediaNarrationLineTextInYDoc(doc, 'line-2', chunk300k, 'local');
+      });
+
+      expect(nodeA.CheckIncomingUpdate(roomA, CLAIRE, updateA).Allowed).toBe(true);
+      expect(nodeB.CheckIncomingUpdate(roomB, CLAIRE, updateB).Allowed).toBe(true);
+
+      holdRelay = true;
+      Y.applyUpdate(roomA.Doc, updateA, 'human');
+      Y.applyUpdate(roomB.Doc, updateB, 'human');
+      await flushHeldRelay();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      expect(ValidateMediaYDocState(roomA.Doc).Valid).toBe(false);
+      expect(ValidateMediaYDocState(roomA.Doc).StateByteLength).toBeGreaterThan(MEDIA_YJS_MAX_BYTES);
+      expect(controlsA.some((f) => f.action === 'merge-conflict' && f.message?.includes('512 KiB'))).toBe(true);
+      expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining('512 KiB'));
+
+      // Smuggling base64 while trimming bytes is REJECTED
+      const smuggleWhileTrimming = buildClientDelta(roomA, (doc) => {
+        UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', 'data:image/png;base64,iVBORw0KGgo=', 'local');
+      });
+      expect(nodeA.CheckIncomingUpdate(roomA, CLAIRE, smuggleWhileTrimming).Allowed).toBe(false);
+
+      // Step 1 partial trim (~608 KB -> ~550 KB, still > 512 KiB) is ALLOWED
+      const partialTrim = buildClientDelta(roomA, (doc) => {
+        UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', 'ICF policy note '.repeat(15_000), 'local');
+      });
+      expect(nodeA.CheckIncomingUpdate(roomA, CLAIRE, partialTrim).Allowed).toBe(true);
+      Y.applyUpdate(roomA.Doc, partialTrim, 'human');
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(ValidateMediaYDocState(roomA.Doc).Valid).toBe(false);
+
+      // Step 2 final trim brings room cleanly under 512 KiB on both nodes
+      const finalTrim = buildClientDelta(roomB, (doc) => {
+        UpdateMediaNarrationLineTextInYDoc(doc, 'line-2', 'Trimmed concise ICF briefing summary.', 'local');
+      });
+      expect(nodeB.CheckIncomingUpdate(roomB, CLAIRE, finalTrim).Allowed).toBe(true);
+      Y.applyUpdate(roomB.Doc, finalTrim, 'human');
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      expect(ValidateMediaYDocState(roomA.Doc).Valid).toBe(true);
+      expect(ValidateMediaYDocState(roomB.Doc).Valid).toBe(true);
+      expect(await nodeA.FlushWorkingState(ARTIFACT_ID, CLAIRE)).toBe(true);
+    } finally {
+      await nodeA.Shutdown();
+      await nodeB.Shutdown();
+    }
   });
 });

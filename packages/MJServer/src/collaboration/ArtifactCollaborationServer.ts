@@ -69,6 +69,7 @@ import {
 import {
     AreMediaProjectContentsEqual,
     ClearMediaProjectFromYDoc,
+    EvaluateMediaYDocRecovery,
     HasStructuredMediaProject,
     IsMediaArtifactTypeName,
     MEDIA_YJS_MAX_BYTES,
@@ -1883,7 +1884,17 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
 
             try {
                 if (room.IsWorkflow && !validWorkflowState(room, room.Doc, readWorkflow(room.Doc) ?? '')) return false;
-                if (room.IsMedia && !validMediaState(room, room.Doc, readMedia(room.Doc) ?? '').Valid) return false;
+                if (room.IsMedia) {
+                    const mediaCheck = validMediaState(room, room.Doc, readMedia(room.Doc) ?? '');
+                    if (!mediaCheck.Valid) {
+                        LogError(
+                            `ArtifactCollaborationServer.FlushWorkingState skipped for '${artifactId}': ${
+                                mediaCheck.Reason ?? 'invalid Media state'
+                            }`
+                        );
+                        return false;
+                    }
+                }
                 // Capture generation and encode Y.Doc state inside the serialized queue task so we always persist the latest state
                 const capturedEditGeneration = room.EditGeneration ?? 0;
                 let stateBytes = Y.encodeStateAsUpdate(room.Doc);
@@ -2196,7 +2207,15 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             if (slidesPresent) {
                 currentContent = this.extractRoomSerializedContent(room.Doc);
                 if (!validWorkflowState(room, room.Doc, currentContent)) return { Saved: false };
-                if (!validMediaState(room, room.Doc, currentContent).Valid) return { Saved: false };
+                const mediaCheck = validMediaState(room, room.Doc, currentContent);
+                if (!mediaCheck.Valid) {
+                    LogError(
+                        `ArtifactCollaborationServer.CompactRoomToArtifactVersion skipped for '${artifactId}': ${
+                            mediaCheck.Reason ?? 'invalid Media state'
+                        }`
+                    );
+                    return { Saved: false };
+                }
                 const mirror = room.Doc.getText('content');
                 const previous = mirror.toString();
                 if (previous !== currentContent) {
@@ -2218,7 +2237,15 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 roomSuggestions = this.readSuggestionsFromDoc(room.Doc);
                 currentContent = await this.extractRoomSerializedContentIsolated(room.Doc);
                 if (!validWorkflowState(room, room.Doc, currentContent)) return { Saved: false };
-                if (!validMediaState(room, room.Doc, currentContent).Valid) return { Saved: false };
+                const mediaCheck = validMediaState(room, room.Doc, currentContent);
+                if (!mediaCheck.Valid) {
+                    LogError(
+                        `ArtifactCollaborationServer.CompactRoomToArtifactVersion skipped for '${artifactId}': ${
+                            mediaCheck.Reason ?? 'invalid Media state'
+                        }`
+                    );
+                    return { Saved: false };
+                }
             }
             const latestSuggestions = latest
                 ? this.readSuggestionsFromVersionConfiguration(latest.Configuration)
@@ -7763,7 +7790,19 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 AllowClientUpgrade: room.IsMediaArtifactType === true && !room.IsMedia
             });
             if (!mediaValidation.Valid) {
-                return { Allowed: false, Reason: mediaValidation.Reason ?? 'Write rejected: invalid Media state.' };
+                const currentMediaCheck =
+                    room.IsMedia === true
+                        ? validMediaState(room, room.Doc, currentContent, {
+                              AllowUnchangedEmpty: isDocEmptyForMedia(room.Doc)
+                          })
+                        : { Valid: true };
+                const allowRecovery =
+                    room.IsMedia === true &&
+                    !currentMediaCheck.Valid &&
+                    EvaluateMediaYDocRecovery(room.Doc, probeDoc).IsRecovery;
+                if (!allowRecovery) {
+                    return { Allowed: false, Reason: mediaValidation.Reason ?? 'Write rejected: invalid Media state.' };
+                }
             }
             const lockResult = this.validateContentMutationAgainstLocks(
                 currentContent,
@@ -8254,6 +8293,29 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         }
     }
 
+    private validateMediaRoomAfterRelayApply(room: CollaborationRoom, messageType: string): void {
+        if (!room.IsMedia && !room.IsMediaArtifactType && !HasStructuredMediaProject(room.Doc)) {
+            return;
+        }
+        const check = validMediaState(room, room.Doc, readMedia(room.Doc) ?? '', {
+            AllowUnchangedEmpty: isDocEmptyForMedia(room.Doc),
+            AllowClientUpgrade: room.IsMediaArtifactType === true && !room.IsMedia
+        });
+        if (check.UpgradedToMedia === true) {
+            room.IsMedia = true;
+        }
+        if (!check.Valid) {
+            const detail = check.Reason?.replace(/^Write rejected:\s*/i, '') ?? 'invalid Media state.';
+            const message = `Merged Media state failed validation after relay ${messageType}: ${detail}`;
+            LogError(`ArtifactCollaborationServer.onRelayMessage for '${room.ArtifactID}': ${message}`);
+            this.broadcastControlFrame(room, {
+                action: 'merge-conflict',
+                roomEpoch: room.RoomEpoch,
+                message
+            });
+        }
+    }
+
     private async onRelayMessage(room: CollaborationRoom, msg: YjsRelayMessage): Promise<void> {
         if (msg.MessageType === 'sync-update' && msg.PayloadBase64) {
             const updateBytes = Base64ToBytes(msg.PayloadBase64);
@@ -8261,6 +8323,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 Y.applyUpdate(room.Doc, updateBytes, 'relay');
                 this.dedupeOrderArraysAfterRelay(room.Doc);
                 room.HasActiveLocks = this.computeContentHasActiveLocks(this.extractRoomSerializedContent(room.Doc));
+                this.validateMediaRoomAfterRelayApply(room, msg.MessageType);
             }
         } else if (msg.MessageType === 'room-rollback' && msg.PayloadBase64) {
             try {
@@ -8307,6 +8370,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     Y.applyUpdate(room.Doc, parsedSync.updateBytes, 'collab-relay');
                     this.dedupeOrderArraysAfterRelay(room.Doc);
                     room.HasActiveLocks = this.computeContentHasActiveLocks(this.extractRoomSerializedContent(room.Doc));
+                    this.validateMediaRoomAfterRelayApply(room, msg.MessageType);
                     this.resolvePendingSyncWaiters(room.ArtifactID, true);
                 } catch (err) {
                     LogError(
@@ -8346,6 +8410,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         room.HasActiveLocks = this.computeContentHasActiveLocks(
                             this.extractRoomSerializedContent(room.Doc)
                         );
+                        this.validateMediaRoomAfterRelayApply(room, msg.MessageType);
                         crdtSynced = true;
                     } catch (err) {
                         LogError(

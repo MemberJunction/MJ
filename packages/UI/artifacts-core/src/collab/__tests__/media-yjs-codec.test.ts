@@ -6,6 +6,7 @@ import {
   CreateAudioMediaProjectSpec,
   CreateImageMediaProjectSpec,
   DeriveActiveBlockIdFromAgentLocation,
+  EvaluateMediaYDocRecovery,
   GenerateOrderKeyBetween,
   GenerateOrderKeySequence,
   HasYDocStructuredContent,
@@ -460,5 +461,99 @@ describe('media-yjs-codec (Pure L0 Yjs CRDT)', () => {
 
     doc.destroy();
     resetDoc.destroy();
+  });
+
+  it('validates near-512 KiB adversarial HTML-like Y.Docs in linear time and returns early over 512 KiB (F-1)', () => {
+    const adversarialCases = [
+      '<svg '.repeat(90_000),
+      '<svg>'.repeat(90_000),
+      `<svg a=${'x'.repeat(450_000)}`,
+    ];
+
+    for (const payload of adversarialCases) {
+      const doc = new Y.Doc();
+      try {
+        const spec = makeAudioFixture();
+        spec.Audio.NarrationLinesById['line-1'] = payload;
+        expect(WriteMediaProjectToYDoc(doc, spec)).toBe(true);
+
+        const startMs = performance.now();
+        const check = ValidateMediaYDocState(doc);
+        const elapsedMs = performance.now() - startMs;
+
+        expect(check.Valid).toBe(true);
+        expect(check.StateByteLength).toBeLessThanOrEqual(MEDIA_YJS_MAX_BYTES);
+        expect(elapsedMs).toBeLessThan(500);
+      } finally {
+        doc.destroy();
+      }
+    }
+
+    // Over-512 KiB Y.Doc returns early with ONLY the byte-cap error before scanning map entries
+    const overDoc = new Y.Doc();
+    try {
+      expect(WriteMediaProjectToYDoc(overDoc, makeAudioFixture())).toBe(true);
+      const yLine = overDoc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!;
+      yLine.insert(0, `<script>evil()</script>${'<svg '.repeat(110_000)}`);
+
+      const startMs = performance.now();
+      const check = ValidateMediaYDocState(overDoc);
+      const elapsedMs = performance.now() - startMs;
+
+      expect(check.Valid).toBe(false);
+      expect(check.StateByteLength).toBeGreaterThan(MEDIA_YJS_MAX_BYTES);
+      expect(check.Errors).toHaveLength(1);
+      expect(check.Errors[0]).toContain('512 KiB');
+      expect(elapsedMs).toBeLessThan(500);
+    } finally {
+      overDoc.destroy();
+    }
+  });
+
+  it('evaluates violation-reducing recovery updates while blocking worsening or prohibited edits (F-5)', () => {
+    const base = makeAudioFixture();
+    base.Audio.BeatsById = {
+      'beat-1': { BeatID: 'beat-1', OrderKey: GenerateOrderKeySequence(1)[0], Label: 'Base 100s', DurationTicks: 100_000 },
+    };
+    base.Audio.NarrationLinesById = {};
+    base.Audio.LineMetaById = {};
+
+    const overDoc = new Y.Doc();
+    try {
+      expect(WriteMediaProjectToYDoc(overDoc, base)).toBe(true);
+      const kA = GenerateOrderKeyBetween(base.Audio.BeatsById['beat-1'].OrderKey, null, { ClientToken: 'a' });
+      const kB = GenerateOrderKeyBetween(kA, null, { ClientToken: 'b' });
+      UpsertMediaBeatInYDoc(overDoc, { BeatID: 'beat-a', OrderKey: kA, Label: 'A', DurationTicks: 500_000 });
+      UpsertMediaBeatInYDoc(overDoc, { BeatID: 'beat-b', OrderKey: kB, Label: 'B', DurationTicks: 500_000 });
+      expect(ValidateMediaYDocState(overDoc).Valid).toBe(false);
+
+      // Partial duration reduction (1100s -> 950s) is a valid recovery step
+      const partialDoc = new Y.Doc();
+      Y.applyUpdate(partialDoc, Y.encodeStateAsUpdate(overDoc));
+      UpsertMediaBeatInYDoc(partialDoc, { BeatID: 'beat-a', OrderKey: kA, Label: 'A trimmed', DurationTicks: 350_000 });
+      expect(EvaluateMediaYDocRecovery(overDoc, partialDoc).IsRecovery).toBe(true);
+      partialDoc.destroy();
+
+      // Unrelated label change with no duration reduction is rejected
+      const noOpDoc = new Y.Doc();
+      Y.applyUpdate(noOpDoc, Y.encodeStateAsUpdate(overDoc));
+      UpsertMediaBeatInYDoc(noOpDoc, { BeatID: 'beat-a', OrderKey: kA, Label: 'Renamed', DurationTicks: 500_000 });
+      expect(EvaluateMediaYDocRecovery(overDoc, noOpDoc).IsRecovery).toBe(false);
+      noOpDoc.destroy();
+
+      // Smuggling base64 while reducing duration is rejected
+      const smuggleDoc = new Y.Doc();
+      Y.applyUpdate(smuggleDoc, Y.encodeStateAsUpdate(overDoc));
+      UpsertMediaBeatInYDoc(smuggleDoc, {
+        BeatID: 'beat-a',
+        OrderKey: kA,
+        Label: 'data:image/png;base64,iVBORw0KGgo=',
+        DurationTicks: 200_000,
+      });
+      expect(EvaluateMediaYDocRecovery(overDoc, smuggleDoc).IsRecovery).toBe(false);
+      smuggleDoc.destroy();
+    } finally {
+      overDoc.destroy();
+    }
   });
 });

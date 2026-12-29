@@ -857,4 +857,48 @@ describe('Timecode-Anchored (TimelineRange) & Region-Pinned (ImageRegion) Commen
       ).Valid,
     ).toBe(false);
   });
+
+  it('scans near-512 KiB adversarial unclosed HTML/SVG payloads in linear time and returns early over 512 KiB (F-1)', () => {
+    const adversarialPayloads = [
+      '<svg '.repeat(90_000),
+      '<svg>'.repeat(90_000),
+      `<svg a=${'x'.repeat(450_000)}`,
+      `${'<svg '.repeat(80_000)}>`,
+    ];
+
+    for (const payload of adversarialPayloads) {
+      const spec = createIcfAudioBriefingSpec();
+      spec.Audio.NarrationLinesById['line-1'] = payload;
+      const startMs = performance.now();
+      const result = ValidateMediaProjectSpec(spec);
+      const elapsedMs = performance.now() - startMs;
+
+      expect(result.Valid).toBe(true);
+      expect(result.SerializedByteLength).toBeLessThanOrEqual(MEDIA_PROJECT_MAX_SERIALIZED_BYTES);
+      expect(elapsedMs).toBeLessThan(500);
+    }
+
+    // Actual raw HTML/SVG markup is still rejected accurately in linear time
+    const pairedAtEnd = createIcfAudioBriefingSpec();
+    pairedAtEnd.Audio.NarrationLinesById['line-1'] = `${'<svg>'.repeat(40_000)}</svg>`;
+    const pairedStart = performance.now();
+    const pairedRes = ValidateMediaProjectSpec(pairedAtEnd);
+    expect(pairedRes.Valid).toBe(false);
+    expect(pairedRes.Errors.some((e) => e.Code === 'PROHIBITED_RAW_HTML')).toBe(true);
+    expect(performance.now() - pairedStart).toBeLessThan(500);
+
+    const slashAttr = createIcfAudioBriefingSpec();
+    slashAttr.Audio.NarrationLinesById['line-1'] = '<svg/onload=alert(1)>';
+    expect(ValidateMediaProjectSpec(slashAttr).Errors.some((e) => e.Code === 'PROHIBITED_RAW_HTML')).toBe(true);
+
+    // Over-cap (> 512 KiB) returns early with PAYLOAD_TOO_LARGE before running content scans
+    const overCapWithHtml = createIcfAudioBriefingSpec();
+    overCapWithHtml.Audio.NarrationLinesById['line-1'] = `<script>alert(1)</script>${'<svg '.repeat(110_000)}`;
+    const overStart = performance.now();
+    const overRes = ValidateMediaProjectSpec(overCapWithHtml);
+    expect(overRes.Valid).toBe(false);
+    expect(overRes.SerializedByteLength).toBeGreaterThan(MEDIA_PROJECT_MAX_SERIALIZED_BYTES);
+    expect(overRes.Errors.map((e) => e.Code)).toEqual(['PAYLOAD_TOO_LARGE']);
+    expect(performance.now() - overStart).toBeLessThan(500);
+  });
 });

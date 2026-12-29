@@ -107,16 +107,32 @@ const VALID_AUDIO_TRACK_KINDS: ReadonlySet<string> = new Set([
 const BASE64_MEDIA_URI_PATTERN = /data:(?:image|video|audio)\//i;
 const GENERIC_BASE64_DATA_URI_PATTERN = /data:[^,\s]{0,128};base64,/i;
 const MIN_RAW_BASE64_STANDALONE_LENGTH = 256; // 256+ unbroken base64 chars (~192+ binary bytes) catches raw binary blobs while ignoring hashes/UUIDs
+const MIN_RAW_BASE64_EMBEDDED_LENGTH = 512; // 512+ unbroken base64 chars embedded in prose/JSON catches smuggled raw binary payloads
 const STANDALONE_BASE64_PATTERN = /^[A-Za-z0-9+/_-]+={0,2}$/;
-const EMBEDDED_BASE64_PATTERN = /(?:^|[\s,:;'"({[])([A-Za-z0-9+/_-]{512,}={0,2})(?:$|[\s,;'"})\]]|$)/;
-const RAW_HTML_DOCTYPE_PATTERN = /<!doctype\s+html\b/i;
-const RAW_HTML_PAIRED_TAG_PATTERN =
-  /<(html|head|body|script|style|iframe|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/i;
-const RAW_HTML_ATTRIBUTED_TAG_PATTERN =
-  /<(?:html|head|body|script|style|iframe|svg)\s+[a-z][a-z0-9:-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)[^>]*>/i;
-const RAW_HTML_NESTED_ROOT_PATTERN =
-  /<(?:html|head|body)\b[^>]*>\s*<(?:head|body|meta|title|link|style|script|div|section|main|svg)\b/i;
-const RAW_HTML_SELF_CLOSING_EXEC_PATTERN = /<(?:script|iframe)\b[^>]*\/\s*>/i;
+const RAW_HTML_DOC_TAGS: ReadonlySet<string> = new Set([
+  'html',
+  'head',
+  'body',
+  'script',
+  'style',
+  'iframe',
+  'svg',
+]);
+const RAW_HTML_ROOT_TAGS: ReadonlySet<string> = new Set(['html', 'head', 'body']);
+const RAW_HTML_SELF_CLOSING_EXEC_TAGS: ReadonlySet<string> = new Set(['script', 'iframe']);
+const RAW_HTML_NESTED_CHILD_TAGS: ReadonlySet<string> = new Set([
+  'head',
+  'body',
+  'meta',
+  'title',
+  'link',
+  'style',
+  'script',
+  'div',
+  'section',
+  'main',
+  'svg',
+]);
 const PROHIBITED_BASE64_KEYS: ReadonlySet<string> = new Set([
   'inlinebase64',
   'database64',
@@ -218,8 +234,284 @@ export interface ProhibitedContentScanOptions {
   SkipRawBase64RunCheck?: boolean;
 }
 
+/** Options controlling how {@link ValidateMediaProjectSpec} evaluates payload limits. */
+export interface ValidateMediaProjectSpecOptions {
+  /**
+   * When `true`, skips the 512 KiB byte-cap early return and evaluates all structural and
+   * prohibited-content rules. Reserved for server-side post-merge recovery inspection.
+   */
+  SkipSizeCapCheck?: boolean;
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isAsciiLetterCode(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiDigitCode(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isAsciiWordCode(code: number): boolean {
+  return isAsciiLetterCode(code) || isAsciiDigitCode(code) || code === 95; // '_'
+}
+
+function isAsciiWhitespaceCode(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11;
+}
+
+function isAttrNameCode(code: number): boolean {
+  return isAsciiLetterCode(code) || isAsciiDigitCode(code) || code === 58 || code === 45; // ':' or '-'
+}
+
+function isBase64BodyCode(code: number): boolean {
+  return (
+    isAsciiLetterCode(code) ||
+    isAsciiDigitCode(code) ||
+    code === 43 || // '+'
+    code === 47 || // '/'
+    code === 95 || // '_'
+    code === 45 // '-'
+  );
+}
+
+function isEmbeddedBase64LeftBoundary(code: number): boolean {
+  return (
+    isAsciiWhitespaceCode(code) ||
+    code === 44 || // ','
+    code === 58 || // ':'
+    code === 59 || // ';'
+    code === 39 || // "'"
+    code === 34 || // '"'
+    code === 40 || // '('
+    code === 123 || // '{'
+    code === 91 // '['
+  );
+}
+
+function isEmbeddedBase64RightBoundary(code: number): boolean {
+  return (
+    isAsciiWhitespaceCode(code) ||
+    code === 44 || // ','
+    code === 59 || // ';'
+    code === 39 || // "'"
+    code === 34 || // '"'
+    code === 125 || // '}'
+    code === 41 || // ')'
+    code === 93 // ']'
+  );
+}
+
+/** Single-pass O(N) detector for embedded `>= 512`-char base64 runs delimited by prose/JSON boundaries. */
+function containsEmbeddedRawBase64Run(text: string): boolean {
+  const len = text.length;
+  let i = 0;
+  while (i < len) {
+    if (i > 0 && !isEmbeddedBase64LeftBoundary(text.charCodeAt(i - 1))) {
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < len && isBase64BodyCode(text.charCodeAt(i))) {
+      i++;
+    }
+    const bodyLen = i - start;
+    if (bodyLen >= MIN_RAW_BASE64_EMBEDDED_LENGTH) {
+      let padEnd = i;
+      if (padEnd < len && text.charCodeAt(padEnd) === 61) padEnd++; // '='
+      if (padEnd < len && text.charCodeAt(padEnd) === 61) padEnd++; // '=='
+      if (padEnd === len || isEmbeddedBase64RightBoundary(text.charCodeAt(padEnd))) {
+        return true;
+      }
+      i = padEnd;
+    } else if (i === start) {
+      i++;
+    }
+  }
+  return false;
+}
+
+/** Single-pass O(N) detector for `<!doctype html\b` (case-insensitive). */
+function containsHtmlDoctype(text: string): boolean {
+  const len = text.length;
+  let pos = 0;
+  while (pos < len) {
+    const lt = text.indexOf('<', pos);
+    if (lt === -1 || lt + 14 > len) {
+      return false;
+    }
+    if (text.charCodeAt(lt + 1) === 33) {
+      // '!'
+      if (text.slice(lt + 2, lt + 9).toLowerCase() === 'doctype') {
+        let j = lt + 9;
+        while (j < len && isAsciiWhitespaceCode(text.charCodeAt(j))) {
+          j++;
+        }
+        if (
+          j > lt + 9 &&
+          j + 4 <= len &&
+          text.slice(j, j + 4).toLowerCase() === 'html' &&
+          (j + 4 === len || !isAsciiWordCode(text.charCodeAt(j + 4)))
+        ) {
+          return true;
+        }
+      }
+    }
+    pos = lt + 1;
+  }
+  return false;
+}
+
+function readAsciiTagNameEnd(text: string, start: number): number {
+  const len = text.length;
+  let idx = start;
+  while (idx < len && isAsciiLetterCode(text.charCodeAt(idx))) {
+    idx++;
+  }
+  return idx;
+}
+
+function isTagNameBoundary(text: string, pos: number): boolean {
+  if (pos >= text.length) {
+    return false;
+  }
+  const code = text.charCodeAt(pos);
+  return code === 62 || code === 47 || isAsciiWhitespaceCode(code); // '>', '/', or whitespace
+}
+
+function hasNestedRootChildTag(text: string, afterGtPos: number): boolean {
+  const len = text.length;
+  let j = afterGtPos;
+  while (j < len && isAsciiWhitespaceCode(text.charCodeAt(j))) {
+    j++;
+  }
+  if (j + 2 >= len || text.charCodeAt(j) !== 60) {
+    return false;
+  }
+  const nameEnd = readAsciiTagNameEnd(text, j + 1);
+  if (nameEnd === j + 1) {
+    return false;
+  }
+  if (nameEnd < len && isAsciiWordCode(text.charCodeAt(nameEnd))) {
+    return false;
+  }
+  return RAW_HTML_NESTED_CHILD_TAGS.has(text.slice(j + 1, nameEnd).toLowerCase());
+}
+
+interface HtmlTagScanCache {
+  NextGt: number;
+  NextDQuote: number;
+  NextSQuote: number;
+}
+
+function findNextQuote(text: string, quoteCode: number, fromPos: number, cache: HtmlTagScanCache): number {
+  if (quoteCode === 34) {
+    if (cache.NextDQuote !== -1 && cache.NextDQuote < fromPos) {
+      cache.NextDQuote = text.indexOf('"', fromPos);
+    }
+    return cache.NextDQuote;
+  }
+  if (cache.NextSQuote !== -1 && cache.NextSQuote < fromPos) {
+    cache.NextSQuote = text.indexOf("'", fromPos);
+  }
+  return cache.NextSQuote;
+}
+
+interface TagBodyScanOutcome {
+  Completed: boolean;
+  HasAttribute: boolean;
+  IsSelfClosing: boolean;
+  ResumeAt: number;
+}
+
+/**
+ * Single-pass tag-body scanner over `[nameEnd, nextGt)`. Stops immediately at any unquoted `<`
+ * so the caller resumes directly at that `<` and every byte in `text` is scanned at most once.
+ */
+function scanOpeningTagBody(
+  text: string,
+  nameEnd: number,
+  nextGt: number,
+  cache: HtmlTagScanCache,
+): TagBodyScanOutcome {
+  let j = nameEnd;
+  let hasAttribute = false;
+  let isSelfClosing = false;
+
+  while (j < nextGt) {
+    while (j < nextGt && isAsciiWhitespaceCode(text.charCodeAt(j))) {
+      j++;
+    }
+    if (j >= nextGt) {
+      break;
+    }
+    const ch = text.charCodeAt(j);
+    if (ch === 60) {
+      // Unquoted '<' before '>': abort this candidate tag and let outer loop resume here
+      return { Completed: false, HasAttribute: false, IsSelfClosing: false, ResumeAt: j };
+    }
+    if (ch === 47) {
+      // '/'
+      j++;
+      while (j < nextGt && isAsciiWhitespaceCode(text.charCodeAt(j))) {
+        j++;
+      }
+      if (j === nextGt) {
+        isSelfClosing = true;
+        break;
+      }
+      continue;
+    }
+    if (isAsciiLetterCode(ch)) {
+      j++;
+      while (j < nextGt && isAttrNameCode(text.charCodeAt(j))) {
+        j++;
+      }
+      while (j < nextGt && isAsciiWhitespaceCode(text.charCodeAt(j))) {
+        j++;
+      }
+      if (j < nextGt && text.charCodeAt(j) === 61) {
+        // '='
+        j++;
+        while (j < nextGt && isAsciiWhitespaceCode(text.charCodeAt(j))) {
+          j++;
+        }
+        if (j < nextGt) {
+          const valCode = text.charCodeAt(j);
+          if (valCode === 60) {
+            return { Completed: false, HasAttribute: false, IsSelfClosing: false, ResumeAt: j };
+          }
+          if (valCode === 34 || valCode === 39) {
+            const closeQuote = findNextQuote(text, valCode, j + 1, cache);
+            if (closeQuote !== -1 && closeQuote < nextGt) {
+              hasAttribute = true;
+              j = closeQuote + 1;
+              continue;
+            }
+          }
+          const valStart = j;
+          while (j < nextGt && !isAsciiWhitespaceCode(text.charCodeAt(j)) && text.charCodeAt(j) !== 60) {
+            j++;
+          }
+          if (j > valStart) {
+            hasAttribute = true;
+          }
+        }
+      }
+      continue;
+    }
+    j++;
+  }
+
+  return {
+    Completed: true,
+    HasAttribute: hasAttribute,
+    IsSelfClosing: isSelfClosing,
+    ResumeAt: nextGt + 1,
+  };
 }
 
 /** Computes exact UTF-8 byte length of a string in both browser and Node environments. */
@@ -248,7 +540,7 @@ export function ContainsProhibitedRawBase64Blob(text: string): boolean {
   if (compact.length >= MIN_RAW_BASE64_STANDALONE_LENGTH && STANDALONE_BASE64_PATTERN.test(compact)) {
     return true;
   }
-  return EMBEDDED_BASE64_PATTERN.test(text);
+  return text.length >= MIN_RAW_BASE64_EMBEDDED_LENGTH && containsEmbeddedRawBase64Run(text);
 }
 
 /**
@@ -256,15 +548,93 @@ export function ContainsProhibitedRawBase64Blob(text: string): boolean {
  * a paired `<script>...</script>` / `<svg>...</svg>` / `<style>...</style>` / `<html>...</html>`
  * element, an attributed document/embed tag, or nested structural document tags), while permitting
  * ordinary prose mentioning a bare tag token like `"The <svg> chart overflows"`.
+ *
+ * Implemented as a strictly linear single-pass `indexOf`-based tag walker so adversarial
+ * unclosed-tag payloads (e.g. near-512 KiB repeated `'<svg '` or `'<svg a=xxxx'`) finish in
+ * linear time without regex backtracking.
  */
 export function ContainsProhibitedRawHtmlBlob(text: string): boolean {
-  return (
-    RAW_HTML_DOCTYPE_PATTERN.test(text) ||
-    RAW_HTML_PAIRED_TAG_PATTERN.test(text) ||
-    RAW_HTML_ATTRIBUTED_TAG_PATTERN.test(text) ||
-    RAW_HTML_NESTED_ROOT_PATTERN.test(text) ||
-    RAW_HTML_SELF_CLOSING_EXEC_PATTERN.test(text)
-  );
+  const len = text.length;
+  if (len < 6 || text.indexOf('<') === -1) {
+    return false;
+  }
+  if (containsHtmlDoctype(text)) {
+    return true;
+  }
+
+  const seenOpenTags = new Set<string>();
+  const cache: HtmlTagScanCache = {
+    NextGt: -2,
+    NextDQuote: -2,
+    NextSQuote: -2,
+  };
+
+  let i = 0;
+  while (i < len) {
+    const lt = text.indexOf('<', i);
+    if (lt === -1 || lt + 2 >= len) {
+      return false;
+    }
+
+    const nextCode = text.charCodeAt(lt + 1);
+    if (nextCode === 47) {
+      // Closing tag `</tagName\s*>`
+      const nameEnd = readAsciiTagNameEnd(text, lt + 2);
+      if (nameEnd > lt + 2) {
+        const tagName = text.slice(lt + 2, nameEnd).toLowerCase();
+        if (RAW_HTML_DOC_TAGS.has(tagName) && seenOpenTags.has(tagName)) {
+          let k = nameEnd;
+          while (k < len && isAsciiWhitespaceCode(text.charCodeAt(k))) {
+            k++;
+          }
+          if (k < len && text.charCodeAt(k) === 62) {
+            return true;
+          }
+        }
+      }
+      i = nameEnd;
+      continue;
+    }
+
+    if (!isAsciiLetterCode(nextCode)) {
+      i = lt + 1;
+      continue;
+    }
+
+    const nameEnd = readAsciiTagNameEnd(text, lt + 1);
+    const tagName = text.slice(lt + 1, nameEnd).toLowerCase();
+    if (!RAW_HTML_DOC_TAGS.has(tagName) || !isTagNameBoundary(text, nameEnd)) {
+      i = nameEnd;
+      continue;
+    }
+
+    if (cache.NextGt < nameEnd) {
+      cache.NextGt = text.indexOf('>', nameEnd);
+      if (cache.NextGt === -1) {
+        return false;
+      }
+    }
+
+    const body = scanOpeningTagBody(text, nameEnd, cache.NextGt, cache);
+    if (!body.Completed) {
+      i = body.ResumeAt;
+      continue;
+    }
+
+    if (body.HasAttribute) {
+      return true;
+    }
+    if (body.IsSelfClosing && RAW_HTML_SELF_CLOSING_EXEC_TAGS.has(tagName)) {
+      return true;
+    }
+    seenOpenTags.add(tagName);
+    if (RAW_HTML_ROOT_TAGS.has(tagName) && hasNestedRootChildTag(text, body.ResumeAt)) {
+      return true;
+    }
+    i = body.ResumeAt;
+  }
+
+  return false;
 }
 
 /**
@@ -934,6 +1304,100 @@ function validateAudioSpec(spec: MediaProjectSpec, errors: MediaValidationIssue[
   }
 }
 
+function validateImportedTimingSnapshot(importedTiming: unknown, errors: MediaValidationIssue[]): void {
+  if (importedTiming === undefined) {
+    return;
+  }
+  if (!isPlainObject(importedTiming)) {
+    errors.push({
+      Code: 'INVALID_FIELD',
+      Path: 'Video.ImportedTiming',
+      Message: 'ImportedTiming must be an object when provided.',
+    });
+    return;
+  }
+  if (typeof importedTiming.TimelineFingerprint !== 'string' || importedTiming.TimelineFingerprint.trim().length === 0) {
+    errors.push({
+      Code: 'INVALID_FIELD',
+      Path: 'Video.ImportedTiming.TimelineFingerprint',
+      Message: 'ImportedTiming.TimelineFingerprint must be a non-empty string.',
+    });
+  }
+  if (
+    typeof importedTiming.FilmDurationTicks !== 'number' ||
+    !Number.isInteger(importedTiming.FilmDurationTicks) ||
+    importedTiming.FilmDurationTicks < 0
+  ) {
+    errors.push({
+      Code: 'INVALID_TICKS',
+      Path: 'Video.ImportedTiming.FilmDurationTicks',
+      Message: 'ImportedTiming.FilmDurationTicks must be a non-negative integer.',
+    });
+  }
+  validateImportedTimingMaps(importedTiming, errors);
+}
+
+function validateImportedTimingMaps(importedTiming: Record<string, unknown>, errors: MediaValidationIssue[]): void {
+  if (!isPlainObject(importedTiming.BeatSpansById)) {
+    errors.push({
+      Code: 'INVALID_FIELD',
+      Path: 'Video.ImportedTiming.BeatSpansById',
+      Message: 'ImportedTiming.BeatSpansById must be an object map.',
+    });
+  } else {
+    for (const [beatId, span] of Object.entries(importedTiming.BeatSpansById)) {
+      if (!isPlainObject(span) || !Number.isInteger(span.StartTicks) || !Number.isInteger(span.EndTicks)) {
+        errors.push({
+          Code: 'INVALID_TICKS',
+          Path: `Video.ImportedTiming.BeatSpansById.${beatId}`,
+          Message: 'Imported beat span StartTicks and EndTicks must be integers.',
+        });
+      }
+    }
+  }
+  if (!isPlainObject(importedTiming.LineStartTicksById)) {
+    errors.push({
+      Code: 'INVALID_FIELD',
+      Path: 'Video.ImportedTiming.LineStartTicksById',
+      Message: 'ImportedTiming.LineStartTicksById must be an object map.',
+    });
+  } else {
+    for (const [lineId, startTicks] of Object.entries(importedTiming.LineStartTicksById)) {
+      if (typeof startTicks !== 'number' || !Number.isInteger(startTicks)) {
+        errors.push({
+          Code: 'INVALID_TICKS',
+          Path: `Video.ImportedTiming.LineStartTicksById.${lineId}`,
+          Message: 'Imported line StartTicks must be an integer.',
+        });
+      }
+    }
+  }
+  if (importedTiming.CueTimestampsByTrackId !== undefined) {
+    if (!isPlainObject(importedTiming.CueTimestampsByTrackId)) {
+      errors.push({
+        Code: 'INVALID_FIELD',
+        Path: 'Video.ImportedTiming.CueTimestampsByTrackId',
+        Message: 'ImportedTiming.CueTimestampsByTrackId must be an object map when provided.',
+      });
+    } else {
+      for (const [trackId, entry] of Object.entries(importedTiming.CueTimestampsByTrackId)) {
+        if (
+          !isPlainObject(entry) ||
+          typeof entry.TimestampTicks !== 'number' ||
+          !Number.isInteger(entry.TimestampTicks) ||
+          typeof entry.InputFingerprint !== 'string'
+        ) {
+          errors.push({
+            Code: 'INVALID_TICKS',
+            Path: `Video.ImportedTiming.CueTimestampsByTrackId.${trackId}`,
+            Message: 'Imported cue timestamp must include integer TimestampTicks and string InputFingerprint.',
+          });
+        }
+      }
+    }
+  }
+}
+
 function validateVideoSpec(video: unknown, errors: MediaValidationIssue[]): void {
   if (!isPlainObject(video)) {
     errors.push({ Code: 'INVALID_FIELD', Path: 'Video', Message: 'Video production payload must be an object.' });
@@ -963,6 +1427,7 @@ function validateVideoSpec(video: unknown, errors: MediaValidationIssue[]): void
     errors,
   );
   validateSlottedModulesMap(typed.SlottedModulesById, errors);
+  validateImportedTimingSnapshot(typed.ImportedTiming, errors);
 }
 
 /**
@@ -970,9 +1435,12 @@ function validateVideoSpec(video: unknown, errors: MediaValidationIssue[]): void
  * raw HTML source blobs, word-timing arrays, payloads exceeding 512 KiB, and structural errors.
  * Guaranteed never to throw on malformed or adversarial inputs.
  */
-export function ValidateMediaProjectSpec(input: unknown): MediaValidationResult {
+export function ValidateMediaProjectSpec(
+  input: unknown,
+  options?: ValidateMediaProjectSpecOptions,
+): MediaValidationResult {
   try {
-    return validateMediaProjectSpecInternal(input);
+    return validateMediaProjectSpecInternal(input, options);
   } catch (err) {
     return {
       Valid: false,
@@ -988,7 +1456,10 @@ export function ValidateMediaProjectSpec(input: unknown): MediaValidationResult 
   }
 }
 
-function validateMediaProjectSpecInternal(input: unknown): MediaValidationResult {
+function validateMediaProjectSpecInternal(
+  input: unknown,
+  options?: ValidateMediaProjectSpecOptions,
+): MediaValidationResult {
   const errors: MediaValidationIssue[] = [];
   if (!isPlainObject(input)) {
     return {
@@ -1011,11 +1482,19 @@ function validateMediaProjectSpecInternal(input: unknown): MediaValidationResult
 
   const byteLength = MeasureUtf8ByteLength(serialized);
   if (byteLength > MEDIA_PROJECT_MAX_SERIALIZED_BYTES) {
-    errors.push({
+    const sizeIssue: MediaValidationIssue = {
       Code: 'PAYLOAD_TOO_LARGE',
       Path: '',
       Message: `Serialized MediaProjectSpec (${byteLength} bytes) exceeds the ${MEDIA_PROJECT_MAX_SERIALIZED_BYTES}-byte (512 KiB) cap.`,
-    });
+    };
+    if (options?.SkipSizeCapCheck !== true) {
+      return {
+        Valid: false,
+        Errors: [sizeIssue],
+        SerializedByteLength: byteLength,
+      };
+    }
+    errors.push(sizeIssue);
   }
 
   if (input.SpecVersion !== MEDIA_PROJECT_SPEC_VERSION) {

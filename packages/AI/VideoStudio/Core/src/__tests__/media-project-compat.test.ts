@@ -922,6 +922,300 @@ describe('VideoGenerationSpec 1.0 <-> MediaProjectSpec lossless bidirectional co
     ]);
     expect(ValidateMediaProjectSpec(converted).Valid).toBe(true);
   });
+
+  it('preserves exact imported timing verbatim on unedited VideoGenerationSpec 1.0 round-trips and recomputes only after a real timeline edit (F-2)', () => {
+    // Case (a): Narration line l1 extends past beat 1 nominal end (0-6s, 6-12s; l1 start 0.3s, dur 6.5s)
+    const caseA = createIcfVideoGenerationSpec();
+    caseA.Status = 'Storyboarded';
+    caseA.Output = undefined;
+    caseA.Film.DurationSeconds = 12;
+    caseA.Beats = [
+      { ...caseA.Beats[0], Key: 'b1', Label: 'Beat 1', StartSeconds: 0, EndSeconds: 6, NarrationKey: 'l1' },
+      { ...caseA.Beats[1], Key: 'b2', Label: 'Beat 2', StartSeconds: 6, EndSeconds: 12, NarrationKey: 'l2' },
+    ];
+    caseA.Audio.Narration!.Script = [
+      { Key: 'l1', BeatKey: 'b1', Text: 'Claire Dubois opens the briefing.', StartSeconds: 0.3, DurationSeconds: 6.5 },
+      { Key: 'l2', BeatKey: 'b2', Text: 'ICF transit corridors expanded.', StartSeconds: 6.3, DurationSeconds: 4.0 },
+    ];
+    caseA.Audio.Cues = [];
+    expect(ValidateVideoGenerationSpec(caseA).Valid).toBe(true);
+
+    const mediaA = VideoGenerationSpecToMediaProjectSpec(caseA);
+    expect(ValidateMediaProjectSpec(mediaA).Valid).toBe(true);
+    const droppedA: string[] = [];
+    const exportedA = MediaProjectSpecToVideoGenerationSpec(mediaA, { OnDroppedField: (p) => droppedA.push(p) });
+    expect(droppedA).toEqual([]);
+    expect(exportedA).toEqual(caseA);
+
+    // Also survives Yjs Y.Doc persistence round-trip with identical timing
+    const yjsRoundTrip = ValidateMediaProjectYjsRoundTrip(mediaA);
+    expect(yjsRoundTrip.Written).toBe(true);
+    expect(yjsRoundTrip.RoundTrippedSpec).not.toBeNull();
+    expect(MediaProjectSpecToVideoGenerationSpec(yjsRoundTrip.RoundTrippedSpec as VideoMediaProjectSpec)).toEqual(caseA);
+
+    // Non-timeline edit (updating script prose) preserves existing imported timing
+    const proseEditedA = structuredClone(mediaA);
+    proseEditedA.Video.NarrationLinesById['l1'] = 'Claire Dubois opens the updated ICF briefing.';
+    const proseExportA = MediaProjectSpecToVideoGenerationSpec(proseEditedA);
+    expect(proseExportA.Film.DurationSeconds).toBe(12);
+    expect(proseExportA.Beats.map((b) => [b.StartSeconds, b.EndSeconds])).toEqual([
+      [0, 6],
+      [6, 12],
+    ]);
+    expect(proseExportA.Audio.Narration?.Script.map((l) => l.StartSeconds)).toEqual([0.3, 6.3]);
+
+    // Real timeline edit (lengthening beat 1) invalidates snapshot and recomputes through ComputeMediaMasterTimeline
+    const retimedA = structuredClone(mediaA);
+    retimedA.Video.BeatsById['b1'].DurationTicks = 8_000;
+    const retimedExportA = MediaProjectSpecToVideoGenerationSpec(retimedA);
+    expect(retimedExportA.Film.DurationSeconds).toBe(14);
+    expect(retimedExportA.Beats.map((b) => [b.StartSeconds, b.EndSeconds])).toEqual([
+      [0, 8],
+      [8, 14],
+    ]);
+    expect(retimedExportA.Audio.Narration?.Script.map((l) => l.StartSeconds)).toEqual([0.3, 8.3]);
+
+    // Case (b): Narration line with StartSeconds 0.3 and PauseBeforeSeconds 1
+    const caseB = createIcfVideoGenerationSpec();
+    caseB.Status = 'Storyboarded';
+    caseB.Output = undefined;
+    caseB.Film.DurationSeconds = 10;
+    caseB.Beats = [
+      { ...caseB.Beats[0], Key: 'b1', Label: 'Beat 1', StartSeconds: 0, EndSeconds: 10, NarrationKey: 'l1' },
+    ];
+    caseB.Audio.Narration!.Script = [
+      {
+        Key: 'l1',
+        BeatKey: 'b1',
+        Text: 'Briefing line with lead-in pause.',
+        StartSeconds: 0.3,
+        PauseBeforeSeconds: 1,
+        DurationSeconds: 4,
+      },
+    ];
+    caseB.Audio.Cues = [];
+    expect(ValidateVideoGenerationSpec(caseB).Valid).toBe(true);
+
+    const mediaB = VideoGenerationSpecToMediaProjectSpec(caseB);
+    expect(MediaProjectSpecToVideoGenerationSpec(mediaB)).toEqual(caseB);
+
+    // Case (c): 12 beats each overlapping by 0.04s (inside ±0.05s tolerance) spanning 60s total
+    const caseC = createIcfVideoGenerationSpec();
+    caseC.Status = 'Storyboarded';
+    caseC.Output = undefined;
+    caseC.Film.DurationSeconds = 60;
+    caseC.Beats = Array.from({ length: 12 }, (_, idx) => {
+      const start = idx * 5;
+      const end = idx < 11 ? start + 5.04 : 60;
+      return {
+        ...caseC.Beats[0],
+        Key: `beat-${idx + 1}`,
+        Label: `Beat ${idx + 1}`,
+        StartSeconds: start,
+        EndSeconds: end,
+        DataRefs: [],
+        AssetRefs: [],
+        NarrationKey: `line-${idx + 1}`,
+      };
+    });
+    caseC.Audio.Narration!.Script = caseC.Beats.map((b, idx) => ({
+      Key: `line-${idx + 1}`,
+      BeatKey: b.Key,
+      Text: `ICF update segment ${idx + 1}.`,
+      StartSeconds: b.StartSeconds + 0.2,
+      DurationSeconds: 4,
+    }));
+    caseC.Audio.Cues = [];
+    expect(ValidateVideoGenerationSpec(caseC).Valid).toBe(true);
+
+    const mediaC = VideoGenerationSpecToMediaProjectSpec(caseC);
+    const exportedC = MediaProjectSpecToVideoGenerationSpec(mediaC);
+    expect(exportedC).toEqual(caseC);
+    expect(exportedC.Film.DurationSeconds).toBe(60);
+  });
+
+  it('disambiguates colliding keys across audio cues, assets, data bindings, beats, and narration lines and restores original Keys on export (F-3)', () => {
+    // 1. Reproduced cue collision: two Sfx cues sharing Key 'c' (Click at 1s, Tick at 2s)
+    const cueCollisionSpec = createIcfVideoGenerationSpec();
+    cueCollisionSpec.Status = 'Storyboarded';
+    cueCollisionSpec.Output = undefined;
+    cueCollisionSpec.Audio.Cues = [
+      { Key: 'c', TimestampSeconds: 1, Kind: 'Sfx', Synth: 'Click' },
+      { Key: 'c', TimestampSeconds: 2, Kind: 'Sfx', Synth: 'Tick' },
+    ];
+    expect(ValidateVideoGenerationSpec(cueCollisionSpec).Valid).toBe(true);
+
+    const cueCollisions: Array<{ Path: string; Key: string; AssignedId: string }> = [];
+    const cueMedia = VideoGenerationSpecToMediaProjectSpec(cueCollisionSpec, {
+      OnKeyCollision: (path, key, assignedId) => cueCollisions.push({ Path: path, Key: key, AssignedId: assignedId }),
+    });
+    expect(ValidateMediaProjectSpec(cueMedia).Valid).toBe(true);
+    expect(cueCollisions).toEqual([{ Path: 'Audio.Cues[1].Key', Key: 'c', AssignedId: 'cue:c#2' }]);
+    expect(Object.keys(cueMedia.Video.AudioTracksById)).toEqual(expect.arrayContaining(['cue:c', 'cue:c#2']));
+
+    const cueRoundTrip = MediaProjectSpecToVideoGenerationSpec(cueMedia);
+    expect(cueRoundTrip).toEqual(cueCollisionSpec);
+    expect(cueRoundTrip.Audio.Cues).toEqual([
+      { Key: 'c', TimestampSeconds: 1, Kind: 'Sfx', Synth: 'Click' },
+      { Key: 'c', TimestampSeconds: 2, Kind: 'Sfx', Synth: 'Tick' },
+    ]);
+
+    // 2. Duplicate keys across Assets.Approved, DataBindings, Beats, and Audio.Narration.Script
+    const multiCollision = createIcfVideoGenerationSpec();
+    multiCollision.Status = 'Storyboarded';
+    multiCollision.Output = undefined;
+    multiCollision.Assets.Approved.push({
+      ...multiCollision.Assets.Approved[0],
+      Source: 'ICF Alternate Wordmark Variant',
+    });
+    multiCollision.DataBindings.push({
+      ...multiCollision.DataBindings[0],
+      Label: 'Duplicate KPI Binding Entry',
+    });
+    multiCollision.Film.DurationSeconds = 20;
+    multiCollision.Beats = [
+      { ...multiCollision.Beats[0], Key: 'dup-beat', Label: 'First Beat', StartSeconds: 0, EndSeconds: 10, NarrationKey: 'dup-line' },
+      { ...multiCollision.Beats[0], Key: 'dup-beat', Label: 'Second Beat', StartSeconds: 10, EndSeconds: 20, NarrationKey: 'dup-line' },
+    ];
+    multiCollision.Audio.Narration!.Script = [
+      { Key: 'dup-line', BeatKey: 'dup-beat', Text: 'First line text.', StartSeconds: 0.3, DurationSeconds: 4 },
+      { Key: 'dup-line', BeatKey: 'dup-beat', Text: 'Second line text.', StartSeconds: 10.3, DurationSeconds: 4 },
+    ];
+    multiCollision.Audio.Cues = [];
+
+    const allCollisions: Array<{ Path: string; Key: string; AssignedId: string }> = [];
+    const multiMedia = VideoGenerationSpecToMediaProjectSpec(multiCollision, {
+      OnKeyCollision: (path, key, assignedId) => allCollisions.push({ Path: path, Key: key, AssignedId: assignedId }),
+    });
+    expect(ValidateMediaProjectSpec(multiMedia).Valid).toBe(true);
+    expect(allCollisions.map((c) => [c.Path, c.AssignedId])).toEqual([
+      ['Assets.Approved[2].Key', 'icf-logo-primary#2'],
+      ['DataBindings[2].Key', 'kpi.ridership.delta#2'],
+      ['Beats[1].Key', 'dup-beat#2'],
+      ['Audio.Narration.Script[1].Key', 'dup-line#2'],
+    ]);
+
+    const multiRoundTrip = MediaProjectSpecToVideoGenerationSpec(multiMedia);
+    expect(multiRoundTrip).toEqual(multiCollision);
+  });
+
+  it('reports tombstoned sources, data bindings, and renditions and filters dangling beat/music/cue/style/asset references on export (F-4)', () => {
+    const base = createIcfVideoGenerationSpec();
+    base.Status = 'Storyboarded';
+    base.Output = undefined;
+    base.Assets.Required[0].MustUse = false;
+    base.Assets.Approved.push(
+      {
+        Key: 'font-icf-sans',
+        Kind: 'Font',
+        FileID: '13131313-1313-4131-8131-131313131313',
+        Source: 'ICF Sans Regular',
+        Provenance: 'BrandKit',
+        Usage: 'Body typeface',
+        MustUse: false,
+      },
+      {
+        Key: 'music-licensed',
+        Kind: 'Music',
+        FileID: '14141414-1414-4141-8141-141414141414',
+        Source: 'ICF Civic Suite Track',
+        Provenance: 'BrandKit',
+        Usage: 'Background bed',
+        MustUse: false,
+      },
+      {
+        Key: 'sfx-chime-file',
+        Kind: 'SoundEffect',
+        FileID: '15151515-1515-4151-8151-151515151515',
+        Source: 'ICF Bell File',
+        Provenance: 'BrandKit',
+        Usage: 'Closing chime',
+        MustUse: false,
+      },
+    );
+    base.Style.Typography[0].FontAssetKey = 'font-icf-sans';
+    // Beat 2 has no placeholder so filtering DataRefs leaves OnScreenText valid too
+    base.Beats[1].OnScreenText = ['Ridership expanded across partner municipalities'];
+    base.Audio.Music = {
+      AssetKey: 'music-licensed',
+      Synthesized: { Mood: 'Calm', Bpm: 96, Key: 'C' },
+      GainDb: -16,
+    };
+    base.Audio.Cues = [
+      { Key: 'cue-file-only', TimestampSeconds: 12, Kind: 'Sfx', AssetKey: 'sfx-chime-file', BeatKey: 'beat-2-kpi' },
+      { Key: 'cue-with-synth', TimestampSeconds: 15, Kind: 'Sfx', AssetKey: 'sfx-chime-file', Synth: 'Chime', BeatKey: 'beat-2-kpi' },
+    ];
+    expect(ValidateVideoGenerationSpec(base).Valid).toBe(true);
+
+    const mediaSpec = VideoGenerationSpecToMediaProjectSpec(base);
+    mediaSpec.RenditionsById = {
+      'ren-deleted': {
+        RenditionID: 'ren-deleted',
+        FileID: '16161616-1616-4161-8161-161616161616',
+        Format: 'mp4',
+        DeletedAt: '2026-10-01T16:00:00.000Z',
+      },
+    };
+    // Tombstone logo source, font source, music source, sfx source, and KPI data binding
+    mediaSpec.SourcesById['icf-logo-primary'].DeletedAt = '2026-10-01T16:00:00.000Z';
+    mediaSpec.SourcesById['font-icf-sans'].DeletedAt = '2026-10-01T16:00:00.000Z';
+    mediaSpec.SourcesById['music-licensed'].DeletedAt = '2026-10-01T16:00:00.000Z';
+    mediaSpec.SourcesById['sfx-chime-file'].DeletedAt = '2026-10-01T16:00:00.000Z';
+    mediaSpec.DataBindingsById['kpi.ridership.delta'].DeletedAt = '2026-10-01T16:00:00.000Z';
+
+    expect(ValidateMediaProjectSpec(mediaSpec).Valid).toBe(true);
+
+    const dropped: string[] = [];
+    const exported = MediaProjectSpecToVideoGenerationSpec(mediaSpec, {
+      OnDroppedField: (path) => dropped.push(path),
+    });
+
+    // All tombstones reported
+    expect(dropped).toEqual(
+      expect.arrayContaining([
+        'SourcesById.icf-logo-primary',
+        'SourcesById.font-icf-sans',
+        'SourcesById.music-licensed',
+        'SourcesById.sfx-chime-file',
+        'DataBindingsById.kpi.ridership.delta',
+        'RenditionsById.ren-deleted',
+        'Video.BeatsById.beat-1-hook.AssetRefs[0]',
+        'Video.BeatsById.beat-3-close.AssetRefs[0]',
+        'Video.BeatsById.beat-2-kpi.DataRefs[0]',
+        'Video.AssetsMeta.Required[0].SatisfiedByAssetKey',
+        'Video.AssetsMeta.Generate[0].ReferenceKeys[0]',
+        'Video.Style.Typography[0].FontAssetKey',
+        'Video.AudioTracksById.music-bed.AssetKey',
+        'Video.AudioTracksById.cue:cue-file-only',
+        'Video.AudioTracksById.cue:cue-with-synth.AssetKey',
+      ]),
+    );
+
+    // Dangling references stripped cleanly
+    expect(exported.Beats[0].AssetRefs).toEqual(['atrium-hero-still']);
+    expect(exported.Beats[1].DataRefs).toEqual([]);
+    expect(exported.Beats[2].AssetRefs).toEqual([]);
+    expect(exported.Style.Typography[0].FontAssetKey).toBeUndefined();
+    expect(exported.Audio.Music).toEqual({ Synthesized: { Mood: 'Calm', Bpm: 96, Key: 'C' }, GainDb: -16 });
+    expect(exported.Audio.Cues).toEqual([
+      { Key: 'cue-with-synth', TimestampSeconds: 15, Kind: 'Sfx', Synth: 'Chime', BeatKey: 'beat-2-kpi' },
+    ]);
+
+    const validation = ValidateVideoGenerationSpec(exported);
+    expect(validation.Errors.some((e) => e.Code === 'UnresolvedReferenceKey')).toBe(false);
+    expect(validation.Valid).toBe(true);
+
+    // Also verify a music bed with ONLY a tombstoned AssetKey (no SynthesizedMusic) is omitted cleanly
+    const musicOnlySpec = structuredClone(mediaSpec);
+    delete musicOnlySpec.Video.AudioTracksById['music-bed'].SynthesizedMusic;
+    const droppedMusicOnly: string[] = [];
+    const exportedMusicOnly = MediaProjectSpecToVideoGenerationSpec(musicOnlySpec, {
+      OnDroppedField: (path) => droppedMusicOnly.push(path),
+    });
+    expect(exportedMusicOnly.Audio.Music).toBeUndefined();
+    expect(droppedMusicOnly).toContain('Video.AudioTracksById.music-bed');
+    expect(ValidateVideoGenerationSpec(exportedMusicOnly).Valid).toBe(true);
+  });
 });
 
 describe('Per-beat SlottedBeatModuleSpec and Video Studio Brand Kit Policy', () => {

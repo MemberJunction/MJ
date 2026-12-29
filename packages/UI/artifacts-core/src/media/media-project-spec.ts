@@ -80,6 +80,8 @@ export interface MediaBrandConstraints {
 /** Lightweight pointer to an external or MJ-backed source asset/artifact referenced by a Media project. */
 export interface MediaSourceRef extends MediaTombstonedRecord {
   SourceID: string;
+  /** Original logical asset key when `SourceID` was disambiguated on import collision. */
+  AssetKey?: string;
   OrderKey?: string;
   Kind: 'artifact' | 'file' | 'url' | 'brand-asset' | 'query' | 'view' | 'other';
   Label: string;
@@ -268,6 +270,8 @@ export interface MediaSpeakerSpec extends MediaTombstonedRecord {
  */
 export interface MediaBeatSpec extends MediaOrderedRecord {
   BeatID: string;
+  /** Original logical beat key when `BeatID` was disambiguated on import collision. */
+  BeatKey?: string;
   Label: string;
   /** Nominal duration in integer ticks (`MEDIA_TICKS_PER_SECOND = 1000`). */
   DurationTicks: number;
@@ -302,6 +306,8 @@ export interface MediaBeatSpec extends MediaOrderedRecord {
  */
 export interface MediaNarrationLineMeta extends MediaOrderedRecord {
   LineID: string;
+  /** Original logical narration line key when `LineID` was disambiguated on import collision. */
+  LineKey?: string;
   BeatID: string;
   SpeakerID?: string;
   AudioFileID?: string;
@@ -456,6 +462,33 @@ export interface MediaDataSnapshotRef {
   Sources: string[];
 }
 
+/** Exact imported start/end span (in integer ticks) for a single legacy `VideoBeat`. */
+export interface VideoImportedBeatSpan {
+  StartTicks: number;
+  EndTicks: number;
+}
+
+/** Exact imported cue timestamp (in integer ticks) paired with its cue-level input signature. */
+export interface VideoImportedCueTimestamp {
+  TimestampTicks: number;
+  InputFingerprint: string;
+}
+
+/**
+ * Preserved timing snapshot captured when importing a `VideoGenerationSpec` 1.0 document.
+ * While `TimelineFingerprint` matches the current active beat/line timing inputs, exporting
+ * back to `VideoGenerationSpec` 1.0 emits these exact timestamps verbatim without drift; any
+ * real timeline edit invalidates the fingerprint and triggers recomputation via
+ * `ComputeMediaMasterTimeline`.
+ */
+export interface VideoImportedTimingSnapshot {
+  TimelineFingerprint: string;
+  FilmDurationTicks: number;
+  BeatSpansById: Record<string, VideoImportedBeatSpan>;
+  LineStartTicksById: Record<string, number>;
+  CueTimestampsByTrackId?: Record<string, VideoImportedCueTimestamp>;
+}
+
 /** Structured Video Production payload stored inside `MediaProjectSpec` when `MediaKind === 'video'`. */
 export interface VideoProductionSpec {
   Status: string;
@@ -468,6 +501,7 @@ export interface VideoProductionSpec {
   LineMetaById: Record<string, MediaNarrationLineMeta>;
   AudioTracksById: Record<string, MediaAudioTrackSpec>;
   SlottedModulesById?: Record<string, MediaSlottedBeatModuleSpec>;
+  ImportedTiming?: VideoImportedTimingSnapshot;
   CaptionsMode: 'None' | 'Burned' | 'Sidecar';
   NarrationEnabled?: boolean;
   StateList?: string[];
