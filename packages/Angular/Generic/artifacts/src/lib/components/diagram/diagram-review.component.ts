@@ -1,17 +1,24 @@
 import { ChangeDetectionStrategy, Component, EventEmitter, HostListener, Input, Output } from '@angular/core';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { CanonicalDiagramKey } from '@memberjunction/diagram-core';
 import {
     ExtractAnchoredCommentMentions,
     type CommentAgentMode,
     type DocumentAnchoredThread,
 } from '@memberjunction/artifacts-core';
 import type { DiagramStudioSuggestionOverlay } from '@memberjunction/ng-diagram-studio';
+import {
+    DecodeAndVerifyDiagramAnchor,
+    EncodeDiagramAnchor,
+    MAX_DIAGRAM_ANCHOR_KEY_LENGTH,
+    type DiagramDocBlockAnchorInput,
+} from './diagram-review-utils';
 
-/** Maximum character length of a `DocBlock` anchor key column (`MJ: Conversations`, §2.6). */
-export const MAX_DIAGRAM_ANCHOR_KEY_LENGTH = 255; // Matches MJ: Conversations DocBlock column ceiling (§2.6).
+export { MAX_DIAGRAM_ANCHOR_KEY_LENGTH };
 
 export interface DiagramCommentSubmitEvent {
     AnchorKey: string;
+    AnchorMetadata?: string;
     AnchorLabel: string;
     Body: string;
     Mentions: string[];
@@ -30,31 +37,9 @@ export interface DiagramSuggestionReviewActionEvent {
     ExpectedTargetHash?: string;
 }
 
-/** Encodes a length-prefixed, escaped `DocBlock` anchor tuple, hashing cleanly above 255 chars (§2.6). */
-export function EncodeDiagramAnchorKey(params: {
-    Domain: 'diagram' | 'workflow';
-    PageID: string;
-    ElementKind: 'node' | 'edge' | 'group' | 'annotation' | 'canvas';
-    ElementID?: string;
-    Point?: { X: number; Y: number };
-}): string {
-    const parts = [
-        params.Domain,
-        params.PageID,
-        params.ElementKind,
-        params.ElementKind === 'canvas' && params.Point
-            ? `${Math.round(params.Point.X)},${Math.round(params.Point.Y)}`
-            : (params.ElementID ?? 'root'),
-    ];
-    const encoded = parts.map((p) => `${p.length}:${p}`).join('|');
-    if (encoded.length <= MAX_DIAGRAM_ANCHOR_KEY_LENGTH) return encoded;
-    let hash = 0x811c9dc5;
-    for (let i = 0; i < encoded.length; i++) {
-        hash ^= encoded.charCodeAt(i);
-        hash = Math.imul(hash, 0x01000193);
-    }
-    const hex = (hash >>> 0).toString(16).padStart(8, '0');
-    return `${params.Domain}:sha:${hex}:${encoded.slice(0, 180)}`;
+/** Encodes a length-prefixed, verified `DocBlock` anchor key (SHA-256 digest above 255 chars, §2.6, F-15). */
+export function EncodeDiagramAnchorKey(params: DiagramDocBlockAnchorInput): string {
+    return EncodeDiagramAnchor(params).AnchorKey;
 }
 
 /**
@@ -67,6 +52,12 @@ export function EncodeDiagramAnchorKey(params: {
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
         <div class="mj-dr" data-testid="diagram-review-rail">
+            @if (ErrorMessage) {
+                <div class="mj-dr__error" role="alert" data-testid="diagram-review-error">
+                    <i class="fa-solid fa-circle-exclamation"></i>
+                    <span>{{ ErrorMessage }}</span>
+                </div>
+            }
             <div class="mj-dr__tabs" role="tablist">
                 <button type="button" role="tab" class="mj-dr__tab" [class.mj-dr__tab--active]="ActiveSection === 'suggestions'" [attr.aria-selected]="ActiveSection === 'suggestions'" data-testid="review-tab-suggestions" (click)="ActiveSection = 'suggestions'">Suggestions ({{ PendingSuggestions.length }})</button>
                 <button type="button" role="tab" class="mj-dr__tab" [class.mj-dr__tab--active]="ActiveSection === 'threads'" [attr.aria-selected]="ActiveSection === 'threads'" data-testid="review-tab-threads" (click)="ActiveSection = 'threads'">Threads ({{ OpenThreads.length }})</button>
@@ -123,6 +114,12 @@ export function EncodeDiagramAnchorKey(params: {
                                     <div>{{ msg.Message }}</div>
                                 </div>
                             }
+                            @if (CanComment) {
+                                <div class="mj-dr__reply-row">
+                                    <input type="text" class="mj-dr__reply-input" placeholder="Reply or @Agent..." data-testid="thread-reply-input" [value]="GetReplyDraft(thread.ConversationID)" (input)="SetReplyDraft(thread.ConversationID, $event)" (keydown.enter)="OnSubmitReply(thread)" />
+                                    <button type="button" mjButton variant="outline" size="sm" data-testid="thread-reply-btn" [disabled]="!GetReplyDraft(thread.ConversationID).trim()" (click)="OnSubmitReply(thread)">Reply</button>
+                                </div>
+                            }
                             @if (CanResolveThreads) {
                                 <div class="mj-dr__actions">
                                     <button type="button" mjButton variant="outline" size="sm" data-testid="thread-resolve-btn" (click)="OnToggleResolve(thread)">{{ thread.Status === 'Resolved' ? 'Reopen' : 'Resolve' }}</button>
@@ -152,6 +149,9 @@ export function EncodeDiagramAnchorKey(params: {
         .mj-dr__del { color: var(--mj-status-error-text); }
         .mj-dr__ins { color: var(--mj-status-success-text); }
         .mj-dr__stale { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 4px; background: var(--mj-status-warning-bg); color: var(--mj-status-warning-text); font-size: 11px; }
+        .mj-dr__error { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px; background: var(--mj-status-error-bg); color: var(--mj-status-error-text); border: 1px solid var(--mj-status-error-border); font-size: 11px; }
+        .mj-dr__reply-row { display: flex; gap: 4px; align-items: center; }
+        .mj-dr__reply-input { flex: 1; min-width: 0; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--mj-border-default); background: var(--mj-bg-surface); color: var(--mj-text-primary); font-size: 11px; }
         .mj-dr__actions { display: flex; gap: 6px; }
         .mj-dr__composer { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 6px; border: 1px solid var(--mj-border-default); background: var(--mj-bg-surface); }
         .mj-dr__anchor-label { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--mj-text-secondary); }
@@ -169,9 +169,14 @@ export class DiagramReviewComponent {
     private _readOnly = false;
     private _canComment = true;
     private _canResolveThreads = true;
-    private _activeAnchorKey = '7:diagram|4:main|6:canvas|3:0,0';
+    private _activeAnchorKey = '7:diagram|6:page-1|6:canvas|3:0,0';
+    private _activeAnchorMetadata = '';
     private _activeAnchorLabel = 'Canvas';
     private _currentTargetHash = '';
+    private _threadAnchorMetadata: Readonly<Record<string, string>> = {};
+    private _errorMessage: string | null = null;
+    private readonly replyDrafts = new Map<string, string>();
+    private knownCanonicalIDs = new Set<string>();
 
     public ActiveSection: 'suggestions' | 'threads' = 'suggestions';
     public FocusedSuggestionID: string | null = null;
@@ -184,8 +189,17 @@ export class DiagramReviewComponent {
     @Input() public set Threads(value: ReadonlyArray<DocumentAnchoredThread> | null) { this._threads = value ?? []; }
     public get Threads(): ReadonlyArray<DocumentAnchoredThread> { return this._threads; }
 
-    @Input() public set KnownElementIDs(value: ReadonlySet<string> | null) { this._knownElementIDs = value ?? new Set(); }
+    @Input() public set KnownElementIDs(value: ReadonlySet<string> | null) {
+        this._knownElementIDs = value ?? new Set();
+        this.knownCanonicalIDs = new Set(Array.from(this._knownElementIDs, (id) => CanonicalDiagramKey(id)));
+    }
     public get KnownElementIDs(): ReadonlySet<string> { return this._knownElementIDs; }
+
+    @Input() public set ThreadAnchorMetadata(value: Readonly<Record<string, string>> | null) { this._threadAnchorMetadata = value ?? {}; }
+    public get ThreadAnchorMetadata(): Readonly<Record<string, string>> { return this._threadAnchorMetadata; }
+
+    @Input() public set ErrorMessage(value: string | null) { this._errorMessage = value ?? null; }
+    public get ErrorMessage(): string | null { return this._errorMessage; }
 
     @Input() public set ReadOnly(value: boolean) {
         this._readOnly = Boolean(value);
@@ -201,6 +215,9 @@ export class DiagramReviewComponent {
 
     @Input() public set ActiveAnchorKey(value: string) { if (value) this._activeAnchorKey = value; }
     public get ActiveAnchorKey(): string { return this._activeAnchorKey; }
+
+    @Input() public set ActiveAnchorMetadata(value: string) { this._activeAnchorMetadata = value ?? ''; }
+    public get ActiveAnchorMetadata(): string { return this._activeAnchorMetadata; }
 
     @Input() public set ActiveAnchorLabel(value: string) { if (value) this._activeAnchorLabel = value; }
     public get ActiveAnchorLabel(): string { return this._activeAnchorLabel; }
@@ -221,12 +238,12 @@ export class DiagramReviewComponent {
     }
 
     public IsOrphanedThread(thread: DocumentAnchoredThread): boolean {
-        if (this._knownElementIDs.size === 0) return false;
-        const segments = thread.AnchorKey.split('|');
-        const kindPart = segments[2]?.split(':')[1];
-        const idPart = segments[3]?.split(':').slice(1).join(':');
-        if (!kindPart || kindPart === 'canvas' || !idPart) return false;
-        return !this._knownElementIDs.has(idPart);
+        if (this.knownCanonicalIDs.size === 0) return false;
+        const rawMeta = this._threadAnchorMetadata[thread.ConversationID] ?? null;
+        const decoded = DecodeAndVerifyDiagramAnchor(thread.AnchorKey, rawMeta);
+        if (!decoded) return false;
+        if (decoded.ElementKind === 'canvas' || !decoded.ElementID || decoded.ElementID === 'root') return false;
+        return !this.knownCanonicalIDs.has(CanonicalDiagramKey(decoded.ElementID));
     }
 
     public OnReview(sug: DiagramStudioSuggestionOverlay, decision: 'accept' | 'reject'): void {
@@ -250,12 +267,36 @@ export class DiagramReviewComponent {
         if (!body || !this._canComment) return;
         this.CommentSubmitted.emit({
             AnchorKey: this._activeAnchorKey,
+            ...(this._activeAnchorMetadata ? { AnchorMetadata: this._activeAnchorMetadata } : {}),
             AnchorLabel: this._activeAnchorLabel,
             Body: body,
             Mentions: ExtractAnchoredCommentMentions(body),
             AgentMode: this.SelectedAgentMode,
         });
         this.DraftComment = '';
+    }
+
+    public GetReplyDraft(conversationId: string): string {
+        return this.replyDrafts.get(conversationId) ?? '';
+    }
+
+    public SetReplyDraft(conversationId: string, event: Event): void {
+        this.replyDrafts.set(conversationId, (event.target as HTMLInputElement).value);
+    }
+
+    public OnSubmitReply(thread: DocumentAnchoredThread): void {
+        const body = (this.replyDrafts.get(thread.ConversationID) ?? '').trim();
+        if (!body || !this._canComment) return;
+        this.CommentSubmitted.emit({
+            ConversationID: thread.ConversationID,
+            AnchorKey: thread.AnchorKey,
+            ...(this._threadAnchorMetadata[thread.ConversationID] ? { AnchorMetadata: this._threadAnchorMetadata[thread.ConversationID] } : {}),
+            AnchorLabel: thread.AnchorLabel,
+            Body: body,
+            Mentions: ExtractAnchoredCommentMentions(body),
+            AgentMode: thread.AgentMode ?? this.SelectedAgentMode,
+        });
+        this.replyDrafts.set(thread.ConversationID, '');
     }
 
     public OnToggleResolve(thread: DocumentAnchoredThread): void {

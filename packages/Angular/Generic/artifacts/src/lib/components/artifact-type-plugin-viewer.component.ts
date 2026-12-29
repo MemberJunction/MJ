@@ -152,6 +152,7 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
   private _contentType?: string;
   private _height?: string;
   private _readonly = true;
+  private _canShare = false;
   private _cssClass?: string;
   private _visibleVersionNumbers: ReadonlyArray<number> | null = null;
   private _ancestorArtifactIDs?: ReadonlySet<string> | null = null;
@@ -263,6 +264,20 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
   get readonly(): boolean {
     return this._readonly;
   }
+
+  /** Whether the active plugin should display an inline Share action (e.g. Diagram Studio, F-9). */
+  @Input() set CanShare(value: boolean) {
+    this._canShare = Boolean(value);
+    if (this.componentRef && 'CanShare' in this.componentRef.instance) {
+      this.componentRef.setInput('CanShare', this._canShare && !this.IsHistoricalVersion);
+      this.componentRef.changeDetectorRef.detectChanges();
+    }
+  }
+  get CanShare(): boolean {
+    return this._canShare;
+  }
+
+  @Output() public readonly ShareRequested = new EventEmitter<string>();
 
   @Input() set cssClass(value: string | undefined) {
     this._cssClass = value;
@@ -789,6 +804,17 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
         );
       }
 
+      const shareAwarePlugin = componentInstance as BaseArtifactViewerPluginComponent & {
+        ShareRequested?: EventEmitter<string>;
+      };
+      if (shareAwarePlugin.ShareRequested instanceof EventEmitter) {
+        this.pluginSubscriptions.push(
+          shareAwarePlugin.ShareRequested.subscribe((artifactId: string) => {
+            this.ShareRequested.emit(artifactId);
+          })
+        );
+      }
+
       // Trigger change detection
       this.componentRef.changeDetectorRef.detectChanges();
 
@@ -814,6 +840,9 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
     // Some plugins start a session synchronously in their version setter.
     componentRef.setInput('IsHistoricalVersion', this.IsHistoricalVersion);
     componentRef.setInput('readonly', this.IsHistoricalVersion || this.readonly);
+    if ('CanShare' in componentRef.instance) {
+      componentRef.setInput('CanShare', this._canShare && !this.IsHistoricalVersion);
+    }
     componentRef.setInput('artifactVersion', this.artifactVersion);
     if (this.Provider) {
       componentRef.setInput('Provider', this.Provider);

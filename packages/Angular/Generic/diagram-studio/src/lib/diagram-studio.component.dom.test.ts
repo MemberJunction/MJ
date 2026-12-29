@@ -1,9 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument } from '@memberjunction/diagram-core';
 import {
+    ExecuteDiagramLayoutJob,
+    type DiagramLayoutWorkerMessage,
+    type DiagramLayoutWorkerResponse,
+} from '@memberjunction/diagram-core/layout-job';
+import type { DiagramLayoutWorkerLike } from '@memberjunction/diagram-core/dom';
+import {
     DiagramStudioComponent,
+    type DiagramStudioCommentEvent,
     type DiagramStudioOperationsEvent,
+    type DiagramStudioPresenceEvent,
     type DiagramStudioReviewEvent,
 } from './diagram-studio.component.js';
 
@@ -207,6 +215,143 @@ describe('DiagramStudioComponent (PR1-S34 / §5.1)', () => {
         comp.OnSetViewMode('clean-preview');
         fixture.detectChanges();
         expect(el.querySelector('[data-testid="diagram-suggestion-overlays"]')).toBeNull();
+
+        // F-4: clean-preview and diff modes block controlled edits completely
+        const blockedOps: DiagramStudioOperationsEvent[] = [];
+        comp.OperationsRequested.subscribe((evt) => blockedOps.push(evt));
+        comp.OnStencilAdd(comp.Stencils[0]);
+        comp.OnAddPage();
+        comp.OnSetViewMode('diff');
+        comp.OnStencilAdd(comp.Stencils[0]);
+        expect(blockedOps).toHaveLength(0);
+
+        fixture.destroy();
+    });
+
+    it('submits auto-layout jobs to LayoutWorkerFactory and discards stale worker results (F-7)', async () => {
+        const posted: DiagramLayoutWorkerMessage[] = [];
+        const listeners = new Set<(event: MessageEvent<DiagramLayoutWorkerResponse>) => void>();
+        let holdReply: (() => void) | null = null;
+        const mockWorker: DiagramLayoutWorkerLike = {
+            postMessage(msg) {
+                posted.push(msg);
+                if (msg.Type === 'run') {
+                    const computed = ExecuteDiagramLayoutJob(msg.Request, 'worker');
+                    holdReply = () => {
+                        for (const fn of listeners) {
+                            fn({ data: { Type: 'result', Result: computed } } as MessageEvent<DiagramLayoutWorkerResponse>);
+                        }
+                    };
+                }
+            },
+            terminate: vi.fn(),
+            addEventListener(type, fn) { if (type === 'message') listeners.add(fn as (e: MessageEvent<DiagramLayoutWorkerResponse>) => void); },
+            removeEventListener(type, fn) { if (type === 'message') listeners.delete(fn as (e: MessageEvent<DiagramLayoutWorkerResponse>) => void); },
+        };
+
+        const fixture = TestBed.createComponent(DiagramStudioComponent);
+        const comp = fixture.componentInstance;
+        comp.LayoutWorkerFactory = () => mockWorker;
+        comp.Document = createIcfStudioDoc();
+        fixture.detectChanges();
+
+        const emitted: DiagramStudioOperationsEvent[] = [];
+        comp.OperationsRequested.subscribe((e) => emitted.push(e));
+
+        // 1. Worker job runs and emits one controlled layout operation
+        const run1 = comp.OnAutoLayout('vertical');
+        expect(posted.some((m) => m.Type === 'run')).toBe(true);
+        holdReply!();
+        await run1;
+        expect(emitted).toHaveLength(1);
+        expect(emitted[0].Reason).toBe('auto-layout');
+        expect(emitted[0].ProposedDocument).toBeDefined();
+
+        // 2. Stale result after document edit/page switch is canceled and discarded
+        const run2 = comp.OnAutoLayout('horizontal');
+        const deliverStale = holdReply!;
+        const mutatedDoc = { ...createIcfStudioDoc(), Title: 'Changed While Layout In Flight' };
+        comp.Document = mutatedDoc;
+        deliverStale();
+        await run2;
+        expect(posted.some((m) => m.Type === 'cancel')).toBe(true);
+        expect(emitted).toHaveLength(1); // stale result NOT applied
+
+        fixture.destroy();
+    });
+
+    it('nudges selected canvas node exactly once per Arrow key press (F-11) and observes data-theme (F-12)', async () => {
+        const fixture = TestBed.createComponent(DiagramStudioComponent);
+        const comp = fixture.componentInstance;
+        comp.Document = createIcfStudioDoc();
+        comp.Appearance = 'system';
+        fixture.detectChanges();
+
+        // Select node-start via outline row so controller selection is active
+        comp.OnSelectOutlineRow(comp.OutlineRows.find((r) => r.ID === 'node-start')!);
+        fixture.detectChanges();
+
+        const emitted: DiagramStudioOperationsEvent[] = [];
+        comp.OperationsRequested.subscribe((e) => emitted.push(e));
+
+        const stage = (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>('.mj-diagram-stage');
+        expect(stage).not.toBeNull();
+        stage!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+        expect(emitted).toHaveLength(1);
+        // Canvas InteractionManager nudges by 4px (X: 60 -> 64), NOT doubled with host's 10px nudge
+        expect(emitted[0].ProposedDocument?.Nodes.find((n) => n.ID === 'node-start')?.Position.X).toBe(64);
+
+        // F-12: live data-theme mutation updates ResolvedTheme automatically
+        document.documentElement.setAttribute('data-theme', 'dark');
+        await Promise.resolve();
+        expect(comp.ResolvedTheme.Appearance).toBe('dark');
+        document.documentElement.removeAttribute('data-theme');
+        await Promise.resolve();
+        expect(comp.ResolvedTheme.Appearance).toBe('light');
+
+        fixture.destroy();
+    });
+
+    it('emits presence activity, renders projected peer cursors & selection outlines (F-14), and passes canvas coordinates on comment (F-15)', () => {
+        const fixture = TestBed.createComponent(DiagramStudioComponent);
+        const comp = fixture.componentInstance;
+        comp.Document = createIcfStudioDoc();
+        comp.Collaborators = [
+            {
+                ClientID: 42,
+                Name: 'Marc Laurent',
+                Color: '#264FAF',
+                PageID: 'page-1',
+                SelectedIDs: ['node-start'],
+                Cursor: { X: 140, Y: 90 },
+                ViewportPoint: { X: 140, Y: 90 },
+                InViewport: true,
+                BadgeLabel: 'Marc Laurent',
+            },
+        ];
+        fixture.detectChanges();
+
+        const el = fixture.nativeElement as HTMLElement;
+        expect(el.querySelector('[data-testid="studio-presence-cursor"]')?.textContent).toContain('Marc Laurent');
+        expect(el.querySelector('[data-testid="studio-presence-selection"]')).not.toBeNull();
+
+        const presenceEvents: DiagramStudioPresenceEvent[] = [];
+        comp.PresenceActivity.subscribe((e) => presenceEvents.push(e));
+        const host = el.querySelector<HTMLElement>('[data-testid="diagram-canvas-host"]')!;
+        host.dispatchEvent(new MouseEvent('pointermove', { clientX: 210, clientY: 160, bubbles: true }));
+        expect(presenceEvents.length).toBeGreaterThanOrEqual(1);
+        expect(presenceEvents[0].Cursor).toBeDefined();
+
+        // F-15: canvas comment passes concrete finite Point coordinates
+        const comments: DiagramStudioCommentEvent[] = [];
+        comp.CommentRequested.subscribe((c) => comments.push(c));
+        comp.Selection = { NodeIDs: [], EdgeIDs: [], GroupIDs: [], AnnotationIDs: [] };
+        comp.OnCommentClick();
+        expect(comments).toHaveLength(1);
+        expect(comments[0].ElementKind).toBe('canvas');
+        expect(comments[0].Point).toBeDefined();
+        expect(Number.isFinite(comments[0].Point!.X)).toBe(true);
+        expect(Number.isFinite(comments[0].Point!.Y)).toBe(true);
 
         fixture.destroy();
     });

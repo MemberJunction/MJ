@@ -15,7 +15,12 @@ import {
     ReconstructDiagramJsonFromCrdt,
     type CollaborationResetConflictDraft,
 } from '@memberjunction/artifacts-core';
-import { COLLAB_BROWSER_PROTOCOL_VERSION, DocumentCollaborationService, REVIEW_ARTIFACT_SUGGESTION_MUTATION } from './document-collaboration.service';
+import {
+    COLLAB_BROWSER_PROTOCOL_VERSION,
+    DocumentCollaborationService,
+    type DocumentCollaborationSession,
+    REVIEW_ARTIFACT_SUGGESTION_MUTATION,
+} from './document-collaboration.service';
 import {
     DIAGRAM_AWARENESS_MAX_BYTES,
     DIAGRAM_COMMENTS_SIGNAL_ROOT,

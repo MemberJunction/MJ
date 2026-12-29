@@ -3,17 +3,22 @@ import {
     ChangeDetectorRef,
     Component,
     EventEmitter,
+    Input,
     OnDestroy,
     OnInit,
+    Output,
     Type,
     inject,
 } from '@angular/core';
 import { Subscription } from 'rxjs';
-import { CompositeKey, type DataSnapshot } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import { CompositeKey, LogError, RunView, type DataSnapshot, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     BrandKitEngine,
+    FilterReadableAnchoredConversations,
     MJArtifactVersionEntity,
+    MJConversationDetailEntity,
+    MJConversationEntity,
 } from '@memberjunction/core-entities';
 import { CreateJsonSnapshot } from '../../snapshot-helpers';
 import {
@@ -27,20 +32,24 @@ import {
     ResolveDiagramExportTheme,
     type DiagramBrandThemeInput,
     type DiagramDocument,
+    type DiagramPoint,
+    type DiagramViewport,
 } from '@memberjunction/diagram-core';
 import {
     DEFAULT_PNG_EXPORT_SCALE,
     ExportDiagramPng,
     GetRegisteredDiagramLayoutWorkerFactory,
 } from '@memberjunction/diagram-core/dom';
+import { ExportDiagram, ExportDiagramToPdf, type DiagramFormatId } from '@memberjunction/diagram-core/formats';
 import {
-    ExportDiagram,
-    ExportDiagramToPdf,
-    type DiagramFormatId,
-} from '@memberjunction/diagram-core/formats';
-import {
+    CoalesceDiagramPresencePreview,
     CreateDiagramArchiveAdapter,
     DeriveThemeFromBrandKit,
+    ExtractAnchoredCommentMentions,
+    ExtractDiagramPresenceTargets,
+    ProjectDiagramPresenceToViewport,
+    type CollaboratorPresence,
+    type CommentAgentMode,
     type DocumentAnchoredThread,
 } from '@memberjunction/artifacts-core';
 import {
@@ -50,9 +59,11 @@ import {
     type DiagramStudioExportEvent,
     type DiagramStudioNavigationEvent,
     type DiagramStudioOperationsEvent,
+    type DiagramStudioPresenceEvent,
     type DiagramStudioReviewEvent,
     type DiagramStudioSuggestionOverlay,
     type DiagramStudioViewMode,
+    type DiagramStudioViewportEvent,
 } from '@memberjunction/ng-diagram-studio';
 import {
     ArtifactExportOption,
@@ -65,16 +76,32 @@ import {
 import {
     DocumentCollaborationService,
     DocumentCollaborationSession,
+    SubscribeCommentAgentCompletion,
 } from '../../services/document-collaboration.service';
 import { DiagramSessionController } from '../../services/diagram-session';
 import { DiagramCardService } from '../../services/diagram-card.service';
+import {
+    ApplyThreadResolvedState,
+    ParseAnchorMetadataRecord,
+    ReadThreadResolvedState,
+} from '../../utils/artifact-comment-sync.util';
+import { ReadArtifactVersionConfigurationSafe } from '../../utils/artifact-suggestion-normalizer.util';
 import { DiagramDiffComponent } from '../diagram/diagram-diff.component';
 import {
-    EncodeDiagramAnchorKey,
     type DiagramCommentSubmitEvent,
     type DiagramSuggestionReviewActionEvent,
     type DiagramThreadResolveEvent,
 } from '../diagram/diagram-review.component';
+import {
+    AppendImportedDiagramPages,
+    BuildDiagramCrdtOpsFromDiff,
+    ComputeDiagramSuggestionTargetHash,
+    DeriveDiagramSuggestionCandidate,
+    EncodeDiagramAnchor,
+    IsDiagramSuggestionStale,
+    ToStudioSuggestionOverlay,
+    type StoredDiagramSuggestionRecord,
+} from '../diagram/diagram-review-utils';
 import type { DiagramImportConfirmEvent } from '../diagram/diagram-import.component';
 
 /** Built-in export menu options exposed by `DiagramArtifactViewerPlugin` (§3.2–3.3, §5.1). */
@@ -89,14 +116,13 @@ const DIAGRAM_EXPORT_OPTIONS: ReadonlyArray<ArtifactExportOption> = [
     { Key: 'json', Label: 'Native Diagram JSON', Icon: 'fa-solid fa-file-code', Group: 'Interchange' },
 ];
 
+const MAX_HYDRATED_THREADS = 200; // Matches Docs/Slides anchored thread fetch cap
+const MAX_HYDRATED_THREAD_DETAILS = 500; // Matches Docs/Slides conversation detail fetch cap
+
 /**
  * Viewer plugin for native MJ Diagrams (`DiagramArtifactViewerPlugin`, §2.2, §5.1).
- *
  * Hosts `<mj-diagram-studio>`, `<mj-diagram-review>`, and `<mj-diagram-import>`.
- * - Historical versions (`IsHistoricalVersion === true`) NEVER open a live collaboration session.
- * - Live editable versions bind a `DocumentCollaborationSession` + `DiagramSessionController`.
- * - Resolves published Brand Kits via `BrandKitEngine` scoped to `this.ProviderToUse`.
- * - Zero server dependencies — safe for Angular Bootstrap and BootstrapLite manifests.
+ * Zero server dependencies — safe for Angular Bootstrap and BootstrapLite manifests.
  */
 @RegisterClass(BaseArtifactViewerPluginComponent, 'DiagramArtifactViewerPlugin')
 @Component({
@@ -122,8 +148,9 @@ const DIAGRAM_EXPORT_OPTIONS: ReadonlyArray<ArtifactExportOption> = [
                     <div class="mj-dav__import-overlay" data-testid="diagram-import-modal">
                         <mj-diagram-import
                             [ReadOnly]="EffectiveReadOnly"
+                            [ExternalError]="ImportError"
                             (ImportConfirmed)="OnImportConfirmed($event)"
-                            (Cancelled)="ShowImportPanel = false"
+                            (Cancelled)="ShowImportPanel = false; ImportError = null"
                         />
                     </div>
                 }
@@ -140,6 +167,7 @@ const DIAGRAM_EXPORT_OPTIONS: ReadonlyArray<ArtifactExportOption> = [
                     [ActivePageID]="ActivePageID"
                     [CanUndo]="CanUndo"
                     [CanRedo]="CanRedo"
+                    [ShowShareAction]="EffectiveShowShareAction"
                     [LayoutWorkerFactory]="WorkerFactory"
                     (OperationsRequested)="OnOperationsRequested($event)"
                     (NavigationRequested)="OnStudioNavigation($event)"
@@ -147,21 +175,27 @@ const DIAGRAM_EXPORT_OPTIONS: ReadonlyArray<ArtifactExportOption> = [
                     (ReviewRequested)="OnStudioReview($event)"
                     (ExportRequested)="OnStudioExport($event)"
                     (ImportRequested)="OnOpenImport()"
+                    (ShareRequested)="OnShareRequested()"
                     (UndoRequested)="OnUndo()"
                     (RedoRequested)="OnRedo()"
-                    (ActivePageChanged)="ActivePageID = $event"
+                    (ActivePageChanged)="OnActivePageChanged($event)"
                     (AppearanceChanged)="OnAppearanceChanged($event)"
                     (ViewModeChanged)="StudioViewMode = $event"
+                    (PresenceActivity)="OnStudioPresenceActivity($event)"
+                    (ViewportChanged)="OnStudioViewportChanged($event)"
                 >
                     <div studioReviewRail>
                         <mj-diagram-review
                             [Suggestions]="Suggestions"
                             [Threads]="Threads"
                             [KnownElementIDs]="KnownElementIDs"
+                            [ThreadAnchorMetadata]="ThreadAnchorMetadata"
+                            [ErrorMessage]="ReviewError"
                             [ReadOnly]="EffectiveReadOnly"
                             [CanComment]="!IsHistoricalVersion"
                             [CanResolveThreads]="!EffectiveReadOnly"
                             [ActiveAnchorKey]="ActiveAnchorKey"
+                            [ActiveAnchorMetadata]="ActiveAnchorMetadata"
                             [ActiveAnchorLabel]="ActiveAnchorLabel"
                             [CurrentTargetHash]="CurrentRevisionHash"
                             (ReviewAction)="OnReviewAction($event)"
@@ -174,55 +208,11 @@ const DIAGRAM_EXPORT_OPTIONS: ReadonlyArray<ArtifactExportOption> = [
         </div>
     `,
     styles: [`
-        :host {
-            display: flex;
-            flex-direction: column;
-            width: 100%;
-            height: 100%;
-            min-height: 400px;
-        }
-        .mj-dav {
-            display: flex;
-            flex-direction: column;
-            flex: 1;
-            min-height: 0;
-            position: relative;
-            background: var(--mj-bg-page);
-            color: var(--mj-text-primary);
-        }
-        .mj-dav__banner {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            padding: 6px 12px;
-            background: var(--mj-status-info-bg);
-            color: var(--mj-status-info-text);
-            border-bottom: 1px solid var(--mj-status-info-border);
-            font-size: 12px;
-            font-weight: 600;
-        }
-        .mj-dav__error {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            margin: 16px;
-            padding: 12px;
-            border-radius: 8px;
-            background: var(--mj-status-error-bg);
-            color: var(--mj-status-error-text);
-            border: 1px solid var(--mj-status-error-border);
-            font-size: 13px;
-        }
-        .mj-dav__import-overlay {
-            position: absolute;
-            top: 12px;
-            left: 12px;
-            right: 12px;
-            z-index: var(--mj-z-drawer);
-            max-width: 560px;
-            margin: 0 auto;
-            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
-        }
+        :host { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 400px; }
+        .mj-dav { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; background: var(--mj-bg-page); color: var(--mj-text-primary); }
+        .mj-dav__banner { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--mj-status-info-bg); color: var(--mj-status-info-text); border-bottom: 1px solid var(--mj-status-info-border); font-size: 12px; font-weight: 600; }
+        .mj-dav__error { display: flex; align-items: center; gap: 8px; margin: 16px; padding: 12px; border-radius: 8px; background: var(--mj-status-error-bg); color: var(--mj-status-error-text); border: 1px solid var(--mj-status-error-border); font-size: 13px; }
+        .mj-dav__import-overlay { position: absolute; top: 12px; left: 12px; right: 12px; z-index: var(--mj-z-drawer); max-width: 560px; margin: 0 auto; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22); }
     `],
 })
 export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComponent implements OnInit, OnDestroy {
@@ -230,20 +220,35 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     private readonly collabService = inject(DocumentCollaborationService, { optional: true });
     private readonly diagramCardService = inject(DiagramCardService);
 
+    private _canShare = false;
+    @Input()
+    public set CanShare(value: boolean) {
+        this._canShare = Boolean(value);
+        this.cdr.markForCheck();
+    }
+    public get CanShare(): boolean {
+        return this._canShare;
+    }
+
+    @Output() public readonly ShareRequested = new EventEmitter<string>();
     public override navigationRequest = new EventEmitter<NavigationRequest>();
     public override OpenEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
 
     public ActiveDocument: DiagramDocument | null = null;
     public LoadError: string | null = null;
+    public ReviewError: string | null = null;
+    public ImportError: string | null = null;
     public StudioViewMode: DiagramStudioViewMode = 'edit';
     public Appearance: 'system' | 'light' | 'dark' = 'system';
     public BrandTheme: DiagramBrandThemeInput | null = null;
     public Collaborators: DiagramStudioCollaborator[] = [];
     public Suggestions: DiagramStudioSuggestionOverlay[] = [];
     public Threads: DocumentAnchoredThread[] = [];
+    public ThreadAnchorMetadata: Record<string, string> = {};
     public CardDisplays: Record<string, DiagramStudioCardDisplay> = {};
     public ActivePageID: string | null = null;
-    public ActiveAnchorKey = '7:diagram|4:main|6:canvas|3:0,0';
+    public ActiveAnchorKey = EncodeDiagramAnchor({ Domain: 'diagram', PageID: 'page-1', ElementKind: 'canvas', Point: { X: 0, Y: 0 } }).AnchorKey;
+    public ActiveAnchorMetadata = EncodeDiagramAnchor({ Domain: 'diagram', PageID: 'page-1', ElementKind: 'canvas', Point: { X: 0, Y: 0 } }).AnchorMetadata;
     public ActiveAnchorLabel = 'Canvas';
     public ShowImportPanel = false;
     public CanUndo = false;
@@ -257,51 +262,26 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     private localUndoStack: DiagramDocument[] = [];
     private localRedoStack: DiagramDocument[] = [];
     private loadSequence = 0;
+    private cardResolveSequence = 0;
+    private isDestroyed = false;
+    private storedSuggestionsById = new Map<string, StoredDiagramSuggestionRecord>();
+    private inFlightReviewIds = new Set<string>();
+    private agentCompletionCleanups = new Map<string, () => void>();
+    private rawCollaborators: CollaboratorPresence[] = [];
+    private currentViewport: DiagramViewport = { X: 0, Y: 0, Scale: 1 };
+    private currentViewportSize = { Width: 960, Height: 600 };
+    private lastPresenceSentMs = 0;
+    private presenceDelayTimer: ReturnType<typeof setTimeout> | null = null;
+    private pendingPresenceEvent: DiagramStudioPresenceEvent | null = null;
 
-    public override get hasDisplayContent(): boolean {
-        return this.ActiveDocument !== null || this.LoadError !== null;
-    }
-
-    public override get SupportsInlineEdit(): boolean {
-        return true;
-    }
-
-    public override get SupportsVersionDiff(): boolean {
-        return true;
-    }
-
-    public override GetVersionDiffComponentType(): Type<IArtifactVersionDiffViewer> {
-        return DiagramDiffComponent;
-    }
-
-    public override GetExportOptions(): ArtifactExportOption[] {
-        return [...DIAGRAM_EXPORT_OPTIONS];
-    }
-
-    public override async RunExport(key: string): Promise<void> {
-        if (!this.ActiveDocument) {
-            throw new Error('No diagram document loaded for export.');
-        }
-        const exported = await this.ExportToFormat(key as DiagramStudioExportEvent['Format']);
-        this.downloadExportBytes(exported.Bytes, exported.FileName, exported.MimeType);
-    }
-
-    /** Returns a point-in-time {@link DataSnapshot} of the currently rendered Diagram document. */
-    public override GetCurrentStateSnapshot(): DataSnapshot | null {
-        if (!this.ActiveDocument) return null;
-        return CreateJsonSnapshot(
-            ExportDiagramToJson(this.ActiveDocument, false),
-            this.ActiveDocument.Title || this.getDisplayName(),
-        );
-    }
-
-    public get EffectiveReadOnly(): boolean {
-        return this.IsHistoricalVersion || this.readonly;
-    }
-
-    public get CurrentRevisionHash(): string {
-        return this.ActiveDocument ? ComputeDiagramRevision(this.ActiveDocument) : '';
-    }
+    public override get hasDisplayContent(): boolean { return this.ActiveDocument !== null || this.LoadError !== null; }
+    public override get SupportsInlineEdit(): boolean { return true; }
+    public override get SupportsVersionDiff(): boolean { return true; }
+    public override GetVersionDiffComponentType(): Type<IArtifactVersionDiffViewer> { return DiagramDiffComponent; }
+    public override GetExportOptions(): ArtifactExportOption[] { return [...DIAGRAM_EXPORT_OPTIONS]; }
+    public get EffectiveReadOnly(): boolean { return this.IsHistoricalVersion || this.readonly; }
+    public get EffectiveShowShareAction(): boolean { return this._canShare && !this.IsHistoricalVersion && Boolean(this.artifactVersion?.ArtifactID); }
+    public get CurrentRevisionHash(): string { return this.ActiveDocument ? ComputeDiagramRevision(this.ActiveDocument) : ''; }
 
     public get KnownElementIDs(): ReadonlySet<string> {
         const ids = new Set<string>();
@@ -314,62 +294,67 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         return ids;
     }
 
+    public override async RunExport(key: string): Promise<void> {
+        if (!this.ActiveDocument) throw new Error('No diagram document loaded for export.');
+        const exported = await this.ExportToFormat(key as DiagramStudioExportEvent['Format']);
+        this.downloadExportBytes(exported.Bytes, exported.FileName, exported.MimeType);
+    }
+
+    public override GetCurrentStateSnapshot(): DataSnapshot | null {
+        if (!this.ActiveDocument) return null;
+        return CreateJsonSnapshot(ExportDiagramToJson(this.ActiveDocument, false), this.ActiveDocument.Title || this.getDisplayName());
+    }
+
     public ngOnInit(): void {
-        if (this.artifactVersion) {
-            void this.loadFromVersion(this.artifactVersion);
-        }
+        if (this.artifactVersion) void this.loadFromVersion(this.artifactVersion);
     }
 
     public ngOnDestroy(): void {
+        this.isDestroyed = true;
+        this.clearAgentCompletionCleanups();
+        this.clearPresenceTimer();
         this.teardownSession();
         this.diagramCardService.ClearCacheForProvider(this.ProviderToUse);
     }
 
-    protected override onArtifactVersionChanged(
-        _previous: MJArtifactVersionEntity | undefined,
-        current: MJArtifactVersionEntity,
-    ): void {
+    protected override onArtifactVersionChanged(_prev: MJArtifactVersionEntity | undefined, current: MJArtifactVersionEntity): void {
         void this.loadFromVersion(current);
     }
 
     protected override onViewerViewModeChanged(mode: ArtifactViewerViewMode): void {
-        if (mode === 'suggest') {
-            this.StudioViewMode = 'suggest';
-        } else if (mode === 'diff') {
-            this.StudioViewMode = 'diff';
-        } else {
-            this.StudioViewMode = 'edit';
-        }
+        this.StudioViewMode = mode === 'suggest' ? 'suggest' : mode === 'diff' ? 'diff' : 'edit';
         this.cdr.markForCheck();
     }
 
     protected override onNavigationAnchorChanged(anchor: ArtifactNavigationAnchor): void {
         if (anchor.ElementID) {
-            this.ActiveAnchorLabel = anchor.ElementID;
-            this.ActiveAnchorKey = EncodeDiagramAnchorKey({
+            const encoded = EncodeDiagramAnchor({
                 Domain: 'diagram',
                 PageID: this.ActivePageID || 'page-1',
                 ElementKind: 'node',
                 ElementID: anchor.ElementID,
             });
+            this.ActiveAnchorLabel = anchor.ElementID;
+            this.ActiveAnchorKey = encoded.AnchorKey;
+            this.ActiveAnchorMetadata = encoded.AnchorMetadata;
             this.cdr.markForCheck();
         }
     }
 
-    /** Executes an export format and returns raw bytes + metadata (testable without triggering DOM download). */
+    /** Executes an export format and returns raw bytes + metadata (respecting live dark/light theme, F-12). */
     public async ExportToFormat(
         format: DiagramStudioExportEvent['Format'],
         pageId?: string,
     ): Promise<{ Bytes: Uint8Array; FileName: string; MimeType: string }> {
         const doc = this.ActiveDocument;
-        if (!doc) {
-            throw new Error('No diagram document loaded for export.');
-        }
+        if (!doc) throw new Error('No diagram document loaded for export.');
         const safeStem = (doc.Title || 'mj-diagram').replace(/[^a-zA-Z0-9._-]+/g, '-').toLowerCase();
         const theme = ResolveDiagramExportTheme({
             Appearance: this.Appearance,
+            SystemAppearance: this.detectSystemAppearance(),
             ThemeBinding: doc.Theme,
             BrandTheme: this.BrandTheme ?? undefined,
+            EnforceContrast: true,
         });
 
         if (format === 'png') {
@@ -381,16 +366,13 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             const png = await ExportDiagramPng(scene, { Scale: DEFAULT_PNG_EXPORT_SCALE });
             return { Bytes: png.Bytes, FileName: `${safeStem}@2x.png`, MimeType: png.MimeType };
         }
-
         if (format === 'pdf') {
             const pdf = ExportDiagramToPdf(doc, { Theme: theme });
             return { Bytes: pdf.Bytes, FileName: `${safeStem}.pdf`, MimeType: 'application/pdf' };
         }
-
         const archive = CreateDiagramArchiveAdapter();
-        const formatId: DiagramFormatId = format;
         const result = ExportDiagram(doc, {
-            Format: formatId,
+            Format: format as DiagramFormatId,
             Archive: archive,
             Theme: {
                 Background: theme.Background,
@@ -408,8 +390,11 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         return { Bytes: result.Bytes, FileName: result.FileName, MimeType: result.MimeType };
     }
 
-    public OnOperationsRequested(event: DiagramStudioOperationsEvent): void {
-        if (this.EffectiveReadOnly || !this.ActiveDocument) return;
+    public OnOperationsRequested(event: DiagramStudioOperationsEvent): boolean {
+        if (this.EffectiveReadOnly || !this.ActiveDocument) return false;
+        const effectiveMode = event.ViewMode ?? this.StudioViewMode;
+        if (effectiveMode === 'clean-preview' || effectiveMode === 'diff') return false;
+
         const prevDoc = this.ActiveDocument;
         const nextDoc =
             event.ProposedDocument ??
@@ -420,34 +405,23 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                 });
                 return candidate.Success ? candidate.Document : null;
             })();
-        if (!nextDoc) return;
+        if (!nextDoc) return false;
 
-        if (this.sessionController && this.session?.CanMutateDocument) {
-            const committed = this.sessionController.CommitGesture(nextDoc, prevDoc);
-            if (!committed) return;
-            this.ActiveDocument = this.sessionController.ReadMaterialized()?.Document ?? nextDoc;
-            this.CanUndo = this.session.CanUndo;
-            this.CanRedo = this.session.CanRedo;
-        } else {
-            this.localUndoStack.push(prevDoc);
-            this.localRedoStack = [];
-            this.ActiveDocument = nextDoc;
-            this.CanUndo = this.localUndoStack.length > 0;
-            this.CanRedo = false;
+        if (effectiveMode === 'suggest') {
+            void this.proposeDiagramOperationsAsSuggestion(prevDoc, nextDoc, event.Reason);
+            return false;
         }
-
-        this.ContentCommitted.emit(ExportDiagramToJson(this.ActiveDocument, false));
-        void this.resolveDiagramCards(this.ActiveDocument);
-        this.cdr.markForCheck();
+        return this.commitEditDocument(prevDoc, nextDoc);
     }
 
     public OnUndo(): void {
-        if (this.EffectiveReadOnly) return;
+        if (this.EffectiveReadOnly || this.StudioViewMode !== 'edit') return;
         if (this.sessionController && this.session?.CanMutateDocument) {
             if (this.sessionController.Undo()) {
                 this.ActiveDocument = this.sessionController.ReadMaterialized()?.Document ?? this.ActiveDocument;
                 this.CanUndo = this.session.CanUndo;
                 this.CanRedo = this.session.CanRedo;
+                this.refreshSuggestionsOverlay();
                 this.cdr.markForCheck();
             }
             return;
@@ -458,18 +432,20 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             this.ActiveDocument = prev;
             this.CanUndo = this.localUndoStack.length > 0;
             this.CanRedo = this.localRedoStack.length > 0;
+            this.refreshSuggestionsOverlay();
             this.ContentCommitted.emit(ExportDiagramToJson(prev, false));
             this.cdr.markForCheck();
         }
     }
 
     public OnRedo(): void {
-        if (this.EffectiveReadOnly) return;
+        if (this.EffectiveReadOnly || this.StudioViewMode !== 'edit') return;
         if (this.sessionController && this.session?.CanMutateDocument) {
             if (this.sessionController.Redo()) {
                 this.ActiveDocument = this.sessionController.ReadMaterialized()?.Document ?? this.ActiveDocument;
                 this.CanUndo = this.session.CanUndo;
                 this.CanRedo = this.session.CanRedo;
+                this.refreshSuggestionsOverlay();
                 this.cdr.markForCheck();
             }
             return;
@@ -480,6 +456,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             this.ActiveDocument = next;
             this.CanUndo = this.localUndoStack.length > 0;
             this.CanRedo = this.localRedoStack.length > 0;
+            this.refreshSuggestionsOverlay();
             this.ContentCommitted.emit(ExportDiagramToJson(next, false));
             this.cdr.markForCheck();
         }
@@ -487,128 +464,339 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
 
     public OnStudioNavigation(event: DiagramStudioNavigationEvent): void {
         if (event.Kind === 'page' && event.PageID) {
-            this.ActivePageID = event.PageID;
-            this.cdr.markForCheck();
+            this.OnActivePageChanged(event.PageID);
             return;
         }
         if (event.Kind === 'artifact' && event.ArtifactID) {
-            this.navigationRequest.emit({
-                navItemName: 'Library',
-                ArtifactID: event.ArtifactID,
-                queryParams: { artifactId: event.ArtifactID },
-            });
+            this.navigationRequest.emit({ navItemName: 'Library', ArtifactID: event.ArtifactID, queryParams: { artifactId: event.ArtifactID } });
             return;
         }
         if (event.Kind === 'entity' && event.EntityName) {
             const entityInfo = this.ProviderToUse?.EntityByName(event.EntityName);
             if (event.RecordID && entityInfo) {
-                this.OpenEntityRecord.emit({
-                    entityName: event.EntityName,
-                    compositeKey: CompositeKey.FromURLSegment(entityInfo, event.RecordID),
-                });
+                this.OpenEntityRecord.emit({ entityName: event.EntityName, compositeKey: CompositeKey.FromURLSegment(entityInfo, event.RecordID) });
             } else {
-                this.navigationRequest.emit({
-                    appName: 'Data Explorer',
-                    navItemName: 'Entities',
-                    queryParams: { entity: event.EntityName },
-                });
+                this.navigationRequest.emit({ appName: 'Data Explorer', navItemName: 'Entities', queryParams: { entity: event.EntityName } });
             }
         }
     }
 
+    public OnShareRequested(): void {
+        if (this.EffectiveShowShareAction && this.artifactVersion?.ArtifactID) {
+            this.ShareRequested.emit(this.artifactVersion.ArtifactID);
+        }
+    }
+
+    public OnActivePageChanged(pageId: string): void {
+        this.ActivePageID = pageId;
+        this.projectCollaborators();
+        this.cdr.markForCheck();
+    }
+
     public OnCommentRequested(event: DiagramStudioCommentEvent): void {
-        this.ActiveAnchorKey = EncodeDiagramAnchorKey({
+        const encoded = EncodeDiagramAnchor({
             Domain: 'diagram',
             PageID: event.PageID || this.ActivePageID || 'page-1',
             ElementKind: event.ElementKind,
             ElementID: event.ElementID,
+            Point: event.Point,
         });
+        this.ActiveAnchorKey = encoded.AnchorKey;
+        this.ActiveAnchorMetadata = encoded.AnchorMetadata;
         this.ActiveAnchorLabel = event.AnchorLabel;
-        this.StudioViewMode = 'suggest';
         this.cdr.markForCheck();
     }
 
     public OnStudioReview(event: DiagramStudioReviewEvent): void {
-        this.OnReviewAction({
+        void this.OnReviewAction({
             SuggestionID: event.SuggestionID,
             Decision: event.Decision,
             ExpectedTargetHash: this.CurrentRevisionHash,
         });
     }
 
-    public OnReviewAction(event: DiagramSuggestionReviewActionEvent): void {
-        if (this.EffectiveReadOnly) return;
-        this.Suggestions = this.Suggestions.map((s) =>
-            s.SuggestionID === event.SuggestionID
-                ? { ...s, Status: event.Decision === 'accept' ? 'Accepted' : 'Rejected' }
-                : s,
-        );
-        this.cdr.markForCheck();
+    /** Routes suggestion Accept/Reject through the server-authoritative `ReviewArtifactSuggestion` path (F-2). */
+    public async OnReviewAction(event: DiagramSuggestionReviewActionEvent): Promise<void> {
+        if (this.EffectiveReadOnly || !this.ActiveDocument) return;
+        const stored = this.storedSuggestionsById.get(event.SuggestionID);
+        if (!stored) {
+            this.ReviewError = `Suggestion "${event.SuggestionID}" was not found.`;
+            this.cdr.markForCheck();
+            return;
+        }
+        const currentOverlay = this.Suggestions.find((s) => s.SuggestionID === event.SuggestionID);
+        if ((currentOverlay && currentOverlay.Status !== 'Pending') || this.inFlightReviewIds.has(event.SuggestionID)) {
+            return;
+        }
+
+        const artifactId = this.artifactVersion?.ArtifactID?.trim();
+        if (!artifactId || !this.collabService || typeof this.collabService.ReviewArtifactSuggestion !== 'function') {
+            this.ReviewError = 'Cannot review suggestion: server collaboration service is unavailable.';
+            this.cdr.markForCheck();
+            return;
+        }
+
+        const prevDoc = this.ActiveDocument;
+        let candidateDoc: DiagramDocument | null = null;
+        let expectedHash = stored.ExpectedRevisionHash ?? stored.ExpectedTargetHash ?? event.ExpectedTargetHash;
+        if (event.Decision === 'accept') {
+            if (IsDiagramSuggestionStale(prevDoc, stored)) {
+                this.ReviewError = 'Cannot accept stale suggestion — the target changed since it was proposed.';
+                this.refreshSuggestionsOverlay();
+                this.cdr.markForCheck();
+                return;
+            }
+            candidateDoc = DeriveDiagramSuggestionCandidate(prevDoc, stored);
+            if (!candidateDoc) {
+                this.ReviewError = 'Stored suggestion cannot be applied cleanly to the current diagram.';
+                this.cdr.markForCheck();
+                return;
+            }
+            expectedHash = ComputeDiagramSuggestionTargetHash(prevDoc, stored);
+        }
+
+        this.ReviewError = null;
+        this.inFlightReviewIds.add(event.SuggestionID);
+        try {
+            const res = await this.collabService.ReviewArtifactSuggestion(artifactId, event.SuggestionID, event.Decision, {
+                ExpectedRevisionHash: expectedHash,
+                ProposedContent: candidateDoc ? ExportDiagramToJson(candidateDoc, false) : undefined,
+                ProviderOverride: this.ProviderToUse,
+            });
+            if (this.isDestroyed) return;
+            if (!res.HandledByServer || !res.Success) {
+                this.ReviewError = res.ErrorMessage || 'Server rejected suggestion review.';
+                if (res.ErrorCode === 'STALE_REVISION') this.refreshSuggestionsOverlay();
+                this.cdr.markForCheck();
+                return;
+            }
+
+            const finalStatus = res.Status ?? (event.Decision === 'accept' ? 'Accepted' : 'Rejected');
+            this.storedSuggestionsById.set(event.SuggestionID, { ...stored, Status: finalStatus });
+
+            if (event.Decision === 'accept' && candidateDoc) {
+                if (this.sessionController && this.session?.Transport === 'websocket') {
+                    const fromRoom = this.sessionController.ReadMaterialized()?.Document;
+                    const roomUpdated = fromRoom && ComputeDiagramRevision(fromRoom) !== ComputeDiagramRevision(prevDoc);
+                    this.ActiveDocument = roomUpdated ? fromRoom : candidateDoc;
+                } else if (this.sessionController && this.session?.CanMutateDocument) {
+                    this.sessionController.CommitGesture(candidateDoc, prevDoc);
+                    this.ActiveDocument = this.sessionController.ReadMaterialized()?.Document ?? candidateDoc;
+                } else {
+                    this.ActiveDocument = candidateDoc;
+                }
+                this.ContentCommitted.emit(ExportDiagramToJson(this.ActiveDocument, false));
+                void this.resolveDiagramCards(this.ActiveDocument);
+            }
+            this.refreshSuggestionsOverlay();
+            this.cdr.markForCheck();
+        } catch (err) {
+            if (!this.isDestroyed) {
+                this.ReviewError = err instanceof Error ? err.message : 'Failed to review suggestion.';
+                this.cdr.markForCheck();
+            }
+        } finally {
+            this.inFlightReviewIds.delete(event.SuggestionID);
+        }
     }
 
-    public OnCommentSubmitted(event: DiagramCommentSubmitEvent): void {
-        const nowIso = new Date().toISOString();
-        const thread: DocumentAnchoredThread = {
-            ConversationID: event.ConversationID ?? `local-thread-${Date.now()}`,
-            AnchorKey: event.AnchorKey,
-            AnchorLabel: event.AnchorLabel,
-            QuotedText: event.AnchorLabel,
-            Status: 'Open',
-            AgentMode: event.AgentMode,
-            CreatedAt: nowIso,
-            Messages: [
-                {
-                    DetailID: `detail-${Date.now()}`,
-                    UserName: this.ProviderToUse?.CurrentUser?.Name ?? 'Reviewer',
-                    Role: 'User',
+    /** Persists anchored comments & replies to `MJ: Conversations` / `MJ: Conversation Details` and dispatches `@Agent` mentions (F-3). */
+    public async OnCommentSubmitted(event: DiagramCommentSubmitEvent): Promise<void> {
+        const artifactId = this.artifactVersion?.ArtifactID?.trim();
+        const provider = this.ProviderToUse;
+        const user = provider?.CurrentUser;
+        if (!artifactId || !provider || !user) {
+            this.ReviewError = 'Cannot post comment: metadata provider or authenticated user is unavailable.';
+            this.cdr.markForCheck();
+            return;
+        }
+        this.ReviewError = null;
+        try {
+            let thread: DocumentAnchoredThread;
+            if (event.ConversationID) {
+                const existing = this.Threads.find((t) => UUIDsEqual(t.ConversationID, event.ConversationID!));
+                if (!existing) {
+                    this.ReviewError = 'Target comment thread was not found.';
+                    this.cdr.markForCheck();
+                    return;
+                }
+                const detail = await provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', user);
+                detail.NewRecord();
+                detail.ConversationID = existing.ConversationID;
+                detail.UserID = user.ID;
+                detail.Role = 'User';
+                detail.Message = event.Body;
+                const saved = await detail.Save();
+                if (!saved) {
+                    this.ReviewError = detail.LatestResult?.CompleteMessage || 'Failed to save thread reply.';
+                    this.cdr.markForCheck();
+                    return;
+                }
+                const nextMsg = {
+                    DetailID: detail.ID,
+                    UserName: user.Name || 'Reviewer',
+                    Role: 'User' as const,
                     Message: event.Body,
-                    CreatedAt: nowIso,
+                    CreatedAt: new Date().toISOString(),
                     Mentions: event.Mentions,
-                },
-            ],
-        };
-        this.Threads = [thread, ...this.Threads];
-        this.cdr.markForCheck();
+                };
+                thread = { ...existing, Messages: [...existing.Messages, nextMsg] };
+                this.Threads = this.Threads.map((t) => (t.ConversationID === existing.ConversationID ? thread : t));
+            } else {
+                const artifactsEntityId = provider.EntityByName('MJ: Artifacts')?.ID;
+                if (!artifactsEntityId) {
+                    this.ReviewError = 'Cannot save comment: MJ: Artifacts entity metadata is unavailable.';
+                    this.cdr.markForCheck();
+                    return;
+                }
+                const baseMeta = ParseAnchorMetadataRecord(event.AnchorMetadata);
+                const fullMeta = JSON.stringify({
+                    ...baseMeta,
+                    label: event.AnchorLabel,
+                    quote: event.AnchorLabel,
+                    agentMode: event.AgentMode,
+                    status: 'Open',
+                });
+                const conv = await provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', user);
+                conv.NewRecord();
+                conv.UserID = user.ID;
+                conv.Name = `DiagramComment: ${event.AnchorLabel}`;
+                conv.LinkedEntityID = artifactsEntityId;
+                conv.LinkedRecordID = artifactId;
+                conv.AnchorType = 'DocBlock';
+                conv.AnchorKey = event.AnchorKey;
+                conv.IsResolved = false;
+                conv.AnchorMetadata = fullMeta;
+                const convSaved = await conv.Save();
+                if (!convSaved || !conv.ID) {
+                    this.ReviewError = conv.LatestResult?.CompleteMessage || 'Failed to save anchored comment conversation.';
+                    this.cdr.markForCheck();
+                    return;
+                }
+                const detail = await provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', user);
+                detail.NewRecord();
+                detail.ConversationID = conv.ID;
+                detail.UserID = user.ID;
+                detail.Role = 'User';
+                detail.Message = event.Body;
+                const detailSaved = await detail.Save();
+                if (!detailSaved) {
+                    await conv.Delete().catch(() => false);
+                    this.ReviewError = detail.LatestResult?.CompleteMessage || 'Failed to save comment message.';
+                    this.cdr.markForCheck();
+                    return;
+                }
+                const nowIso = new Date().toISOString();
+                thread = {
+                    ConversationID: conv.ID,
+                    AnchorKey: event.AnchorKey,
+                    AnchorLabel: event.AnchorLabel,
+                    QuotedText: event.AnchorLabel,
+                    Status: 'Open',
+                    AgentMode: event.AgentMode,
+                    CreatedAt: nowIso,
+                    Messages: [
+                        {
+                            DetailID: detail.ID,
+                            UserName: user.Name || 'Reviewer',
+                            Role: 'User',
+                            Message: event.Body,
+                            CreatedAt: nowIso,
+                            Mentions: event.Mentions,
+                        },
+                    ],
+                };
+                this.ThreadAnchorMetadata = { ...this.ThreadAnchorMetadata, [conv.ID]: fullMeta };
+                this.Threads = [thread, ...this.Threads];
+            }
+            this.cdr.markForCheck();
+            if (event.Mentions.length > 0) {
+                await this.dispatchAgentMentions(thread, event.Body, event.Mentions, artifactId, provider);
+            }
+        } catch (err) {
+            if (!this.isDestroyed) {
+                LogError(err);
+                this.ReviewError = err instanceof Error ? err.message : 'Failed to post comment.';
+                this.cdr.markForCheck();
+            }
+        }
     }
 
-    public OnThreadResolveToggled(event: DiagramThreadResolveEvent): void {
-        this.Threads = this.Threads.map((t) =>
-            t.ConversationID === event.ConversationID
-                ? { ...t, Status: event.Resolved ? 'Resolved' : 'Open' }
-                : t,
-        );
-        this.cdr.markForCheck();
+    /** Persists thread Resolved/Open state to `MJ: Conversations` (F-3). */
+    public async OnThreadResolveToggled(event: DiagramThreadResolveEvent): Promise<void> {
+        const provider = this.ProviderToUse;
+        const user = provider?.CurrentUser;
+        if (!provider || !user) {
+            this.ReviewError = 'Cannot update thread status: metadata provider or authenticated user is unavailable.';
+            this.cdr.markForCheck();
+            return;
+        }
+        this.ReviewError = null;
+        try {
+            const conv = await provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', user);
+            const loaded = await conv.Load(event.ConversationID);
+            if (!loaded) {
+                this.ReviewError = 'Anchored comment thread could not be loaded.';
+                this.cdr.markForCheck();
+                return;
+            }
+            ApplyThreadResolvedState(conv, event.Resolved);
+            const saved = await conv.Save();
+            if (!saved) {
+                this.ReviewError = conv.LatestResult?.CompleteMessage || 'Failed to update thread resolution status.';
+                this.cdr.markForCheck();
+                return;
+            }
+            this.Threads = this.Threads.map((t) =>
+                UUIDsEqual(t.ConversationID, event.ConversationID)
+                    ? { ...t, Status: event.Resolved ? 'Resolved' : 'Open' }
+                    : t,
+            );
+            this.cdr.markForCheck();
+        } catch (err) {
+            if (!this.isDestroyed) {
+                LogError(err);
+                this.ReviewError = err instanceof Error ? err.message : 'Failed to update thread resolution status.';
+                this.cdr.markForCheck();
+            }
+        }
     }
 
     public OnOpenImport(): void {
         if (this.EffectiveReadOnly) return;
+        this.ImportError = null;
         this.ShowImportPanel = true;
         this.cdr.markForCheck();
     }
 
+    /** Remaps colliding IDs & references on append, validates before mutating, and keeps panel open on error (F-5). */
     public OnImportConfirmed(event: DiagramImportConfirmEvent): void {
         if (this.EffectiveReadOnly || !this.ActiveDocument) return;
-        this.ShowImportPanel = false;
+        this.ImportError = null;
         const prevDoc = this.ActiveDocument;
-        const nextDoc: DiagramDocument =
-            event.Mode === 'replace'
-                ? event.Document
-                : {
-                      ...prevDoc,
-                      Pages: [...(prevDoc.Pages ?? []), ...(event.Document.Pages ?? [])],
-                      Layers: [...(prevDoc.Layers ?? []), ...(event.Document.Layers ?? [])],
-                      Nodes: [...prevDoc.Nodes, ...event.Document.Nodes],
-                      Edges: [...prevDoc.Edges, ...event.Document.Edges],
-                      Groups: [...prevDoc.Groups, ...event.Document.Groups],
-                      Annotations: [...(prevDoc.Annotations ?? []), ...(event.Document.Annotations ?? [])],
-                  };
+        let nextDoc: DiagramDocument;
+        try {
+            nextDoc =
+                event.Mode === 'replace'
+                    ? ImportDiagramFromJson(ExportDiagramToJson(event.Document, false))
+                    : AppendImportedDiagramPages(prevDoc, event.Document);
+        } catch (err) {
+            this.ImportError = err instanceof Error ? err.message : 'Imported diagram failed validation.';
+            this.ShowImportPanel = true;
+            this.cdr.markForCheck();
+            return;
+        }
 
-        this.OnOperationsRequested({
-            Operations: [],
-            ProposedDocument: nextDoc,
-            ExpectedRevision: ComputeDiagramRevision(prevDoc),
-            Reason: `import-${event.Format}-${event.Mode}`,
-        });
+        const committed = this.commitEditDocument(prevDoc, nextDoc);
+        if (!committed) {
+            this.ImportError = 'Unable to commit imported diagram into the active session.';
+            this.ShowImportPanel = true;
+            this.cdr.markForCheck();
+            return;
+        }
+        this.ShowImportPanel = false;
+        this.ImportError = null;
+        this.cdr.markForCheck();
     }
 
     public OnStudioExport(event: DiagramStudioExportEvent): void {
@@ -622,36 +810,210 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         this.cdr.markForCheck();
     }
 
+    /** Coalesces outbound human presence via `artifacts-core` policy and publishes to Awareness (F-14). */
+    public OnStudioPresenceActivity(event: DiagramStudioPresenceEvent): void {
+        if (!this.sessionController || this.IsHistoricalVersion) return;
+        const now = Date.now();
+        const decision = CoalesceDiagramPresencePreview(
+            { PageID: event.PageID, SelectedIDs: event.SelectedIDs, Cursor: event.Cursor, DragPreview: event.DragPreview },
+            this.lastPresenceSentMs,
+            now,
+        );
+        if (!decision.Allowed || !decision.Payload) return;
+        if (decision.SendImmediately) {
+            this.clearPresenceTimer();
+            this.lastPresenceSentMs = now;
+            this.sessionController.PublishAwarenessPreview(decision.Payload);
+            return;
+        }
+        this.pendingPresenceEvent = event;
+        if (!this.presenceDelayTimer) {
+            this.presenceDelayTimer = setTimeout(() => {
+                this.presenceDelayTimer = null;
+                const queued = this.pendingPresenceEvent;
+                this.pendingPresenceEvent = null;
+                if (queued && !this.isDestroyed) this.OnStudioPresenceActivity(queued);
+            }, decision.DelayMs);
+        }
+    }
+
+    public OnStudioViewportChanged(event: DiagramStudioViewportEvent): void {
+        this.currentViewport = event.Viewport;
+        this.currentViewportSize = event.ViewportSize;
+        this.projectCollaborators();
+        this.cdr.markForCheck();
+    }
+
+    private commitEditDocument(prevDoc: DiagramDocument, nextDoc: DiagramDocument): boolean {
+        let serialized: string;
+        try {
+            const validated = ImportDiagramFromJson(ExportDiagramToJson(nextDoc, false));
+            serialized = ExportDiagramToJson(validated, false);
+            nextDoc = validated;
+        } catch {
+            return false;
+        }
+        if (this.sessionController && this.session?.CanMutateDocument) {
+            const committed = this.sessionController.CommitGesture(nextDoc, prevDoc);
+            if (!committed) return false;
+            this.ActiveDocument = this.sessionController.ReadMaterialized()?.Document ?? nextDoc;
+            this.CanUndo = this.session.CanUndo;
+            this.CanRedo = this.session.CanRedo;
+        } else {
+            this.localUndoStack.push(prevDoc);
+            this.localRedoStack = [];
+            this.ActiveDocument = nextDoc;
+            this.CanUndo = this.localUndoStack.length > 0;
+            this.CanRedo = false;
+        }
+        this.refreshSuggestionsOverlay();
+        this.ContentCommitted.emit(serialized);
+        void this.resolveDiagramCards(this.ActiveDocument);
+        this.cdr.markForCheck();
+        return true;
+    }
+
+    private async proposeDiagramOperationsAsSuggestion(
+        prevDoc: DiagramDocument,
+        nextDoc: DiagramDocument,
+        reason: string,
+    ): Promise<void> {
+        const crdtOps = BuildDiagramCrdtOpsFromDiff(prevDoc, nextDoc);
+        if (crdtOps.length === 0) return;
+        const pageId = this.ActivePageID || prevDoc.Pages?.[0]?.ID || 'page-1';
+        const firstOp = crdtOps[0];
+        const anchorKind: 'node' | 'edge' | 'group' | 'annotation' | 'canvas' =
+            firstOp.Kind.includes('node') ? 'node' :
+            firstOp.Kind.includes('edge') ? 'edge' :
+            firstOp.Kind.includes('group') ? 'group' :
+            firstOp.Kind.includes('annotation') ? 'annotation' : 'canvas';
+        const anchorElementId =
+            firstOp.Kind === 'upsert-node' ? firstOp.Node.ID :
+            firstOp.Kind === 'delete-node' ? firstOp.NodeID :
+            firstOp.Kind === 'upsert-edge' ? firstOp.Edge.ID :
+            firstOp.Kind === 'delete-edge' ? firstOp.EdgeID :
+            firstOp.Kind === 'upsert-group' ? firstOp.Group.ID :
+            firstOp.Kind === 'delete-group' ? firstOp.GroupID :
+            firstOp.Kind === 'upsert-annotation' ? firstOp.Annotation.ID :
+            firstOp.Kind === 'delete-annotation' ? firstOp.AnnotationID : undefined;
+        const encoded = EncodeDiagramAnchor({
+            Domain: 'diagram',
+            PageID: pageId,
+            ElementKind: anchorKind,
+            ElementID: anchorElementId,
+            ...(anchorKind === 'canvas' ? { Point: { X: 0, Y: 0 } } : {}),
+        });
+        const user = this.ProviderToUse?.CurrentUser;
+        const suggestionId = `diag-sug-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        const draftRecord: StoredDiagramSuggestionRecord = {
+            SuggestionID: suggestionId,
+            Domain: 'diagram',
+            ArtifactID: this.artifactVersion?.ArtifactID,
+            Anchor: {
+                domain: 'diagram',
+                pageId,
+                kind: anchorKind,
+                ...(anchorElementId ? { elementId: anchorElementId } : {}),
+                anchorKey: encoded.AnchorKey,
+            },
+            OriginalSlice: prevDoc.Title || 'Diagram',
+            ProposedReplacement: JSON.stringify(crdtOps),
+            Operations: crdtOps,
+            Rationale: `Proposed ${reason || 'diagram edit'}`,
+            AuthorName: user?.Name || 'Reviewer',
+            AuthorUserID: user?.ID,
+            CreatedAt: new Date().toISOString(),
+            Status: 'Pending',
+        };
+        draftRecord.ExpectedRevisionHash = ComputeDiagramSuggestionTargetHash(prevDoc, draftRecord);
+
+        const persisted = await this.persistProposedSuggestion(draftRecord);
+        if (!persisted || this.isDestroyed) return;
+
+        this.storedSuggestionsById.set(suggestionId, draftRecord);
+        this.refreshSuggestionsOverlay();
+        this.cdr.markForCheck();
+    }
+
+    private async persistProposedSuggestion(record: StoredDiagramSuggestionRecord): Promise<boolean> {
+        const provider = this.ProviderToUse;
+        const user = provider?.CurrentUser;
+        const versionId = this.artifactVersion?.ID?.trim();
+        if (!provider || !user || !versionId) {
+            this.ReviewError = 'Cannot persist suggestion: authenticated provider and saved artifact version are required.';
+            this.cdr.markForCheck();
+            return false;
+        }
+        try {
+            const verEntity = await provider.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', user);
+            const loaded = await verEntity.Load(versionId);
+            if (!loaded) {
+                this.ReviewError = 'Unable to load artifact version to record suggestion.';
+                this.cdr.markForCheck();
+                return false;
+            }
+            const baseConfig = this.parseVersionConfigObject(verEntity.Configuration);
+            const existing = Array.isArray(baseConfig['suggestions'])
+                ? (baseConfig['suggestions'] as Array<Record<string, unknown>>).filter(
+                      (s) => s && typeof s === 'object' && s['SuggestionID'] !== record.SuggestionID,
+                  )
+                : [];
+            existing.push(record as unknown as Record<string, unknown>);
+            verEntity.Configuration = JSON.stringify({ ...baseConfig, suggestions: existing });
+            const saved = await verEntity.Save();
+            if (!saved) {
+                this.ReviewError = verEntity.LatestResult?.CompleteMessage || 'Permission denied or failed to save suggestion.';
+                this.cdr.markForCheck();
+                return false;
+            }
+            try {
+                this.artifactVersion.Configuration = verEntity.Configuration;
+            } catch {
+                // Ignore read-only stub descriptor in isolated tests
+            }
+            this.ReviewError = null;
+            return true;
+        } catch (err) {
+            this.ReviewError = err instanceof Error ? err.message : 'Failed to persist proposed suggestion.';
+            this.cdr.markForCheck();
+            return false;
+        }
+    }
+
     private async loadFromVersion(version: MJArtifactVersionEntity): Promise<void> {
         const seq = ++this.loadSequence;
         this.LoadError = null;
+        this.ReviewError = null;
+        this.ImportError = null;
         this.ShowImportPanel = false;
 
         try {
             const raw = this.getContent().trim();
             const parsed = raw ? ImportDiagramFromJson(raw) : this.createBlankDiagram(version);
-            if (seq !== this.loadSequence) return;
+            if (seq !== this.loadSequence || this.isDestroyed) return;
 
             this.ActiveDocument = parsed;
             this.ActivePageID = parsed.Pages?.[0]?.ID ?? null;
             this.Appearance = parsed.Theme?.Appearance ?? 'system';
 
-            // Historical versions MUST NEVER join a live collaboration session (§5.1).
             if (this.IsHistoricalVersion) {
                 this.teardownSession();
             } else {
                 this.bindLiveCollaborationSession(version, parsed);
             }
 
+            this.hydrateSuggestionsFromSources(version);
+
             await Promise.all([
                 this.loadBrandKitTheme(parsed, seq),
                 this.resolveDiagramCards(parsed),
+                this.hydrateAnchoredThreads(version.ArtifactID, seq),
             ]);
-            if (seq === this.loadSequence) {
+            if (seq === this.loadSequence && !this.isDestroyed) {
                 this.cdr.markForCheck();
             }
         } catch (err) {
-            if (seq !== this.loadSequence) return;
+            if (seq !== this.loadSequence || this.isDestroyed) return;
             this.teardownSession();
             this.ActiveDocument = null;
             this.LoadError = err instanceof Error ? err.message : 'Unable to parse Diagram artifact content.';
@@ -676,11 +1038,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         const session = this.collabService.CreateSession(
             artifactId,
             serialized,
-            {
-                id: currentUser?.ID ?? 'local-user',
-                name: currentUser?.Name ?? 'User',
-                email: currentUser?.Email,
-            },
+            { id: currentUser?.ID ?? 'local-user', name: currentUser?.Name ?? 'User', email: currentUser?.Email },
             !this.EffectiveReadOnly,
             false,
             'diagram',
@@ -691,72 +1049,331 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
 
         this.sessionSubscriptions.push(
             session.ContentChanged$.subscribe((content: string) => {
-                if (!content) return;
+                if (!content || this.isDestroyed) return;
                 try {
                     this.ActiveDocument = ImportDiagramFromJson(content);
                     this.CanUndo = session.CanUndo;
                     this.CanRedo = session.CanRedo;
+                    this.refreshSuggestionsOverlay();
+                    void this.resolveDiagramCards(this.ActiveDocument);
                     this.cdr.markForCheck();
                 } catch {
                     // Ignore transiently unparseable snapshots
                 }
             }),
             session.CollaboratorsChanged$.subscribe((collabs) => {
-                this.Collaborators = collabs.map((c) => ({
-                    ClientID: c.ClientID,
-                    Name: c.IsAgent ? (c.AgentName || c.Name) : c.Name,
-                    Color: c.Color,
-                    IsAgent: c.IsAgent,
-                    AgentPhase: c.AgentPhase,
-                    ActionSummary: c.ActionSummary,
-                    PageID: c.DiagramPreview?.PageID ?? c.AgentLocation?.PageID,
-                    ElementID: c.AgentLocation?.ElementID ?? c.DiagramPreview?.SelectedIDs?.[0],
-                    Cursor: c.DiagramPreview?.Cursor,
-                }));
+                this.rawCollaborators = collabs;
+                this.projectCollaborators();
                 this.cdr.markForCheck();
             }),
-            session.CanUndo$.subscribe((canUndo: boolean) => {
-                this.CanUndo = canUndo;
-                this.cdr.markForCheck();
-            }),
-            session.CanRedo$.subscribe((canRedo: boolean) => {
-                this.CanRedo = canRedo;
-                this.cdr.markForCheck();
-            }),
+            session.CanUndo$.subscribe((canUndo: boolean) => { this.CanUndo = canUndo; this.cdr.markForCheck(); }),
+            session.CanRedo$.subscribe((canRedo: boolean) => { this.CanRedo = canRedo; this.cdr.markForCheck(); }),
         );
+        if (session.SuggestionsChanged$) {
+            this.sessionSubscriptions.push(
+                session.SuggestionsChanged$.subscribe(() => {
+                    if (this.isDestroyed) return;
+                    this.hydrateSuggestionsFromSources(this.artifactVersion);
+                    this.cdr.markForCheck();
+                }),
+            );
+        }
+        if (session.CommentsInvalidated$) {
+            this.sessionSubscriptions.push(
+                session.CommentsInvalidated$.subscribe(() => {
+                    if (this.isDestroyed) return;
+                    void this.hydrateAnchoredThreads(artifactId, this.loadSequence);
+                }),
+            );
+        }
+    }
+
+    private hydrateSuggestionsFromSources(version: MJArtifactVersionEntity | undefined): void {
+        const merged = new Map<string, StoredDiagramSuggestionRecord>();
+        const configObj = this.parseVersionConfigObject(ReadArtifactVersionConfigurationSafe(version));
+        const configList = Array.isArray(configObj['suggestions']) ? configObj['suggestions'] : [];
+        for (const item of configList) {
+            const rec = this.parseDiagramSuggestionRecord(item);
+            if (rec) merged.set(rec.SuggestionID, rec);
+        }
+        if (this.session && typeof this.session.GetSharedSuggestionsRaw === 'function') {
+            for (const [id, rawJson] of this.session.GetSharedSuggestionsRaw().entries()) {
+                try {
+                    const parsed = JSON.parse(rawJson) as unknown;
+                    const rec = this.parseDiagramSuggestionRecord(parsed, id);
+                    if (rec) merged.set(rec.SuggestionID, rec);
+                } catch {
+                    // Skip malformed suggestion entry
+                }
+            }
+        }
+        this.storedSuggestionsById = merged;
+        this.refreshSuggestionsOverlay();
+    }
+
+    private refreshSuggestionsOverlay(): void {
+        const doc = this.ActiveDocument;
+        if (!doc) {
+            this.Suggestions = [];
+            return;
+        }
+        this.Suggestions = Array.from(this.storedSuggestionsById.values(), (rec) => ToStudioSuggestionOverlay(doc, rec));
+    }
+
+    private parseDiagramSuggestionRecord(raw: unknown, fallbackId = ''): StoredDiagramSuggestionRecord | null {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        const obj = raw as Record<string, unknown>;
+        const id = (typeof obj['SuggestionID'] === 'string' ? obj['SuggestionID'] : fallbackId).trim();
+        if (!id) return null;
+        const domain = typeof obj['Domain'] === 'string' ? obj['Domain'].trim().toLowerCase() : 'diagram';
+        if (domain !== 'diagram') return null;
+        return { ...(obj as unknown as StoredDiagramSuggestionRecord), SuggestionID: id, Domain: 'diagram' };
+    }
+
+    private parseVersionConfigObject(raw: string | null | undefined): Record<string, unknown> {
+        if (!raw || !raw.trim()) return {};
+        try {
+            const parsed = JSON.parse(raw) as unknown;
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+        } catch {
+            return {};
+        }
+    }
+
+    private async hydrateAnchoredThreads(artifactId: string | undefined, seq: number): Promise<void> {
+        const cleanId = artifactId?.trim();
+        const provider = this.ProviderToUse;
+        const user = provider?.CurrentUser;
+        if (!cleanId || !provider || !user) return;
+        const artifactsEntityId = provider.EntityByName?.('MJ: Artifacts')?.ID;
+        if (!artifactsEntityId) return;
+
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const convRes = await rv.RunView<{
+                ID: string;
+                Name: string;
+                LinkedEntityID?: string | null;
+                LinkedRecordID?: string | null;
+                AnchorType?: MJConversationEntity['AnchorType'];
+                AnchorKey?: string | null;
+                AnchorMetadata?: string | null;
+                IsResolved?: boolean | null;
+                IsArchived?: boolean | null;
+                __mj_CreatedAt?: string;
+            }>(
+                {
+                    EntityName: 'MJ: Conversations',
+                    ExtraFilter: `LinkedEntityID='${EscapeSQLString(artifactsEntityId)}' AND LinkedRecordID='${EscapeSQLString(cleanId)}' AND AnchorType='DocBlock'`,
+                    OrderBy: '__mj_CreatedAt DESC',
+                    MaxRows: MAX_HYDRATED_THREADS,
+                    ResultType: 'simple',
+                },
+                user,
+            );
+            if (this.isDestroyed || seq !== this.loadSequence || !convRes.Success) return;
+            const rawRows = convRes.Results ?? [];
+            if (rawRows.length === 0) {
+                this.Threads = [];
+                this.ThreadAnchorMetadata = {};
+                this.cdr.markForCheck();
+                return;
+            }
+            const normalizedRows = rawRows.map((c) => ({
+                ...c,
+                LinkedEntityID: c.LinkedEntityID ?? artifactsEntityId,
+                LinkedRecordID: c.LinkedRecordID ?? cleanId,
+                AnchorType: c.AnchorType ?? ('DocBlock' as MJConversationEntity['AnchorType']),
+            }));
+            const readableRows = await FilterReadableAnchoredConversations(provider, user, normalizedRows);
+            if (this.isDestroyed || seq !== this.loadSequence) return;
+
+            const convIds = readableRows.filter((c) => Boolean(c.ID)).map((c) => `'${EscapeSQLString(c.ID)}'`);
+            const detailsByConv = new Map<string, Array<{ ID: string; ConversationID: string; User?: string | null; Agent?: string | null; Role: string; Message: string; __mj_CreatedAt?: string }>>();
+            if (convIds.length > 0) {
+                const detailRes = await rv.RunView<{ ID: string; ConversationID: string; User?: string | null; Agent?: string | null; Role: string; Message: string; __mj_CreatedAt?: string }>(
+                    {
+                        EntityName: 'MJ: Conversation Details',
+                        ExtraFilter: `ConversationID IN (${convIds.join(',')})`,
+                        OrderBy: '__mj_CreatedAt ASC',
+                        MaxRows: MAX_HYDRATED_THREAD_DETAILS,
+                        ResultType: 'simple',
+                    },
+                    user,
+                );
+                if (this.isDestroyed || seq !== this.loadSequence) return;
+                for (const d of detailRes.Results ?? []) {
+                    const list = detailsByConv.get(d.ConversationID) ?? [];
+                    list.push(d);
+                    detailsByConv.set(d.ConversationID, list);
+                }
+            }
+
+            const metaById: Record<string, string> = {};
+            this.Threads = readableRows.map((c) => {
+                if (typeof c.AnchorMetadata === 'string' && c.AnchorMetadata.trim()) {
+                    metaById[c.ID] = c.AnchorMetadata;
+                }
+                const meta = ParseAnchorMetadataRecord(c.AnchorMetadata);
+                const label = typeof meta['label'] === 'string' ? meta['label'] : '';
+                const quote = typeof meta['quote'] === 'string' ? meta['quote'] : '';
+                const rawMode = meta['agentMode'];
+                const agentMode: CommentAgentMode = rawMode === 'edit' ? 'edit' : rawMode === 'comment' ? 'comment' : 'suggest';
+                const resolved = ReadThreadResolvedState({ IsResolved: Boolean(c.IsResolved), IsArchived: Boolean(c.IsArchived) }, meta);
+                return {
+                    ConversationID: c.ID,
+                    AnchorKey: c.AnchorKey || this.ActiveAnchorKey,
+                    AnchorLabel: label || c.Name.replace(/^DiagramComment:\s*/i, '') || 'Diagram Anchor',
+                    QuotedText: quote,
+                    Status: resolved ? 'Resolved' : 'Open',
+                    AgentMode: agentMode,
+                    CreatedAt: c.__mj_CreatedAt ?? new Date().toISOString(),
+                    Messages: (detailsByConv.get(c.ID) ?? []).map((d) => ({
+                        DetailID: d.ID,
+                        UserName: d.Role === 'AI' ? (d.Agent?.trim() || 'AI Assistant') : (d.User || 'Reviewer'),
+                        Role: (d.Role === 'AI' ? 'Agent' : 'User') as 'User' | 'Agent',
+                        Message: d.Message,
+                        CreatedAt: d.__mj_CreatedAt ?? new Date().toISOString(),
+                        Mentions: ExtractAnchoredCommentMentions(d.Message ?? ''),
+                    })),
+                };
+            });
+            this.ThreadAnchorMetadata = metaById;
+            this.cdr.markForCheck();
+        } catch (err) {
+            LogError(err);
+        }
+    }
+
+    private async dispatchAgentMentions(
+        thread: DocumentAnchoredThread,
+        body: string,
+        mentions: readonly string[],
+        artifactId: string,
+        provider: IMetadataProvider,
+    ): Promise<void> {
+        if (!this.collabService || typeof this.collabService.InvokeAgentInCommentThread !== 'function') {
+            this.ReviewError = 'Cannot dispatch @Agent mention: collaboration service is unavailable.';
+            this.cdr.markForCheck();
+            return;
+        }
+        const handle = mentions[0];
+        if (!handle) return;
+        const result = await this.collabService.InvokeAgentInCommentThread(
+            {
+                ConversationID: thread.ConversationID,
+                CommentBody: body,
+                AgentHandle: handle,
+                AgentMode: thread.AgentMode,
+                LinkedEntityName: 'MJ: Artifacts',
+                LinkedRecordID: artifactId,
+                AnchorType: 'DocBlock',
+                AnchorKey: thread.AnchorKey,
+                QuotedText: thread.QuotedText || thread.AnchorLabel,
+            },
+            provider,
+        );
+        if (this.isDestroyed) return;
+        if (!result.HandledByServer || !result.Success) {
+            this.ReviewError = result.ErrorMessage || `Failed to invoke @${handle} in comment thread.`;
+            this.cdr.markForCheck();
+            return;
+        }
+        if (result.SessionID) {
+            const prev = this.agentCompletionCleanups.get(thread.ConversationID);
+            prev?.();
+            const cleanup = SubscribeCommentAgentCompletion({
+                SessionID: result.SessionID,
+                Provider: provider,
+                OnComplete: (completion) => {
+                    this.agentCompletionCleanups.delete(thread.ConversationID);
+                    if (this.isDestroyed) return;
+                    if (!completion.Success && completion.ErrorMessage) {
+                        this.ReviewError = completion.ErrorMessage;
+                    }
+                    void this.hydrateAnchoredThreads(artifactId, this.loadSequence);
+                    this.hydrateSuggestionsFromSources(this.artifactVersion);
+                    this.cdr.markForCheck();
+                },
+            });
+            this.agentCompletionCleanups.set(thread.ConversationID, cleanup);
+        }
+    }
+
+    private projectCollaborators(): void {
+        const targets = ExtractDiagramPresenceTargets(this.rawCollaborators, {
+            ActivePageID: this.ActivePageID ?? undefined,
+        });
+        const resolver = (elementId: string): DiagramPoint | null => this.resolveElementCenter(elementId);
+        this.Collaborators = targets.map((target) => {
+            const projected = ProjectDiagramPresenceToViewport(target, this.currentViewport, this.currentViewportSize, resolver);
+            return {
+                ClientID: target.ClientID,
+                Name: target.DisplayName,
+                Color: target.Color,
+                IsAgent: target.IsAgent,
+                AgentPhase: target.AgentPhase,
+                ActionSummary: target.ActionSummary,
+                BadgeLabel: projected.BadgeLabel,
+                PageID: target.PageID,
+                ElementID: target.ElementID,
+                SelectedIDs: target.SelectedIDs,
+                Cursor: target.CanvasPoint,
+                ViewportPoint: projected.ViewportPoint,
+                InViewport: projected.InViewport,
+                DragPreview: target.DragPreview,
+            };
+        });
+    }
+
+    private resolveElementCenter(elementId: string): DiagramPoint | null {
+        const doc = this.ActiveDocument;
+        if (!doc) return null;
+        const node = doc.Nodes.find((n) => DiagramIdsEqual(n.ID, elementId));
+        if (node) return { X: node.Position.X + node.Size.Width / 2, Y: node.Position.Y + node.Size.Height / 2 };
+        const group = doc.Groups.find((g) => DiagramIdsEqual(g.ID, elementId));
+        if (group) return { X: group.Position.X + group.Size.Width / 2, Y: group.Position.Y + group.Size.Height / 2 };
+        const ann = (doc.Annotations ?? []).find((a) => DiagramIdsEqual(a.ID, elementId));
+        if (ann) return { X: ann.Position.X + ann.Size.Width / 2, Y: ann.Position.Y + ann.Size.Height / 2 };
+        return null;
     }
 
     private teardownSession(): void {
-        for (const sub of this.sessionSubscriptions) {
-            sub.unsubscribe();
-        }
+        this.clearPresenceTimer();
+        for (const sub of this.sessionSubscriptions) sub.unsubscribe();
         this.sessionSubscriptions = [];
         this.sessionController?.Dispose();
         this.sessionController = null;
-        if (this.session && !this.session.IsDestroyed) {
-            this.session.Destroy();
-        }
+        if (this.session && !this.session.IsDestroyed) this.session.Destroy();
         this.session = null;
         this.activeSessionArtifactID = null;
+        this.rawCollaborators = [];
         this.Collaborators = [];
+    }
+
+    private clearPresenceTimer(): void {
+        if (this.presenceDelayTimer) {
+            clearTimeout(this.presenceDelayTimer);
+            this.presenceDelayTimer = null;
+        }
+        this.pendingPresenceEvent = null;
+    }
+
+    private clearAgentCompletionCleanups(): void {
+        for (const cleanup of this.agentCompletionCleanups.values()) cleanup();
+        this.agentCompletionCleanups.clear();
     }
 
     private async loadBrandKitTheme(doc: DiagramDocument, seq: number): Promise<void> {
         const brandKitId = doc.Theme?.BrandKitID?.trim();
-        if (!brandKitId) {
-            this.BrandTheme = null;
-            return;
-        }
+        if (!brandKitId) { this.BrandTheme = null; return; }
         try {
             const engine = this.Provider
                 ? (BrandKitEngine.GetProviderInstance(this.Provider, BrandKitEngine) as BrandKitEngine)
                 : BrandKitEngine.Instance;
             await engine.Config(false, this.ProviderToUse?.CurrentUser, this.ProviderToUse);
-            const resolved = await engine.ResolveBrandKit({
-                brandKitId,
-                brandKitVersionId: doc.Theme?.BrandKitVersionID,
-            });
-            if (seq !== this.loadSequence) return;
+            const resolved = await engine.ResolveBrandKit({ brandKitId, brandKitVersionId: doc.Theme?.BrandKitVersionID });
+            if (seq !== this.loadSequence || this.isDestroyed) return;
             if (resolved) {
                 const derived = DeriveThemeFromBrandKit(resolved);
                 this.BrandTheme = {
@@ -776,28 +1393,37 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     }
 
     private async resolveDiagramCards(doc: DiagramDocument): Promise<void> {
+        const cardSeq = ++this.cardResolveSequence;
+        const versionSeq = this.loadSequence;
         const cards: Array<{ OwnerID: string; Card: NonNullable<DiagramDocument['Nodes'][number]['Card']> }> = [];
-        for (const node of doc.Nodes) {
-            if (node.Card) cards.push({ OwnerID: node.ID, Card: node.Card });
-        }
-        for (const note of doc.Annotations ?? []) {
-            if (note.Card) cards.push({ OwnerID: note.ID, Card: note.Card });
-        }
+        for (const node of doc.Nodes) if (node.Card) cards.push({ OwnerID: node.ID, Card: node.Card });
+        for (const note of doc.Annotations ?? []) if (note.Card) cards.push({ OwnerID: note.ID, Card: note.Card });
         if (cards.length === 0 || !this.ProviderToUse) {
             this.CardDisplays = {};
+            this.cdr.markForCheck();
             return;
         }
         const ancestorSet = new Set<string>();
-        if (this.artifactVersion?.ArtifactID) {
-            ancestorSet.add(this.artifactVersion.ArtifactID);
-        }
-        this.CardDisplays = await this.diagramCardService.ResolveCards(cards, {
+        if (this.artifactVersion?.ArtifactID) ancestorSet.add(this.artifactVersion.ArtifactID);
+        const resolved = await this.diagramCardService.ResolveCards(cards, {
             Provider: this.ProviderToUse,
             ContextUser: this.ProviderToUse.CurrentUser,
             PermissionEpoch: `${this.artifactVersion?.ID ?? 'live'}:${this.EffectiveReadOnly ? 'ro' : 'rw'}`,
             SourceVersionID: this.artifactVersion?.ID ?? 'live',
             AncestorArtifactIDs: ancestorSet,
         });
+        if (this.isDestroyed || cardSeq !== this.cardResolveSequence || versionSeq !== this.loadSequence) {
+            return;
+        }
+        this.CardDisplays = resolved;
+        this.cdr.markForCheck();
+    }
+
+    private detectSystemAppearance(): 'light' | 'dark' {
+        if (typeof document !== 'undefined' && document.documentElement?.getAttribute('data-theme') === 'dark') {
+            return 'dark';
+        }
+        return 'light';
     }
 
     private createBlankDiagram(version: MJArtifactVersionEntity): DiagramDocument {
@@ -817,12 +1443,9 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     }
 
     private downloadExportBytes(bytes: Uint8Array, fileName: string, mimeType: string): void {
-        if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-            return;
-        }
+        if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return;
         const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-        const blob = new Blob([buffer], { type: mimeType });
-        const url = URL.createObjectURL(blob);
+        const url = URL.createObjectURL(new Blob([buffer], { type: mimeType }));
         const anchor = document.createElement('a');
         anchor.href = url;
         anchor.download = fileName;
@@ -833,6 +1456,5 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
 
 /** Tree-shaking prevention loader called from `LoadArtifactsModule()`. */
 export function LoadDiagramArtifactViewerComponent(): void {
-    // References DiagramArtifactViewerComponent so @RegisterClass executes in production bundles.
     void DiagramArtifactViewerComponent;
 }

@@ -86,6 +86,7 @@ export * from './lib/components/plugins/slide-deck-artifact-viewer.component';
 export * from './lib/components/plugins/spreadsheet-artifact-viewer.component';
 export * from './lib/components/plugins/diagram-artifact-viewer.component';
 export * from './lib/components/diagram/diagram-review.component';
+export * from './lib/components/diagram/diagram-review-utils';
 export * from './lib/components/diagram/diagram-import.component';
 export * from './lib/components/diagram/diagram-card-host.component';
 export * from './lib/components/diagram/diagram-diff.component';

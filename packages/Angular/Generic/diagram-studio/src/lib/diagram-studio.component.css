@@ -54,3 +54,9 @@
 .mj-ds :is(.mj-studio-card-slot__restricted) { color: var(--mj-text-muted); font-style: italic; }
 .mj-ds :is(.mj-studio-card-slot__title) { font-weight: 600; }
 .mj-ds :is(.mj-studio-card-slot__value) { font-size: 14px; font-weight: 700; color: var(--mj-brand-primary); }
+.mj-ds__layout-error { position: absolute; bottom: 12px; left: 12px; right: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 6px; background: var(--mj-status-warning-bg); color: var(--mj-status-warning-text); border: 1px solid var(--mj-status-warning-border); font-size: 12px; z-index: var(--mj-z-drawer); }
+.mj-ds__presence-stage { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.mj-ds__presence-selection { position: absolute; border: 2px dashed var(--mj-brand-primary); border-radius: 6px; box-sizing: border-box; }
+.mj-ds__presence-cursor { position: absolute; display: inline-flex; align-items: center; gap: 4px; transform: translate(-2px, -2px); white-space: nowrap; }
+.mj-ds__presence-pointer { width: 8px; height: 8px; border-radius: 999px; background: var(--mj-brand-primary); border: 1px solid var(--mj-bg-surface); }
+.mj-ds__presence-tag { padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 600; color: var(--mj-brand-on-primary); background: var(--mj-brand-primary); }

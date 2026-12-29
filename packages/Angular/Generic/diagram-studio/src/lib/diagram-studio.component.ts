@@ -20,23 +20,28 @@ import {
     DiagramIdsEqual,
     RESTRICTED_CARD_PLACEHOLDER_LABEL,
     ResolveDiagramExportTheme,
+    ScreenToCanvasPoint,
     type DiagramAnnotation,
     type DiagramBrandThemeInput,
     type DiagramDocument,
-    type DiagramEdge,
-    type DiagramGroup,
     type DiagramLayer,
     type DiagramLayoutDirection,
-    type DiagramNode,
     type DiagramOperation,
     type DiagramPage,
     type DiagramPoint,
     type DiagramResolvedTheme,
     type DiagramSelection,
-    type DiagramShapeKind,
+    type DiagramViewport,
 } from '@memberjunction/diagram-core';
 import {
+    ApplyDiagramLayoutJobResult,
+    BuildDiagramLayoutJobRequest,
+    DiagramLayoutJobStaleError,
+} from '@memberjunction/diagram-core/layout-job';
+import {
     DEFAULT_DIAGRAM_STENCILS,
+    DiagramLayoutFallbackRequiredError,
+    DiagramLayoutJobCancelledError,
     DiagramLayoutWorkerClient,
     MJDiagramCanvasController,
     type DiagramCardSlotContext,
@@ -65,9 +70,40 @@ export interface DiagramStudioCollaborator {
     IsAgent?: boolean;
     AgentPhase?: 'enter' | 'working' | 'settled' | 'exit';
     ActionSummary?: string;
+    BadgeLabel?: string;
     PageID?: string;
     ElementID?: string;
+    SelectedIDs?: readonly string[];
     Cursor?: DiagramPoint;
+    ViewportPoint?: DiagramPoint;
+    InViewport?: boolean;
+    DragPreview?: ReadonlyArray<{ ID: string; Position: DiagramPoint }>;
+}
+
+/** Outbound human presence activity emitted by `<mj-diagram-studio>` for Awareness publication (§2.4.1, §6.8). */
+export interface DiagramStudioPresenceEvent {
+    PageID: string;
+    SelectedIDs: readonly string[];
+    Cursor?: DiagramPoint;
+    DragPreview?: ReadonlyArray<{ ID: string; Position: DiagramPoint }>;
+}
+
+/** Viewport transform + stage pixel size emitted for peer cursor/selection projection. */
+export interface DiagramStudioViewportEvent {
+    Viewport: DiagramViewport;
+    ViewportSize: { Width: number; Height: number };
+}
+
+/** Projected collaborator selection rectangle rendered on the Studio stage overlay. */
+export interface DiagramStudioSelectionOverlayBox {
+    Key: string;
+    ClientID: number;
+    Name: string;
+    Color: string;
+    Left: number;
+    Top: number;
+    Width: number;
+    Height: number;
 }
 
 /** Pending or resolved structural suggestion overlay DTO (§2.6, §5.1). */
@@ -106,6 +142,7 @@ export interface DiagramStudioOperationsEvent {
     ProposedDocument?: DiagramDocument;
     ExpectedRevision: string;
     Reason: string;
+    ViewMode?: DiagramStudioViewMode;
 }
 
 /** Navigation intent emitted when the user activates a page-link or safe card link. */
@@ -122,6 +159,7 @@ export interface DiagramStudioCommentEvent {
     PageID: string;
     ElementKind: 'node' | 'edge' | 'group' | 'annotation' | 'canvas';
     ElementID?: string;
+    Point?: DiagramPoint;
     AnchorLabel: string;
 }
 
@@ -195,11 +233,18 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     private _showMinimapPreference = true;
     private _showShareAction = false;
     private _stencils: ReadonlyArray<DiagramStencilDefinition> = DEFAULT_DIAGRAM_STENCILS;
-    private _layoutWorkerFactory: DiagramLayoutWorkerFactory | null = null;
+    private _layoutWorkerFactory: DiagramLayoutWorkerFactory | null | undefined = undefined;
 
     private controller: MJDiagramCanvasController | null = null;
     private resizeObserver: ResizeObserver | null = null;
+    private themeObserver: MutationObserver | null = null;
     private workerClient: DiagramLayoutWorkerClient | null = null;
+    private activeLayoutAbort: AbortController | null = null;
+    private layoutJobRevision = 0;
+    private lastLayoutDirection: DiagramLayoutDirection = 'vertical';
+    private lastCanvasPoint: DiagramPoint | null = null;
+    private stagePointerTarget: HTMLElement | null = null;
+    private readonly onStagePointerMoveBound = (event: PointerEvent): void => this.handleStagePointerMove(event);
     private viewInitialized = false;
     private destroyed = false;
 
@@ -209,6 +254,9 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     public ActiveOverlay: DiagramStudioOverlayKind = 'none';
     public ShowMinimap = true;
     public ShowRightRail = true;
+    public IsLayoutRunning = false;
+    public LayoutError: string | null = null;
+    public PendingLargeSyncFallback = false;
     public Selection: DiagramSelection = { NodeIDs: [], EdgeIDs: [], GroupIDs: [], AnnotationIDs: [] };
     public ZoomPercent = 100;
     public ResolvedTheme: DiagramResolvedTheme = ResolveDiagramExportTheme({ Appearance: 'light' });
@@ -226,6 +274,7 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     @Input()
     public set Document(value: DiagramDocument | null) {
         if (value === this._document) return;
+        this.cancelInFlightLayout();
         this._document = value;
         this.reconcileActivePage();
         this.recomputeTheme();
@@ -252,7 +301,8 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
         const next = Boolean(value);
         if (next === this._readOnly) return;
         this._readOnly = next;
-        this.controller?.UpdateOptions({ ReadOnly: next });
+        if (next) this.cancelInFlightLayout();
+        this.controller?.UpdateOptions({ ReadOnly: this.EffectiveCanvasReadOnly });
         this.cdr.markForCheck();
     }
     public get ReadOnly(): boolean {
@@ -264,6 +314,8 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
         const next = value ?? 'edit';
         if (next === this._viewMode) return;
         this._viewMode = next;
+        if (this.IsMutationBlocked) this.cancelInFlightLayout();
+        this.controller?.UpdateOptions({ ReadOnly: this.EffectiveCanvasReadOnly });
         if (next === 'suggest') {
             this.ActiveRailTab = 'review';
         }
@@ -307,6 +359,7 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
 
     @Input() public set ActivePageID(value: string | null) {
         if (value === this._activePageID) return;
+        this.cancelInFlightLayout();
         this._activePageID = value;
         if (value && this.controller) this.controller.SetActivePage(value);
         this.cdr.markForCheck();
@@ -328,10 +381,11 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     @Input() public set LayoutWorkerFactory(value: DiagramLayoutWorkerFactory | null) {
         if (value === this._layoutWorkerFactory) return;
         this._layoutWorkerFactory = value;
+        this.cancelInFlightLayout();
         this.workerClient?.Dispose();
-        this.workerClient = value ? new DiagramLayoutWorkerClient({ WorkerFactory: value }) : null;
+        this.workerClient = new DiagramLayoutWorkerClient({ WorkerFactory: value });
     }
-    public get LayoutWorkerFactory(): DiagramLayoutWorkerFactory | null { return this._layoutWorkerFactory; }
+    public get LayoutWorkerFactory(): DiagramLayoutWorkerFactory | null { return this._layoutWorkerFactory ?? null; }
 
     @Output() public readonly OperationsRequested = new EventEmitter<DiagramStudioOperationsEvent>();
     @Output() public readonly NavigationRequested = new EventEmitter<DiagramStudioNavigationEvent>();
@@ -346,12 +400,15 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     @Output() public readonly ActivePageChanged = new EventEmitter<string>();
     @Output() public readonly AppearanceChanged = new EventEmitter<'system' | 'light' | 'dark'>();
     @Output() public readonly ViewModeChanged = new EventEmitter<DiagramStudioViewMode>();
+    @Output() public readonly PresenceActivity = new EventEmitter<DiagramStudioPresenceEvent>();
+    @Output() public readonly ViewportChanged = new EventEmitter<DiagramStudioViewportEvent>();
 
     public ngAfterViewInit(): void {
         this.viewInitialized = true;
         this.reconcileActivePage();
         this.recomputeTheme();
         this.observeContainerWidth();
+        this.observeDocumentTheme();
         if (this._document) {
             this.mountController();
         }
@@ -360,9 +417,12 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
 
     public ngOnDestroy(): void {
         this.destroyed = true;
+        this.cancelInFlightLayout();
         this.destroyController();
         this.resizeObserver?.disconnect();
         this.resizeObserver = null;
+        this.themeObserver?.disconnect();
+        this.themeObserver = null;
         this.workerClient?.Dispose();
         this.workerClient = null;
     }
@@ -387,7 +447,16 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
             this.ActiveOverlay = 'none';
         }
         this.controller?.UpdateOptions({ ShowMinimap: this.ShowMinimap });
+        this.emitViewportState();
         this.cdr.markForCheck();
+    }
+
+    public get IsMutationBlocked(): boolean {
+        return this._readOnly || this._viewMode === 'clean-preview' || this._viewMode === 'diff';
+    }
+
+    public get EffectiveCanvasReadOnly(): boolean {
+        return this.IsMutationBlocked;
     }
 
     public get IsDrawerOrCompact(): boolean {
@@ -395,7 +464,7 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     }
 
     public get ShowDockedPalette(): boolean {
-        return !this.IsDrawerOrCompact && !this._readOnly;
+        return !this.IsDrawerOrCompact && !this.IsMutationBlocked;
     }
 
     public get ShowDockedRail(): boolean {
@@ -430,6 +499,72 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
         return this._collaborators.filter(
             (c) => c.AgentPhase !== 'exit' && (!c.PageID || !pageId || DiagramIdsEqual(c.PageID, pageId)),
         );
+    }
+
+    public get ProjectedCollaboratorCursors(): ReadonlyArray<{
+        ClientID: number;
+        Name: string;
+        BadgeLabel: string;
+        Color: string;
+        IsAgent: boolean;
+        X: number;
+        Y: number;
+    }> {
+        const vp = this.controller?.Viewport ?? { X: 0, Y: 0, Scale: 1 };
+        const result: Array<{
+            ClientID: number;
+            Name: string;
+            BadgeLabel: string;
+            Color: string;
+            IsAgent: boolean;
+            X: number;
+            Y: number;
+        }> = [];
+        for (const c of this.ActivePageCollaborators) {
+            if (c.InViewport === false) continue;
+            const pt =
+                c.ViewportPoint ??
+                (c.Cursor
+                    ? { X: Math.round(c.Cursor.X * vp.Scale + vp.X), Y: Math.round(c.Cursor.Y * vp.Scale + vp.Y) }
+                    : undefined);
+            if (!pt) continue;
+            result.push({
+                ClientID: c.ClientID,
+                Name: c.Name,
+                BadgeLabel: c.BadgeLabel || (c.ActionSummary ? `${c.Name}: ${c.ActionSummary}` : c.Name),
+                Color: c.Color || 'var(--mj-brand-primary)',
+                IsAgent: Boolean(c.IsAgent),
+                X: pt.X,
+                Y: pt.Y,
+            });
+        }
+        return result;
+    }
+
+    public get RemoteSelectionBoxes(): readonly DiagramStudioSelectionOverlayBox[] {
+        const doc = this._document;
+        if (!doc) return [];
+        const vp = this.controller?.Viewport ?? { X: 0, Y: 0, Scale: 1 };
+        const pageId = this.EffectiveActivePageID;
+        const boxes: DiagramStudioSelectionOverlayBox[] = [];
+        for (const c of this.ActivePageCollaborators) {
+            const ids = c.SelectedIDs && c.SelectedIDs.length > 0 ? c.SelectedIDs : c.ElementID ? [c.ElementID] : [];
+            for (const id of ids) {
+                const bounds = this.findElementBounds(doc, pageId, id);
+                if (!bounds) continue;
+                boxes.push({
+                    Key: `${c.ClientID}:${id}`,
+                    ClientID: c.ClientID,
+                    Name: c.Name,
+                    Color: c.Color || 'var(--mj-brand-primary)',
+                    Left: Math.round(bounds.X * vp.Scale + vp.X),
+                    Top: Math.round(bounds.Y * vp.Scale + vp.Y),
+                    Width: Math.max(8, Math.round(bounds.Width * vp.Scale)),
+                    Height: Math.max(8, Math.round(bounds.Height * vp.Scale)),
+                });
+            }
+        }
+        return boxes;
     }
 
     public get OutlineRows(): readonly DiagramStudioOutlineRow[] {
@@ -602,14 +737,16 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
 
     public OnSelectPage(pageId: string): void {
         if (!pageId || DiagramIdsEqual(pageId, this.EffectiveActivePageID)) return;
+        this.cancelInFlightLayout();
         this._activePageID = pageId;
         this.controller?.SetActivePage(pageId);
         this.ActivePageChanged.emit(pageId);
+        this.emitPresenceActivity();
         this.cdr.markForCheck();
     }
 
     public OnToggleLayerVisible(layer: DiagramLayer): void {
-        if (this._readOnly) return;
+        if (this.IsMutationBlocked) return;
         this.emitControlledOperations(
             [{ Type: 'upsert_layer', Layer: { ...layer, Visible: !layer.Visible } }],
             'toggle-layer-visible',
@@ -617,7 +754,7 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     }
 
     public OnToggleLayerLocked(layer: DiagramLayer): void {
-        if (this._readOnly) return;
+        if (this.IsMutationBlocked) return;
         this.emitControlledOperations(
             [{ Type: 'upsert_layer', Layer: { ...layer, Locked: !layer.Locked } }],
             'toggle-layer-locked',
@@ -625,7 +762,7 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     }
 
     public OnAddLayer(): void {
-        if (this._readOnly || !this.EffectiveActivePageID) return;
+        if (this.IsMutationBlocked || !this.EffectiveActivePageID) return;
         const order = this.ActivePageLayers.length;
         this.emitControlledOperations(
             [
@@ -644,12 +781,94 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
         );
     }
 
-    public OnAutoLayout(direction: DiagramLayoutDirection = 'vertical'): void {
-        if (this._readOnly) return;
-        this.emitControlledOperations(
-            [{ Type: 'auto_layout', PageID: this.EffectiveActivePageID || undefined, Direction: direction }],
-            'auto-layout',
-        );
+    public async OnAutoLayout(
+        direction: DiagramLayoutDirection = 'vertical',
+        allowLargeSyncFallback = false,
+    ): Promise<void> {
+        if (this.IsMutationBlocked || !this._document) return;
+        this.cancelInFlightLayout();
+        this.lastLayoutDirection = direction;
+        this.LayoutError = null;
+        this.PendingLargeSyncFallback = false;
+
+        const baseDoc = this._document;
+        const expectedDocRev = ComputeDiagramRevision(baseDoc);
+        const pageId = this.EffectiveActivePageID || undefined;
+        const revision = ++this.layoutJobRevision;
+        const abortController = new AbortController();
+        this.activeLayoutAbort = abortController;
+        this.IsLayoutRunning = true;
+        this.cdr.markForCheck();
+
+        try {
+            const request = BuildDiagramLayoutJobRequest(baseDoc, {
+                JobID: `studio-layout-${revision}`,
+                Revision: revision,
+                Kind: 'layout',
+                PageID: pageId,
+                Direction: direction,
+            });
+            const client = this.ensureWorkerClient();
+            const result = await client.RunJob(request, {
+                Signal: abortController.signal,
+                AllowLargeSyncFallback: allowLargeSyncFallback,
+            });
+
+            if (
+                this.destroyed ||
+                revision !== this.layoutJobRevision ||
+                !this._document ||
+                ComputeDiagramRevision(this._document) !== expectedDocRev ||
+                (pageId && !DiagramIdsEqual(this.EffectiveActivePageID, pageId))
+            ) {
+                return;
+            }
+
+            const appliedDoc = ApplyDiagramLayoutJobResult(this._document, result, {
+                ExpectedRevision: revision,
+                ExpectedDocumentRevision: expectedDocRev,
+            });
+            const groupPositions: Record<string, DiagramPoint> = {};
+            for (const [gid, rect] of Object.entries(result.GroupBounds)) {
+                groupPositions[gid] = { X: Math.round(rect.X), Y: Math.round(rect.Y) };
+            }
+            const layoutOp: DiagramOperation = {
+                Type: 'move_elements',
+                NodePositions: result.NodePositions,
+                ...(Object.keys(groupPositions).length > 0 ? { GroupPositions: groupPositions } : {}),
+            };
+            this.OperationsRequested.emit({
+                Operations: [layoutOp],
+                ProposedDocument: appliedDoc,
+                ExpectedRevision: expectedDocRev,
+                Reason: 'auto-layout',
+                ViewMode: this._viewMode,
+            });
+        } catch (err) {
+            if (err instanceof DiagramLayoutJobCancelledError || err instanceof DiagramLayoutJobStaleError) {
+                return;
+            }
+            if (err instanceof DiagramLayoutFallbackRequiredError) {
+                this.PendingLargeSyncFallback = true;
+                this.LayoutError = err.message;
+            } else {
+                this.LayoutError = err instanceof Error ? err.message : 'Auto-layout failed.';
+            }
+        } finally {
+            if (this.activeLayoutAbort === abortController) {
+                this.activeLayoutAbort = null;
+            }
+            if (revision === this.layoutJobRevision) {
+                this.IsLayoutRunning = false;
+            }
+            if (!this.destroyed) {
+                this.cdr.markForCheck();
+            }
+        }
+    }
+
+    public OnConfirmLargeSyncLayout(): void {
+        void this.OnAutoLayout(this.lastLayoutDirection, true);
     }
 
     public OnZoomIn(): void {
@@ -669,6 +888,8 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
 
     public OnSetViewMode(mode: DiagramStudioViewMode): void {
         this._viewMode = mode;
+        if (this.IsMutationBlocked) this.cancelInFlightLayout();
+        this.controller?.UpdateOptions({ ReadOnly: this.EffectiveCanvasReadOnly });
         this.ViewModeChanged.emit(mode);
         if (mode === 'suggest') {
             this.SelectRailTab('review');
@@ -682,13 +903,14 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     }
 
     public OnImportClick(): void {
-        if (this._readOnly) return;
+        if (this.IsMutationBlocked) return;
         this.ImportRequested.emit();
         this.CloseOverlay();
     }
 
     public OnCommentClick(): void {
-        const pageId = this.EffectiveActivePageID;
+        const pageId = this.EffectiveActivePageID || 'page-1';
+        this.SelectRailTab('review');
         if (this.Selection.NodeIDs[0]) {
             const node = this._document?.Nodes.find((n) => DiagramIdsEqual(n.ID, this.Selection.NodeIDs[0]));
             this.CommentRequested.emit({
@@ -709,9 +931,31 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
             });
             return;
         }
+        if (this.Selection.GroupIDs[0]) {
+            const group = this._document?.Groups.find((g) => DiagramIdsEqual(g.ID, this.Selection.GroupIDs[0]));
+            this.CommentRequested.emit({
+                PageID: pageId,
+                ElementKind: 'group',
+                ElementID: group?.ID ?? this.Selection.GroupIDs[0],
+                AnchorLabel: group?.Label || group?.ID || 'Group',
+            });
+            return;
+        }
+        if (this.Selection.AnnotationIDs?.[0]) {
+            const ann = this._document?.Annotations?.find((a) => DiagramIdsEqual(a.ID, this.Selection.AnnotationIDs![0]));
+            this.CommentRequested.emit({
+                PageID: pageId,
+                ElementKind: 'annotation',
+                ElementID: ann?.ID ?? this.Selection.AnnotationIDs[0],
+                AnchorLabel: ann?.Text || ann?.ID || 'Annotation',
+            });
+            return;
+        }
+        const point = this.resolveCanvasCommentPoint();
         this.CommentRequested.emit({
             PageID: pageId,
             ElementKind: 'canvas',
+            Point: point,
             AnchorLabel: this.Pages.find((p) => DiagramIdsEqual(p.ID, pageId))?.Name ?? 'Canvas',
         });
     }
@@ -750,6 +994,9 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
 
     @HostListener('keydown', ['$event'])
     public OnHostKeyDown(event: KeyboardEvent): void {
+        if (event.defaultPrevented) {
+            return;
+        }
         const target = event.target as HTMLElement | null;
         if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
             return;
@@ -762,7 +1009,7 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
             return;
         }
         const meta = event.metaKey || event.ctrlKey;
-        if (meta && event.key.toLowerCase() === 'z' && !this._readOnly) {
+        if (meta && event.key.toLowerCase() === 'z' && !this.IsMutationBlocked && this._viewMode === 'edit') {
             event.preventDefault();
             if (event.shiftKey) {
                 this.RedoRequested.emit();
@@ -776,7 +1023,14 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
             this.OnFitToView();
             return;
         }
-        if (!this._readOnly && (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        if (
+            !this.IsMutationBlocked &&
+            (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+        ) {
+            // Canvas InteractionManager owns arrow nudges when focus is inside the canvas host (F-11).
+            if (target && this.CanvasHostRef?.nativeElement.contains(target)) {
+                return;
+            }
             if (this.Selection.NodeIDs.length > 0 && this._document) {
                 event.preventDefault();
                 const delta = event.shiftKey ? KEYBOARD_NUDGE_LARGE_PX : KEYBOARD_NUDGE_PX;
@@ -800,11 +1054,12 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
         if (this.destroyed || !this._document || !this.CanvasHostRef?.nativeElement) return;
         this.destroyController();
 
-        const controller = new MJDiagramCanvasController(this.CanvasHostRef.nativeElement, {
+        const hostEl = this.CanvasHostRef.nativeElement;
+        const controller = new MJDiagramCanvasController(hostEl, {
             Document: this._document,
             ActivePageID: this.EffectiveActivePageID || undefined,
             Controlled: true,
-            ReadOnly: this._readOnly,
+            ReadOnly: this.EffectiveCanvasReadOnly,
             ShowToolbar: false,
             ShowPalette: false,
             ShowMinimap: this.ShowMinimap,
@@ -817,29 +1072,85 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
             RenderCardSlot: (slotContainer, ctx) => this.renderSafeCardSlot(slotContainer, ctx),
         });
 
+        let groupMoveSuppressNodes = false;
+        controller.On('BeforeGroupMove', (args) => {
+            if (!this._document || this.IsMutationBlocked) { args.Cancel = true; return; }
+            groupMoveSuppressNodes = true;
+            const groupPositions: Record<string, DiagramPoint> = {};
+            for (const m of args.GroupMoves) groupPositions[m.GroupID] = { ...m.To };
+            const nodePositions: Record<string, DiagramPoint> = {};
+            for (const m of args.MemberMoves) nodePositions[m.NodeID] = { ...m.To };
+            this.emitControlledOperations(
+                [{ Type: 'move_elements', GroupPositions: groupPositions, ...(Object.keys(nodePositions).length > 0 ? { NodePositions: nodePositions } : {}) }],
+                'move-group',
+            );
+            queueMicrotask(() => { groupMoveSuppressNodes = false; });
+        });
+
+        controller.On('BeforeNodeMove', (args) => {
+            if (groupMoveSuppressNodes) return;
+            if (!this._document || this.IsMutationBlocked) { args.Cancel = true; return; }
+            const nodePositions: Record<string, DiagramPoint> = {};
+            for (const m of args.Moves) nodePositions[m.NodeID] = { ...m.To };
+            if (Object.keys(nodePositions).length > 0) {
+                this.emitControlledOperations([{ Type: 'move_elements', NodePositions: nodePositions }], 'move-nodes');
+            }
+        });
+
+        controller.On('BeforeEdgeCreate', (args) => {
+            if (!this._document || this.IsMutationBlocked) { args.Cancel = true; return; }
+            this.emitControlledOperations([{ Type: 'add_edge', Edge: args.Edge }], 'add-edge');
+        });
+
+        controller.On('BeforeNodeAdd', (args) => {
+            if (!this._document || this.IsMutationBlocked) { args.Cancel = true; return; }
+            this.emitControlledOperations([{ Type: 'add_node', Node: args.Node }], 'add-node');
+        });
+
+        controller.On('BeforeGroupAdd', (args) => {
+            if (!this._document || this.IsMutationBlocked) { args.Cancel = true; return; }
+            this.emitControlledOperations([{ Type: 'add_group', Group: args.Group }], 'add-group');
+        });
+
+        controller.On('BeforeDelete', (args) => {
+            if (!this._document || this.IsMutationBlocked) { args.Cancel = true; return; }
+            const ops: DiagramOperation[] = [];
+            for (const id of args.Selection.EdgeIDs) ops.push({ Type: 'delete_edge', EdgeID: id });
+            for (const id of args.Selection.NodeIDs) ops.push({ Type: 'delete_node', NodeID: id, CascadeEdges: true });
+            for (const id of args.Selection.GroupIDs) ops.push({ Type: 'delete_group', GroupID: id, Mode: 'ungroup' });
+            for (const id of args.Selection.AnnotationIDs ?? []) ops.push({ Type: 'delete_annotation', AnnotationID: id });
+            if (ops.length > 0) this.emitControlledOperations(ops, 'delete');
+        });
+
         controller.On('OperationsRequested', (args) => {
-            if (!this._document || this._readOnly) return;
+            if (!this._document || this.IsMutationBlocked) return;
+            this.cancelInFlightLayout();
             this.OperationsRequested.emit({
                 Operations: args.Operations,
                 ProposedDocument: args.ProposedDocument,
                 ExpectedRevision: ComputeDiagramRevision(this._document),
                 Reason: args.Reason,
+                ViewMode: this._viewMode,
             });
         });
 
         controller.On('AfterSelectionChange', (args) => {
             this.Selection = args.Selection;
             this.SelectionChanged.emit(args.Selection);
+            this.emitPresenceActivity();
             this.cdr.markForCheck();
         });
 
         controller.On('ViewportChanged', () => {
             this.syncZoomPercent();
+            this.emitViewportState();
         });
 
         controller.On('PageChanged', (args) => {
+            this.cancelInFlightLayout();
             this._activePageID = args.PageID;
             this.ActivePageChanged.emit(args.PageID);
+            this.emitPresenceActivity();
             this.cdr.markForCheck();
         });
 
@@ -853,11 +1164,18 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
             }
         });
 
+        hostEl.addEventListener('pointermove', this.onStagePointerMoveBound);
+        this.stagePointerTarget = hostEl;
         this.controller = controller;
         this.syncZoomPercent();
+        this.emitViewportState();
     }
 
     private destroyController(): void {
+        if (this.stagePointerTarget) {
+            this.stagePointerTarget.removeEventListener('pointermove', this.onStagePointerMoveBound);
+            this.stagePointerTarget = null;
+        }
         if (this.controller) {
             this.controller.Destroy();
             this.controller = null;
@@ -924,7 +1242,8 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     }
 
     private emitControlledOperations(operations: readonly DiagramOperation[], reason: string): void {
-        if (!this._document || this._readOnly) return;
+        if (!this._document || this.IsMutationBlocked) return;
+        this.cancelInFlightLayout();
         const expectedRevision = ComputeDiagramRevision(this._document);
         const candidate = ComputeDiagramOperationCandidate(this._document, operations, {
             ExpectedRevision: expectedRevision,
@@ -935,7 +1254,108 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
             ProposedDocument: candidate.Success ? candidate.Document : undefined,
             ExpectedRevision: expectedRevision,
             Reason: reason,
+            ViewMode: this._viewMode,
         });
+    }
+
+    private ensureWorkerClient(): DiagramLayoutWorkerClient {
+        if (!this.workerClient || this.workerClient.IsDisposed) {
+            this.workerClient = new DiagramLayoutWorkerClient(
+                this._layoutWorkerFactory !== undefined ? { WorkerFactory: this._layoutWorkerFactory } : {},
+            );
+        }
+        return this.workerClient;
+    }
+
+    private cancelInFlightLayout(): void {
+        this.layoutJobRevision++;
+        if (this.activeLayoutAbort) {
+            this.activeLayoutAbort.abort();
+            this.activeLayoutAbort = null;
+        }
+        this.workerClient?.CancelAll();
+        this.IsLayoutRunning = false;
+    }
+
+    private observeDocumentTheme(): void {
+        const docEl = this.hostRef.nativeElement.ownerDocument?.documentElement;
+        if (!docEl || typeof MutationObserver === 'undefined') return;
+        this.themeObserver = new MutationObserver(() => {
+            this.recomputeTheme();
+            this.cdr.markForCheck();
+        });
+        this.themeObserver.observe(docEl, { attributes: true, attributeFilter: ['data-theme'] });
+    }
+
+    private handleStagePointerMove(event: PointerEvent): void {
+        if (this.destroyed || !this.controller || !this.CanvasHostRef?.nativeElement) return;
+        const rect = this.CanvasHostRef.nativeElement.getBoundingClientRect();
+        const screenPt = { X: event.clientX - rect.left, Y: event.clientY - rect.top };
+        const canvasPt = ScreenToCanvasPoint(screenPt, this.controller.Viewport);
+        if (!Number.isFinite(canvasPt.X) || !Number.isFinite(canvasPt.Y)) return;
+        this.lastCanvasPoint = canvasPt;
+        const dragPreview =
+            event.buttons === 1 && this.Selection.NodeIDs.length > 0 && this._document
+                ? this.Selection.NodeIDs.map((id) => this.controller!.Document.Nodes.find((n) => DiagramIdsEqual(n.ID, id)))
+                      .filter((n): n is NonNullable<typeof n> => Boolean(n))
+                      .map((n) => ({ ID: n.ID, Position: { X: n.Position.X, Y: n.Position.Y } }))
+                : undefined;
+        this.emitPresenceActivity(canvasPt, dragPreview);
+    }
+
+    private emitPresenceActivity(
+        cursor?: DiagramPoint,
+        dragPreview?: ReadonlyArray<{ ID: string; Position: DiagramPoint }>,
+    ): void {
+        const pageId = this.EffectiveActivePageID;
+        if (!pageId) return;
+        const selectedIds = [
+            ...this.Selection.NodeIDs,
+            ...this.Selection.EdgeIDs,
+            ...this.Selection.GroupIDs,
+            ...(this.Selection.AnnotationIDs ?? []),
+        ];
+        this.PresenceActivity.emit({
+            PageID: pageId,
+            SelectedIDs: selectedIds,
+            ...(cursor ? { Cursor: cursor } : {}),
+            ...(dragPreview && dragPreview.length > 0 ? { DragPreview: dragPreview } : {}),
+        });
+    }
+
+    private emitViewportState(): void {
+        const vp = this.controller?.Viewport ?? { X: 0, Y: 0, Scale: 1 };
+        const el = this.CanvasHostRef?.nativeElement;
+        const rect = el?.getBoundingClientRect?.();
+        const width = Math.max(1, Math.round(rect?.width || el?.clientWidth || this.ContainerWidthPx));
+        const height = Math.max(1, Math.round(rect?.height || el?.clientHeight || 600));
+        this.ViewportChanged.emit({ Viewport: vp, ViewportSize: { Width: width, Height: height } });
+    }
+
+    private resolveCanvasCommentPoint(): DiagramPoint {
+        if (this.lastCanvasPoint) {
+            return { X: Math.round(this.lastCanvasPoint.X), Y: Math.round(this.lastCanvasPoint.Y) };
+        }
+        const vp = this.controller?.Viewport ?? { X: 0, Y: 0, Scale: 1 };
+        const el = this.CanvasHostRef?.nativeElement;
+        const width = el?.clientWidth || this.ContainerWidthPx || 800;
+        const height = el?.clientHeight || 600;
+        const center = ScreenToCanvasPoint({ X: width / 2, Y: height / 2 }, vp);
+        return { X: Math.round(center.X), Y: Math.round(center.Y) };
+    }
+
+    private findElementBounds(
+        doc: DiagramDocument,
+        pageId: string,
+        elementId: string,
+    ): { X: number; Y: number; Width: number; Height: number } | null {
+        const node = doc.Nodes.find((n) => DiagramIdsEqual(n.ID, elementId) && (!pageId || !n.PageID || DiagramIdsEqual(n.PageID, pageId)));
+        if (node) return { X: node.Position.X, Y: node.Position.Y, Width: node.Size.Width, Height: node.Size.Height };
+        const group = doc.Groups.find((g) => DiagramIdsEqual(g.ID, elementId) && (!pageId || !g.PageID || DiagramIdsEqual(g.PageID, pageId)));
+        if (group) return { X: group.Position.X, Y: group.Position.Y, Width: group.Size.Width, Height: group.Size.Height };
+        const ann = (doc.Annotations ?? []).find((a) => DiagramIdsEqual(a.ID, elementId) && (!pageId || !a.PageID || DiagramIdsEqual(a.PageID, pageId)));
+        if (ann) return { X: ann.Position.X, Y: ann.Position.Y, Width: ann.Size.Width, Height: ann.Size.Height };
+        return null;
     }
 
     private observeContainerWidth(): void {

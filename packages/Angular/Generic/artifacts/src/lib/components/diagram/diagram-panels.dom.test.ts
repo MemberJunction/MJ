@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { EntityInfo, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJArtifactVersionEntity } from '@memberjunction/core-entities';
 import {
     DIAGRAM_SCHEMA_VERSION,
@@ -18,6 +18,11 @@ import {
     type DiagramCommentSubmitEvent,
     type DiagramSuggestionReviewActionEvent,
 } from './diagram-review.component';
+import {
+    AppendImportedDiagramPages,
+    DecodeAndVerifyDiagramAnchor,
+    EncodeDiagramAnchor,
+} from './diagram-review-utils';
 import { ComputeDiagramStructuralDiff, DiagramDiffComponent } from './diagram-diff.component';
 
 function makeDoc(title: string, nodeLabel: string, x = 80): DiagramDocument {
@@ -47,82 +52,165 @@ function makeDoc(title: string, nodeLabel: string, x = 80): DiagramDocument {
 }
 
 describe('Diagram review, import, card slots, and structural diff (PR1-S36 / §2.6–2.7, §5.1)', () => {
-    it('masks denied entity/field cards, blocks cycles, masks unverified SavedQuery, and isolates caches by user/epoch', async () => {
+    it('enforces EntityInfo.IsFieldReadableByUser (F-10), saved ViewID filtering, TotalRowCount > 5, and non-ID primary keys (F-6)', async () => {
         const service = new DiagramCardService();
         const restrictedUser = { ID: 'user-restricted', Name: 'Restricted ICF Viewer' } as UserInfo;
+        const makeRealEntityInfo = (opts: {
+            id: string;
+            name: string;
+            pkNames: string[];
+            fields: string[];
+            canReadEntity: boolean;
+            deniedFields?: string[];
+        }): EntityInfo => {
+            const info = Object.create(EntityInfo.prototype) as EntityInfo;
+            Object.defineProperties(info, {
+                ID: { value: opts.id, enumerable: true },
+                Name: { value: opts.name, enumerable: true },
+                DisplayNameOrName: { value: opts.name, enumerable: true },
+                FieldLevelSecurityApplies: { value: (opts.deniedFields?.length ?? 0) > 0, enumerable: true },
+                Fields: {
+                    value: [...new Set([...opts.pkNames, ...opts.fields])].map((n) => ({
+                        Name: n,
+                        IsPrimaryKey: opts.pkNames.includes(n),
+                    })),
+                    enumerable: true,
+                },
+                PrimaryKeys: {
+                    value: opts.pkNames.map((n) => ({ Name: n, IsPrimaryKey: true })),
+                    enumerable: true,
+                },
+            });
+            vi.spyOn(info, 'GetUserPermisions').mockReturnValue({ CanRead: opts.canReadEntity } as ReturnType<EntityInfo['GetUserPermisions']>);
+            vi.spyOn(info, 'GetDeniedReadFields').mockReturnValue(new Set((opts.deniedFields ?? []).map((f) => f.toLowerCase())));
+            return info;
+        };
+
+        const awardsEntity = makeRealEntityInfo({ id: 'ent-awards', name: 'ICF: Awards', pkNames: ['ID'], fields: ['Amount'], canReadEntity: false });
+        const entriesEntity = makeRealEntityInfo({
+            id: 'ent-entries',
+            name: 'ICF: Entries',
+            pkNames: ['EntryCode'],
+            fields: ['Score', 'ConfidentialAmount'],
+            canReadEntity: true,
+            deniedFields: ['ConfidentialAmount'],
+        });
+
+        const runViewCalls: Array<{ EntityName?: string; ViewID?: string; Fields?: string[] }> = [];
         const provider = {
             CurrentUser: restrictedUser,
-            EntityByName: (name: string) => {
-                if (name === 'ICF: Awards') {
+            EntityByName: (name: string) => (name === 'ICF: Awards' ? awardsEntity : name === 'ICF: Entries' ? entriesEntity : undefined),
+            RunView: vi.fn(async (params: { EntityName?: string; ViewID?: string; ExtraFilter?: string; Fields?: string[] }) => {
+                runViewCalls.push(params);
+                if (params.EntityName === 'MJ: User Views') {
+                    if (params.ExtraFilter?.includes('view-filtered-icf')) {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'view-filtered-icf', Name: 'Finalist Entries', EntityID: 'ent-entries', Entity: 'ICF: Entries' }],
+                        };
+                    }
+                    if (params.ExtraFilter?.includes('view-wrong-entity')) {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'view-wrong-entity', Name: 'Awards View', EntityID: 'ent-awards', Entity: 'ICF: Awards' }],
+                        };
+                    }
+                    return { Success: true, Results: [] }; // denied or missing saved view
+                }
+                if (params.ViewID === 'view-filtered-icf') {
                     return {
-                        DisplayNameOrName: 'ICF Awards',
-                        GetUserPermisions: () => ({ CanRead: false }),
-                        Fields: [],
+                        Success: true,
+                        TotalRowCount: 42,
+                        Results: Array.from({ length: 5 }, (_, i) => ({ EntryCode: `ICF-${i + 1}`, Score: 96 - i })),
                     };
                 }
-                if (name === 'ICF: Entries') {
-                    return {
-                        DisplayNameOrName: 'ICF Entries',
-                        GetUserPermisions: () => ({ CanRead: true }),
-                        Fields: [
-                            {
-                                Name: 'ConfidentialAmount',
-                                UserCanRead: () => false,
-                            },
-                        ],
-                    };
-                }
-                return undefined;
-            },
+                return { Success: false, Results: [] };
+            }),
         } as unknown as IMetadataProvider;
 
-        // Denied entity -> Restricted card
-        const deniedEntity = await service.ResolveSingleCard(
-            'node-a',
-            { Kind: 'EntityView', ViewID: 'v-1', EntityName: 'ICF: Awards', Display: 'kpi' },
-            { Provider: provider, ContextUser: restrictedUser, PermissionEpoch: 'ep-1', SourceVersionID: 'ver-1' },
-        );
-        expect(deniedEntity.Status).toBe('restricted');
-        expect(deniedEntity.Title).toBe(RESTRICTED_CARD_PLACEHOLDER_LABEL);
+        const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: (provider as unknown as { RunView: ReturnType<typeof vi.fn> }).RunView,
+        } as unknown as RunView);
 
-        // Denied FLS ValueField -> Restricted card
-        const deniedField = await service.ResolveSingleCard(
-            'node-b',
-            { Kind: 'EntityView', ViewID: 'v-2', EntityName: 'ICF: Entries', ValueField: 'ConfidentialAmount', Display: 'kpi' },
-            { Provider: provider, ContextUser: restrictedUser, PermissionEpoch: 'ep-1', SourceVersionID: 'ver-1' },
-        );
-        expect(deniedField.Status).toBe('restricted');
+        try {
+            // 1. Denied entity -> Restricted card
+            const deniedEntity = await service.ResolveSingleCard(
+                'node-a',
+                { Kind: 'EntityView', ViewID: 'view-filtered-icf', EntityName: 'ICF: Awards', Display: 'kpi' },
+                { Provider: provider, ContextUser: restrictedUser, PermissionEpoch: 'ep-1', SourceVersionID: 'ver-1' },
+            );
+            expect(deniedEntity.Status).toBe('restricted');
+            expect(deniedEntity.Title).toBe(RESTRICTED_CARD_PLACEHOLDER_LABEL);
 
-        // Unverified SavedQuery -> Restricted card fail-closed
-        const unverifiedQuery = await service.ResolveSingleCard(
-            'node-c',
-            { Kind: 'SavedQuery', QueryID: 'q-unverified', Display: 'kpi' },
-            { Provider: provider, ContextUser: restrictedUser, PermissionEpoch: 'ep-1', SourceVersionID: 'ver-1' },
-        );
-        expect(unverifiedQuery.Status).toBe('restricted');
+            // 2. Denied FLS ValueField checked via real EntityInfo.IsFieldReadableByUser (F-10)
+            const deniedField = await service.ResolveSingleCard(
+                'node-b',
+                { Kind: 'EntityView', ViewID: 'view-filtered-icf', EntityName: 'ICF: Entries', ValueField: 'ConfidentialAmount', Display: 'kpi' },
+                { Provider: provider, ContextUser: restrictedUser, PermissionEpoch: 'ep-1', SourceVersionID: 'ver-1' },
+            );
+            expect(deniedField.Status).toBe('restricted');
 
-        // Artifact cycle detected -> Restricted card
-        const cycleArtifact = await service.ResolveSingleCard(
-            'node-d',
-            { Kind: 'Artifact', ArtifactID: '11111111-1111-1111-1111-111111111111', Display: 'preview' },
-            {
-                Provider: provider,
-                ContextUser: restrictedUser,
-                PermissionEpoch: 'ep-1',
-                SourceVersionID: 'ver-1',
-                AncestorArtifactIDs: new Set(['11111111-1111-1111-1111-111111111111']),
-            },
-        );
-        expect(cycleArtifact.Status).toBe('restricted');
-        expect(cycleArtifact.Subtitle).toContain('Cycle');
+            // 3. Denied saved view -> Restricted card (F-6)
+            const deniedView = await service.ResolveSingleCard(
+                'node-denied-view',
+                { Kind: 'EntityView', ViewID: 'view-denied-403', EntityName: 'ICF: Entries', ValueField: 'Score', Display: 'summary' },
+                { Provider: provider, ContextUser: restrictedUser, PermissionEpoch: 'ep-1', SourceVersionID: 'ver-1' },
+            );
+            expect(deniedView.Status).toBe('restricted');
 
-        // Render host card component for masked display
-        const hostFixture = TestBed.createComponent(DiagramCardHostComponent);
-        hostFixture.componentInstance.Display = deniedEntity;
-        hostFixture.detectChanges();
-        const el = hostFixture.nativeElement as HTMLElement;
-        expect(el.querySelector('[data-testid="diagram-card-restricted"]')?.textContent).toContain(RESTRICTED_CARD_PLACEHOLDER_LABEL);
-        hostFixture.destroy();
+            // 4. Saved view belonging to a different entity -> Restricted card (F-6)
+            const wrongEntityView = await service.ResolveSingleCard(
+                'node-wrong-view',
+                { Kind: 'EntityView', ViewID: 'view-wrong-entity', EntityName: 'ICF: Entries', ValueField: 'Score', Display: 'summary' },
+                { Provider: provider, ContextUser: restrictedUser, PermissionEpoch: 'ep-1', SourceVersionID: 'ver-1' },
+            );
+            expect(wrongEntityView.Status).toBe('restricted');
+
+            // 5. Authorized filtered saved view with TotalRowCount=42 (>5) and non-ID PK 'EntryCode' (F-6)
+            const allowedSummary = await service.ResolveSingleCard(
+                'node-ok-summary',
+                { Kind: 'EntityView', ViewID: 'view-filtered-icf', EntityName: 'ICF: Entries', ValueField: 'Score', Display: 'summary' },
+                { Provider: provider, ContextUser: restrictedUser, PermissionEpoch: 'ep-1', SourceVersionID: 'ver-1' },
+            );
+            expect(allowedSummary.Status).toBe('ready');
+            expect(allowedSummary.Title).toBe('Finalist Entries');
+            expect(allowedSummary.PrimaryValue).toBe('42 records');
+            const viewExecCall = runViewCalls.find((c) => c.ViewID === 'view-filtered-icf');
+            expect(viewExecCall).toBeDefined();
+            expect(viewExecCall?.Fields).toEqual(['EntryCode', 'Score']); // Never hardcoded 'ID'
+            expect(viewExecCall?.Fields).not.toContain('ID');
+
+            // 6. Unverified SavedQuery & Artifact cycle remain masked fail-closed
+            const unverifiedQuery = await service.ResolveSingleCard(
+                'node-c',
+                { Kind: 'SavedQuery', QueryID: 'q-unverified', Display: 'kpi' },
+                { Provider: provider, ContextUser: restrictedUser, PermissionEpoch: 'ep-1', SourceVersionID: 'ver-1' },
+            );
+            expect(unverifiedQuery.Status).toBe('restricted');
+
+            const cycleArtifact = await service.ResolveSingleCard(
+                'node-d',
+                { Kind: 'Artifact', ArtifactID: '11111111-1111-1111-1111-111111111111', Display: 'preview' },
+                {
+                    Provider: provider,
+                    ContextUser: restrictedUser,
+                    PermissionEpoch: 'ep-1',
+                    SourceVersionID: 'ver-1',
+                    AncestorArtifactIDs: new Set(['11111111-1111-1111-1111-111111111111']),
+                },
+            );
+            expect(cycleArtifact.Status).toBe('restricted');
+            expect(cycleArtifact.Subtitle).toContain('Cycle');
+
+            const hostFixture = TestBed.createComponent(DiagramCardHostComponent);
+            hostFixture.componentInstance.Display = deniedEntity;
+            hostFixture.detectChanges();
+            const el = hostFixture.nativeElement as HTMLElement;
+            expect(el.querySelector('[data-testid="diagram-card-restricted"]')?.textContent).toContain(RESTRICTED_CARD_PLACEHOLDER_LABEL);
+            hostFixture.destroy();
+        } finally {
+            rvSpy.mockRestore();
+        }
     });
 
     it('rejects stale proposals on accept, enforces keyboard Alt+A/Alt+R, and extracts @Agent comment mentions', () => {
@@ -167,14 +255,35 @@ describe('Diagram review, import, card slots, and structural diff (PR1-S36 / §2
         expect(actions).toHaveLength(2);
         expect(actions[1]).toEqual({ SuggestionID: 'sug-fresh', Decision: 'accept', ExpectedTargetHash: 'rev-hash-2' });
 
-        // @Agent mention extraction & DocBlock anchor key encoding
-        const longAnchor = EncodeDiagramAnchorKey({
+        // @Agent mention extraction & verified SHA-256 DocBlock anchor encoding (F-15)
+        const longElementId = 'icf-node-' + 'x'.repeat(300);
+        const longAnchor = EncodeDiagramAnchor({
             Domain: 'diagram',
             PageID: 'page-1',
             ElementKind: 'node',
-            ElementID: 'x'.repeat(300),
+            ElementID: longElementId,
         });
-        expect(longAnchor.length).toBeLessThanOrEqual(MAX_DIAGRAM_ANCHOR_KEY_LENGTH);
+        expect(longAnchor.UsedDigest).toBe(true);
+        expect(longAnchor.AnchorKey).toMatch(/^dig:sha256:[0-9a-f]{64}$/);
+        expect(longAnchor.AnchorKey.length).toBeLessThanOrEqual(MAX_DIAGRAM_ANCHOR_KEY_LENGTH);
+        expect(EncodeDiagramAnchorKey({ Domain: 'diagram', PageID: 'page-1', ElementKind: 'node', ElementID: longElementId })).toBe(longAnchor.AnchorKey);
+        expect(DecodeAndVerifyDiagramAnchor(longAnchor.AnchorKey, longAnchor.AnchorMetadata)?.ElementID).toBe(longElementId);
+
+        // Long anchor & pipe/colon IDs are NOT falsely marked orphaned when element exists (F-15)
+        const pipeElementId = 'node:pipe|alpha:1';
+        const pipeAnchor = EncodeDiagramAnchor({ Domain: 'diagram', PageID: 'page|1:main', ElementKind: 'node', ElementID: pipeElementId });
+        expect(DecodeAndVerifyDiagramAnchor(pipeAnchor.AnchorKey, pipeAnchor.AnchorMetadata)?.ElementID).toBe(pipeElementId);
+
+        comp.KnownElementIDs = new Set([longElementId, pipeElementId]);
+        comp.ThreadAnchorMetadata = { 't-long': longAnchor.AnchorMetadata, 't-pipe': pipeAnchor.AnchorMetadata };
+        expect(comp.IsOrphanedThread({ ConversationID: 't-long', AnchorKey: longAnchor.AnchorKey, AnchorLabel: 'Long', QuotedText: '', Status: 'Open', AgentMode: 'suggest', CreatedAt: '', Messages: [] })).toBe(false);
+        expect(comp.IsOrphanedThread({ ConversationID: 't-pipe', AnchorKey: pipeAnchor.AnchorKey, AnchorLabel: 'Pipe', QuotedText: '', Status: 'Open', AgentMode: 'suggest', CreatedAt: '', Messages: [] })).toBe(false);
+        comp.KnownElementIDs = new Set(['other-node']);
+        expect(comp.IsOrphanedThread({ ConversationID: 't-long', AnchorKey: longAnchor.AnchorKey, AnchorLabel: 'Long', QuotedText: '', Status: 'Open', AgentMode: 'suggest', CreatedAt: '', Messages: [] })).toBe(true);
+
+        // Canvas anchors preserve X,Y coordinates (never 'root')
+        const canvasAnchor = EncodeDiagramAnchor({ Domain: 'diagram', PageID: 'page-1', ElementKind: 'canvas', Point: { X: 245.5, Y: 112.25 } });
+        expect(DecodeAndVerifyDiagramAnchor(canvasAnchor.AnchorKey, canvasAnchor.AnchorMetadata)?.Point).toEqual({ X: 245.5, Y: 112.25 });
 
         const comments: DiagramCommentSubmitEvent[] = [];
         comp.CommentSubmitted.subscribe((c) => comments.push(c));
@@ -185,6 +294,41 @@ describe('Diagram review, import, card slots, and structural diff (PR1-S36 / §2
         expect(comments[0].Mentions).toEqual(['DiagramBuilder']);
 
         fixture.destroy();
+    });
+
+    it('remaps all colliding IDs, ports, anchors, and orders when appending imported pages (F-5)', () => {
+        const base = makeDoc('Base', 'Base Node', 80);
+        const imported = makeDoc('Imported', 'Imported Node', 120);
+        imported.Nodes.push({
+            ID: 'node-2',
+            Kind: 'process',
+            Label: 'Step 2',
+            Position: { X: 300, Y: 60 },
+            Size: { Width: 180, Height: 70 },
+            Ports: [{ ID: 'in-1', Direction: 'input', Side: 'left' }],
+            PageID: 'page-1',
+            LayerID: 'layer-1',
+        });
+        imported.Edges.push({
+            ID: 'edge-1',
+            SourceNodeID: 'node-1',
+            SourcePortID: 'out-1',
+            TargetNodeID: 'node-2',
+            TargetPortID: 'in-1',
+            PageID: 'page-1',
+            LayerID: 'layer-1',
+        });
+        const merged = AppendImportedDiagramPages(base, imported);
+        expect(merged.Pages).toHaveLength(2);
+        expect(merged.Pages![0].ID).toBe('page-1');
+        expect(merged.Pages![1].ID).toBe('page-1-2');
+        expect(merged.Pages![1].Order).toBe(1);
+        expect(merged.Nodes).toHaveLength(3);
+        expect(new Set(merged.Nodes.map((n) => n.ID)).size).toBe(3);
+        const remappedEdge = merged.Edges[0];
+        expect(remappedEdge.PageID).toBe('page-1-2');
+        expect(remappedEdge.SourceNodeID).toBe('node-1-2');
+        expect(remappedEdge.SourcePortID).toBe('out-1-2');
     });
 
     it('rejects unsupported PNG/PDF imports, previews Mermaid import, and requires explicit lossy confirmation', () => {

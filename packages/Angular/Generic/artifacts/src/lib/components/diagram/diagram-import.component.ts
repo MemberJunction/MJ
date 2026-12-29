@@ -93,10 +93,10 @@ export interface DiagramImportConfirmEvent {
                 </div>
             </div>
 
-            @if (ErrorMessage) {
+            @if (ErrorMessage || ExternalError) {
                 <div class="mj-dimp__error" role="alert" data-testid="import-error-banner">
                     <i class="fa-solid fa-circle-exclamation"></i>
-                    <span>{{ ErrorMessage }}</span>
+                    <span>{{ ErrorMessage || ExternalError }}</span>
                 </div>
             }
 
@@ -284,6 +284,8 @@ export class DiagramImportComponent {
     public get ReadOnly(): boolean {
         return this._readOnly;
     }
+
+    @Input() public ExternalError: string | null = null;
 
     @Output() public readonly ImportConfirmed = new EventEmitter<DiagramImportConfirmEvent>();
     @Output() public readonly Cancelled = new EventEmitter<void>();

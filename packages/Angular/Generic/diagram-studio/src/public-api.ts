@@ -11,8 +11,11 @@ export {
     type DiagramStudioOperationsEvent,
     type DiagramStudioOutlineRow,
     type DiagramStudioOverlayKind,
+    type DiagramStudioPresenceEvent,
     type DiagramStudioRailTab,
     type DiagramStudioReviewEvent,
+    type DiagramStudioSelectionOverlayBox,
     type DiagramStudioSuggestionOverlay,
     type DiagramStudioViewMode,
+    type DiagramStudioViewportEvent,
 } from './lib/diagram-studio.component.js';

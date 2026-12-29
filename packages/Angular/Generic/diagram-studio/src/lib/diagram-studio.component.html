@@ -1,22 +1,22 @@
 <div class="mj-ds" data-testid="diagram-studio-root" [attr.data-breakpoint]="Breakpoint" [attr.data-appearance]="ResolvedTheme.Appearance" [style]="ThemeCssVars" role="region" [attr.aria-label]="Document?.Title || 'MJ Diagram Studio'">
   <header class="mj-ds__toolbar" data-testid="diagram-studio-toolbar">
     <div class="mj-ds__toolbar-group">
-      @if (IsDrawerOrCompact && !ReadOnly) {
+      @if (IsDrawerOrCompact && !IsMutationBlocked) {
         <button type="button" mjButton variant="outline" size="sm" data-testid="studio-palette-toggle" [attr.aria-expanded]="ActiveOverlay === 'palette'" (click)="ToggleOverlay('palette')">
           <i class="fa-solid fa-shapes"></i><span>Shapes</span>
         </button>
       }
-      <button type="button" mjButton variant="icon" size="sm" title="Undo (Ctrl+Z)" aria-label="Undo" data-testid="studio-undo-btn" [disabled]="ReadOnly || !CanUndo" (click)="UndoRequested.emit()">
+      <button type="button" mjButton variant="icon" size="sm" title="Undo (Ctrl+Z)" aria-label="Undo" data-testid="studio-undo-btn" [disabled]="IsMutationBlocked || ViewMode !== 'edit' || !CanUndo" (click)="UndoRequested.emit()">
         <i class="fa-solid fa-rotate-left"></i>
       </button>
       @if (!IsDrawerOrCompact) {
-        <button type="button" mjButton variant="icon" size="sm" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" data-testid="studio-redo-btn" [disabled]="ReadOnly || !CanRedo" (click)="RedoRequested.emit()">
+        <button type="button" mjButton variant="icon" size="sm" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" data-testid="studio-redo-btn" [disabled]="IsMutationBlocked || ViewMode !== 'edit' || !CanRedo" (click)="RedoRequested.emit()">
           <i class="fa-solid fa-rotate-right"></i>
         </button>
-        <button type="button" mjButton variant="outline" size="sm" data-testid="studio-auto-layout-btn" [disabled]="ReadOnly" (click)="OnAutoLayout(Document?.Direction === 'horizontal' ? 'horizontal' : 'vertical')">
-          <i class="fa-solid fa-diagram-project"></i><span>Auto-Layout</span>
+        <button type="button" mjButton variant="outline" size="sm" data-testid="studio-auto-layout-btn" [disabled]="IsMutationBlocked || IsLayoutRunning" (click)="OnAutoLayout(Document?.Direction === 'horizontal' ? 'horizontal' : 'vertical')">
+          <i class="fa-solid fa-diagram-project"></i><span>{{ IsLayoutRunning ? 'Laying out…' : 'Auto-Layout' }}</span>
         </button>
-        <button type="button" mjButton variant="outline" size="sm" data-testid="studio-import-btn" [disabled]="ReadOnly" (click)="OnImportClick()">
+        <button type="button" mjButton variant="outline" size="sm" data-testid="studio-import-btn" [disabled]="IsMutationBlocked" (click)="OnImportClick()">
           <i class="fa-solid fa-file-import"></i><span>Import</span>
         </button>
       }
@@ -77,22 +77,45 @@
         </div>
         <div class="mj-ds__stencil-list">
           @for (stencil of Stencils; track stencil.ID ?? stencil.Kind) {
-            <button type="button" class="mj-ds__stencil-item" [attr.data-stencil-kind]="stencil.Kind" [disabled]="ReadOnly" (click)="OnStencilAdd(stencil)">
+            <button type="button" class="mj-ds__stencil-item" [attr.data-stencil-kind]="stencil.Kind" [disabled]="IsMutationBlocked" (click)="OnStencilAdd(stencil)">
               <i class="fa-solid fa-shapes"></i><span>{{ stencil.Label }}</span>
             </button>
           }
         </div>
         <div class="mj-ds__panel-header mj-ds__panel-header--sub"><span>Annotations</span></div>
         <div class="mj-ds__stencil-list">
-          <button type="button" class="mj-ds__stencil-item" [disabled]="ReadOnly" (click)="OnAddAnnotation('sticky')"><i class="fa-solid fa-note-sticky"></i><span>Sticky Note</span></button>
-          <button type="button" class="mj-ds__stencil-item" [disabled]="ReadOnly" (click)="OnAddAnnotation('callout')"><i class="fa-solid fa-comment-medical"></i><span>Callout</span></button>
-          <button type="button" class="mj-ds__stencil-item" [disabled]="ReadOnly" (click)="OnAddAnnotation('label')"><i class="fa-solid fa-tag"></i><span>Label</span></button>
+          <button type="button" class="mj-ds__stencil-item" [disabled]="IsMutationBlocked" (click)="OnAddAnnotation('sticky')"><i class="fa-solid fa-note-sticky"></i><span>Sticky Note</span></button>
+          <button type="button" class="mj-ds__stencil-item" [disabled]="IsMutationBlocked" (click)="OnAddAnnotation('callout')"><i class="fa-solid fa-comment-medical"></i><span>Callout</span></button>
+          <button type="button" class="mj-ds__stencil-item" [disabled]="IsMutationBlocked" (click)="OnAddAnnotation('label')"><i class="fa-solid fa-tag"></i><span>Label</span></button>
         </div>
       </aside>
     }
 
     <main class="mj-ds__stage" data-testid="diagram-studio-stage">
       <div #canvasHost class="mj-ds__canvas-host" data-testid="diagram-canvas-host"></div>
+
+      @if (LayoutError) {
+        <div class="mj-ds__layout-error" role="alert" data-testid="studio-layout-error">
+          <span>{{ LayoutError }}</span>
+          @if (PendingLargeSyncFallback) {
+            <button type="button" mjButton variant="outline" size="sm" data-testid="studio-confirm-sync-layout" (click)="OnConfirmLargeSyncLayout()">Run Synchronously</button>
+          }
+        </div>
+      }
+
+      @if (RemoteSelectionBoxes.length > 0 || ProjectedCollaboratorCursors.length > 0) {
+        <div class="mj-ds__presence-stage" data-testid="studio-presence-stage" aria-hidden="true">
+          @for (box of RemoteSelectionBoxes; track box.Key) {
+            <div class="mj-ds__presence-selection" data-testid="studio-presence-selection" [attr.data-client-id]="box.ClientID" [style.left.px]="box.Left" [style.top.px]="box.Top" [style.width.px]="box.Width" [style.height.px]="box.Height" [style.border-color]="box.Color"></div>
+          }
+          @for (cur of ProjectedCollaboratorCursors; track cur.ClientID) {
+            <div class="mj-ds__presence-cursor" data-testid="studio-presence-cursor" [attr.data-client-id]="cur.ClientID" [style.left.px]="cur.X" [style.top.px]="cur.Y">
+              <span class="mj-ds__presence-pointer" [style.background]="cur.Color"></span>
+              <span class="mj-ds__presence-tag" [style.background]="cur.Color">{{ cur.BadgeLabel }}</span>
+            </div>
+          }
+        </div>
+      }
 
       @if (VisibleSuggestions.length > 0) {
         <div class="mj-ds__suggestion-overlay" data-testid="diagram-suggestion-overlays" aria-label="Pending visual suggestions">
@@ -121,9 +144,9 @@
 
       @if (IsDrawerOrCompact && ActiveOverlay === 'overflow') {
         <div class="mj-ds__overflow-menu" data-testid="studio-overflow-menu" role="menu">
-          <button type="button" mjButton variant="flat" size="sm" [disabled]="ReadOnly || !CanRedo" (click)="RedoRequested.emit(); CloseOverlay()"><i class="fa-solid fa-rotate-right"></i> Redo</button>
-          <button type="button" mjButton variant="flat" size="sm" [disabled]="ReadOnly" (click)="OnAutoLayout('vertical'); CloseOverlay()"><i class="fa-solid fa-diagram-project"></i> Auto-Layout</button>
-          <button type="button" mjButton variant="flat" size="sm" [disabled]="ReadOnly" (click)="OnImportClick()"><i class="fa-solid fa-file-import"></i> Import</button>
+          <button type="button" mjButton variant="flat" size="sm" [disabled]="IsMutationBlocked || ViewMode !== 'edit' || !CanRedo" (click)="RedoRequested.emit(); CloseOverlay()"><i class="fa-solid fa-rotate-right"></i> Redo</button>
+          <button type="button" mjButton variant="flat" size="sm" [disabled]="IsMutationBlocked || IsLayoutRunning" (click)="OnAutoLayout('vertical'); CloseOverlay()"><i class="fa-solid fa-diagram-project"></i> Auto-Layout</button>
+          <button type="button" mjButton variant="flat" size="sm" [disabled]="IsMutationBlocked" (click)="OnImportClick()"><i class="fa-solid fa-file-import"></i> Import</button>
           <button type="button" mjButton variant="flat" size="sm" (click)="SelectRailTab('inspector')"><i class="fa-solid fa-sliders"></i> Inspector</button>
           <button type="button" mjButton variant="flat" size="sm" (click)="SelectRailTab('layers')"><i class="fa-solid fa-layer-group"></i> Layers</button>
           <button type="button" mjButton variant="flat" size="sm" (click)="SelectRailTab('outline')"><i class="fa-solid fa-list"></i> Accessible Outline</button>
@@ -146,19 +169,19 @@
         </div>
         <div class="mj-ds__rail-body">
           @if (ActiveRailTab === 'inspector') {
-            <mj-diagram-inspector [Document]="Document" [Selection]="Selection" [ReadOnly]="ReadOnly" [Appearance]="Appearance" (OperationsRequested)="OnInspectorOperations($event)" (AppearanceChanged)="OnAppearanceChange($event)" />
+            <mj-diagram-inspector [Document]="Document" [Selection]="Selection" [ReadOnly]="IsMutationBlocked" [Appearance]="Appearance" (OperationsRequested)="OnInspectorOperations($event)" (AppearanceChanged)="OnAppearanceChange($event)" />
           } @else if (ActiveRailTab === 'layers') {
             <div class="mj-ds__layers" data-testid="diagram-layers-panel">
               <div class="mj-ds__layers-head">
                 <span>Page Layers ({{ ActivePageLayers.length }})</span>
-                <button type="button" mjButton variant="outline" size="sm" data-testid="layer-add-btn" [disabled]="ReadOnly" (click)="OnAddLayer()"><i class="fa-solid fa-plus"></i> Add</button>
+                <button type="button" mjButton variant="outline" size="sm" data-testid="layer-add-btn" [disabled]="IsMutationBlocked" (click)="OnAddLayer()"><i class="fa-solid fa-plus"></i> Add</button>
               </div>
               @for (layer of ActivePageLayers; track layer.ID) {
                 <div class="mj-ds__layer-row" [attr.data-layer-id]="layer.ID">
                   <span class="mj-ds__layer-name">{{ layer.Name }}</span>
                   <div class="mj-ds__layer-actions">
-                    <button type="button" mjButton variant="icon" size="sm" [attr.aria-label]="layer.Visible ? 'Hide layer ' + layer.Name : 'Show layer ' + layer.Name" [disabled]="ReadOnly" (click)="OnToggleLayerVisible(layer)"><i class="fa-solid" [class.fa-eye]="layer.Visible" [class.fa-eye-slash]="!layer.Visible"></i></button>
-                    <button type="button" mjButton variant="icon" size="sm" [attr.aria-label]="layer.Locked ? 'Unlock layer ' + layer.Name : 'Lock layer ' + layer.Name" [disabled]="ReadOnly" (click)="OnToggleLayerLocked(layer)"><i class="fa-solid" [class.fa-lock]="layer.Locked" [class.fa-lock-open]="!layer.Locked"></i></button>
+                    <button type="button" mjButton variant="icon" size="sm" [attr.aria-label]="layer.Visible ? 'Hide layer ' + layer.Name : 'Show layer ' + layer.Name" [disabled]="IsMutationBlocked" (click)="OnToggleLayerVisible(layer)"><i class="fa-solid" [class.fa-eye]="layer.Visible" [class.fa-eye-slash]="!layer.Visible"></i></button>
+                    <button type="button" mjButton variant="icon" size="sm" [attr.aria-label]="layer.Locked ? 'Unlock layer ' + layer.Name : 'Lock layer ' + layer.Name" [disabled]="IsMutationBlocked" (click)="OnToggleLayerLocked(layer)"><i class="fa-solid" [class.fa-lock]="layer.Locked" [class.fa-lock-open]="!layer.Locked"></i></button>
                   </div>
                 </div>
               }
@@ -191,7 +214,7 @@
       @for (page of Pages; track page.ID) {
         <button type="button" role="tab" class="mj-ds__page-tab" [class.mj-ds__page-tab--active]="page.ID === EffectiveActivePageID" [attr.aria-selected]="page.ID === EffectiveActivePageID" [attr.data-page-id]="page.ID" (click)="OnSelectPage(page.ID)">{{ page.Name }}</button>
       }
-      @if (!ReadOnly) {
+      @if (!IsMutationBlocked) {
         <button type="button" mjButton variant="flat" size="sm" aria-label="Add page" data-testid="studio-add-page-btn" (click)="OnAddPage()"><i class="fa-solid fa-plus"></i></button>
       }
     </div>

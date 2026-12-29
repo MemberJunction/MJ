@@ -1,10 +1,11 @@
 import { Injectable } from '@angular/core';
 import {
+    CompositeKey,
     RunView,
     type IMetadataProvider,
     type UserInfo,
 } from '@memberjunction/core';
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     RESTRICTED_CARD_PLACEHOLDER_LABEL,
     type DiagramCard,
@@ -109,8 +110,9 @@ export class DiagramCardService {
         provider: IMetadataProvider,
         user: UserInfo,
     ): Promise<DiagramStudioCardDisplay> {
+        const viewId = card.ViewID?.trim();
         const entityInfo = provider.EntityByName(card.EntityName);
-        if (!entityInfo) {
+        if (!entityInfo || !viewId) {
             return this.buildMaskedDisplay(ownerId);
         }
         const perms = entityInfo.GetUserPermisions(user);
@@ -118,29 +120,61 @@ export class DiagramCardService {
             return this.buildMaskedDisplay(ownerId);
         }
 
-        // Enforce Field-Level Security on requested ValueField before querying or formatting (§2.7.1).
+        // Enforce Field-Level Security via real MJCore EntityInfo.IsFieldReadableByUser (F-10, §2.7.1).
+        let canonicalValueField: string | undefined;
         if (card.ValueField) {
             const field = entityInfo.Fields.find(
                 (f) => f.Name.trim().toLowerCase() === card.ValueField!.trim().toLowerCase(),
             );
-            if (!field) {
+            if (!field || !entityInfo.IsFieldReadableByUser(field.Name, user)) {
                 return this.buildMaskedDisplay(ownerId);
             }
-            const fieldWithSec = field as typeof field & {
-                UserCanRead?: (u: UserInfo) => boolean;
-                HasFieldSecurity?: boolean;
-            };
-            if (typeof fieldWithSec.UserCanRead === 'function' && !fieldWithSec.UserCanRead(user)) {
-                return this.buildMaskedDisplay(ownerId);
-            }
+            canonicalValueField = field.Name;
+        }
+
+        const pkFields = (entityInfo.PrimaryKeys ?? [])
+            .map((pk) => pk.Name)
+            .filter((name): name is string => Boolean(name && name.trim()));
+        if (pkFields.length === 0) {
+            return this.buildMaskedDisplay(ownerId);
         }
 
         try {
             const rv = RunView.FromMetadataProvider(provider);
-            const fields = card.ValueField ? ['ID', card.ValueField] : ['ID'];
+            // Authorize and verify the saved view belongs to card.EntityName before executing (F-6).
+            const viewLookup = await rv.RunView<{
+                ID: string;
+                Name?: string | null;
+                EntityID?: string | null;
+                Entity?: string | null;
+            }>(
+                {
+                    EntityName: 'MJ: User Views',
+                    ExtraFilter: `ID='${EscapeSQLString(viewId)}'`,
+                    Fields: ['ID', 'Name', 'EntityID', 'Entity'],
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                user,
+            );
+            const viewRow = viewLookup.Success ? viewLookup.Results?.[0] : undefined;
+            if (!viewRow) {
+                return this.buildMaskedDisplay(ownerId);
+            }
+            const matchesEntityId = Boolean(viewRow.EntityID && entityInfo.ID && UUIDsEqual(viewRow.EntityID, entityInfo.ID));
+            const matchesEntityName = Boolean(
+                viewRow.Entity && viewRow.Entity.trim().toLowerCase() === entityInfo.Name.trim().toLowerCase(),
+            );
+            if (!matchesEntityId && !matchesEntityName) {
+                return this.buildMaskedDisplay(ownerId);
+            }
+
+            const fields = canonicalValueField
+                ? Array.from(new Set([...pkFields, canonicalValueField]))
+                : pkFields;
             const res = await rv.RunView<Record<string, string | number | boolean | null | undefined>>(
                 {
-                    EntityName: card.EntityName,
+                    ViewID: viewRow.ID,
                     Fields: fields,
                     MaxRows: MAX_CARD_PREVIEW_ROWS,
                     ResultType: 'simple',
@@ -151,27 +185,44 @@ export class DiagramCardService {
                 return this.buildMaskedDisplay(ownerId);
             }
             const rows = res.Results ?? [];
-            const firstVal = card.ValueField && rows[0] ? rows[0][card.ValueField] : undefined;
+            const totalCount =
+                typeof res.TotalRowCount === 'number' && Number.isFinite(res.TotalRowCount) && res.TotalRowCount >= rows.length
+                    ? res.TotalRowCount
+                    : rows.length;
+            const firstVal = canonicalValueField && rows[0] ? rows[0][canonicalValueField] : undefined;
             const primaryValue =
                 card.Display === 'kpi'
                     ? firstVal !== undefined && firstVal !== null
                         ? String(firstVal)
-                        : `${rows.length} rows`
-                    : `${rows.length} record${rows.length === 1 ? '' : 's'}`;
+                        : `${totalCount} record${totalCount === 1 ? '' : 's'}`
+                    : `${totalCount} record${totalCount === 1 ? '' : 's'}`;
+
+            let targetRecordId: string | undefined;
+            if (rows[0]) {
+                try {
+                    targetRecordId = CompositeKey.FromEntityRecord(entityInfo, rows[0]).ToCompactURLSegment() || undefined;
+                } catch {
+                    targetRecordId = undefined;
+                }
+            }
 
             return {
                 OwnerID: ownerId,
-                Title: entityInfo.DisplayNameOrName,
+                Title: viewRow.Name?.trim() || entityInfo.DisplayNameOrName,
                 PrimaryValue: primaryValue,
-                Subtitle: card.Display === 'table' ? `Top ${rows.length} rows` : card.EntityName,
+                Subtitle:
+                    card.Display === 'table'
+                        ? `Top ${rows.length} of ${totalCount} rows`
+                        : entityInfo.DisplayNameOrName,
                 Status: 'ready',
-                ...(card.Display === 'table' && card.ValueField
+                ...(card.Display === 'table' && canonicalValueField
                     ? {
-                          Rows: rows.map((r) => [String(r[card.ValueField!] ?? '—')]),
+                          Rows: rows.map((r) => [String(r[canonicalValueField!] ?? '—')]),
                       }
                     : {}),
                 ActionLabel: 'Open Entity',
-                TargetEntityName: card.EntityName,
+                TargetEntityName: entityInfo.Name,
+                ...(targetRecordId ? { TargetRecordID: targetRecordId } : {}),
             };
         } catch {
             return this.buildMaskedDisplay(ownerId);
@@ -220,7 +271,7 @@ export class DiagramCardService {
             const res = await rv.RunView<{ ID: string; Name: string; Type: string }>(
                 {
                     EntityName: 'MJ: Artifacts',
-                    ExtraFilter: `ID='${normTarget}'`,
+                    ExtraFilter: `ID='${EscapeSQLString(normTarget)}'`,
                     Fields: ['ID', 'Name', 'Type'],
                     MaxRows: 1,
                     ResultType: 'simple',

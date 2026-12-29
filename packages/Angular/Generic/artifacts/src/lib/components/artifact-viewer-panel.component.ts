@@ -303,7 +303,15 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   get contextCollectionId(): string | undefined {
     return this.ContextCollectionId;
   } // If viewing in collection, which collection
-  @Input() canShare?: boolean; // Whether user can share this artifact
+  private _canShare?: boolean;
+  @Input()
+  set canShare(value: boolean | undefined) {
+    this._canShare = value;
+    this.syncPluginShareCapability();
+  }
+  get canShare(): boolean | undefined {
+    return this._canShare;
+  } // Whether user can share this artifact
   private _canEdit = false; // Default read-only unless explicitly granted edit permission
   @Input()
   set canEdit(value: boolean) {
@@ -515,6 +523,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   }
 
   private destroy$ = new Subject<void>();
+  private pluginShareSub?: { unsubscribe(): void };
   private artifactLoadToken = 0;
   private versionSelectionToken = 0;
 
@@ -1729,11 +1738,22 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   OnPluginLoaded(): void {
     // Now that plugin is loaded, we have accurate tab information
     // Always select the first tab since this is the initial load
+    this.syncPluginShareCapability();
     const tabs = this.AllTabs;
     if (tabs.length > 0) {
       this.ActiveTab = tabs[0].toLowerCase();
     }
     this.cdr.detectChanges(); // zone.js 0.15: plugin loaded via async callback, force CD
+  }
+
+  private syncPluginShareCapability(): void {
+    const pv = this.PluginViewer;
+    if (!pv) return;
+    pv.CanShare = Boolean(this._canShare && !this.IsHistoricalVersion && this.ShareRequested.observed);
+    this.pluginShareSub?.unsubscribe();
+    this.pluginShareSub = pv.ShareRequested.pipe(takeUntil(this.destroy$)).subscribe(() => {
+      this.OnShare();
+    });
   }
 
   /**
