@@ -91,7 +91,11 @@ vi.mock('@memberjunction/credentials', async (importOriginal) => {
                         usable: !expired,
                     };
                 },
-                getCredential: vi.fn(async (_name: string, options: { credentialId: string }) => ({ values: { apiKey: `key-of-${options.credentialId}` } })),
+                getCredential: vi.fn(async (_name: string, options: { credentialId: string }) => ({
+                    values: options.credentialId === 'cred-empty'
+                        ? { apiKey: '   ' }
+                        : { apiKey: `key-of-${options.credentialId}` },
+                })),
             },
         },
     };
@@ -177,7 +181,8 @@ describe('BaseModelRunner ModelVendor credential bindings', () => {
         expect(await runner.Resolve(MODEL)).toBe('');
     });
 
-    it('unwraps single-field apiKey credentials on explicit per-request credentialId override', async () => {
+    it('unwraps single-field apiKey credentials on explicit per-request credentialId override and throws on empty values', async () => {
         expect(await runner.ResolveById(MODEL, 'cred-explicit')).toBe('key-of-cred-explicit');
+        await expect(runner.ResolveById(MODEL, 'cred-empty')).rejects.toThrow('resolved with empty values');
     });
 });

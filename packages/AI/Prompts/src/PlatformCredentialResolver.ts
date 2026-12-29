@@ -166,7 +166,14 @@ async function tryResolveCredential(
         });
         const formatted = FormatCredentialValuesForAIDriver(resolved.values);
         if (!formatted) {
-            status(request, `   ⚠️ Credential "${credential.Name}" from ${source} resolved with empty values, trying next...`);
+            if (hasMoreBindings) {
+                status(request, `   ⚠️ Credential "${credential.Name}" from ${source} resolved with empty values, trying next...`);
+            } else {
+                request.Logger?.Failure(
+                    new Error(`Credential "${credential.Name}" resolved with empty values`),
+                    { credentialId: credential.ID, credentialName: credential.Name, source }
+                );
+            }
             return null;
         }
         status(request, `   🔐 Using credential from ${source}: "${credential.Name}"`);

@@ -178,12 +178,22 @@ describe('ResolvePlatformAICredential', () => {
         );
     });
 
-    it('fails over past a credential whose resolved values are empty', async () => {
+    it('fails over past a credential whose resolved values are empty and reports failure when the last binding is empty', async () => {
         credential('c-empty', { Values: { apiKey: '   ' } });
         credential('c-good');
         bind('Vendor', 'v1', 'c-empty', 'c-good');
 
         expect(await ResolvePlatformAICredential({ Subsystem: 'Test', VendorID: 'v1' })).toBe(valueOf('c-good'));
+
+        const logger: PlatformCredentialLogger = { Status: vi.fn(), Failure: vi.fn() };
+        bind('Vendor', 'v-only-empty', 'c-empty');
+        expect(await ResolvePlatformAICredential({ Subsystem: 'Test', VendorID: 'v-only-empty', Logger: logger })).toBeUndefined();
+        expect(logger.Failure).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(logger.Failure).mock.calls[0][1]).toMatchObject({
+            credentialId: 'c-empty',
+            credentialName: 'name-c-empty',
+            source: 'AICredentialBinding(Vendor) priority 1',
+        });
     });
 });
 

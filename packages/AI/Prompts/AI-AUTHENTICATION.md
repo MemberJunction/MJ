@@ -165,8 +165,8 @@ For AWS Bedrock:
 ## How Credentials Flow to Providers
 
 When a credential is resolved, its decrypted `Values` map is formatted via `FormatCredentialValuesForAIDriver()` before being passed to the provider constructor:
-- Single-field `API Key` credentials (`{"apiKey": "..."}`) unwrap to the raw API key string, matching `AI_VENDOR_API_KEY__*` so standard SDK drivers (`OpenAILLM`, `AnthropicLLM`, `GeminiLLM`, `GeminiEmbedding`, etc.) work out of the box.
-- Multi-field credentials (e.g., `Google Cloud Platform` / Vertex AI, `AWS IAM`, `Azure Service Principal`, or `API Key with Endpoint` with a non-empty `endpoint`) stay JSON-encoded so multi-field drivers can parse every field.
+- Single-field `API Key` credentials (`{"apiKey": "..."}`) unwrap to the raw API key string (unless the value itself starts with `'{'`), matching `AI_VENDOR_API_KEY__*` so standard SDK drivers (`OpenAILLM`, `AnthropicLLM`, `GeminiLLM`, `GeminiEmbedding`, `VertexLLM` / `GeminiEnterpriseRealtime` global API-key mode, etc.) work out of the box.
+- Multi-field credentials (e.g., `Google Cloud Platform` / Vertex AI service accounts, `AWS IAM`, `Azure Service Principal`, or `API Key with Endpoint` with a non-empty `endpoint`) stay JSON-encoded so multi-field drivers can parse every field.
 
 ```typescript
 // Resolution in PlatformCredentialResolver / BaseModelRunner / AIEngine

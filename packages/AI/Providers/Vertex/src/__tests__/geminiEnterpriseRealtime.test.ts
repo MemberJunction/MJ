@@ -338,12 +338,13 @@ describe('GeminiEnterpriseRealtime', () => {
             const leaky = `{"project":"p1","private_key": ${PRIVATE_KEY_BODY}}`;
             const cases: Array<[string, RegExp]> = [
                 [leaky, /its Vertex AI key is not valid JSON/],
-                ['null', /its Vertex AI key is not a JSON object/],
+                ['null', /its Vertex AI key is not valid JSON/],
                 [JSON.stringify({ location: 'us' }), /its Vertex AI key names no "project" or "project_id"/],
                 [JSON.stringify({ project: 'p', serviceAccountJson: `{"private_key": ${PRIVATE_KEY_BODY}` }), /has a serviceAccountJson that is not valid JSON/],
             ];
-            // The JSON parser's own message quotes the text around the error, which here is the private key.
-            expect(() => ParseVertexAICredentials(leaky)).toThrow(KEY_FRAGMENT);
+            // ParseVertexAICredentials itself never interpolates V8's SyntaxError text, so the private key is not quoted at either layer.
+            expect(() => ParseVertexAICredentials(leaky)).toThrow('Invalid Vertex AI credentials JSON');
+            expect(() => ParseVertexAICredentials(leaky)).not.toThrow(KEY_FRAGMENT);
             for (const [key, reason] of cases) {
                 const minted = new TestEnterprise(key).CreateClientSession(makeParams());
                 await expect(minted).rejects.toThrow(reason);

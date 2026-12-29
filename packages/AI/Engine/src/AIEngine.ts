@@ -1238,21 +1238,25 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
 
                 const vendor = this.VendorsByID?.get(NormalizeUUID(modelVendor.VendorID));
                 if (vendor?.CredentialTypeID) {
-                    const defaultCred = CredentialEngine.Instance.Credentials.find(c =>
+                    const defaultCreds = CredentialEngine.Instance.Credentials.filter(c =>
                         UUIDsEqual(c.CredentialTypeID, vendor.CredentialTypeID) &&
                         c.IsDefault === true &&
                         c.IsActive === true &&
                         CredentialEngine.Instance.GetExpirationStatus(c).usable
                     );
-                    if (defaultCred) {
-                        const resolved = await CredentialEngine.Instance.getCredential(defaultCred.Name, {
-                            credentialId: defaultCred.ID,
-                            contextUser,
-                            subsystem: 'AIEngine',
-                        });
-                        const formatted = FormatCredentialValuesForAIDriver(resolved.values);
-                        if (formatted) {
-                            return formatted;
+                    for (const defaultCred of defaultCreds) {
+                        try {
+                            const resolved = await CredentialEngine.Instance.getCredential(defaultCred.Name, {
+                                credentialId: defaultCred.ID,
+                                contextUser,
+                                subsystem: 'AIEngine',
+                            });
+                            const formatted = FormatCredentialValuesForAIDriver(resolved.values);
+                            if (formatted) {
+                                return formatted;
+                            }
+                        } catch {
+                            continue;
                         }
                     }
                 }

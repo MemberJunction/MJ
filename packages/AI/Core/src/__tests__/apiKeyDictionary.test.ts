@@ -283,9 +283,18 @@ describe('FormatCredentialValuesForAIDriver', () => {
         expect(FormatCredentialValuesForAIDriver(cloudflare)).toBe(JSON.stringify(cloudflare));
     });
 
-    it('returns an empty string when no non-empty values are present', () => {
+    it('returns an empty string when no non-empty values are present or input is an array', () => {
         expect(FormatCredentialValuesForAIDriver({})).toBe('');
         expect(FormatCredentialValuesForAIDriver({ apiKey: '' })).toBe('');
         expect(FormatCredentialValuesForAIDriver({ apiKey: '   ' })).toBe('');
+        expect(FormatCredentialValuesForAIDriver(['sk-1'] as unknown as Record<string, string>)).toBe('');
+    });
+
+    it('preserves the JSON envelope when a single apiKey value starts with "{"', () => {
+        const jsonLike = { apiKey: '{"foo":"bar"}' };
+        expect(FormatCredentialValuesForAIDriver(jsonLike)).toBe(JSON.stringify(jsonLike));
+
+        const malformedBrace = { apiKey: '{not-json' };
+        expect(FormatCredentialValuesForAIDriver(malformedBrace)).toBe(JSON.stringify(malformedBrace));
     });
 });

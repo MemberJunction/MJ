@@ -581,11 +581,16 @@ export abstract class BaseModelRunner {
       subsystem: 'AIPromptRunner'
     });
 
+    const formatted = FormatCredentialValuesForAIDriver(resolved.values);
+    if (!formatted) {
+      throw new Error(`Credential "${credential.Name}" (${credentialId}) resolved with empty values`);
+    }
+
     if (verbose) {
       this.logStatus(`   🔐 Using credential from ${source}: "${credential.Name}"`, true, params);
     }
 
-    return FormatCredentialValuesForAIDriver(resolved.values);
+    return formatted;
   }
 
   /** Sub-integer priority decrement per vendor rank slot so ranked vendors stay strictly inside a single model's integer priority band. */
