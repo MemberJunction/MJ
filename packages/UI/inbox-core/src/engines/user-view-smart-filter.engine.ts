@@ -236,7 +236,7 @@ export const INBOX_VIEW_SMART_STARTERS: ReadonlyArray<InboxViewSmartStarterTempl
     ID: 'subject-keywords',
     ChipLabel: 'Subject keyword watch',
     IconClass: 'fa-solid fa-magnifying-glass',
-    Description: 'Unread threads mentioning renewal or contract',
+    Description: 'Unread renewal or contract threads',
   },
 ];
 
@@ -438,7 +438,7 @@ export function BuildInboxViewStarterDraft(starterID: string): InboxViewStarterD
     case 'subject-keywords':
       return {
         Name: 'Subject Keyword Watch',
-        Description: 'Unread threads mentioning renewal or contract',
+        Description: 'Unread renewal or contract threads',
         FilterMode: 'smart',
         SmartFilterPrompt: 'unread and (subject contains "renewal" or subject contains "contract")',
         Logic: 'and',
