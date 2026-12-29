@@ -688,7 +688,86 @@ describe('PR1-S07: complete stencils, layers, multi-page isolation, annotations,
         const liveRegion = host.querySelector<HTMLElement>('.mj-diagram-sr-only')!;
         expect(liveRegion.textContent).toMatch(/cannot paste/i);
 
+        // Cross-page paste of a page-reference targeting page-2, a grouped node, and an anchored annotation
+        doc.Annotations!.push({
+            ID: 'ann-anchored-p1',
+            PageID: 'page-1',
+            LayerID: 'layer-p1-main',
+            Kind: 'callout',
+            Text: 'Anchored to editable-1',
+            Position: { X: 260, Y: 120 },
+            Size: { Width: 150, Height: 60 },
+            Anchor: { Kind: 'node', PageID: 'page-1', ElementID: 'n-editable-1' },
+        });
+        ctrl.SetDocument(doc);
+        expect(ctrl.SetActivePage('page-1')).toBe(true);
+        expect(ctrl.Select({ NodeIDs: ['n-page-ref', 'n-editable-1'], AnnotationIDs: ['ann-anchored-p1'] })).toBe(true);
+        root.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }));
+        expect(ctrl.SetActivePage('page-2')).toBe(true);
+        root.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true }));
+
+        expect(ValidateDiagramDocument(ctrl.Document)).toEqual([]);
+        const pastedRefAndNode = ctrl.Selection.NodeIDs.map((id) => ctrl.Document.Nodes.find((n) => n.ID === id)!);
+        expect(pastedRefAndNode).toHaveLength(2);
+        for (const node of pastedRefAndNode) {
+            expect(node.PageID).toBe('page-2');
+            expect(node.LayerID).toBe('layer-p2-main');
+            expect(node.GroupID ?? null).toBeNull();
+        }
+        // page-reference targeting page-2 downgrades to process when pasted onto page-2
+        const downgraded = pastedRefAndNode.find((n) => n.Label === 'Open Jury Page')!;
+        expect(downgraded.Kind).toBe('process');
+        expect(downgraded.TargetPageID).toBeUndefined();
+        const pastedAnn = ctrl.Document.Annotations!.find((a) => a.ID === ctrl.Selection.AnnotationIDs?.[0])!;
+        expect(pastedAnn.PageID).toBe('page-2');
+        expect(pastedAnn.LayerID).toBe('layer-p2-main');
+        expect(pastedAnn.Anchor?.PageID).toBe('page-2');
+        expect(pastedAnn.Anchor?.Kind).toBe('node');
+        if (pastedAnn.Anchor?.Kind === 'node') {
+            expect(ctrl.Selection.NodeIDs).toContain(pastedAnn.Anchor.ElementID);
+        }
+
+        // Cross-page paste of a group AND its child node together preserves internal GroupID while stripping external ParentGroupID
+        expect(ctrl.SetActivePage('page-1')).toBe(true);
+        expect(ctrl.Select({ GroupIDs: ['grp-inner'], NodeIDs: ['n-editable-1'] })).toBe(true);
+        root.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }));
+        expect(ctrl.SetActivePage('page-2')).toBe(true);
+        root.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true }));
+
+        expect(ValidateDiagramDocument(ctrl.Document)).toEqual([]);
+        const pastedGroup = ctrl.Document.Groups.find((g) => g.ID === ctrl.Selection.GroupIDs[0])!;
+        const pastedChild = ctrl.Document.Nodes.find((n) => n.ID === ctrl.Selection.NodeIDs[0])!;
+        expect(pastedGroup.PageID).toBe('page-2');
+        expect(pastedGroup.LayerID).toBe('layer-p2-main');
+        expect(pastedGroup.ParentGroupID).toBeNull();
+        expect(pastedChild.PageID).toBe('page-2');
+        expect(pastedChild.LayerID).toBe('layer-p2-main');
+        expect(pastedChild.GroupID).toBe(pastedGroup.ID);
+
         ctrl.Destroy();
+
+        // Controlled mode cross-page paste emits BeforeDocumentMutation with elements already relocated to page-2
+        const ctrlControlled = new MJDiagramCanvasController(host, {
+            Document: createIcfAuthoringDocument(),
+            Controlled: true,
+            AutoFitOnMount: false,
+        });
+        const proposedDocs: DiagramDocument[] = [];
+        ctrlControlled.On('BeforeDocumentMutation', (e) => {
+            if (e.Reason === 'paste') proposedDocs.push(e.ProposedDocument);
+        });
+        const controlledRoot = host.querySelector<HTMLElement>('.mj-diagram-root')!;
+        expect(ctrlControlled.Select({ NodeIDs: ['n-editable-1'] })).toBe(true);
+        controlledRoot.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }));
+        expect(ctrlControlled.SetActivePage('page-2')).toBe(true);
+        controlledRoot.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true }));
+        expect(proposedDocs).toHaveLength(1);
+        expect(ValidateDiagramDocument(proposedDocs[0]!)).toEqual([]);
+        const p2ProposedNodes = proposedDocs[0]!.Nodes.filter((n) => n.PageID === 'page-2');
+        expect(p2ProposedNodes).toHaveLength(3);
+        expect(p2ProposedNodes.every((n) => n.LayerID === 'layer-p2-main')).toBe(true);
+
+        ctrlControlled.Destroy();
         host.remove();
     });
 

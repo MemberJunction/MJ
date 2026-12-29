@@ -464,10 +464,9 @@ export class DiagramDocumentStore {
     /**
      * Computes a proposed paste document and selection without mutating the store.
      * Remaps copied parent groups, strips dangling references to deleted external groups,
-     * scopes port remapping by owning node, translates internal edge waypoints, and optionally
-     * relocates pasted elements to a target page/layer.
+     * scopes port remapping by owning node, and translates internal edge waypoints.
      */
-    public PreviewPaste(target?: { PageID?: string; LayerID?: string }): { Document: DiagramDocument; Selection: DiagramSelection } | null {
+    public PreviewPaste(): { Document: DiagramDocument; Selection: DiagramSelection } | null {
         if (!this.clipboard) return null;
         const offset = (this.clipboard.PasteCount + 1) * PASTE_CASCADE_OFFSET_PX;
 
@@ -496,7 +495,7 @@ export class DiagramDocumentStore {
             else delete note.Anchor;
         }
         const proposedDoc = CloneDiagramValue(this.document);
-        if (!preparePastePlacement(proposedDoc, newGroups, newNodes, newEdges, notes, existingGroups, target)) return null;
+        if (!preparePastePlacement(proposedDoc, newGroups, newNodes, newEdges, notes, existingGroups)) return null;
         proposedDoc.Groups.push(...newGroups);
         proposedDoc.Nodes.push(...newNodes);
         proposedDoc.Edges.push(...newEdges);
@@ -513,8 +512,8 @@ export class DiagramDocumentStore {
     }
 
     /** Pastes clipboard elements with fresh IDs, remapped ports/edges/groups, and cascade offset. */
-    public PasteClipboard(target?: { PageID?: string; LayerID?: string }): DiagramSelection {
-        const preview = this.PreviewPaste(target);
+    public PasteClipboard(): DiagramSelection {
+        const preview = this.PreviewPaste();
         if (!preview || !this.clipboard) return emptySelection();
         const clipboard = this.clipboard;
         this.mutate(() => preview.Document, 'paste');
@@ -755,38 +754,12 @@ function preparePastePlacement(
     newEdges: DiagramEdge[],
     notes: DiagramAnnotation[],
     existingGroups: DiagramIdMap<DiagramGroup>,
-    targetPlacement?: { PageID?: string; LayerID?: string },
 ): boolean {
     const pasted = [...newGroups, ...newNodes, ...newEdges, ...notes];
     const editable = EditableDiagramLayers(doc);
-    let targetLayer = undefined as NonNullable<DiagramDocument['Layers']>[number] | undefined;
-    if (targetPlacement?.LayerID !== undefined) {
-        targetLayer = doc.Layers!.find(
-            (layer) =>
-                editable.Has(layer.ID) &&
-                DiagramIdsEqual(layer.ID, targetPlacement.LayerID) &&
-                (targetPlacement.PageID === undefined || DiagramIdsEqual(layer.PageID, targetPlacement.PageID)),
-        );
-        if (!targetLayer) return false;
-    } else if (targetPlacement?.PageID !== undefined) {
-        targetLayer = doc.Layers!.find(
-            (layer) => editable.Has(layer.ID) && DiagramIdsEqual(layer.PageID, targetPlacement.PageID),
-        );
-        if (!targetLayer) return false;
-    }
-    const mustRelocate =
-        (targetLayer !== undefined &&
-            pasted.some(
-                (item) =>
-                    !DiagramIdsEqual(item.PageID, targetLayer!.PageID) ||
-                    !DiagramIdsEqual(editable.Get(item.LayerID), item.PageID) ||
-                    (targetPlacement?.LayerID !== undefined && !DiagramIdsEqual(item.LayerID, targetLayer!.ID)),
-            )) ||
-        pasted.some((item) => !DiagramIdsEqual(editable.Get(item.LayerID), item.PageID));
-
-    if (mustRelocate) {
+    if (pasted.some(item => !DiagramIdsEqual(editable.Get(item.LayerID), item.PageID))) {
         // Move the whole connected selection together, including its internal references.
-        const target = targetLayer ?? doc.Layers!.find((layer) => editable.Has(layer.ID));
+        const target = doc.Layers!.find(layer => editable.Has(layer.ID));
         if (!target) return false;
         for (const item of pasted) {
             item.PageID = target.PageID;

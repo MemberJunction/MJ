@@ -15,7 +15,12 @@ import {
     DistributeDiagramNodes,
     EstimateDiagramEdgeLabelSize,
 } from '../layout.js';
-import { EditableDiagramLayers, ValidateDiagramDocument } from '../model-validation.js';
+import {
+    DiagramPaintComparator,
+    EditableDiagramLayers,
+    NormalizeDiagramDocument,
+    ValidateDiagramDocument,
+} from '../model-validation.js';
 import {
     ComputeDiagramOperationCandidate,
     ComputeDiagramRevision,
@@ -30,7 +35,6 @@ import {
     ValidateDiagramConnection,
     type DiagramRouteResult,
 } from '../routing.js';
-import { CollectVisibleDiagramPageSlice, type DiagramVisiblePageSlice } from '../scene.js';
 import {
     AfterDiagramDeleteEventArgs,
     AfterDiagramEdgeCreateEventArgs,
@@ -85,7 +89,12 @@ import { RenderDiagramEdges } from './edge-layer-renderer.js';
 import { DiagramInteractionManager } from './interaction-manager.js';
 import { MinimapClientPointToCanvasCenter, RenderDiagramMinimap, type DiagramMinimapTransform } from './minimap-renderer.js';
 import { RenderDiagramAnnotations, type DiagramCardSlotRenderer } from './rich-stencils.js';
-import { RenderDiagramGroups, RenderDiagramNodes, type DiagramNodeCustomRenderer } from './stencil-renderer.js';
+import {
+    ComputeDiagramDomGroupHeaderHeight,
+    RenderDiagramGroups,
+    RenderDiagramNodes,
+    type DiagramNodeCustomRenderer,
+} from './stencil-renderer.js';
 import {
     DEFAULT_DIAGRAM_STENCILS,
     GetDiagramStencilKey,
@@ -1527,11 +1536,13 @@ export class MJDiagramCanvasController {
         this.abortGestureAndTransaction();
         this.pendingHistoryTransition = null;
         this.pendingExplicitLayoutDirection = null;
-        if (!this.findEditableLayerForActivePage()) {
+        const targetLayer = this.findEditableLayerForActivePage();
+        if (!targetLayer) {
             this.announce('Cannot paste: active page has no visible unlocked layer.');
             return;
         }
-        const preview = this.store.PreviewPaste({ PageID: this.activePageID });
+        const rawPreview = this.store.PreviewPaste();
+        const preview = rawPreview ? this.relocatePastePreviewToActivePage(rawPreview, targetLayer) : null;
         if (!preview) {
             this.announce('Cannot paste onto the active page.');
             return;
@@ -1559,6 +1570,108 @@ export class MJDiagramCanvasController {
         if (!this.destroyed && this.documentVersion === postCommitVersion) {
             this.announce(`Pasted ${preview.Selection.NodeIDs.length} shape(s).`);
         }
+    }
+
+    private relocatePastePreviewToActivePage(
+        preview: { Document: DiagramDocument; Selection: DiagramSelection },
+        targetLayer: DiagramLayer,
+    ): { Document: DiagramDocument; Selection: DiagramSelection } | null {
+        const pastedGroupIDs = new DiagramIdSet(preview.Selection.GroupIDs);
+        const pastedNodeIDs = new DiagramIdSet(preview.Selection.NodeIDs);
+        const pastedEdgeIDs = new DiagramIdSet(preview.Selection.EdgeIDs);
+        const pastedAnnotationIDs = new DiagramIdSet(preview.Selection.AnnotationIDs ?? []);
+
+        const relocated = CloneDiagramValue(preview.Document);
+        const pastedGroups = relocated.Groups.filter((g) => pastedGroupIDs.Has(g.ID));
+        const pastedNodes = relocated.Nodes.filter((n) => pastedNodeIDs.Has(n.ID));
+        const pastedEdges = relocated.Edges.filter((e) => pastedEdgeIDs.Has(e.ID));
+        const pastedAnnotations = (relocated.Annotations ?? []).filter((a) => pastedAnnotationIDs.Has(a.ID));
+        const pastedAll = [...pastedGroups, ...pastedEdges, ...pastedNodes, ...pastedAnnotations];
+        if (pastedAll.length === 0) return preview;
+
+        const editable = EditableDiagramLayers(relocated);
+        const needsRelocation = pastedAll.some(
+            (item) =>
+                !DiagramIdsEqual(item.PageID, targetLayer.PageID) ||
+                !DiagramIdsEqual(editable.Get(item.LayerID), item.PageID),
+        );
+        if (!needsRelocation) return preview;
+
+        if (
+            !this.rebasePastedElementsOnLayer(
+                relocated,
+                targetLayer,
+                pastedGroupIDs,
+                pastedGroups,
+                pastedEdges,
+                pastedNodes,
+                pastedAnnotations,
+            )
+        ) {
+            return null;
+        }
+
+        try {
+            return {
+                Document: NormalizeDiagramDocument(relocated, {
+                    edit: { previous: this.store.Document, replacement: false },
+                }),
+                Selection: preview.Selection,
+            };
+        } catch {
+            return null;
+        }
+    }
+
+    private rebasePastedElementsOnLayer(
+        relocated: DiagramDocument,
+        targetLayer: DiagramLayer,
+        pastedGroupIDs: DiagramIdSet,
+        pastedGroups: DiagramGroup[],
+        pastedEdges: DiagramEdge[],
+        pastedNodes: DiagramNode[],
+        pastedAnnotations: DiagramAnnotation[],
+    ): boolean {
+        const ranked = [pastedGroups, pastedEdges, pastedNodes, pastedAnnotations]
+            .flatMap((items, rank) => items.map((item) => ({ item, rank })))
+            .sort(DiagramPaintComparator(relocated.Layers ?? []));
+
+        for (const { item } of ranked) {
+            item.PageID = targetLayer.PageID;
+            item.LayerID = targetLayer.ID;
+        }
+        for (const note of pastedAnnotations) {
+            if (note.Anchor) note.Anchor.PageID = targetLayer.PageID;
+        }
+        for (const group of pastedGroups) {
+            if (group.ParentGroupID && !pastedGroupIDs.Has(group.ParentGroupID)) group.ParentGroupID = null;
+        }
+        const pages = new DiagramIdSet((relocated.Pages ?? []).map((p) => p.ID));
+        for (const node of pastedNodes) {
+            if (node.GroupID && !pastedGroupIDs.Has(node.GroupID)) node.GroupID = null;
+            if (node.Kind === 'page-reference' && (!pages.Has(node.TargetPageID) || DiagramIdsEqual(node.PageID, node.TargetPageID))) {
+                node.Kind = 'process';
+                delete node.TargetPageID;
+            }
+        }
+
+        let top = -1;
+        let hasExisting = false;
+        const currentDoc = this.store.Document;
+        for (const item of [...currentDoc.Groups, ...currentDoc.Nodes, ...currentDoc.Edges, ...(currentDoc.Annotations ?? [])]) {
+            if (DiagramIdsEqual(item.LayerID, targetLayer.ID)) {
+                const z = item.ZIndex ?? 0;
+                top = hasExisting ? Math.max(top, z) : z;
+                hasExisting = true;
+            }
+        }
+        for (const { item } of ranked) {
+            const next = top + Math.max(1, Math.abs(top) * Number.EPSILON);
+            if (!Number.isFinite(next)) return false;
+            item.ZIndex = next;
+            top = next;
+        }
+        return true;
     }
 
     private createEdgeBetween(
@@ -1822,7 +1935,7 @@ export class MJDiagramCanvasController {
         this.routeCache.SetObstacles(BuildDiagramObstacleRects(routingNodes));
     }
 
-    private computeCachedRoutesForSlice(slice: DiagramVisiblePageSlice): DiagramIdMap<DiagramRouteResult> {
+    private computeCachedRoutesForSlice(slice: VisibleDomPageSlice): DiagramIdMap<DiagramRouteResult> {
         const routingNodes =
             slice.CollapsedGroupProxies.length > 0
                 ? [...slice.Nodes, ...slice.CollapsedGroupProxies]
@@ -1898,8 +2011,8 @@ export class MJDiagramCanvasController {
         return Boolean(ann && lockedLayers.Has(ann.LayerID));
     }
 
-    private getVisiblePageSlice(doc: DiagramDocument): DiagramVisiblePageSlice {
-        return CollectVisibleDiagramPageSlice(doc, this.activePageID);
+    private getVisiblePageSlice(doc: DiagramDocument): VisibleDomPageSlice {
+        return collectVisibleDomPageSlice(doc, this.activePageID);
     }
 
     private getVisiblePageDocument(doc: DiagramDocument): DiagramDocument {
@@ -2092,6 +2205,151 @@ export class MJDiagramCanvasController {
     private announce(message: string): void {
         this.liveRegionEl.textContent = message;
     }
+}
+
+interface EffectiveDomPageEdge {
+    Edge: DiagramEdge;
+    RoutedEdge: DiagramEdge;
+}
+
+interface VisibleDomPageSlice {
+    Groups: DiagramGroup[];
+    CollapsedGroupProxies: DiagramNode[];
+    CollapsedGroupHeightMap: DiagramIdMap<number>;
+    Nodes: DiagramNode[];
+    Edges: EffectiveDomPageEdge[];
+    Annotations: DiagramAnnotation[];
+    LockedLayers: DiagramIdSet;
+}
+
+function findOutermostCollapsedGroup(
+    startGroupID: string | null | undefined,
+    groupById: DiagramIdMap<DiagramGroup>,
+    cache: DiagramIdMap<DiagramGroup | null>,
+): DiagramGroup | undefined {
+    if (!startGroupID) return undefined;
+    const cached = cache.Get(startGroupID);
+    if (cached !== undefined) return cached ?? undefined;
+    const chain: DiagramGroup[] = [];
+    const seen = new DiagramIdSet();
+    let curID: string | null | undefined = startGroupID;
+    let inherited: DiagramGroup | undefined;
+    let hitCycle = false;
+    while (curID) {
+        if (seen.Has(curID)) {
+            hitCycle = true;
+            break;
+        }
+        const hit = cache.Get(curID);
+        if (hit !== undefined) {
+            inherited = hit ?? undefined;
+            break;
+        }
+        seen.Add(curID);
+        const grp = groupById.Get(curID);
+        if (!grp) break;
+        chain.push(grp);
+        curID = grp.ParentGroupID;
+    }
+    let outermost = inherited;
+    for (let i = chain.length - 1; i >= 0; i--) {
+        const grp = chain[i]!;
+        if (grp.Collapsed) outermost = grp;
+        if (!hitCycle) cache.Set(grp.ID, outermost ?? null);
+    }
+    return outermost;
+}
+
+function collectEffectiveDomPageEdges(
+    docEdges: readonly DiagramEdge[],
+    isVisible: (item: { PageID?: string; LayerID?: string }) => boolean,
+    layerNodeIDs: DiagramIdSet,
+    collapsedOwnerByNodeID: DiagramIdMap<DiagramGroup>,
+): EffectiveDomPageEdge[] {
+    const edges: EffectiveDomPageEdge[] = [];
+    for (const e of docEdges) {
+        if (!isVisible(e) || !layerNodeIDs.Has(e.SourceNodeID) || !layerNodeIDs.Has(e.TargetNodeID)) continue;
+        const srcOwner = collapsedOwnerByNodeID.Get(e.SourceNodeID);
+        const tgtOwner = collapsedOwnerByNodeID.Get(e.TargetNodeID);
+        if (srcOwner && tgtOwner && DiagramIdsEqual(srcOwner.ID, tgtOwner.ID)) continue;
+        if (!srcOwner && !tgtOwner) {
+            edges.push({ Edge: e, RoutedEdge: e });
+            continue;
+        }
+        edges.push({
+            Edge: e,
+            RoutedEdge: {
+                ...e,
+                SourceNodeID: srcOwner ? srcOwner.ID : e.SourceNodeID,
+                SourcePortID: srcOwner ? undefined : e.SourcePortID,
+                SourceSide: srcOwner ? 'auto' : e.SourceSide,
+                TargetNodeID: tgtOwner ? tgtOwner.ID : e.TargetNodeID,
+                TargetPortID: tgtOwner ? undefined : e.TargetPortID,
+                TargetSide: tgtOwner ? 'auto' : e.TargetSide,
+                Waypoints: undefined,
+            },
+        });
+    }
+    return edges;
+}
+
+function collectVisibleDomPageSlice(doc: DiagramDocument, pageID: string): VisibleDomPageSlice {
+    const layers = doc.Layers ?? [];
+    const visibleLayers = new DiagramIdSet(
+        layers.filter((l) => l.Visible && DiagramIdsEqual(l.PageID, pageID)).map((l) => l.ID),
+    );
+    const lockedLayers = new DiagramIdSet(
+        layers.filter((l) => l.Locked && DiagramIdsEqual(l.PageID, pageID)).map((l) => l.ID),
+    );
+    const isVisible = (item: { PageID?: string; LayerID?: string }): boolean =>
+        layers.length === 0 ? !item.PageID || DiagramIdsEqual(item.PageID, pageID) : visibleLayers.Has(item.LayerID);
+
+    const layerGroups = doc.Groups.filter(isVisible);
+    const layerGroupById = new DiagramIdMap<DiagramGroup>();
+    for (const g of layerGroups) layerGroupById.Set(g.ID, g);
+    const collapsedCache = new DiagramIdMap<DiagramGroup | null>();
+
+    const groups: DiagramGroup[] = [];
+    const collapsedGroupProxies: DiagramNode[] = [];
+    const collapsedGroupHeightMap = new DiagramIdMap<number>();
+    for (const g of layerGroups) {
+        if (findOutermostCollapsedGroup(g.ParentGroupID, layerGroupById, collapsedCache)) continue;
+        groups.push(g);
+        if (g.Collapsed) {
+            const headerH = ComputeDiagramDomGroupHeaderHeight(g);
+            collapsedGroupHeightMap.Set(g.ID, headerH);
+            collapsedGroupProxies.push({
+                ID: g.ID,
+                Kind: 'group',
+                Label: g.Label,
+                PageID: g.PageID,
+                LayerID: g.LayerID,
+                Position: { X: g.Position.X, Y: g.Position.Y },
+                Size: { Width: g.Size.Width, Height: headerH },
+                Ports: [],
+            });
+        }
+    }
+
+    const layerNodes = doc.Nodes.filter(isVisible);
+    const layerNodeIDs = new DiagramIdSet(layerNodes.map((n) => n.ID));
+    const nodes: DiagramNode[] = [];
+    const collapsedOwnerByNodeID = new DiagramIdMap<DiagramGroup>();
+    for (const n of layerNodes) {
+        const owner = findOutermostCollapsedGroup(n.GroupID, layerGroupById, collapsedCache);
+        if (owner) collapsedOwnerByNodeID.Set(n.ID, owner);
+        else nodes.push(n);
+    }
+
+    return {
+        Groups: groups,
+        CollapsedGroupProxies: collapsedGroupProxies,
+        CollapsedGroupHeightMap: collapsedGroupHeightMap,
+        Nodes: nodes,
+        Edges: collectEffectiveDomPageEdges(doc.Edges, isVisible, layerNodeIDs, collapsedOwnerByNodeID),
+        Annotations: (doc.Annotations ?? []).filter(isVisible),
+        LockedLayers: lockedLayers,
+    };
 }
 
 function canonicalizeJsonValue(value: unknown): unknown {

@@ -5,7 +5,6 @@
  */
 import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
 import { ComputeDiagramPortPlacements } from '../routing.js';
-import { ComputeDiagramGroupHeaderHeight } from '../scene.js';
 import type { DiagramGroup, DiagramLayoutDirection, DiagramNode } from '../types.js';
 import { CreateHtmlElement } from './dom-helpers.js';
 import {
@@ -21,6 +20,15 @@ const customRendererIds = new WeakMap<DiagramNodeCustomRenderer, number>();
 let nextCustomRendererId = 1;
 /** Maximum nested group hierarchy depth walked when calculating group shading depth. */
 const MAX_GROUP_SHADING_DEPTH = 16; // Bounds ancestor lookup against malformed parent loops.
+/** Default header strip height (px) on scene groups and swimlanes matching L0 `BuildDiagramScene`. */
+const DEFAULT_GROUP_HEADER_PX = 36; // Matches L0 scene.ts DEFAULT_GROUP_HEADER_PX.
+/** Minimum group header strip height (px) matching L0 `BuildDiagramScene`. */
+const MIN_GROUP_HEADER_PX = 24; // Matches L0 scene.ts minimum header clamp.
+
+/** Computes the rendered/collapsed header strip height (px) for a DOM group or swimlane. */
+export function ComputeDiagramDomGroupHeaderHeight(group: Pick<DiagramGroup, 'Size' | 'HeaderHeight'>): number {
+    return Math.min(group.Size.Height, Math.max(MIN_GROUP_HEADER_PX, group.HeaderHeight ?? DEFAULT_GROUP_HEADER_PX));
+}
 
 function getCustomRendererSignature(renderer: DiagramNodeCustomRenderer | undefined): string {
     if (!renderer) return 'none';
@@ -121,7 +129,7 @@ function updateGroupElement(
     const locked = Boolean(group.Locked || options.LockedLayerIDs?.Has(group.LayerID));
     const collapsed = Boolean(group.Collapsed);
     const orientation = group.Orientation ?? 'horizontal';
-    const headerHeight = ComputeDiagramGroupHeaderHeight(group);
+    const headerHeight = ComputeDiagramDomGroupHeaderHeight(group);
 
     el.className = [
         'mj-diagram-group',

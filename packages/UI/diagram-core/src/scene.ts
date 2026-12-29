@@ -592,13 +592,8 @@ function layoutGroupHeaderText(
     };
 }
 
-/** Computes the rendered/collapsed header strip height (px) for a group or swimlane. */
-export function ComputeDiagramGroupHeaderHeight(group: Pick<DiagramGroup, 'Size' | 'HeaderHeight'>): number {
-    return Math.min(group.Size.Height, Math.max(24, group.HeaderHeight ?? DEFAULT_GROUP_HEADER_PX));
-}
-
 function computeGroupHeaderHeight(group: DiagramGroup): number {
-    return ComputeDiagramGroupHeaderHeight(group);
+    return Math.min(group.Size.Height, Math.max(24, group.HeaderHeight ?? DEFAULT_GROUP_HEADER_PX));
 }
 
 function buildGroupScene(
@@ -1958,16 +1953,14 @@ function resolveAnchor(
     return t ? { X: r2(t.Position.X + t.Size.Width / 2), Y: r2(t.Position.Y + t.Size.Height / 2) } : undefined;
 }
 
-/** Effective edge descriptor after collapsed-group endpoint re-anchoring. */
-export interface DiagramEffectivePageEdge {
+interface EffectivePageEdge {
     Edge: DiagramEdge;
     RoutedEdge: DiagramEdge;
     ReanchoredSourceGroupID?: string;
     ReanchoredTargetGroupID?: string;
 }
 
-/** Visible page projection shared between L0 `BuildDiagramScene` and L1 DOM rendering. */
-export interface DiagramVisiblePageSlice {
+interface VisiblePageSlice {
     Groups: DiagramGroup[];
     CollapsedGroupProxies: DiagramNode[];
     CollapsedGroupHeightMap: DiagramIdMap<number>;
@@ -1975,13 +1968,10 @@ export interface DiagramVisiblePageSlice {
     CollapsedOwnerByGroupID: DiagramIdMap<DiagramGroup>;
     HiddenInternalEdgeOwnerByID: DiagramIdMap<DiagramGroup>;
     Nodes: DiagramNode[];
-    Edges: DiagramEffectivePageEdge[];
+    Edges: EffectivePageEdge[];
     Annotations: DiagramAnnotation[];
     LockedLayers: DiagramIdSet;
 }
-
-type EffectivePageEdge = DiagramEffectivePageEdge;
-type VisiblePageSlice = DiagramVisiblePageSlice;
 
 function findOutermostCollapsedGroup(
     startGroupID: string | null | undefined,
@@ -2021,25 +2011,14 @@ function findOutermostCollapsedGroup(
     return outermost;
 }
 
-/**
- * Computes the visible elements, collapsed-group routing proxies, and re-anchored edges
- * for a single diagram page. Shared by `BuildDiagramScene` and L1 DOM canvas rendering
- * so collapsed and nested group connectors match identically across DOM, SVG, PDF, and PNG.
- */
-export function CollectVisibleDiagramPageSlice(doc: DiagramDocument, pageID: string): DiagramVisiblePageSlice {
-    const layers = doc.Layers ?? [];
+function collectVisiblePageSlice(doc: DiagramDocument, pageID: string): VisiblePageSlice {
     const visibleLayers = new DiagramIdSet(
-        layers.filter((l) => l.Visible && DiagramIdsEqual(l.PageID, pageID)).map((l) => l.ID),
+        doc.Layers!.filter((l) => l.Visible && DiagramIdsEqual(l.PageID, pageID)).map((l) => l.ID),
     );
     const lockedLayers = new DiagramIdSet(
-        layers.filter((l) => l.Locked && DiagramIdsEqual(l.PageID, pageID)).map((l) => l.ID),
+        doc.Layers!.filter((l) => l.Locked && DiagramIdsEqual(l.PageID, pageID)).map((l) => l.ID),
     );
-    const isVisible = (item: { PageID?: string; LayerID?: string }): boolean => {
-        if (layers.length === 0) {
-            return !item.PageID || DiagramIdsEqual(item.PageID, pageID);
-        }
-        return visibleLayers.Has(item.LayerID);
-    };
+    const isVisible = (item: { LayerID?: string }) => visibleLayers.Has(item.LayerID);
     const layerGroups = doc.Groups.filter(isVisible);
     const layerGroupById = new DiagramIdMap<DiagramGroup>();
     for (const g of layerGroups) layerGroupById.Set(g.ID, g);
@@ -2179,7 +2158,7 @@ export function BuildDiagramScene(
     if (!activePage) throw new Error(`Unknown diagram page "${pageID}"`);
     const background = resolvePageBackground(activePage, theme);
 
-    const slice = CollectVisibleDiagramPageSlice(normalized, activePage.ID);
+    const slice = collectVisiblePageSlice(normalized, activePage.ID);
     const flowDir = options?.DefaultDirection ?? normalized.Direction ?? 'horizontal';
     const defaultRouting = options?.DefaultRouting ?? normalized.DefaultRouting ?? 'orthogonal';
     const routingNodes = slice.CollapsedGroupProxies.length > 0

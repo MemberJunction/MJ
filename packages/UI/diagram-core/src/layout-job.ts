@@ -14,7 +14,13 @@ import {
     type DiagramHierarchicalLayoutOptions,
 } from './layout.js';
 import { EditableDiagramLayers, NormalizeDiagramDocument } from './model-validation.js';
-import { ComputeDiagramRoutes, type DiagramRouteResult } from './routing.js';
+import {
+    BuildDiagramObstacleRects,
+    ComputeDiagramEdgeRoute,
+    ResolveEdgeEndpointGeometry,
+    type DiagramObstacleRect,
+    type DiagramRouteResult,
+} from './routing.js';
 import type {
     DiagramBounds,
     DiagramDocument,
@@ -32,6 +38,9 @@ import type {
 
 /** Supported layout/routing worker job modes. */
 export type DiagramLayoutJobKind = 'layout' | 'route' | 'layout-and-route';
+
+/** Default edge label pill height (px) matching `routing.ts` for identical label-avoidance geometry. */
+const DEFAULT_LABEL_PILL_HEIGHT_PX = 28; // Matches routing.ts DEFAULT_LABEL_PILL_HEIGHT_PX.
 
 /** Execution mode reported honestly in job metrics (fallback is never reported as `'worker'`). */
 export type DiagramLayoutJobExecutionMode = 'worker' | 'sync-fallback' | 'progressive-fallback';
@@ -523,6 +532,47 @@ export function ExecuteDiagramLayoutJob(
     };
 }
 
+function routeSingleJobEdge(
+    edge: DiagramEdge,
+    jobEdge: DiagramLayoutJobEdge,
+    nodeByID: DiagramIdMap<DiagramNode>,
+    rectByID: DiagramIdMap<DiagramObstacleRect>,
+    obstacles: readonly DiagramObstacleRect[],
+    request: DiagramLayoutJobRequest,
+    occupiedLabelRects: readonly DiagramRect[],
+): DiagramRouteResult | null {
+    const srcNode = nodeByID.Get(edge.SourceNodeID);
+    const tgtNode = nodeByID.Get(edge.TargetNodeID);
+    const srcRect = rectByID.Get(edge.SourceNodeID);
+    const tgtRect = rectByID.Get(edge.TargetNodeID);
+    if (!srcNode || !tgtNode || !srcRect || !tgtRect) return null;
+
+    const src = ResolveEdgeEndpointGeometry(srcNode, srcRect, edge.SourcePortID, edge.SourceSide, 'output', request.Direction, {
+        OppositeRect: tgtRect,
+    });
+    const tgt = ResolveEdgeEndpointGeometry(tgtNode, tgtRect, edge.TargetPortID, edge.TargetSide, 'input', request.Direction, {
+        OppositeRect: srcRect,
+    });
+    const labelSize = edge.Label
+        ? (jobEdge.MeasuredLabelSize ?? EstimateDiagramEdgeLabelSize(edge.Label))
+        : { Width: 0, Height: DEFAULT_LABEL_PILL_HEIGHT_PX };
+
+    return ComputeDiagramEdgeRoute({
+        Source: src.Point,
+        SourceSide: src.Side,
+        Target: tgt.Point,
+        TargetSide: tgt.Side,
+        Routing: edge.Routing ?? request.DefaultRouting,
+        LabelWidth: labelSize.Width,
+        LabelHeight: labelSize.Height || DEFAULT_LABEL_PILL_HEIGHT_PX,
+        OccupiedLabelRects: occupiedLabelRects,
+        Waypoints: edge.Waypoints,
+        SourceObstacleID: srcNode.ID,
+        TargetObstacleID: tgtNode.ID,
+        Obstacles: obstacles,
+    });
+}
+
 /**
  * Computes routes for a bounded slice of `request.Edges` against all page node
  * obstacles, carrying occupied label rectangles across batches so progressive
@@ -537,31 +587,24 @@ export function ExecuteDiagramRouteBatch(
 ): { Routes: Record<string, DiagramLayoutJobRouteResult>; DegradedCount: number; OccupiedLabelRects: DiagramRect[] } {
     const nextOccupied = occupiedLabelRects.map((r) => ({ ...r }));
     const sliceEdges = request.Edges.slice(startIndex, startIndex + batchSize);
-    if (sliceEdges.length === 0) return { Routes: {}, DegradedCount: 0, OccupiedLabelRects: nextOccupied };
-    const { Nodes } = buildSyntheticNodesAndGroups(request, nodePositions);
-    const labelSizeByText = new Map<string, DiagramSize>();
-    for (const edge of sliceEdges) {
-        if (edge.Label && edge.MeasuredLabelSize) {
-            labelSizeByText.set(edge.Label, edge.MeasuredLabelSize);
-        }
+    if (sliceEdges.length === 0 || request.Nodes.length === 0) {
+        return { Routes: {}, DegradedCount: 0, OccupiedLabelRects: nextOccupied };
     }
-    const routeMap = ComputeDiagramRoutes(
-        {
-            Nodes,
-            Edges: buildSyntheticEdges(sliceEdges),
-            Direction: request.Direction,
-            DefaultRouting: request.DefaultRouting,
-        },
-        {
-            DefaultDirection: request.Direction,
-            DefaultRouting: request.DefaultRouting,
-            InitialOccupiedLabelRects: nextOccupied,
-            EstimateLabelSize: (label) => (label ? (labelSizeByText.get(label) ?? EstimateDiagramEdgeLabelSize(label)) : { Width: 0, Height: 0 }),
-        },
-    );
-    for (const edge of sliceEdges) {
-        const routed = routeMap.Get(edge.ID);
-        if (routed && edge.Label) {
+    const { Nodes } = buildSyntheticNodesAndGroups(request, nodePositions);
+    const obstacles = BuildDiagramObstacleRects(Nodes);
+    const nodeByID = new DiagramIdMap<DiagramNode>();
+    const rectByID = new DiagramIdMap<DiagramObstacleRect>();
+    for (const node of Nodes) nodeByID.Set(node.ID, node);
+    for (const rect of obstacles) rectByID.Set(rect.ID, rect);
+
+    const routeMap = new DiagramIdMap<DiagramRouteResult>();
+    const syntheticEdges = buildSyntheticEdges(sliceEdges);
+    for (let i = 0; i < syntheticEdges.length; i++) {
+        const edge = syntheticEdges[i]!;
+        const routed = routeSingleJobEdge(edge, sliceEdges[i]!, nodeByID, rectByID, obstacles, request, nextOccupied);
+        if (!routed) continue;
+        routeMap.Set(edge.ID, routed);
+        if (edge.Label) {
             nextOccupied.push({ ...routed.LabelRect });
         }
     }

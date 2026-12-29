@@ -1622,8 +1622,6 @@ export interface ComputeDiagramRoutesOptions {
     Cache?: DiagramRouteCache;
     /** Optional omitted-side defaults for hosts whose ports default differently (e.g. Foblex top/bottom). */
     OmittedSideDefaults?: DiagramOmittedSideDefaults;
-    /** Optional pre-existing occupied label rectangles carried across progressive route batches. */
-    InitialOccupiedLabelRects?: readonly DiagramRect[];
 }
 
 /**
@@ -1703,9 +1701,7 @@ export function ComputeDiagramRoutes(
 
     const flowDir = options?.DefaultDirection ?? doc.Direction ?? 'horizontal';
     const defaultRouting = options?.DefaultRouting ?? doc.DefaultRouting ?? 'orthogonal';
-    const occupiedLabels: DiagramRect[] = options?.InitialOccupiedLabelRects
-        ? options.InitialOccupiedLabelRects.map((r) => ({ ...r }))
-        : [];
+    const occupiedLabels: DiagramRect[] = [];
 
     for (const edge of doc.Edges) {
         const srcNode = nodeByID.Get(edge.SourceNodeID);
