@@ -8,6 +8,8 @@ import {
   ArtifactMetadataEngine,
   ArtifactPermissionEngine,
   MJArtifactEntity,
+  MJArtifactTypeEntity,
+  MJArtifactVersionEntity,
   MJCollectionArtifactEntity,
   MJCollectionEntity,
   UserInfoEngine,
@@ -1624,8 +1626,8 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     vi.spyOn(comp, 'ReloadWorkspaceData').mockResolvedValue(undefined);
     await comp.OnArtifactCreated({
       Artifact: { ID: 'art-vid-new', Name: 'New Pitch' } as MJArtifactEntity,
-      Version: { ID: 'ver-1', VersionNumber: 1 } as never,
-      ArtifactType: { ID: 'type-1', Name: 'Video Production' } as never,
+      Version: { ID: 'ver-1', VersionNumber: 1 } as MJArtifactVersionEntity,
+      ArtifactType: { ID: 'type-1', Name: 'Video Production' } as MJArtifactTypeEntity,
       CollectionLink: null,
       OpenInVideoStudio: true,
     });
