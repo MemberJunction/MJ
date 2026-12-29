@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CloneDiagramValue, ComputeDiagramRoutes, DiagramDocumentStore, ValidateDiagramDocument } from '../index.js';
+import { CanonicalDiagramKey, CloneDiagramValue, ComputeDiagramRoutes, DiagramDocumentStore, ValidateDiagramDocument } from '../index.js';
 import { AutoLayoutDiagramDocument, AutoSizeDiagramGroups, NormalizeDiagramLayoutDirection } from '../layout.js';
 import { MaterializeDiagram } from '../materialize.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
@@ -2289,5 +2289,357 @@ describe('Regression Coverage: Cycle 5 Repair Findings (F-1 and F-2)', () => {
                 { Type: 'add_node', Node: makeNode('n1') },
             ]),
         ).toMatchObject({ Success: false, Code: 'reused-id', FailedIndex: 1 });
+    });
+});
+
+describe('Regression Coverage: Cycle 6 Repair Findings (F-1, F-2, F-3)', () => {
+    it('F-1: preserves element LayerID when an update repeats its unchanged PageID across all four element types, hidden layers, and grouped nodes', () => {
+        const pageUuid = '11111111-1111-4111-8111-111111111111';
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'cycle6-f1-doc',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [
+                { ID: 'p1', Name: 'Page 1', Order: 0 },
+                { ID: 'p2', Name: 'Page 2', Order: 1 },
+                { ID: pageUuid, Name: 'UUID Page', Order: 2 },
+            ],
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'Default', Order: 0, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p1', Name: 'Secondary', Order: 1, Visible: true, Locked: false },
+                { ID: 'l1-hidden', PageID: 'p1', Name: 'Hidden', Order: 2, Visible: false, Locked: false },
+                { ID: 'l2-p2', PageID: 'p2', Name: 'Page 2 Default', Order: 0, Visible: true, Locked: false },
+                { ID: 'lu1', PageID: pageUuid, Name: 'UUID Default', Order: 0, Visible: true, Locked: false },
+                { ID: 'lu2', PageID: pageUuid, Name: 'UUID Alt', Order: 1, Visible: true, Locked: false },
+            ],
+            Groups: [
+                makeGroup('g-l2', { PageID: 'p1', LayerID: 'l2' }),
+                makeGroup('g-hidden', { PageID: 'p1', LayerID: 'l1-hidden' }),
+            ],
+            Nodes: [
+                makeNode('n-l2', { PageID: 'p1', LayerID: 'l2', Position: { X: 100, Y: 100 } }),
+                makeNode('n-grouped-l2', { PageID: 'p1', LayerID: 'l2', GroupID: 'g-l2', Position: { X: 140, Y: 140 } }),
+                makeNode('n-free-l2', { PageID: 'p1', LayerID: 'l2', Position: { X: 360, Y: 100 } }),
+                makeNode('n-hidden', { PageID: 'p1', LayerID: 'l1-hidden', Position: { X: 200, Y: 220 } }),
+                makeNode('n-uuid-alt', { PageID: pageUuid, LayerID: 'lu2', Position: { X: 80, Y: 80 } }),
+            ],
+            Edges: [
+                makeEdge('e-l2', 'n-l2', 'n-grouped-l2', { PageID: 'p1', LayerID: 'l2' }),
+                makeEdge('e-hidden', 'n-l2', 'n-hidden', { PageID: 'p1', LayerID: 'l1-hidden' }),
+            ],
+            Annotations: [
+                makeNote('a-l2', { PageID: 'p1', LayerID: 'l2' }),
+                makeNote('a-hidden', { PageID: 'p1', LayerID: 'l1-hidden' }),
+            ],
+        };
+
+        // 1. Non-default layer on all four element types + grouped node
+        const nodeL2 = expectSuccess(ApplyDiagramOperation(doc, { Type: 'update_node', NodeID: 'n-l2', Changes: { PageID: 'p1', Label: 'Renamed L2' } }));
+        expect(nodeL2.Document.Nodes.find((n) => n.ID === 'n-l2')).toMatchObject({ PageID: 'p1', LayerID: 'l2', Label: 'Renamed L2' });
+        assertExactUndo(doc, nodeL2);
+
+        const groupedL2 = expectSuccess(ApplyDiagramOperation(doc, { Type: 'update_node', NodeID: 'n-grouped-l2', Changes: { PageID: 'p1', Label: 'Grouped Renamed' } }));
+        expect(groupedL2.Document.Nodes.find((n) => n.ID === 'n-grouped-l2')).toMatchObject({
+            PageID: 'p1', LayerID: 'l2', GroupID: 'g-l2', Label: 'Grouped Renamed',
+        });
+        assertExactUndo(doc, groupedL2);
+
+        const edgeL2 = expectSuccess(ApplyDiagramOperation(doc, { Type: 'update_edge', EdgeID: 'e-l2', Changes: { PageID: 'p1', Label: 'Edge Renamed' } }));
+        expect(edgeL2.Document.Edges.find((e) => e.ID === 'e-l2')).toMatchObject({ PageID: 'p1', LayerID: 'l2', Label: 'Edge Renamed' });
+        assertExactUndo(doc, edgeL2);
+
+        const groupL2 = expectSuccess(ApplyDiagramOperation(doc, { Type: 'update_group', GroupID: 'g-l2', Changes: { PageID: 'p1', Label: 'Group Renamed' } }));
+        expect(groupL2.Document.Groups.find((g) => g.ID === 'g-l2')).toMatchObject({ PageID: 'p1', LayerID: 'l2', Label: 'Group Renamed' });
+        assertExactUndo(doc, groupL2);
+
+        const noteL2 = expectSuccess(ApplyDiagramOperation(doc, { Type: 'update_annotation', AnnotationID: 'a-l2', Changes: { PageID: 'p1', Text: 'Note Renamed' } }));
+        expect(noteL2.Document.Annotations?.find((a) => a.ID === 'a-l2')).toMatchObject({ PageID: 'p1', LayerID: 'l2', Text: 'Note Renamed' });
+        assertExactUndo(doc, noteL2);
+
+        // 2. Hidden layer stays hidden across all four element types
+        const nodeHidden = expectSuccess(ApplyDiagramOperation(doc, { Type: 'update_node', NodeID: 'n-hidden', Changes: { PageID: 'p1', Label: 'Still Hidden' } }));
+        expect(nodeHidden.Document.Nodes.find((n) => n.ID === 'n-hidden')).toMatchObject({ PageID: 'p1', LayerID: 'l1-hidden', Label: 'Still Hidden' });
+        assertExactUndo(doc, nodeHidden);
+
+        const edgeHidden = expectSuccess(ApplyDiagramOperation(doc, { Type: 'update_edge', EdgeID: 'e-hidden', Changes: { PageID: 'p1', Label: 'Still Hidden Edge' } }));
+        expect(edgeHidden.Document.Edges.find((e) => e.ID === 'e-hidden')).toMatchObject({ PageID: 'p1', LayerID: 'l1-hidden', Label: 'Still Hidden Edge' });
+        assertExactUndo(doc, edgeHidden);
+
+        const groupHidden = expectSuccess(ApplyDiagramOperation(doc, { Type: 'update_group', GroupID: 'g-hidden', Changes: { PageID: 'p1', Label: 'Still Hidden Group' } }));
+        expect(groupHidden.Document.Groups.find((g) => g.ID === 'g-hidden')).toMatchObject({ PageID: 'p1', LayerID: 'l1-hidden', Label: 'Still Hidden Group' });
+        assertExactUndo(doc, groupHidden);
+
+        const noteHidden = expectSuccess(ApplyDiagramOperation(doc, { Type: 'update_annotation', AnnotationID: 'a-hidden', Changes: { PageID: 'p1', Text: 'Still Hidden Note' } }));
+        expect(noteHidden.Document.Annotations?.find((a) => a.ID === 'a-hidden')).toMatchObject({ PageID: 'p1', LayerID: 'l1-hidden', Text: 'Still Hidden Note' });
+        assertExactUndo(doc, noteHidden);
+
+        // 3. Mixed-case UUID unchanged PageID preserves non-default layer
+        const uuidSamePage = expectSuccess(ApplyDiagramOperation(doc, {
+            Type: 'update_node', NodeID: 'n-uuid-alt', Changes: { PageID: pageUuid.toUpperCase(), Label: 'UUID Kept' },
+        }));
+        expect(uuidSamePage.Document.Nodes.find((n) => n.ID === 'n-uuid-alt')).toMatchObject({ LayerID: 'lu2', Label: 'UUID Kept' });
+        assertExactUndo(doc, uuidSamePage);
+
+        // 4. Real cross-page move still selects destination page default layer; explicit same-page LayerID still moves
+        const crossPage = expectSuccess(ApplyDiagramOperation(doc, {
+            Type: 'update_node', NodeID: 'n-free-l2', Changes: { PageID: 'p2', Label: 'Moved Page' },
+        }));
+        expect(crossPage.Document.Nodes.find((n) => n.ID === 'n-free-l2')).toMatchObject({ PageID: 'p2', LayerID: 'l2-p2', Label: 'Moved Page' });
+        assertExactUndo(doc, crossPage);
+
+        const explicitLayer = expectSuccess(ApplyDiagramOperation(doc, {
+            Type: 'update_node', NodeID: 'n-free-l2', Changes: { PageID: 'p1', LayerID: 'l1' },
+        }));
+        expect(explicitLayer.Document.Nodes.find((n) => n.ID === 'n-free-l2')).toMatchObject({ PageID: 'p1', LayerID: 'l1' });
+        assertExactUndo(doc, explicitLayer);
+    });
+
+    it('F-2: MaterializeDiagram preserves valid edge LayerID when PageID is omitted or stale and matches NormalizeDiagramDocument', () => {
+        const omitPageDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'cycle6-f2-parity',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [
+                { ID: 'p1', Name: 'Page 1', Order: 0 },
+                { ID: 'p2', Name: 'Page 2', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'L1', PageID: 'p1', Name: 'Primary', Order: 0, Visible: true, Locked: false },
+                { ID: 'L2', PageID: 'p1', Name: 'Overlay', Order: 1, Visible: true, Locked: false },
+                { ID: 'L3-hidden', PageID: 'p1', Name: 'Hidden Overlay', Order: 2, Visible: false, Locked: false },
+                { ID: 'L4-locked', PageID: 'p1', Name: 'Locked Overlay', Order: 3, Visible: true, Locked: true },
+                { ID: 'L-p2', PageID: 'p2', Name: 'Page 2 Layer', Order: 0, Visible: true, Locked: false },
+            ],
+            Nodes: [
+                makeNode('a', { PageID: 'p1', LayerID: 'L1', Ports: [] }),
+                makeNode('b', { PageID: 'p1', LayerID: 'L1', Ports: [] }),
+            ],
+            Edges: [
+                { ID: 'e-overlay', SourceNodeID: 'a', TargetNodeID: 'b', LayerID: 'L2' },
+                { ID: 'e-hidden', SourceNodeID: 'a', TargetNodeID: 'b', LayerID: 'L3-hidden' },
+                { ID: 'e-locked', SourceNodeID: 'a', TargetNodeID: 'b', LayerID: 'L4-locked' },
+                { ID: 'e-default', SourceNodeID: 'a', TargetNodeID: 'b' },
+            ],
+            Groups: [],
+        };
+
+        const normalized = NormalizeDiagramDocument(omitPageDoc, { wire: true });
+        const materialized = MaterializeDiagram(omitPageDoc);
+        expect(materialized.Repaired).toBe(false);
+        expect(materialized.Diagnostics).toEqual([]);
+        expect(materialized.Document).toEqual(normalized);
+        expect(materialized.Document.Edges.find((e) => e.ID === 'e-overlay')).toMatchObject({ PageID: 'p1', LayerID: 'L2' });
+        expect(materialized.Document.Edges.find((e) => e.ID === 'e-hidden')).toMatchObject({ PageID: 'p1', LayerID: 'L3-hidden' });
+        expect(materialized.Document.Edges.find((e) => e.ID === 'e-locked')).toMatchObject({ PageID: 'p1', LayerID: 'L4-locked' });
+        expect(materialized.Document.Edges.find((e) => e.ID === 'e-default')).toMatchObject({ PageID: 'p1', LayerID: 'L1' });
+
+        // Idempotent on re-materialization
+        const secondPass = MaterializeDiagram(materialized.Document);
+        expect(secondPass.Repaired).toBe(false);
+        expect(secondPass.Diagnostics).toEqual([]);
+        expect(secondPass.Document).toEqual(materialized.Document);
+
+        // Stale PageID with a valid LayerID on the endpoints' page fixes PageID while preserving LayerID and warning once
+        const stalePageDoc: DiagramDocument = {
+            ...omitPageDoc,
+            ID: 'cycle6-f2-stale-page',
+            Edges: [
+                { ID: 'e-stale-page', SourceNodeID: 'a', TargetNodeID: 'b', PageID: 'p-stale', LayerID: 'L3-hidden' },
+                { ID: 'e-wrong-page-layer', SourceNodeID: 'a', TargetNodeID: 'b', PageID: 'p1', LayerID: 'L-p2' },
+                { ID: 'e-missing-layer', SourceNodeID: 'a', TargetNodeID: 'b', LayerID: 'L-missing' },
+            ],
+        };
+        const repaired = MaterializeDiagram(stalePageDoc);
+        expect(repaired.Repaired).toBe(true);
+        expect(repaired.Document.Edges.find((e) => e.ID === 'e-stale-page')).toMatchObject({ PageID: 'p1', LayerID: 'L3-hidden' });
+        expect(repaired.Document.Edges.find((e) => e.ID === 'e-wrong-page-layer')).toMatchObject({ PageID: 'p1', LayerID: 'L1' });
+        expect(repaired.Document.Edges.find((e) => e.ID === 'e-missing-layer')).toMatchObject({ PageID: 'p1', LayerID: 'L1' });
+        expect(repaired.Diagnostics.filter((d) => d.Code === 'rebound-placement').map((d) => d.ElementID).sort()).toEqual([
+            'e-missing-layer',
+            'e-stale-page',
+            'e-wrong-page-layer',
+        ]);
+        expect(MaterializeDiagram(repaired.Document).Repaired).toBe(false);
+    });
+
+    it('F-3: resolves TempIDs to allocated canonical keys across all SemanticModel dialects and rejects mapped key collisions', () => {
+        const doc = baseDoc();
+        let uuidSeq = 1;
+        const allocUpperUuid = (): string =>
+            `${(uuidSeq++).toString(16).padStart(8, '0')}-ABCD-4000-8000-000000000001`;
+
+        // 1. ER dialect (with uppercase UUID allocation proving canonical lowercase key mapping + caller payload immutability)
+        const erInput = { Kind: 'er' as const, Entities: { t1: [{ Name: 'OrderID', Type: 'uniqueidentifier', PK: true }], n1: [{ Name: 'Code', Type: 'nvarchar' }] } };
+        const erRes = expectSuccess(ApplyDiagramOperations(doc, [
+            { Type: 'add_node', TempID: 't1', Node: { Label: 'Orders', Position: { X: 50, Y: 50 }, Size: { Width: 160, Height: 80 } } },
+            { Type: 'update_document', Changes: { SemanticModel: erInput } },
+        ], { AllocateID: allocUpperUuid }));
+        const erKey = CanonicalDiagramKey(erRes.AllocatedIDs.t1!);
+        expect(erRes.AllocatedIDs.t1).toMatch(/[A-F]/);
+        expect(erKey).toBe(erRes.AllocatedIDs.t1!.toLowerCase());
+        expect(erRes.Document.SemanticModel).toEqual({
+            Kind: 'er',
+            Entities: {
+                [erKey]: [{ Name: 'OrderID', Type: 'uniqueidentifier', PK: true }],
+                n1: [{ Name: 'Code', Type: 'nvarchar' }],
+            },
+        });
+        expect(Object.keys(erInput.Entities)).toEqual(['t1', 'n1']);
+        assertExactUndo(doc, erRes);
+
+        // 2. Class dialect (Classes + Relationships)
+        const classRes = expectSuccess(ApplyDiagramOperations(doc, [
+            { Type: 'add_node', TempID: 'c1', Node: { Label: 'Base', Position: { X: 50, Y: 50 }, Size: { Width: 160, Height: 80 } } },
+            { Type: 'add_node', TempID: 'c2', Node: { Label: 'Sub', Position: { X: 300, Y: 50 }, Size: { Width: 160, Height: 80 } } },
+            { Type: 'add_edge', TempID: 'rel1', Edge: { SourceNodeID: 'c2', TargetNodeID: 'c1' } },
+            {
+                Type: 'update_document',
+                Changes: {
+                    SemanticModel: {
+                        Kind: 'class',
+                        Classes: { c1: [{ Name: 'id', Type: 'string' }], c2: [{ Name: 'run', Method: true, Visibility: '+' }] },
+                        Relationships: { rel1: 'inheritance' },
+                    },
+                },
+            },
+        ], { AllocateID: allocUpperUuid }));
+        expect(classRes.Document.SemanticModel).toEqual({
+            Kind: 'class',
+            Classes: {
+                [CanonicalDiagramKey(classRes.AllocatedIDs.c1!)]: [{ Name: 'id', Type: 'string' }],
+                [CanonicalDiagramKey(classRes.AllocatedIDs.c2!)]: [{ Name: 'run', Method: true, Visibility: '+' }],
+            },
+            Relationships: { [CanonicalDiagramKey(classRes.AllocatedIDs.rel1!)]: 'inheritance' },
+        });
+        assertExactUndo(doc, classRes);
+
+        // 3. Flowchart dialect (Directions keyed by GroupID)
+        const flowRes = expectSuccess(ApplyDiagramOperations(doc, [
+            { Type: 'add_group', TempID: 'fg1', Group: { Label: 'Lane', Position: { X: 20, Y: 20 }, Size: { Width: 240, Height: 180 } } },
+            { Type: 'update_document', Changes: { SemanticModel: { Kind: 'flowchart', Directions: { fg1: 'LR', g1: 'TB' } } } },
+        ], { AllocateID: allocUpperUuid }));
+        expect(flowRes.Document.SemanticModel).toEqual({
+            Kind: 'flowchart',
+            Directions: { [CanonicalDiagramKey(flowRes.AllocatedIDs.fg1!)]: 'LR', g1: 'TB' },
+        });
+        assertExactUndo(doc, flowRes);
+
+        // 4. Sequence dialect (Participants + call/return EdgeID + note AnnotationID)
+        const seqRes = expectSuccess(ApplyDiagramOperations(doc, [
+            { Type: 'add_node', TempID: 'sp1', Node: { Label: 'Client', Position: { X: 60, Y: 60 }, Size: { Width: 120, Height: 60 } } },
+            { Type: 'add_node', TempID: 'sp2', Node: { Label: 'API', Position: { X: 260, Y: 60 }, Size: { Width: 120, Height: 60 } } },
+            { Type: 'add_edge', TempID: 'se1', Edge: { SourceNodeID: 'sp1', TargetNodeID: 'sp2' } },
+            { Type: 'add_edge', TempID: 'se2', Edge: { SourceNodeID: 'sp2', TargetNodeID: 'sp1' } },
+            {
+                Type: 'add_annotation', TempID: 'sn1',
+                Annotation: { Kind: 'sticky', Text: 'Auth', Position: { X: 80, Y: 180 }, Size: { Width: 120, Height: 60 }, Anchor: { Kind: 'node', PageID: 'p1', ElementID: 'sp1' } },
+            },
+            {
+                Type: 'update_document',
+                Changes: {
+                    SemanticModel: {
+                        Kind: 'sequence',
+                        Participants: ['sp1', 'sp2'],
+                        Events: [
+                            { Kind: 'phase', Label: 'Handshake' },
+                            { Kind: 'call', EdgeID: 'se1' },
+                            { Kind: 'note', AnnotationID: 'sn1' },
+                            { Kind: 'return', EdgeID: 'se2' },
+                            { Kind: 'end' },
+                        ],
+                    },
+                },
+            },
+        ], { AllocateID: allocUpperUuid }));
+        expect(seqRes.Document.SemanticModel).toEqual({
+            Kind: 'sequence',
+            Participants: [CanonicalDiagramKey(seqRes.AllocatedIDs.sp1!), CanonicalDiagramKey(seqRes.AllocatedIDs.sp2!)],
+            Events: [
+                { Kind: 'phase', Label: 'Handshake' },
+                { Kind: 'call', EdgeID: CanonicalDiagramKey(seqRes.AllocatedIDs.se1!) },
+                { Kind: 'note', AnnotationID: CanonicalDiagramKey(seqRes.AllocatedIDs.sn1!) },
+                { Kind: 'return', EdgeID: CanonicalDiagramKey(seqRes.AllocatedIDs.se2!) },
+                { Kind: 'end' },
+            ],
+        });
+        assertExactUndo(doc, seqRes);
+
+        // 5. State dialect (States keys, ParentID, and Transitions)
+        const stateRes = expectSuccess(ApplyDiagramOperations(doc, [
+            { Type: 'add_node', TempID: 'st-parent', Node: { Label: 'Active', Position: { X: 40, Y: 40 }, Size: { Width: 160, Height: 80 } } },
+            { Type: 'add_node', TempID: 'st-child', Node: { Label: 'Running', Position: { X: 260, Y: 40 }, Size: { Width: 160, Height: 80 } } },
+            { Type: 'add_edge', TempID: 'st-edge', Edge: { SourceNodeID: 'st-parent', TargetNodeID: 'st-child' } },
+            {
+                Type: 'update_document',
+                Changes: {
+                    SemanticModel: {
+                        Kind: 'state',
+                        States: {
+                            'st-parent': { Kind: 'composite' },
+                            'st-child': { Kind: 'state', ParentID: 'st-parent' },
+                        },
+                        Transitions: ['st-edge'],
+                    },
+                },
+            },
+        ], { AllocateID: allocUpperUuid }));
+        const parentKey = CanonicalDiagramKey(stateRes.AllocatedIDs['st-parent']!);
+        const childKey = CanonicalDiagramKey(stateRes.AllocatedIDs['st-child']!);
+        const trKey = CanonicalDiagramKey(stateRes.AllocatedIDs['st-edge']!);
+        expect(stateRes.Document.SemanticModel).toEqual({
+            Kind: 'state',
+            States: {
+                [parentKey]: { Kind: 'composite' },
+                [childKey]: { Kind: 'state', ParentID: parentKey },
+            },
+            Transitions: [trKey],
+        });
+        assertExactUndo(doc, stateRes);
+
+        // 6. Mapped key collision between TempID and its allocated key rejects cleanly and rolls back atomically
+        const collisionRes = ApplyDiagramOperations(doc, [
+            { Type: 'add_node', TempID: 't-col', Node: { Label: 'Colliding', Position: { X: 50, Y: 50 }, Size: { Width: 160, Height: 80 } } },
+            {
+                Type: 'update_document',
+                Changes: {
+                    SemanticModel: {
+                        Kind: 'er',
+                        Entities: {
+                            't-col': [{ Name: 'A', Type: 'int' }],
+                            'alloc-fixed': [{ Name: 'B', Type: 'int' }],
+                        },
+                    },
+                },
+            },
+        ], { AllocateID: () => 'alloc-fixed' });
+        expect(collisionRes).toMatchObject({ Success: false, Code: 'invalid-operation', FailedIndex: 1 });
+
+        // 7. Non-TempID non-canonical uppercase UUID key still fails validation, and unknown TempID still fails loudly
+        const hexUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        const nonCanonicalRes = ApplyDiagramOperations(doc, [
+            { Type: 'add_node', Node: { ID: hexUuid, Label: 'Upper', Position: { X: 50, Y: 50 }, Size: { Width: 160, Height: 80 } } },
+            { Type: 'update_document', Changes: { SemanticModel: { Kind: 'er', Entities: { [hexUuid.toUpperCase()]: [{ Name: 'X', Type: 'int' }] } } } },
+        ]);
+        expect(nonCanonicalRes).toMatchObject({ Success: false, Code: 'validation-failed' });
+
+        const unknownTempRes = ApplyDiagramOperations(doc, [
+            { Type: 'add_node', TempID: 'known-t', Node: { Label: 'Known', Position: { X: 50, Y: 50 }, Size: { Width: 160, Height: 80 } } },
+            { Type: 'update_document', Changes: { SemanticModel: { Kind: 'er', Entities: { 'unknown-t': [{ Name: 'X', Type: 'int' }] } } } },
+        ]);
+        expect(unknownTempRes).toMatchObject({ Success: false, Code: 'validation-failed' });
+
+        // 8. Deleting a TempID-created element later in the same batch prunes its mapped SemanticModel entry and undoes cleanly
+        const addThenDeleteRes = expectSuccess(ApplyDiagramOperations(doc, [
+            { Type: 'add_node', TempID: 't-del', Node: { Label: 'Ephemeral', Position: { X: 50, Y: 50 }, Size: { Width: 160, Height: 80 } } },
+            { Type: 'update_document', Changes: { SemanticModel: { Kind: 'er', Entities: { 't-del': [{ Name: 'ID', Type: 'int' }], n1: [{ Name: 'Keep', Type: 'int' }] } } } },
+            { Type: 'delete_node', NodeID: 't-del' },
+        ], { AllocateID: allocUpperUuid }));
+        expect(addThenDeleteRes.Document.SemanticModel).toEqual({
+            Kind: 'er',
+            Entities: { n1: [{ Name: 'Keep', Type: 'int' }] },
+        });
+        assertExactUndo(doc, addThenDeleteRes);
     });
 });

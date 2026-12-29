@@ -4,7 +4,7 @@
  * original/destination locks and immutability, builds exact inverses, and commits atomically.
  */
 import {
-    CloneDiagramValue, CopyDiagramData, CreateDiagramId, DiagramIdMap, DiagramIdSet,
+    CanonicalDiagramKey, CloneDiagramValue, CopyDiagramData, CreateDiagramId, DiagramIdMap, DiagramIdSet,
     DiagramIdsEqual, DiagramJsonTokenLimit, DiagramModelError,
 } from './ids.js';
 import {
@@ -854,7 +854,7 @@ function updatePlaced(
             ? (typeof patch.PageID === 'string' ? ref(stage, patch.PageID) : fail('invalid-placement', 'PageID cannot be cleared')) : undefined;
         const reqL = Object.hasOwn(patch, 'LayerID')
             ? (typeof patch.LayerID === 'string' ? ref(stage, patch.LayerID) : fail('invalid-placement', 'LayerID cannot be cleared')) : undefined;
-        const next = resolvePlacement(stage, reqP ?? (reqL ? undefined : item.PageID), reqL);
+        const next = resolvePlacement(stage, reqP ?? (reqL ? undefined : item.PageID), reqL, item);
         if (item.PageID === undefined) priorClear.push('PageID');
         else priorChanges.PageID = item.PageID;
         if (item.LayerID === undefined) priorClear.push('LayerID');
@@ -1623,6 +1623,74 @@ function diffLayoutInverse(before: DiagramDocument, after: DiagramDocument): Dia
     return inv;
 }
 
+function resolveSemanticId(stage: OpStage, id: string): string {
+    const allocated = stage.tempIDs.Get(id);
+    return allocated !== undefined ? CanonicalDiagramKey(allocated) : id;
+}
+
+function resolveSemanticMap(
+    stage: OpStage,
+    map: unknown,
+    transformValue?: (value: unknown) => unknown,
+): unknown {
+    if (!isRecord(map)) return map;
+    const next: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(map)) {
+        const mapped = resolveSemanticId(stage, key);
+        if (Object.hasOwn(next, mapped)) fail('invalid-operation', `Duplicate semantic model key "${mapped}"`);
+        next[mapped] = transformValue ? transformValue(value) : value;
+    }
+    return next;
+}
+
+function resolveSemanticModel(stage: OpStage, raw: unknown): unknown {
+    const model = copyOpPayload(stage, raw);
+    if (!isRecord(model) || typeof model.Kind !== 'string' || stage.tempIDs.Size === 0) return model;
+    switch (model.Kind) {
+        case 'er':
+            if (Object.hasOwn(model, 'Entities')) model.Entities = resolveSemanticMap(stage, model.Entities);
+            return model;
+        case 'class':
+            if (Object.hasOwn(model, 'Classes')) model.Classes = resolveSemanticMap(stage, model.Classes);
+            if (Object.hasOwn(model, 'Relationships')) model.Relationships = resolveSemanticMap(stage, model.Relationships);
+            return model;
+        case 'flowchart':
+            if (Object.hasOwn(model, 'Directions')) model.Directions = resolveSemanticMap(stage, model.Directions);
+            return model;
+        case 'sequence':
+            if (Array.isArray(model.Participants)) {
+                model.Participants = model.Participants.map((id) => (typeof id === 'string' ? resolveSemanticId(stage, id) : id));
+            }
+            if (Array.isArray(model.Events)) {
+                model.Events = model.Events.map((ev) => {
+                    if (!isRecord(ev)) return ev;
+                    if ((ev.Kind === 'call' || ev.Kind === 'return') && typeof ev.EdgeID === 'string') {
+                        return { ...ev, EdgeID: resolveSemanticId(stage, ev.EdgeID) };
+                    }
+                    if (ev.Kind === 'note' && typeof ev.AnnotationID === 'string') {
+                        return { ...ev, AnnotationID: resolveSemanticId(stage, ev.AnnotationID) };
+                    }
+                    return ev;
+                });
+            }
+            return model;
+        case 'state':
+            if (Object.hasOwn(model, 'States')) {
+                model.States = resolveSemanticMap(stage, model.States, (st) =>
+                    isRecord(st) && typeof st.ParentID === 'string'
+                        ? { ...st, ParentID: resolveSemanticId(stage, st.ParentID) }
+                        : st,
+                );
+            }
+            if (Array.isArray(model.Transitions)) {
+                model.Transitions = model.Transitions.map((id) => (typeof id === 'string' ? resolveSemanticId(stage, id) : id));
+            }
+            return model;
+        default:
+            return model;
+    }
+}
+
 function executeOp(stage: OpStage, op: DiagramOperation): DiagramOperation[] {
     if (!isRecord(op) || typeof op.Type !== 'string') fail('invalid-operation', 'Operation must specify Type');
     switch (op.Type) {
@@ -1645,6 +1713,9 @@ function executeOp(stage: OpStage, op: DiagramOperation): DiagramOperation[] {
         }
         case 'update_document': {
             const { Patch, Clear } = parseUpdate(op.Changes, op.Clear, DOC_KEYS);
+            if (Object.hasOwn(Patch, 'SemanticModel')) {
+                Patch.SemanticModel = resolveSemanticModel(stage, Patch.SemanticModel);
+            }
             const prior = applyFields(stage, stage.doc as unknown as Record<string, unknown>, Patch, Clear);
             validateDocumentProbe(stage);
             return [makeUpdateOp('update_document', null, prior.Changes, prior.Clear)];

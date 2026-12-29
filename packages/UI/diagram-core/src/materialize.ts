@@ -301,11 +301,15 @@ function repairEdges(doc: DiagramDocument, nodes: DiagramIdMap<DiagramNode>, ctx
         }
         const page = src.PageID!;
         const curLayer = e.LayerID ? ctx.layers.Get(e.LayerID) : undefined;
-        if (!DiagramIdsEqual(e.PageID, page) || !curLayer || !DiagramIdsEqual(curLayer.PageID, page)) {
-            const explicit = (e.PageID !== undefined && !DiagramIdsEqual(e.PageID, page))
-                || (e.LayerID !== undefined && (!curLayer || !DiagramIdsEqual(curLayer.PageID, page)));
-            e.PageID = page;
-            e.LayerID = [src.LayerID, tgt.LayerID].find((l) => l && editable.Has(l)) ?? ctx.defaults.Get(page)!;
+        const pageMismatch = !DiagramIdsEqual(e.PageID, page);
+        const layerInvalid = !curLayer || !DiagramIdsEqual(curLayer.PageID, page);
+        if (pageMismatch || layerInvalid) {
+            const explicit = (e.PageID !== undefined && pageMismatch)
+                || (e.LayerID !== undefined && layerInvalid);
+            if (pageMismatch) e.PageID = page;
+            if (layerInvalid) {
+                e.LayerID = [src.LayerID, tgt.LayerID].find((l) => l && editable.Has(l)) ?? ctx.defaults.Get(page)!;
+            }
             if (explicit) warn(ctx.diagnostics, 'rebound-placement', `Rebound edge "${e.ID}" to "${page}/${e.LayerID}"`, e.ID);
         }
         for (const [field, owner] of [['SourcePortID', src], ['TargetPortID', tgt]] as const) {
