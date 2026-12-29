@@ -17,6 +17,8 @@ import {
     KeepHostAllowedAgents,
     LoadOpenSubAgentConsults,
     ResolveClientToolOwnerKey,
+    HandleActionableCommandHeadless,
+    LoadRequestBindingCommandHandler,
 } from '@memberjunction/ai-agents';
 import {
     AttachmentData,
@@ -29,6 +31,8 @@ import {
     MJAIAgentRunEntityExtended,
     SanitizeEdgePreDiscoveryHint,
     BuildTaskGraphStartDebug,
+    ParseActionableCommands,
+    SerializeActionableCommands,
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { ChatMessage, ChatMessageContent } from '@memberjunction/ai';
@@ -90,6 +94,21 @@ export class AIAgentRunResult {
 
     @Field()
     result: string; // JSON serialized ExecuteAgentResult with scalars only — case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
+
+    @Field({ nullable: true })
+    actionableCommandsJSON?: string; // JSON serialized ActionableCommand[] for direct headless GraphQL consumers — case-violation-ok-legacy-back-compat: GraphQL schema field name matches camelCase convention on AIAgentRunResult
+}
+
+@ObjectType()
+export class HandleActionableCommandResult {
+    @Field()
+    success: boolean;  // case-violation-ok-legacy-back-compat: GraphQL schema field name
+
+    @Field({ nullable: true })
+    message?: string;  // case-violation-ok-legacy-back-compat: GraphQL schema field name
+
+    @Field({ nullable: true })
+    dataJSON?: string;  // case-violation-ok-legacy-back-compat: GraphQL schema field name
 }
 
 @ObjectType()
@@ -634,11 +653,15 @@ export class RunAIAgentResolver extends ResolverBase {
                 LogError(`AI Agent run failed for ${agentEntity.Name}: ${result.agentRun?.ErrorMessage}`);
             }
 
+            const actionableCommandsJSON =
+                SerializeActionableCommands(result.actionableCommands) ?? undefined;
+
             return {
                 success: result.success,
                 errorMessage: result.agentRun?.ErrorMessage || undefined,
                 executionTimeMs: executionTime,
-                result: returnResult
+                result: returnResult,
+                actionableCommandsJSON,
             };
 
         } catch (error) {
@@ -2245,6 +2268,64 @@ export class RunAIAgentResolver extends ResolverBase {
      * Uses the same downloadFileContent path as ConversationAttachmentService
      * to avoid Box driver path resolution issues.
      */
+
+    /**
+     * Headless GraphQL mutation enabling server/CLI/integration callers to respond
+     * programmatically to an `ActionableCommand` emitted by an agent run (for example
+     * approving a `request:binding` or a custom OpenApp plugin command) via the
+     * registered `@RegisterClass(BaseServerActionableCommandHandler, command.type)` handler.
+     */
+    @RefuseScopeLimitedPrincipals()
+    @RefuseImpersonationSessions()
+    @Mutation(() => HandleActionableCommandResult)
+    async HandleAgentActionableCommand(
+        @Arg('commandJSON', () => String) commandJSON: string,
+        @Arg('responsePayloadJSON', () => String, { nullable: true }) responsePayloadJSON: string | null,
+        @Arg('conversationId', () => String, { nullable: true }) conversationId: string | null,
+        @Arg('conversationDetailId', () => String, { nullable: true }) conversationDetailId: string | null,
+        @Ctx() { userPayload, providers }: AppContext
+    ): Promise<HandleActionableCommandResult> {
+        try {
+            LoadRequestBindingCommandHandler();
+            const currentUser = this.GetUserFromPayload(userPayload);
+            if (!currentUser) {
+                return { success: false, message: 'Authentication required to handle actionable commands.' };
+            }
+
+            const parsedArray = ParseActionableCommands(`[${commandJSON}]`);
+            const command = parsedArray[0];
+            if (!command) {
+                return { success: false, message: 'Invalid commandJSON: expected a JSON object with a non-empty type.' };
+            }
+
+            let responsePayload: Record<string, unknown> = {};
+            if (responsePayloadJSON && responsePayloadJSON.trim()) {
+                const rawPayload: unknown = JSON.parse(responsePayloadJSON);
+                if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
+                    return { success: false, message: 'Invalid responsePayloadJSON: expected a JSON object.' };
+                }
+                responsePayload = rawPayload as Record<string, unknown>;
+            }
+
+            const p = GetReadWriteProvider(providers);
+            const outcome = await HandleActionableCommandHeadless(command, responsePayload, {
+                ContextUser: currentUser,
+                MetadataProvider: p,
+                ConversationId: conversationId,
+                ConversationDetailId: conversationDetailId,
+            });
+            return {
+                success: outcome.Success,
+                message: outcome.Message,
+                dataJSON: outcome.Data ? JSON.stringify(outcome.Data) : undefined,
+            };
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            LogError(`HandleAgentActionableCommand failed: ${msg}`, undefined, error);
+            return { success: false, message: msg };
+        }
+    }
+
     private async downloadArtifactFileContent(
         artifactVersion: MJArtifactVersionEntity,
         contextUser: UserInfo,

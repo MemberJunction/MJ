@@ -298,6 +298,16 @@ describe('AgentRealtimeHelper (Slice s4)', () => {
         });
     });
 
+    it('forwards the PII policy and vault conversation to the realtime target', async () => {
+        const ctx = CreateMockAgentRunContext({ Hooks: { ResolveRealtimeTargetAgent: () => makeAgent({ ID: 'target' }) } });
+        const run = vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValueOnce({ success: true } as ExecuteAgentResult);
+        const params = makeParams({ piiPolicy: 'Pseudonymize', conversationId: 'voice', PIIConversationID: 'vault' });
+        await helper.DelegateRealtimeToTarget(ctx, params, { success: true }, {
+            CallID: 'call-pii', Arguments: '{"request":"work"}', AbortSignal: new AbortController().signal,
+        });
+        expect(run).toHaveBeenCalledWith(expect.objectContaining({ piiPolicy: 'Pseudonymize', PIIConversationID: 'vault' }));
+    });
+
     it('propagates clientToolOwnerUser during DelegateRealtimeToTarget and omits it when unset', async () => {
         const target = makeAgent({ ID: 'target-owner', Name: 'TargetOwnerPlanner' });
         const ownerUser = makeUser({

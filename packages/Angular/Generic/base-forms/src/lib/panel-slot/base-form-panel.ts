@@ -1,5 +1,6 @@
 import { Directive, HostBinding, Input } from '@angular/core';
 import { BaseEntity, ValidationResult, type FormInclusion, type FormWhenEmpty } from '@memberjunction/core';
+import { StampClassName } from '@memberjunction/global';
 import { BaseFormComponent } from '../base-form-component';
 import { FormContext } from '../types/form-types';
 import { FormToolbarItemConfig, FormToolbarItemKey } from '../types/form-toolbar-item';
@@ -120,6 +121,14 @@ export interface FormPanelRegistrationMetadata extends Record<string, unknown> {
      * L3 `MJ: Form Chrome Rules` still wins. `chromeGroup` still merges.
      */
     inclusion?: FormInclusion;
+    /**
+     * Which record state this contribution applies to. `'saved'` — only once the record exists
+     * (a panel keyed by the parent's ID has nothing to show on a new record). `'new'` — only
+     * while the record is unsaved. `'always'` (or absent) — both. A contribution that does not
+     * apply is dropped before the rail is worked out and is not mounted, so a new record shows
+     * no rail item for it. The form re-resolves when the record is first saved.
+     */
+    visibleWhen?: FormVisibleWhen;
 
     /**
      * `'bare'` = a hero strip that draws no collapsible chrome and is never a rail item.
@@ -178,6 +187,9 @@ export interface FormPanelRegistrationMetadata extends Record<string, unknown> {
      */
     detailEligible?: boolean;
 }
+
+/** Record state a contribution applies to. See {@link FormPanelRegistrationMetadata.visibleWhen}. */
+export type FormVisibleWhen = 'always' | 'saved' | 'new';
 
 /** The related rows a contribution's badge / empty check counts. */
 export interface FormContributionCountSpec {
@@ -394,3 +406,7 @@ export abstract class BaseFormPanel<TRecord extends BaseEntity = BaseEntity> {
         this.FormComponent?.SetToolbarItemOrder(key, order);
     }
 }
+
+// The on-demand forms bundle is found by this class's name. A minified build shortens the runtime
+// name, so record the real one (see CORE_FORMS_WILDCARD_BASE_CLASSES in ng-explorer-modules).
+StampClassName(BaseFormPanel, 'BaseFormPanel');

@@ -106,6 +106,8 @@ export class SynthesizeArtifactFromSourcesServerOperation extends SynthesizeArti
             throw new RemoteOperationError('NO_PROVIDER', 'Metadata provider is required.');
         }
 
+        this.validateTargetKind(input.TargetKind);
+
         const scope = await this.resolveCombinedSourceScope(input, provider, user);
         for (const srcId of scope.CombinedSourceIds) {
             const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(provider, srcId, user);
@@ -137,7 +139,7 @@ export class SynthesizeArtifactFromSourcesServerOperation extends SynthesizeArti
             cachedEntry && UUIDsEqual(cachedEntry.userId, user.ID)
                 ? cachedEntry.scope
                 : await this.resolveCombinedSourceScope(input, provider, user);
-        const normalizedKind = ArtifactSynthesisEngine.Instance.NormalizeTargetKind(input.TargetKind);
+        const normalizedKind = this.validateTargetKind(input.TargetKind);
 
         context.emitProgress({
             OperationKey: ARTIFACT_SYNTHESIZE_FROM_SOURCES_KEY,
@@ -241,7 +243,7 @@ export class SynthesizeArtifactFromSourcesServerOperation extends SynthesizeArti
                   RawOutput: rawModelOutput,
                   FallbackTitle: cleanTitle || undefined,
                   AllowedSourceArtifactIds: allowedSourceIds,
-                  AvailableChartRefs: availableCharts,
+                  AvailableChartRefs: linkCharts ? availableCharts : [],
               })
             : null;
 
@@ -298,6 +300,17 @@ export class SynthesizeArtifactFromSourcesServerOperation extends SynthesizeArti
             AgentRunID: resolvedAgentRunId,
             AgentName: resolvedAgentName,
         };
+    }
+
+    private validateTargetKind(rawKind: string | null | undefined): ArtifactSynthesisTargetKind {
+        try {
+            return ArtifactSynthesisEngine.Instance.NormalizeTargetKind(rawKind);
+        } catch (err) {
+            throw new RemoteOperationError(
+                'INVALID_INPUT',
+                err instanceof Error ? err.message : `Unsupported artifact synthesis target kind "${String(rawKind ?? '')}".`,
+            );
+        }
     }
 
     private async resolveCombinedSourceScope(

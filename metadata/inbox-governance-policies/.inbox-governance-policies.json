@@ -1,0 +1,34 @@
+[
+  {
+    "fields": {
+      "Name": "Organization Default Policy",
+      "Description": "Default Tier-1 monotonic governance ceiling for Unified Inbox v3. Disables autonomous sending, requires approval for external agent sends, enables human-reviewed drafting, enforces a 10-second Server Undo Outbox grace window, and keeps AI triage off ($0 deterministic mode) until opted in.",
+      "ScopeLevel": "Organization",
+      "RoleID": null,
+      "UserID": null,
+      "DepartmentKey": null,
+      "Priority": 1,
+      "AllowExternalAutoSend": false,
+      "AllowInternalAutoSend": false,
+      "AllowAgentDrafting": true,
+      "RequireApprovalForExternal": true,
+      "MaxAutoSendsPerHour": 0,
+      "UndoWindowSeconds": 10,
+      "ReadDwellMs": 1500,
+      "BusyChatCollapseThreshold": 5,
+      "BodyRetentionDays": 90,
+      "AllowedChannelTypeIDsJSON": null,
+      "EnableAITriage": false,
+      "DefaultTriagePromptID": "@lookup:MJ: AI Prompts.ID=B351907E-CB77-4884-B50B-9E26714CAFC6",
+      "DefaultDraftPromptID": "@lookup:MJ: AI Prompts.Name=Inbox: Draft Reply",
+      "DefaultEntityLinkPromptID": null,
+      "ConfigJSON": {
+        "InternalDomains": []
+      },
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "F869AF02-5AFB-4DA7-8BB2-CFBF878C6A58"
+    }
+  }
+]

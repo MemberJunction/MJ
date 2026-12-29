@@ -77,7 +77,6 @@ interface ParsedJSON {
   inputDefinition?: Record<string, unknown>;
   expectedOutcomes?: Record<string, unknown>;
   configuration?: Record<string, unknown>;
-  tags?: string[];
 }
 
 @RegisterClass(BaseFormComponent, 'MJ: Tests')
@@ -719,9 +718,6 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
       }
       if (this.record.Configuration) {
         this.ParsedData.configuration = JSON.parse(this.record.Configuration);
-      }
-      if (this.record.Tags) {
-        this.ParsedData.tags = JSON.parse(this.record.Tags);
       }
     } catch (error) {
       console.error('Error parsing JSON fields:', error);
@@ -1365,7 +1361,7 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
       case 'input': data = this.ParsedData.inputDefinition; break;
       case 'expected': data = this.ParsedData.expectedOutcomes; break;
       case 'config': data = this.ParsedData.configuration; break;
-      case 'tags': data = this.ParsedData.tags; break;
+      case 'tags': data = this.tags; break;
     }
     return data ? JSON.stringify(data, null, 2) : '// No data available';
   }
@@ -1821,9 +1817,9 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
     return this.DirtyFieldNames;
   }
 
-  /** Parsed tags as a plain array — derived from record.Tags JSON. */
+  /** Read both comma-separated metadata and JSON tags. Edits use the JSON storage format. */
   get tags(): string[] {
-    return TagsHelper.parseTags(this.record?.Tags);
+    return TagsHelper.ParseTags(this.record?.Tags);
   }
 
   /** Active rubrics for the RubricID picker. */
@@ -1926,7 +1922,7 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
     for (const t of incoming) {
       if (!merged.includes(t)) merged.push(t);
     }
-    this.record.Tags = TagsHelper.toJson(merged);
+    this.record.Tags = TagsHelper.ToJson(merged);
     this.TagDraft = '';
     this.cdr.markForCheck();
   }
@@ -1938,7 +1934,7 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
 
   /** Remove a single tag. */
   RemoveTag(tag: string): void {
-    this.record.Tags = TagsHelper.removeTag(this.record.Tags, tag);
+    this.record.Tags = TagsHelper.RemoveTag(this.record.Tags, tag);
     this.cdr.markForCheck();
   }
 

@@ -22,12 +22,43 @@ export const DEFAULT_MOBILE_BUNDLE_ID = 'org.memberjunction.mobile';
 export const DEFAULT_MOBILE_UPDATE_CHANNEL = 'production';
 export const DEFAULT_MOBILE_SPLASH_BG = '#0F2A44';
 
+type IOSPrivacyCollectedDataType = NonNullable<
+    NonNullable<NonNullable<ExpoConfig['ios']>['privacyManifests']>['NSPrivacyCollectedDataTypes']
+>[number];
+
+/** Default Apple Required Reason API Privacy Manifest (`PrivacyInfo.xcprivacy`) per Decision D2. */
+export const DEFAULT_IOS_PRIVACY_MANIFESTS: NonNullable<NonNullable<ExpoConfig['ios']>['privacyManifests']> = {
+    NSPrivacyTracking: false,
+    NSPrivacyTrackingDomains: [] as string[],
+    NSPrivacyCollectedDataTypes: [] as IOSPrivacyCollectedDataType[],
+    NSPrivacyAccessedAPITypes: [
+        {
+            NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryUserDefaults',
+            NSPrivacyAccessedAPITypeReasons: ['CA92.1'],
+        },
+        {
+            NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryFileTimestamp',
+            NSPrivacyAccessedAPITypeReasons: ['C617.1'],
+        },
+        {
+            NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryDiskSpace',
+            NSPrivacyAccessedAPITypeReasons: ['E174.1'],
+        },
+        {
+            NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategorySystemBootTime',
+            NSPrivacyAccessedAPITypeReasons: ['35F9.1'],
+        },
+    ],
+};
+
 /** Minimal structural shape accepted from `MJ_BRAND_CONFIG` (`brand-stamped.json` or `brand-app.config.json`). */
 export interface MobileBrandConfigPayload {
     // case-violation-ok-legacy-back-compat: canonical brand-stamped.json / brand-app.config.json contract
     slug: string;
     // case-violation-ok-legacy-back-compat: canonical brand-stamped.json / brand-app.config.json contract
     displayName: string;
+    // case-violation-ok-legacy-back-compat: optional configurable tagline for the mobile sign-in screen
+    loginTagline?: string;
     // case-violation-ok-legacy-back-compat: canonical brand-stamped.json / brand-app.config.json contract
     brandKitId?: string | null;
     // case-violation-ok-legacy-back-compat: canonical brand-stamped.json / brand-app.config.json contract
@@ -40,6 +71,10 @@ export interface MobileBrandConfigPayload {
         allowServerSwitching?: boolean;
         // case-violation-ok-legacy-back-compat: canonical brand-stamped.json contract
         authDiscoveryMode?: 'catalog' | 'static' | 'manual';
+        // case-violation-ok-legacy-back-compat: canonical brand-stamped.json v2 contract
+        explorerUrl?: string;
+        // case-violation-ok-legacy-back-compat: canonical brand-stamped.json v2 contract
+        allowedExplorerOrigins?: string[];
     };
     // case-violation-ok-legacy-back-compat: canonical brand-stamped.json / brand-app.config.json contract
     identity?: {
@@ -107,8 +142,33 @@ export interface MobileBrandConfigPayload {
         desktopControlEnabled?: boolean;
         // case-violation-ok-legacy-back-compat: canonical brand-stamped.json contract
         realtimeVoiceEnabled?: boolean;
+        // case-violation-ok-legacy-back-compat: canonical brand-stamped.json v2 Decision D2 contract
+        /**
+         * Enforced at Expo native build time (`ios.usesAppleSignIn: true`) and stamped into
+         * `extra.mjBrand.capabilities`; not yet read by Mobile runtime (`ReadStampedMobileBrandConfig`).
+         */
+        appleSignInEnabled?: boolean;
+        // case-violation-ok-legacy-back-compat: canonical brand-stamped.json v2 Decision D2 contract
+        /**
+         * Declarative metadata stamped into `extra.mjBrand.capabilities` for future module gating;
+         * not yet enforced at runtime by `ReadStampedMobileBrandConfig`.
+         */
+        enabledModules?: string[];
         // case-violation-ok-legacy-back-compat: canonical brand-stamped.json contract
         wearables?: Record<string, boolean | undefined>;
+    };
+    // case-violation-ok-legacy-back-compat: canonical brand-stamped.json / brand-app.config.json v2 contract
+    links?: {
+        // case-violation-ok-legacy-back-compat: canonical brand-stamped.json v2 contract
+        privacyPolicyUrl?: string;
+        // case-violation-ok-legacy-back-compat: canonical brand-stamped.json v2 contract
+        termsOfServiceUrl?: string;
+        // case-violation-ok-legacy-back-compat: canonical brand-stamped.json v2 contract
+        supportUrl?: string;
+        // case-violation-ok-legacy-back-compat: canonical brand-stamped.json v2 contract
+        docsUrl?: string;
+        // case-violation-ok-legacy-back-compat: canonical brand-stamped.json v2 contract
+        homepageUrl?: string;
     };
     // case-violation-ok-legacy-back-compat: canonical brand-stamped.json / brand-app.config.json contract
     updates?: {
@@ -278,7 +338,7 @@ function buildBrandedPlugins(
                 'expo-image-picker',
                 {
                     photosPermission: `${displayName} accesses your photos to attach images to conversations and records.`,
-                    cameraPermission: `${displayName} uses the camera to capture photos to attach to conversations and records.`,
+                    cameraPermission: `${displayName} uses the camera for video meetings and capturing photos to attach to conversations and records.`,
                 },
             ];
         }
@@ -372,6 +432,8 @@ export function ResolveMobileExpoConfig(
         baseConfig.ios?.bundleIdentifier ||
         DEFAULT_MOBILE_BUNDLE_ID;
     const iosAppleTeamId = brand?.identity?.ios?.appleTeamId?.trim() || undefined;
+    const iosAppStoreId = brand?.identity?.ios?.appStoreId?.trim() || undefined;
+    const appleSignInEnabled = brand?.capabilities?.appleSignInEnabled === true;
     const androidPackage =
         brand?.identity?.android?.package?.trim() ||
         baseConfig.android?.package ||
@@ -427,9 +489,27 @@ export function ResolveMobileExpoConfig(
 
     const existingExtra =
         baseConfig.extra && typeof baseConfig.extra === 'object' ? { ...baseConfig.extra } : {};
-    const { associatedDomains: _baseIosAssociatedDomains, ...restBaseIos } = baseConfig.ios ?? {};
+    const {
+        associatedDomains: _baseIosAssociatedDomains,
+        privacyManifests: basePrivacyManifests,
+        ...restBaseIos
+    } = baseConfig.ios ?? {};
     const { intentFilters: _baseAndroidIntentFilters, adaptiveIcon: _baseAdaptiveIcon, ...restBaseAndroid } =
         baseConfig.android ?? {};
+
+    const brandLinks = brand?.links
+        ? {
+              ...(brand.links.privacyPolicyUrl ? { privacyPolicyUrl: brand.links.privacyPolicyUrl } : {}),
+              ...(brand.links.termsOfServiceUrl ? { termsOfServiceUrl: brand.links.termsOfServiceUrl } : {}),
+              ...(brand.links.supportUrl ? { supportUrl: brand.links.supportUrl } : {}),
+              ...(brand.links.docsUrl ? { docsUrl: brand.links.docsUrl } : {}),
+              ...(brand.links.homepageUrl ? { homepageUrl: brand.links.homepageUrl } : {}),
+          }
+        : undefined;
+    const hasBrandLinks = brandLinks !== undefined && Object.keys(brandLinks).length > 0;
+    const enabledModules = Array.isArray(brand?.capabilities?.enabledModules)
+        ? [...brand.capabilities.enabledModules]
+        : undefined;
 
     return {
         ...baseConfig,
@@ -462,12 +542,17 @@ export function ResolveMobileExpoConfig(
             ...restBaseIos,
             bundleIdentifier: iosBundleId,
             ...(iosAppleTeamId ? { appleTeamId: iosAppleTeamId } : {}),
+            ...(appleSignInEnabled ? { usesAppleSignIn: true } : {}),
             supportsTablet: true,
             ...(iosAssociatedDomains.length > 0 ? { associatedDomains: iosAssociatedDomains } : {}),
+            privacyManifests: {
+                ...DEFAULT_IOS_PRIVACY_MANIFESTS,
+                ...(basePrivacyManifests ?? {}),
+            },
             infoPlist: {
                 ...(baseConfig.ios?.infoPlist ?? {}),
-                NSMicrophoneUsageDescription: `${displayName} uses your microphone for voice conversations with agents.`,
-                NSCameraUsageDescription: `${displayName} uses the camera to capture photos to attach to conversations and records.`,
+                NSMicrophoneUsageDescription: `${displayName} uses your microphone for live voice conversations with agents and meetings.`,
+                NSCameraUsageDescription: `${displayName} uses the camera for video meetings and capturing photos to attach to conversations and records.`,
                 NSFaceIDUsageDescription: `${displayName} uses Face ID to unlock the app.`,
                 NSPhotoLibraryUsageDescription: `${displayName} accesses your photo library to attach images to conversations and records.`,
                 NSPhotoLibraryAddUsageDescription: `${displayName} saves images you export to your photo library.`,
@@ -493,7 +578,9 @@ export function ResolveMobileExpoConfig(
             mjBrand: {
                 slug,
                 displayName,
+                ...(brand?.loginTagline?.trim() ? { loginTagline: brand.loginTagline.trim() } : {}),
                 ...(brand?.brandKitId ? { brandKitId: brand.brandKitId } : {}),
+                ...(iosAppStoreId ? { iosAppStoreId } : {}),
                 distributionTier: brand?.distributionTier ?? 'container',
                 api: brand?.api ?? {
                     defaultServerUrl: '',
@@ -502,10 +589,14 @@ export function ResolveMobileExpoConfig(
                 },
                 themeFallback: brand?.themeFallback ?? null,
                 logos: brand?.logos ?? brand?.assets?.logos ?? {},
-                capabilities: brand?.capabilities ?? {
-                    tabs: ['home', 'chats', 'apps', 'you'],
-                    desktopControlEnabled: false,
-                    realtimeVoiceEnabled: true,
+                ...(hasBrandLinks ? { links: brandLinks } : {}),
+                capabilities: {
+                    tabs: brand?.capabilities?.tabs ?? ['home', 'chats', 'apps', 'you'],
+                    desktopControlEnabled: brand?.capabilities?.desktopControlEnabled ?? false,
+                    realtimeVoiceEnabled: brand?.capabilities?.realtimeVoiceEnabled ?? true,
+                    appleSignInEnabled,
+                    ...(enabledModules ? { enabledModules } : {}),
+                    ...(brand?.capabilities?.wearables ? { wearables: brand.capabilities.wearables } : {}),
                 },
                 updateChannel: updatesInfo.Channel,
             },

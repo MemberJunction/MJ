@@ -38,6 +38,7 @@ export interface IShutdownable {
 export class ShutdownRegistry extends BaseSingleton<ShutdownRegistry> {
     private _items: Set<IShutdownable> = new Set();
     private _shuttingDown = false;
+    private _shutdownPromise: Promise<void> | null = null;
 
     protected constructor() {
         super();
@@ -88,18 +89,36 @@ export class ShutdownRegistry extends BaseSingleton<ShutdownRegistry> {
     }
 
     /**
-     * Invoke `Shutdown()` on every registered item. Errors from individual items
-     * are caught and logged; remaining items still run. Concurrency is sequential
-     * to avoid surprising teardown-order interactions. Returns when all items
-     * settle.
+     * Invoke `Shutdown()` on every registered item sequentially, including items registered while
+     * earlier items are draining. Concurrent invocations coalesce onto the active shutdown promise.
+     * Errors from individual items are caught and logged; remaining items still run.
      */
-    public async ShutdownAll(): Promise<void> {
+    public ShutdownAll(): Promise<void> {
+        if (this._shutdownPromise) {
+            return this._shutdownPromise;
+        }
         this._shuttingDown = true;
-        const items = Array.from(this._items);
-        for (const item of items) {
-            const name = item.ShutdownName || item.constructor?.name || 'anonymous';
+        this._shutdownPromise = this.drainAll().finally(() => {
+            this._shutdownPromise = null;
+        });
+        return this._shutdownPromise;
+    }
+
+    /**
+     * Sequentially drains all registered items, removing each item as it settles so mid-shutdown
+     * registrations are also drained without running any item more than once per invocation.
+     */
+    private async drainAll(): Promise<void> {
+        const drained = new Set<IShutdownable>();
+        for (;;) {
+            const next = Array.from(this._items).find((item) => !drained.has(item));
+            if (!next) {
+                break;
+            }
+            drained.add(next);
+            const name = next.ShutdownName || next.constructor?.name || 'anonymous';
             try {
-                const result = item.Shutdown();
+                const result = next.Shutdown();
                 if (result && typeof (result as Promise<void>).then === 'function') {
                     await result;
                 }
@@ -108,9 +127,10 @@ export class ShutdownRegistry extends BaseSingleton<ShutdownRegistry> {
                 // this works even if a logging singleton is itself mid-shutdown.
                 // eslint-disable-next-line no-console
                 console.error(`ShutdownRegistry: ${name}.Shutdown() threw`, e);
+            } finally {
+                this._items.delete(next);
             }
         }
-        this._items.clear();
     }
 
     /**
@@ -119,5 +139,6 @@ export class ShutdownRegistry extends BaseSingleton<ShutdownRegistry> {
     public ResetForTests(): void {
         this._items.clear();
         this._shuttingDown = false;
+        this._shutdownPromise = null;
     }
 }

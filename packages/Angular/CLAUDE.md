@@ -87,6 +87,14 @@ There is a known multi-provider migration in flight — many existing Angular co
 
 > **Rule of thumb for Angular agents:** Before writing logic or DOM rendering inside `packages/Angular/**` (or an OpenApp's `*-ng` package), ask *"Does this belong in `L0` or `L1` so React, Explorer, and every downstream app inherit it automatically?"* If yes, build it at `L0`/`L1` first and wrap upward. Full specification: **[UI Layering Guide](../../guides/UI_LAYERING_GUIDE.md)**.
 
+### 🚨 True Lift-and-Shift Only (Zero Parallel Clones) 🚨
+
+When pushing existing Angular or `MJCoreEntities` capabilities down to `L0`/`L1` in `packages/UI/*`:
+
+1. **Zero Parallel Clones:** Never ship a new `L0`/`L1` engine or `*Controller` alongside an untouched Angular/host implementation. Every existing Angular consumer **MUST** import/mount/delegate to the lifted `L0`/`L1` code and **delete its old duplicated files in the same PR**. (`mj standards check --check ui-layers` enforces package and `L1` `*Controller` consumer adoption via `requireConsumerIn` and `requireControllerConsumerIn`.)
+2. **Production Payload Round-Trip Tests:** Every lifted `L0` engine must test against real serialized payloads from production `MJCoreEntities` / server engines — never synthetic schemas only.
+3. **Cross-Vendor Lift-and-Shift Audit:** Before PR approval, verify `git diff --stat` deletion parity in Angular/host consumers (reporting moved, deleted, and newly written prod vs. test LOC separately) and confirm zero unmounted controllers remain. Full rules: [UI Layering Guide §8a](../../guides/UI_LAYERING_GUIDE.md#8a-consumer-adoption--true-lift-and-shift-verification).
+
 ---
 
 ## 🚨 CRITICAL: Routing Rules 🚨
@@ -961,6 +969,10 @@ Pay attention to GraphQL scalar types — match the schema exactly to avoid type
 
 - **Post-`await` teardown guards**: Whenever an `async` lifecycle hook or loader (`ngOnInit`, `loadData`, polling refresh) awaits an async call before starting a `setInterval`/`setTimeout`, attaching manual subscriptions, or instantiating workers/plugins/blob URLs, check `isDestroyed` (or pipe through `takeUntil(this.destroy$)`, which on `BaseResourceComponent` emits immediately even for post-destroy subscribers) right after the `await` so tabs closed mid-load never leak background work.
 - **Session-scoped caches, never arbitrary `MAX_CACHED_*` caps**: Browser engines (`BaseEngine` subclasses) are scoped to the signed-in user session, kept coherent via `BaseEntity` events, and cleared on sign-out/environment switch (`ClearCache()`). Never add arbitrary `MAX_CACHED_* = 50` eviction caps to shared engines to work around server-side callers, and document any genuine UX numeric constant (debounce ms, preview length) with an inline rationale comment (`StaticNumericLiteralCompliance.test.ts`).
+
+## Multi-Pane Splitters, Collapsible Panes & `UserInfoEngine` Persistence
+
+Every multi-pane MJ workspace or app (`L1`/`L2`/`L3`) **MUST** provide draggable resize splitters (double-click to reset default width) and collapsible secondary panes, persisting sizes and collapsed states via **`UserInfoEngine`** (`MJ: User Settings`, debounced) through an `L0`/`L1` `LayoutPrefs` / `OnLayoutChange` callback — **never** `localStorage`. Full spec: [`guides/UI_LAYERING_GUIDE.md#13`](../../guides/UI_LAYERING_GUIDE.md#13-multi-pane-splitters-collapsible-sections--userinfoengine-persistence).
 
 ## Design tokens
 

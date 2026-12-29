@@ -25,6 +25,7 @@ interface FieldMapStub {
     DestinationFieldName: string;
     Direction: string;
     IsKeyField: boolean;
+    Status: string;
 }
 
 type PullHost = {
@@ -63,7 +64,7 @@ function makeHost(fieldMaps: FieldMapStub[]) {
     return { host, call, connectorTouched, watermarkLoad, warning, emit };
 }
 
-const oneFieldMap: FieldMapStub = { SourceFieldName: 'cxa_key', DestinationFieldName: 'cxa_key', Direction: 'SourceToDest', IsKeyField: true };
+const oneFieldMap: FieldMapStub = { SourceFieldName: 'cxa_key', DestinationFieldName: 'cxa_key', Direction: 'SourceToDest', IsKeyField: true, Status: 'Active' };
 
 describe('processPullSync: a map with no active field maps', () => {
     afterEach(() => { vi.restoreAllMocks(); });
@@ -132,6 +133,25 @@ describe('processPullSync: a map with no active field maps', () => {
 
         expect(aggregate.Errors.map(e => e.ErrorCode)).toEqual(['CONFIGURATION_ERROR']);
         expect(aggregate.IncompleteObjects).toEqual(['ChapterAddress']);
+    });
+});
+
+describe('processPullSync: a map whose field maps are all push-only', () => {
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it('returns before touching the connector, with a warning and no run error', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const h = makeHost([{ ...oneFieldMap, Direction: 'DestToSource' }]);
+
+        const result = await h.call();
+
+        expect(h.connectorTouched).toEqual([]);
+        expect(h.watermarkLoad).not.toHaveBeenCalled();
+        expect(result.Errors).toEqual([]);
+        expect(result.IncompleteObjects ?? []).toEqual([]);
+        expect(h.warning).toHaveBeenCalledWith(
+            'ChapterAddress', 'ENTITY_MAP_HAS_NO_PULL_FIELD_MAPS', expect.stringMatching(/push-only/), { entityMapID: 'em-1' },
+        );
     });
 });
 

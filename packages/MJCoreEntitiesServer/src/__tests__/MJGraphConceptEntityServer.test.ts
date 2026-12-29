@@ -162,6 +162,19 @@ function makeProvider(
     contentSources: Array<{ ID: string; GraphID: string | null; Configuration: string | null }> = [],
 ): object {
     const runView = async (params?: RunViewParams): Promise<RunViewResult> => {
+        if (params?.EntityName === 'MJ: Graphs') {
+            const match = /ID\s*=\s*'([^']+)'/i.exec(params.ExtraFilter ?? '');
+            const graphRow = { ID: match ? match[1] : 'graph-shared-test', Name: 'Shared Test Graph', ScopeEntityID: null, ScopeRecordID: null, Status: 'Active' };
+            return {
+                Success: true,
+                Results: [graphRow],
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+        }
         const results = params?.EntityName === 'MJ: Content Sources' ? contentSources : [];
         return {
             Success: true,
@@ -177,7 +190,7 @@ function makeProvider(
         Entities: [],
         Authorizations: authorizations,
         EntityByName: (name: string) =>
-            name === 'MJ: AI Agent Learning Cycle Proposals' ? { ID: `e-${name}`, Name: name } : undefined,
+            name === 'MJ: AI Agent Learning Cycle Proposals' || name === 'MJ: Graphs' ? { ID: `e-${name}`, Name: name } : undefined,
         EntityByID: () => undefined,
         RunView: runView,
         RunViews: async (params: RunViewParams[]): Promise<RunViewResult[]> => Promise.all(params.map((p) => runView(p))),
@@ -990,9 +1003,12 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
             Entities: [],
             Authorizations: auths,
             EntityByName: (name: string) =>
-            name === 'MJ: AI Agent Learning Cycle Proposals' ? { ID: `e-${name}`, Name: name } : undefined,
+            name === 'MJ: AI Agent Learning Cycle Proposals' || name === 'MJ: Graphs' ? { ID: `e-${name}`, Name: name } : undefined,
             EntityByID: () => undefined,
             RunView: async (params?: RunViewParams): Promise<RunViewResult> => {
+                if (params?.EntityName === 'MJ: Graphs') {
+                    return { Success: true, Results: [{ ID: graphID, ScopeEntityID: null, ScopeRecordID: null, Status: 'Active' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
                 if (params?.EntityName === 'MJ: Content Sources') {
                     const start = params.StartRow ?? 0;
                     startRowsSeen.push(start);
@@ -1018,9 +1034,12 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
             Entities: [],
             Authorizations: auths,
             EntityByName: (name: string) =>
-            name === 'MJ: AI Agent Learning Cycle Proposals' ? { ID: `e-${name}`, Name: name } : undefined,
+            name === 'MJ: AI Agent Learning Cycle Proposals' || name === 'MJ: Graphs' ? { ID: `e-${name}`, Name: name } : undefined,
             EntityByID: () => undefined,
             RunView: async (params?: RunViewParams): Promise<RunViewResult> => {
+                if (params?.EntityName === 'MJ: Graphs') {
+                    return { Success: true, Results: [{ ID: graphID, ScopeEntityID: null, ScopeRecordID: null, Status: 'Active' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
                 if (params?.EntityName === 'MJ: Content Sources') {
                     if (shouldFailRead) {
                         return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'transient DB error', UserViewRunID: '' };
@@ -1201,6 +1220,9 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
             EntityByName: (name: string) => ({ ID: `e-${name}`, Name: name }),
             EntityByID: () => undefined,
             RunView: async (params?: RunViewParams): Promise<RunViewResult> => {
+                if (params?.EntityName === 'MJ: Graphs') {
+                    return { Success: true, Results: [{ ID: 'graph-shared-1354', ScopeEntityID: null, ScopeRecordID: null, Status: 'Active' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
                 if (params?.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
                     return {
                         Success: true,
@@ -1311,6 +1333,9 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
             const deepHistoryProvider = {
                 ...provider,
                 RunView: async (params?: RunViewParams): Promise<RunViewResult> => {
+                    if (params?.EntityName === 'MJ: Graphs') {
+                        return { Success: true, Results: [{ ID: 'graph-shared-1354', ScopeEntityID: null, ScopeRecordID: null, Status: 'Active' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                    }
                     if (params?.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
                         return {
                             Success: true,

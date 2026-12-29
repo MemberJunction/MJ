@@ -39,6 +39,7 @@ import { TemplateParamDialogComponent } from "./Templates/template-param-dialog.
 import { TemplateParamsGridComponent } from "./Templates/template-params-grid.component";
 import { TemplateEditorComponent } from "../shared/components/template-editor.component";
 import { MJAIPromptFormComponentExtended } from "./AIPrompts/ai-prompt-form.component";
+import { AIPromptSamplingFieldsComponent } from "./AIPrompts/ai-prompt-sampling-fields.component";
 import { MJAIAgentFormComponentExtended, LoadMJAIAgentFormComponentExtended } from "./AIAgents/ai-agent-form.component";
 import { NewAgentDialogComponent } from "./AIAgents/new-agent-dialog.component";
 import { NewAgentDialogService } from "./AIAgents/new-agent-dialog.service";
@@ -136,9 +137,14 @@ import { LoadAIAgentToolbarActions } from "../panels/ai-agents/agent-toolbar-act
 // Imported here so the @RegisterClassEx decorator runs at module load.
 import { ModelPredictionPanel } from "../panels/model-predictions/model-prediction.panel";
 import { FeatureValuesPanel } from "../panels/feature-values/feature-values.panel";
-// AI Skills sharing/portability panel (Pattern 1 — BaseFormPanel slot): Share
-// dialog + SKILL.md export/import actions, mounted on the generated MJ: AI
-// Skills form. Imported so the @RegisterClassEx decorator runs at module load.
+// AI Skills modern form host, panels (Pattern 1 — BaseFormPanel slots), and rich hovercard.
+// Imported so the @RegisterClass / @RegisterClassEx decorators run at module load.
+import { MJAISkillFormComponentExtended, LoadMJAISkillFormComponentExtended } from "./AISkills/ai-skill-form.component";
+import { AISkillOverviewPanel } from "../panels/ai-skills/ai-skill-overview.panel";
+import { AISkillInstructionsPanel } from "../panels/ai-skills/ai-skill-instructions.panel";
+import { AISkillActionsPanel } from "../panels/ai-skills/ai-skill-actions.panel";
+import { AISkillAgentsPanel } from "../panels/ai-skills/ai-skill-agents.panel";
+import { AISkillRecordPreviewPopoverComponent, LoadAISkillRecordPreviewPopoverComponent } from "../panels/ai-skills/ai-skill-record-preview-popover.component";
 import { AISkillSharingPanel } from "../panels/ai-skill-sharing/ai-skill-sharing-panel.component";
 import { RLSEnforcementBadgePanel, LoadRLSEnforcementBadgePanel } from "../panels/rls-enforcement/rls-enforcement-badge-panel.component";
 // Revoke / Reactivate toolbar actions for MJ: Diagnostic Sender Registrations. The loader call
@@ -169,6 +175,8 @@ import { MJSplitTestFormComponentExtended, LoadMJSplitTestFormComponentExtended 
 
 LoadDiagnosticSenderRegistrationToolbarActions();
 LoadMJAIAgentFormComponentExtended();
+LoadMJAISkillFormComponentExtended();
+LoadAISkillRecordPreviewPopoverComponent();
     LoadMJQueryFormComponentExtended();
     LoadQueryHeroHeaderPanel();
     LoadQueryPreviewStudioPanel();
@@ -190,6 +198,7 @@ LoadMJSplitTestFormComponentExtended();
         TemplateParamsGridComponent,
         TemplateEditorComponent,
         MJAIPromptFormComponentExtended,
+        AIPromptSamplingFieldsComponent,
         MJAIAgentFormComponentExtended,
         NewAgentDialogComponent,
         AddActionDialogComponent,
@@ -246,6 +255,12 @@ LoadMJSplitTestFormComponentExtended();
         // Entity-agnostic ('*') Model Predictions panel — mounts on every form, self-hides when N/A.
         ModelPredictionPanel,
         FeatureValuesPanel,
+        MJAISkillFormComponentExtended,
+        AISkillOverviewPanel,
+        AISkillInstructionsPanel,
+        AISkillActionsPanel,
+        AISkillAgentsPanel,
+        AISkillRecordPreviewPopoverComponent,
         AISkillSharingPanel,
         RLSEnforcementBadgePanel,
         MJSearchScopeFormComponentExtended,
@@ -405,6 +420,12 @@ LoadMJSplitTestFormComponentExtended();
         WebsiteCrawlerSettingsPanel,
         ModelPredictionPanel,
         FeatureValuesPanel,
+        MJAISkillFormComponentExtended,
+        AISkillOverviewPanel,
+        AISkillInstructionsPanel,
+        AISkillActionsPanel,
+        AISkillAgentsPanel,
+        AISkillRecordPreviewPopoverComponent,
         AISkillSharingPanel,
         RLSEnforcementBadgePanel,
         MJSearchScopeFormComponentExtended,

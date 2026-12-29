@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t190-tab-reuse-return-same-query-params.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,navigation",
@@ -49,5 +50,9 @@
   },
   "primaryKey": {
     "ID": "277B78D7-46C6-4BE6-B12E-5933CFFEFE7F"
+  },
+  "sync": {
+    "lastModified": "2026-12-27T00:23:09.483Z",
+    "checksum": "dd42a28ff05c5c0bd56b44ba92f23b835489486229ec43769a6062210876f3d4"
   }
 }

@@ -720,14 +720,10 @@ describe('EncryptionEngine - end-to-end encrypt/decrypt', () => {
         expect(encrypted).toMatch(/^\$ENC\$/);
         expect(encrypted).toContain(keyId);
 
-        // Round-trip of empty strings is not supported because the encrypted
-        // format uses '$' as a separator and empty ciphertext produces
-        // consecutive '$' characters that are stripped during parsing
-        // (split('$').filter(p => p !== '') removes empty segments), causing
-        // the auth tag to be misidentified as the ciphertext.
-        await expect(engine.Decrypt(encrypted)).rejects.toThrow(
-            'Missing authentication tag'
-        );
+        // Positional parsing preserves empty GCM ciphertext segments so empty-string
+        // plaintext round-trips cleanly without misidentifying the auth tag.
+        const decrypted = await engine.Decrypt(encrypted);
+        expect(decrypted).toBe('');
     });
 
     it('should handle Buffer input for plaintext', async () => {

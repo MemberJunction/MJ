@@ -9,7 +9,7 @@
  *   so the login screen renders immediately.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BehaviorSubject, of, throwError, firstValueFrom } from 'rxjs';
+import { BehaviorSubject, Observable, Subject, of, throwError, firstValueFrom } from 'rxjs';
 import { AuthErrorType } from '../auth-types';
 
 const auth0Mock = vi.hoisted(() => {
@@ -277,6 +277,128 @@ describe('MJAuth0Provider', () => {
         .toBe(AuthErrorType.TOKEN_EXPIRED);
       expect(provider.classifyError({ error: 'login_required', message: 'Login required' }).type)
         .toBe(AuthErrorType.NO_ACTIVE_SESSION);
+    });
+  });
+
+  describe('concurrent initialize(), login(), refreshToken(), and lifecycle cleanup', () => {
+    function createTrackedStream<T>(initial: T) {
+      const subject = new BehaviorSubject<T>(initial);
+      let activeCount = 0;
+      const stream = new Observable<T>((subscriber) => {
+        activeCount++;
+        const sub = subject.subscribe(subscriber);
+        return () => {
+          activeCount--;
+          sub.unsubscribe();
+        };
+      });
+      return {
+        subject,
+        stream,
+        get activeCount() {
+          return activeCount;
+        },
+      };
+    }
+
+    it('coalesces concurrent initialize() and login() calls into a single subscription set and unsubscribes on destroy', async () => {
+      const MJAuth0Provider = await importProvider();
+      const loadingSubject = new BehaviorSubject<boolean>(true);
+      const authStream = createTrackedStream<boolean>(true);
+      const userStream = createTrackedStream<MockAuth0User | null>({
+        sub: 'auth0|user-a',
+        email: 'user-a@example.com',
+        name: 'User A',
+      });
+      const expiredExp = Math.floor(Date.now() / 1000) - 60;
+      const idTokenClaims$ = new BehaviorSubject<MockIdTokenClaims | null>({
+        __raw: 'expired.jwt.token',
+        exp: expiredExp,
+      });
+
+      const refreshSubject = new Subject<string>();
+
+      const mockAuth = {
+        isLoading$: loadingSubject,
+        isAuthenticated$: authStream.stream,
+        idTokenClaims$,
+        user$: userStream.stream,
+        getAccessTokenSilently: vi.fn(() => refreshSubject.asObservable()),
+        loginWithRedirect: vi.fn(),
+        logout: vi.fn(() => of(undefined)),
+      };
+
+      const provider = new MJAuth0Provider(mockAuth as unknown as ConstructorParameters<typeof MJAuth0Provider>[0]);
+
+      const init1 = provider.initialize();
+      loadingSubject.next(false);
+
+      // Wait until init1 is awaiting silent refresh
+      await vi.waitFor(() => {
+        expect(mockAuth.getAccessTokenSilently).toHaveBeenCalledTimes(1);
+      });
+
+      // Trigger a concurrent initialize() and login() while init1 is still in flight
+      const init2 = provider.initialize();
+      const loginPromise = firstValueFrom(provider.login());
+
+      refreshSubject.error({ error: 'missing_refresh_token', message: 'Missing Refresh Token' });
+      await Promise.all([init1, init2, loginPromise]);
+
+      // Only one permanent subscription per stream should exist after coalesced initialization
+      expect(authStream.activeCount).toBe(1);
+      expect(userStream.activeCount).toBe(1);
+      expect(mockAuth.getAccessTokenSilently).toHaveBeenCalledTimes(1);
+      expect(mockAuth.loginWithRedirect).toHaveBeenCalledTimes(1);
+
+      // Lifecycle cleanup tears down both Auth0 subscriptions
+      (provider as unknown as { ngOnDestroy?: () => void }).ngOnDestroy?.();
+      expect(authStream.activeCount).toBe(0);
+      expect(userStream.activeCount).toBe(0);
+    });
+
+    it('coalesces concurrent refreshToken() calls so a sibling failure cannot evict a freshly refreshed session', async () => {
+      const MJAuth0Provider = await importProvider();
+      const freshExp = Math.floor(Date.now() / 1000) + 3600;
+      const mockAuth = createMockAuthService({
+        isAuthenticated: true,
+        claims: { __raw: 'old.jwt.token', exp: Math.floor(Date.now() / 1000) - 30 },
+        user: { sub: 'auth0|user-a', email: 'user-a@example.com', name: 'User A' },
+      });
+
+      let callNumber = 0;
+      const firstCall$ = new Subject<string>();
+      const secondCall$ = new Subject<string>();
+      mockAuth.getAccessTokenSilently.mockImplementation(() => {
+        callNumber++;
+        if (callNumber === 1) {
+          return firstCall$.asObservable();
+        }
+        return secondCall$.asObservable();
+      });
+
+      const provider = new MJAuth0Provider(mockAuth as unknown as ConstructorParameters<typeof MJAuth0Provider>[0]);
+
+      const refresh1 = provider.refreshToken();
+      const refresh2 = provider.refreshToken();
+
+      // First call refreshes localStorage and claims successfully
+      mockAuth.idTokenClaims$.next({ __raw: 'fresh.jwt.token', exp: freshExp });
+      mockStorage.setItem('@@auth0spajs@@::client-1::default::openid profile email offline_access', '{"fresh":true}');
+      firstCall$.next('fresh-access-token');
+      firstCall$.complete();
+
+      // If a second uncoalesced call was issued, simulate a rotating refresh token failure
+      if (callNumber > 1) {
+        secondCall$.error({ error: 'invalid_grant', message: 'Unknown or invalid refresh token.' });
+      }
+
+      const [result1, result2] = await Promise.all([refresh1, refresh2]);
+
+      expect(mockAuth.getAccessTokenSilently).toHaveBeenCalledTimes(1);
+      expect(result1.idToken).toBe('fresh.jwt.token');
+      expect(result2.idToken).toBe('fresh.jwt.token');
+      expect(mockStorage.getItem('@@auth0spajs@@::client-1::default::openid profile email offline_access')).toBe('{"fresh":true}');
     });
   });
 });

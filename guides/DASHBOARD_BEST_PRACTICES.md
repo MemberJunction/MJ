@@ -452,6 +452,29 @@ export class MyDashboardComponent extends BaseResourceComponent {
 export function LoadMyDashboardResource() {}
 ```
 
+### Re-rendering and Cache Reattach
+
+The Explorer shell mounts each tab's resource component with `createComponent()` + `ApplicationRef.attachView()`. A root view like that is re-rendered only when it is flagged dirty, so a field a component changes from async work (a `RunView` continuation, a timer, an RxJS subscription) does not reach the DOM on its own.
+
+- **`RefreshView()`** flags the view and schedules a render. The framework calls it from `NotifyLoadStarted()`, `NotifyLoadComplete()` and after every `OnQueryParamsChanged()` delivery. Call it yourself after any other async state change.
+- **`OnReattached()`** runs each time the component cache reattaches the component to a tab (the user came back to a cached tab or nav item). A cached component keeps its instance and runs no init on reattach, so data it loaded can be stale. Override it to reload on every return.
+- **`WatchEntities(...names)` + `OnStaleOnReattach()`**: call `WatchEntities` once from init with the entities the component reads. A save or delete of one of them in this browser marks the component stale, and the next reattach calls `OnStaleOnReattach()` once. Reload there, then call `RefreshView()`.
+
+```typescript
+ngAfterViewInit(): void {
+  this.WatchEntities('MJ: Credentials');
+  this.loadConfiguration();
+  this.NotifyLoadComplete();
+}
+
+protected override async OnStaleOnReattach(): Promise<void> {
+  this.AvailableCredentials = await this.loadCredentials();
+  this.RefreshView();
+}
+```
+
+The Knowledge Hub configuration resource is the reference adopter. `e2e/specs/attached-view-refresh.spec.ts` is the browser regression probe for the re-render rule.
+
 ### Presentational Components
 
 Lightweight, focused components that receive data via `@Input` and emit events via `@Output`:
@@ -1156,6 +1179,10 @@ Read it before doing any chrome work — especially before deciding to deviate f
 ## Layout Patterns
 
 Use CSS Flexbox and Grid for layouts. No external layout libraries needed.
+
+### Mandatory Multi-Pane Splitters, Collapsible Sections & `UserInfoEngine` Persistence
+
+Every multi-pane dashboard or workspace (`L1`/`L2`/`L3`) **MUST** provide draggable resize splitters (with double-click reset to default width) and collapsible secondary panes (navigation rails, list columns, inspector sidebars) with a compact restore strip. Persist pane dimensions and collapsed states through **`UserInfoEngine`** (`SetSettingDebounced('<App>/LayoutState', ...)` in `MJ: User Settings`) via an `L0`/`L1` `LayoutPrefs` + `OnLayoutChange` callback — **never** `localStorage`. Full contract: [UI Layering Guide §13](UI_LAYERING_GUIDE.md#13-multi-pane-splitters-collapsible-sections--userinfoengine-persistence).
 
 ### Resizable Panel Layout
 

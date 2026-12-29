@@ -106,6 +106,14 @@ export interface PublishRequest {
   /** Required for a rollback. */
   // case-violation-ok-legacy-back-compat: mirrors the PromoteModel remote operation's camelCase wire input (§5.2, D-067)
   readonly reason: string | null;
+  /** When true, aborts the publish under the pipeline lock if the pipeline already has a Published model. */
+  readonly OnlyWhenNoPublished?: boolean;
+}
+
+/** Optional constraints verified under both locks by `LifecycleGate.Archive`. */
+export interface ArchiveOptions {
+  /** Persisted statuses the model must still hold under the lock; any other status is refused `illegal-transition`. */
+  readonly AllowedFromStatuses?: readonly MJMLModelEntity['Status'][];
 }
 
 /** The purpose of an applied `publish` record a retry finds: a publish, a rollback, or an adoption (M7.2). */

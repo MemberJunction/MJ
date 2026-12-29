@@ -96,9 +96,10 @@ export interface IArtifactVersionDiffViewer {
 export type ArtifactViewerViewMode = 'edit' | 'suggest' | 'diff' | 'present';
 
 /**
- * Target location inside a document, spreadsheet, or slide deck for deep linking (`NW-6`).
+ * Target location inside a document, spreadsheet, slide deck, or Media production for deep linking (`NW-6`).
  */
 export interface ArtifactNavigationAnchor {
+  AnchorType?: 'DocBlock' | 'SlideRegion' | 'SheetRange' | 'TimelineRange' | 'ImageRegion';
   Sheet?: string;
   Range?: string;
   SlideNumber?: number;
@@ -106,6 +107,16 @@ export interface ArtifactNavigationAnchor {
   ElementID?: string;
   Heading?: string;
   BlockID?: string;
+  BeatID?: string;
+  LineID?: string;
+  StartOffsetTicks?: number;
+  EndOffsetTicks?: number;
+  VariantID?: string;
+  RenditionID?: string;
+  RegionX?: number;
+  RegionY?: number;
+  RegionWidth?: number;
+  RegionHeight?: number;
   HighlightMs?: number;
   ConversationID?: string;
   ConversationDetailID?: string;
@@ -114,7 +125,7 @@ export interface ArtifactNavigationAnchor {
   Quote?: string;
 }
 
-export type ArtifactSelectionDomain = 'document' | 'spreadsheet' | 'slides' | 'whiteboard';
+export type ArtifactSelectionDomain = 'document' | 'spreadsheet' | 'slides' | 'whiteboard' | 'media';
 
 /**
  * User selection context emitted by artifact viewers (`NW-6`).
@@ -129,6 +140,17 @@ export interface ArtifactSelectionAnchor {
   slideNumber?: number;
   slideId?: string;
   elementId?: string;
+  mediaKind?: 'image' | 'video' | 'audio';
+  beatId?: string;
+  lineId?: string;
+  startOffsetTicks?: number;
+  endOffsetTicks?: number;
+  variantId?: string;
+  renditionId?: string;
+  regionX?: number;
+  regionY?: number;
+  regionWidth?: number;
+  regionHeight?: number;
 }
 
 /**
@@ -207,6 +229,12 @@ export abstract class BaseArtifactViewerPluginComponent extends BaseAngularCompo
     _current: MJArtifactVersionEntity,
     _isFirstChange: boolean,
   ): void {}
+
+  /**
+   * Whether plugin-local chrome toolbars (such as Preview/Source/Copy) should render.
+   * Defaults to true; embedded dashboard hosts pass false when tabs are hidden.
+   */
+  @Input() ShowToolbar: boolean = true;
 
   /**
    * Inline-PREVIEW resolution does NOT live here.

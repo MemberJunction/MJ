@@ -1,0 +1,24 @@
+/**
+ * @memberjunction/inbox-react — Pure L1R React 19 wrappers over `@memberjunction/inbox-core/dom`.
+ */
+
+export {
+  MJInboxWorkspace,
+  MJInboxThreadList,
+  MJInboxThreadDetail,
+  MJInboxComposer,
+  MJInboxComposeModal,
+  MJInboxAttachModal,
+  MJInboxChannelRegistryModal,
+  MJInboxRulesModal,
+  type CommonInboxReactProps,
+  type MJInboxWorkspaceHandle,
+  type MJInboxWorkspaceProps,
+  type MJInboxThreadListProps,
+  type MJInboxThreadDetailProps,
+  type MJInboxComposerProps,
+  type MJInboxComposeModalProps,
+  type MJInboxAttachModalProps,
+  type MJInboxChannelRegistryModalProps,
+  type MJInboxRulesModalProps,
+} from './components/inbox-react-wrappers.js';

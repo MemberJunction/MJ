@@ -30,15 +30,15 @@ function prompt(id: string, name: string, modelTypeID: string | null): MJAIPromp
 }
 
 class TestArchitectAgent extends AgentArchitectAgent {
-    public async testValidateAgentSpec(
+    public async TestValidateAgentSpec(
         spec: AgentSpec,
         params: ExecuteAgentParams = {} as ExecuteAgentParams
     ): Promise<{ errors: string[]; correctedSpec?: AgentSpec }> {
         return this.validateAgentSpec(spec, params);
     }
 
-    protected override async validateActions(): Promise<{ errors: string[] }> {
-        return { errors: [] };
+    protected override async validateActions() {
+        return { errors: [], actions: [] };
     }
 }
 
@@ -53,11 +53,17 @@ const examplePath = path.resolve(
 /** A fresh copy of example_4's spec, so a test can change it. */
 function example4(): AgentSpec {
     const examples: ArchitectExamples = JSON.parse(fs.readFileSync(examplePath, 'utf8'));
-    return examples.example_4_flow_agent_with_decision_step.output;
+    // Resolve the template's symbolic action references as discovery does before validation.
+    const spec = examples.example_4_flow_agent_with_decision_step.output;
+    const ids = new Map(spec.Actions?.map((action, i) => [action.ActionID, `00000000-0000-4000-8000-00000000000${i}`]));
+    for (const ref of [...(spec.Actions ?? []), ...(spec.Steps ?? [])]) {
+        if (ref.ActionID) ref.ActionID = ids.get(ref.ActionID) ?? ref.ActionID;
+    }
+    return spec;
 }
 
 async function validateSpec(spec: AgentSpec): Promise<string[]> {
-    return (await new TestArchitectAgent().testValidateAgentSpec(spec)).errors;
+    return (await new TestArchitectAgent().TestValidateAgentSpec(spec)).errors;
 }
 
 describe('Architect Agent Example Output and Decision Step Validation', () => {
@@ -143,7 +149,7 @@ describe('Architect Agent Example Output and Decision Step Validation', () => {
             Prompts: [],
             Steps: [
                 { ID: '', Name: 'Route', StepType: 'Decision', StartingStep: true, Configuration: { key: '1bad' } },
-                { ID: '', Name: 'Escalate', StepType: 'Action', StartingStep: false, ActionID: 'escalate-action-guid' },
+                { ID: '', Name: 'Escalate', StepType: 'Action', StartingStep: false, ActionID: '00000000-0000-4000-8000-000000000099' },
             ],
             Paths: [{ ID: '', OriginStepID: 'Route', DestinationStepID: 'Escalate', Condition: 'decisions.nope.q', Priority: 0 }],
         };
@@ -206,7 +212,7 @@ const TRIAGE_WITH_URGENT = {
 function addUrgentGate(spec: AgentSpec, condition: string): void {
     const triage = spec.Steps?.find(s => s.Name === 'Triage Issue');
     if (triage) triage.Configuration = TRIAGE_WITH_URGENT;
-    const escalate: AgentStep = { ID: '', Name: 'Escalate', StepType: 'Action', StartingStep: false, ActionID: 'escalate-action-guid' };
+    const escalate: AgentStep = { ID: '', Name: 'Escalate', StepType: 'Action', StartingStep: false, ActionID: '00000000-0000-4000-8000-000000000099' };
     spec.Steps = [...(spec.Steps ?? []), escalate];
     const gate: AgentStepPath = { ID: '', OriginStepID: 'Handle Technical', DestinationStepID: 'Escalate', Condition: condition, Priority: 0 };
     spec.Paths = [...(spec.Paths ?? []), gate];

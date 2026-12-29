@@ -712,4 +712,20 @@ describe('base view emission — GRANT permissions attached to the view', () => 
         expect(full.endsWith('GO\nGRANT SELECT ON [sales].[vwOrders] TO [cdp_UI]')).toBe(true);
         expect(full).not.toContain('GOGRANT');
     });
+
+    it('GM-VIEW-15: omits roles with CanRead=false or IsDeny=true from GRANT SELECT', async () => {
+        const entity = ordersEntity({
+            EntityPermissions: [
+                { RoleSQLName: 'cdp_UI', CanRead: true, Type: 'Allow' },
+                { RoleSQLName: 'cdp_Developer', CanRead: false, Type: 'Allow' },
+                { RoleSQLName: 'cdp_Integration', CanRead: true, Type: 'Deny' },
+                { RoleSQLName: 'cdp_Integration', CanRead: true, Type: 'Allow' },
+            ],
+        }, [pk(ORDERS_ID)]);
+        installMetadata([entity]);
+
+        const { viewPermSQL } = await generator.generateBaseViewPieces(pool, entity);
+
+        expect(viewPermSQL).toBe('\nGRANT SELECT ON [sales].[vwOrders] TO [cdp_UI]');
+    });
 });

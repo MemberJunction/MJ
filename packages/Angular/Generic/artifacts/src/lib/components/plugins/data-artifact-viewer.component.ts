@@ -11,8 +11,9 @@ import {
   QueryDataGridComponent,
   QueryGridColumnConfig,
   QueryEntityLinkClickEvent,
+  InferNameFieldLinks,
   QueryViewerComponent,
-  resolveTargetEntity,
+  ResolveTargetEntity,
   ToExcelParameterValues,
 } from '@memberjunction/ng-query-viewer';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
@@ -794,9 +795,23 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
     if (!hasMetadata) return null;
 
     const md = this.ProviderToUse;
-    return columns.map((col, index) => {
-      const target = resolveTargetEntity(col.sourceEntity, col.sourceFieldName, md);
-      const isEntityLink = !!(target.targetEntityName && (target.isPrimaryKey || target.isForeignKey));
+    const columnsByField = new Map(columns.map((c) => [c.field.toLowerCase(), c]));
+    const configs = columns.map((col, index) => {
+      const target = ResolveTargetEntity(col.sourceEntity, col.sourceFieldName, md);
+      // An explicit key field makes the column a link to its source entity only when the named
+      // key column exists in the table and (if it declares source metadata) identifies a primary
+      // key of that entity.
+      const candidateTarget = col.linkKeyField ? md.EntityByName(col.sourceEntity ?? '') : undefined;
+      const keyCol = col.linkKeyField ? columnsByField.get(col.linkKeyField.toLowerCase()) : undefined;
+      const keyColValid =
+        !!candidateTarget &&
+        !!keyCol &&
+        (!keyCol.sourceFieldName ||
+          candidateTarget.PrimaryKeys.some(
+            (pk) => pk.Name.toLowerCase() === keyCol.sourceFieldName!.trim().toLowerCase(),
+          ));
+      const explicitTarget = keyColValid ? candidateTarget : undefined;
+      const isEntityLink = !!explicitTarget || !!(target.targetEntityName && (target.isPrimaryKey || target.isForeignKey));
       const baseType = (col.sqlBaseType || 'nvarchar').toLowerCase();
 
       let align: 'left' | 'center' | 'right' = 'left';
@@ -822,14 +837,17 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
         sourceEntityName: col.sourceEntity,
         sourceFieldName: col.sourceFieldName,
         isEntityLink,
-        targetEntityName: target.targetEntityName,
-        targetEntityId: target.targetEntityId,
-        targetEntityIcon: target.targetEntityIcon,
-        isPrimaryKey: target.isPrimaryKey,
-        isForeignKey: target.isForeignKey,
+        targetEntityName: explicitTarget ? explicitTarget.Name : target.targetEntityName,
+        targetEntityId: explicitTarget ? explicitTarget.ID : target.targetEntityId,
+        targetEntityIcon: explicitTarget ? explicitTarget.Icon || undefined : target.targetEntityIcon,
+        linkKeyField: explicitTarget ? col.linkKeyField : undefined,
+        isPrimaryKey: explicitTarget ? false : target.isPrimaryKey,
+        isForeignKey: explicitTarget ? false : target.isForeignKey,
         pinned: null,
       } as QueryGridColumnConfig;
     });
+    // A column holding its entity's name links by that entity's key column when the table has one.
+    return InferNameFieldLinks(configs, md);
   }
 
   /**

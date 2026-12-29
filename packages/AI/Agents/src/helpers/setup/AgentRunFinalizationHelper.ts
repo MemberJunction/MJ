@@ -22,7 +22,10 @@ import { CanonContextResolver } from '../../canon/CanonContextResolver';
 import { GovernedArtifactService, MergeTouchedArtifactSummary } from '../../GovernedArtifactService';
 import { AttachTaintProvenanceToRunData } from '../../memory-manager-hardening';
 import type { AgentRunContext } from '../AgentRunContext';
+import { EvaluateContextPayloadGuardrail } from '../limits/PayloadGuardrailHelper';
 import { DrainQueuedCommands } from '../actions/NativeStepToolAnswer';
+import { SanitizeActionableCommandsWithPlugins } from '../../actionable-commands/base-actionable-command-server-handler';
+import { LoadRequestBindingCommandHandler } from '../../actionable-commands/request-binding-command-handler';
 import type { RunLateJudgeScope } from '../base-agent-types';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
 
@@ -229,7 +232,11 @@ export class AgentRunFinalizationHelper {
         message: string,
         contextUser?: UserInfo
     ): Promise<ExecuteAgentResult> {
-        if (ctx.TreeBudget?.breachDiagnostic && ctx.Hooks.HasExplicitWorkflowBudgetCaps(ctx.ExecuteParams)) {
+        if (
+            ctx.TreeBudget?.breachDiagnostic &&
+            (ctx.Hooks.HasExplicitWorkflowBudgetCaps(ctx.ExecuteParams) ||
+                ctx.TreeBudget.breachDiagnostic.Dimension === 'PayloadBytes')
+        ) {
             return ctx.Hooks.CreateFailureResult(ctx.TreeBudget.breachDiagnostic.Reason, contextUser);
         }
         const abortReason = ctx.RunAbortController?.signal.reason;
@@ -318,15 +325,32 @@ export class AgentRunFinalizationHelper {
         _contextUser?: UserInfo
     ): Promise<ExecuteAgentResult<P>> {
         const isRootAgent = ctx.Depth === 0;
-        const resolvedPayload = (
+        let resolvedPayload = (
             payload && isRootAgent ? ctx.Hooks.ResolveMediaPlaceholdersInPayload(payload) : payload
         ) as P | undefined;
+        if (resolvedPayload !== undefined && ctx.ExecuteParams) {
+            const finalPayloadGuard = EvaluateContextPayloadGuardrail(ctx, ctx.ExecuteParams, resolvedPayload);
+            if (finalPayloadGuard.Exceeded) {
+                const reason = finalPayloadGuard.Reason ?? 'Maximum payload size limit exceeded';
+                resolvedPayload = undefined;
+                finalStep = { ...finalStep, step: 'Failed', terminate: true, message: reason, errorMessage: reason };
+            }
+        }
 
+        LoadRequestBindingCommandHandler();
         const mergedCommands = DrainQueuedCommands(ctx, finalStep);
+        const sanitizedActionableCommands = await SanitizeActionableCommandsWithPlugins(
+            mergedCommands.ActionableCommands,
+            {
+                Agent: ctx.ExecuteParams?.agent ?? null,
+                ContextUser: _contextUser ?? ctx.ExecuteParams?.contextUser,
+                RunData: ctx.ExecuteParams?.data,
+            }
+        );
         const resolvedActionableCommands = (
-            mergedCommands.ActionableCommands && isRootAgent
-                ? ctx.Hooks.ResolveMediaPlaceholdersInPayload(mergedCommands.ActionableCommands)
-                : mergedCommands.ActionableCommands
+            sanitizedActionableCommands && isRootAgent
+                ? ctx.Hooks.ResolveMediaPlaceholdersInPayload(sanitizedActionableCommands)
+                : sanitizedActionableCommands
         ) as BaseAgentNextStep['actionableCommands'];
 
         if (ctx.AgentRun) {

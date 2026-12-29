@@ -33,11 +33,13 @@ import { BindingsForAction, IsBoundParamName } from '../../bound-action-params';
 import { BuildClientToolResultMessage, ResolveClientToolResultMaxChars } from '../../client-tool-results';
 import { ClientToolRequestManager, ResolveClientToolOwnerKey } from '../../ClientToolRequestManager';
 import { ExecuteActionWithMiddlewareHooks } from '../../hooks/BaseAgentMiddlewareHook';
+import { PIIAfterActionHook } from '../../hooks/PIIAfterActionHook.js';
 import { EnsureCanonMiddlewareHooksLoaded } from '../../hooks/CanonD46GoverningPolicyHook';
 import type { AgentToolContext, AgentToolDefinition, AgentToolResult } from '../../native-tools/agent-tools';
 import { BuildToolResultTurn, type NativeToolResult } from '../../native-tools/tool-result-turns';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
+import { BuildPayloadGuardrailFailureStep, EvaluateContextPayloadGuardrail, GuardToolPayloadOutcome } from '../limits/PayloadGuardrailHelper';
 import {
     CircuitBreakerActionResult,
     type ActionResultSummary,
@@ -46,16 +48,14 @@ import {
 import { EvaluateReadOnlyActionToolPolicy } from './AgentActionToolPolicyHelper';
 import { ApplyResolvedEndPayload } from '../messaging/StepPayloadDedupHelper';
 import { AnswerNativeStepToolCall, AnswerOrPushClientToolError } from './NativeStepToolAnswer';
+import { ResolveScopedActionEntity } from '../../agent-types/flow-graph-adapters';
 import type { BaseAgentActionsHelper } from './BaseAgentActionsHelper';
+import { RecordDeterministicBindingRequestFromAction } from '../../actionable-commands/deterministic-binding-request.helper';
 
-/**
- * Execution collaborator owned by {@link AgentActionsHelper}.
- */
+/** Execution collaborator owned by {@link AgentActionsHelper}. */
 export class AgentActionExecutionHelper {
     private _actionWaitSeq = 0;
-    // -------------------------------------------------------------------------
     // Single-Action Dispatch
-    // -------------------------------------------------------------------------
 
     public async ExecuteSingleAction(
         ctx: AgentRunContext,
@@ -155,7 +155,10 @@ export class AgentActionExecutionHelper {
                 ContextUser: contextUser ?? params.contextUser,
                 Provider: ctx.ProviderToUse,
                 AudienceReaders: audience.Readers,
-                ExtraHooks: options?.MiddlewareHooks,
+                ExtraHooks: [
+                    new PIIAfterActionHook(undefined, ctx.AgentRun?.ID, ctx.IsRunTainted, ctx.AgentConfig),
+                    ...(options?.MiddlewareHooks ?? []),
+                ],
                 BaseActionContext: (policy.StampActionContext(ctx, params) ?? {}) as Record<string, unknown>,
                 Execute: (mergedActionContext) =>
                     AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
@@ -165,6 +168,7 @@ export class AgentActionExecutionHelper {
                                 Action: actionEntity,
                                 Params: policy.ToActionParams(ctx, binding, actionEntity),
                                 ContextUser: contextUser,
+                                Provider: ctx.ProviderToUse,
                                 Filters: options?.Filters ?? [],
                                 SkipActionLog: false,
                                 Context: mergedActionContext,
@@ -176,6 +180,7 @@ export class AgentActionExecutionHelper {
                     ),
             });
             actionsHelper.RecordDispatchOutcome(ctx, params, action, actionEntity, result, normalizedParams, skipBreaker);
+            RecordDeterministicBindingRequestFromAction(ctx, params, result);
             return result;
         } catch (error) {
             const errorMsg = error instanceof Error ? error.message : String(error);
@@ -212,9 +217,12 @@ export class AgentActionExecutionHelper {
     ): Promise<BaseAgentNextStep> {
         try {
             const currentPayload = previousDecision?.newPayload || previousDecision?.previousPayload || params.payload;
-            const availableForExecution = ctx.Hooks.GetAvailableActionsForAgent(params.agent.ID);
+            const flowStepActionsPre = actionsHelper.GetFlowStepActions(ctx, params.agent.ID);
+            const effectiveActionsPre = ctx.Hooks.GetEffectiveActionsForValidation(params.agent.ID);
+            const resolveName = (n: string | null | undefined, pool: readonly MJActionEntityExtended[]) =>
+                ctx.Hooks.ResolveActionEntityForAgent(n, pool, params, false);
             const actions: AgentAction[] = (previousDecision.actions || []).map((a) => {
-                const matched = ctx.Hooks.ResolveActionEntityForAgent(a?.name, availableForExecution, params, false);
+                const matched = ResolveScopedActionEntity(a, flowStepActionsPre, effectiveActionsPre, resolveName);
                 return matched && matched.Name !== a.name ? { ...a, name: matched.Name } : { ...a };
             });
 
@@ -317,17 +325,10 @@ export class AgentActionExecutionHelper {
             let lastStep: MJAIAgentRunStepEntityExtended | undefined = undefined;
             const flowStepActions = actionsHelper.GetFlowStepActions(ctx, params.agent.ID);
             const actionPromises = actions.map(async (aa) => {
-                let actionEntity = ctx.Hooks.ResolveActionEntityForAgent(aa?.name, effectiveActions, params, false);
-                if (!actionEntity && flowStepActions.length > 0) {
-                    actionEntity = ctx.Hooks.ResolveActionEntityForAgent(aa?.name, flowStepActions, params, false);
-                }
-                if (actionEntity && aa.name !== actionEntity.Name) {
-                    aa.name = actionEntity.Name;
-                }
+                const actionEntity = ResolveScopedActionEntity(aa, flowStepActions, effectiveActions, resolveName);
+                if (actionEntity && aa.name !== actionEntity.Name) aa.name = actionEntity.Name;
                 if (!actionEntity) {
-                    throw new Error(
-                        `Action "${aa.name}" Not Found for Agent "${params.agent.Name}". Available actions: ${effectiveActions.map((a) => a.Name).join(', ')}`
-                    );
+                    throw new Error(`Action "${aa.name}" Not Found for Agent "${params.agent.Name}". Available actions: ${effectiveActions.map((a) => a.Name).join(', ')}`);
                 }
 
                 const boundNames = Object.keys(BindingsForAction(params.boundActionParams, actionEntity.ID) ?? {});
@@ -564,6 +565,8 @@ export class AgentActionExecutionHelper {
                         verbose: params.verbose === true || IsVerboseLoggingEnabled(),
                     });
 
+                    const candidateGuard = EvaluateContextPayloadGuardrail(ctx, params, changeResult.result);
+                    if (candidateGuard.Exceeded) return BuildPayloadGuardrailFailureStep(previousDecision, candidateGuard.Reason);
                     finalPayload = changeResult.result;
                     if (lastStep) {
                         const serializedEnd = ctx.Hooks.SerializePayloadAtEnd(finalPayload);
@@ -845,6 +848,7 @@ export class AgentActionExecutionHelper {
             };
             this.RecordAgentToolOutcome(ctx, call.toolName, breakerKey, true);
         } finally {
+            outcome = GuardToolPayloadOutcome(ctx, params, outcome, payload);
             step.PayloadAtEnd = ctx.Hooks.SerializePayloadAtEnd(outcome.payload);
             await ctx.Hooks.FinalizeStepEntity(
                 step,

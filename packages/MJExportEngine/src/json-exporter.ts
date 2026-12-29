@@ -1,5 +1,5 @@
-import { BaseExporter } from './base-exporter';
-import { ExportOptions, ExportResult, ExportData } from './types';
+import { BaseExporter } from './base-exporter.js';
+import { ExportOptions, ExportResult, ExportData } from './types.js';
 
 /**
  * JSON exporter - exports data as formatted JSON
@@ -25,8 +25,8 @@ export class JSONExporter extends BaseExporter {
 
   async export(data: ExportData): Promise<ExportResult> {
     try {
-      // Apply sampling
-      const sampledData = this.applySampling(data);
+      const sample = this.applySampling(data);
+      const sampledData = this.options.piiPolicy ? await this.ScrubRows(sample, this.options.piiPolicy) : sample;
 
       // Derive columns for potential filtering
       const columns = this.deriveColumns(sampledData);

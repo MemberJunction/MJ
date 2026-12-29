@@ -10,6 +10,7 @@ import { MentionsToPlainText } from '@/data/mention-display';
 import { MJComposer } from '@/chat/composer/MJComposer';
 import { Icons } from '@/components/Icon';
 import { CreateConversation } from '@/data/services/agents';
+import { SetPendingChatHandoff } from '@/data/pending-chat-handoff';
 import type { CapturedAttachment } from '@/data/services/attachments';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
@@ -72,17 +73,13 @@ export default function NewConversationScreen() {
                 setError('Could not create the conversation.');
                 return;
             }
-            // Navigate into the thread and let it run the send — the thread shows the
-            // "agent working" indicator and polls for the reply. Passing the message via
-            // ?autosend gives the first message the same progress UX as in-thread sends.
+            // Stage the first message + attachment in process memory rather than URL query params
+            // so external deep links can never trigger unconfirmed prompts or file uploads.
+            SetPendingChatHandoff(conv.id, body, attached);
             router.replace({
                 pathname: '/chat/[id]',
                 params: {
                     id: conv.id,
-                    autosend: body,
-                    // Serialized because route params are strings. Only the small descriptor
-                    // travels — the bytes stay on disk at `uri` until the thread uploads them.
-                    ...(attached ? { autosendAttachment: JSON.stringify(attached) } : {}),
                 },
             });
         } catch (e) {

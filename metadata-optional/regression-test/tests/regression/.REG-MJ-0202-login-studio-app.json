@@ -24,7 +24,7 @@
           }
         },
         {
-          "type": "llm-judge",
+          "type": "goal-completion",
           "weight": 0.6,
           "config": {
             "minConfidence": 0.7
@@ -33,8 +33,9 @@
       ],
       "scoringWeights": {
         "no-console-errors": 0.4,
-        "llm-judge": 0.6
-      }
+        "goal-completion": 0.6
+      },
+      "ReplayScript": "@file:regression/scripts/reg-mj-0202-login-studio-designer-load.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,appearance-studio,login-studio",
@@ -49,5 +50,9 @@
   },
   "primaryKey": {
     "ID": "8ED94ADF-FA80-48A7-B888-34879004B3BE"
+  },
+  "sync": {
+    "lastModified": "2026-12-27T00:23:09.435Z",
+    "checksum": "dda35d92ce91b7dc9d535b4edb3b7d904815c22f97371ce22902e3f9208e8e83"
   }
 }

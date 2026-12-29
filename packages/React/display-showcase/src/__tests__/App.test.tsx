@@ -68,4 +68,17 @@ describe('App (L5R React Display Showcase)', () => {
     expect(textarea.value).toContain('"universalSettings"');
     expect(textarea.value).toContain('"showCriticalPath": false');
   });
+
+  it('opens the live HTML Editor section without MJAPI and updates serialized HTML source', () => {
+    render(<App AutoConnect={false} />);
+
+    fireEvent.click(screen.getByTestId('toggle-html-editor-btn'));
+    expect(screen.getByTestId('html-editor-section')).toBeTruthy();
+    expect(screen.getByTestId('showcase-html-editor')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('html-editor-load-sample-btn'));
+    const preview = screen.getByTestId('html-editor-source-preview');
+    expect(preview.textContent).toContain('<h2>MemberJunction L1 HTML Editor</h2>');
+    expect(preview.textContent).toContain('<b>MJHtmlEditorController</b>');
+  });
 });

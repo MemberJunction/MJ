@@ -1585,6 +1585,52 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
+   * Handles explicit selection from the composer bottom-left agent picker pill.
+   * Forwards `ConversationAgentChanged` and, when the thread is currently routed to a
+   * different agent (e.g. via mid-thread continuity after `@Demo Loop Agent`), inserts
+   * an `@<PickedAgent>` mention so the user can smoothly switch back to the picked agent.
+   */
+  public OnComposerAgentPicked(agentId: string | null): void {
+    this.ConversationAgentChanged.emit(agentId);
+    if (!agentId) {
+      this._cachedRouteAgentKey = undefined;
+      this.cdr?.markForCheck();
+      return;
+    }
+    const currentRoute = this.CurrentRouteAgent;
+    if (currentRoute && UUIDsEqual(currentRoute.ID, agentId)) {
+      return;
+    }
+    const picked = AIEngineBase.Instance.ReadableAgents?.find((a) => UUIDsEqual(a.ID, agentId));
+    if (!picked) {
+      return;
+    }
+    const name = picked.Name || 'Agent';
+    if (this.InputBox) {
+      const inserted = this.InputBox.InsertMention(
+        {
+          id: picked.ID,
+          type: 'agent',
+          name,
+          displayName: name,
+          icon: picked.IconClass || undefined,
+          imageUrl: picked.LogoURL || undefined,
+        },
+        true
+      );
+      if (inserted) {
+        this.mentionedAgentId = picked.ID;
+        this._cachedRouteAgentKey = undefined;
+        this.cdr?.markForCheck();
+        return;
+      }
+    }
+    this.mentionedAgentId = picked.ID;
+    this._cachedRouteAgentKey = undefined;
+    this.cdr?.markForCheck();
+  }
+
+  /**
    * Memo for the first `@agent` chip in the draft, so the template-bound
    * {@link pickerTargetAgentId} does not walk the editor DOM on every change-detection cycle.
    *

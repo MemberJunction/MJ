@@ -90,6 +90,88 @@ describe('spDeleteUnneededEntityFields — the base-view exclusion interlock', (
         const candidateBuild = body.slice(body.indexOf('INSERT INTO _del_ef ('), body.indexOf('ANALYZE _del_ef;'));
         expect(candidateBuild).toContain('_del_protected');
     });
+
+    it('H12: protects physical base-table columns via pg_catalog even when p_ProtectedFieldNames IS NULL (repeatable path)', () => {
+        // When R__RefreshMetadata.pg-only.sql runs spDeleteUnneededEntityFields('sys,staging') with no
+        // p_ProtectedFieldNames, base-table physical columns excluded from BaseView still exist on
+        // pg_catalog.pg_class (relkind IN ('r', 'p')) + pg_attribute and MUST NOT be pruned.
+        const actualBuild = body.slice(body.indexOf('INSERT INTO _del_actual ('), body.indexOf('ANALYZE _del_actual;'));
+        expect(actualBuild).toContain('pg_catalog.pg_namespace');
+        expect(actualBuild).toContain('pg_catalog.pg_class');
+        expect(actualBuild).toMatch(/relkind\s+IN\s*\(\s*'r'\s*,\s*'p'\s*\)/i);
+        expect(actualBuild).toContain('pg_catalog.pg_attribute');
+        expect(actualBuild).toContain('attnum > 0');
+        expect(actualBuild).toContain('NOT bt_a.attisdropped');
+        // Virtual non-computed columns removed from BaseView must still be pruned even if a base-table check exists:
+        const deletedBuild = body.slice(body.indexOf('INSERT INTO _del_deleted ('), body.indexOf('UPDATE __mj."Entity"'));
+        expect(deletedBuild).toMatch(/ef\.is_virtual\s*=\s*FALSE/i);
+        expect(deletedBuild).toMatch(/ef\.is_computed\s*=\s*TRUE/i);
+    });
+
+    it('High #3: limits catalog-backed base-table column protection to CodeGen-generated views (BaseViewGenerated = TRUE) so app-owned custom views prune omitted columns', () => {
+        const actualBuild = body.slice(body.indexOf('INSERT INTO _del_actual ('), body.indexOf('ANALYZE _del_actual;'));
+        const unionIdx = actualBuild.indexOf('UNION ALL');
+        expect(unionIdx).toBeGreaterThan(-1);
+        const baseTableBranch = actualBuild.slice(unionIdx);
+        // Strip SQL line comments so prose cannot satisfy the DDL pin.
+        const baseTableCodeOnly = baseTableBranch.replace(/--[^\n]*/g, '');
+        expect(baseTableCodeOnly).toMatch(/COALESCE\s*\(\s*e\."BaseViewGenerated"\s*,\s*FALSE\s*\)\s*=\s*TRUE/i);
+    });
+});
+
+describe('M10/M9 — PG support routines parse JSON/CSV schema lists losslessly and match wildcards everywhere', () => {
+    it('defines fnParseRoutineListParam supporting JSON array transport with CSV fallback', () => {
+        expect(ddl).toContain('CREATE OR REPLACE FUNCTION __mj."fnParseRoutineListParam"(p_list TEXT)');
+        expect(ddl).toContain('jsonb_array_elements_text(p_list::jsonb)');
+        expect(ddl).toContain("string_to_array(p_list, ',')");
+    });
+
+    it.each([
+        '-- 3. spUpdateExistingEntityFieldsFromSchema',
+        '-- 4. spUpdateExistingEntitiesFromSchema',
+        '-- 5. spDeleteUnneededEntityFields',
+        '-- 6. spSetDefaultColumnWidthWhereNeeded',
+        '-- 7. spUpdateSchemaInfoFromDatabase',
+        '-- 9. spRecompileAllViews',
+    ])('%s parses schema lists via fnParseRoutineListParam and applies wildcard/case-insensitive exclusion', (header) => {
+        const body = section(header);
+        expect(body).toContain('__mj."fnParseRoutineListParam"(p_ExcludedSchemaNames)');
+        expect(body).toContain('__mj."fnParseRoutineListParam"(p_IncludedSchemaNames)');
+        expect(body).toContain("POSITION('%' IN");
+        expect(body).toContain("ESCAPE E'\\\\'");
+    });
+
+    it('spUpdateSchemaInfoFromDatabase RETURN QUERY does not regress to literal NOT IN on _usi_excluded', () => {
+        const body = section('-- 7. spUpdateSchemaInfoFromDatabase');
+        const returnQuery = body.slice(body.indexOf('RETURN QUERY'));
+        expect(returnQuery).not.toContain('ss."SchemaName" NOT IN (SELECT x.schema_name FROM _usi_excluded x)');
+        expect(returnQuery).toContain("POSITION('%' IN x.schema_name) > 0");
+    });
+});
+
+describe('M13 + L3 — vwSQLColumnsAndEntityFields resolves recursive PG domain chains and signed 11-bit numeric scale', () => {
+    const view = ddl.slice(
+        ddl.indexOf('CREATE VIEW __mj."vwSQLColumnsAndEntityFields" AS'),
+        ddl.indexOf('-- 3. spUpdateExistingEntityFieldsFromSchema'),
+    );
+
+    it('uses WITH RECURSIVE over pg_catalog.pg_type to unwind domain-over-domain chains and carry eff_typmod', () => {
+        expect(view).toContain('WITH RECURSIVE');
+        expect(view).toContain("typtype = 'd'");
+        expect(view).toContain('typbasetype');
+        expect(view).toContain('COALESCE(NULLIF(');
+        expect(view).toContain('eff_typmod');
+        // Precision/Scale/Length must read effective typmod, never bare a.atttypmod
+        expect(view).not.toContain('((a.atttypmod - 4) >> 16)');
+        expect(view).not.toContain('(a.atttypmod - 4) & 65535');
+    });
+
+    it('decodes signed 11-bit numeric scale so negative scales like numeric(3,-2) do not become 2046', () => {
+        expect(view).toContain('& 2047');
+        expect(view).toContain('>= 1024');
+        expect(view).toContain('- 2048');
+        expect(view).not.toContain('(tm.eff_typmod - 4) & 65535');
+    });
 });
 
 describe('spRecompileAllViews — PostgreSQL has one now, and it is honest about what it does', () => {

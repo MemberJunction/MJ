@@ -1,10 +1,21 @@
 import { describe, it, expect } from 'vitest';
-import { Component, Input, forwardRef } from '@angular/core';
+import { Component, Directive, EventEmitter, Input, Output, forwardRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, NG_VALUE_ACCESSOR, ControlValueAccessor } from '@angular/forms';
 import { renderComponentFixture, query, text, attr, capture, StubEmptyStateComponent } from '@memberjunction/ng-test-utils';
 import { AIAgentRunStepDetailComponent } from './ai-agent-run-step-detail.component';
 import type { TimelineItem } from './ai-agent-run-timeline.component';
+
+@Directive({ standalone: true, selector: '[mjRecordLink]' })
+class RecordLinkStubDirective {
+  @Input('mjRecordLink') MjRecordLinkInput: unknown = null;
+  @Input() EntityName: string | null = null;
+  @Input() RecordID: string | null = null;
+  @Input() DisplayName: string | null = null;
+  @Input() Provider: unknown = null;
+  @Input() HandleClick: boolean | 'auto' = 'auto';
+  @Output() Navigate = new EventEmitter<unknown>();
+}
 
 /**
  * DOM coverage for <mj-ai-agent-run-step-detail> — the right-hand inspector panel for a selected
@@ -60,7 +71,7 @@ const item = (over: Partial<TimelineItem> = {}): TimelineItem => ({
 
 const render = (selectedTimelineItem: TimelineItem | null) =>
   renderComponentFixture(AIAgentRunStepDetailComponent, {
-    imports: [CommonModule, FormsModule, CodeEditorStub, DeepDiffStub, StubEmptyStateComponent],
+    imports: [CommonModule, FormsModule, CodeEditorStub, DeepDiffStub, StubEmptyStateComponent, RecordLinkStubDirective],
     declarations: [AIAgentRunStepDetailComponent],
     inputs: { selectedTimelineItem },
     autoDetect: true,
@@ -121,5 +132,39 @@ describe('AIAgentRunStepDetailComponent (DOM)', () => {
     expect(comp.StepScratchpadInput).toBe(comp.StepScratchpadInput);
     expect(comp.StepScratchpadOutput).toBe(comp.StepScratchpadOutput);
     expect(comp.ScratchpadTaskChangeCount).toBe(1);
+  });
+
+  it('hides the raw JSON viewer while Skills tab is active and emits NavigateToSkill from header and Open Skill button', () => {
+    const fixture = render(
+      item({
+        type: 'step',
+        data: {
+          StepType: 'Skill',
+          Skills: JSON.stringify([
+            {
+              SkillID: 'sk-inbox',
+              SkillName: 'Inbox Management',
+              ActivationType: 'auto',
+              Reason: 'User asked to review unread messages',
+              Provenance: {
+                RequestedBy: 'agent-decision',
+                AgentAcceptsSkills: 'All',
+                SkillActivationMode: 'Auto',
+                AgentSkillActivationMode: 'Auto',
+              },
+            },
+          ]),
+        },
+      })
+    );
+
+    expect(fixture.componentInstance.DetailPaneTab).toBe('skills');
+    expect(query(fixture, '.skills-content')).not.toBeNull();
+    expect(query(fixture, '.json-viewer')).toBeNull();
+
+    const navigated = capture(fixture.componentInstance.NavigateToSkill);
+    (query(fixture, '.skill-invocation-name-btn') as HTMLButtonElement).click();
+    (query(fixture, '.skill-open-link') as HTMLButtonElement).click();
+    expect(navigated).toEqual(['sk-inbox', 'sk-inbox']);
   });
 });

@@ -55,6 +55,9 @@ interface ChartConfigWithHeight extends ChartViewConfigSpec {
             [AriaLabelledBy]="AriaLabelledBy"
             [Summary]="Summary"
             [HideTableToggle]="HideTableToggle"
+            [HideSummaryVisually]="Config.hideSummaryVisually"
+            [LegendPosition]="Config.legendPosition"
+            [Schema]="EffectiveSchema"
             [Categories]="Model.Categories"
             [Series]="Model.BarSeries"
             [Orientation]="Config.orientation ?? 'vertical'"
@@ -71,6 +74,9 @@ interface ChartConfigWithHeight extends ChartViewConfigSpec {
             [AriaLabelledBy]="AriaLabelledBy"
             [Summary]="Summary"
             [HideTableToggle]="HideTableToggle"
+            [HideSummaryVisually]="Config.hideSummaryVisually"
+            [LegendPosition]="Config.legendPosition"
+            [Schema]="EffectiveSchema"
             [Categories]="Model.Categories"
             [Series]="Model.BarSeries"
             StackMode="none"
@@ -88,6 +94,9 @@ interface ChartConfigWithHeight extends ChartViewConfigSpec {
             [AriaLabelledBy]="AriaLabelledBy"
             [Summary]="Summary"
             [HideTableToggle]="HideTableToggle"
+            [HideSummaryVisually]="Config.hideSummaryVisually"
+            [LegendPosition]="Config.legendPosition"
+            [Schema]="EffectiveSchema"
             [Categories]="Model.Categories"
             [Series]="Model.BarSeries"
             [StackMode]="Config.stacked ? 'stacked' : 'none'"
@@ -104,6 +113,9 @@ interface ChartConfigWithHeight extends ChartViewConfigSpec {
             [AriaLabelledBy]="AriaLabelledBy"
             [Summary]="Summary"
             [HideTableToggle]="HideTableToggle"
+            [HideSummaryVisually]="Config.hideSummaryVisually"
+            [LegendPosition]="Config.legendPosition"
+            [Schema]="EffectiveSchema"
             [Slices]="Model.DonutSlices"
             [InnerRadiusRatio]="0"
             [ShowPercentLabels]="Config.showDataLabels ?? true"
@@ -118,6 +130,9 @@ interface ChartConfigWithHeight extends ChartViewConfigSpec {
             [AriaLabelledBy]="AriaLabelledBy"
             [Summary]="Summary"
             [HideTableToggle]="HideTableToggle"
+            [HideSummaryVisually]="Config.hideSummaryVisually"
+            [LegendPosition]="Config.legendPosition"
+            [Schema]="EffectiveSchema"
             [Slices]="Model.DonutSlices"
             [InnerRadiusRatio]="Model.InnerRadiusRatio"
             [CenterLabel]="Model.CenterLabel"
@@ -134,9 +149,16 @@ interface ChartConfigWithHeight extends ChartViewConfigSpec {
             [AriaLabelledBy]="AriaLabelledBy"
             [Summary]="Summary"
             [HideTableToggle]="HideTableToggle"
+            [HideSummaryVisually]="Config.hideSummaryVisually"
+            [LegendPosition]="Config.legendPosition"
+            [Schema]="EffectiveSchema"
             [Categories]="Model.Categories"
             [BarSeries]="Model.BarSeries"
             [LineSeries]="Model.LineSeries"
+            [ShowPeakCallouts]="Config.showPeakCallouts"
+            [ShowReferenceLine]="Config.showReferenceLine"
+            [ReferenceLine]="Config.referenceLine"
+            [SecondaryValueFormatter]="Model.SecondaryFormatter"
             [Stacked]="Config.stacked ?? false"
             [ShowDataLabels]="Config.showDataLabels ?? false"
             [ValueFormatter]="Model.Formatter"
@@ -150,10 +172,14 @@ interface ChartConfigWithHeight extends ChartViewConfigSpec {
             [AriaLabelledBy]="AriaLabelledBy"
             [Summary]="Summary"
             [HideTableToggle]="HideTableToggle"
+            [HideSummaryVisually]="Config.hideSummaryVisually"
+            [LegendPosition]="Config.legendPosition"
+            [Schema]="EffectiveSchema"
             [Points]="Model.ScatterPoints"
             [Trendline]="Model.Trendline"
             [ShowTrendline]="Config.showTrendline ?? false"
             [ShowDataLabels]="Config.showDataLabels ?? false"
+            [ValueFormatter]="Model.Formatter"
             [XValueFormatter]="Model.Formatter"
             [YValueFormatter]="Model.Formatter"
             (PointClick)="OnScatterPointClick($event)"
@@ -183,15 +209,15 @@ export class ChartDataRendererComponent extends BaseDataRendererComponent<ChartC
   }
 
   public OnCategoryPointClick(event: ChartPointEvent): void {
-    this.emitCategoryDrilldown(event.Category, Math.max(0, this.Model.Categories.indexOf(String(event.Category))));
+    this.emitCategoryDrilldown(event.Category, event.CategoryIndex);
   }
 
   public OnComboPointClick(event: ComboChartPointEvent): void {
-    this.emitCategoryDrilldown(event.Category, Math.max(0, this.Model.Categories.indexOf(String(event.Category))));
+    this.emitCategoryDrilldown(event.Category, event.CategoryIndex);
   }
 
   public OnSliceClick(event: ChartSliceEvent): void {
-    this.emitCategoryDrilldown(event.Label, event.SliceIndex ?? 0);
+    this.emitCategoryDrilldown(event.Label, event.SliceIndex);
   }
 
   public OnScatterPointClick(event: ScatterChartPointEvent): void {
@@ -215,8 +241,9 @@ export class ChartDataRendererComponent extends BaseDataRendererComponent<ChartC
   }
 
   private emitCategoryDrilldown(rawCategory: unknown, index: number): void {
-    const field = this.Config.categoryField;
-    if (!field) return;
+    const field = this.Model.CategoryField;
+    // Only a real category can be represented by a single equality predicate.
+    if (!field || this.Model.CategoryIsOverflow[index] !== false) return;
     const scalar = NormalizeDrilldownScalarValue(rawCategory);
     const isBlank = scalar === null || scalar === '(Blank)';
     const enriched = EnrichDrilldownPredicate(

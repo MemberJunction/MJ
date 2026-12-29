@@ -18,13 +18,18 @@ import type {
 /** Projected chart view-model consumed by `ChartDataRendererComponent` across all 9 chart variants. */
 export interface ChartRenderModel {
   Variant: 'bar' | 'line' | 'area' | 'pie' | 'donut' | 'scatter' | 'combo';
+  /** Actual grouping field, including a smart default absent from the saved config. */
+  CategoryField: string | null;
   Categories: string[];
+  /** A synthetic bucket can share its display label with a real field value. */
+  CategoryIsOverflow: boolean[];
   BarSeries: ChartSeries[];
   LineSeries: ChartSeries[];
   DonutSlices: DonutSlice[];
   ScatterPoints: ScatterChartPoint[];
   Trendline: ScatterChartTrendline | null;
   Formatter: ChartValueFormatter;
+  SecondaryFormatter?: ChartValueFormatter;
   InnerRadiusRatio: number;
   CenterLabel: string;
   CenterValue: string;
@@ -34,19 +39,7 @@ export interface ChartRenderModel {
 
 /** Builds a value formatter matching `ChartViewConfigSpec.valueFormat`. */
 export function BuildChartValueFormatter(format?: PivotNumberFormat): ChartValueFormatter {
-  switch (format) {
-    case 'currency':
-      return (v) =>
-        new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(v);
-    case 'percent':
-      return (v) => `${(v * 100).toFixed(1)}%`;
-    case 'integer':
-      return (v) => Math.round(v).toLocaleString();
-    case 'compact':
-      return (v) => new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(v);
-    default:
-      return (v) => v.toLocaleString();
-  }
+  return ChartSeriesEngine.BuildChartValueFormatter(format);
 }
 
 /**
@@ -63,7 +56,10 @@ export function BuildChartRenderModel(
   const chartType = cfg.chartType ?? 'bar';
   const smart = BuildSmartDisplayConfigForModality('Chart', schema, rows, cfg as Record<string, unknown>, deniedFields) as ChartViewConfigSpec;
   const categoryField = smart.categoryField ?? pickDefaultCategoryField(schema, deniedFields);
-  const formatter = BuildChartValueFormatter(cfg.valueFormat);
+  // Preserve the source metadata before L1A maps the projected measures to Value / SecondaryValue.
+  const formatter = ChartSeriesEngine.BuildChartValueFormatter(
+    cfg.valueFormat, cfg.op === 'count' ? undefined : cfg.valueField, schema,
+  );
 
   if (!categoryField) {
     return emptyChartModel(chartType, formatter);
@@ -83,6 +79,7 @@ export function BuildChartRenderModel(
       DateBucket: cfg.dateBucket,
       SortBy: cfg.sortBy,
       MaxCategories: cfg.maxCategories ?? cfg.topN ?? undefined,
+      GroupOther: cfg.groupOther,
       GroupOverflowLabel: cfg.groupOverflowLabel,
       HiddenSeries: cfg.hiddenSeries,
       ComputeTrendline: Boolean(cfg.showTrendline),
@@ -138,13 +135,20 @@ export function BuildChartRenderModel(
 
   return {
     Variant: chartType,
+    CategoryField: categoryField,
     Categories: projection.Categories,
+    CategoryIsOverflow: projection.CategoryIsOverflow,
     BarSeries: barSeries,
     LineSeries: lineSeries,
     DonutSlices: donutSlices,
     ScatterPoints: scatterPoints,
     Trendline: trendline,
     Formatter: formatter,
+    SecondaryFormatter: chartType === 'combo'
+      ? ChartSeriesEngine.BuildChartValueFormatter(
+          cfg.secondaryValueFormat, cfg.secondaryOp === 'count' ? undefined : cfg.secondaryValueField, schema,
+        )
+      : undefined,
     InnerRadiusRatio: chartType === 'pie' ? 0 : 0.65,
     CenterLabel: chartType === 'donut' ? 'Total' : '',
     CenterValue: chartType === 'donut' ? formatter(projection.GrandTotal) : '',
@@ -156,7 +160,9 @@ export function BuildChartRenderModel(
 function emptyChartModel(variant: ChartRenderModel['Variant'], formatter: ChartValueFormatter): ChartRenderModel {
   return {
     Variant: variant,
+    CategoryField: null,
     Categories: [],
+    CategoryIsOverflow: [],
     BarSeries: [],
     LineSeries: [],
     DonutSlices: [],

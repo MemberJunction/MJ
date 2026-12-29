@@ -4,7 +4,7 @@ import { filter, observeOn, take, takeUntil } from 'rxjs/operators';
 import { BaseResourceComponent, FormatEntityRecordDisplayTitle } from '@memberjunction/ng-shared';
 import { WorkspaceStateManager } from '@memberjunction/ng-base-application';
 import { ResourceData } from '@memberjunction/core-entities';
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, GenerateSingularName } from '@memberjunction/global';
 import { Metadata, CompositeKey, EntityInfo, IMetadataProvider, IsNewEntityRecordUrlId, LogError, RunView } from '@memberjunction/core';
 import { FormModeFromQueryParams, FormModeQueryParams, IsRecordTabOwner, ReconcileFormMode } from './record-form-mode';
 import {
@@ -46,7 +46,9 @@ export class EntityRecordResource extends BaseResourceComponent implements OnIni
         // AppContextSnapshot$ delivery.
         merge(
             this.navigationService.AppContextSnapshot$,
-            this.navigationService.ResourceReattached$.pipe(filter((resource) => resource === this)),
+            ...(this.navigationService.ResourceReattached$
+                ? [this.navigationService.ResourceReattached$.pipe(filter((resource) => resource === this))]
+                : []),
         )
             .pipe(observeOn(asapScheduler), takeUntil(this.destroy$))
             .subscribe(() => this.publishAgentContext());
@@ -290,7 +292,7 @@ export class EntityRecordResource extends BaseResourceComponent implements OnIni
             const name = await md.GetEntityRecordName(data.Configuration.Entity, pk);
             return FormatEntityRecordDisplayTitle(e, data.Configuration.Entity, pk, name);
         } else {
-            return `New ${e.DisplayNameOrName} Record`;
+            return `New ${GenerateSingularName(e.DisplayNameOrName)}`;
         }
     }
 

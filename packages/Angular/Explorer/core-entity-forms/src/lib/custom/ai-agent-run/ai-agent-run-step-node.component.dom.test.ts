@@ -1,8 +1,20 @@
 import { describe, it, expect } from 'vitest';
 import { CommonModule } from '@angular/common';
+import { Directive, EventEmitter, Input, Output } from '@angular/core';
 import { renderComponentFixture, query, queryAll, text, attr, capture } from '@memberjunction/ng-test-utils';
 import { AIAgentRunStepNodeComponent } from './ai-agent-run-step-node.component';
 import type { TimelineItem } from './ai-agent-run-timeline.component';
+
+@Directive({ standalone: true, selector: '[mjRecordLink]' })
+class RecordLinkStubDirective {
+  @Input('mjRecordLink') MjRecordLinkInput: unknown = null;
+  @Input() EntityName: string | null = null;
+  @Input() RecordID: string | null = null;
+  @Input() DisplayName: string | null = null;
+  @Input() Provider: unknown = null;
+  @Input() HandleClick: boolean | 'auto' = 'auto';
+  @Output() Navigate = new EventEmitter<unknown>();
+}
 
 /**
  * DOM coverage for <mj-ai-agent-run-step-node> — one row in the agent-run timeline. It is purely
@@ -28,7 +40,7 @@ const baseItem = (over: Partial<TimelineItem> = {}): TimelineItem => ({
 
 const render = (item: TimelineItem, isSelected = false) =>
   renderComponentFixture(AIAgentRunStepNodeComponent, {
-    imports: [CommonModule],
+    imports: [CommonModule, RecordLinkStubDirective],
     declarations: [AIAgentRunStepNodeComponent],
     inputs: { item, isSelected },
   });
@@ -69,16 +81,23 @@ describe('AIAgentRunStepNodeComponent (DOM)', () => {
     expect(nav).toEqual([{ entityName: 'MJ: AI Prompt Runs', recordId: 'log-42' }]);
   });
 
-  it('renders one skill chip per invocation parsed from item.data.Skills', () => {
+  it('renders one clickable skill chip per invocation and navigates to MJ: AI Skills without selecting the step row', () => {
     const skills = JSON.stringify([
       { SkillID: 'k1', SkillName: 'Research', ActivationType: 'requested' },
       { SkillID: 'k2', SkillName: 'Summarize', ActivationType: 'auto' },
     ]);
     const fixture = render(baseItem({ data: { StepType: 'Prompt', Skills: skills } }));
-    const chips = queryAll(fixture, '.skill-chip');
+    const chips = queryAll(fixture, 'button.skill-chip') as HTMLButtonElement[];
     expect(chips.length).toBe(2);
     expect(chips.map((c) => c.textContent).join(' ')).toContain('Research');
     expect(attr(fixture, '.skill-chip', 'data-activation')).toBe('requested');
+
+    const itemClicks = capture(fixture.componentInstance.ItemClick);
+    const navEvents = capture(fixture.componentInstance.NavigateToEntity);
+    chips[1].click();
+
+    expect(itemClicks.length).toBe(0);
+    expect(navEvents).toEqual([{ entityName: 'MJ: AI Skills', recordId: 'k2' }]);
   });
 });
 

@@ -94,6 +94,11 @@ export class LiveKitScreenShare {
     return this.share?.Capture ?? null;
   }
 
+  /** Whether a share is currently active or waiting on the picker or track publish. */
+  public get IsActiveOrStarting(): boolean {
+    return this.share !== null || this.starting;
+  }
+
   /**
    * Asks the browser's picker, caps the track and publishes it as `participant`'s screen share. Already sharing or
    * starting, it does nothing. Call it from the user's click: the picker needs one, and it is reached with no wait.
@@ -158,6 +163,10 @@ export class LiveKitScreenShare {
       capture.Track.contentHint = hint;
     }
     await CapScreenShareTrack(capture.Track);
+    if (generation !== this.generation) {
+      capture.Stop();
+      return { Status: 'none' };
+    }
     try {
       await participant.publishTrack(capture.Track, { source: Track.Source.ScreenShare });
       if (capture.AudioTrack) {

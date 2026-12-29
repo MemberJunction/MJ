@@ -20,6 +20,7 @@ import {
 } from '@memberjunction/core';
 import {
     ArtifactPermissionEngine,
+    CheckRestrictedRenditionsWideningForCollection,
     MJCollectionArtifactEntity,
     type MJUserViewEntity
 } from '@memberjunction/core-entities';
@@ -654,6 +655,22 @@ export class MJCollectionArtifactEntityServer extends MJCollectionArtifactEntity
                     this.IsSaved ? 'update' : 'create',
                     `Permission denied: linking artifact '${targetArtifactId}' into collection '${this.CollectionID}' would grant permissions exceeding caller's own permissions on the artifact.`
                 );
+            }
+
+            if (!this.IsSaved) {
+                const restrictedGuard = await CheckRestrictedRenditionsWideningForCollection(
+                    provider,
+                    [targetArtifactId],
+                    this.CollectionID,
+                    actor
+                );
+                if (!restrictedGuard.Allowed) {
+                    return this.failResult(
+                        'create',
+                        restrictedGuard.Reason ??
+                            `Permission denied: caller is not entitled to expose restricted rendered output on artifact '${targetArtifactId}' via collection '${this.CollectionID}'.`
+                    );
+                }
             }
         }
 

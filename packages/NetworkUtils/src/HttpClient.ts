@@ -960,6 +960,7 @@ export class HttpClient {
     public async Request<T = unknown>(config: HttpRequestConfig): Promise<HttpResponse<T>> {
         const maxRetries = this._options.MaxRetries ?? 3;
         let attempt = 0;
+        let response: HttpResponse<T>;
 
         for (;;) {
             let merged: HttpRequestConfig = {
@@ -977,11 +978,8 @@ export class HttpClient {
             }
 
             try {
-                const response = await HttpRequest<T>(merged);
-                if (this._options.OnResponse) {
-                    await this._options.OnResponse(response as HttpResponse<unknown>);
-                }
-                return response;
+                response = await HttpRequest<T>(merged);
+                break;
             } catch (error) {
                 if (!IsHttpError(error) || !this._options.OnRetry || attempt >= maxRetries) {
                     throw error;
@@ -993,6 +991,11 @@ export class HttpClient {
                 }
             }
         }
+
+        if (this._options.OnResponse) {
+            await this._options.OnResponse(response as HttpResponse<unknown>);
+        }
+        return response;
     }
 
     /**

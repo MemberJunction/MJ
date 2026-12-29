@@ -22,6 +22,7 @@ import {
 import { GenerateRequestedAssets } from '../generation/generate-assets.js';
 import { FindBrandKitForSpec } from '../generation/generation-policy.js';
 import { RunNarrationPipeline } from '../narration/narration-pipeline.js';
+import { StoredFileNarrationStemCache } from '../narration/narration-stem-cache.js';
 import type {
     FilmDurationBounds,
     NarrationIssue,
@@ -31,7 +32,6 @@ import { ResolveVideoStudioSettings } from '../settings.js';
 import {
     GetEphemeralFileMetadata,
     IsEphemeralFileID,
-    StoreEphemeralFile,
 } from '../storage.js';
 
 const NEVER_INVENT_ESCALATION_NOTE =
@@ -383,11 +383,19 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
             await this.finalizeStepEntity(step, success, errorMessage, outputData);
         };
 
+        let preservedPaidAssets: VideoGenerationSpec['Assets'] | null = null;
         const failRun = (message: string): { finalStep: BaseAgentNextStep<P>; stepCount: number } => ({
             finalStep: {
                 step: 'Failed',
                 terminate: true,
-                newPayload: params.payload as P,
+                // Preserve paid Assets generated in Step 2 if a later step (e.g. Narration) fails (R4-M3),
+                // while leaving incoming payload untouched when no paid assets were generated.
+                newPayload: preservedPaidAssets
+                    ? ({
+                          ...structuredClone(params.payload as Partial<VideoGenerationSpec>),
+                          Assets: structuredClone(preservedPaidAssets),
+                      } as P)
+                    : (params.payload as P),
                 previousPayload: params.payload as P,
                 message,
             },
@@ -405,13 +413,29 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                     BindingKeys: bindings.map((b) => b.Key),
                 });
 
+                // R11-M8: If a prior pass offloaded an oversized mixed Inline/View DataSnapshot to
+                // MJ Storage (`DataSnapshot.FileID` without `DataSnapshot.Inline`), hydrate the stored
+                // snapshot values before recapturing so Inline bindings remain available on retry.
+                let callerInlineValues: Record<string, unknown> | undefined = workingSpec.DataSnapshot?.Inline;
+                if (
+                    callerInlineValues === undefined &&
+                    workingSpec.DataSnapshot?.FileID &&
+                    bindings.some((b) => b.Source?.Kind === 'Inline')
+                ) {
+                    callerInlineValues = await LoadDataSnapshotValues(workingSpec.DataSnapshot, {
+                        ContextUser: contextUser,
+                        Provider: this.ProviderToUse,
+                    });
+                }
+
                 const snapshotResult = await CaptureDataSnapshot(
                     bindings,
-                    workingSpec.DataSnapshot?.Inline,
+                    callerInlineValues,
                     {
                         ContextUser: contextUser,
                         Provider: this.ProviderToUse,
                         StorageAccountID: storageAccountId,
+                        AgentRunID: this.AgentRun?.ID || undefined,
                     },
                 );
 
@@ -474,9 +498,44 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                 });
 
                 workingSpec.Assets = genResult.Spec.Assets;
+                if (
+                    genResult.TotalCost > 0 ||
+                    genResult.RequestSummaries.some((s) => s.Status === 'Generated')
+                ) {
+                    preservedPaidAssets = workingSpec.Assets;
+                }
                 const updatedRequests = Array.isArray(workingSpec.Assets?.Generate)
                     ? workingSpec.Assets.Generate
                     : [];
+                const storageFailure = genResult.Issues.find(
+                    (issue) => issue.Code === 'StorageFailed',
+                );
+                if (storageFailure) {
+                    const message = `Generate Assets storage failed: ${storageFailure.Message}`;
+                    await finishStep(
+                        currentStep,
+                        false,
+                        {
+                            Requests: genResult.RequestSummaries,
+                            Issues: genResult.Issues,
+                            TotalCost: genResult.TotalCost,
+                        },
+                        message,
+                    );
+                    currentStep = null;
+                    // Return workingSpec on failure so already-generated paid assets are preserved (M4).
+                    const preservedSpec: P = workingSpec as P;
+                    return {
+                        finalStep: {
+                            step: 'Failed',
+                            terminate: true,
+                            newPayload: preservedSpec,
+                            previousPayload: params.payload as P,
+                            message,
+                        },
+                        stepCount,
+                    };
+                }
                 const allGenerated = updatedRequests.every((r) => r && r.Status === 'Generated');
 
                 await finishStep(currentStep, true, {
@@ -502,7 +561,7 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                         finalStep: {
                             step: 'Success',
                             terminate: true,
-                            newPayload: workingSpec as unknown as P,
+                            newPayload: workingSpec as P,
                             previousPayload: params.payload as P,
                             message: blockedMessage,
                         },
@@ -554,6 +613,12 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
 
             const filmBounds = await this.resolveFilmBounds(workingSpec, contextUser);
             const pronunciationNotes = await this.resolvePronunciationNotes(workingSpec, contextUser);
+            const stemCache = new StoredFileNarrationStemCache({
+                ContextUser: contextUser,
+                Provider: this.ProviderToUse,
+                StorageAccountID: storageAccountId,
+                AgentRunID: this.AgentRun?.ID || undefined,
+            });
             const narrationResult = await RunNarrationPipeline(workingSpec, {
                 ...(pronunciationNotes ? { PronunciationNotes: pronunciationNotes } : {}),
                 ContextUser: contextUser,
@@ -566,40 +631,48 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                 CancellationToken: params.cancellationToken,
                 APIKeys: params.apiKeys,
                 CredentialScope: params.CredentialScope,
+                StemCache: stemCache,
+                RequireDurableStorage: true,
             });
 
+            // R10-M8: Never promote unstored narration clips into ephemeral `inline:` IDs because
+            // Gate G6 requires durable MJ: Files UUIDs for narration clips and sidecar captions.
             const narrationLines = Array.isArray(narrationResult.Spec.Audio?.Narration?.Script)
                 ? narrationResult.Spec.Audio.Narration.Script
                 : [];
-            for (const line of narrationLines) {
-                if (!line.AudioFileID?.trim()) {
-                    const clip = narrationResult.Clips.find((c) => c.LineKey === line.Key);
-                    if (clip && clip.Data && clip.Data.byteLength > 0) {
-                        const ephemeralId = StoreEphemeralFile(
-                            Buffer.from(clip.Data),
-                            clip.MimeType || 'audio/mpeg',
-                            `narration-${line.Key}.mp3`,
-                        );
-                        line.AudioFileID = ephemeralId;
-                        clip.FileID = ephemeralId;
-                    }
-                }
-            }
-
-            const hasUnresolvedClip = narrationLines.some((line) => !line.AudioFileID?.trim());
+            const hasUnresolvedClip = narrationLines.some(
+                (line) => !line.AudioFileID?.trim() || IsEphemeralFileID(line.AudioFileID),
+            );
+            const requiresDurableSidecarCaptions =
+                narrationLines.length > 0 && narrationResult.Spec.Audio?.Captions === 'Sidecar';
+            const missingDurableSidecarCaptions =
+                requiresDurableSidecarCaptions &&
+                (!narrationResult.CaptionsFileID?.trim() ||
+                    IsEphemeralFileID(narrationResult.CaptionsFileID));
             const hasNarrationFailure =
                 narrationResult.Issues.some((issue) => issue.Severity === 'Error') ||
                 (hasUnresolvedClip &&
-                    narrationResult.Issues.some((issue) => issue.Code === 'ClipNotStored'));
+                    narrationResult.Issues.some(
+                        (issue) => issue.Code === 'ClipNotStored' || issue.Code === 'StorageUnavailable',
+                    )) ||
+                missingDurableSidecarCaptions;
             if (hasNarrationFailure) {
-                const message = formatPreProductionFailureMessage(
-                    'Narration',
-                    narrationResult.Issues,
-                );
+                const failureIssues = [...narrationResult.Issues];
+                if (
+                    missingDurableSidecarCaptions &&
+                    !failureIssues.some((i) => i.Code === 'CaptionsStoreFailed' || i.Code === 'StorageUnavailable')
+                ) {
+                    failureIssues.push({
+                        Code: 'CaptionsNotStored',
+                        Severity: 'Error',
+                        Message: 'Sidecar captions could not be durably stored in MJ Storage.',
+                    });
+                }
+                const message = formatPreProductionFailureMessage('Narration', failureIssues);
                 await finishStep(
                     currentStep,
                     false,
-                    { Issues: narrationResult.Issues },
+                    { Issues: failureIssues },
                     message,
                 );
                 currentStep = null;
@@ -612,15 +685,10 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                 workingSpec.Film.DurationSeconds = narrationResult.Spec.Film.DurationSeconds;
             }
             const effectiveCaptionsFileId =
-                narrationResult.CaptionsFileID ??
-                (narrationResult.CaptionsVtt?.trim() && workingSpec.Audio.Captions !== 'None'
-                    ? StoreEphemeralFile(
-                          Buffer.from(narrationResult.CaptionsVtt, 'utf8'),
-                          'text/vtt',
-                          'captions.vtt',
-                      )
-                    : undefined);
-            if (effectiveCaptionsFileId) {
+                narrationResult.CaptionsFileID && !IsEphemeralFileID(narrationResult.CaptionsFileID)
+                    ? narrationResult.CaptionsFileID
+                    : undefined;
+            if (effectiveCaptionsFileId && workingSpec.Audio.Captions !== 'None') {
                 const existingRenderMeta = workingSpec.Output?.RenderMetadata ?? {
                     Renderer: 'HyperFrames' as const,
                     RendererVersion: workingSpec.Render?.RendererVersion ?? '',
@@ -635,6 +703,9 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                     RenderMetadata: existingRenderMeta,
                     CaptionsFileID: effectiveCaptionsFileId,
                 };
+            } else if (workingSpec.Output && 'CaptionsFileID' in workingSpec.Output) {
+                // Clear obsolete captions reference when narration produced no captions or Captions is 'None' (M9).
+                delete workingSpec.Output.CaptionsFileID;
             }
 
             await finishStep(currentStep, true, {

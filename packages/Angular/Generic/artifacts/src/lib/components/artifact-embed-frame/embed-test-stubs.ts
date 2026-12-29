@@ -2,7 +2,8 @@ import { Component, EventEmitter, Input, Output } from '@angular/core';
 import type { CompositeKey, IMetadataProvider } from '@memberjunction/core';
 import type { FrozenBlockSnapshot, MJArtifactVersionEntity, MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import type { BuiltInViewTypeName, EmbedContractSpec, EmbedDisplayMode } from '@memberjunction/viewing-core';
-import type { EmbedOpenInTabEvent } from './artifact-embed-frame.component';
+import type { EmbedChrome, PreparedMediaPlayback } from '@memberjunction/artifacts-core';
+import type { EmbedOpenInTabEvent, EmbedViewerCompletion } from './artifact-embed-frame.component';
 import type {
   UniversalEmbedCatalogItem,
   UniversalEmbedPickerTab,
@@ -22,6 +23,9 @@ import type { NavigationRequest } from '../base-artifact-viewer.component';
   ></div>`,
 })
 export class StubArtifactEmbedFrameComponent {
+  @Input() RefreshTrigger = 0;
+  @Output() ViewerCompleted = new EventEmitter<EmbedViewerCompletion>();
+  @Output() LiveDataCompleted = this.ViewerCompleted;
   @Input() Provider: IMetadataProvider | null = null;
   @Input() Spec: EmbedContractSpec | null = null;
   @Input() EntityName: string | null = null;
@@ -33,8 +37,14 @@ export class StubArtifactEmbedFrameComponent {
   @Input() FrozenSnapshot: FrozenBlockSnapshot | null = null;
   @Input() SnapshotVerified: boolean | null = null;
   @Input() PresentationMode = false;
+  @Input() EmbedChrome: EmbedChrome | null = null;
+  @Input() DefaultEmbedChrome: EmbedChrome = 'full';
+  @Input() PreparedMedia: PreparedMediaPlayback | null = null;
+  @Output() EmbedChromeChanged = new EventEmitter<EmbedChrome>();
+  @Input() public IsSlideSlot = false;
   @Input() Editable = false;
   @Input() ShowHeader = true;
+  @Input() ShowSnapshotBar = true;
   @Input() Compact = false;
   @Input() AncestorArtifactIDs: ReadonlySet<string> | null = null;
   @Input() QueryParameters: Record<string, string | number | boolean | null> | null = null;

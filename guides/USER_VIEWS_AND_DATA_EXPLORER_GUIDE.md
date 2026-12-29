@@ -16,7 +16,7 @@
 |---|---|
 | **End Users & Operators** | Switch any dataset across **13+ visual modalities** in one click, ask plain-English questions via **"Just Ask"**, expand any row in place to inspect **3-tier related orders, charts, queries, and Form Contributions**, and edit inline with spreadsheet speed. |
 | **Admins & App Builders** | Configure rich **Pivot conditional formatting** (data bars, color scales, medal icons), **Choropleth & Heatmap Maps**, and **declarative Master-Detail** (1:N, Multi-FK, M:N, Polymorphic, Saved Views, Queries, and BizApps Form Panels) with **zero code and zero migrations**. |
-| **Developers & AI Agents** | Consume pure MJ-free **L0/L1** engines (`@memberjunction/display-core`, `@memberjunction/display-react`), MJ-aware **L2/L3** runtimes (`@memberjunction/viewing-core`, `@memberjunction/ng-data-viewer`), zero-CodeGen **React & Svelte Forms**, full **WCAG 2.1 AA** accessibility, and DEV-only **`L0 → L5` Layer X-Ray (`Ctrl+Shift+L`)**. |
+| **Developers & AI Agents** | Consume pure MJ-free **L0/L1** engines (`@memberjunction/display-core`, `@memberjunction/display-react`), MJ-aware **L2/L3** runtimes (`@memberjunction/viewing-core`, `@memberjunction/ng-data-viewer`), zero-CodeGen **React & Svelte Forms**, accessibility built to a **WCAG 2.1 AA** target (see [§8](#8-wcag-21-aa-accessibility--canonical-keyboard-map) for what is and is not verified), and DEV-only **`L0 → L5` Layer X-Ray (`Ctrl+Shift+L`)**. |
 
 ---
 
@@ -33,8 +33,8 @@ flowchart TB
     end
 
     subgraph L0L1["L0 / L1 — Pure MJ-Free Display & Primitives"]
-        PC["@memberjunction/ui-primitives-core (L0)\nMJEventArgs · MJCancellableEventArgs · LiveAnnouncer · Tokens"]
-        DC["@memberjunction/display-core (L0 + ./dom L1)\n13+ Projection Engines · 14 Vanilla DOM Controllers · WCAG 2.1 AA · Layer X-Ray"]
+        PC["@memberjunction/ui-primitives-core (L0)\nMJEventArgs · MJCancellableEventArgs · AnnounceLive · Tokens"]
+        DC["@memberjunction/display-core (L0 + ./dom L1)\n13+ Projection Engines · 14 Vanilla DOM Controllers · A11y Helpers · Layer X-Ray"]
         DR["@memberjunction/display-react (L1R)\n15 Pure React Containment Widgets over display-core/dom"]
         FC["@memberjunction/forms-core (L0)\nIFormLayoutSchema · Form Events · Declarative Contributions"]
     end
@@ -124,7 +124,7 @@ Any Grid — on a **User View** *or* a **Stored Query** — can expand rows inli
 
 ### Pixel-Aligned Tree-Branch Rail & Snug Auto-Height Nesting
 
-The L1 `MJDataGridController` (`@memberjunction/display-core/dom`) renders a **`0px`-aligned collapsible tree-branch gutter rail** directly under the parent row's expand chevron (`▼`) with a clean resting dot (no noisy `L1`/`L2` text pills), click-anywhere-on-rail collapse, and dressed-up entity/contribution/query tab icons. Every nested detail panel observes its unconstrained inner height so sibling rows stay visible immediately underneath:
+The L1 `MJGridController` (`@memberjunction/display-core/dom`) renders a **`0px`-aligned collapsible tree-branch gutter rail** directly under the parent row's expand chevron (`▼`) with a clean resting dot (no noisy `L1`/`L2` text pills), click-anywhere-on-rail collapse, and dressed-up entity/contribution/query tab icons. Every nested detail panel observes its unconstrained inner height so sibling rows stay visible immediately underneath:
 
 ![People 360 — Tabbed Master-Detail with 0px-aligned dot tree-branch rail, 7 dressed-up tab icons, live Membership Status Query tab, and 6 sibling people right underneath](assets/viewing-and-queries/master-detail-people360-query-tab.png)
 
@@ -231,20 +231,22 @@ Every display modality shares **one L0 projection engine** and **one L1 vanilla 
 
 | # | Modality | L0 Projection Engine | L1 Vanilla Controller | Highlights & Availability Gate |
 |---|---|---|---|---|
-| 1 | **Grid** | `GridConditionalFormatEngine`, `MasterDetailEngine` | `MJDataGridController` | Always available; clean headers (per-col filters OFF by default), FLS inline/bulk editing, sticky totals, **0px-aligned Master-Detail** (Form Contributions, Saved Views, Queries, 3-tier & recursive nesting) |
+| 1 | **Grid** | `GridFormattingEngine`, `master-detail.engine` | `MJGridController` | Always available; clean headers (per-col filters OFF by default), FLS inline/bulk editing, sticky totals, **0px-aligned Master-Detail** (Form Contributions, Saved Views, Queries, 3-tier & recursive nesting) |
 | 2 | **Cards** | `CardTemplateEngine` | `MJCardGalleryController` | Always available; Magazine / Masonry / Compact layouts, cover/metric/badge field roles, grouping, batch bar |
 | 3 | **Kanban** | `KanbanGroupingEngine`, `KanbanBoardStateMachine` | `MJKanbanController` | Shared with `bizapps-tasks`; horizontal swimlanes, WIP bands, numeric column KPIs, collapsed rails, inline `+ Add`, optimistic FLS drag-and-drop |
-| 4 | **Chart** | `ChartSeriesEngine`, `DrilldownTabsEngine` | `MJChartController` | 9 chart types (Bar, Stacked, H-Bar, Line, Area, Donut, Pie, **Dual-Axis Combo**, **Scatter w/ OLS trendline**), date bucketing, Top-N + `"Other"`, **full-height layout + color-matched multi-tab drill-down below** |
-| 5 | **Pivot** | `PivotAggregatorEngine`, **`PivotConditionalFormatEngine`** | `MJPivotController` | Collapsible Field Wells, multi-level subtotals, `% of Row/Col/Grand Total`, **L0–L5 Declarative Conditional Formatting** (color scales, per-column data bars, value ranges, medal/status icon sets), `.xlsx`/`.csv` matrix export |
+| 4 | **Chart** | `ChartSeriesEngine`, `drilldown-tabs.engine` | `MJChartController` | 9 chart types (Bar, Stacked, H-Bar, Line, Area, Donut, Pie, **Dual-Axis Combo**, **Scatter w/ OLS trendline**), date bucketing, Top-N + `"Other"`, **full-height layout + color-matched multi-tab drill-down below** |
+| 5 | **Pivot** | `PivotAggregatorEngine`, **`pivot-conditional-format.engine`** | `MJPivotController` | Collapsible Field Wells, multi-level subtotals, `% of Row/Col/Grand Total`, **L0–L5 Declarative Conditional Formatting** (color scales, per-column data bars, value ranges, medal/status icon sets), `.xlsx`/`.csv` matrix export |
 | 6 | **Timeline** | `TimelineProjectionEngine` | `MJTimelineController` | Date field present; **Centered Alternating Split Timeline** default (with connector ticks) + compact vertical feed, honoring `titleField` / `subtitleField` / `descriptionField` |
-| 7 | **Gantt** | `GanttCalendarEngine`, `GanttCpmEngine`, `GanttWbsEngine` | `MJGanttController` | **100% Pure MJ Gantt** (zero third-party `dhtmlx-gantt`!): deterministic Critical Path Method (CPM), WBS rollups, dependency links, drag-to-reschedule/resize, fit-all ticks |
+| 7 | **Gantt** | `gantt-calendar.engine`, `GanttCpmEngine`, `GanttWbsEngine` | `MJGanttController` | **100% Pure MJ Gantt** (zero third-party `dhtmlx-gantt`!): deterministic Critical Path Method (CPM), WBS rollups, dependency links, drag-to-reschedule/resize, fit-all ticks |
 | 8 | **Calendar** | `CalendarPlacementEngine` | `MJCalendarController` | Date field present; Month / Week / Day / **Agenda**, continuous multi-day spanning bars, anchored `+N more` popover, mini-month sidebar, drag-to-reschedule |
 | 9 | **Map** | `SpatialFilterEngine` + **`@memberjunction/geo-maps`** | `MJMapController` | Geo/country/state/coordinate fields; **Real GeoJSON Regions Choropleth**, **Canvas Heatmap**, **Points & Zoom-Aware Clusters**, spatial lasso drill-down |
 | 10 | **Cluster** | `ClusterGeometryEngine` | `MJClusterScatterController` | Vectorized `MJ: Entity Documents`; K-Means/DBSCAN semantic scatter, 2D convex hulls, LLM cluster labels, Save Cluster as MJ List |
 | 11 | **Tag Cloud** | `TagCloudEngine` | `MJWordCloudController` | Weights `MJ: Tagged Items` or any categorical/delimited column by `count`/`sum`/`avg` with click-to-drill-down tabs |
 | 12 | **Graph** | `GraphLayoutEngine` | `MJGraphController` | Interactive force/radial node-link relationship exploration with zoom/pan, node focus, and edge filtering |
 | 13 | **Hierarchy** | `HierarchyLayoutEngine` | `MJHierarchyController` | Self-referencing org-charts & WBS tree layouts with orthogonal connectors, zoom, and collapse/expand |
-| + | **TreeView** | `MasterDetailEngine` | `MJTreeController` | Accessible keyboard-navigable hierarchical tree primitive (`@memberjunction/ng-trees` / `<TreeView />`) |
+| + | **TreeView** | `HierarchyLayoutEngine` | `MJTreeController` | Accessible keyboard-navigable hierarchical tree primitive (`@memberjunction/ng-trees` / `<TreeView />`) |
+
+> **Reading the engine column:** PascalCase names (`ChartSeriesEngine`) are exported classes. Lowercase dotted names (`master-detail.engine`, `drilldown-tabs.engine`, `pivot-conditional-format.engine`, `gantt-calendar.engine`) are modules under `packages/UI/display-core/src/engines/` that export plain functions and constants, so there is no class of that name to import.
 
 ### Visual Showcase Across More Cheese Modalities
 
@@ -296,7 +298,7 @@ Clicking any bar, pie slice, or pivot cell opens a **color-matched drill-down ta
 
 Saved `MJ: User Views` (across **all 13+ modalities**), Saved Queries, `ComponentSpec`s, Spreadsheets, Docs, Slides, and Whiteboards share one universal embedding contract (`EmbedContractSpec` in `@memberjunction/viewing-core`) and one L2 frame component (`<mj-artifact-embed-frame>` in `@memberjunction/ng-artifacts`):
 
-- **Live Rendering**: Mounts `<mj-entity-viewer [CompactEmbedMode]="true">` directly with the view's `ViewTypeID` and `DisplayState` (plus optional per-embed `ViewTypeOverride`).
+- **Live Rendering**: Mounts `<mj-entity-viewer>` directly with a compact `Config` (`CompactEntityViewerConfig` on `ArtifactEmbedFrameComponent`) plus the view's `ViewTypeID` and `DisplayState` (plus optional per-embed `ViewTypeOverride`).
 - **HMAC-Verified Frozen Snapshots**: Clicking **Freeze Snapshot** (or entering Slides Presentation Mode) captures both the HMAC-signed data snapshot and frozen visual configuration.
 
 ![ICF Brand Kit Slide Deck with Live Embedded Stacked-Bar Chart View — Full interactive visualization inside MJ Slides](assets/viewing-and-queries/icf-brand-kit-slide-deck-live-embed.png)
@@ -327,11 +329,25 @@ User Views and Stored Queries now connect seamlessly in **every direction** — 
 
 ## 8. WCAG 2.1 AA Accessibility & Canonical Keyboard Map
 
-Every one of the **14 L1 vanilla DOM display controllers** in `@memberjunction/display-core/dom` ships with built-in **WCAG 2.1 AA** compliance verified by automated `axe-core` audits:
+The **14 L1 vanilla DOM display controllers** in `@memberjunction/display-core/dom` are built to a **WCAG 2.1 AA** target. Automated checks cover part of that target and the rest needs manual verification, so read this section as a description of what is built and what is tested. It is not a conformance statement.
 
-- **Shared Singleton `LiveAnnouncer`** (`@memberjunction/ui-primitives-core`): Announces sort changes, filter counts, row expansions, Kanban card moves, Gantt reschedules, and drill-down activations cleanly to screen readers (`aria-live="polite"` / `"assertive"`).
-- **Canonical `KeyboardMap`** (`@memberjunction/display-core`): Uniform keyboard navigation across Grid, Kanban, Cards, Calendar, Gantt, Timeline, Pivot, Tree, Graph, and Hierarchy (Arrow keys, `Enter`/`Space` activate/expand, `Escape` dismiss, `Home`/`End`, `Shift+Arrow` range selection).
-- **Roving Tabindex & High-Contrast Focus Rings**: Shared `mj-a11y.css` guarantees ≥4.5:1 text contrast, visible focus indicators in both Light and Dark themes, and accessible hidden data tables (`sr-table`) backing canvas/SVG charts, maps, clusters, and graphs.
+### What is built
+
+- **Shared live announcer** (`AnnounceLive` / `EnsureLiveAnnouncerRegion` in `@memberjunction/ui-primitives-core`, reached from widgets through `AnnounceViaSharedRegion` in `display-core/dom`): controllers announce state changes such as sorts, row expansion, Kanban card moves, and Gantt reschedules through two document-level regions, one `polite` (`role="status"`) and one `assertive` (`role="alert"`), instead of one region per widget. They are two separate nodes on purpose: switching `aria-live` on a single node at runtime is not announced reliably across screen readers.
+- **Canonical keyboard map** (`WIDGET_KEYBOARD_MAP` in `@memberjunction/display-core`): one `WidgetKeyboardSpec` per widget (Grid, Cards, Kanban, Chart, Pivot, Timeline, Gantt, Calendar, Map, Cluster, Tag Cloud, Graph, Hierarchy, Tree) declaring its ARIA roles and key bindings. Bindings are defined per widget, not as one uniform set, so read the map (or render it with `FormatWidgetKeyboardMarkdown()`) for the exact keys a widget supports.
+- **Roving tabindex and focus helpers** (`SetRovingTabIndex`, `MoveRovingFocus`, `FocusElementWithClearance` in `dom/dom-a11y.ts`), with `:focus-visible` rings defined per widget in `packages/UI/display-core/styles/widgets/*.css`.
+- **Accessible data tables** (`BuildAccessibleDataTable` in `dom/dom-a11y.ts`): a screen-reader table that backs visual-only canvas/SVG output. The Map, Cluster, Hierarchy, and Gantt controllers call it directly. Chart, Graph, and Tag Cloud get theirs through `BaseDisplayController.RenderVisualA11yHost()`, which wraps the same helper (Cluster uses both paths).
+
+### What is verified automatically
+
+- **`src/dom/__tests__/a11y-all-widgets.test.ts`** runs `axe-core` in jsdom against all 14 controllers as part of the package's `vitest` suite (`pnpm test` in `packages/UI/display-core`). The Grid is mounted with `UseSemanticTable: true`, so this run checks the semantic-table rendering, not the default AG Grid path.
+- **`tests/playwright/display-a11y.spec.ts`** runs `@axe-core/playwright` in a real browser, in both Light and Dark themes, against 13 of the 14 controllers: Map has a mount case in the spec but is missing from its widget list, and the Grid is again mounted with `UseSemanticTable: true`. The same spec has narrower checks for a subset of widgets: 320px reflow (7 widgets), WCAG 1.4.12 text spacing (5), `prefers-reduced-motion` (Graph), and `forced-colors` (Cards). It runs through `pnpm run test:e2e` in `packages/UI/display-core` and is not part of PR CI today.
+
+### What is not verified automatically
+
+- **Color contrast.** Both axe runs disable the `color-contrast` rule, so text contrast (WCAG 1.4.3) and non-text contrast (1.4.11) have to be checked by hand in each theme.
+- **Page-level rules in jsdom.** The jsdom run also disables `region`, `landmark-one-main`, `page-has-heading-one`, and `bypass`, because a widget mounted alone has no page around it. The host application owns those.
+- **Everything automated rules cannot see.** axe detects only a subset of WCAG 2.1 AA failures. Screen reader output, focus order, reflow, and zoom inside a real host page, and whether an announcement is actually useful all need manual testing with assistive technology.
 
 ---
 

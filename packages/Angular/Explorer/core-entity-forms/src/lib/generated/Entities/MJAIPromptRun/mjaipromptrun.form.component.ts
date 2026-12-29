@@ -40,7 +40,8 @@ export class MJAIPromptRunFormComponent extends BaseFormComponent {
             { sectionKey: 'mJGraphExtractionEvaluationItems', sectionName: 'Graph Extraction Evaluation Items', isExpanded: false },
             { sectionKey: 'mJGraphContradictionSweepVerdicts', sectionName: 'Graph Contradiction Sweep Verdicts', isExpanded: false },
             { sectionKey: 'mJSplitTestRunObservations', sectionName: 'Split Test Run Observations', isExpanded: false },
-            { sectionKey: 'mJSplitTestRunScores', sectionName: 'Split Test Run Scores', isExpanded: false }
+            { sectionKey: 'mJSplitTestRunScores', sectionName: 'Split Test Run Scores', isExpanded: false },
+            { sectionKey: 'mJInboxThreads', sectionName: 'Inbox Threads', isExpanded: false }
         ]);
     }
 }

@@ -1,6 +1,8 @@
-import { LogError, LogStatus, UserInfo } from '@memberjunction/core';
+import { ConfiguredPIIPolicy } from './PIIEgressInterceptor.js';
+import { GetPIIAudit } from './PIIPromptMessages.js';
+import { LogError, LogStatus, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { UUIDsEqual, RegisterClass } from '@memberjunction/global';
-import { ChatResult, ChatMessageRole, ChatMessage } from '@memberjunction/ai';
+import { ChatResult, ChatMessageRole, ChatMessage, ErrorAnalyzer } from '@memberjunction/ai';
 import { MJAIPromptEntityExtended, MJAIPromptRunEntityExtended } from '@memberjunction/ai-core-plus';
 import {
   ExecutionTask,
@@ -18,6 +20,7 @@ import {
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptParams, GetPromptRunLogEntityObject, ResolvePromptRunUserID, type AIPromptExecutionScope } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from './AIPromptRunner';
+import { IsSecondaryProviderRelativeToEngine } from './SecondaryProviderTemplateHelper';
 
 /**
  * Helper class for tracking parallel execution progress
@@ -373,18 +376,21 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
       // Check for cancellation before each group
       if (cancellationToken?.aborted) {
         LogStatus(`Group execution cancelled at group ${group.GroupNumber}`);
-        // Create cancelled results for remaining tasks
-        const cancelledResults = group.Tasks.map((task) => ({
-          task,
-          success: false,
-          cancelled: true,
-          errorMessage: 'Task cancelled',
-          executionTimeMS: 0,
-          startTime: new Date(),
-          endTime: new Date(),
-        }));
-        allResults.push(...cancelledResults);
-        break;
+        // Create cancelled results for remaining tasks in this group
+        for (const task of group.Tasks) {
+          const cancelledResult: ExecutionTaskResult = {
+            task,
+            success: false,
+            cancelled: true,
+            errorMessage: 'Task cancelled',
+            executionTimeMS: 0,
+            startTime: new Date(),
+            endTime: new Date(),
+          };
+          allResults.push(cancelledResult);
+          progressTracker?.TaskCompleted(cancelledResult);
+        }
+        continue;
       }
 
       LogStatus(`Executing group ${group.GroupNumber} with ${group.Tasks.length} tasks`);
@@ -428,6 +434,7 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
     const results: ExecutionTaskResult[] = [];
     const executing: Array<{
       readonly Index: number;
+      readonly Task: ExecutionTask;
       readonly Promise: Promise<{ readonly Index: number; readonly Result: ExecutionTaskResult }>;
     }> = [];
 
@@ -440,10 +447,10 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
       // Check for cancellation
       if (cancellationToken?.aborted) {
         LogStatus(`Task execution cancelled in group ${group.GroupNumber}`);
-        // Cancel remaining tasks
+        // Cancel remaining unstarted tasks
         while (taskIndex < group.Tasks.length) {
           const task = group.Tasks[taskIndex++];
-          results.push({
+          const cancelledResult: ExecutionTaskResult = {
             task,
             success: false,
             cancelled: true,
@@ -451,7 +458,34 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
             executionTimeMS: 0,
             startTime: new Date(),
             endTime: new Date(),
-          });
+          };
+          results.push(cancelledResult);
+          progressTracker?.TaskCompleted(cancelledResult);
+        }
+
+        // Drain all in-flight tasks before returning so promises settle and activeTasks is cleared
+        if (executing.length > 0) {
+          const settled = await Promise.allSettled(executing.map((entry) => entry.Promise));
+          for (let i = 0; i < settled.length; i++) {
+            const outcome = settled[i];
+            if (outcome.status === 'fulfilled') {
+              results.push(outcome.value.Result);
+              progressTracker?.TaskCompleted(outcome.value.Result);
+            } else {
+              const failedResult: ExecutionTaskResult = {
+                task: executing[i].Task,
+                success: false,
+                cancelled: true,
+                errorMessage: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
+                executionTimeMS: 0,
+                startTime: new Date(),
+                endTime: new Date(),
+              };
+              results.push(failedResult);
+              progressTracker?.TaskCompleted(failedResult);
+            }
+          }
+          executing.length = 0;
         }
         break;
       }
@@ -465,7 +499,7 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
           Index: mySlot,
           Result,
         }));
-        executing.push({ Index: mySlot, Promise: promise });
+        executing.push({ Index: mySlot, Task: task, Promise: promise });
       }
 
       // Wait for at least one task to complete
@@ -580,10 +614,18 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
     const streamCbs = task.streamingConfig?.enabled ? task.streamingConfig.callbacks : undefined;
 
     try {
-      const omitRunLog = params.OmitResultAndMessagesInRunLog === true;
+      const omitRunLog = params.OmitResultAndMessagesInRunLog === true || !!ConfiguredPIIPolicy(params, task.prompt);
+      const effectiveProvider = this.resolveEffectiveProvider(params);
       // Create child prompt run log if parent ID is provided
       if (parentPromptRunId) {
-        childPromptRun = await this.createChildPromptRun(task, startTime, parentPromptRunId, executionOrder, omitRunLog);
+        childPromptRun = await this.createChildPromptRun(
+          task,
+          startTime,
+          parentPromptRunId,
+          executionOrder,
+          omitRunLog,
+          effectiveProvider,
+        );
       }
 
       // Delegate the actual model call to the inherited base executeModel — the SINGLE source of truth
@@ -629,7 +671,8 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
 
       // Update child prompt run with results (honoring blind-sample redaction, Finding 802)
       if (childPromptRun) {
-        await this.updateChildPromptRun(childPromptRun, modelResult, endTime, executionTimeMS, params.OmitResultAndMessagesInRunLog === true);
+        await this.updateChildPromptRun(childPromptRun, modelResult, endTime, executionTimeMS, omitRunLog,
+          params.OmitResultAndMessagesInRunLog ? undefined : GetPIIAudit(modelResult));
       }
 
       return {
@@ -651,12 +694,11 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
         streamCbs.OnError(error);
       }
 
-      // Check if this was a cancellation error
-      const isCancelled = error.message.includes('cancelled');
+      const isCancelled = task.cancellationToken?.aborted === true || this.IsCallerCancellation(ErrorAnalyzer.analyzeError(error));
 
       // Update child prompt run with error if it exists (honoring blind-sample redaction, Finding 947)
       if (childPromptRun) {
-        const omitRunLog = params.OmitResultAndMessagesInRunLog === true;
+        const omitRunLog = params.OmitResultAndMessagesInRunLog === true || !!ConfiguredPIIPolicy(params, task.prompt);
         childPromptRun.CompletedAt = endTime;
         childPromptRun.ExecutionTimeMS = executionTimeMS;
         childPromptRun.Success = false;
@@ -777,6 +819,14 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
   ): Promise<ExecutionTaskResult> {
     try {
       const user = contextUser || results[0]?.task?.contextUser;
+      // Astra R13-M3: prefer explicit request-scoped provider over runner-level _provider (never let default this._metadata shadow executionScope.provider).
+      const effectiveProvider = executionScope?.provider ?? this._provider ?? undefined;
+      if (IsSecondaryProviderRelativeToEngine(AIEngine.Instance, effectiveProvider)) {
+        LogError(
+          `ParallelExecutionCoordinator: refusing ResultSelector judge prompt '${selectorPromptId}' on secondary database provider to prevent unisolated global model/vendor dispatch; falling back to first arm result.`,
+        );
+        return results[0];
+      }
 
       // Load the judge prompt from AIEngine
       await AIEngine.Instance.Config(false, user);
@@ -816,7 +866,7 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
         data: judgeData,
         conversationMessages,
         contextUser: user,
-        provider: this.Provider ?? executionScope?.provider,
+        provider: effectiveProvider ?? this.Provider,
         parentPromptRunId,
         RunType: 'ResultSelector',
         ExecutionOrder: results.length,
@@ -1011,6 +1061,10 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
    */
   private buildPerTaskParams(params: AIPromptParams, task: ExecutionTask): AIPromptParams {
     const perTaskParams: AIPromptParams = Object.assign(Object.create(Object.getPrototypeOf(params)), params);
+    const effectiveProvider = this.resolveEffectiveProvider(params);
+    if (effectiveProvider && !perTaskParams.provider) {
+      perTaskParams.provider = effectiveProvider;
+    }
     // A failover inside the task re-renders the prompt for its own tool-calling path through this copy.
     this.ShareNativeRerender(params, perTaskParams);
 
@@ -1041,10 +1095,12 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
     parentPromptRunId: string,
     executionOrder?: number,
     omitResultAndMessagesInRunLog: boolean = false,
+    provider?: IMetadataProvider,
   ): Promise<MJAIPromptRunEntityExtended> {
     try {
       // Written as the system user so the INSERT can read its row back under RLS (MJ#7634).
-      const promptRun = await GetPromptRunLogEntityObject(this.Provider, task.contextUser);
+      // Astra R13-M3: honor explicit per-request provider before falling back to coordinator.Provider.
+      const promptRun = await GetPromptRunLogEntityObject(provider ?? this._provider ?? this.Provider, task.contextUser);
       promptRun.NewRecord();
 
       promptRun.PromptID = task.prompt.ID;
@@ -1117,6 +1173,7 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
     endTime: Date,
     executionTimeMS: number,
     omitResultAndMessagesInRunLog: boolean = false,
+    audit?: ReturnType<typeof GetPIIAudit>,
   ): Promise<void> {
     try {
       promptRun.CompletedAt = endTime;
@@ -1162,6 +1219,10 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
           : `ERROR: ${modelResult.errorMessage}`;
       }
 
+      if (audit) {
+        promptRun.Messages = audit.Messages;
+        promptRun.Result = audit.Result;
+      }
       const saveResult = await promptRun.Save();
       if (!saveResult) {
         LogError(`Failed to update child AIPromptRun with results: ${promptRun.LatestResult?.Message || 'Unknown error'}`);

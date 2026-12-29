@@ -4,9 +4,15 @@ import {
   BaseEntity,
   CompositeKey,
   EntityInfo,
+  type EntitySaveOptions,
   type EntityTransactionScope,
   type IMetadataProvider,
   type IRunViewProvider,
+  type PlatformSQL,
+  type PostCommitTask,
+  type PostCommitToken,
+  ProviderBase,
+  ProviderType,
   type RunViewParams,
   type RunViewResult,
   UserInfo,
@@ -23,7 +29,7 @@ interface MockEntityProxyTarget {
   Set(fieldName: string, value: RowCellValue): void;
   GetAll(): RowRecord;
   Load(idOrKey: string | CompositeKey): Promise<boolean>;
-  Save(): Promise<boolean>;
+  Save(options?: EntitySaveOptions): Promise<boolean>;
   Delete(): Promise<boolean>;
 }
 
@@ -54,6 +60,12 @@ export interface InMemorySplitTestProviderOptions {
   FailDeleteOnEntities?: string[];
   /** When true, omits 'MJ: Users' from metadata (for testing missing-entity fail-loud behavior). */
   OmitUsersEntity?: boolean;
+  /** When true, omits 'MJ: Visitors' from metadata (for testing fail-closed visitor eligibility). */
+  OmitVisitorsEntity?: boolean;
+  /** When true, omits 'MJ: Jurisdictions' from metadata (for testing fail-closed jurisdiction checks). */
+  OmitJurisdictionsEntity?: boolean;
+  /** When true, disables automatic test-fixture seeding of consenting visitor rows on assignment creation. */
+  StrictVisitors?: boolean;
   /**
    * When set (> 0), emulates MJ's entity-level `UserViewMaxRows` cap (default 1000 in SQL/PG)
    * whenever `RunViewParams.IgnoreMaxRows !== true` and `ResultType !== 'count_only'`.
@@ -63,12 +75,18 @@ export interface InMemorySplitTestProviderOptions {
   UserViewMaxRowsByEntity?: Record<string, number>;
 }
 
-export interface InMemorySplitTestProvider extends IMetadataProvider, IRunViewProvider {
+export interface InMemorySplitTestProvider extends Omit<IMetadataProvider, 'CurrentUser'>, Omit<IRunViewProvider, 'Config'> {
+  ProviderType: ProviderType;
+  PlatformKey?: string;
+  CurrentUser: UserInfo;
   Tables: Map<string, RowRecord[]>;
   SupportsEntityTransactions: boolean;
+  readonly TransactionDepth: number;
   RecordedRunViews: RunViewParams[];
   RecordedRunViewBatches: RunViewParams[][];
   BeginEntityTransaction(): Promise<EntityTransactionScope>;
+  CapturePostCommitToken(): PostCommitToken | undefined;
+  RunAfterCommit(task: PostCommitTask, description?: string, token?: PostCommitToken): void;
   GetTableRows(entityName: string): RowRecord[];
   InsertRow(entityName: string, row: RowRecord): RowRecord;
 }
@@ -88,10 +106,12 @@ export const TEST_ENTITY_IDS = {
   Contacts: '10000000-0000-0000-0000-000000000012',
   CommunicationLogs: '10000000-0000-0000-0000-000000000013',
   Users: '10000000-0000-0000-0000-000000000014',
+  Visitors: '10000000-0000-0000-0000-000000000015',
+  Jurisdictions: '10000000-0000-0000-0000-000000000016',
 } as const;
 
 export function CreateTestContextUser(id: string = '99999999-0000-0000-0000-000000000001'): UserInfo {
-  return new UserInfo(null, {
+  return new UserInfo(undefined, {
     ID: id,
     Name: 'Growth Engineer',
     Email: 'growth@meridian.test',
@@ -113,6 +133,9 @@ function makeEntityInfo(
     Name: name,
     DisplayName: name,
     Status: 'Active',
+    AllowCreateAPI: true,
+    AllowUpdateAPI: true,
+    AllowDeleteAPI: true,
     EntityFields: allFields.map((fieldName, idx) => ({
       ID: `${id}-f-${idx}`,
       EntityID: id,
@@ -351,8 +374,15 @@ function createEntityProxy(
   options: InMemorySplitTestProviderOptions,
 ): BaseEntity {
   const state: RowRecord = { ...initialRow };
+  let latestResult: { CompleteMessage: string } = { CompleteMessage: '' };
+
   const recordObj: MockEntityProxyTarget = {
-    LatestResult: { CompleteMessage: '' },
+    get LatestResult(): { CompleteMessage: string } {
+      return latestResult;
+    },
+    set LatestResult(value: { CompleteMessage: string }) {
+      latestResult = value;
+    },
     NewRecord(): void {
       for (const key of Object.keys(state)) {
         delete state[key];
@@ -428,6 +458,31 @@ function createEntityProxy(
       } else {
         rows.push({ ...state });
       }
+      const hasCustomVisitors = (options.CustomEntities ?? []).some(
+        (c) => c.Name.trim().toLowerCase() === 'mj: visitors',
+      );
+      if (
+        !options.OmitVisitorsEntity &&
+        !hasCustomVisitors &&
+        !options.StrictVisitors &&
+        entityName === 'MJ: Split Test Assignments'
+      ) {
+        const vid = state['VisitorID'];
+        if (typeof vid === 'string' && vid.trim().length > 0) {
+          const visitorRows = tables.get('MJ: Visitors') ?? [];
+          tables.set('MJ: Visitors', visitorRows);
+          if (!visitorRows.some((v) => String(v['ID'] ?? '').toLowerCase() === vid.trim().toLowerCase())) {
+            visitorRows.push({
+              ID: vid,
+              IsErased: false,
+              TrackingConsentState: 'Granted',
+              MergedIntoVisitorID: null,
+              JurisdictionID: null,
+              Configuration: null,
+            });
+          }
+        }
+      }
       return true;
     },
     async Delete(): Promise<boolean> {
@@ -457,9 +512,11 @@ function createEntityProxy(
     },
   };
 
-  const proxy = new Proxy(recordObj, {
+  const baseTarget = Object.create(BaseEntity.prototype) as BaseEntity;
+  Object.defineProperties(baseTarget, Object.getOwnPropertyDescriptors(recordObj));
+  const proxy = new Proxy(baseTarget, {
     get(target, prop) {
-      if (typeof prop === 'string' && prop in target) {
+      if (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(target, prop)) {
         return Reflect.get(target, prop);
       }
       if (typeof prop === 'string' && prop.endsWith('Object')) {
@@ -473,7 +530,7 @@ function createEntityProxy(
       return undefined;
     },
     set(target, prop, value: RowCellValue): boolean {
-      if (typeof prop === 'string' && prop in target) {
+      if (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(target, prop)) {
         Reflect.set(target, prop, value);
         return true;
       }
@@ -484,8 +541,7 @@ function createEntityProxy(
     },
   });
 
-  // Returning proxy typed through BaseEntity interface for unit testing without real DB connection
-  return proxy as BaseEntity;
+  return proxy;
 }
 
 /**
@@ -513,6 +569,27 @@ export function CreateInMemorySplitTestProvider(
   if (!options.OmitUsersEntity) {
     entities.push(makeEntityInfo(TEST_ENTITY_IDS.Users, 'MJ: Users', ['ID'], ['Name', 'Email', 'Type']));
   }
+  const hasCustomVisitors = (options.CustomEntities ?? []).some(
+    (c) => c.Name.trim().toLowerCase() === 'mj: visitors',
+  );
+  const hasCustomJurisdictions = (options.CustomEntities ?? []).some(
+    (c) => c.Name.trim().toLowerCase() === 'mj: jurisdictions',
+  );
+  if (!options.OmitVisitorsEntity && !hasCustomVisitors) {
+    entities.push(
+      makeEntityInfo(TEST_ENTITY_IDS.Visitors, 'MJ: Visitors', ['ID'], [
+        'IsErased',
+        'TrackingConsentState',
+        'MergedIntoVisitorID',
+        'JurisdictionID',
+        'Configuration',
+      ]),
+    );
+  }
+  if (!options.OmitJurisdictionsEntity && !hasCustomJurisdictions) {
+    entities.push(makeEntityInfo(TEST_ENTITY_IDS.Jurisdictions, 'MJ: Jurisdictions', ['ID'], ['Code', 'Name']));
+  }
+  const autoSeedVisitors = !options.OmitVisitorsEntity && !hasCustomVisitors && !options.StrictVisitors;
 
   const tables = new Map<string, RowRecord[]>();
   for (const entity of entities) {
@@ -552,6 +629,9 @@ export function CreateInMemorySplitTestProvider(
     }
   };
 
+  const toSqlString = (val: string | PlatformSQL | undefined): string | undefined =>
+    typeof val === 'string' ? val : val?.default;
+
   const runViewSingle = async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
     recordedRunViews.push({ ...params });
     const entityName = params.EntityName ?? '';
@@ -559,7 +639,6 @@ export function CreateInMemorySplitTestProvider(
       return {
         Success: false,
         Results: [] as T[],
-        UserViewObject: null,
         RowCount: 0,
         TotalRowCount: 0,
         ExecutionTime: 1,
@@ -570,14 +649,15 @@ export function CreateInMemorySplitTestProvider(
     let matched = rows.filter((row) =>
       evaluateSqlFilter(
         row,
-        params.ExtraFilter,
+        toSqlString(params.ExtraFilter),
         options.IgnoreMachineEventSqlFilter === true,
         options.CaseInsensitiveSubjectKeyUniqueness === true,
       ),
     );
 
-    if (params.OrderBy) {
-      const [rawField, rawDir] = params.OrderBy.trim().split(/\s+/);
+    const orderByStr = toSqlString(params.OrderBy);
+    if (orderByStr) {
+      const [rawField, rawDir] = orderByStr.trim().split(/\s+/);
       const field = normalizeSqlIdentifier(rawField);
       const desc = rawDir?.toUpperCase() === 'DESC';
       matched = [...matched].sort((a, b) => {
@@ -596,7 +676,6 @@ export function CreateInMemorySplitTestProvider(
       return {
         Success: true,
         Results: [] as T[],
-        UserViewObject: null,
         RowCount: 0,
         TotalRowCount: totalRowCount,
         ExecutionTime: 1,
@@ -628,7 +707,6 @@ export function CreateInMemorySplitTestProvider(
     return {
       Success: true,
       Results: results,
-      UserViewObject: null,
       RowCount: results.length,
       TotalRowCount: totalRowCount,
       ExecutionTime: 1,
@@ -636,14 +714,35 @@ export function CreateInMemorySplitTestProvider(
     };
   };
 
+  const pendingPostCommit: Array<{ Depth: number; Task: PostCommitTask }> = [];
+
   const provider = {
+    ProviderType: ProviderType.Database,
+    PlatformKey: undefined as string | undefined,
     Tables: tables,
     SupportsEntityTransactions: true,
+    get TransactionDepth(): number {
+      return txDepth;
+    },
     RecordedRunViews: recordedRunViews,
     RecordedRunViewBatches: recordedRunViewBatches,
+    CapturePostCommitToken(): PostCommitToken {
+      return {
+        Epoch: txDepth > 0 ? 1 : null,
+        FrameIds: txDepth > 0 ? [txDepth] : [],
+      };
+    },
+    RunAfterCommit(task: PostCommitTask, _description?: string, _token?: PostCommitToken): void {
+      if (txDepth > 0) {
+        pendingPostCommit.push({ Depth: txDepth, Task: task });
+      } else {
+        void Promise.resolve(task());
+      }
+    },
     async BeginEntityTransaction(): Promise<EntityTransactionScope> {
       const isNested = txDepth > 0;
       txDepth += 1;
+      const frameDepth = txDepth;
       const snapshot = cloneTablesSnapshot();
       let settled = false;
       return {
@@ -652,11 +751,23 @@ export function CreateInMemorySplitTestProvider(
           if (settled) return;
           settled = true;
           txDepth = Math.max(0, txDepth - 1);
+          if (txDepth === 0) {
+            const tasks = pendingPostCommit.splice(0, pendingPostCommit.length);
+            for (const item of tasks) {
+              await item.Task();
+            }
+          }
         },
         async Rollback(): Promise<void> {
           if (settled) return;
           settled = true;
           txDepth = Math.max(0, txDepth - 1);
+          // Discard post-commit tasks registered at or inside this rolled-back transaction frame.
+          for (let i = pendingPostCommit.length - 1; i >= 0; i--) {
+            if (pendingPostCommit[i].Depth >= frameDepth) {
+              pendingPostCommit.splice(i, 1);
+            }
+          }
           restoreTablesSnapshot(snapshot);
         },
       };
@@ -685,8 +796,25 @@ export function CreateInMemorySplitTestProvider(
     InsertRow(entityName: string, row: RowRecord): RowRecord {
       const rows = tables.get(entityName) ?? [];
       tables.set(entityName, rows);
-      const withId = { ID: randomUUID(), ...row };
+      const withId: RowRecord = { ID: randomUUID(), ...row };
       rows.push(withId);
+      if (autoSeedVisitors && entityName === 'MJ: Split Test Assignments') {
+        const vid = withId['VisitorID'];
+        if (typeof vid === 'string' && vid.trim().length > 0) {
+          const visitorRows = tables.get('MJ: Visitors') ?? [];
+          tables.set('MJ: Visitors', visitorRows);
+          if (!visitorRows.some((v) => String(v['ID'] ?? '').toLowerCase() === vid.trim().toLowerCase())) {
+            visitorRows.push({
+              ID: vid,
+              IsErased: false,
+              TrackingConsentState: 'Granted',
+              MergedIntoVisitorID: null,
+              JurisdictionID: null,
+              Configuration: null,
+            });
+          }
+        }
+      }
       return withId;
     },
     EntityByName(name: string): EntityInfo | undefined {
@@ -712,5 +840,7 @@ export function CreateInMemorySplitTestProvider(
     },
   };
 
-  return provider as InMemorySplitTestProvider;
+  const instance = Object.create(ProviderBase.prototype) as InMemorySplitTestProvider;
+  Object.defineProperties(instance, Object.getOwnPropertyDescriptors(provider));
+  return instance;
 }

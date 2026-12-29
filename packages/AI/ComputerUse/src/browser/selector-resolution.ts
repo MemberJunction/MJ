@@ -23,6 +23,18 @@
 
 import type { Locator, Page } from 'playwright';
 
+/**
+ * The DOM probe emits positional HTML paths even inside inline SVG. XPath's
+ * unprefixed names cannot match those namespaced nodes. Translate only probe
+ * paths at the Playwright boundary so recorded and live selectors stay equal.
+ */
+export function PlaywrightSelector(selector: string): string {
+    const svg = selector.indexOf('/svg[');
+    if (svg < 0 || !/^(?:xpath=)?\/html(?:\/[\w-]+\[\d+\])+$/.test(selector)) return selector;
+    return selector.slice(0, svg) + selector.slice(svg).replace(/\/([\w-]+)\[/g,
+        (_segment, tag: string) => `/*[local-name()='${tag}'][`);
+}
+
 /** One match of an ambiguous selector, as measured in the page. */
 export interface SelectorCandidate {
     /** Position within the locator's match list — the `nth()` index. */
@@ -113,7 +125,7 @@ async function measureMatches(locator: Locator): Promise<SelectorCandidate[]> {
  * unnarrowed locator and the pre-existing behavior.
  */
 export async function ResolveActionLocator(page: Page, selector: string): Promise<Locator> {
-    const locator = page.locator(selector);
+    const locator = page.locator(PlaywrightSelector(selector));
     try {
         // count() is a plain query — no layout, no serialization — so the
         // single-match common path costs almost nothing and a runaway selector

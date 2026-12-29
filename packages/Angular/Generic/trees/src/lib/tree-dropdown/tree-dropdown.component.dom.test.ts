@@ -1,13 +1,15 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { ComponentRef } from '@angular/core';
+import { Component, ComponentRef, Input } from '@angular/core';
 import type { CompositeKey } from '@memberjunction/core';
+import { MJDialogComponent } from '@memberjunction/ng-ui-components';
 import { renderComponentFixture, query, text, attr, hasClass, click, capture } from '@memberjunction/ng-test-utils';
 import { TreeDropdownComponent } from './tree-dropdown.component';
 import { TreeViewComponent } from '@memberjunction/ng-tree-view';
 import { TreeComponent } from '../tree/tree.component';
-import { CreateDefaultTreeNode, TreeNode, TreeBranchConfig } from '../models/tree-types';
+import { NgTreesModule } from '../ng-trees.module';
+import { CreateDefaultTreeNode, TreeNode, TreeBranchConfig, TreeDropdownConfig } from '../models/tree-types';
 
 /**
  * DOM tests for the mj-tree-dropdown component — the CLOSED-trigger surface only.
@@ -242,5 +244,239 @@ describe('TreeDropdownComponent (DOM, closed trigger surface)', () => {
       expect(panel!.classList.contains('tree-dropdown-panel--above')).toBe(true);
       expect(panel!.classList.contains('tree-dropdown-panel--below')).toBe(false);
     });
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** A real mj-dialog (which listens on document:keydown.escape) hosting a tree dropdown. */
+@Component({
+  standalone: true,
+  imports: [MJDialogComponent, NgTreesModule],
+  template: `
+    <mj-dialog [Visible]="true" [AutoFocus]="false" Title="Pick Category" (Close)="DialogCloses = DialogCloses + 1">
+      <mj-tree-dropdown
+        [BranchConfig]="BranchConfig"
+        [AutoLoad]="false"
+        [EnableSearch]="EnableSearch"
+        [DropdownConfig]="DropdownConfig">
+      </mj-tree-dropdown>
+    </mj-dialog>
+  `,
+})
+class TreeDropdownInClosingDialogHostComponent {
+  BranchConfig = BRANCH_CONFIG;
+  @Input() EnableSearch = true;
+  @Input() DropdownConfig: TreeDropdownConfig = {};
+  DialogCloses = 0;
+}
+
+/** A host wrapper listening for keydown around a tree dropdown; specs also register an earlier document listener. */
+@Component({
+  standalone: true,
+  imports: [NgTreesModule],
+  template: `
+    <div class="escape-host" (keydown)="OnHostKeyDown($event)">
+      <mj-tree-dropdown
+        [BranchConfig]="BranchConfig"
+        [AutoLoad]="false"
+        [EnableSearch]="EnableSearch"
+        [DropdownConfig]="DropdownConfig">
+      </mj-tree-dropdown>
+    </div>
+  `,
+})
+class TreeDropdownEscapeHostComponent {
+  BranchConfig = BRANCH_CONFIG;
+  @Input() EnableSearch = true;
+  @Input() DropdownConfig: TreeDropdownConfig = {};
+  HostKeys: string[] = [];
+  OnHostKeyDown(event: KeyboardEvent): void {
+    this.HostKeys.push(event.key);
+  }
+}
+
+/**
+ * #5415: Escape while an mj-tree-dropdown panel is open must close ONLY the panel and return
+ * focus to the trigger — even inside an mj-dialog whose document Escape listener was registered
+ * before the dropdown opened. When closed, Escape must propagate normally to close the dialog.
+ */
+describe('TreeDropdownComponent — Escape inside mj-dialog (DOM)', () => {
+  let pageKeys: string[] = [];
+  const onPageKeyDown = (event: KeyboardEvent): void => {
+    pageKeys.push(event.key);
+  };
+  beforeEach(() => {
+    pageKeys = [];
+    document.addEventListener('keydown', onPageKeyDown);
+  });
+  afterEach(() => {
+    document.removeEventListener('keydown', onPageKeyDown);
+  });
+
+  const pressEscape = (target: EventTarget): KeyboardEvent => {
+    const event = new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  it('Escape on the trigger while open closes only the panel and leaves mj-dialog open; second Escape closes the dialog', () => {
+    const f = renderComponentFixture(TreeDropdownInClosingDialogHostComponent, {
+      imports: [TreeDropdownInClosingDialogHostComponent],
+      inputs: { EnableSearch: false },
+    });
+    const trigger = query(f, '.tree-dropdown-trigger') as HTMLElement;
+    trigger.focus();
+    trigger.click();
+    f.detectChanges();
+    expect(query(f, '.tree-dropdown-panel')).not.toBeNull();
+
+    const firstEscape = pressEscape(trigger);
+    f.detectChanges();
+
+    expect(firstEscape.defaultPrevented).toBe(true);
+    expect(query(f, '.tree-dropdown-panel')).toBeNull();
+    expect(attr(f, '.tree-dropdown-trigger', 'aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+    expect(f.componentInstance.DialogCloses).toBe(0);
+
+    pressEscape(trigger);
+    f.detectChanges();
+
+    expect(f.componentInstance.DialogCloses).toBe(1);
+  });
+
+  it('Escape in the search input closes only the panel, returns focus to the trigger, and leaves mj-dialog open', () => {
+    const f = renderComponentFixture(TreeDropdownInClosingDialogHostComponent, {
+      imports: [TreeDropdownInClosingDialogHostComponent],
+      inputs: { EnableSearch: true },
+    });
+    const trigger = query(f, '.tree-dropdown-trigger') as HTMLElement;
+    trigger.click();
+    f.detectChanges();
+    const searchInput = query(f, '.tree-dropdown-search__input') as HTMLInputElement;
+    expect(searchInput).not.toBeNull();
+    searchInput.focus();
+
+    const firstEscape = pressEscape(searchInput);
+    f.detectChanges();
+
+    expect(firstEscape.defaultPrevented).toBe(true);
+    expect(query(f, '.tree-dropdown-panel')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(f.componentInstance.DialogCloses).toBe(0);
+
+    pressEscape(trigger);
+    f.detectChanges();
+
+    expect(f.componentInstance.DialogCloses).toBe(1);
+  });
+
+  it('Escape inside the inner tree closes only the panel before the dialog listener runs and returns focus to the trigger', () => {
+    const f = renderComponentFixture(TreeDropdownInClosingDialogHostComponent, {
+      imports: [TreeDropdownInClosingDialogHostComponent],
+      inputs: { EnableSearch: false },
+    });
+    const trigger = query(f, '.tree-dropdown-trigger') as HTMLElement;
+    trigger.click();
+    f.detectChanges();
+    const treeContainer = query(f, '.tree-container') as HTMLElement;
+    expect(treeContainer).not.toBeNull();
+    treeContainer.focus();
+
+    const firstEscape = pressEscape(treeContainer);
+    f.detectChanges();
+
+    expect(firstEscape.defaultPrevented).toBe(true);
+    expect(query(f, '.tree-dropdown-panel')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(f.componentInstance.DialogCloses).toBe(0);
+
+    pressEscape(trigger);
+    f.detectChanges();
+
+    expect(f.componentInstance.DialogCloses).toBe(1);
+  });
+
+  it('Escape on document.body while open closes only the panel BEFORE the earlier mj-dialog listener fires', () => {
+    // This is the core race from #5415: mj-dialog registered its document listener when opened,
+    // BEFORE mj-tree-dropdown opened and registered its listener.
+    const f = renderComponentFixture(TreeDropdownInClosingDialogHostComponent, {
+      imports: [TreeDropdownInClosingDialogHostComponent],
+    });
+    const trigger = query(f, '.tree-dropdown-trigger') as HTMLElement;
+    trigger.click();
+    f.detectChanges();
+    expect(query(f, '.tree-dropdown-panel')).not.toBeNull();
+
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    const firstEscape = pressEscape(document.body);
+    f.detectChanges();
+
+    expect(firstEscape.defaultPrevented).toBe(true);
+    expect(query(f, '.tree-dropdown-panel')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(f.componentInstance.DialogCloses).toBe(0);
+    expect(pageKeys).toEqual([]);
+
+    pressEscape(trigger);
+    f.detectChanges();
+
+    expect(f.componentInstance.DialogCloses).toBe(1);
+  });
+
+  it('Escape while closed reaches both the host wrapper and document listeners', () => {
+    const f = renderComponentFixture(TreeDropdownEscapeHostComponent, {
+      imports: [TreeDropdownEscapeHostComponent],
+    });
+    const trigger = query(f, '.tree-dropdown-trigger') as HTMLElement;
+    trigger.focus();
+    expect(query(f, '.tree-dropdown-panel')).toBeNull();
+
+    const escape = pressEscape(trigger);
+    f.detectChanges();
+
+    expect(escape.defaultPrevented).toBe(false);
+    expect(f.componentInstance.HostKeys).toEqual(['Escape']);
+    expect(pageKeys).toEqual(['Escape']);
+  });
+
+  it('Escape while open does not reach the host wrapper or earlier document listener', () => {
+    const f = renderComponentFixture(TreeDropdownEscapeHostComponent, {
+      imports: [TreeDropdownEscapeHostComponent],
+    });
+    const trigger = query(f, '.tree-dropdown-trigger') as HTMLElement;
+    trigger.click();
+    f.detectChanges();
+    const searchInput = query(f, '.tree-dropdown-search__input') as HTMLInputElement;
+    searchInput.focus();
+
+    const escape = pressEscape(searchInput);
+    f.detectChanges();
+
+    expect(escape.defaultPrevented).toBe(true);
+    expect(query(f, '.tree-dropdown-panel')).toBeNull();
+    expect(f.componentInstance.HostKeys).toEqual([]);
+    expect(pageKeys).toEqual([]);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('honours DropdownConfig.CloseOnEscape = false and lets Escape reach the dialog', () => {
+    const f = renderComponentFixture(TreeDropdownInClosingDialogHostComponent, {
+      imports: [TreeDropdownInClosingDialogHostComponent],
+      inputs: { DropdownConfig: { CloseOnEscape: false } },
+    });
+    const trigger = query(f, '.tree-dropdown-trigger') as HTMLElement;
+    trigger.click();
+    f.detectChanges();
+    expect(query(f, '.tree-dropdown-panel')).not.toBeNull();
+
+    pressEscape(trigger);
+    f.detectChanges();
+
+    expect(query(f, '.tree-dropdown-panel')).not.toBeNull();
+    expect(f.componentInstance.DialogCloses).toBe(1);
   });
 });

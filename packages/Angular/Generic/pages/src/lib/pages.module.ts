@@ -1,4 +1,5 @@
 import { NgModule } from '@angular/core';
+import { ArtifactBlockConfigComponent } from './artifact-block-config/artifact-block-config.component';
 import { BrandKitOverviewWidgetComponent } from './brand-kit-overview/brand-kit-overview-widget.component';
 import { PageBlockEditorComponent } from './page-block-editor/page-block-editor.component';
 import { PageDomainsPanelComponent } from './page-domains-panel/page-domains-panel.component';
@@ -9,6 +10,7 @@ import { SplitTestAnalyticsWidgetComponent } from './split-test-analytics/split-
 const PAGES_COMPONENTS = [
     PagesWorkspaceComponent,
     PageBlockEditorComponent,
+    ArtifactBlockConfigComponent,
     PageDomainsPanelComponent,
     BrandKitOverviewWidgetComponent,
     SplitTestAnalyticsWidgetComponent,

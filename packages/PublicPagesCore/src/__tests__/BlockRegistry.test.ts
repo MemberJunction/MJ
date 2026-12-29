@@ -14,10 +14,10 @@ import {
 } from '../index.js';
 import { BuildAllBlocksSpec } from './fixtures.js';
 
-const EXPECTED_CORE = ['hero', 'split-feature', 'stats', 'rich-text', 'faq', 'cta', 'nav', 'footer', 'form-embed', 'checkout-embed', 'widget-embed', 'custom-island'];
+const EXPECTED_CORE = ['hero', 'split-feature', 'stats', 'rich-text', 'faq', 'cta', 'nav', 'footer', 'form-embed', 'checkout-embed', 'widget-embed', 'custom-island', 'artifact-embed'];
 
 describe('BlockRegistry — core blocks', () => {
-    it('ships all 12 core blocks in palette order', () => {
+    it('ships all 13 core blocks in palette order', () => {
         expect(CORE_BLOCK_TYPES).toEqual(EXPECTED_CORE);
         expect(CreateDefaultBlockRegistry().Types).toEqual(EXPECTED_CORE);
         expect(BlockRegistry.Default.Types).toEqual(expect.arrayContaining(EXPECTED_CORE));

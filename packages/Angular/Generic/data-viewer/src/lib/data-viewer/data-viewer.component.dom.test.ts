@@ -632,6 +632,34 @@ describe('MJDataViewerComponent (DOM & Integration)', () => {
     expect(dataReqSpy).toHaveBeenCalledTimes(0);
   });
 
+  it('opens a filtered drilldown from a pie legend with an inferred category field', () => {
+    const fixture = TestBed.createComponent(MJDataViewerComponent);
+    const viewer = fixture.componentInstance;
+    viewer.Schema = makeSchema();
+    viewer.Data = makeRows();
+    viewer.ActiveViewType = 'Chart';
+    viewer.DisplayConfiguration = {
+      viewTypeConfigs: [{ viewTypeId: 'Chart', config: { chartType: 'pie' } }],
+    };
+    const onFilter = vi.fn();
+    viewer.DrilldownRequested.subscribe(onFilter);
+    fixture.detectChanges();
+
+    const host: HTMLElement = fixture.nativeElement;
+    const legend = host.querySelector<HTMLButtonElement>('[data-category-legend="Done"]');
+    expect(legend).toBeTruthy();
+    legend!.click();
+    fixture.detectChanges();
+
+    expect(viewer.HasDrilldownTabs).toBe(true);
+    const openGrid = host.querySelector<HTMLButtonElement>('[data-testid=chart-drilldown-open-grid-btn]');
+    expect(openGrid).toBeTruthy();
+    openGrid!.click();
+    expect(onFilter).toHaveBeenCalledWith(expect.objectContaining({
+      Filters: [expect.objectContaining({ Field: 'Status', Value: 'Done' })],
+    }));
+  });
+
   it("opens color-matched multi-tab drilldown pane below Chart for date buckets and emits SQL DateRanges on Open as Grid Filter", () => {
     const fixture = TestBed.createComponent(MJDataViewerComponent);
     const component = fixture.componentInstance;

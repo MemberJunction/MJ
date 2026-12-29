@@ -2,9 +2,9 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "REG-MJ-0214 - Video Studio Archetypes Load",
-    "Description": "Verifies the Video Studio Archetypes resource loads cleanly.",
-    "InputDefinition": "{\n  \"goal\": \"Open Video Studio and switch to the Archetypes tab. Wait until video archetypes or a clean empty state finish loading. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/video-studio\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-reg-mj-0214@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 20,\n  \"judgeValidationCriteria\": [\n    \"Video Studio Archetypes view renders archetype entries or an explicit empty state\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Description": "Verifies the Media Studio Archetypes resource loads cleanly.",
+    "InputDefinition": "{\n  \"goal\": \"Open Media Studio and switch to the Archetypes tab. Wait until video archetypes or a clean empty state finish loading. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/media-studio\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-reg-mj-0214@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 20,\n  \"judgeValidationCriteria\": [\n    \"Media Studio Archetypes view renders archetype entries or an explicit empty state\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 20,
@@ -24,7 +24,7 @@
           }
         },
         {
-          "type": "llm-judge",
+          "type": "goal-completion",
           "weight": 0.6,
           "config": {
             "minConfidence": 0.7
@@ -33,8 +33,9 @@
       ],
       "scoringWeights": {
         "no-console-errors": 0.4,
-        "llm-judge": 0.6
-      }
+        "goal-completion": 0.6
+      },
+      "ReplayScript": "@file:regression/scripts/reg-mj-0214-video-studio-archetypes-load.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,video-studio",
@@ -49,5 +50,9 @@
   },
   "primaryKey": {
     "ID": "F9F87101-2E18-4186-94CB-1174F768079D"
+  },
+  "sync": {
+    "lastModified": "2026-12-27T00:23:09.380Z",
+    "checksum": "2b5204458c3f7e262775920bb01d3e2630fda6ad361a13dec79434bd4d72f369"
   }
 }

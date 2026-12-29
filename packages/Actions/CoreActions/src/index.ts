@@ -74,6 +74,7 @@ export * from './custom/data/get-entity-details.action';
 export * from './custom/data/get-entity-list.action';
 export * from './custom/data/get-graph-context.action';
 export * from './custom/data/find-graph-path.action';
+export * from './custom/data/personal-graph-actions';
 export * from './custom/data/document-outline.action';
 export * from './custom/data/propose-canon-domains.action';
 export * from './custom/data/review-canon-proposals.action';
@@ -84,6 +85,11 @@ export * from './custom/data/run-canon-workflow-health.action';
 export * from './custom/data/propose-canon-retrospectives.action';
 export * from './custom/data/run-canon-dreaming-cycle.action';
 export * from './custom/data/run-canon-harness-refiner.action';
+export * from './custom/data/agent-learning-sync-memory.action';
+export * from './custom/data/agent-learning-cycle-workflow.actions';
+export * from './custom/data/duplicate-review-workflow.actions';
+export * from './custom/data/governance-artifact-approval-workflow.actions';
+export * from './custom/security/connected-account-health-workflow.actions';
 export * from './custom/data/run-stored-query.action';
 export * from './custom/data/search-query-catalog.action';
 export * from './custom/data/search-entity.action';
@@ -119,6 +125,11 @@ export * from './custom/esignature/void-signature-request.action';
 
 // Security Actions
 export * from './custom/security/password-strength.action';
+export * from './custom/security/pii/base-pii.action';
+export * from './custom/security/pii/detect-pii.action';
+export * from './custom/security/pii/redact-text.action';
+export * from './custom/security/pii/rehydrate-redacted-text.action';
+export * from './custom/security/pii/scrub-structured-data.action';
 
 // Workflow Control Actions
 export * from './custom/workflow/conditional.action';
@@ -184,6 +195,7 @@ export * from './custom/lists';
 
 // Visualization Actions
 export * from './custom/visualization/create-svg-chart.action';
+export * from './custom/visualization/create-interactive-chart.action';
 export * from './custom/visualization/create-svg-diagram.action';
 export * from './custom/visualization/create-svg-word-cloud.action';
 export * from './custom/visualization/create-svg-network.action';
@@ -223,8 +235,14 @@ export * from './custom/meetings';
 // User View Actions
 export * from './custom/views';
 
+// Dashboard Actions
+export * from './custom/dashboards';
+
 // Saved Query Actions
 export * from './custom/queries';
+
+// User Onboarding Workflow Actions (C4)
+export * from './custom/user-management/user-onboarding-workflow.actions';
 
 
 

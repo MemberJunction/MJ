@@ -4,10 +4,10 @@ import { EMPTY } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, Mock, vi } from 'vitest';
 import { ActionParam } from '@memberjunction/actions-base';
 import { IRunViewProvider, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
-import { MJPageEntity, MJPageVersionEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
+import { type CapturePageArtifactSnapshotsInput, MJPageEntity, MJPageVersionEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { GraphQLActionClient } from '@memberjunction/graphql-dataprovider';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { PagePublishedEventArgs, PagesWorkspaceComponent, RecordOpenRequestedEventArgs } from '@memberjunction/ng-pages';
+import { PageArtifactCapture, PagePublishedEventArgs, PagesWorkspaceComponent, RecordOpenRequestedEventArgs } from '@memberjunction/ng-pages';
 import { NavigationService } from '@memberjunction/ng-shared';
 import { CreateFakeProvider, Query, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import { PagesDashboardsModule } from '../pages-dashboards.module';
@@ -45,6 +45,7 @@ const VERSIONS: Partial<MJPageVersionEntity>[] = [
 function createNavigationStub() {
     return {
         QueryParamChanged$: EMPTY,
+        ResourceReattached$: EMPTY,
         ObserveTabQueryParams: vi.fn(() => EMPTY),
         IsTabShowingResource: vi.fn(() => true),
         UpdateTabQueryParams: vi.fn(),
@@ -215,6 +216,26 @@ describe('PagesResourceComponent (DOM)', () => {
         expect(setSetting).toHaveBeenCalledWith(PREFS_KEY, JSON.stringify({ LastPageID: OTHER_PAGE_ID }));
         expect(getItem).not.toHaveBeenCalled();
         expect(setItem).not.toHaveBeenCalled();
+    });
+
+    it('passes the reviewed saved draft digest to the installed action after a successful capture', async () => {
+        const json = JSON.stringify({ SchemaVersion: 1, Blocks: [{ ID: 'tour', Type: 'artifact-embed', Props: {
+            ArtifactID: '76120bbc-33a2-4e46-b472-8dc35cf2ee06', VersionID: '525a31f7-4577-4c41-be3a-b5ce29568bff', Audience: 'Both',
+        } }] });
+        const provider = createProvider({ Versions: [{ ...VERSIONS[0], SpecJSON: json }] });
+        Object.assign(provider, {
+            RouteOperation: async (_key: string, input: CapturePageArtifactSnapshotsInput) => ({
+                Success: true, Output: { Success: true, ...input, SpecDigest: input.ExpectedSpecDigest, CapturedBlockIDs: ['tour'] },
+            }),
+        });
+        const capture = await PageArtifactCapture.ForDraft(provider, provider.CurrentUser, PAGE_ID, VERSION_ID, json);
+        const runAction = vi.spyOn(GraphQLActionClient.prototype, 'RunAction').mockResolvedValue({ Success: true, Message: 'ok' } as Awaited<ReturnType<GraphQLActionClient['RunAction']>>);
+        const { component } = await render({ page: PAGE_ID }, provider);
+        await component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1, capture));
+        expect(runAction).toHaveBeenCalledWith(ACTION_ID, [
+            { Name: 'PageVersionID', Value: VERSION_ID, Type: 'Input' },
+            { Name: 'ExpectedSpecDigest', Value: capture?.ExpectedSpecDigest, Type: 'Input' },
+        ]);
     });
 
     it("runs the 'Pages: Publish Page' action with PageVersionID when the workspace emits PagePublished", async () => {

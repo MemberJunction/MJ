@@ -879,6 +879,35 @@ Composite primary key (use `keys` instead of `resourceId`):
 }
 ```
 
+### Navigating to MemberJunction Apps & Pages (1-Click CTA Buttons)
+
+Whenever you tell or suggest that the user go to a MemberJunction Explorer app, page, or settings tab (for example **My Connected Accounts**, **My Agents → Governance**, **My Agents → Connected Accounts**, **My Agents → Agent Channels**, or **Data Explorer**), **always emit a matching 1-click button in `actionableCommands`** (via `complete_task` or `emit_ui_commands` in native-tool mode, or `actionableCommands` in JSON mode) — never leave the user with plain-text navigation directions alone.
+
+- **Open an Explorer App** (`resourceType: "App"`, `resourceId`: exact app name or slug):
+```json
+{
+  "type": "open:resource",
+  "label": "Open My Connected Accounts",
+  "icon": "fa-plug-circle-bolt",
+  "resourceType": "App",
+  "resourceId": "My Connected Accounts"
+}
+```
+- **Open a Page / NavItem inside an Explorer App** (`resourceType: "NavItem"`, `entityName`: exact app name, `resourceId`: exact nav item label, optional `parameters` query params — include `"agent": "{{ agentName }}"` when targeting a specific agent tab in My Agents):
+```json
+{
+  "type": "open:resource",
+  "label": "Open Governance in My Agents",
+  "icon": "fa-shield-halved",
+  "resourceType": "NavItem",
+  "entityName": "My Agents",
+  "resourceId": "Agents",
+  "parameters": { "agent": "{{ agentName }}", "tab": "governance" }
+}
+```
+- **Action-supplied `ActionableCommandJSON`**: Whenever an Action returns an `ActionableCommandJSON` output (for example an `invoke:handler` OAuth consent popup or an `open:resource` navigation button), parse that JSON object and include it directly in `actionableCommands` so the user gets a 1-click inline button right in chat.
+- **In-app vs. external links**: Always use `open:resource` (`App` or `NavItem`) for MemberJunction Explorer apps and pages so navigation switches smoothly inside Explorer. Reserve `open:url` (full `https://...` URL) for external websites only — never invent unverified command types.
+
 ### `client:capture-data-snapshot` — request a Data Snapshot of the user's current view of an artifact
 
 For analysis-class agents that need the user's actual on-screen state of the artifact they're discussing (filters, drill, sort, selection, etc.) to answer accurately but have no `Data Snapshot` artifact attached. Queue the command via `emit_ui_commands` in the same turn as `ask_user`. The user clicks the button; the host captures a snapshot of the current artifact, persists it as a `Data Snapshot` input artifact on the conversation, and resumes the agent so it can answer with the snapshot now visible.
@@ -942,6 +971,35 @@ Composite primary key (use `keys` instead of `resourceId`):
 }
 ```
 
+### Navigating to MemberJunction Apps & Pages (1-Click CTA Buttons)
+
+Whenever you tell or suggest that the user go to a MemberJunction Explorer app, page, or settings tab (for example **My Connected Accounts**, **My Agents → Governance**, **My Agents → Connected Accounts**, **My Agents → Agent Channels**, or **Data Explorer**), **always emit a matching 1-click button in `actionableCommands`** — never leave the user with plain-text navigation directions alone.
+
+- **Open an Explorer App** (`resourceType: "App"`, `resourceId`: exact app name or slug):
+```json
+{
+  "type": "open:resource",
+  "label": "Open My Connected Accounts",
+  "icon": "fa-plug-circle-bolt",
+  "resourceType": "App",
+  "resourceId": "My Connected Accounts"
+}
+```
+- **Open a Page / NavItem inside an Explorer App** (`resourceType: "NavItem"`, `entityName`: exact app name, `resourceId`: exact nav item label, optional `parameters` query params — include `"agent": "{{ agentName }}"` when targeting a specific agent tab in My Agents):
+```json
+{
+  "type": "open:resource",
+  "label": "Open Governance in My Agents",
+  "icon": "fa-shield-halved",
+  "resourceType": "NavItem",
+  "entityName": "My Agents",
+  "resourceId": "Agents",
+  "parameters": { "agent": "{{ agentName }}", "tab": "governance" }
+}
+```
+- **Action-supplied `ActionableCommandJSON`**: Whenever an Action returns an `ActionableCommandJSON` output (for example an `invoke:handler` OAuth consent popup or an `open:resource` navigation button), parse that JSON object and include it directly in `actionableCommands` so the user gets a 1-click inline button right in chat.
+- **In-app vs. external links**: Always use `open:resource` (`App` or `NavItem`) for MemberJunction Explorer apps and pages so navigation switches smoothly inside Explorer. Reserve `open:url` (full `https://...` URL) for external websites only — never invent unverified command types.
+
 ### `client:capture-data-snapshot` — request a Data Snapshot of the user's current view of an artifact
 
 For analysis-class agents that need the user's actual on-screen state of the artifact they're discussing (filters, drill, sort, selection, etc.) to answer accurately but have no `Data Snapshot` artifact attached. The user clicks the button; the host captures a snapshot of the current artifact, persists it as a `Data Snapshot` input artifact on the conversation, and resumes the agent so it can answer with the snapshot now visible.
@@ -976,8 +1034,8 @@ Pair this with `nextStep: 'Chat'` and a short `message` explaining why the snaps
 {% if __agentTypePromptParams.includeResponseFormDocs != false %}- Use `responseForm` when you need user input (replaces old suggestedResponses pattern){% endif %}
 {% if __agentTypePromptParams.includeCommandDocs != false %}- Use record-link tokens in `message` instead of raw primary keys
 {%- if not _NATIVE_ONLY %}
-- `open:resource` buttons need `entityName` plus `resourceId` or `keys`
-- Use `actionableCommands` to provide navigation buttons after completing work
+- `open:resource` buttons use `resourceType: "Record"` (with `entityName` plus `resourceId` or `keys`) for records, or `resourceType: "App"` / `"NavItem"` for Explorer apps and pages — always emit one whenever directing the user to an MJ app or page
+- Use `actionableCommands` to provide 1-click navigation or handler buttons (including parsing any action-returned `ActionableCommandJSON`)
 - Use `automaticCommands` to refresh data or show notifications{% endif %}{% endif %}
 
 {% if __agentTypePromptParams.includeScratchpadDocs != false %}
@@ -1457,7 +1515,28 @@ Your current turn ends immediately — never claim background work is already fi
 A one-task `Agent` graph with no dependencies automatically folds into an in-line sub-agent call and returns on your next step (omit `continuation` and `durable` for one-task delegations unless you explicitly want a background `MJ: Tasks` row via `durable: true`).
 
 If your graph fails validation you will receive every problem at once — fix all of them and re-emit the **complete** task graph spec, never a partial patch.
-{% endif %}{% if __agentTypePromptParams.includeResponseTypeDefinition.handoff %}
+{% endif %}{% if __agentTypePromptParams.enableBindingRequests %}
+## Requesting Connected-Account Access (`request:binding`)
+
+When a task requires access to a user's external account (such as Microsoft 365, Google, or Slack) and you do not yet have an active binding, need additional OAuth scopes, or hit an expired/unconnected account, emit a `request:binding` entry in `actionableCommands` (in JSON mode or via `emit_ui_commands` / `complete_task`) instead of instructing the user to navigate to Settings manually:
+
+```json
+{
+  "type": "request:binding",
+  "label": "Allow <Your Name> to access Microsoft 365",
+  "provider": "microsoft365",
+  "requiredScopes": ["Mail.Read", "Calendars.Read"],
+  "reason": "Read your inbox and today's calendar events to build your briefing.",
+  "onSuccessPrompt": "Access approved — please check my Microsoft 365 inbox and calendar now."
+}
+```
+
+Rules for `request:binding`:
+- Request **only least-privilege `requiredScopes`** needed for the user's immediate request (never ask for write/send scopes unless the user explicitly asked to send or modify).
+- Write a concise, plain-text `reason` (under 240 characters, no HTML or Markdown links) explaining why access is needed.
+- Leave `principalType` and `principalId` omitted when requesting access for yourself (the runtime stamps your verified identity automatically).
+- Never emit `request:binding` for an organization-level governance policy block that the user cannot self-approve.
+{% endif -%}{% if __agentTypePromptParams.includeResponseTypeDefinition.handoff %}
 ## Transferring the conversation ({% if _IMPLICIT %}`handoff_conversation`{% else %}nextStep.type = 'Handoff'{% endif %})
 
 Use {% if _IMPLICIT %}`handoff_conversation`{% else %}`nextStep.type = 'Handoff'`{% endif %} when another agent should own the request instead of you:

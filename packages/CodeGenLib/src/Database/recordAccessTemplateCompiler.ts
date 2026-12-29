@@ -173,6 +173,50 @@ export interface PolymorphicRequiredTargetSpec {
     readonly TargetSpec: PolymorphicAttachmentFilterSpec;
 }
 
+/** One table that links the outer row to the nested target (e.g. `ArtifactVersion.FileID` -> `ArtifactVersion.ArtifactID`). */
+export interface PolymorphicSingleJoin {
+    readonly SchemaName: string;
+    readonly TableName: string;
+    readonly Alias: string;
+    readonly OuterFKColumn: string;
+    readonly TargetFKColumn: string;
+    /** Optional exact UUID discriminator filter on the join table (e.g. `FileEntityRecordLink.EntityID = '<ArtifactEntityID>'`). */
+    readonly FilterColumn?: string | null;
+    readonly FilterUUID?: string | null;
+    readonly PostgresFilterUUID?: string | null;
+}
+
+/** One table on a {@link PolymorphicLinkPath}. */
+export interface PolymorphicLinkHop {
+    readonly SchemaName: string;
+    readonly TableName: string;
+    readonly Alias: string;
+    /** Column matched to the outer row on the first hop, and to the previous hop's `NextColumns` after that. */
+    readonly MatchColumn: string;
+    /** Columns that hold the next hop's key; a match on any of them counts. The last hop has one: the target's key. */
+    readonly NextColumns: readonly string[];
+    readonly FilterColumn?: string | null;
+    readonly FilterUUID?: string | null;
+    readonly PostgresFilterUUID?: string | null;
+}
+
+/**
+ * Limits a link path to users whose roles read an entity through one row filter: the entity still uses
+ * `LegacyRowFilter`, no role denies the read, and a role allows it with exactly this filter. The same
+ * test `LegacyRowFilterTargets` makes, for a rule that is written as a link path instead.
+ */
+export interface PolymorphicLinkPathRoleGate {
+    readonly EntityID: string;
+    readonly PostgresEntityID?: string | null;
+    readonly ReadRLSFilterID: string;
+}
+
+/** One route from the outer row to the nested target, through one or more tables. */
+export interface PolymorphicLinkPath {
+    readonly Hops: readonly PolymorphicLinkHop[];
+    readonly RoleGate?: PolymorphicLinkPathRoleGate | null;
+}
+
 /** Nested attachment target branch inside {@link PolymorphicExtraAccessBranchSpec} (e.g. `File` via `ArtifactVersion -> Artifact` or `Conversation`). */
 export interface PolymorphicExtraNestedAttachmentBranch {
     readonly Kind: 'NestedAttachmentTarget';
@@ -183,13 +227,13 @@ export interface PolymorphicExtraNestedAttachmentBranch {
     readonly TargetPKColumn: string;
     readonly SoftDeleteColumn?: string | null;
     readonly DirectMatchColumns?: readonly string[];
-    readonly ViaSingleJoin?: {
-        readonly SchemaName: string;
-        readonly TableName: string;
-        readonly Alias: string;
-        readonly OuterFKColumn: string;
-        readonly TargetFKColumn: string;
-    } | null;
+    readonly ViaSingleJoin?: PolymorphicSingleJoin | null;
+    /**
+     * Several routes from the outer row to the same target. PostgreSQL writes the target rule once for all
+     * of them; SQL Server gets one branch per route (see `splitLinkPathsForPlatform`). Cannot be combined
+     * with `DirectMatchColumns`, `ViaSingleJoin` or `ViaTwoHopJoin`.
+     */
+    readonly LinkPaths?: readonly PolymorphicLinkPath[] | null;
     readonly ViaTwoHopJoin?: {
         readonly LeafSchema: string;
         readonly LeafTable: string;
@@ -372,13 +416,18 @@ function qCol(platform: DatabasePlatform, alias: string | null, colName: string,
     return `${qual}.${col}`;
 }
 
+/** An alias as written after `AS`. */
+function qAlias(platform: DatabasePlatform, alias: string): string {
+    const validAlias = ValidateSqlAliasOrThrow(alias, 'qAlias.alias')!;
+    return platform === 'postgresql' ? validAlias : `[${validAlias}]`;
+}
+
 function qTbl(platform: DatabasePlatform, schemaName: string, tableName: string, alias?: string): string {
     const ref = GetDialect(platform).Writer.QuoteSchema(schemaName, tableName);
     if (!alias) {
         return ref;
     }
-    const validAlias = ValidateSqlAliasOrThrow(alias, 'qTbl.alias');
-    return platform === 'postgresql' ? `${ref} AS ${validAlias}` : `${ref} AS [${validAlias}]`;
+    return `${ref} AS ${qAlias(platform, alias)}`;
 }
 
 /**
@@ -750,11 +799,14 @@ function validatePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpec
                 ValidateSqlIdentifierOrThrow(c, `${prefix}.DirectMatchColumns`);
             }
             if (b.ViaSingleJoin) {
-                ValidateSqlIdentifierOrThrow(b.ViaSingleJoin.SchemaName, `${prefix}.ViaSingleJoin.SchemaName`);
-                ValidateSqlIdentifierOrThrow(b.ViaSingleJoin.TableName, `${prefix}.ViaSingleJoin.TableName`);
-                ValidateSqlAliasOrThrow(b.ViaSingleJoin.Alias, `${prefix}.ViaSingleJoin.Alias`);
-                ValidateSqlIdentifierOrThrow(b.ViaSingleJoin.OuterFKColumn, `${prefix}.ViaSingleJoin.OuterFKColumn`);
-                ValidateSqlIdentifierOrThrow(b.ViaSingleJoin.TargetFKColumn, `${prefix}.ViaSingleJoin.TargetFKColumn`);
+                validateSingleJoin(b.ViaSingleJoin, `${prefix}.ViaSingleJoin`);
+            }
+            const linkPaths = b.LinkPaths ?? [];
+            linkPaths.forEach((path, pathIdx) => validateLinkPath(path, `${prefix}.LinkPaths[${pathIdx}]`));
+            if (linkPaths.length > 0 && (b.DirectMatchColumns?.length || b.ViaSingleJoin || b.ViaTwoHopJoin)) {
+                throw new Error(
+                    `GeneratePolymorphicAttachmentFilter: ${prefix}.LinkPaths cannot be combined with DirectMatchColumns, ViaSingleJoin or ViaTwoHopJoin.`
+                );
             }
             if (b.ViaTwoHopJoin) {
                 const th = b.ViaTwoHopJoin;
@@ -769,7 +821,7 @@ function validatePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpec
                 ValidateSqlIdentifierOrThrow(th.ParentPKColumn, `${prefix}.ViaTwoHopJoin.ParentPKColumn`);
                 ValidateSqlIdentifierOrThrow(th.ParentTargetFKColumn, `${prefix}.ViaTwoHopJoin.ParentTargetFKColumn`);
             }
-            if (!b.DirectMatchColumns?.length && !b.ViaSingleJoin && !b.ViaTwoHopJoin) {
+            if (!b.DirectMatchColumns?.length && !b.ViaSingleJoin && !b.ViaTwoHopJoin && linkPaths.length === 0) {
                 throw new Error(`GeneratePolymorphicAttachmentFilter: ${prefix} requires at least one match/join path.`);
             }
             if (b.TargetSpec.RequiredReadableTargetSpec || (b.TargetSpec.ExtraAccessBranches && b.TargetSpec.ExtraAccessBranches.length > 0)) {
@@ -1088,6 +1140,112 @@ export function ExtractRLSTemplateHash(source: string | null | undefined): strin
     return null;
 }
 
+type EntityIDFilter = Pick<PolymorphicSingleJoin, 'FilterColumn' | 'FilterUUID' | 'PostgresFilterUUID'>;
+
+function validateEntityIDFilter(filter: EntityIDFilter, prefix: string): void {
+    if (!filter.FilterColumn && !filter.FilterUUID) {
+        return;
+    }
+    if (!filter.FilterColumn?.trim() || !filter.FilterUUID?.trim()) {
+        throw new Error(`GeneratePolymorphicAttachmentFilter: ${prefix} FilterColumn and FilterUUID must both be set.`);
+    }
+    ValidateSqlIdentifierOrThrow(filter.FilterColumn, `${prefix}.FilterColumn`);
+    requireUUID(filter.FilterUUID, `${prefix}.FilterUUID`);
+    if (filter.PostgresFilterUUID) {
+        requireUUID(filter.PostgresFilterUUID, `${prefix}.PostgresFilterUUID`);
+    }
+}
+
+function requireUUID(value: string, label: string): void {
+    if (!IsValidUUID(value)) {
+        throw new Error(`GeneratePolymorphicAttachmentFilter: invalid ${label} '${String(value)}'.`);
+    }
+}
+
+function validateSingleJoin(join: PolymorphicSingleJoin, prefix: string): void {
+    ValidateSqlIdentifierOrThrow(join.SchemaName, `${prefix}.SchemaName`);
+    ValidateSqlIdentifierOrThrow(join.TableName, `${prefix}.TableName`);
+    ValidateSqlAliasOrThrow(join.Alias, `${prefix}.Alias`);
+    ValidateSqlIdentifierOrThrow(join.OuterFKColumn, `${prefix}.OuterFKColumn`);
+    ValidateSqlIdentifierOrThrow(join.TargetFKColumn, `${prefix}.TargetFKColumn`);
+    validateEntityIDFilter(join, prefix);
+}
+
+function validateLinkPath(path: PolymorphicLinkPath, prefix: string): void {
+    if (path.Hops.length === 0) {
+        throw new Error(`GeneratePolymorphicAttachmentFilter: ${prefix}.Hops must contain at least one hop.`);
+    }
+    path.Hops.forEach((hop, hopIdx) => {
+        const hopPrefix = `${prefix}.Hops[${hopIdx}]`;
+        ValidateSqlIdentifierOrThrow(hop.SchemaName, `${hopPrefix}.SchemaName`);
+        ValidateSqlIdentifierOrThrow(hop.TableName, `${hopPrefix}.TableName`);
+        ValidateSqlAliasOrThrow(hop.Alias, `${hopPrefix}.Alias`);
+        ValidateSqlIdentifierOrThrow(hop.MatchColumn, `${hopPrefix}.MatchColumn`);
+        const isLast = hopIdx === path.Hops.length - 1;
+        if (hop.NextColumns.length === 0 || (isLast && hop.NextColumns.length > 1)) {
+            throw new Error(`GeneratePolymorphicAttachmentFilter: ${hopPrefix}.NextColumns must name ${isLast ? 'exactly' : 'at least'} one column.`);
+        }
+        hop.NextColumns.forEach((c) => ValidateSqlIdentifierOrThrow(c, `${hopPrefix}.NextColumns`));
+        validateEntityIDFilter(hop, hopPrefix);
+    });
+    if (path.RoleGate) {
+        requireUUID(path.RoleGate.EntityID, `${prefix}.RoleGate.EntityID`);
+        requireUUID(path.RoleGate.ReadRLSFilterID, `${prefix}.RoleGate.ReadRLSFilterID`);
+        if (path.RoleGate.PostgresEntityID) {
+            requireUUID(path.RoleGate.PostgresEntityID, `${prefix}.RoleGate.PostgresEntityID`);
+        }
+    }
+}
+
+function normalizeEntityIDFilter(filter: EntityIDFilter): EntityIDFilter {
+    if (!filter.FilterColumn || !filter.FilterUUID) {
+        return {};
+    }
+    return {
+        FilterColumn: filter.FilterColumn,
+        FilterUUID: filter.FilterUUID.toUpperCase(),
+        ...(filter.PostgresFilterUUID && !UUIDsEqual(filter.PostgresFilterUUID, filter.FilterUUID)
+            ? { PostgresFilterUUID: filter.PostgresFilterUUID.toUpperCase() }
+            : {}),
+    };
+}
+
+function normalizeSingleJoin(join: PolymorphicSingleJoin): PolymorphicSingleJoin {
+    return {
+        SchemaName: join.SchemaName,
+        TableName: join.TableName,
+        Alias: join.Alias,
+        OuterFKColumn: join.OuterFKColumn,
+        TargetFKColumn: join.TargetFKColumn,
+        ...normalizeEntityIDFilter(join),
+    };
+}
+
+function normalizeLinkPath(path: PolymorphicLinkPath): PolymorphicLinkPath {
+    const gate = path.RoleGate;
+    return {
+        Hops: path.Hops.map((hop) => ({
+            SchemaName: hop.SchemaName,
+            TableName: hop.TableName,
+            Alias: hop.Alias,
+            MatchColumn: hop.MatchColumn,
+            NextColumns: [...hop.NextColumns],
+            ...normalizeEntityIDFilter(hop),
+        })),
+        ...(gate
+            ? {
+                  RoleGate: {
+                      EntityID: gate.EntityID.toUpperCase(),
+                      ...(gate.PostgresEntityID && !UUIDsEqual(gate.PostgresEntityID, gate.EntityID)
+                          ? { PostgresEntityID: gate.PostgresEntityID.toUpperCase() }
+                          : {}),
+                      ReadRLSFilterID: gate.ReadRLSFilterID.toUpperCase(),
+                  },
+              }
+            : {}),
+    };
+}
+
 function normalizeExtraAccessBranch(branch: PolymorphicExtraAccessBranchSpec): PolymorphicExtraAccessBranchSpec {
     if (branch.Kind === 'NestedAttachmentTarget') {
         return {
@@ -1101,7 +1259,8 @@ function normalizeExtraAccessBranch(branch: PolymorphicExtraAccessBranchSpec): P
             ...(branch.DirectMatchColumns && branch.DirectMatchColumns.length > 0
                 ? { DirectMatchColumns: [...branch.DirectMatchColumns] }
                 : {}),
-            ...(branch.ViaSingleJoin ? { ViaSingleJoin: { ...branch.ViaSingleJoin } } : {}),
+            ...(branch.ViaSingleJoin ? { ViaSingleJoin: normalizeSingleJoin(branch.ViaSingleJoin) } : {}),
+            ...(branch.LinkPaths && branch.LinkPaths.length > 0 ? { LinkPaths: branch.LinkPaths.map(normalizeLinkPath) } : {}),
             ...(branch.ViaTwoHopJoin ? { ViaTwoHopJoin: { ...branch.ViaTwoHopJoin } } : {}),
             TargetSpec: normalizePolymorphicAttachmentSpec({
                 ...branch.TargetSpec,
@@ -1541,7 +1700,7 @@ function buildPolymorphicPredicateForPlatform(
         );
     }
 
-    for (const extraBranch of spec.ExtraAccessBranches ?? []) {
+    for (const extraBranch of (spec.ExtraAccessBranches ?? []).flatMap((b) => splitLinkPathsForPlatform(b, platform))) {
         branches.push(
             buildExtraAccessBranch(
                 extraBranch,
@@ -1576,6 +1735,113 @@ function buildPolymorphicPredicateForPlatform(
     return `(\n${indentLines(orBody, 4)}\n    AND ${indentLines(requiredExists, 4).trimStart()}\n)`;
 }
 
+/** The entity ID a link table is narrowed to on this platform, or null when it has no filter. */
+function entityIDFilterFor(filter: EntityIDFilter, platform: DatabasePlatform): string | null {
+    if (!filter.FilterColumn || !filter.FilterUUID) {
+        return null;
+    }
+    return (platform === 'postgresql' ? filter.PostgresFilterUUID ?? filter.FilterUUID : filter.FilterUUID).toUpperCase();
+}
+
+/** `SELECT <outer key> AS OuterID, <target key> AS TargetID` over one link path. */
+function buildLinkPathSelect(path: PolymorphicLinkPath, platform: DatabasePlatform, coreSchema: string): string {
+    const col = (hop: PolymorphicLinkHop, name: string): string => qCol(platform, hop.Alias, name.trim());
+    const table = (hop: PolymorphicLinkHop): string => qTbl(platform, hop.SchemaName, hop.TableName, hop.Alias);
+    const [first, ...rest] = path.Hops;
+    const last = path.Hops[path.Hops.length - 1];
+    const joins = rest.map((hop, index) => {
+        const keys = path.Hops[index].NextColumns.map((c) => col(path.Hops[index], c));
+        const match = keys.length === 1 ? `= ${keys[0]}` : `IN (${keys.join(', ')})`;
+        return `INNER JOIN ${table(hop)}\n    ON ${col(hop, hop.MatchColumn)} ${match}\n`;
+    });
+    const conditions = [`${col(first, first.MatchColumn)} IS NOT NULL`];
+    for (const hop of path.Hops) {
+        const filterUuid = entityIDFilterFor(hop, platform);
+        if (hop.FilterColumn && filterUuid) {
+            conditions.push(`${col(hop, hop.FilterColumn)} = '${filterUuid}'`);
+        }
+    }
+    if (path.RoleGate) {
+        conditions.push(...buildRoleGateConditions(path.RoleGate, platform, coreSchema));
+    }
+    return (
+        `SELECT ${col(first, first.MatchColumn)} AS ${qIdent(platform, 'OuterID')}, ${col(last, last.NextColumns[0])} AS ${qIdent(platform, 'TargetID')}\n` +
+        `FROM ${table(first)}\n` +
+        joins.join('') +
+        `WHERE ${conditions.join('\n  AND ')}`
+    );
+}
+
+/** See {@link PolymorphicLinkPathRoleGate}. Must stay the same test as the `LegacyRowFilter` branch of `buildPolymorphicLinkPropagationBranch`. */
+function buildRoleGateConditions(gate: PolymorphicLinkPathRoleGate, platform: DatabasePlatform, coreSchema: string): string[] {
+    const entityId = `'${(platform === 'postgresql' && gate.PostgresEntityID ? gate.PostgresEntityID : gate.EntityID).toUpperCase()}'`;
+    const te = (c: string): string => qCol(platform, 'te_g', c);
+    const rolePermission = (ep: string, ur: string, condition: string): string =>
+        `EXISTS (\n` +
+        `    SELECT 1\n` +
+        `    FROM ${qTbl(platform, coreSchema, 'EntityPermission', ep)}\n` +
+        `    INNER JOIN ${qTbl(platform, coreSchema, 'UserRole', ur)}\n` +
+        `        ON ${qCol(platform, ur, 'RoleID')} = ${qCol(platform, ep, 'RoleID')}\n` +
+        `    WHERE ${qCol(platform, ep, 'EntityID')} = ${entityId}\n` +
+        `      AND ${qCol(platform, ur, 'UserID')} = '{{UserID}}'\n` +
+        `      AND ${qCol(platform, ep, 'CanRead')} = ${boolTrue(platform)}\n` +
+        `      AND ${condition}\n` +
+        `)`;
+    const type = (ep: string): string => qCol(platform, ep, 'Type');
+    const deny = strLit(platform, 'Deny');
+    return [
+        `EXISTS (\n` +
+            `    SELECT 1\n` +
+            `    FROM ${qTbl(platform, coreSchema, 'Entity', 'te_g')}\n` +
+            `    WHERE ${te('ID')} = ${entityId}\n` +
+            `      AND ${te('RecordAccessModel')} = ${strLit(platform, 'LegacyRowFilter')}\n` +
+            `)`,
+        `NOT ${rolePermission('epd_g', 'urd_g', `${type('epd_g')} = ${deny}`)}`,
+        rolePermission(
+            'ep_g',
+            'ur_g',
+            `(${type('ep_g')} IS NULL OR ${type('ep_g')} <> ${deny}) AND ${qCol(platform, 'ep_g', 'ReadRLSFilterID')} = '${gate.ReadRLSFilterID.toUpperCase()}'`
+        ),
+    ];
+}
+
+/**
+ * One branch per link path on SQL Server, which plans the combined list badly: listing one user's
+ * files out of 20,000 went from 4 seconds to over 40. SQL Server also compiles a long filter into
+ * several small functions, so repeating the target rule costs it nothing. PostgreSQL compiles the
+ * whole filter into one function and plans the combined list well, so its paths stay together.
+ */
+function splitLinkPathsForPlatform(
+    branch: PolymorphicExtraAccessBranchSpec,
+    platform: DatabasePlatform
+): PolymorphicExtraAccessBranchSpec[] {
+    if (platform === 'postgresql' || branch.Kind !== 'NestedAttachmentTarget' || !branch.LinkPaths?.length) {
+        return [branch];
+    }
+    return branch.LinkPaths.map((path) => ({ ...branch, LinkPaths: [path] }));
+}
+
+/**
+ * All rows of several link paths as one `(OuterID, TargetID)` list. `FULL JOIN ... ON 1 = 0` never
+ * matches, so every link comes back on its own row, exactly as `UNION ALL` would return it. `UNION`
+ * itself can't be used: `ScreenRoleRowFilterText` refuses it when the filter is saved. One `EXISTS`
+ * per path can, but it makes PostgreSQL test every target row for every outer row.
+ */
+function buildCombinedLinkSelect(paths: readonly PolymorphicLinkPath[], platform: DatabasePlatform, coreSchema: string): string {
+    if (paths.length === 1) {
+        return buildLinkPathSelect(paths[0], platform, coreSchema);
+    }
+    const rowsAlias = (path: PolymorphicLinkPath): string => `${path.Hops[0].Alias}_rows`;
+    const firstNonNull = (column: string): string =>
+        `COALESCE(${paths.map((path) => qCol(platform, rowsAlias(path), column)).join(', ')}) AS ${qIdent(platform, column)}`;
+    const sources = paths.map(
+        (path, index) =>
+            `(\n${indentLines(buildLinkPathSelect(path, platform, coreSchema), 4)}\n) AS ${qAlias(platform, rowsAlias(path))}` +
+            (index === 0 ? '' : ' ON 1 = 0')
+    );
+    return `SELECT ${firstNonNull('OuterID')}, ${firstNonNull('TargetID')}\nFROM ${sources.join('\nFULL JOIN ')}`;
+}
+
 function buildExtraAccessBranch(
     branch: PolymorphicExtraAccessBranchSpec,
     platform: DatabasePlatform,
@@ -1592,10 +1858,30 @@ function buildExtraAccessBranch(
             platform
         );
 
+        // Several routes to one target: combine them so the target rule is written once.
+        if (branch.LinkPaths?.length) {
+            const linkAlias = `${branch.TargetAlias}_link`;
+            const link = (c: string): string => qCol(platform, linkAlias, c);
+            const links = buildCombinedLinkSelect(branch.LinkPaths, platform, defaultCoreSchema);
+            return (
+                `${outerMatchExpr} IN (\n` +
+                `    SELECT ${link('OuterID')}\n` +
+                `    FROM (\n` +
+                `        ${indentLines(links, 8).trimStart()}\n` +
+                `    ) AS ${qAlias(platform, linkAlias)}\n` +
+                `    INNER JOIN ${qTbl(platform, branch.TargetSchema, branch.TargetTable, branch.TargetAlias)}\n` +
+                `        ON ${tgt(branch.TargetPKColumn.trim())} = ${link('TargetID')}\n` +
+                `    WHERE ${indentLines(innerTargetPred, 4).trimStart()}\n` +
+                (branch.SoftDeleteColumn?.trim() ? `      AND ${tgt(branch.SoftDeleteColumn.trim())} IS NULL\n` : '') +
+                `)`
+            );
+        }
+
         // Clean single-hop join (`IN (SELECT ...)`) avoids outer-PK qualification completely
         if (branch.ViaSingleJoin && !branch.DirectMatchColumns?.length && !branch.ViaTwoHopJoin) {
             const sj = branch.ViaSingleJoin;
             const sjCol = (c: string): string => qCol(platform, sj.Alias, c);
+            const sjFilterUuid = entityIDFilterFor(sj, platform);
             return (
                 `${outerMatchExpr} IN (\n` +
                 `    SELECT ${sjCol(sj.OuterFKColumn.trim())}\n` +
@@ -1603,6 +1889,7 @@ function buildExtraAccessBranch(
                 `    INNER JOIN ${qTbl(platform, branch.TargetSchema, branch.TargetTable, branch.TargetAlias)}\n` +
                 `        ON ${tgt(branch.TargetPKColumn.trim())} = ${sjCol(sj.TargetFKColumn.trim())}\n` +
                 `    WHERE ${sjCol(sj.OuterFKColumn.trim())} IS NOT NULL\n` +
+                (sj.FilterColumn && sjFilterUuid ? `      AND ${sjCol(sj.FilterColumn.trim())} = '${sjFilterUuid}'\n` : '') +
                 (branch.SoftDeleteColumn?.trim() ? `      AND ${tgt(branch.SoftDeleteColumn.trim())} IS NULL\n` : '') +
                 `      AND ${indentLines(innerTargetPred, 6).trimStart()}\n` +
                 `)`
@@ -1623,11 +1910,13 @@ function buildExtraAccessBranch(
         if (branch.ViaSingleJoin) {
             const sj = branch.ViaSingleJoin;
             const sjCol = (c: string): string => qCol(platform, sj.Alias, c);
+            const sjFilterUuid = entityIDFilterFor(sj, platform);
             matchParts.push(
                 `EXISTS (\n` +
                     `    SELECT 1\n` +
                     `    FROM ${qTbl(platform, sj.SchemaName, sj.TableName, sj.Alias)}\n` +
                     `    WHERE ${sjCol(sj.OuterFKColumn.trim())} = ${qualifiedOuterExpr}\n` +
+                    (sj.FilterColumn && sjFilterUuid ? `      AND ${sjCol(sj.FilterColumn.trim())} = '${sjFilterUuid}'\n` : '') +
                     `      AND ${sjCol(sj.TargetFKColumn.trim())} = ${tgt(branch.TargetPKColumn.trim())}\n` +
                     `)`
             );
@@ -2763,6 +3052,93 @@ function parseRequiredTargetSpec(raw: unknown): PolymorphicRequiredTargetSpec | 
     };
 }
 
+function parseSingleJoin(raw: unknown): PolymorphicSingleJoin | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const obj = raw as Record<string, unknown>;
+    if (
+        typeof obj.SchemaName !== 'string' ||
+        typeof obj.TableName !== 'string' ||
+        typeof obj.Alias !== 'string' ||
+        typeof obj.OuterFKColumn !== 'string' ||
+        typeof obj.TargetFKColumn !== 'string'
+    ) {
+        return null;
+    }
+    return {
+        SchemaName: obj.SchemaName,
+        TableName: obj.TableName,
+        Alias: obj.Alias,
+        OuterFKColumn: obj.OuterFKColumn,
+        TargetFKColumn: obj.TargetFKColumn,
+        ...parseEntityIDFilter(obj),
+    };
+}
+
+function parseEntityIDFilter(obj: Record<string, unknown>): EntityIDFilter {
+    if (typeof obj.FilterColumn !== 'string' || typeof obj.FilterUUID !== 'string') {
+        return {};
+    }
+    return {
+        FilterColumn: obj.FilterColumn,
+        FilterUUID: obj.FilterUUID,
+        ...(typeof obj.PostgresFilterUUID === 'string' ? { PostgresFilterUUID: obj.PostgresFilterUUID } : {}),
+    };
+}
+
+function parseLinkHop(raw: unknown): PolymorphicLinkHop | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const obj = raw as Record<string, unknown>;
+    if (
+        typeof obj.SchemaName !== 'string' ||
+        typeof obj.TableName !== 'string' ||
+        typeof obj.Alias !== 'string' ||
+        typeof obj.MatchColumn !== 'string' ||
+        !Array.isArray(obj.NextColumns) ||
+        !obj.NextColumns.every((c): c is string => typeof c === 'string')
+    ) {
+        return null;
+    }
+    return {
+        SchemaName: obj.SchemaName,
+        TableName: obj.TableName,
+        Alias: obj.Alias,
+        MatchColumn: obj.MatchColumn,
+        NextColumns: obj.NextColumns,
+        ...parseEntityIDFilter(obj),
+    };
+}
+
+function parseLinkPath(raw: unknown): PolymorphicLinkPath | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const obj = raw as Record<string, unknown>;
+    const hops = Array.isArray(obj.Hops) ? obj.Hops.map(parseLinkHop) : [];
+    if (hops.length === 0 || !hops.every((hop): hop is PolymorphicLinkHop => hop !== null)) {
+        return null;
+    }
+    if (!obj.RoleGate) {
+        return { Hops: hops };
+    }
+    // An unreadable gate drops the whole path: a path without its gate would let more users through.
+    const gate = obj.RoleGate as Record<string, unknown>;
+    if (typeof gate.EntityID !== 'string' || typeof gate.ReadRLSFilterID !== 'string') {
+        return null;
+    }
+    return {
+        Hops: hops,
+        RoleGate: {
+            EntityID: gate.EntityID,
+            ReadRLSFilterID: gate.ReadRLSFilterID,
+            ...(typeof gate.PostgresEntityID === 'string' ? { PostgresEntityID: gate.PostgresEntityID } : {}),
+        },
+    };
+}
+
 function parseExtraAccessBranches(raw: unknown): PolymorphicExtraAccessBranchSpec[] | undefined {
     if (!Array.isArray(raw)) {
         return undefined;
@@ -2783,9 +3159,6 @@ function parseExtraAccessBranches(raw: unknown): PolymorphicExtraAccessBranchSpe
             ) {
                 continue;
             }
-            const vsj = obj.ViaSingleJoin && typeof obj.ViaSingleJoin === 'object' && !Array.isArray(obj.ViaSingleJoin)
-                ? (obj.ViaSingleJoin as Record<string, unknown>)
-                : null;
             const thj = obj.ViaTwoHopJoin && typeof obj.ViaTwoHopJoin === 'object' && !Array.isArray(obj.ViaTwoHopJoin)
                 ? (obj.ViaTwoHopJoin as Record<string, unknown>)
                 : null;
@@ -2800,21 +3173,10 @@ function parseExtraAccessBranches(raw: unknown): PolymorphicExtraAccessBranchSpe
                 DirectMatchColumns: Array.isArray(obj.DirectMatchColumns)
                     ? obj.DirectMatchColumns.filter((v): v is string => typeof v === 'string')
                     : undefined,
-                ViaSingleJoin:
-                    vsj &&
-                    typeof vsj.SchemaName === 'string' &&
-                    typeof vsj.TableName === 'string' &&
-                    typeof vsj.Alias === 'string' &&
-                    typeof vsj.OuterFKColumn === 'string' &&
-                    typeof vsj.TargetFKColumn === 'string'
-                        ? {
-                              SchemaName: vsj.SchemaName,
-                              TableName: vsj.TableName,
-                              Alias: vsj.Alias,
-                              OuterFKColumn: vsj.OuterFKColumn,
-                              TargetFKColumn: vsj.TargetFKColumn,
-                          }
-                        : null,
+                ViaSingleJoin: parseSingleJoin(obj.ViaSingleJoin),
+                LinkPaths: Array.isArray(obj.LinkPaths)
+                    ? obj.LinkPaths.map(parseLinkPath).filter((path): path is PolymorphicLinkPath => path !== null)
+                    : undefined,
                 ViaTwoHopJoin:
                     thj &&
                     typeof thj.LeafSchema === 'string' &&

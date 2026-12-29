@@ -16,7 +16,7 @@ function render(adminAppId: string | null) {
     imports: [MJEmptyStateComponent],
     declarations: [EntityPermissionsComponent],
     providers: [
-      { provide: NavigationService, useValue: { OpenNavItemByName: openNavItemByName, QueryParamChanged$: EMPTY, ObserveTabQueryParams: () => EMPTY } },
+      { provide: NavigationService, useValue: { OpenNavItemByName: openNavItemByName, QueryParamChanged$: EMPTY, ObserveTabQueryParams: () => EMPTY, ResourceReattached$: EMPTY } },
       { provide: ApplicationManager, useValue: { GetAppByName: (name: string) => (name === 'Admin' && adminAppId ? { ID: adminAppId } : undefined) } },
     ],
   });
