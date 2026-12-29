@@ -27,3 +27,4 @@ export * from './mermaid-class.js';
 export * from './mermaid-er.js';
 export * from './svg-reader.js';
 export * from './registry.js';
+export * from './pdf.js';
