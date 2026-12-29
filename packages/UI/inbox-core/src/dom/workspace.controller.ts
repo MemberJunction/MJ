@@ -353,7 +353,7 @@ export class MJInboxWorkspaceController {
   private autoMarkReadTimer: ReturnType<typeof setTimeout> | null = null;
   private autoMarkReadPendingThreadId: string | null = null;
   private readonly manuallyMarkedUnreadThreadIds = new Set<string>();
-  private readonly autoMarkReadInFlightIds = new Set<string>();
+  private readonly autoMarkReadInFlight = new Map<string, Promise<void>>();
   private readonly outboxSettlementTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly pendingOutboxSettlements = new Map<
     string,
@@ -484,6 +484,9 @@ export class MJInboxWorkspaceController {
           ChannelTypeID: channelMatches ? this.streamState.ChannelTypeID : null,
           SelectedThreadID: pending.ID,
         };
+        if ((this.layoutPrefs.AutoMarkReadMode ?? 'on-open') === 'on-open' && !pending.IsRead) {
+          this.scheduleAutoMarkReadOnOpen(pending.ID);
+        }
       }
     } else {
       this.ensureValidSelection();
@@ -527,8 +530,12 @@ export class MJInboxWorkspaceController {
         TrustedImageSenders: next.TrustedImageSenders ?? [],
       });
     }
-    if (next.AutoMarkReadMode !== previous.AutoMarkReadMode && next.AutoMarkReadMode !== 'on-open') {
-      this.clearAutoMarkReadTimer();
+    if (next.AutoMarkReadMode !== previous.AutoMarkReadMode) {
+      if (next.AutoMarkReadMode !== 'on-open') {
+        this.clearAutoMarkReadTimer();
+      } else if (this.streamState.SelectedThreadID) {
+        this.scheduleAutoMarkReadOnOpen(this.streamState.SelectedThreadID);
+      }
     }
     if (
       next.RequireExternalConfirmation !== previous.RequireExternalConfirmation ||
@@ -690,7 +697,7 @@ export class MJInboxWorkspaceController {
     this.clearSlimFlyoutCloseTimer();
     this.clearAutoMarkReadTimer();
     this.manuallyMarkedUnreadThreadIds.clear();
-    this.autoMarkReadInFlightIds.clear();
+    this.autoMarkReadInFlight.clear();
     for (const timer of this.outboxSettlementTimers.values()) {
       clearTimeout(timer);
     }
@@ -1162,7 +1169,9 @@ export class MJInboxWorkspaceController {
         ? (threadID, offer, messageID, inputs) =>
             this.handleExecuteMessageAction(threadID, offer, messageID ?? null, inputs)
         : undefined,
-      OnExecuteThreadAction: (threadID, action) => this.executeThreadAction(threadID, action),
+      OnExecuteThreadAction: (threadID, action) => {
+        void this.executeThreadAction(threadID, action);
+      },
       OnRetryHydrateThread: this.callbacks.OnRetryHydrateThread,
       OnOpenAttachModal: (thread) => this.attachModalCtrl?.Open(thread),
       HtmlEmailCanvasMode: this.layoutPrefs.HtmlEmailCanvasMode ?? 'match-theme',
@@ -2843,21 +2852,32 @@ export class MJInboxWorkspaceController {
   private handleUserThreadSelectionChange(
     previousThreadId: string | null,
     nextThreadId: string | null,
+    selectionSource: 'pointer' | 'keyboard' = 'pointer',
   ): void {
     this.clearAutoMarkReadTimer();
     const mode = this.layoutPrefs.AutoMarkReadMode ?? 'on-open';
-    const switchedThread = Boolean(
+    const selectionChanged = Boolean(nextThreadId && !InboxIdsEqual(previousThreadId, nextThreadId));
+    const departedPrevious = Boolean(
       previousThreadId && (!nextThreadId || !InboxIdsEqual(previousThreadId, nextThreadId)),
     );
 
-    if (switchedThread && previousThreadId && (mode === 'on-open' || mode === 'on-selection-change')) {
+    // On departure:
+    // - `'on-selection-change'` ALWAYS marks the departed thread read (pointer or keyboard).
+    // - `'on-open'` marks the departed thread read on explicit pointer/click switch so opening a
+    //   thread and clicking the next ALWAYS marks it read cleanly, while rapid `j`/`k` keyboard
+    //   skimming respects the 600ms settle delay so skimming past 4 threads doesn't mark all 4 read.
+    if (
+      departedPrevious &&
+      previousThreadId &&
+      (mode === 'on-selection-change' || (mode === 'on-open' && selectionSource === 'pointer'))
+    ) {
       this.maybeAutoMarkThreadRead(previousThreadId);
     }
 
     if (!nextThreadId) return;
 
-    if (switchedThread) {
-      // User explicitly navigated back to this thread: clear any prior sticky MarkUnread override.
+    if (selectionChanged) {
+      // User explicitly navigated to this thread (including from null selection): clear any prior sticky MarkUnread override.
       this.manuallyMarkedUnreadThreadIds.delete(nextThreadId.toLowerCase());
     }
 
@@ -2889,7 +2909,7 @@ export class MJInboxWorkspaceController {
 
   private maybeAutoMarkThreadRead(threadID: string): void {
     const key = threadID.toLowerCase();
-    if (this.manuallyMarkedUnreadThreadIds.has(key) || this.autoMarkReadInFlightIds.has(key)) {
+    if (this.manuallyMarkedUnreadThreadIds.has(key) || this.autoMarkReadInFlight.has(key)) {
       return;
     }
     const target = this.data.Threads.find((t) => InboxIdsEqual(t.ID, threadID));
@@ -2909,13 +2929,15 @@ export class MJInboxWorkspaceController {
     );
     this.syncView(false);
 
-    if (!this.callbacks.OnThreadAction) {
+    const onThreadAction = this.callbacks.OnThreadAction;
+    if (!onThreadAction) {
       this.callbacks.OnAfterThreadAction?.(new AfterThreadActionEventArgs(threadID, 'MarkRead', true, null));
       return;
     }
 
-    this.autoMarkReadInFlightIds.add(key);
-    void Promise.resolve(this.callbacks.OnThreadAction(threadID, 'MarkRead'))
+    // Wrap inside `Promise.resolve().then(...)` so even a synchronous throw triggers rollback & releases the in-flight slot.
+    const inFlightPromise = Promise.resolve()
+      .then(() => onThreadAction(threadID, 'MarkRead'))
       .then((ok) => {
         if (this.isDestroyed) return;
         this.callbacks.OnAfterThreadAction?.(
@@ -2942,16 +2964,31 @@ export class MJInboxWorkspaceController {
         }
       })
       .finally(() => {
-        this.autoMarkReadInFlightIds.delete(key);
+        if (this.autoMarkReadInFlight.get(key) === inFlightPromise) {
+          this.autoMarkReadInFlight.delete(key);
+        }
       });
+
+    this.autoMarkReadInFlight.set(key, inFlightPromise);
+  }
+
+  private refocusThreadRow(threadID: string): void {
+    if (this.isDestroyed || !this.listHostEl) return;
+    const rows = this.listHostEl.querySelectorAll<HTMLButtonElement>('.mj-inbox-thread-row');
+    for (const row of rows) {
+      if (InboxIdsEqual(row.dataset['threadId'], threadID)) {
+        row.focus();
+        return;
+      }
+    }
   }
 
   private openThreadContextMenu(thread: InboxThreadModel, event: MouseEvent): void {
     if (!this.contextMenuCtrl) return;
     const snoozeWithPreset = (preset: InboxSnoozePreset, label: string): void => {
       const snoozedUntil = ComputeSnoozePresetIso(preset);
-      void this.executeThreadAction(thread.ID, 'Snooze', { SnoozedUntil: snoozedUntil }).then(() => {
-        if (!this.isDestroyed) {
+      void this.executeThreadAction(thread.ID, 'Snooze', { SnoozedUntil: snoozedUntil }).then((ok) => {
+        if (!this.isDestroyed && ok) {
           this.pushToast(`Snoozed until ${label}.`, 'info');
         }
       });
@@ -2966,7 +3003,9 @@ export class MJInboxWorkspaceController {
         ShortcutHint: 'u',
         TestId: 'inbox-ctx-thread-toggle-read',
         OnSelect: () => {
-          void this.executeThreadAction(thread.ID, thread.IsRead ? 'MarkUnread' : 'MarkRead');
+          void this.executeThreadAction(thread.ID, thread.IsRead ? 'MarkUnread' : 'MarkRead').then(() => {
+            this.refocusThreadRow(thread.ID);
+          });
         },
       },
       {
@@ -2976,7 +3015,9 @@ export class MJInboxWorkspaceController {
         IconClass: thread.IsStarred ? 'fa-solid fa-star' : 'fa-regular fa-star',
         TestId: 'inbox-ctx-thread-toggle-star',
         OnSelect: () => {
-          void this.executeThreadAction(thread.ID, thread.IsStarred ? 'Unstar' : 'Star');
+          void this.executeThreadAction(thread.ID, thread.IsStarred ? 'Unstar' : 'Star').then(() => {
+            this.refocusThreadRow(thread.ID);
+          });
         },
       },
       {
@@ -3040,7 +3081,11 @@ export class MJInboxWorkspaceController {
       },
     ];
 
-    const returnEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    const rowEl =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>('.mj-inbox-thread-row')
+        : null;
+    const returnEl = rowEl ?? (event.currentTarget instanceof HTMLElement ? event.currentTarget : null);
     this.contextMenuCtrl.Open({
       X: event.clientX,
       Y: event.clientY,
@@ -3166,11 +3211,11 @@ export class MJInboxWorkspaceController {
     threadID: string,
     action: InboxThreadActionKind,
     options?: InboxThreadActionOptions,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const before = new BeforeThreadActionEventArgs(threadID, action);
     this.callbacks.OnBeforeThreadAction?.(before);
     if (before.Cancel) {
-      return;
+      return false;
     }
 
     const threadKey = threadID.toLowerCase();
@@ -3184,6 +3229,15 @@ export class MJInboxWorkspaceController {
         this.clearAutoMarkReadTimer();
       }
       this.manuallyMarkedUnreadThreadIds.delete(threadKey);
+    }
+
+    // Serialize manual Read/Unread mutations behind any in-flight auto-mark-read for the same thread
+    // so an out-of-order provider response cannot overwrite the user's explicit choice.
+    if (action === 'MarkUnread' || action === 'MarkRead') {
+      const pendingAuto = this.autoMarkReadInFlight.get(threadKey);
+      if (pendingAuto) {
+        await pendingAuto;
+      }
     }
 
     let ok = false;
@@ -3216,6 +3270,7 @@ export class MJInboxWorkspaceController {
         'error',
       );
     }
+    return ok;
   }
 
   private applyLocalThreadAction(
@@ -4223,7 +4278,7 @@ export class MJInboxWorkspaceController {
           this.streamState = { ...this.streamState, SelectedThreadID: nextId };
           this.callbacks.OnAfterThreadSelect?.(new AfterThreadSelectEventArgs(nextId, prev));
           this.syncView(true);
-          this.handleUserThreadSelectionChange(prev, nextId);
+          this.handleUserThreadSelectionChange(prev, nextId, 'keyboard');
         }
         break;
       }
@@ -4321,17 +4376,37 @@ function areStringListsEqual(
   return true;
 }
 
+function decodeCommonHtmlEntities(text: string): string {
+  if (!text.includes('&')) return text;
+  return text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;|&#0*39;|&#x0*27;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    });
+}
+
 function extractPlainCopyText(message: InboxMessageModel): string {
   const plain = (message.BodyPlainText ?? '').trim();
   if (plain) return plain;
   const html = (message.BodyHTML ?? '').trim();
   if (!html) return '';
-  return html
+  const stripped = html
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/<\s*br\s*\/?>/gi, '\n')
     .replace(/<\/\s*(?:p|div|li|tr|h[1-6])\s*>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
+    .replace(/<[^>]+>/g, ' ');
+  return decodeCommonHtmlEntities(stripped)
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

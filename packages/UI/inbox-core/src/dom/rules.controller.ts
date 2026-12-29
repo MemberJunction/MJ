@@ -8,6 +8,10 @@
  */
 
 import {
+  NormalizeTrustedImageSenders,
+  ValidateAndNormalizeTrustedImageSender,
+} from '../engines/email-html.engine.js';
+import {
   ClampUserGovernancePatch,
   IsGovernanceFieldLocked,
 } from '../engines/governance-settings.engine.js';
@@ -137,6 +141,7 @@ export class MJInboxRulesController {
   private newRuleAction: InboxRuleActionType = 'AddTags';
   private newRuleActionValue = '';
   private ruleError: string | null = null;
+  private trustedSenderError: string | null = null;
 
   // Governance draft edits (baseline + dirty field tracking prevent untouched inherited fields from being written as user overrides)
   private govBaseline: InboxGovernancePolicyModel;
@@ -685,29 +690,32 @@ export class MJInboxRulesController {
 
     const listWrap = CreateEl(doc, 'div', 'mj-inbox-trusted-senders-list');
     listWrap.dataset['testid'] = 'inbox-trusted-senders-list';
-    if (trustedSenders.length === 0) {
+    const normalizedEntries = NormalizeTrustedImageSenders(trustedSenders);
+    if (normalizedEntries.length === 0) {
       listWrap.appendChild(
         CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', 'No external senders trusted yet.'),
       );
     } else {
-      for (const entry of trustedSenders) {
+      normalizedEntries.forEach((entry, idx) => {
         const chip = CreateEl(doc, 'span', 'mj-inbox-trusted-sender-chip');
-        chip.dataset['testid'] = `inbox-trusted-sender-chip-${entry}`;
+        chip.dataset['testid'] = `inbox-trusted-sender-chip-${idx}`;
         chip.appendChild(CreateEl(doc, 'span', undefined, entry));
         const removeBtn = CreateBtn(
           doc,
           'mj-inbox-recipient-chip-remove',
           '×',
-          `inbox-trusted-sender-remove-${entry}`,
+          `inbox-trusted-sender-remove-${idx}`,
         );
         removeBtn.setAttribute('aria-label', `Remove trusted sender ${entry}`);
         this.listeners.Add(removeBtn, 'click', () => {
-          const next = trustedSenders.filter((s) => s.toLowerCase() !== entry.toLowerCase());
+          this.trustedSenderError = null;
+          const liveList = NormalizeTrustedImageSenders(this.options.LayoutPrefs?.TrustedImageSenders);
+          const next = liveList.filter((s) => s !== entry);
           this.options.OnLayoutChange?.({ TrustedImageSenders: next });
         });
         chip.appendChild(removeBtn);
         listWrap.appendChild(chip);
-      }
+      });
     }
     row.appendChild(listWrap);
 
@@ -726,14 +734,21 @@ export class MJInboxRulesController {
       'inbox-trusted-sender-add-btn',
     );
     const submitAdd = (): void => {
-      const cleaned = input.value.trim().toLowerCase();
-      if (!cleaned || /\s/.test(cleaned)) return;
-      if (trustedSenders.some((s) => s.toLowerCase() === cleaned)) {
+      const normalized = ValidateAndNormalizeTrustedImageSender(input.value);
+      if (!normalized) {
+        this.trustedSenderError = 'Enter a valid email address (user@domain.com) or domain (domain.com).';
+        this.Render();
+        return;
+      }
+      this.trustedSenderError = null;
+      const liveList = NormalizeTrustedImageSenders(this.options.LayoutPrefs?.TrustedImageSenders);
+      if (liveList.includes(normalized)) {
         input.value = '';
+        this.Render();
         return;
       }
       input.value = '';
-      this.options.OnLayoutChange?.({ TrustedImageSenders: [...trustedSenders, cleaned] });
+      this.options.OnLayoutChange?.({ TrustedImageSenders: [...liveList, normalized] });
     };
     this.listeners.Add(addForm, 'submit', (evt) => {
       evt.preventDefault();
@@ -742,6 +757,13 @@ export class MJInboxRulesController {
     this.listeners.Add(addBtn, 'click', () => submitAdd());
     addForm.append(input, addBtn);
     row.appendChild(addForm);
+
+    if (this.trustedSenderError) {
+      const errEl = CreateEl(doc, 'div', 'mj-inbox-trusted-sender-error', this.trustedSenderError);
+      errEl.setAttribute('role', 'alert');
+      errEl.dataset['testid'] = 'inbox-trusted-sender-error';
+      row.appendChild(errEl);
+    }
 
     return row;
   }

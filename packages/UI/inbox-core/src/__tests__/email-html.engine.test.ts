@@ -6,6 +6,7 @@ import {
   ComputeRelativeLuminance,
   ComputeSnoozePresetIso,
   DARK_MODE_TEXT_LUMINANCE_THRESHOLD,
+  DarkenBackgroundForDarkMode,
   DoesSenderMatchTrustedImages,
   EvaluateEmailImagePolicy,
   ExtractCidReferences,
@@ -16,6 +17,7 @@ import {
   ParseCssColorToRgb,
   ReplaceCidImagesWithDataUrls,
   SplitHtmlQuotedHistory,
+  ValidateAndNormalizeTrustedImageSender,
 } from '../engines/email-html.engine.js';
 
 const TINY_PNG_BASE64 =
@@ -261,5 +263,80 @@ describe('L0 Email HTML Engine — Embedded Quoted History Splitting & Snooze Pr
     expect(nextWeek.getDay()).toBe(1); // Monday
     expect(nextWeek.getHours()).toBe(9);
     expect(nextWeek.getTime()).toBeGreaterThan(tomorrow.getTime());
+
+    // Late-night "Later Today" (22:30) clamps to 23:55 today instead of spilling to 01:30 AM tomorrow
+    const lateRef = new Date(2026, 11, 28, 22, 30, 0, 0);
+    const lateTarget = new Date(ComputeSnoozePresetIso('laterToday', lateRef));
+    expect(lateTarget.getDate()).toBe(28);
+    expect(lateTarget.getHours()).toBe(23);
+    expect(lateTarget.getMinutes()).toBe(55);
+  });
+
+  it('hardens remote URL blocking (backslash, scheme-relative, alt="src=x", data-src, &quot;, @import, image-set, CSS escape) and unquoted cid CSS', () => {
+    const adversarial = `
+      <style>@import "https://evil.test/s.css"; .a { background: image-set("https://evil.test/p.png" 1x); } .b { background: \\75rl(https://evil.test/esc.png); }</style>
+      <img alt="src=x" src="https://evil.test/sneaky.gif">
+      <img data-src="" src="https://evil.test/lazy.gif">
+      <img src="\\\\evil.test/backslash.gif">
+      <img src="/\\evil.test/mixed.gif">
+      <img src="http:evil.test/noslash.gif">
+      <div style="background:url(&quot;https://evil.test/entity.gif&quot;)"></div>
+      <video poster="https://evil.test/poster.jpg"></video>
+    `;
+    const blocked = BlockExternalEmailImages(adversarial);
+    expect(blocked.BlockedCount).toBeGreaterThanOrEqual(8);
+    expect(blocked.Html).not.toMatch(/(?:^|\s)src="(?:https?:|\\\\|\/\\)/i);
+    expect(blocked.Html).not.toContain('@import');
+    expect(blocked.Html).not.toContain('image-set(');
+    expect(blocked.Html).not.toContain('\\75rl(');
+    expect(blocked.Html).not.toContain('url(&quot;https://evil.test/entity.gif&quot;)');
+    expect(blocked.Html).toContain('data-mj-blocked-poster="https://evil.test/poster.jpg"');
+
+    // Unquoted url(data:...) inside double-quoted style="..." never breaks the attribute!
+    const cidMap = new Map([['bg-tile@icf.test', `data:image/png;base64,${TINY_PNG_BASE64}`]]);
+    const replaced = ReplaceCidImagesWithDataUrls(
+      `<div style="background:url(cid:bg-tile@icf.test)">ICF Banner</div>`,
+      cidMap,
+    );
+    expect(replaced.ResolvedCount).toBe(1);
+    expect(replaced.Html).toContain(`style="background:url(data:image/png;base64,${TINY_PNG_BASE64})"`);
+  });
+
+  it('keeps near-black slates neutral (#111827/#1f2937/#0f172a), darkens mid-light backgrounds (#eeeeee/#e3f2fd/#ffc107), and hardens forwarded/itinerary splitting + trusted sender validation', () => {
+    // Near-black slates must lift to neutral text, NOT saturated periwinkle blue!
+    expect(LiftColorForDarkMode('#111827', '#e5e7eb')).toBe('#e5e7eb');
+    expect(LiftColorForDarkMode('#1f2937', '#e5e7eb')).toBe('#e5e7eb');
+    expect(LiftColorForDarkMode('#0f172a', '#e5e7eb')).toBe('#e5e7eb');
+
+    // Mid-light backgrounds (#eeeeee, #e9ecef, #e3f2fd, #ffc107) must darken so lifted light text stays readable
+    for (const bg of ['#eeeeee', '#e9ecef', '#e3f2fd', '#ffc107']) {
+      const darkened = DarkenBackgroundForDarkMode(bg, '#111827');
+      expect(darkened).not.toBeNull();
+      const rgb = ParseCssColorToRgb(darkened!)!;
+      expect(ComputeRelativeLuminance(rgb.R, rgb.G, rgb.B)).toBeLessThan(0.15);
+    }
+
+    // Localized forwarded subjects & bracketed external tags
+    expect(IsForwardedEmailMessage({ Subject: 'WG: Q4 Tasting Schedule' })).toBe(true);
+    expect(IsForwardedEmailMessage({ Subject: 'TR: Allocation Draft' })).toBe(true);
+    expect(IsForwardedEmailMessage({ Subject: '[EXTERNAL] FW: Invoice' })).toBe(true);
+
+    // SplitHtmlQuotedHistory skips forwarded messages, preserves <style> in QuotedHtml, and ignores itineraries
+    const fwdWithQuote = `<p>FYI</p><div class="gmail_quote"><p>Forwarded details</p></div>`;
+    expect(SplitHtmlQuotedHistory(fwdWithQuote, { IsForwarded: true }).QuotedHtml).toBeNull();
+
+    const itinerary = `<p>Flight confirmed</p><hr><p><b>From:</b> SFO</p><p><b>Date:</b> Dec 29</p><p><b>To:</b> JFK</p>`;
+    expect(SplitHtmlQuotedHistory(itinerary).QuotedHtml).toBeNull();
+
+    const styledReply = `<style>.mso { font-size: 13px; }</style><p>See below.</p><div id="divRplyFwdMsg"><p class="mso">Old message</p></div>`;
+    const styledSplit = SplitHtmlQuotedHistory(styledReply);
+    expect(styledSplit.QuotedHtml).toContain('<style>.mso { font-size: 13px; }</style>');
+
+    // Trusted sender validator rejects bare TLDs, wildcards, and malformed tokens
+    expect(ValidateAndNormalizeTrustedImageSender('com')).toBeNull();
+    expect(ValidateAndNormalizeTrustedImageSender('*')).toBeNull();
+    expect(ValidateAndNormalizeTrustedImageSender('partner')).toBeNull();
+    expect(ValidateAndNormalizeTrustedImageSender('@partner-dairy.test')).toBe('partner-dairy.test');
+    expect(ValidateAndNormalizeTrustedImageSender('Elena@Partner-Dairy.TEST')).toBe('elena@partner-dairy.test');
   });
 });

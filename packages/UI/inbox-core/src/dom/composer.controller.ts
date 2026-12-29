@@ -407,7 +407,7 @@ export class MJInboxComposerController {
     surface?.focus();
   }
 
-  /** Insert a quoted-reply citation into the active composer and focus the editor cleanly. */
+  /** Insert a quoted-reply citation into the active composer and focus the editor cleanly, preserving rich HTML drafts. */
   public InsertQuotedMessage(senderName: string, snippet: string): void {
     if (!this.draft) return;
     const cleanSnippet = snippet.replace(/\s+/g, ' ').trim();
@@ -419,7 +419,15 @@ export class MJInboxComposerController {
     const quoteLine = cleanSender ? `> ${cleanSender}: ${cleanSnippet}` : `> ${cleanSnippet}`;
     const existingPlain = this.draft.BodyPlainText.trim();
     const nextPlain = existingPlain ? `${quoteLine}\n\n${existingPlain}` : `${quoteLine}\n\n`;
-    this.SetDraftBody(nextPlain, null);
+    const existingHtml = this.draft.BodyHTML?.trim() || null;
+    if (existingHtml) {
+      const escapedLabel = cleanSender ? `<strong>${escapeHtmlText(cleanSender)}:</strong> ` : '';
+      const escapedSnippet = escapeHtmlText(cleanSnippet);
+      const nextHtml = `<blockquote>${escapedLabel}${escapedSnippet}</blockquote><p><br></p>${existingHtml}`;
+      this.SetDraftBody(nextPlain, nextHtml);
+    } else {
+      this.SetDraftBody(nextPlain, null);
+    }
     this.FocusEditor();
   }
 
@@ -1978,7 +1986,7 @@ export class MJInboxComposerController {
     input.value = this.pendingCcInputValue;
     input.disabled = sending;
 
-    const commitCcInput = (): void => {
+    const commitCcInput = (restoreFocus: boolean): void => {
       const raw = input.value.trim();
       this.pendingCcInputValue = '';
       if (!raw || !this.draft) return;
@@ -1989,8 +1997,17 @@ export class MJInboxComposerController {
         this.draft.AccountAddress ?? this.options.AccountAddress,
       );
       if (parsed.length === 0) return;
-      const existingKeys = new Set(this.draft.CC.map((r) => r.Address.trim().toLowerCase()));
-      const added = parsed.filter((r) => !existingKeys.has(r.Address.trim().toLowerCase()));
+      const existingKeys = new Set([
+        ...this.draft.To.map((r) => r.Address.trim().toLowerCase()),
+        ...this.draft.CC.map((r) => r.Address.trim().toLowerCase()),
+      ]);
+      const added: typeof parsed = [];
+      for (const r of parsed) {
+        const key = r.Address.trim().toLowerCase();
+        if (!key || existingKeys.has(key)) continue;
+        existingKeys.add(key);
+        added.push(r);
+      }
       if (added.length === 0) {
         input.value = '';
         return;
@@ -2005,6 +2022,11 @@ export class MJInboxComposerController {
       };
       this.saveActiveDraft();
       this.Render();
+      if (restoreFocus) {
+        this.container
+          ?.querySelector<HTMLInputElement>('[data-testid="inbox-composer-cc-input"]')
+          ?.focus();
+      }
       void this.refreshAudiencePreview();
     };
 
@@ -2016,7 +2038,7 @@ export class MJInboxComposerController {
       if (keyEvt.key === 'Enter' || keyEvt.key === ',' || keyEvt.key === ';') {
         if (input.value.trim()) {
           keyEvt.preventDefault();
-          commitCcInput();
+          commitCcInput(true);
         }
       } else if (keyEvt.key === 'Backspace' && !input.value && this.draft && this.draft.CC.length > 0) {
         this.markActiveRecipientsEdited();
@@ -2029,12 +2051,15 @@ export class MJInboxComposerController {
         };
         this.saveActiveDraft();
         this.Render();
+        this.container
+          ?.querySelector<HTMLInputElement>('[data-testid="inbox-composer-cc-input"]')
+          ?.focus();
         if (this.draft.To.length + this.draft.CC.length + this.draft.BCC.length > 0) {
           void this.refreshAudiencePreview();
         }
       }
     });
-    this.listeners.Add(input, 'change', commitCcInput);
+    this.listeners.Add(input, 'change', () => commitCcInput(false));
     chipsWrap.appendChild(input);
     bar.appendChild(chipsWrap);
     return bar;
@@ -2927,6 +2952,15 @@ export class MJInboxComposerController {
       }
     }
   }
+}
+
+function escapeHtmlText(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function cloneComposerDraft(draft: InboxComposerDraftState): InboxComposerDraftState {

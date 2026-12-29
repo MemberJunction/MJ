@@ -66,6 +66,7 @@ export interface InboxContextMenuOpenRequest {
 export class MJInboxContextMenuController {
   private container: HTMLElement | null = null;
   private readonly menuListeners = new InboxDomListenerBag();
+  private readonly submenuListeners = new InboxDomListenerBag();
   private readonly docListeners = new InboxDomListenerBag();
   private menuEl: HTMLElement | null = null;
   private submenuEl: HTMLElement | null = null;
@@ -183,6 +184,7 @@ export class MJInboxContextMenuController {
         btn.appendChild(CreateEl(doc, 'span', 'mj-inbox-context-menu-shortcut', item.ShortcutHint));
       }
 
+      const targetBag = isSubmenu ? this.submenuListeners : this.menuListeners;
       if (item.Kind === 'submenu') {
         btn.setAttribute('aria-haspopup', 'menu');
         btn.setAttribute('aria-expanded', 'false');
@@ -194,36 +196,36 @@ export class MJInboxContextMenuController {
           if (item.Disabled) return;
           this.openSubmenu(doc, btn, item, focusFirstChild);
         };
-        this.menuListeners.Add(btn, 'mouseenter', () => {
+        targetBag.Add(btn, 'mouseenter', () => {
           if (!item.Disabled) {
             btn.focus();
             openThisSubmenu(false);
           }
         });
-        this.menuListeners.Add(btn, 'click', (evt) => {
+        targetBag.Add(btn, 'click', (evt) => {
           evt.stopPropagation();
           openThisSubmenu(true);
         });
       } else {
         if (!isSubmenu) {
-          this.menuListeners.Add(btn, 'mouseenter', () => {
+          targetBag.Add(btn, 'mouseenter', () => {
             if (!item.Disabled) {
               this.closeSubmenu();
               btn.focus();
             }
           });
         } else {
-          this.menuListeners.Add(btn, 'mouseenter', () => {
+          targetBag.Add(btn, 'mouseenter', () => {
             if (!item.Disabled) {
               btn.focus();
             }
           });
         }
-        this.menuListeners.Add(btn, 'click', (evt) => {
+        targetBag.Add(btn, 'click', (evt) => {
           evt.stopPropagation();
           if (item.Disabled) return;
           const callback = item.OnSelect;
-          this.Close(false);
+          this.Close(true);
           callback();
         });
       }
@@ -279,7 +281,7 @@ export class MJInboxContextMenuController {
     sub.style.left = `${Math.round(left)}px`;
     sub.style.top = `${Math.round(top)}px`;
 
-    this.menuListeners.Add(sub, 'keydown', (evt) => {
+    this.submenuListeners.Add(sub, 'keydown', (evt) => {
       this.handleMenuKeyDown(evt as KeyboardEvent, sub, true);
     });
 
@@ -300,6 +302,7 @@ export class MJInboxContextMenuController {
   }
 
   private closeSubmenu(): void {
+    this.submenuListeners.Clear();
     if (this.menuEl && this.openSubmenuId) {
       const trigger = this.findItemById(this.menuEl, this.openSubmenuId);
       trigger?.setAttribute('aria-expanded', 'false');
@@ -372,7 +375,13 @@ export class MJInboxContextMenuController {
         if (keyEvt.key === 'Escape') {
           keyEvt.preventDefault();
           keyEvt.stopPropagation();
-          this.Close(true);
+          if (this.submenuEl) {
+            const parentId = this.submenuEl.dataset['parentTriggerId'] ?? this.openSubmenuId;
+            this.closeSubmenu();
+            this.findItemById(this.menuEl, parentId)?.focus();
+          } else {
+            this.Close(true);
+          }
         }
       },
       { capture: true },
@@ -407,6 +416,7 @@ export class MJInboxContextMenuController {
       case 'ArrowDown': {
         evt.preventDefault();
         evt.stopPropagation();
+        if (!isSubmenu) this.closeSubmenu();
         const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
         items[nextIdx]?.focus();
         break;
@@ -414,6 +424,7 @@ export class MJInboxContextMenuController {
       case 'ArrowUp': {
         evt.preventDefault();
         evt.stopPropagation();
+        if (!isSubmenu) this.closeSubmenu();
         const prevIdx = currentIdx <= 0 ? items.length - 1 : currentIdx - 1;
         items[prevIdx]?.focus();
         break;
@@ -421,12 +432,14 @@ export class MJInboxContextMenuController {
       case 'Home': {
         evt.preventDefault();
         evt.stopPropagation();
+        if (!isSubmenu) this.closeSubmenu();
         items[0]?.focus();
         break;
       }
       case 'End': {
         evt.preventDefault();
         evt.stopPropagation();
+        if (!isSubmenu) this.closeSubmenu();
         items[items.length - 1]?.focus();
         break;
       }
@@ -458,13 +471,19 @@ export class MJInboxContextMenuController {
         break;
       }
       case 'Tab': {
-        this.Close(false);
+        this.Close(true);
         break;
       }
       case 'Escape': {
         evt.preventDefault();
         evt.stopPropagation();
-        this.Close(true);
+        if (isSubmenu) {
+          const parentId = menu.dataset['parentTriggerId'] ?? null;
+          this.closeSubmenu();
+          this.findItemById(this.menuEl, parentId)?.focus();
+        } else {
+          this.Close(true);
+        }
         break;
       }
       default:

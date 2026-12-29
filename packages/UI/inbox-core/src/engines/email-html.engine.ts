@@ -15,11 +15,14 @@ const DARK_MODE_LIFTED_TARGET_LUMINANCE = 0.45; // guarantees >= 6:1 contrast ag
 /** Binary-search precision steps when lifting dark chromatic colors in HSL space (`2^-16` precision). */
 const HSL_BISECTION_STEPS = 16;
 
-/** Saturation floor distinguishing chromatic colors from neutral dark grays/blacks. */
-const CHROMATIC_SATURATION_FLOOR = 0.14; // below 14% saturation, lifting to --mj-text-primary looks cleaner than tinting
+/** sRGB chroma floor (`(max-min)/255`) distinguishing genuinely chromatic colors from near-black/slate neutrals. */
+const CHROMATIC_SRGB_CHROMA_FLOOR = 0.14; // avoids turning slate neutrals like #111827/#1f2937/#0f172a into blue
 
-/** Relative luminance floor above which inline backgrounds are treated as light-paper wrappers in dark mode. */
-const LIGHT_BACKGROUND_LUMINANCE_THRESHOLD = 0.88; // catches #fff, #fafafa, #f8f9fa, #f5f5f5 email table wrappers
+/** Relative luminance floor above which inline backgrounds are darkened in dark mode so lifted light text stays readable. */
+const LIGHT_BACKGROUND_LUMINANCE_THRESHOLD = 0.40; // catches light grays (#eeeeee, #e9ecef), callouts (#e3f2fd), amber (#ffc107), and paper (#fff)
+
+/** Relative luminance floor above which neutral light backgrounds snap directly to the host dark surface color. */
+const PAPER_BACKGROUND_LUMINANCE_THRESHOLD = 0.85;
 
 /** Default dark-mode primary foreground fallback when host token is unavailable. */
 const DEFAULT_DARK_TEXT_HEX = '#e5e7eb';
@@ -167,7 +170,7 @@ export function NormalizeContentId(raw: string | null | undefined): string {
   return cleaned.toLowerCase();
 }
 
-/** Extract unique normalized `cid:` content IDs referenced by `<img>` or CSS `url(...)` in HTML. */
+/** Extract unique normalized `cid:` content IDs referenced by `<img src>` or CSS `url(...)` in HTML (linear-time, ReDoS-free). */
 export function ExtractCidReferences(html: string): string[] {
   if (!html || !/cid:/i.test(html)) {
     return [];
@@ -175,25 +178,36 @@ export function ExtractCidReferences(html: string): string[] {
   const seen = new Set<string>();
   const ordered: string[] = [];
   const add = (rawCid: string): void => {
-    const norm = NormalizeContentId(rawCid);
+    const norm = NormalizeContentId(decodeBasicHtmlEntities(rawCid));
     if (norm && !seen.has(norm)) {
       seen.add(norm);
       ordered.push(norm);
     }
   };
 
-  const attrRe = /\bsrc\s*=\s*(?:"cid:([^"]+)"|'cid:([^']+)'|cid:([^\s>"']+))/gi;
-  let match: RegExpExecArray | null = attrRe.exec(html);
-  while (match !== null) {
-    add(match[1] ?? match[2] ?? match[3] ?? '');
-    match = attrRe.exec(html);
+  // 1. `<img ... src="cid:...">` (attribute-boundary safe)
+  const imgTagRe = /<img\b([^>]*)>/gi;
+  let tagMatch: RegExpExecArray | null = imgTagRe.exec(html);
+  while (tagMatch !== null) {
+    const attrs = tagMatch[1] ?? '';
+    const srcRe = /(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi;
+    let attrMatch: RegExpExecArray | null = srcRe.exec(attrs);
+    while (attrMatch !== null) {
+      const val = decodeBasicHtmlEntities((attrMatch[1] ?? attrMatch[2] ?? attrMatch[3] ?? '').trim());
+      if (/^cid:/i.test(val)) {
+        add(val);
+      }
+      attrMatch = srcRe.exec(attrs);
+    }
+    tagMatch = imgTagRe.exec(html);
   }
 
-  const cssUrlRe = /url\(\s*["']?cid:([^"')]+)["']?\s*\)/gi;
-  match = cssUrlRe.exec(html);
-  while (match !== null) {
-    add(match[1] ?? '');
-    match = cssUrlRe.exec(html);
+  // 2. CSS `url(cid:...)` (handles raw quotes, &quot;, and avoids overlapping whitespace quantifiers)
+  const cssUrlRe = /url\(\s*(?:"cid:([^"]*)"|'cid:([^']*)'|&quot;cid:([^&]*)&quot;|cid:([^\s"')&]+))\s*\)/gi;
+  let cssMatch: RegExpExecArray | null = cssUrlRe.exec(html);
+  while (cssMatch !== null) {
+    add(cssMatch[1] ?? cssMatch[2] ?? cssMatch[3] ?? cssMatch[4] ?? '');
+    cssMatch = cssUrlRe.exec(html);
   }
 
   return ordered;
@@ -223,6 +237,14 @@ export function BuildSafeInlineImageDataUrl(
   return `data:${mime};base64,${cleaned}`;
 }
 
+function isValidSafeInlineRasterDataUrl(dataUrl: string | undefined): dataUrl is string {
+  if (!dataUrl) return false;
+  const match = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i.exec(dataUrl);
+  if (!match) return false;
+  const mime = match[1]!.toLowerCase();
+  return SAFE_INLINE_RASTER_IMAGE_MIMES.has(mime);
+}
+
 /**
  * Replace `cid:<contentId>` references in email HTML using a map of normalized Content-ID -> safe `data:` URL.
  * Unresolved `cid:` image tags receive `data-mj-pending-cid` (and have `src` removed) so broken-image boxes
@@ -240,43 +262,58 @@ export function ReplaceCidImagesWithDataUrls(
   const unresolvedSet = new Set<string>();
 
   let out = html.replace(/<img\b([^>]*)>/gi, (fullTag, attrs: string) => {
-    const srcMatch = /\bsrc\s*=\s*(?:"cid:([^"]+)"|'cid:([^']+)'|cid:([^\s>"']+))/i.exec(attrs);
-    if (!srcMatch) {
-      return fullTag;
-    }
-    const rawCid = srcMatch[1] ?? srcMatch[2] ?? srcMatch[3] ?? '';
-    const normCid = NormalizeContentId(rawCid);
-    const dataUrl = normCid ? cidDataUrlMap.get(normCid) : undefined;
-    if (dataUrl && /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/i.test(dataUrl)) {
-      resolvedCount++;
-      const updatedAttrs = attrs.replace(
-        /\bsrc\s*=\s*(?:"cid:[^"]+"|'cid:[^']+'|cid:[^\s>"']+)/i,
-        `src="${dataUrl}" data-mj-inline-cid="${escapeAttrValue(normCid)}"`,
-      );
-      return `<img${updatedAttrs}>`;
-    }
-    if (normCid) {
-      unresolvedSet.add(normCid);
-    }
-    const strippedAttrs = attrs.replace(
-      /\bsrc\s*=\s*(?:"cid:[^"]+"|'cid:[^']+'|cid:[^\s>"']+)/i,
-      `data-mj-pending-cid="${escapeAttrValue(normCid)}"`,
+    let changed = false;
+    const updatedAttrs = attrs.replace(
+      /(^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
+      (
+        attrMatch,
+        leadWs: string,
+        dq: string | undefined,
+        sq: string | undefined,
+        bare: string | undefined,
+      ) => {
+        const rawVal = decodeBasicHtmlEntities((dq ?? sq ?? bare ?? '').trim());
+        if (!/^cid:/i.test(rawVal)) {
+          return attrMatch;
+        }
+        changed = true;
+        const normCid = NormalizeContentId(rawVal);
+        const dataUrl = normCid ? cidDataUrlMap.get(normCid) : undefined;
+        if (isValidSafeInlineRasterDataUrl(dataUrl)) {
+          resolvedCount++;
+          return `${leadWs}src="${dataUrl}" data-mj-inline-cid="${escapeAttrValue(normCid)}"`;
+        }
+        if (normCid) {
+          unresolvedSet.add(normCid);
+        }
+        return `${leadWs}data-mj-pending-cid="${escapeAttrValue(normCid)}"`;
+      },
     );
-    return `<img${strippedAttrs}>`;
+    return changed ? `<img${updatedAttrs}>` : fullTag;
   });
 
-  out = out.replace(/url\(\s*(["']?)cid:([^"')]+)\1\s*\)/gi, (full, _quote: string, rawCid: string) => {
-    const normCid = NormalizeContentId(rawCid);
-    const dataUrl = normCid ? cidDataUrlMap.get(normCid) : undefined;
-    if (dataUrl && /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/i.test(dataUrl)) {
-      resolvedCount++;
-      return `url("${dataUrl}")`;
-    }
-    if (normCid) {
-      unresolvedSet.add(normCid);
-    }
-    return 'none';
-  });
+  // Emit unquoted `url(data:...)` so double-quoted `style="..."` attributes are never terminated prematurely.
+  out = out.replace(
+    /url\(\s*(?:"cid:([^"]*)"|'cid:([^']*)'|&quot;cid:([^&]*)&quot;|cid:([^\s"')&]+))\s*\)/gi,
+    (
+      _full,
+      dqCid: string | undefined,
+      sqCid: string | undefined,
+      entCid: string | undefined,
+      bareCid: string | undefined,
+    ) => {
+      const normCid = NormalizeContentId(decodeBasicHtmlEntities(dqCid ?? sqCid ?? entCid ?? bareCid ?? ''));
+      const dataUrl = normCid ? cidDataUrlMap.get(normCid) : undefined;
+      if (isValidSafeInlineRasterDataUrl(dataUrl)) {
+        resolvedCount++;
+        return `url(${dataUrl})`;
+      }
+      if (normCid) {
+        unresolvedSet.add(normCid);
+      }
+      return 'none';
+    },
+  );
 
   return {
     Html: out,
@@ -285,7 +322,28 @@ export function ReplaceCidImagesWithDataUrls(
   };
 }
 
-/** Normalize and deduplicate a list of trusted email image senders / domains. */
+const VALID_TRUSTED_EMAIL_RE = /^[^\s@<>",;]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
+const VALID_TRUSTED_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
+
+/**
+ * Validate and normalize a single trusted-image sender entry (either a full email `user@domain.tld`
+ * or a multi-label domain `domain.tld`, stripping an optional leading `@` on domain entries).
+ * Returns `null` for bare TLDs, wildcards, whitespace, or malformed entries.
+ */
+export function ValidateAndNormalizeTrustedImageSender(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  let cleaned = raw.trim().toLowerCase();
+  if (!cleaned || /\s/.test(cleaned)) return null;
+  if (cleaned.startsWith('@')) {
+    cleaned = cleaned.slice(1);
+  }
+  if (cleaned.includes('@')) {
+    return VALID_TRUSTED_EMAIL_RE.test(cleaned) ? cleaned : null;
+  }
+  return VALID_TRUSTED_DOMAIN_RE.test(cleaned) ? cleaned : null;
+}
+
+/** Normalize, validate, and deduplicate a list of trusted email image senders / domains. */
 export function NormalizeTrustedImageSenders(
   rawList: ReadonlyArray<string> | null | undefined,
 ): string[] {
@@ -295,12 +353,10 @@ export function NormalizeTrustedImageSenders(
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of rawList) {
-    if (typeof raw !== 'string') continue;
-    const cleaned = raw.trim().toLowerCase();
-    if (!cleaned || /\s/.test(cleaned)) continue;
-    if (!seen.has(cleaned)) {
-      seen.add(cleaned);
-      out.push(cleaned);
+    const normalized = ValidateAndNormalizeTrustedImageSender(raw);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
     }
   }
   return out;
@@ -337,9 +393,10 @@ export function DoesSenderMatchTrustedImages(
   return false;
 }
 
-const FORWARDED_SUBJECT_RE = /^(?:(?:re|aw|sv|antw)\s*:\s*)*(?:fwd?|fw)\s*[:\[]/i;
+const FORWARDED_SUBJECT_RE =
+  /^(?:\[[^\]]{1,48}\]\s*)*(?:(?:re|aw|sv|antw|ref|r)\s*:\s*)*(?:fwd?|fw|wg|tr|rv|vb|vs|doorst|i)\s*[:\[]/i;
 const FORWARDED_BODY_MARKER_RE =
-  /(?:----------\s*forwarded\s+message\s*----------|begin\s+forwarded\s+message\s*:|---\s*forwarded\s+message\s*---|class\s*=\s*["'][^"']*gmail_attr[^"']*["'][^>]*>[\s\S]{0,120}forwarded\s+message|id\s*=\s*["']divRplyFwdMsg["'][^>]*>[\s\S]{0,500}Subject\s*:\s*(?:<[^>]+>)*\s*(?:fwd?|fw)\s*:)/i;
+  /(?:----------\s*forwarded\s+message\s*----------|begin\s+forwarded\s+message\s*:|---\s*forwarded\s+message\s*---|class\s*=\s*["'][^"']*gmail_attr[^"']*["'][^>]*>[\s\S]{0,160}forwarded\s+message|id\s*=\s*["']divRplyFwdMsg["'][^>]*>[\s\S]{0,1800}(?:Subject|Betreff|Objet|Asunto)\s*:\s*(?:<[^>]+>)*\s*(?:fwd?|fw|wg|tr|rv)\s*:)/i;
 
 /**
  * Detect whether an email message is a forwarded message (via `Fwd:`/`FW:` subject prefix,
@@ -452,16 +509,37 @@ export function EvaluateEmailImagePolicy(input: EmailImagePolicyInput): EmailIma
   };
 }
 
-function isExternalRemoteUrl(rawUrl: string): boolean {
-  const trimmed = rawUrl.trim();
-  return /^(?:https?:\/\/|\/\/)/i.test(trimmed);
+function isLocalSafeEmailResourceUrl(rawUrl: string): boolean {
+  const decoded = decodeBasicHtmlEntities(rawUrl);
+  // Strip ASCII whitespace & C0 control chars just as WHATWG URL parsing does.
+  let cleaned = '';
+  for (let i = 0; i < decoded.length; i++) {
+    const code = decoded.charCodeAt(i);
+    if (code > 32) {
+      cleaned += decoded[i]!;
+    }
+  }
+  if (!cleaned) return true;
+  return /^(?:data:|cid:|#)/i.test(cleaned);
+}
+
+function srcsetHasRemoteResource(rawSrcset: string): boolean {
+  const candidates = rawSrcset.split(',');
+  for (const cand of candidates) {
+    const urlToken = cand.trim().split(/\s+/)[0] ?? '';
+    if (urlToken && !isLocalSafeEmailResourceUrl(urlToken)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
- * Block all external remote image loads (`https://`, `http://`, protocol-relative `//`) in email HTML
- * by rewriting `src` -> `data-mj-blocked-src`, stripping `srcset`, neutralizing remote CSS `url(...)`,
- * and flagging blocked `<img>` tags with `data-mj-blocked-img="true"` so broken-image boxes never appear.
- * Local `data:` and `cid:` images are untouched.
+ * Block all external remote resource loads (allowlisting ONLY local `data:`, `cid:`, and `#` URLs;
+ * blocking `https://`, `http://`, protocol-relative `//`, backslash `\\`, `http:host`, `srcset`,
+ * `poster`, legacy `background`, CSS `url()`, `image-set()`, and `@import`) in email HTML.
+ * Rewrites `src` -> `data-mj-blocked-src` and stamps `data-mj-blocked-img="true"` so broken-image
+ * boxes never appear. Defense-in-depth alongside the iframe's strict `default-src 'none'; img-src data: blob:` CSP.
  */
 export function BlockExternalEmailImages(html: string): ExternalImageBlockResult {
   if (!html) {
@@ -469,32 +547,31 @@ export function BlockExternalEmailImages(html: string): ExternalImageBlockResult
   }
   let blockedCount = 0;
 
-  // 1. Rewrite <img ...> src & srcset carrying remote URLs
+  // 1. Rewrite <img ...> src & srcset carrying non-local URLs (attribute-boundary safe).
   let out = html.replace(/<img\b([^>]*)>/gi, (fullTag, attrs: string) => {
-    let nextAttrs = attrs;
     let tagBlocked = false;
 
-    nextAttrs = nextAttrs.replace(
-      /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/i,
-      (attrMatch, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+    let nextAttrs = attrs.replace(
+      /(^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
+      (attrMatch, leadWs: string, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
         const value = (dq ?? sq ?? bare ?? '').trim();
-        if (!isExternalRemoteUrl(value)) {
+        if (isLocalSafeEmailResourceUrl(value)) {
           return attrMatch;
         }
         tagBlocked = true;
-        return `data-mj-blocked-src="${escapeAttrValue(value)}"`;
+        return `${leadWs}data-mj-blocked-src="${escapeAttrValue(value)}"`;
       },
     );
 
     nextAttrs = nextAttrs.replace(
-      /\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/i,
-      (attrMatch, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+      /(^|\s)srcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
+      (attrMatch, leadWs: string, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
         const value = (dq ?? sq ?? bare ?? '').trim();
-        if (!/(?:https?:\/\/|\/\/)/i.test(value)) {
+        if (!srcsetHasRemoteResource(value)) {
           return attrMatch;
         }
         tagBlocked = true;
-        return `data-mj-blocked-srcset="${escapeAttrValue(value)}"`;
+        return `${leadWs}data-mj-blocked-srcset="${escapeAttrValue(value)}"`;
       },
     );
 
@@ -502,22 +579,33 @@ export function BlockExternalEmailImages(html: string): ExternalImageBlockResult
       return fullTag;
     }
     blockedCount++;
-    const hasFlag = /\bdata-mj-blocked-img\s*=/i.test(nextAttrs);
+    const hasFlag = /(?:^|\s)data-mj-blocked-img\s*=/i.test(nextAttrs);
     return `<img${nextAttrs}${hasFlag ? '' : ' data-mj-blocked-img="true"'}>`;
   });
 
-  // 2. Rewrite <source srcset="https://..."> and <input type="image" src="https://...">
-  out = out.replace(/<(source|input)\b([^>]*)>/gi, (fullTag, tagName: string, attrs: string) => {
+  // 2. Rewrite <source>, <input>, <video>, <audio>, <track> src / srcset / poster attributes.
+  out = out.replace(/<(source|input|video|audio|track)\b([^>]*)>/gi, (fullTag, tagName: string, attrs: string) => {
     let changed = false;
     const nextAttrs = attrs.replace(
-      /\b(src|srcset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
-      (attrMatch, attrName: string, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+      /(^|\s)(src|srcset|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
+      (
+        attrMatch,
+        leadWs: string,
+        attrName: string,
+        dq: string | undefined,
+        sq: string | undefined,
+        bare: string | undefined,
+      ) => {
         const value = (dq ?? sq ?? bare ?? '').trim();
-        if (!/(?:https?:\/\/|\/\/)/i.test(value)) {
+        const isRemote =
+          attrName.toLowerCase() === 'srcset'
+            ? srcsetHasRemoteResource(value)
+            : !isLocalSafeEmailResourceUrl(value);
+        if (!isRemote) {
           return attrMatch;
         }
         changed = true;
-        return `data-mj-blocked-${attrName.toLowerCase()}="${escapeAttrValue(value)}"`;
+        return `${leadWs}data-mj-blocked-${attrName.toLowerCase()}="${escapeAttrValue(value)}"`;
       },
     );
     if (!changed) {
@@ -527,20 +615,48 @@ export function BlockExternalEmailImages(html: string): ExternalImageBlockResult
     return `<${tagName}${nextAttrs}>`;
   });
 
-  // 3. Rewrite legacy HTML `background="https://..."` attributes on tables/cells/body
+  // 3. Rewrite legacy HTML `background="..."` attributes on tables/cells/body.
   out = out.replace(
-    /\bbackground\s*=\s*(?:"((?:https?:\/\/|\/\/)[^"]*)"|'((?:https?:\/\/|\/\/)[^']*)'|((?:https?:\/\/|\/\/)[^\s>"']+))/gi,
-    (_m, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+    /(^|\s)background\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
+    (attrMatch, leadWs: string, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
       const value = (dq ?? sq ?? bare ?? '').trim();
+      if (isLocalSafeEmailResourceUrl(value)) {
+        return attrMatch;
+      }
       blockedCount++;
-      return `data-mj-blocked-bg="${escapeAttrValue(value)}"`;
+      return `${leadWs}data-mj-blocked-bg="${escapeAttrValue(value)}"`;
     },
   );
 
-  // 4. Neutralize remote CSS `url(https://...)` inside inline styles & <style> blocks
+  // 4. Neutralize CSS `@import` rules, `image-set(...)`, CSS-escaped `url(...)`, and remote `url(...)`
+  // inside both inline styles (including &quot;-serialized URLs) and <style> blocks.
+  out = out.replace(/@import\s+(?:url\([^)]*\)|"[^"]*"|'[^']*'|&quot;[^&]*&quot;)[^;]*;?/gi, () => {
+    blockedCount++;
+    return '/* blocked-import */';
+  });
+
+  out = out.replace(/(?:-webkit-)?image-set\((?:[^()]*|\([^()]*\))*\)/gi, (full) => {
+    if (/data:|cid:/i.test(full) && !/(?:https?:|\/\/|\\\\)/i.test(full)) {
+      return full;
+    }
+    blockedCount++;
+    return 'none';
+  });
+
+  // Match CSS `url(...)` (including CSS hex escapes like `\75rl(...)`) and allowlist only local schemes.
   out = out.replace(
-    /url\(\s*(["']?)((?:https?:\/\/|\/\/)[^"')]+)\1\s*\)/gi,
-    () => {
+    /(?:url|\\0{0,4}75\s?rl|\\0{0,4}55\s?rl)\(\s*(?:"([^"]*)"|'([^']*)'|&quot;([^&]*)&quot;|([^)\s]+))\s*\)/gi,
+    (
+      full,
+      dq: string | undefined,
+      sq: string | undefined,
+      ent: string | undefined,
+      bare: string | undefined,
+    ) => {
+      const value = (dq ?? sq ?? ent ?? bare ?? '').trim();
+      if (isLocalSafeEmailResourceUrl(value)) {
+        return full;
+      }
       blockedCount++;
       return 'none';
     },
@@ -555,7 +671,7 @@ export function AddNoReferrerToEmailImages(html: string): string {
     return html;
   }
   return html.replace(/<img\b([^>]*)>/gi, (_full, attrs: string) => {
-    const cleaned = attrs.replace(/\s+referrerpolicy\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    const cleaned = attrs.replace(/(^|\s)referrerpolicy\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
     return `<img${cleaned} referrerpolicy="no-referrer">`;
   });
 }
@@ -631,9 +747,10 @@ export function ParseCssColorToRgb(raw: string): ParsedRgbColor | null {
 /**
  * Lift a single CSS foreground color for dark-mode readability if its WCAG relative luminance
  * falls below {@link DARK_MODE_TEXT_LUMINANCE_THRESHOLD} (`0.28`).
- * - Neutral/low-saturation dark colors lift to `fallbackLightColor` (e.g. `--mj-text-primary`).
- * - Chromatic dark colors (e.g. corporate navy `#004B87`, forest green, burgundy) preserve their
- *   hue while raising lightness until relative luminance reaches `>= 0.45`.
+ * - Neutral/low-chroma dark colors (including near-black slates like `#111827`, `#1f2937`, `#0f172a`)
+ *   lift cleanly to `fallbackLightColor` (resolved host primary text hex).
+ * - Genuinely chromatic dark colors (e.g. corporate navy `#004B87`, forest green, burgundy) preserve their
+ *   hue and natural saturation while raising lightness until relative luminance reaches `>= 0.45`.
  * Returns `null` when the color is already readable or unparseable.
  */
 export function LiftColorForDarkMode(
@@ -649,8 +766,10 @@ export function LiftColorForDarkMode(
     return null;
   }
 
-  const [h, s, l] = rgbToHsl(parsed.R, parsed.G, parsed.B);
-  if (s < CHROMATIC_SATURATION_FLOOR) {
+  // Use sRGB chroma (max-min)/255 rather than HSL saturation (which inflates at very low lightness
+  // and would otherwise turn Tailwind slate body text like #111827/#1f2937 into blue).
+  const chroma = (Math.max(parsed.R, parsed.G, parsed.B) - Math.min(parsed.R, parsed.G, parsed.B)) / 255;
+  if (chroma < CHROMATIC_SRGB_CHROMA_FLOOR) {
     if (parsed.Alpha < 1) {
       const fb = ParseCssColorToRgb(fallbackLightColor) ?? { R: 229, G: 231, B: 235, Alpha: 1 };
       return `rgba(${fb.R}, ${fb.G}, ${fb.B}, ${roundAlpha(parsed.Alpha)})`;
@@ -658,9 +777,10 @@ export function LiftColorForDarkMode(
     return fallbackLightColor;
   }
 
-  // Chromatic dark color: preserve hue, normalize saturation for vibrant dark-mode legibility,
+  const [h, s, l] = rgbToHsl(parsed.R, parsed.G, parsed.B);
+  // Chromatic dark color: preserve hue and natural saturation (capped gently so dark tints stay clean)
   // and binary-search HSL lightness up to target WCAG relative luminance >= 0.45.
-  const targetSat = Math.min(0.92, Math.max(0.58, s));
+  const targetSat = Math.min(0.88, Math.max(0.35, s));
   let lo = Math.max(l, 0.42);
   let hi = 0.92;
   for (let i = 0; i < HSL_BISECTION_STEPS; i++) {
@@ -680,9 +800,55 @@ export function LiftColorForDarkMode(
 }
 
 /**
+ * Darken a light inline background (`luminance >= 0.40`, including `#ffffff`, `#eeeeee`, `#e9ecef`,
+ * `#e3f2fd`, `#ffc107`) into a dark-mode-safe surface preserving hue so lifted light text always
+ * maintains high contrast. Returns `null` if the background is already dark or transparent.
+ */
+export function DarkenBackgroundForDarkMode(
+  rawColor: string,
+  hostBgColor: string = DEFAULT_DARK_BG_HEX,
+): string | null {
+  const parsed = ParseCssColorToRgb(rawColor);
+  if (!parsed || parsed.Alpha <= 0.5) {
+    return null;
+  }
+  const lum = ComputeRelativeLuminance(parsed.R, parsed.G, parsed.B);
+  if (lum < LIGHT_BACKGROUND_LUMINANCE_THRESHOLD) {
+    return null;
+  }
+  const chroma = (Math.max(parsed.R, parsed.G, parsed.B) - Math.min(parsed.R, parsed.G, parsed.B)) / 255;
+  // Near-white / neutral light paper snaps directly to host dark canvas.
+  if (lum >= PAPER_BACKGROUND_LUMINANCE_THRESHOLD && chroma < 0.10) {
+    return hostBgColor;
+  }
+  // Mid-light neutrals (e.g. #eeeeee, #e9ecef table headers) map to a subtle elevated dark surface.
+  if (chroma < 0.10) {
+    const [dr, dg, db] = hslToRgb(220, 0.14, 0.16);
+    return parsed.Alpha < 1 ? `rgba(${dr}, ${dg}, ${db}, ${roundAlpha(parsed.Alpha)})` : rgbToHex(dr, dg, db);
+  }
+  // Tinted light callouts/banners (e.g. #e3f2fd info box, #ffc107 amber banner) preserve hue in dark range.
+  const [h, s] = rgbToHsl(parsed.R, parsed.G, parsed.B);
+  const darkSat = Math.min(0.45, Math.max(0.20, s * 0.55));
+  const [dr, dg, db] = hslToRgb(h, darkSat, 0.17);
+  if (parsed.Alpha < 1) {
+    return `rgba(${dr}, ${dg}, ${db}, ${roundAlpha(parsed.Alpha)})`;
+  }
+  return rgbToHex(dr, dg, db);
+}
+
+function resolveHexFallback(color: string, defaultHex: string): string {
+  const trimmed = color.trim();
+  const parsed = ParseCssColorToRgb(trimmed);
+  if (parsed) {
+    return rgbToHex(parsed.R, parsed.G, parsed.B);
+  }
+  return defaultHex;
+}
+
+/**
  * Rewrite low-luminance foreground text colors (`style="... color: ..."`, `<font color="...">`,
- * and `<style>` blocks) and near-white inline backgrounds across email HTML so corporate/Outlook
- * signatures and colored headings read effortlessly in dark mode.
+ * and `<style>` blocks) and light inline backgrounds (`luminance >= 0.40`) across email HTML so
+ * corporate/Outlook signatures, callouts, and table cells read effortlessly in dark mode.
  */
 export function LiftDarkModeHtmlColors(
   html: string,
@@ -692,8 +858,11 @@ export function LiftDarkModeHtmlColors(
   if (!html) return html;
   const safeText = hostTextColor.trim() || DEFAULT_DARK_TEXT_HEX;
   const safeBg = hostBgColor.trim() || DEFAULT_DARK_BG_HEX;
+  // Legacy HTML attributes (<font color>, bgcolor) do not understand CSS var(...) expressions.
+  const legacyTextHex = resolveHexFallback(safeText, DEFAULT_DARK_TEXT_HEX);
+  const legacyBgHex = resolveHexFallback(safeBg, DEFAULT_DARK_BG_HEX);
 
-  // 1. Lift foreground & light-paper background declarations inside inline `style="..."` attributes.
+  // 1. Lift foreground & darken light backgrounds inside inline `style="..."` attributes.
   let out = html.replace(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi, (full, dq: string | undefined, sq: string | undefined) => {
     const quote = dq !== undefined ? '"' : "'";
     const rawStyle = dq ?? sq ?? '';
@@ -701,7 +870,7 @@ export function LiftDarkModeHtmlColors(
     return transformed === rawStyle ? full : `style=${quote}${transformed}${quote}`;
   });
 
-  // 2. Lift foreground & light-paper background declarations inside `<style>...</style>` blocks.
+  // 2. Lift foreground & darken light backgrounds inside `<style>...</style>` blocks.
   out = out.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_full, attrs: string, cssBody: string) => {
     const transformedCss = cssBody.replace(/\{([^{}]*)\}/g, (_block, decls: string) => {
       return `{${transformCssDeclarationListForDarkMode(decls, safeText, safeBg)}}`;
@@ -709,27 +878,27 @@ export function LiftDarkModeHtmlColors(
     return `<style${attrs}>${transformedCss}</style>`;
   });
 
-  // 3. Lift legacy `<font color="...">` attributes.
+  // 3. Lift legacy `<font color="...">` attributes (strictly resolved hex).
   out = out.replace(/<font\b([^>]*)>/gi, (full, attrs: string) => {
     const nextAttrs = attrs.replace(
-      /\bcolor\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/i,
-      (attrMatch, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+      /(^|\s)color\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
+      (attrMatch, leadWs: string, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
         const rawColor = (dq ?? sq ?? bare ?? '').trim();
-        const lifted = LiftColorForDarkMode(rawColor, safeText);
-        return lifted ? `color="${lifted}"` : attrMatch;
+        const lifted = LiftColorForDarkMode(rawColor, legacyTextHex);
+        return lifted ? `${leadWs}color="${resolveHexFallback(lifted, legacyTextHex)}"` : attrMatch;
       },
     );
     return nextAttrs === attrs ? full : `<font${nextAttrs}>`;
   });
 
-  // 4. Neutralize legacy `bgcolor="#ffffff"` / near-white table attributes.
+  // 4. Darken legacy `bgcolor="..."` attributes (strictly resolved hex).
   out = out.replace(
-    /\bbgcolor\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
-    (attrMatch, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+    /(^|\s)bgcolor\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
+    (attrMatch, leadWs: string, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
       const rawColor = (dq ?? sq ?? bare ?? '').trim();
-      const parsed = ParseCssColorToRgb(rawColor);
-      if (parsed && parsed.Alpha > 0.5 && ComputeRelativeLuminance(parsed.R, parsed.G, parsed.B) >= LIGHT_BACKGROUND_LUMINANCE_THRESHOLD) {
-        return `bgcolor="${safeBg}"`;
+      const darkened = DarkenBackgroundForDarkMode(rawColor, legacyBgHex);
+      if (darkened) {
+        return `${leadWs}bgcolor="${resolveHexFallback(darkened, legacyBgHex)}"`;
       }
       return attrMatch;
     },
@@ -764,14 +933,10 @@ function transformCssDeclarationListForDarkMode(
         return `${part.slice(0, colonIdx)}: ${lifted}${hasImportant ? ' !important' : ''}`;
       }
     } else if (prop === 'background-color' || prop === 'background') {
-      const parsed = ParseCssColorToRgb(valueOnly);
-      if (
-        parsed &&
-        parsed.Alpha > 0.5 &&
-        ComputeRelativeLuminance(parsed.R, parsed.G, parsed.B) >= LIGHT_BACKGROUND_LUMINANCE_THRESHOLD
-      ) {
+      const darkened = DarkenBackgroundForDarkMode(valueOnly, hostBgColor);
+      if (darkened) {
         changed = true;
-        return `${part.slice(0, colonIdx)}: ${hostBgColor}${hasImportant ? ' !important' : ''}`;
+        return `${part.slice(0, colonIdx)}: ${darkened}${hasImportant ? ' !important' : ''}`;
       }
     }
     return part;
@@ -789,8 +954,8 @@ const HTML_QUOTE_START_PATTERNS: ReadonlyArray<RegExp> = [
   /<blockquote\b[^>]*\bclass\s*=\s*["'][^"']*\bgmail_quote\b[^"']*["'][^>]*>/i,
   // Apple Mail / Thunderbird cited blockquote (with optional immediately preceding "On ... wrote:" line)
   /(?:<(?:div|p)\b[^>]*>\s*On\s+[\s\S]{1,180}?wrote:\s*<\/(?:div|p)>\s*)?<blockquote\b[^>]*\btype\s*=\s*["']cite["'][^>]*>/i,
-  // Generic <hr> followed by Outlook/Exchange From/Sent/To/Subject quote header block
-  /<hr\b[^>]*\/?>\s*(?:<(?:div|p|span|b|strong|font)\b[^>]*>\s*)*From\s*:\s*[\s\S]{0,600}?(?:Sent|Date)\s*:\s*[\s\S]{0,600}?(?:To|Subject)\s*:/i,
+  // Generic <hr> followed by Outlook/Exchange email header block (requires email Sent:/Subject: or @-address to avoid itinerary false positives)
+  /<hr\b[^>]*\/?>\s*(?:<(?:div|p|span|b|strong|font)\b[^>]*>\s*)*From\s*:\s*[\s\S]{0,600}?(?:Sent\s*:|@[\s\S]{0,300}?(?:Sent|Date)\s*:)[\s\S]{0,600}?Subject\s*:/i,
 ];
 
 function extractVisibleTextLength(htmlFragment: string): number {
@@ -809,10 +974,15 @@ function extractVisibleTextLength(htmlFragment: string): number {
  * Detect embedded Outlook (`divRplyFwdMsg`), Gmail (`.gmail_quote`), Apple Mail (`blockquote[type=cite]`),
  * or `<hr>` + `From:/Sent:/To:/Subject:` quoted reply history inside HTML email bodies and split it
  * into `{ MainHtml, QuotedHtml }` so the UI can tuck quoted history behind a crisp `•••` toggle.
- * Preserves the full HTML unsplit when there is no substantive primary prose before the quote block.
+ * Preserves the full HTML unsplit when there is no substantive primary prose before the quote block,
+ * or when `options.IsForwarded` is true (so forwarded content isn't hidden behind `•••`).
+ * Copies `<style>` blocks into `QuotedHtml` so quoted frames retain email CSS classes.
  */
-export function SplitHtmlQuotedHistory(html: string): SplitHtmlQuotedHistoryResult {
-  if (!html || !html.trim()) {
+export function SplitHtmlQuotedHistory(
+  html: string,
+  options?: { IsForwarded?: boolean },
+): SplitHtmlQuotedHistoryResult {
+  if (!html || !html.trim() || options?.IsForwarded) {
     return { MainHtml: html, QuotedHtml: null };
   }
 
@@ -838,9 +1008,16 @@ export function SplitHtmlQuotedHistory(html: string): SplitHtmlQuotedHistoryResu
     return { MainHtml: html, QuotedHtml: null };
   }
 
+  // Carry any `<style>` definitions from the main half into the quoted iframe so MSO/email classes remain styled.
+  const styleBlocks = mainPart.match(/<style\b[^>]*>[\s\S]*?<\/style>/gi);
+  const styledQuoted =
+    styleBlocks && styleBlocks.length > 0 && !/<style\b/i.test(quotedPart)
+      ? `${styleBlocks.join('\n')}\n${quotedPart}`
+      : quotedPart;
+
   return {
     MainHtml: mainPart,
-    QuotedHtml: quotedPart,
+    QuotedHtml: styledQuoted,
   };
 }
 
@@ -852,10 +1029,23 @@ export function ComputeSnoozePresetIso(preset: InboxSnoozePreset, now: Date = ne
     const fivePm = new Date(base.getTime());
     fivePm.setHours(17, 0, 0, 0);
     // Use 5 PM if it's at least 1 hour away and before +3h, else +3 hours.
-    const target =
+    let target =
       fivePm.getTime() - base.getTime() >= 3_600_000 && fivePm.getTime() <= plusThreeHours.getTime()
         ? fivePm
         : plusThreeHours;
+    // Never let "Later Today" spill into early next morning (e.g. 2:30 AM): clamp to 23:55 today if before 23:00, else tomorrow 9 AM.
+    if (target.getDate() !== base.getDate()) {
+      const endOfToday = new Date(base.getTime());
+      endOfToday.setHours(23, 55, 0, 0);
+      if (endOfToday.getTime() - base.getTime() >= 30 * 60_000) {
+        target = endOfToday;
+      } else {
+        const tomorrowMorning = new Date(base.getTime());
+        tomorrowMorning.setDate(tomorrowMorning.getDate() + 1);
+        tomorrowMorning.setHours(9, 0, 0, 0);
+        target = tomorrowMorning;
+      }
+    }
     return target.toISOString();
   }
   if (preset === 'tomorrowMorning') {
@@ -871,6 +1061,23 @@ export function ComputeSnoozePresetIso(preset: InboxSnoozePreset, now: Date = ne
   nextMonday.setDate(nextMonday.getDate() + daysUntilMonday);
   nextMonday.setHours(9, 0, 0, 0);
   return nextMonday.toISOString();
+}
+
+function decodeBasicHtmlEntities(value: string): string {
+  if (!value.includes('&')) return value;
+  return value
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;|&#0*39;|&#x0*27;/gi, "'")
+    .replace(/&#0*34;|&#x0*22;/gi, '"')
+    .replace(/&amp;/gi, '&')
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    });
 }
 
 function escapeAttrValue(value: string): string {

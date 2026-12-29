@@ -1249,10 +1249,14 @@ export class InboxService {
       try {
         const driver = this.ChannelRegistry.ResolveDriver(channelType);
         const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
-        return await driver.ResolveInlineAttachmentByContentID(
+        const inlineRes = await driver.ResolveInlineAttachmentByContentID(
           this.buildChannelContext(provider, user, channelType, account, resolvedPolicy.EffectivePolicy.InternalDomains),
           { ProviderMessageID: msg.ProviderMessageID, ContentID: normalizedRequestedCid },
         );
+        if (inlineRes.Success && !isSafeInlineCidImageMime(inlineRes.ContentType)) {
+          return { Success: false, ErrorMessage: 'Inline cid: attachment content type is not a safe raster image.' };
+        }
+        return inlineRes;
       } catch (err) {
         return {
           Success: false,
@@ -1261,13 +1265,21 @@ export class InboxService {
       }
     }
 
+    if (isCidLookup && matched.ContentType && !isSafeInlineCidImageMime(matched.ContentType)) {
+      return { Success: false, ErrorMessage: 'Inline cid: attachment content type is not a safe raster image.' };
+    }
+
     try {
       const driver = this.ChannelRegistry.ResolveDriver(channelType);
       const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
-      return await driver.GetAttachmentContent(
+      const fetched = await driver.GetAttachmentContent(
         this.buildChannelContext(provider, user, channelType, account, resolvedPolicy.EffectivePolicy.InternalDomains),
         { ProviderMessageID: msg.ProviderMessageID, AttachmentID: matched.AttachmentKey },
       );
+      if (isCidLookup && fetched.Success && !isSafeInlineCidImageMime(fetched.ContentType)) {
+        return { Success: false, ErrorMessage: 'Inline cid: attachment content type is not a safe raster image.' };
+      }
+      return fetched;
     } catch (err) {
       return {
         Success: false,
@@ -17967,6 +17979,26 @@ export function EnsureInboxRevocationListenersRegistered(): void {
   });
 }
 
+const SAFE_INLINE_CID_IMAGE_MIMES: ReadonlySet<string> = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+]);
+
+const CID_HTML_SCAN_WINDOW_BYTES = 2 * 1024 * 1024; // 2 MB bounded scan window for untrusted email HTML
+
+function isSafeInlineCidImageMime(contentType: string | null | undefined): boolean {
+  if (!contentType) return false;
+  const mime = contentType.split(';')[0]?.trim().toLowerCase() ?? '';
+  return SAFE_INLINE_CID_IMAGE_MIMES.has(mime);
+}
+
 function normalizeMessageContentId(raw: string | null | undefined): string {
   if (!raw) return '';
   let cleaned = raw.trim();
@@ -17979,27 +18011,66 @@ function normalizeMessageContentId(raw: string | null | undefined): string {
   return cleaned.toLowerCase();
 }
 
+/**
+ * Linear-time (ReDoS-free) verifier confirming `normalizedCid` is referenced inside `bodyHtml`
+ * via an `<img ... src="cid:...">` attribute or CSS `url(cid:...)` token.
+ * Explicitly excludes `<iframe src>`, `<script src>`, `<embed src>`, and `<object data>`.
+ */
 function messageBodyReferencesCid(bodyHtml: string | null | undefined, normalizedCid: string): boolean {
-  if (!bodyHtml || !normalizedCid || !/cid:/i.test(bodyHtml)) {
+  if (!bodyHtml || !normalizedCid) {
     return false;
   }
-  const attrRe = /\bsrc\s*=\s*(?:"cid:([^"]+)"|'cid:([^']+)'|cid:([^\s>"']+))/gi;
-  let match: RegExpExecArray | null = attrRe.exec(bodyHtml);
-  while (match !== null) {
-    const found = normalizeMessageContentId(match[1] ?? match[2] ?? match[3] ?? '');
-    if (found === normalizedCid) {
+  const bounded = bodyHtml.length > CID_HTML_SCAN_WINDOW_BYTES
+    ? bodyHtml.slice(0, CID_HTML_SCAN_WINDOW_BYTES)
+    : bodyHtml;
+  const lower = bounded.toLowerCase();
+  let searchPos = 0;
+
+  while (searchPos < lower.length) {
+    const idx = lower.indexOf('cid:', searchPos);
+    if (idx === -1) return false;
+    searchPos = idx + 4;
+
+    // Read the bounded CID token following `cid:` until a quote, HTML entity, delimiter, or whitespace.
+    let end = searchPos;
+    while (end < lower.length) {
+      const ch = lower.charCodeAt(end);
+      if (
+        ch <= 32 || // whitespace / control
+        ch === 34 || // "
+        ch === 39 || // '
+        ch === 41 || // )
+        ch === 62 || // >
+        ch === 59 // ; (also terminates &quot;)
+      ) {
+        break;
+      }
+      // Stop before `&quot;` or `&#39;` entity delimiters in serialized attributes.
+      if (ch === 38 && (lower.startsWith('&quot;', end) || lower.startsWith('&#39;', end) || lower.startsWith('&apos;', end))) {
+        break;
+      }
+      end++;
+    }
+    const foundCid = normalizeMessageContentId(bounded.slice(searchPos, end));
+    if (foundCid !== normalizedCid) {
+      continue;
+    }
+
+    // Verify immediate syntactic context is either CSS `url(...)` or an `<img ... src=...>` attribute.
+    const prefixStart = Math.max(0, idx - 32);
+    const immediatePrefix = lower.slice(prefixStart, idx).replace(/&(?:quot|apos|#39|#34);/g, '"');
+    if (/url\(\s*["']?$/.test(immediatePrefix)) {
       return true;
     }
-    match = attrRe.exec(bodyHtml);
-  }
-  const cssUrlRe = /url\(\s*["']?cid:([^"')]+)["']?\s*\)/gi;
-  match = cssUrlRe.exec(bodyHtml);
-  while (match !== null) {
-    if (normalizeMessageContentId(match[1] ?? '') === normalizedCid) {
-      return true;
+    if (/(?:^|[\s<])src\s*=\s*["']?$/.test(immediatePrefix)) {
+      const openTagIdx = lower.lastIndexOf('<', idx);
+      const closeTagIdx = lower.lastIndexOf('>', idx);
+      if (openTagIdx > closeTagIdx && /^<\s*img(?:\s|$)/.test(lower.slice(openTagIdx, openTagIdx + 12))) {
+        return true;
+      }
     }
-    match = cssUrlRe.exec(bodyHtml);
   }
+
   return false;
 }
 

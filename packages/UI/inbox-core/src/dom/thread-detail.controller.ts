@@ -93,6 +93,7 @@ import {
   IsEditableDomTarget,
   ResolveAvatarToneIndex,
   ResolveVendorIconKind,
+  SanitizeEmailHtml,
   SplitPlainTextBodySegments,
 } from './dom-helpers.js';
 import { MJInboxAttachmentPreviewModalController } from './attachment-preview-modal.controller.js';
@@ -236,6 +237,10 @@ export class MJInboxThreadDetailController {
   private readonly inFlightCidKeys = new Set<string>();
   /** Failed inline `cid:` fetches (`msgIdLower::cid`) preventing infinite retry loops. */
   private readonly failedCidKeys = new Set<string>();
+  /** Monotonic generation counter invalidated on thread switch/destroy so stale cid fetches cannot corrupt state. */
+  private cidFetchGeneration = 0;
+  /** Coalesces multiple inline `cid:` image arrivals into a single detail re-render. */
+  private cidRenderScheduled = false;
   /** Attachment keys (`messageID:attachmentID`) currently downloading bytes from the server. */
   private downloadingAttachmentKeys = new Set<string>();
   private confirmingSenderCandidateKey: string | null = null;
@@ -369,6 +374,8 @@ export class MJInboxThreadDetailController {
       this.clearPerMessageOffersCache();
       this.actionPopoverCtrl?.Close(true);
       this.optimisticReactionsByMsgId.clear();
+      this.cidFetchGeneration++;
+      this.cidRenderScheduled = false;
       this.resolvedCidByMessageId.clear();
       this.inFlightCidKeys.clear();
       this.failedCidKeys.clear();
@@ -2609,6 +2616,10 @@ export class MJInboxThreadDetailController {
     if (this.options.OnMessageContextMenu) {
       this.listeners.Add(card, 'contextmenu', (evt) => {
         if (IsEditableDomTarget(evt.target)) return;
+        // Preserve native browser context menu when the user has highlighted text or right-clicked a hyperlink.
+        if (evt.target instanceof Element && evt.target.closest('a[href]')) return;
+        const selectedText = doc.getSelection?.()?.toString().trim() ?? '';
+        if (selectedText.length > 0) return;
         evt.preventDefault();
         this.options.OnMessageContextMenu?.(thread, message, evt as MouseEvent);
       });
@@ -2773,16 +2784,9 @@ export class MJInboxThreadDetailController {
     const msgKey = message.ID.toLowerCase();
     let inlineQuotedText: string | null = null;
     let htmlQuotedSegment: string | null = null;
+    let resolvedCidMapForAttachments: ReadonlyMap<string, string> | null = null;
     if (showHtml && message.BodyHTML) {
-      const htmlSplit = SplitHtmlQuotedHistory(message.BodyHTML);
-      htmlQuotedSegment = htmlSplit.QuotedHtml;
-      const cidDataUrlMap = this.collectCidDataUrlMap(message);
-      const referencedCids = ExtractCidReferences(message.BodyHTML);
-      const missingCids = referencedCids.filter((cid) => !cidDataUrlMap.has(cid));
-      if (missingCids.length > 0) {
-        this.ensureInlineCidImagesLoaded(thread.ID, message, missingCids);
-      }
-
+      const userExplicitlyLoaded = this.allowedRemoteImagesMessageIds.has(msgKey);
       const imagePolicy = EvaluateEmailImagePolicy({
         SenderAddress: message.SenderAddress,
         AccountAddress: this.options.AccountAddress,
@@ -2791,8 +2795,21 @@ export class MJInboxThreadDetailController {
         Subject: message.Subject || thread.Subject,
         BodyHTML: message.BodyHTML,
         BodyPlainText: message.BodyPlainText,
-        UserExplicitlyLoaded: this.allowedRemoteImagesMessageIds.has(msgKey),
+        UserExplicitlyLoaded: userExplicitlyLoaded,
       });
+
+      const sanitizedBody = SanitizeEmailHtml(message.BodyHTML);
+      const htmlSplit = SplitHtmlQuotedHistory(sanitizedBody, { IsForwarded: imagePolicy.IsForwarded });
+      htmlQuotedSegment = htmlSplit.QuotedHtml;
+      const cidDataUrlMap = this.collectCidDataUrlMap(message);
+      resolvedCidMapForAttachments = cidDataUrlMap;
+      const referencedCids = ExtractCidReferences(
+        htmlQuotedSegment ? `${htmlSplit.MainHtml}\n${htmlQuotedSegment}` : htmlSplit.MainHtml,
+      );
+      const missingCids = referencedCids.filter((cid) => !cidDataUrlMap.has(cid));
+      if (missingCids.length > 0) {
+        this.ensureInlineCidImagesLoaded(thread.ID, message, missingCids);
+      }
 
       const primaryFrame = CreateSandboxedHtmlFrame(
         doc,
@@ -2809,6 +2826,8 @@ export class MJInboxThreadDetailController {
       let quotedFrame: HTMLIFrameElement | null = null;
       const isHtmlQuoteOpen = Boolean(htmlQuotedSegment && this.openQuotedMessageIds.has(message.ID));
       if (htmlQuotedSegment && isHtmlQuoteOpen) {
+        // Quoted reply history often embeds third-party external content even when the outer sender
+        // is internal/trusted — require explicit user consent before loading remote images inside quotes.
         quotedFrame = CreateSandboxedHtmlFrame(
           doc,
           htmlQuotedSegment,
@@ -2816,7 +2835,7 @@ export class MJInboxThreadDetailController {
           {
             IsDarkTheme: isDarkTheme,
             ForceLightCanvas: forceLightCanvas,
-            AllowExternalImages: imagePolicy.AllowExternalImages,
+            AllowExternalImages: userExplicitlyLoaded,
             CidDataUrlMap: cidDataUrlMap,
           },
         );
@@ -2827,13 +2846,15 @@ export class MJInboxThreadDetailController {
       const quotedBlockedCount = quotedFrame
         ? Number(quotedFrame.dataset['blockedExternalImages'] ?? '0')
         : 0;
-      if (!imagePolicy.AllowExternalImages && mainBlockedCount + quotedBlockedCount > 0) {
+      const hasBlockedPrimary = !imagePolicy.AllowExternalImages && mainBlockedCount > 0;
+      const hasBlockedQuoted = !userExplicitlyLoaded && quotedBlockedCount > 0;
+      if (hasBlockedPrimary || hasBlockedQuoted) {
         card.appendChild(
           this.buildImagePrivacyBanner(
             doc,
             message,
-            imagePolicy.IsForwarded,
-            imagePolicy.CanAlwaysTrustSender ? imagePolicy.NormalizedSender : null,
+            imagePolicy.IsForwarded || (!hasBlockedPrimary && hasBlockedQuoted),
+            hasBlockedPrimary && imagePolicy.CanAlwaysTrustSender ? imagePolicy.NormalizedSender : null,
           ),
         );
       }
@@ -2918,9 +2939,21 @@ export class MJInboxThreadDetailController {
       card.appendChild(this.buildRawMessagePanel(doc, message));
     }
 
-    const nonInlineAttachments = (message.Attachments ?? []).filter((a) => a.IsInline !== true);
-    if (nonInlineAttachments.length > 0) {
-      card.appendChild(this.buildAttachmentsRow(doc, message, nonInlineAttachments));
+    // Hide an inline attachment from the download chip row ONLY when HTML rendering is active
+    // and its inline `cid:` actually rendered (or is currently loading) inside the HTML body;
+    // keep failed/non-raster inline parts (e.g. SVG/TIFF) and plain-text view attachments accessible.
+    const visibleAttachments = (message.Attachments ?? []).filter((a) => {
+      if (a.IsInline !== true) return true;
+      if (!showHtml || !message.BodyHTML) return false;
+      const normCid = NormalizeContentId(a.ContentID);
+      if (!normCid) return false;
+      if (resolvedCidMapForAttachments?.has(normCid)) return false;
+      const fetchKey = `${msgKey}::${normCid}`;
+      if (this.inFlightCidKeys.has(fetchKey)) return false;
+      return true;
+    });
+    if (visibleAttachments.length > 0) {
+      card.appendChild(this.buildAttachmentsRow(doc, message, visibleAttachments));
     }
 
     const reactionsRow = this.buildReactionsBar(doc, thread, message);
@@ -3176,7 +3209,7 @@ export class MJInboxThreadDetailController {
     panel.dataset['testid'] = `inbox-msg-raw-${message.ID}`;
 
     const head = CreateEl(doc, 'div', 'mj-inbox-raw-panel-head');
-    head.appendChild(CreateEl(doc, 'strong', undefined, 'Raw Message Source'));
+    head.appendChild(CreateEl(doc, 'strong', undefined, 'Message Details & Raw Source'));
     const hideBtn = CreateBtn(doc, 'mj-inbox-link-btn', 'Hide raw', `inbox-msg-raw-close-${message.ID}`);
     this.listeners.Add(hideBtn, 'click', () => {
       this.rawViewMessageIds.delete(message.ID.toLowerCase());
@@ -3188,7 +3221,7 @@ export class MJInboxThreadDetailController {
       .map((r) => `${r.Role ?? 'To'}: ${r.Name ? `${r.Name} <${r.Address}>` : r.Address}`)
       .join('\n');
     const rawLines = [
-      `Message-ID: ${message.ID}`,
+      `Record-ID: ${message.ID}`,
       `From: ${message.SenderName ? `${message.SenderName} <${message.SenderAddress}>` : message.SenderAddress}`,
       ...(recipientsText ? [recipientsText] : []),
       `Date: ${message.SentOrReceivedAt}`,
@@ -3221,14 +3254,32 @@ export class MJInboxThreadDetailController {
     return map;
   }
 
+  private scheduleCoalescedCidRender(expectedGeneration: number, threadID: string): void {
+    if (this.cidRenderScheduled || this.isDestroyed) return;
+    this.cidRenderScheduled = true;
+    queueMicrotask(() => {
+      this.cidRenderScheduled = false;
+      if (
+        this.isDestroyed ||
+        this.cidFetchGeneration !== expectedGeneration ||
+        !InboxIdsEqual(this.options.Thread?.ID, threadID)
+      ) {
+        return;
+      }
+      this.Render();
+    });
+  }
+
   private ensureInlineCidImagesLoaded(
     threadID: string,
     message: InboxMessageModel,
     missingCids: ReadonlyArray<string>,
   ): void {
-    if (!this.options.OnGetAttachmentContent || missingCids.length === 0) {
+    const fetchAttachment = this.options.OnGetAttachmentContent;
+    if (!fetchAttachment || missingCids.length === 0) {
       return;
     }
+    const generation = this.cidFetchGeneration;
     const msgKey = message.ID.toLowerCase();
     const attachmentsByCid = new Map<string, InboxAttachmentModel>();
     for (const att of message.Attachments ?? []) {
@@ -3238,42 +3289,72 @@ export class MJInboxThreadDetailController {
       }
     }
 
+    // Bound per-message inline CID fetches and process in bounded concurrency batches so an email
+    // with hundreds of bogus cid: references cannot flood the server or trigger 20 full re-renders.
+    const pendingCids: string[] = [];
     for (const cid of missingCids) {
+      if (pendingCids.length >= 24) break;
       const fetchKey = `${msgKey}::${cid}`;
       if (this.inFlightCidKeys.has(fetchKey) || this.failedCidKeys.has(fetchKey)) {
         continue;
       }
+      this.inFlightCidKeys.add(fetchKey);
+      pendingCids.push(cid);
+    }
+    if (pendingCids.length === 0) {
+      return;
+    }
+
+    const fetchOne = async (cid: string): Promise<boolean> => {
+      const fetchKey = `${msgKey}::${cid}`;
       const matchedAtt = attachmentsByCid.get(cid);
       const attachmentLookupId = matchedAtt?.ID ? matchedAtt.ID : `cid:${cid}`;
-      this.inFlightCidKeys.add(fetchKey);
-      void this.options
-        .OnGetAttachmentContent(message.ID, attachmentLookupId)
-        .then((res) => {
-          if (this.isDestroyed || !InboxIdsEqual(this.options.Thread?.ID, threadID)) {
-            return;
-          }
-          const safeUrl = res.Success
-            ? BuildSafeInlineImageDataUrl(res.Base64Content, res.ContentType ?? matchedAtt?.ContentType)
-            : null;
-          if (!safeUrl) {
-            this.failedCidKeys.add(fetchKey);
-            return;
-          }
-          let perMsg = this.resolvedCidByMessageId.get(msgKey);
-          if (!perMsg) {
-            perMsg = new Map<string, string>();
-            this.resolvedCidByMessageId.set(msgKey, perMsg);
-          }
-          perMsg.set(cid, safeUrl);
-          this.Render();
-        })
-        .catch(() => {
+      try {
+        const res = await fetchAttachment(message.ID, attachmentLookupId);
+        if (
+          this.isDestroyed ||
+          this.cidFetchGeneration !== generation ||
+          !InboxIdsEqual(this.options.Thread?.ID, threadID)
+        ) {
+          return false;
+        }
+        const safeUrl = res.Success
+          ? BuildSafeInlineImageDataUrl(res.Base64Content, res.ContentType ?? matchedAtt?.ContentType)
+          : null;
+        if (!safeUrl) {
           this.failedCidKeys.add(fetchKey);
-        })
-        .finally(() => {
+          return false;
+        }
+        let perMsg = this.resolvedCidByMessageId.get(msgKey);
+        if (!perMsg) {
+          perMsg = new Map<string, string>();
+          this.resolvedCidByMessageId.set(msgKey, perMsg);
+        }
+        perMsg.set(cid, safeUrl);
+        return true;
+      } catch {
+        if (!this.isDestroyed && this.cidFetchGeneration === generation) {
+          this.failedCidKeys.add(fetchKey);
+        }
+        return false;
+      } finally {
+        if (this.cidFetchGeneration === generation) {
           this.inFlightCidKeys.delete(fetchKey);
-        });
-    }
+        }
+      }
+    };
+
+    const concurrency = 4;
+    void (async () => {
+      for (let i = 0; i < pendingCids.length; i += concurrency) {
+        if (this.isDestroyed || this.cidFetchGeneration !== generation) return;
+        const batch = pendingCids.slice(i, i + concurrency);
+        const settled = await Promise.all(batch.map((cid) => fetchOne(cid)));
+        if (settled.some(Boolean)) {
+          this.scheduleCoalescedCidRender(generation, threadID);
+        }
+      }
+    })();
   }
 
   private buildAttachmentsRow(

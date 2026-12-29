@@ -2389,10 +2389,9 @@ export class InboxRemoteDataAdapter {
       return Boolean(res.Success && res.Output?.Success);
     }
     if (action === 'Archive' || action === 'Reopen' || action === 'Snooze') {
-      const customSnooze = options?.SnoozedUntil?.trim();
       const snoozedUntil =
         action === 'Snooze'
-          ? customSnooze || new Date(Date.now() + DEFAULT_QUICK_SNOOZE_HOURS * MS_PER_HOUR).toISOString()
+          ? ResolveEffectiveSnoozeUntilIso(options?.SnoozedUntil)
           : undefined;
       const res = await new InboxArchiveOrSnoozeOperation().Execute(
         { ThreadID: threadID, Operation: action, SnoozedUntil: snoozedUntil },
@@ -4149,7 +4148,7 @@ export class InboxRemoteDataAdapter {
         .map((a, idx) => {
           const isInline = a.IsInline === true || a.isInline === true;
           const rawCid = typeof a.ContentID === 'string' ? a.ContentID : typeof a.contentId === 'string' ? a.contentId : null;
-          const normalizedCid = rawCid ? rawCid.trim().replace(/^<|>$/g, '').trim() : null;
+          const normalizedCid = normalizeAdapterContentId(rawCid);
           return {
             ID: a.ID ?? a.id ?? `${row.ID}-att-${idx}`,
             FileName: (a.FileName ?? a.Name ?? a.name ?? normalizedCid ?? 'inline-image'),
@@ -4325,4 +4324,33 @@ function resolveFriendlyThreadChannelDisplayName(
   if (driverClass === 'OutlookGraph' || lower === 'microsoft outlook') return 'Outlook';
   if (driverClass === 'TeamsDelegatedChat' || lower === 'microsoft teams' || lower === 'microsoft teams chat') return 'Teams';
   return rawDisplayName;
+}
+
+/**
+ * Normalize a custom `SnoozedUntil` timestamp into a validated future ISO string,
+ * falling back to `now + DEFAULT_QUICK_SNOOZE_HOURS` when omitted, unparseable, or in the past.
+ */
+export function ResolveEffectiveSnoozeUntilIso(rawCustomSnooze?: string | null): string {
+  const nowMs = Date.now();
+  const trimmed = rawCustomSnooze?.trim();
+  if (trimmed) {
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime()) && parsed.getTime() > nowMs) {
+      return parsed.toISOString();
+    }
+  }
+  return new Date(nowMs + DEFAULT_QUICK_SNOOZE_HOURS * MS_PER_HOUR).toISOString();
+}
+
+function normalizeAdapterContentId(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let cleaned = raw.trim();
+  if (/^cid:/i.test(cleaned)) {
+    cleaned = cleaned.slice(4).trim();
+  }
+  if (cleaned.startsWith('<') && cleaned.endsWith('>')) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  const normalized = cleaned.toLowerCase();
+  return normalized || null;
 }

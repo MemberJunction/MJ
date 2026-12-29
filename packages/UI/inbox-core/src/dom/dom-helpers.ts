@@ -336,6 +336,7 @@ export function CreateSandboxedHtmlFrame(
 
   const imgSrcDirective = allowExternalImages ? 'img-src data: blob: https:' : 'img-src data: blob:';
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; ${imgSrcDirective}; font-src data:;">`;
+  const referrerMeta = `<meta name="referrer" content="no-referrer">`;
   const baseTag = `<base target="_blank">`;
   const hiddenImageCss = `img[data-mj-blocked-img='true'],img[data-mj-pending-cid]{display:none !important;}`;
 
@@ -357,7 +358,7 @@ export function CreateSandboxedHtmlFrame(
     blockquote{margin:10px 0;padding:4px 0 4px 12px;border-left:3px solid ${border};color:${muted};}
     hr{border:none;border-top:1px solid ${border};margin:14px 0;}
   </style>`;
-    frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="dark">${baseTag}${cspMeta}${darkStyle}</head><body>${liftedHtml}</body></html>`;
+    frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="dark">${referrerMeta}${baseTag}${cspMeta}${darkStyle}</head><body>${liftedHtml}</body></html>`;
     return frame;
   }
 
@@ -372,7 +373,7 @@ export function CreateSandboxedHtmlFrame(
     blockquote{margin:10px 0;padding:4px 0 4px 12px;border-left:3px solid #cbd5e1;color:#475569;}
     hr{border:none;border-top:1px solid #e2e8f0;margin:14px 0;}
   </style>`;
-  frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light">${baseTag}${cspMeta}${resetStyle}</head><body>${prepared.Html}</body></html>`;
+  frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light">${referrerMeta}${baseTag}${cspMeta}${resetStyle}</head><body>${prepared.Html}</body></html>`;
   return frame;
 }
 

@@ -381,6 +381,7 @@ describe('Inbox Email UX, Smart Image Privacy, Context Menus, Auto-Mark-Read & C
     });
     ctrl.Mount(host);
     await flushMicrotasks();
+    await flushMicrotasks();
 
     // 1. Inline cid: attachment fetched via OnGetAttachmentContent & injected as data:image/png; NOT in download chips!
     expect(getAttachmentSpy).toHaveBeenCalledWith('thread-ext-msg-1', 'att-inline-logo');
@@ -558,7 +559,7 @@ describe('Inbox Email UX, Smart Image Privacy, Context Menus, Auto-Mark-Read & C
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-ctx-msg-view-raw"]')!.click();
     const rawPanel = host.querySelector('[data-testid="inbox-msg-raw-thread-ctx-msg-msg-1"]');
     expect(rawPanel).not.toBeNull();
-    expect(rawPanel?.textContent).toContain('Message-ID: thread-ctx-msg-msg-1');
+    expect(rawPanel?.textContent).toContain('Record-ID: thread-ctx-msg-msg-1');
 
     // Mark Thread Unread triggers MarkUnread (re-query card after View Raw re-render)
     const freshCard = host.querySelector<HTMLElement>('[data-testid="inbox-msg-thread-ctx-msg-msg-1"]')!;
@@ -598,11 +599,13 @@ describe('Inbox Email UX, Smart Image Privacy, Context Menus, Auto-Mark-Read & C
 
     // Switching from thread-a -> thread-b marks thread-a read immediately on leave, and schedules thread-b for 600ms
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-thread-b"]')!.click();
+    await flushMicrotasks();
     expect(actionSpy).toHaveBeenCalledWith('thread-a', 'MarkRead');
     expect(actionSpy).not.toHaveBeenCalledWith('thread-b', 'MarkRead');
 
     // Advance 600ms -> thread-b auto-marks read!
     await vi.advanceTimersByTimeAsync(600);
+    await flushMicrotasks();
     expect(actionSpy).toHaveBeenCalledWith('thread-b', 'MarkRead');
 
     // Explicit "Mark Unread" on thread-b stays sticky while selected AND even after switching away to thread-c!
@@ -614,6 +617,7 @@ describe('Inbox Email UX, Smart Image Privacy, Context Menus, Auto-Mark-Read & C
     expect(actionSpy).not.toHaveBeenCalledWith('thread-b', 'MarkRead');
 
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-thread-c"]')!.click();
+    await flushMicrotasks();
     expect(actionSpy).not.toHaveBeenCalledWith('thread-b', 'MarkRead');
 
     // Open Settings drawer -> verify Outlook-style Auto-Mark-Read selector & Trusted Image Senders
@@ -626,14 +630,20 @@ describe('Inbox Email UX, Smart Image Privacy, Context Menus, Auto-Mark-Read & C
       expect.objectContaining({ AutoMarkReadMode: 'on-selection-change' }),
     );
 
-    // Add & remove Trusted Image Senders right in Settings
+    // Invalid trusted sender entry is rejected with inline error (never persisted!)
     const addSenderInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-trusted-sender-add-input"]')!;
-    addSenderInput.value = 'ops@partner-dairy.test';
+    addSenderInput.value = 'com';
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-trusted-sender-add-btn"]')!.click();
+    expect(host.querySelector('[data-testid="inbox-trusted-sender-error"]')).not.toBeNull();
+
+    // Add & remove valid Trusted Image Senders right in Settings (index-based testids, zero email PII in testid)
+    const freshAddInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-trusted-sender-add-input"]')!;
+    freshAddInput.value = 'ops@partner-dairy.test';
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-trusted-sender-add-btn"]')!.click();
     expect(layoutChangeSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ TrustedImageSenders: ['ops@partner-dairy.test'] }),
     );
-    host.querySelector<HTMLButtonElement>('[data-testid="inbox-trusted-sender-remove-ops@partner-dairy.test"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-trusted-sender-remove-0"]')!.click();
     expect(layoutChangeSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ TrustedImageSenders: [] }),
     );
@@ -655,6 +665,7 @@ describe('Inbox Email UX, Smart Image Privacy, Context Menus, Auto-Mark-Read & C
 
     // Selecting sc-2 marks sc-1 read on leave, but sc-2 stays unread even after 1500ms while still open
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-sc-2"]')!.click();
+    await flushMicrotasks();
     expect(actionSpy).toHaveBeenCalledWith('sc-1', 'MarkRead');
     await vi.advanceTimersByTimeAsync(1500);
     expect(actionSpy).not.toHaveBeenCalledWith('sc-2', 'MarkRead');
@@ -676,6 +687,30 @@ describe('Inbox Email UX, Smart Image Privacy, Context Menus, Auto-Mark-Read & C
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-man-2"]')!.click();
     await vi.advanceTimersByTimeAsync(1500);
     expect(actionSpy).not.toHaveBeenCalled();
+
+    // Keyboard rapid 'j' skim under 'on-open' respects 600ms settle delay (does NOT mark skipped threads read!)
+    ctrl.Destroy();
+    actionSpy.mockClear();
+    ctrl = new MJInboxWorkspaceController({
+      Data: makeWorkspaceData([
+        makeEmailThread({ ID: 'skim-1', IsRead: false }),
+        makeEmailThread({ ID: 'skim-2', IsRead: false, LastActivityAt: '2026-12-28T12:00:00.000Z' }),
+        makeEmailThread({ ID: 'skim-3', IsRead: false, LastActivityAt: '2026-12-28T11:00:00.000Z' }),
+      ]),
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      LayoutPrefs: { AutoMarkReadMode: 'on-open' },
+      AutoMarkReadDelayMs: 600,
+      Callbacks: { OnThreadAction: actionSpy },
+    });
+    ctrl.Mount(host);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }));
+    await flushMicrotasks();
+    expect(actionSpy).not.toHaveBeenCalledWith('skim-1', 'MarkRead');
+    expect(actionSpy).not.toHaveBeenCalledWith('skim-2', 'MarkRead');
+    await vi.advanceTimersByTimeAsync(600);
+    await flushMicrotasks();
+    expect(actionSpy).toHaveBeenCalledWith('skim-3', 'MarkRead');
   });
 
   it('regression: Reply -> Reply All -> Forward -> Reply toggles reliably, populates editable To/Cc chips excluding self, and recomputes PreviewAudience', async () => {
@@ -747,5 +782,71 @@ describe('Inbox Email UX, Smart Image Privacy, Context Menus, Auto-Mark-Read & C
     expect(replyBtn().getAttribute('aria-pressed')).toBe('true');
     expect(host.querySelector('[data-testid="inbox-composer-to-chip-elena@partner-dairy.test"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="inbox-composer-cc-editor"]')).toBeNull();
+  });
+
+  it('hardens quoted-history tracker blocking on internal replies and keeps non-raster inline parts downloadable', async () => {
+    const internalReplyWithExternalQuote = makeEmailThread({
+      ID: 'thread-int-quote',
+      Subject: 'Re: External Dairy Newsletter',
+      Messages: [
+        {
+          ID: 'msg-int-quote-1',
+          ThreadID: 'thread-int-quote',
+          SenderName: 'Marcus Vance',
+          SenderAddress: 'marcus@cheese-federation.org',
+          Recipients: [
+            { Address: 'claire@cheese-federation.org', Name: 'Claire Dubois', Role: 'To', IsExternal: false },
+          ],
+          Subject: 'Re: External Dairy Newsletter',
+          BodyPlainText: 'Thoughts on this?',
+          BodyHTML:
+            '<p>Thoughts on this?</p><img src="cid:diagram@cheese-federation.org">' +
+            '<div id="divRplyFwdMsg"><p>Newsletter</p><img src="https://track.vendor.test/pixel.gif"></div>',
+          SentOrReceivedAt: '2026-12-28T15:00:00.000Z',
+          IsExternalAudience: false,
+          Attachments: [
+            {
+              ID: 'att-inline-svg',
+              FileName: 'diagram.svg',
+              ContentType: 'image/svg+xml',
+              SizeBytes: 512,
+              IsInline: true,
+              ContentID: 'diagram@cheese-federation.org',
+            },
+          ],
+        },
+      ],
+    });
+
+    const getAttachmentSpy = vi.fn().mockResolvedValue({
+      Success: true,
+      Name: 'diagram.svg',
+      ContentType: 'image/svg+xml',
+      Base64Content: btoa('<svg/>'),
+      SizeBytes: 6,
+    });
+
+    ctrl = new MJInboxWorkspaceController({
+      Data: makeWorkspaceData([internalReplyWithExternalQuote]),
+      CurrentUserAddress: 'claire@cheese-federation.org',
+      LayoutPrefs: { AutoMarkReadMode: 'manual' },
+      Callbacks: { OnGetAttachmentContent: getAttachmentSpy },
+    });
+    ctrl.Mount(host);
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    // Expand ••• quoted history on the internal colleague's reply -> quoted frame MUST STILL block external trackers!
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-quote-toggle-msg-int-quote-1"]')!.click();
+    const quotedFrame = host.querySelector<HTMLIFrameElement>('[data-testid="inbox-msg-quoted-html-msg-int-quote-1"]')!;
+    expect(quotedFrame).not.toBeNull();
+    expect(quotedFrame.srcdoc).toContain('img-src data: blob:;');
+    expect(quotedFrame.srcdoc).toContain('data-mj-blocked-src="https://track.vendor.test/pixel.gif"');
+    // Privacy bar surfaces so user can explicitly load quoted images if desired
+    expect(host.querySelector('[data-testid="inbox-image-privacy-bar-msg-int-quote-1"]')).not.toBeNull();
+
+    // Non-raster inline SVG was rejected for inline rendering, so its attachment chip stays accessible for download!
+    const chips = host.querySelector('[data-testid="inbox-msg-attachments-msg-int-quote-1"]');
+    expect(chips?.textContent).toContain('diagram.svg');
   });
 });

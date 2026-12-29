@@ -3723,7 +3723,9 @@ async function fetchOutlookAttachmentMetadataForMessage(
       .filter((att) => Boolean(att.id && (att.name || att.contentId)))
       .map((att) => {
         const normCid = normalizeProviderContentId(att.contentId);
-        const isInline = att.isInline === true || Boolean(normCid);
+        // Trust Graph's authoritative `isInline` flag — regular attachments (e.g. Gmail-sent PDFs)
+        // frequently carry a `contentId` with `isInline: false` and must remain visible as attachments.
+        const isInline = att.isInline === true;
         return {
           ID: att.id!,
           FileName: att.name || normCid || 'inline-image',
@@ -3746,7 +3748,7 @@ async function fetchOutlookAttachmentMetadataForMessage(
     .filter((att) => Boolean(att.ID && (att.Filename || att.ContentID)))
     .map((att) => {
       const normCid = normalizeProviderContentId(att.ContentID);
-      const isInline = att.IsInline === true || Boolean(normCid);
+      const isInline = att.IsInline === true;
       return {
         ID: att.ID,
         FileName: att.Filename || normCid || 'inline-image',

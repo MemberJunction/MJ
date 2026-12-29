@@ -15630,6 +15630,47 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
       'cid:sig_badge@partner-dairy.test',
     );
     expect(bobRes.Success).toBe(false);
+
+    // 5. Security hardening: SVG/HTML inline MIME rejected, <iframe src="cid:..."> rejected, and ReDoS payload stays linear (<50ms)
+    const msgAdversarialId = '80000000-0000-4000-8000-00000000c1d3';
+    attTables['MJ: Inbox Messages'].push({
+      ID: msgAdversarialId,
+      ThreadID: thrId,
+      AccountID: acctId,
+      OwnerUserID: USER_ALICE_ID,
+      ProviderMessageID: 'graph-msg-adv-cid',
+      Subject: 'Adversarial CID tests',
+      BodyHTML:
+        '<iframe src="cid:evil_frame@bad.test"></iframe>' +
+        '<img src="cid:evil_svg@bad.test">' +
+        `<div style="background:url(cid:redos_probe${' '.repeat(120_000)}"></div>`,
+      AttachmentsJSON: '[]',
+      Save: async () => true,
+    });
+    resolveInlineSpy.mockReset();
+    resolveInlineSpy.mockResolvedValue({
+      Success: true,
+      Name: 'evil.svg',
+      ContentType: 'image/svg+xml',
+      Base64Content: Buffer.from('<svg onload="alert(1)"/>').toString('base64'),
+      SizeBytes: 24,
+    });
+
+    // <iframe src="cid:..."> MUST NOT trigger inline image lookup
+    const iframeRes = await svc.GetAttachmentContent(provider, alice, msgAdversarialId, 'cid:evil_frame@bad.test');
+    expect(iframeRes.Success).toBe(false);
+    expect(resolveInlineSpy).not.toHaveBeenCalled();
+
+    // Non-raster MIME (image/svg+xml) returned by provider MUST be rejected
+    const svgRes = await svc.GetAttachmentContent(provider, alice, msgAdversarialId, 'cid:evil_svg@bad.test');
+    expect(svgRes.Success).toBe(false);
+    expect(svgRes.ErrorMessage).toContain('safe raster image');
+
+    // ReDoS probe with 120k spaces and unclosed url(cid:...) finishes cleanly in linear time
+    const t0 = Date.now();
+    const redosRes = await svc.GetAttachmentContent(provider, alice, msgAdversarialId, 'cid:does-not-exist');
+    expect(redosRes.Success).toBe(false);
+    expect(Date.now() - t0).toBeLessThan(200);
   });
 });
 

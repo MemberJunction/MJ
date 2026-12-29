@@ -1615,7 +1615,8 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       const findMatchingPart = (part: GmailMessagePart | undefined): GmailMessagePart | null => {
         if (!part) return null;
         const cid = normalizeGmailContentId(getGmailHeaderValue(part.headers, 'Content-ID'));
-        if (cid && cid === targetCid) {
+        const hasPayload = Boolean(part.body?.data || part.body?.attachmentId);
+        if (cid && cid === targetCid && hasPayload) {
           return part;
         }
         if (Array.isArray(part.parts)) {

@@ -60,6 +60,7 @@ import { MJInboxWorkspaceComponent } from '@memberjunction/ng-inbox';
 import {
   DEFAULT_INBOX_PAGE_SIZE,
   InboxRemoteDataAdapter,
+  ResolveEffectiveSnoozeUntilIso,
   RuleModelToServerJson,
   ScrubRevokedThreadState,
 } from './inbox-remote-adapter';
@@ -1355,7 +1356,7 @@ export class MJInboxConnectedWorkspaceComponent
             return {
               ...t,
               Status: 'Snoozed',
-              SnoozedUntil: options?.SnoozedUntil ?? t.SnoozedUntil ?? null,
+              SnoozedUntil: ResolveEffectiveSnoozeUntilIso(options?.SnoozedUntil),
             };
           case 'Star':
             return { ...t, IsStarred: true };
@@ -1557,9 +1558,13 @@ export class MJInboxConnectedWorkspaceComponent
     const getAdapter = () => new InboxRemoteDataAdapter(this.ProviderToUse);
     return {
       OnThreadAction: async (threadID, action, options) => {
-        const ok = await getAdapter().ApplyThreadAction(threadID, action, options);
+        const effectiveOptions: InboxThreadActionOptions | undefined =
+          action === 'Snooze'
+            ? { ...options, SnoozedUntil: ResolveEffectiveSnoozeUntilIso(options?.SnoozedUntil) }
+            : options;
+        const ok = await getAdapter().ApplyThreadAction(threadID, action, effectiveOptions);
         if (ok) {
-          this.applyLocalThreadActionToWorkspaceData(threadID, action, options);
+          this.applyLocalThreadActionToWorkspaceData(threadID, action, effectiveOptions);
         }
         return ok;
       },
