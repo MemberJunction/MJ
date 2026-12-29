@@ -90,3 +90,25 @@ export function SafeBoundedPayloadFingerprint(
     const raw = JSON.stringify(payload);
     return maxChars !== undefined ? raw.slice(0, maxChars) : raw;
 }
+
+/**
+ * Guards a tool-execution outcome before `SerializePayloadAtEnd`: if `outcome.payload`
+ * breaches per-run or tree payload ceilings, reverts to `fallbackPayload` and marks
+ * the tool outcome as an error so oversized mutations never reach persistence.
+ */
+export function GuardToolPayloadOutcome<P>(
+    ctx: AgentRunContext,
+    params: ExecuteAgentParams,
+    outcome: { payload: P; content: string; isError: boolean },
+    fallbackPayload: P
+): { payload: P; content: string; isError: boolean } {
+    const guard = EvaluateContextPayloadGuardrail(ctx, params, outcome.payload);
+    if (guard.Exceeded) {
+        return {
+            payload: fallbackPayload,
+            content: guard.Reason ?? 'Maximum payload size limit exceeded',
+            isError: true,
+        };
+    }
+    return outcome;
+}

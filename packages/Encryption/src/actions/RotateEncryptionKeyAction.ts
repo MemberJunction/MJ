@@ -467,6 +467,16 @@ export class RotateEncryptionKeyAction {
                                     `Failed to save re-encrypted record in ${fullFieldName}: ${record.LatestResult?.CompleteMessage ?? 'unknown error'}`
                                 );
                             }
+                            if (record.LatestResult && record.LatestResult.Success === false) {
+                                throw new Error(
+                                    `Post-save verification failed for ${fullFieldName}: ${record.LatestResult.CompleteMessage ?? 'save reported failure'}`
+                                );
+                            }
+                            if ('Dirty' in record && record.Dirty) {
+                                throw new Error(
+                                    `Post-save verification failed for ${fullFieldName}: record remained dirty after Save().`
+                                );
+                            }
                             if (record.Get(fieldName) !== reEncrypted) {
                                 throw new Error(
                                     `Post-save verification failed for ${fullFieldName}: persisted value does not match re-encrypted ciphertext.`
