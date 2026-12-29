@@ -61,6 +61,10 @@ describe('RLSViewGraph', () => {
 
     it('special-cases PostgreSQL hierarchy functions and marks unknown user functions unresolvable', () => {
         expect(ToSnakeCaseIdentifier('AIAgentCategory')).toBe('ai_agent_category');
+        expect(ToSnakeCaseIdentifier('APIScope')).toBe('api_scope');
+        expect(ToSnakeCaseIdentifier('Task')).toBe('task');
+        expect(ToSnakeCaseIdentifier('HTMLParser2Value')).toBe('html_parser2_value');
+        expect(ToSnakeCaseIdentifier('A'.repeat(20_000))).toBe('a'.repeat(20_000));
         expect(MatchPostgreSQLHierarchyFunction('__mj', 'fn_ai_agent_category_parent_id_get_hierarchy_meta', entities)).toBe('__mj.aiagentcategory');
         expect(MatchPostgreSQLHierarchyFunction('__mj', 'fn_task_parent_id_get_hierarchy_meta', entities)).toBe('__mj.task');
         expect(MatchPostgreSQLHierarchyFunction('__mj', 'fn_custom_secret_lookup', entities)).toBeNull();

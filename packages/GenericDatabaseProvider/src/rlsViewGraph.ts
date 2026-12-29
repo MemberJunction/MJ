@@ -148,15 +148,37 @@ export function ContainsSessionOrVolatileFunction(sql: string | null | undefined
     return SESSION_OR_VOLATILE_FN_PATTERN.test(StripSQLStringsAndComments(sql));
 }
 
+function isUpperASCII(code: number): boolean {
+    return code >= 65 && code <= 90;
+}
+
+function isLowerASCII(code: number): boolean {
+    return code >= 97 && code <= 122;
+}
+
+function isDigitASCII(code: number): boolean {
+    return code >= 48 && code <= 57;
+}
+
 /**
  * Converts a PascalCase/camelCase identifier into PostgreSQL snake_case matching MJ CodeGen
  * (e.g. `AIAgentCategory` → `ai_agent_category`, `APIScope` → `api_scope`, `Task` → `task`).
+ * Implemented as a linear-time scan to avoid polynomial regex backtracking on long uppercase runs.
  */
 export function ToSnakeCaseIdentifier(name: string): string {
-    return name
-        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
-        .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-        .toLowerCase();
+    let out = '';
+    for (let i = 0; i < name.length; i++) {
+        const code = name.charCodeAt(i);
+        if (i > 0 && isUpperASCII(code)) {
+            const prev = name.charCodeAt(i - 1);
+            const next = i + 1 < name.length ? name.charCodeAt(i + 1) : 0;
+            if (isLowerASCII(prev) || isDigitASCII(prev) || (isUpperASCII(prev) && isLowerASCII(next))) {
+                out += '_';
+            }
+        }
+        out += isUpperASCII(code) ? String.fromCharCode(code + 32) : name[i];
+    }
+    return out;
 }
 
 /**

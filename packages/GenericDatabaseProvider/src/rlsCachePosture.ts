@@ -144,33 +144,74 @@ function perUser(reason: string, protectedEntities: readonly string[] = []): RLS
 
 const SYSTEM_FUNCTION_SCHEMAS = new Set(['pg_catalog', 'sys', 'information_schema']);
 
-function stripIdentifierQuotes(ident: string): string {
-    const trimmed = ident.trim();
-    if (
-        (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
-        (trimmed.startsWith('"') && trimmed.endsWith('"'))
-    ) {
-        return trimmed.slice(1, -1);
+function isIdentChar(ch: string): boolean {
+    const c = ch.charCodeAt(0);
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95;
+}
+
+function isIdentStart(ch: string): boolean {
+    const c = ch.charCodeAt(0);
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+}
+
+function isWhitespace(ch: string): boolean {
+    return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+}
+
+function readIdentLeft(sql: string, dotIdx: number): string | null {
+    let end = dotIdx - 1;
+    while (end >= 0 && isWhitespace(sql[end])) end--;
+    if (end < 0) return null;
+    if (sql[end] === ']' || sql[end] === '"') {
+        const open = sql[end] === ']' ? '[' : '"';
+        const start = sql.lastIndexOf(open, end - 1);
+        return start >= 0 ? sql.slice(start + 1, end).trim() : null;
     }
-    return trimmed;
+    let start = end;
+    while (start >= 0 && isIdentChar(sql[start])) start--;
+    const ident = sql.slice(start + 1, end + 1);
+    return ident.length > 0 && isIdentStart(ident[0]) ? ident : null;
+}
+
+function readIdentRightFollowedByParen(sql: string, dotIdx: number): string | null {
+    let start = dotIdx + 1;
+    while (start < sql.length && isWhitespace(sql[start])) start++;
+    if (start >= sql.length) return null;
+    let ident: string;
+    let after: number;
+    if (sql[start] === '[' || sql[start] === '"') {
+        const close = sql[start] === '[' ? ']' : '"';
+        const end = sql.indexOf(close, start + 1);
+        if (end < 0) return null;
+        ident = sql.slice(start + 1, end).trim();
+        after = end + 1;
+    } else if (isIdentStart(sql[start])) {
+        let end = start + 1;
+        while (end < sql.length && isIdentChar(sql[end])) end++;
+        ident = sql.slice(start, end);
+        after = end;
+    } else {
+        return null;
+    }
+    while (after < sql.length && isWhitespace(sql[after])) after++;
+    return after < sql.length && sql[after] === '(' && ident.length > 0 ? ident : null;
 }
 
 /**
- * Extracts non-system `schema.function(` calls from SQL text (after stripping strings/comments).
+ * Extracts non-system `schema.function(` calls from SQL text (after stripping strings/comments)
+ * using a linear scan over `.` tokens (no polynomial regexes).
  * Adding these to the view-graph roots ensures scalar functions not present in `RLSViewGraph`
  * fail closed to per-user instead of being silently ignored.
  */
 function extractSchemaQualifiedFunctionCalls(sql: string): string[] {
     const cleaned = StripSQLStringsAndComments(sql);
-    const pattern = /(\[[^\]]+\]|"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*(\[[^\]]+\]|"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
     const calls = new Set<string>();
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(cleaned)) !== null) {
-        const schema = stripIdentifierQuotes(match[1]).toLowerCase();
-        const fnName = stripIdentifierQuotes(match[2]).toLowerCase();
-        if (!schema || !fnName || SYSTEM_FUNCTION_SCHEMAS.has(schema)) {
-            continue;
-        }
+    for (let i = 0; i < cleaned.length; i++) {
+        if (cleaned[i] !== '.') continue;
+        const schema = readIdentLeft(cleaned, i)?.toLowerCase();
+        if (!schema || SYSTEM_FUNCTION_SCHEMAS.has(schema)) continue;
+        const fnName = readIdentRightFollowedByParen(cleaned, i)?.toLowerCase();
+        if (!fnName) continue;
         calls.add(NormalizeCatalogObjectKey(schema, fnName));
     }
     return Array.from(calls);
