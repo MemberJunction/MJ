@@ -238,7 +238,10 @@ export interface InboxWorkspaceControllerCallbacks {
   OnAfterAttach?: (args: AfterAttachToRecordEventArgs) => void;
   OnAttachToRecord?: (submission: InboxAttachSubmission) => Promise<{ Success: boolean; ErrorMessage?: string }>;
   OnSearchPromotionTargets?: (query: string) => Promise<InboxPromotionTargetModel[]>;
-  OnSearchRecipients?: (query: string) => Promise<InboxRecipientCandidate[]>;
+  OnSearchRecipients?: (
+    query: string,
+    accountID?: string | null,
+  ) => Promise<InboxRecipientCandidate[]>;
   OnOpenSemanticDocumentPreview?: (link: InboxEntityLinkModel, hovercard?: InboxHovercardModel | null) => Promise<boolean> | boolean;
   OnResolveHovercard?: (link: InboxEntityLinkModel) => Promise<InboxHovercardModel>;
   OnSaveRecordPreview?: (request: InboxRecordPreviewSaveRequest) => Promise<InboxRecordPreviewSaveResult>;
@@ -408,6 +411,8 @@ export class MJInboxWorkspaceController {
   private readonly stateListeners = new InboxDomListenerBag();
   private readonly globalListeners = new InboxDomListenerBag();
   private readonly toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly outboxWindowTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly outboxTicketsByMessageId = new Map<string, InboxOutboxTicketModel>();
   private slimFlyoutCloseTimer: ReturnType<typeof setTimeout> | null = null;
   private autoMarkReadTimer: ReturnType<typeof setTimeout> | null = null;
   private autoMarkReadPendingThreadId: string | null = null;
@@ -733,6 +738,11 @@ export class MJInboxWorkspaceController {
     this.composeModalCtrl?.Open();
   }
 
+  /** Cancel an active queued Server Undo Outbox message by ID (same path as inline `[Undo]` button). */
+  public async CancelQueuedMessage(messageID: string): Promise<void> {
+    await this.handleCancelQueuedMessageById(messageID);
+  }
+
   public OpenSearchModal(): void {
     this.rulesCtrl?.Open('search');
   }
@@ -820,6 +830,11 @@ export class MJInboxWorkspaceController {
       clearTimeout(timer);
     }
     this.toastTimers.clear();
+    for (const timer of this.outboxWindowTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.outboxWindowTimers.clear();
+    this.outboxTicketsByMessageId.clear();
     this.clearSlimFlyoutCloseTimer();
     this.clearAutoMarkReadTimer();
     this.manuallyMarkedUnreadThreadIds.clear();
@@ -1197,6 +1212,9 @@ export class MJInboxWorkspaceController {
     this.composeModalCtrl = new MJInboxComposeModalController({
       IsOpen: false,
       Accounts: this.data.Accounts,
+      ChannelTypes: this.data.ChannelTypes,
+      ActiveChannelTypeID: this.streamState.ChannelTypeID,
+      DefaultAccountID: this.streamState.AccountID,
       RecipientCandidates: this.data.RecipientCandidates,
       Governance: this.data.Governance,
     });
@@ -1531,6 +1549,8 @@ export class MJInboxWorkspaceController {
       CurrentUserAddress: this.currentUserAddress,
       AccountAddress: selectedAccountAddress,
       ChannelTypes: this.data.ChannelTypes,
+      RecipientCandidates: this.data.RecipientCandidates,
+      OnSearchRecipients: this.callbacks.OnSearchRecipients,
       DefaultEmailReplyMode: this.layoutPrefs.DefaultEmailReplyMode ?? 'reply',
       AlwaysShowEmailComposer: Boolean(this.layoutPrefs.AlwaysShowEmailComposer),
       RequireExternalConfirmation: requireExternalConfirm,
@@ -1597,6 +1617,9 @@ export class MJInboxWorkspaceController {
     const activeAccounts = this.data.Accounts.filter((a) => a.IsActive);
     this.composeModalCtrl?.Update({
       Accounts: activeAccounts,
+      ChannelTypes: this.data.ChannelTypes,
+      ActiveChannelTypeID: this.streamState.ChannelTypeID,
+      DefaultAccountID: this.streamState.AccountID,
       RecipientCandidates: this.data.RecipientCandidates,
       Governance: this.data.Governance,
       RequireExternalConfirmation: requireExternalConfirm,
@@ -3993,20 +4016,113 @@ export class MJInboxWorkspaceController {
     if (remainingMs <= 0) {
       if (this.callbacks.OnOutboxWindowElapsed) {
         this.startOutboxSettlementCheck(ticket);
-      } else {
-        this.pushToast(`Queued "${subject}" — finalizing delivery...`, 'info');
       }
       return;
     }
 
-    const displaySecs = Math.max(1, Math.ceil(remainingMs / 1000));
+    const msgKey = ticket.MessageID.toLowerCase();
     if (capturedDraft) {
-      this.pendingUndoDraftsByMessageId.set(ticket.MessageID.toLowerCase(), capturedDraft);
+      this.pendingUndoDraftsByMessageId.set(msgKey, capturedDraft);
     }
-    this.notifiedOutboxFailureIds.delete(ticket.MessageID.toLowerCase());
+    this.notifiedOutboxFailureIds.delete(msgKey);
     this.clearOutboxSettlement(ticket.MessageID);
+    this.clearOutboxWindowTimer(ticket.MessageID);
+    this.outboxTicketsByMessageId.set(msgKey, ticket);
     this.activeOutboxTicket = ticket;
-    this.pushToast(`Queued "${subject}" (${displaySecs}s Server Undo)`, 'info', ticket);
+
+    // Inline Queued message card inside the thread stream already displays the countdown + [Undo] button;
+    // optimistically ensure the inline Queued card is present immediately and track the settlement
+    // window cleanly without pushing a duplicate floating Queued toast.
+    this.ensureQueuedMessagePresent(ticket, subject, capturedDraft);
+
+    const timer = setTimeout(() => {
+      this.outboxWindowTimers.delete(msgKey);
+      this.outboxTicketsByMessageId.delete(msgKey);
+      if (this.activeOutboxTicket?.MessageID === ticket.MessageID) {
+        this.activeOutboxTicket = null;
+      }
+      this.pendingUndoDraftsByMessageId.delete(msgKey);
+      if (!this.isDestroyed) {
+        this.markLocalMessageElapsedToSending(ticket.MessageID);
+        this.syncView(false);
+        this.startOutboxSettlementCheck(ticket);
+      }
+    }, remainingMs);
+    this.outboxWindowTimers.set(msgKey, timer);
+  }
+
+  private markLocalMessageElapsedToSending(messageID: string): void {
+    this.data.Threads = this.data.Threads.map((t) => {
+      if (!t.Messages.some((m) => InboxIdsEqual(m.ID, messageID) && m.OutboxState === 'Queued')) {
+        return t;
+      }
+      return {
+        ...t,
+        Messages: t.Messages.map((m) =>
+          InboxIdsEqual(m.ID, messageID) && m.OutboxState === 'Queued'
+            ? { ...m, OutboxState: 'Sending' as const }
+            : m,
+        ),
+      };
+    });
+  }
+
+  private ensureQueuedMessagePresent(
+    ticket: InboxOutboxTicketModel,
+    subject: string,
+    captured: InboxComposerDraftState | null,
+  ): void {
+    const targetThreadId = ticket.ThreadID ?? captured?.ThreadID ?? null;
+    if (!targetThreadId) return;
+    const thread = this.data.Threads.find((t) => InboxIdsEqual(t.ID, targetThreadId));
+    if (!thread) return;
+    if (thread.Messages.some((m) => InboxIdsEqual(m.ID, ticket.MessageID))) {
+      return;
+    }
+    const recipients = captured
+      ? [...captured.To, ...captured.CC, ...captured.BCC]
+      : [];
+    const queuedMsg: InboxMessageModel = {
+      ID: ticket.MessageID,
+      ThreadID: thread.ID,
+      MessageKind:
+        captured?.Mode === 'replyAll'
+          ? 'Reply All'
+          : captured?.Mode === 'forward'
+            ? 'Forward'
+            : captured?.Mode === 'compose'
+              ? 'Original'
+              : 'Reply',
+      Direction: 'Outbound',
+      SenderName: this.currentUserAddress || 'Me',
+      SenderAddress: this.currentUserAddress || '',
+      Recipients: recipients,
+      Subject: captured?.Subject || subject || thread.Subject,
+      BodyPlainText: captured?.BodyPlainText ?? '',
+      BodyHTML: captured?.BodyHTML ?? null,
+      Attachments: captured?.Attachments.map((a) => ({ ...a })) ?? [],
+      SentOrReceivedAt: new Date(ticket.QueuedAtMs).toISOString(),
+      IsExternalAudience: recipients.some((r) => r.IsExternal),
+      IsDraft: false,
+      OutboxState: 'Queued',
+      OutboxSendsAt: new Date(ticket.SendsAtMs).toISOString(),
+    };
+    this.data.Threads = this.data.Threads.map((t) =>
+      InboxIdsEqual(t.ID, thread.ID)
+        ? { ...t, Messages: [...t.Messages, queuedMsg] }
+        : t,
+    );
+    this.syncView(false);
+  }
+
+  private clearOutboxWindowTimer(messageID: string): void {
+    const msgKey = messageID.toLowerCase();
+    const existing = this.outboxWindowTimers.get(msgKey);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      this.outboxWindowTimers.delete(msgKey);
+    }
+    this.outboxTicketsByMessageId.delete(msgKey);
   }
 
   private pushToast(
@@ -4257,9 +4373,12 @@ export class MJInboxWorkspaceController {
     const matchingToast = toastID
       ? (this.toasts.find((t) => InboxIdsEqual(t.ID, toastID)) ?? null)
       : (this.toasts.find((t) => t.OutboxTicket && InboxIdsEqual(t.OutboxTicket.MessageID, messageID)) ?? null);
-    const ticketThreadId =
-      matchingToast?.OutboxTicket?.ThreadID ?? this.streamState.SelectedThreadID ?? null;
     const capturedKey = messageID.toLowerCase();
+    const ticketThreadId =
+      this.outboxTicketsByMessageId.get(capturedKey)?.ThreadID ??
+      matchingToast?.OutboxTicket?.ThreadID ??
+      this.streamState.SelectedThreadID ??
+      null;
     const capturedDraft = this.pendingUndoDraftsByMessageId.get(capturedKey) ?? null;
 
     this.cancellingOutboxIds.add(messageID);
@@ -4283,6 +4402,7 @@ export class MJInboxWorkspaceController {
       this.clearToastTimer(effectiveToastId);
       this.toasts = this.toasts.filter((t) => !InboxIdsEqual(t.ID, effectiveToastId));
     }
+    this.clearOutboxWindowTimer(messageID);
     this.clearOutboxSettlement(messageID);
     if (this.activeOutboxTicket?.MessageID === messageID) {
       this.activeOutboxTicket = null;
@@ -5016,9 +5136,7 @@ export class MJInboxWorkspaceController {
           const toast = this.toasts.find(
             (t) => t.OutboxTicket?.MessageID === this.activeOutboxTicket?.MessageID,
           );
-          if (toast) {
-            void this.handleCancelOutbox(this.activeOutboxTicket.MessageID, toast.ID);
-          }
+          void this.handleCancelOutbox(this.activeOutboxTicket.MessageID, toast?.ID ?? '');
         }
         break;
       case 'OpenShortcuts':
