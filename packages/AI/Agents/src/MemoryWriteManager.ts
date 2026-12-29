@@ -2,6 +2,7 @@ import { IMetadataProvider, LogErrorEx, LogStatusEx, Metadata, UserInfo } from '
 import { MJAIAgentNoteEntity } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
 import type { AgentTaintedSource } from '@memberjunction/ai-core-plus';
+import { IsEngineBoundToProvider } from './learning/CanonProviderCatalogCache';
 
 /**
  * A single in-flight memory write requested by the LLM via the
@@ -186,6 +187,13 @@ export class MemoryWriteManager {
       durationMs: Date.now() - startedAt,
       request,
     });
+
+    if (context.provider && !IsEngineBoundToProvider(AIEngine.Instance, context.provider)) {
+      return finish({
+        disposition: 'error',
+        reason: 'MemoryWriteManager: refusing cross-database memory write while AIEngine singleton is bound to a different database provider.',
+      });
+    }
 
     if (
       context.untrustedExternalSender === true ||

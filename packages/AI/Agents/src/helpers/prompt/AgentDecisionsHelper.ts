@@ -294,6 +294,7 @@ export class AgentDecisionsHelper {
                 PromptName: promptName,
                 CancellationToken: params.cancellationToken,
                 ExecutionScope: ctx.Hooks.RunPromptExecutionScope(params),
+                Provider: params.provider ?? ctx.ProviderToUse,
             });
     }
 

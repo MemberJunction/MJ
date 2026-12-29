@@ -10,7 +10,7 @@
  * @module @memberjunction/ai-agents
  */
 
-import { LogError, LogWarning, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { BaseEngine, LogError, LogWarning, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     ApplicationSettingEngine,
     FormatGraphNodeKey,
@@ -19,7 +19,8 @@ import {
     type GraphSubgraph,
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
-import { CleanAndParseJSON, UUIDMap } from '@memberjunction/global';
+import { CleanAndParseJSON, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { IsEngineBoundToProvider } from '../learning/CanonLearningPromptUtils';
 import type { CanonContextBudgetStats } from './canon-context-resolver.types';
 import {
     DEFAULT_RANDOM_HOLDOUT_ENABLED,
@@ -69,7 +70,7 @@ export const CANON_CONTEXT_SETTING_KEYS = {
     RandomHoldoutRate: 'canon.randomHoldout.rate',
     /** Wave 6 / D46: show approved governing Policy concepts before an action runs (ships false). */
     GoverningPoliciesBeforeActionEnabled: 'canon.action.governingPoliciesEnabled',
-    /** Wave 6 / Slice 6.3: offline dreaming cycles (ships false). */
+    /** Wave 6 / Slice 6.3: offline dreaming cycles (smart ON by default with $0 no-op guards and hard $1.00 USD ceiling). */
     DreamingEnabled: 'canon.learning.dreamingEnabled',
     /** Wave 6 / Slice 6.3: hard USD cost cap per dreaming cycle (default $1.00). */
     MaxDreamCycleCostUSD: 'canon.learning.maxDreamCycleCostUSD',
@@ -106,7 +107,7 @@ export interface CanonContextConfig {
     readonly RandomHoldoutRate: number;
     /** Wave 6 / D46: show approved governing Policy concepts before an action runs (ships `false`). */
     readonly GoverningPoliciesBeforeActionEnabled: boolean;
-    /** Wave 6 / Slice 6.3: offline dreaming learning cycles (ships `false`). */
+    /** Wave 6 / Slice 6.3: offline dreaming learning cycles (smart ON by default with $0 no-op guards). */
     readonly DreamingEnabled: boolean;
     /** Wave 6 / Slice 6.3: hard per-cycle USD cap for dreaming (default `1.0`). */
     readonly MaxDreamCycleCostUSD: number;
@@ -140,7 +141,7 @@ export const DEFAULT_CANON_CONTEXT_CONFIG: CanonContextConfig = {
     RandomHoldoutEnabled: DEFAULT_RANDOM_HOLDOUT_ENABLED, // D34 random holdout ships OFF by default
     RandomHoldoutRate: DEFAULT_RANDOM_HOLDOUT_RATE, // Default 0.0 holdout probability in [0, 1]
     GoverningPoliciesBeforeActionEnabled: false, // D46 governing policies before action ships OFF by default
-    DreamingEnabled: false, // Wave 6 / MJ 6213 dreaming cycles ship OFF by default
+    DreamingEnabled: true, // Smart ON by default with $0 no-op guards (zero new runs/notes or <2 usable models) and $1.00 USD ceiling
     MaxDreamCycleCostUSD: 1.0, // Hard $1.00 USD per-cycle cap when dreaming is enabled
     MaxDreamSampleScanRows: 40, // Default per-entity scan row cap when sampling dreaming candidates
     HarnessRefinerEnabled: false, // Wave 6 / MJ 6213 harness refiner ships OFF by default
@@ -158,13 +159,18 @@ function findKnowledgeHubAppId(provider: IMetadataProvider | undefined): string 
 
 const warnedInvalidIntSettings = new Set<string>();
 
+interface CanonSettingsReader {
+    GetSetting(name: string, appId?: string): string | undefined;
+}
+
 function readIntSetting(
+    engine: CanonSettingsReader,
     key: string,
     khAppId: string | undefined,
     fallback: number,
     min: number,
 ): number {
-    const raw = ApplicationSettingEngine.Instance.GetSetting(key, khAppId);
+    const raw = engine.GetSetting(key, khAppId);
     if (typeof raw !== 'string' || raw.trim().length === 0) {
         return fallback;
     }
@@ -184,28 +190,260 @@ function readIntSetting(
     return parsed;
 }
 
-function readPositiveFloatSetting(key: string, khAppId: string | undefined, fallback: number): number {
-    const raw = ApplicationSettingEngine.Instance.GetSetting(key, khAppId);
-    if (typeof raw !== 'string' || raw.trim().length === 0) {
-        return fallback;
+function readNonNegativeFloatSetting(
+    engine: CanonSettingsReader,
+    key: string,
+    khAppId: string | undefined,
+    fallbackWhenAbsent: number,
+    fallbackWhenMalformed: number = fallbackWhenAbsent,
+): number {
+    const raw = engine.GetSetting(key, khAppId);
+    if (raw === undefined || raw === null) {
+        return fallbackWhenAbsent;
     }
-    const trimmed = raw.trim();
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : String(raw).trim();
+    const parsed = trimmed.length > 0 ? Number(trimmed) : Number.NaN;
+    if (trimmed.length === 0 || !Number.isFinite(parsed) || parsed < 0) {
         const warnKey = `${key}\0${trimmed}`;
         if (!warnedInvalidIntSettings.has(warnKey)) {
             warnedInvalidIntSettings.add(warnKey);
             LogWarning(
-                `CanonContextConfig: invalid positive float setting '${key}' = '${trimmed}' (expected > 0); falling back to ${fallback}.`,
+                `CanonContextConfig: invalid non-negative float setting '${key}' = '${trimmed}' (expected >= 0); failing safe to ${fallbackWhenMalformed}.`,
             );
         }
-        return fallback;
+        return fallbackWhenMalformed;
     }
     return parsed;
 }
 
-function readHoldoutRateSetting(key: string, khAppId: string | undefined, fallback: number): number {
-    const raw = ApplicationSettingEngine.Instance.GetSetting(key, khAppId);
+function readStrictBooleanSetting(
+    engine: CanonSettingsReader,
+    key: string,
+    khAppId: string | undefined,
+    defaultWhenAbsent: boolean,
+): boolean {
+    const raw = engine.GetSetting(key, khAppId);
+    if (typeof raw !== 'string' || raw.trim().length === 0) {
+        return defaultWhenAbsent;
+    }
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === 'true' || normalized === '1' || normalized === 'yes') {
+        return true;
+    }
+    if (normalized === 'false' || normalized === '0' || normalized === 'no' || normalized === 'off' || normalized === 'disabled') {
+        return false;
+    }
+    const warnKey = `${key}\0${normalized}`;
+    if (!warnedInvalidIntSettings.has(warnKey)) {
+        warnedInvalidIntSettings.add(warnKey);
+        LogWarning(
+            `CanonContextConfig: invalid boolean setting '${key}' = '${raw.trim()}'; failing safe to false.`,
+        );
+    }
+    return false;
+}
+
+interface ApplicationSettingProjection {
+    readonly ApplicationID?: string | null;
+    readonly Name?: string | null;
+    readonly Value?: string | null;
+}
+
+async function loadDirectProviderSettingsReader(
+    provider: IMetadataProvider,
+    contextUser?: UserInfo,
+): Promise<{
+    readonly Reader: CanonSettingsReader;
+    readonly KnowledgeHubAppId?: string;
+    readonly LoadFailed: boolean;
+}> {
+    try {
+        const rv = RunView.FromMetadataProvider(provider);
+        const settingsRes = await rv.RunView<ApplicationSettingProjection>(
+            {
+                EntityName: APPLICATION_SETTINGS_ENTITY,
+                Fields: ['ApplicationID', 'Name', 'Value'],
+                IgnoreMaxRows: true,
+                BypassCache: true,
+                ResultType: 'simple',
+            },
+            contextUser,
+        );
+        if (!settingsRes.Success) {
+            LogError(
+                `CanonContextConfig: failed querying '${APPLICATION_SETTINGS_ENTITY}' on executing provider (failing safe on paid switches): ${settingsRes.ErrorMessage ?? 'unknown error'}`,
+            );
+            return { Reader: { GetSetting: () => undefined }, LoadFailed: true };
+        }
+        const rows = Array.isArray(settingsRes.Results) ? settingsRes.Results : [];
+        let khAppId = findKnowledgeHubAppId(provider);
+        if (!khAppId && provider.EntityByName?.('MJ: Applications')) {
+            const appRes = await rv.RunView<{ ID?: string; Name?: string }>(
+                {
+                    EntityName: 'MJ: Applications',
+                    Fields: ['ID', 'Name'],
+                    ExtraFilter: `Name = '${KNOWLEDGE_HUB_APP_NAME}'`,
+                    MaxRows: 1,
+                    BypassCache: true,
+                    ResultType: 'simple',
+                },
+                contextUser,
+            );
+            if (!appRes.Success) {
+                // Astra R12-H11: Propagate an unsuccessful MJ: Applications lookup as a settings-load
+                // failure so Knowledge Hub app-scoped paid switches (DreamingEnabled=false / cost cap=0)
+                // can never be silently dropped back to paid defaults.
+                LogError(
+                    `CanonContextConfig: failed querying 'MJ: Applications' for '${KNOWLEDGE_HUB_APP_NAME}' on executing provider (failing safe on paid switches): ${appRes.ErrorMessage ?? 'unknown error'}`,
+                );
+                return { Reader: { GetSetting: () => undefined }, LoadFailed: true };
+            }
+            if (Array.isArray(appRes.Results) && appRes.Results.length > 0) {
+                khAppId = appRes.Results[0].ID?.trim() || undefined;
+            }
+        }
+        const reader: CanonSettingsReader = {
+            GetSetting(name: string, appId?: string): string | undefined {
+                const target = name.trim().toLowerCase();
+                if (appId) {
+                    const appMatch = rows.find(
+                        (r) =>
+                            (r.Name ?? '').trim().toLowerCase() === target &&
+                            r.ApplicationID != null &&
+                            UUIDsEqual(r.ApplicationID, appId),
+                    );
+                    if (typeof appMatch?.Value === 'string' && appMatch.Value.trim().length > 0) {
+                        return appMatch.Value;
+                    }
+                }
+                const globalMatch = rows.find(
+                    (r) => (r.Name ?? '').trim().toLowerCase() === target && r.ApplicationID == null,
+                );
+                return typeof globalMatch?.Value === 'string' ? globalMatch.Value : undefined;
+            },
+        };
+        return { Reader: reader, KnowledgeHubAppId: khAppId, LoadFailed: false };
+    } catch (err: unknown) {
+        const detail = err instanceof Error ? err.message : String(err);
+        LogError(
+            `CanonContextConfig: exception querying '${APPLICATION_SETTINGS_ENTITY}' on executing provider (failing safe on paid switches): ${detail}`,
+        );
+        return { Reader: { GetSetting: () => undefined }, LoadFailed: true };
+    }
+}
+
+async function resolveSettingsReaderForProvider(
+    provider: IMetadataProvider | undefined,
+    contextUser?: UserInfo,
+): Promise<{
+    readonly Reader: CanonSettingsReader;
+    readonly KnowledgeHubAppId?: string;
+    readonly LoadFailed: boolean;
+}> {
+    if (!provider) {
+        const singleton = ApplicationSettingEngine.Instance;
+        if (singleton.Loaded === false) {
+            LogError(
+                'CanonContextConfig: global ApplicationSettingEngine is unloaded and no provider was supplied (failing safe on paid switches).',
+            );
+            return { Reader: singleton, LoadFailed: true };
+        }
+        return { Reader: singleton, LoadFailed: false };
+    }
+
+    if (!provider.EntityByName?.(APPLICATION_SETTINGS_ENTITY)) {
+        LogError(
+            `CanonContextConfig: supplied provider lacks '${APPLICATION_SETTINGS_ENTITY}' metadata (failing safe on paid switches).`,
+        );
+        const singleton = ApplicationSettingEngine.Instance;
+        const providerConn = (provider as { readonly InstanceConnectionString?: string }).InstanceConnectionString;
+        const canReadNonPaidFromUnboundStub =
+            singleton && singleton.ProviderToUse == null && !providerConn;
+        return {
+            Reader: canReadNonPaidFromUnboundStub ? singleton : { GetSetting: () => undefined },
+            LoadFailed: true,
+        };
+    }
+
+    // Astra R11-H3 / Opus R11-H1: NEVER invoke inherited BaseEngine.GetProviderInstance on an
+    // unloaded or cross-provider ApplicationSettingEngine singleton (BaseEngine.SetProvider aliases
+    // Tenant A's singleton into Tenant B and mutates _provider). Only honor custom overrides/test spies
+    // or a singleton positively verified to be bound to `provider`; otherwise query `provider` directly.
+    const hasCustomLookup =
+        typeof ApplicationSettingEngine.GetProviderInstance === 'function' &&
+        ApplicationSettingEngine.GetProviderInstance !== BaseEngine.GetProviderInstance;
+    if (hasCustomLookup) {
+        try {
+            const scoped = ApplicationSettingEngine.GetProviderInstance(
+                provider,
+                ApplicationSettingEngine,
+            ) as ApplicationSettingEngine | undefined;
+            const boundElsewhere =
+                scoped?.ProviderToUse != null && !IsEngineBoundToProvider(scoped, provider);
+            if (scoped && typeof scoped.GetSetting === 'function' && !boundElsewhere) {
+                await scoped.Config(false, contextUser, provider);
+                if (scoped.Loaded === false) {
+                    LogError(
+                        'CanonContextConfig: ApplicationSettingEngine remained unloaded after Config() (failing safe on paid switches).',
+                    );
+                    return { Reader: scoped, KnowledgeHubAppId: findKnowledgeHubAppId(provider), LoadFailed: true };
+                }
+                return { Reader: scoped, KnowledgeHubAppId: findKnowledgeHubAppId(provider), LoadFailed: false };
+            }
+            if (!scoped || typeof scoped.GetSetting !== 'function') {
+                LogError(
+                    'CanonContextConfig: provider-scoped ApplicationSettingEngine was unavailable (failing safe on paid switches).',
+                );
+                return { Reader: { GetSetting: () => undefined }, LoadFailed: true };
+            }
+        } catch (err: unknown) {
+            const detail = err instanceof Error ? err.message : String(err);
+            LogError(`CanonContextConfig: failed resolving provider-scoped ApplicationSettingEngine (failing safe): ${detail}`);
+            return { Reader: { GetSetting: () => undefined }, LoadFailed: true };
+        }
+    } else {
+        const singleton = ApplicationSettingEngine.Instance;
+        if (singleton && singleton.Loaded && IsEngineBoundToProvider(singleton, provider)) {
+            return { Reader: singleton, KnowledgeHubAppId: findKnowledgeHubAppId(provider), LoadFailed: false };
+        }
+    }
+
+    return loadDirectProviderSettingsReader(provider, contextUser);
+}
+
+function readPositiveFloatSetting(
+    engine: CanonSettingsReader,
+    key: string,
+    khAppId: string | undefined,
+    fallbackWhenAbsent: number,
+    fallbackWhenMalformed: number = fallbackWhenAbsent,
+): number {
+    const raw = engine.GetSetting(key, khAppId);
+    if (raw === undefined || raw === null) {
+        return fallbackWhenAbsent;
+    }
+    const trimmed = typeof raw === 'string' ? raw.trim() : String(raw).trim();
+    const parsed = trimmed.length > 0 ? Number(trimmed) : Number.NaN;
+    if (trimmed.length === 0 || !Number.isFinite(parsed) || parsed <= 0) {
+        const warnKey = `${key}\0${trimmed}`;
+        if (!warnedInvalidIntSettings.has(warnKey)) {
+            warnedInvalidIntSettings.add(warnKey);
+            LogWarning(
+                `CanonContextConfig: invalid positive float setting '${key}' = '${trimmed}' (expected > 0); failing safe to ${fallbackWhenMalformed}.`,
+            );
+        }
+        return fallbackWhenMalformed;
+    }
+    return parsed;
+}
+
+function readHoldoutRateSetting(
+    engine: CanonSettingsReader,
+    key: string,
+    khAppId: string | undefined,
+    fallback: number,
+): number {
+    const raw = engine.GetSetting(key, khAppId);
     if (typeof raw !== 'string' || raw.trim().length === 0) {
         return fallback;
     }
@@ -244,16 +482,10 @@ export async function ResolveCanonContextConfig(
     provider?: IMetadataProvider,
 ): Promise<CanonContextConfig> {
     const resolvedProvider = provider ?? contextUser?.OwningProvider;
-    const khAppId = findKnowledgeHubAppId(resolvedProvider);
-
-    if (resolvedProvider?.EntityByName?.(APPLICATION_SETTINGS_ENTITY)) {
-        try {
-            await ApplicationSettingEngine.Instance.Config(false, contextUser, resolvedProvider);
-        } catch (err: unknown) {
-            const detail = err instanceof Error ? err.message : String(err);
-            LogError(`CanonContextConfig: failed loading Knowledge Hub application settings: ${detail}`);
-        }
-    }
+    const resolved = await resolveSettingsReaderForProvider(resolvedProvider, contextUser);
+    const engine = resolved.Reader;
+    const khAppId = resolved.KnowledgeHubAppId ?? findKnowledgeHubAppId(resolvedProvider);
+    const settingsLoadFailed = resolved.LoadFailed;
 
     const envFlag = process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED?.trim().toLowerCase();
     let enabled: boolean;
@@ -261,37 +493,43 @@ export async function ResolveCanonContextConfig(
         enabled = true;
     } else if (envFlag === 'false') {
         enabled = false;
+    } else if (settingsLoadFailed) {
+        enabled = false;
     } else {
-        const settingVal = ApplicationSettingEngine.Instance.GetSetting(CANON_CONTEXT_SETTING_KEYS.Enabled, khAppId);
+        const settingVal = engine.GetSetting(CANON_CONTEXT_SETTING_KEYS.Enabled, khAppId);
         enabled = settingVal?.trim().toLowerCase() === 'true';
     }
 
     return {
         Enabled: enabled,
-        MaxDepth: readIntSetting(CANON_CONTEXT_SETTING_KEYS.MaxDepth, khAppId, DEFAULT_CANON_CONTEXT_CONFIG.MaxDepth, 1),
-        MaxNodes: readIntSetting(CANON_CONTEXT_SETTING_KEYS.MaxNodes, khAppId, DEFAULT_CANON_CONTEXT_CONFIG.MaxNodes, 1),
-        MaxNotes: readIntSetting(CANON_CONTEXT_SETTING_KEYS.MaxNotes, khAppId, DEFAULT_CANON_CONTEXT_CONFIG.MaxNotes, 0),
-        MaxExamples: readIntSetting(CANON_CONTEXT_SETTING_KEYS.MaxExamples, khAppId, DEFAULT_CANON_CONTEXT_CONFIG.MaxExamples, 0),
+        MaxDepth: readIntSetting(engine, CANON_CONTEXT_SETTING_KEYS.MaxDepth, khAppId, DEFAULT_CANON_CONTEXT_CONFIG.MaxDepth, 1),
+        MaxNodes: readIntSetting(engine, CANON_CONTEXT_SETTING_KEYS.MaxNodes, khAppId, DEFAULT_CANON_CONTEXT_CONFIG.MaxNodes, 1),
+        MaxNotes: readIntSetting(engine, CANON_CONTEXT_SETTING_KEYS.MaxNotes, khAppId, DEFAULT_CANON_CONTEXT_CONFIG.MaxNotes, 0),
+        MaxExamples: readIntSetting(engine, CANON_CONTEXT_SETTING_KEYS.MaxExamples, khAppId, DEFAULT_CANON_CONTEXT_CONFIG.MaxExamples, 0),
         MaxConversationMessages: readIntSetting(
+            engine,
             CANON_CONTEXT_SETTING_KEYS.MaxConversationMessages,
             khAppId,
             DEFAULT_CANON_CONTEXT_CONFIG.MaxConversationMessages,
             0,
         ),
-        MaxTerms: readIntSetting(CANON_CONTEXT_SETTING_KEYS.MaxTerms, khAppId, DEFAULT_CANON_CONTEXT_CONFIG.MaxTerms, 1),
+        MaxTerms: readIntSetting(engine, CANON_CONTEXT_SETTING_KEYS.MaxTerms, khAppId, DEFAULT_CANON_CONTEXT_CONFIG.MaxTerms, 1),
         PipelineDefaultMaxNodes: readIntSetting(
+            engine,
             CANON_CONTEXT_SETTING_KEYS.PipelineDefaultMaxNodes,
             khAppId,
             DEFAULT_CANON_CONTEXT_CONFIG.PipelineDefaultMaxNodes,
             1,
         ),
         MaxTotalItems: readIntSetting(
+            engine,
             CANON_CONTEXT_SETTING_KEYS.MaxTotalItems,
             khAppId,
             DEFAULT_CANON_CONTEXT_CONFIG.MaxTotalItems,
             0,
         ),
         MaxTotalChars: readIntSetting(
+            engine,
             CANON_CONTEXT_SETTING_KEYS.MaxTotalChars,
             khAppId,
             DEFAULT_CANON_CONTEXT_CONFIG.MaxTotalChars,
@@ -299,69 +537,85 @@ export async function ResolveCanonContextConfig(
         ),
         MaxEntityMatchQuestionLength: ClampEntityMatchQuestionLength(
             readIntSetting(
+                engine,
                 CANON_CONTEXT_SETTING_KEYS.MaxEntityMatchQuestionLength,
                 khAppId,
                 DEFAULT_CANON_CONTEXT_CONFIG.MaxEntityMatchQuestionLength,
                 1,
             ),
         ),
-        RandomHoldoutEnabled:
-            ApplicationSettingEngine.Instance.GetSetting(CANON_CONTEXT_SETTING_KEYS.RandomHoldoutEnabled, khAppId)
-                ?.trim()
-                .toLowerCase() === 'true',
-        RandomHoldoutRate: readHoldoutRateSetting(
-            CANON_CONTEXT_SETTING_KEYS.RandomHoldoutRate,
-            khAppId,
-            DEFAULT_CANON_CONTEXT_CONFIG.RandomHoldoutRate,
-        ),
-        GoverningPoliciesBeforeActionEnabled:
-            ApplicationSettingEngine.Instance.GetSetting(
-                CANON_CONTEXT_SETTING_KEYS.GoverningPoliciesBeforeActionEnabled,
-                khAppId,
-            )
-                ?.trim()
-                .toLowerCase() === 'true',
-        DreamingEnabled:
-            ApplicationSettingEngine.Instance.GetSetting(CANON_CONTEXT_SETTING_KEYS.DreamingEnabled, khAppId)
-                ?.trim()
-                .toLowerCase() === 'true',
-        MaxDreamCycleCostUSD: readPositiveFloatSetting(
-            CANON_CONTEXT_SETTING_KEYS.MaxDreamCycleCostUSD,
-            khAppId,
-            DEFAULT_CANON_CONTEXT_CONFIG.MaxDreamCycleCostUSD,
-        ),
+        RandomHoldoutEnabled: settingsLoadFailed
+            ? false
+            : engine.GetSetting(CANON_CONTEXT_SETTING_KEYS.RandomHoldoutEnabled, khAppId)
+                  ?.trim()
+                  .toLowerCase() === 'true',
+        RandomHoldoutRate: settingsLoadFailed
+            ? 0
+            : readHoldoutRateSetting(
+                  engine,
+                  CANON_CONTEXT_SETTING_KEYS.RandomHoldoutRate,
+                  khAppId,
+                  DEFAULT_CANON_CONTEXT_CONFIG.RandomHoldoutRate,
+              ),
+        GoverningPoliciesBeforeActionEnabled: settingsLoadFailed
+            ? false
+            : engine.GetSetting(CANON_CONTEXT_SETTING_KEYS.GoverningPoliciesBeforeActionEnabled, khAppId)
+                  ?.trim()
+                  .toLowerCase() === 'true',
+        DreamingEnabled: settingsLoadFailed
+            ? false
+            : readStrictBooleanSetting(
+                  engine,
+                  CANON_CONTEXT_SETTING_KEYS.DreamingEnabled,
+                  khAppId,
+                  DEFAULT_CANON_CONTEXT_CONFIG.DreamingEnabled,
+              ),
+        MaxDreamCycleCostUSD: settingsLoadFailed
+            ? 0
+            : readNonNegativeFloatSetting(
+                  engine,
+                  CANON_CONTEXT_SETTING_KEYS.MaxDreamCycleCostUSD,
+                  khAppId,
+                  DEFAULT_CANON_CONTEXT_CONFIG.MaxDreamCycleCostUSD,
+                  0, // Astra R4-M5: malformed explicit cost cap fails safe to $0 rather than restoring $1.00
+              ),
         MaxDreamSampleScanRows: readIntSetting(
+            engine,
             CANON_CONTEXT_SETTING_KEYS.MaxDreamSampleScanRows,
             khAppId,
             DEFAULT_CANON_CONTEXT_CONFIG.MaxDreamSampleScanRows,
             1,
         ),
-        HarnessRefinerEnabled:
-            ApplicationSettingEngine.Instance.GetSetting(CANON_CONTEXT_SETTING_KEYS.HarnessRefinerEnabled, khAppId)
-                ?.trim()
-                .toLowerCase() === 'true',
-        MaxHarnessRefinerCostUSD: readPositiveFloatSetting(
-            CANON_CONTEXT_SETTING_KEYS.MaxHarnessRefinerCostUSD,
-            khAppId,
-            DEFAULT_CANON_CONTEXT_CONFIG.MaxHarnessRefinerCostUSD,
-        ),
+        HarnessRefinerEnabled: settingsLoadFailed
+            ? false
+            : engine.GetSetting(CANON_CONTEXT_SETTING_KEYS.HarnessRefinerEnabled, khAppId)
+                  ?.trim()
+                  .toLowerCase() === 'true',
+        MaxHarnessRefinerCostUSD: settingsLoadFailed
+            ? 0
+            : readPositiveFloatSetting(
+                  engine,
+                  CANON_CONTEXT_SETTING_KEYS.MaxHarnessRefinerCostUSD,
+                  khAppId,
+                  DEFAULT_CANON_CONTEXT_CONFIG.MaxHarnessRefinerCostUSD,
+                  0, // Astra R4-M5: malformed explicit cost cap fails safe to $0
+              ),
         MaxMemoryToolCallsPerTurn: readIntSetting(
+            engine,
             CANON_CONTEXT_SETTING_KEYS.MaxMemoryToolCallsPerTurn,
             khAppId,
             DEFAULT_CANON_CONTEXT_CONFIG.MaxMemoryToolCallsPerTurn,
             1,
         ),
         IncludeSynonymsInPrompt:
-            ApplicationSettingEngine.Instance.GetSetting(CANON_CONTEXT_SETTING_KEYS.IncludeSynonymsInPrompt, khAppId)
+            engine.GetSetting(CANON_CONTEXT_SETTING_KEYS.IncludeSynonymsInPrompt, khAppId)
                 ?.trim()
                 .toLowerCase() !== 'false',
-        RetrospectiveProposalsEnabled:
-            ApplicationSettingEngine.Instance.GetSetting(
-                CANON_CONTEXT_SETTING_KEYS.RetrospectiveProposalsEnabled,
-                khAppId,
-            )
-                ?.trim()
-                .toLowerCase() === 'true',
+        RetrospectiveProposalsEnabled: settingsLoadFailed
+            ? false
+            : engine.GetSetting(CANON_CONTEXT_SETTING_KEYS.RetrospectiveProposalsEnabled, khAppId)
+                  ?.trim()
+                  .toLowerCase() === 'true',
     };
 }
 
@@ -475,7 +729,10 @@ export async function ExpandCanonSubgraphAcrossGraphs(
         return single;
     }
 
-    const conceptById = GraphEngine.Instance.ConceptsByID;
+    const conceptById =
+        typeof GraphEngine.Instance.GetConceptsByIDForProvider === 'function'
+            ? GraphEngine.Instance.GetConceptsByIDForProvider(provider)
+            : GraphEngine.Instance.ConceptsByID;
     const unscopedSeeds: GraphNodeRef[] = [];
     const seedsByGraphId = new UUIDMap<GraphNodeRef[]>();
     for (const seed of seeds) {
