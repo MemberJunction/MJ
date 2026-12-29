@@ -263,16 +263,21 @@ sequenceDiagram
 
     User->>Grid: Expand row (or click Chart bar)
     Grid->>Composer: Emit RowData + RowKey + AncestorFrames + ParentQueryParameters
-    Composer->>Compiler: Check Cycle Guard (TargetKind::TargetId::BindingFingerprint)
-    alt Cycle detected or Depth > maxDepth
-        Compiler-->>Composer: DetailPanelBlockedReason = 'cycle' | 'max-depth'
-        Composer-->>User: Render safe cycle/depth notice
-    else Allowed
-        Compiler->>Compiler: Enforce FLS DeniedFieldNames & compile PlatformSQL / RunQuery Params
-        Compiler-->>Composer: Compiled target + Provenance Pill metadata
-        Composer->>Engine: Execute RunView / RunQuery / Mount Form Contribution
-        Engine-->>Composer: Live rows / Form instance + target ViewTypeID & DisplayState
-        Composer-->>User: Render nested 13-modality viewer or Form Panel (snug auto-height)
+    Composer->>Compiler: Compile bindings for the target (row + parent query params)
+    Compiler->>Compiler: Enforce FLS DeniedFieldNames & compile PlatformSQL / RunQuery Params
+    alt Binding cannot compile
+        Compiler-->>Composer: Ok: false, Reason = 'missing-key' | 'invalid-config' | 'fls-denied'
+        Composer-->>User: Render blocked notice
+    else Compiled
+        Compiler-->>Composer: Compiled target + BindingFingerprint
+        Composer->>Composer: Cycle Guard (TargetKind::TargetId::BindingFingerprint vs AncestorFrames)
+        alt Cycle detected or Depth > maxDepth
+            Composer-->>User: Render safe cycle/depth notice (DetailPanelBlockedReason = 'cycle' | 'max-depth')
+        else Allowed
+            Composer->>Engine: Execute RunView / RunQuery / Mount Form Contribution
+            Engine-->>Composer: Live rows / Form instance + target ViewTypeID & DisplayState
+            Composer-->>User: Render nested 13-modality viewer or Form Panel (snug auto-height)
+        end
     end
 ```
 
@@ -318,7 +323,7 @@ async function inspectDrilldowns(provider: IMetadataProvider, sampleRows: readon
   const discovery = await DiscoverDrilldownTargets(schema, provider, provider.CurrentUser, {
     SampleRows: sampleRows,
   });
-  // discovery.RelatedViews, discovery.RelatedQueries, discovery.FormContributions (each ranked by Score)
+  // discovery.RelatedViews, discovery.RelatedQueries, discovery.FormContributions (RelatedViews and RelatedQueries are ranked by Score)
 
   // 4. Compile a recommended view panel against a live row
   //    Signature: (panel, parentRow, options?)

@@ -33,7 +33,7 @@ flowchart TB
     end
 
     subgraph L0L1["L0 / L1 — Pure MJ-Free Display & Primitives"]
-        PC["@memberjunction/ui-primitives-core (L0)\nMJEventArgs · MJCancellableEventArgs · LiveAnnouncer · Tokens"]
+        PC["@memberjunction/ui-primitives-core (L0)\nMJEventArgs · MJCancellableEventArgs · AnnounceLive · Tokens"]
         DC["@memberjunction/display-core (L0 + ./dom L1)\n13+ Projection Engines · 14 Vanilla DOM Controllers · A11y Helpers · Layer X-Ray"]
         DR["@memberjunction/display-react (L1R)\n15 Pure React Containment Widgets over display-core/dom"]
         FC["@memberjunction/forms-core (L0)\nIFormLayoutSchema · Form Events · Declarative Contributions"]
@@ -333,21 +333,21 @@ The **14 L1 vanilla DOM display controllers** in `@memberjunction/display-core/d
 
 ### What is built
 
-- **One shared live region** (`AnnounceLive` / `EnsureLiveAnnouncerRegion` in `@memberjunction/ui-primitives-core`, reached from widgets through `AnnounceViaSharedRegion` in `display-core/dom`): controllers announce state changes such as sorts, row expansion, Kanban card moves, and Gantt reschedules through a single `aria-live="polite"` / `"assertive"` region instead of one region per widget.
+- **Shared live announcer** (`AnnounceLive` / `EnsureLiveAnnouncerRegion` in `@memberjunction/ui-primitives-core`, reached from widgets through `AnnounceViaSharedRegion` in `display-core/dom`): controllers announce state changes such as sorts, row expansion, Kanban card moves, and Gantt reschedules through two document-level regions, one `polite` (`role="status"`) and one `assertive` (`role="alert"`), instead of one region per widget. They are two separate nodes on purpose: switching `aria-live` on a single node at runtime is not announced reliably across screen readers.
 - **Canonical keyboard map** (`WIDGET_KEYBOARD_MAP` in `@memberjunction/display-core`): one `WidgetKeyboardSpec` per widget (Grid, Cards, Kanban, Chart, Pivot, Timeline, Gantt, Calendar, Map, Cluster, Tag Cloud, Graph, Hierarchy, Tree) declaring its ARIA roles and key bindings. Bindings are defined per widget, not as one uniform set, so read the map (or render it with `FormatWidgetKeyboardMarkdown()`) for the exact keys a widget supports.
 - **Roving tabindex and focus helpers** (`SetRovingTabIndex`, `MoveRovingFocus`, `FocusElementWithClearance` in `dom/dom-a11y.ts`), with `:focus-visible` rings defined per widget in `packages/UI/display-core/styles/widgets/*.css`.
-- **Accessible data tables** (`BuildAccessibleDataTable` in `dom/dom-a11y.ts`): a screen-reader table that backs visual-only canvas/SVG output. The Map, Cluster, Graph, Hierarchy, Gantt, and Tag Cloud controllers build one directly, and the controller base class exposes the same helper to the rest.
+- **Accessible data tables** (`BuildAccessibleDataTable` in `dom/dom-a11y.ts`): a screen-reader table that backs visual-only canvas/SVG output. The Map, Cluster, Hierarchy, and Gantt controllers call it directly. Chart, Graph, and Tag Cloud get theirs through `BaseDisplayController.RenderVisualA11yHost()`, which wraps the same helper (Cluster uses both paths).
 
 ### What is verified automatically
 
-- **`src/dom/__tests__/a11y-all-widgets.test.ts`** runs `axe-core` in jsdom against all 14 controllers as part of the package's `vitest` suite (`pnpm test` in `packages/UI/display-core`).
-- **`tests/playwright/display-a11y.spec.ts`** runs `@axe-core/playwright` against the widgets in a real browser, in both Light and Dark themes. It runs through `pnpm run test:e2e` in `packages/UI/display-core` and is not part of PR CI today.
+- **`src/dom/__tests__/a11y-all-widgets.test.ts`** runs `axe-core` in jsdom against all 14 controllers as part of the package's `vitest` suite (`pnpm test` in `packages/UI/display-core`). The Grid is mounted with `UseSemanticTable: true`, so this run checks the semantic-table rendering, not the default AG Grid path.
+- **`tests/playwright/display-a11y.spec.ts`** runs `@axe-core/playwright` in a real browser, in both Light and Dark themes, against 13 of the 14 controllers: Map has a mount case in the spec but is missing from its widget list, and the Grid is again mounted with `UseSemanticTable: true`. The same spec has narrower checks for a subset of widgets: 320px reflow (7 widgets), WCAG 1.4.12 text spacing (5), `prefers-reduced-motion` (Graph), and `forced-colors` (Cards). It runs through `pnpm run test:e2e` in `packages/UI/display-core` and is not part of PR CI today.
 
 ### What is not verified automatically
 
 - **Color contrast.** Both axe runs disable the `color-contrast` rule, so text contrast (WCAG 1.4.3) and non-text contrast (1.4.11) have to be checked by hand in each theme.
 - **Page-level rules in jsdom.** The jsdom run also disables `region`, `landmark-one-main`, `page-has-heading-one`, and `bypass`, because a widget mounted alone has no page around it. The host application owns those.
-- **Everything automated rules cannot see.** axe detects only a subset of WCAG 2.1 AA failures. Screen reader output, focus order inside a real host page, reflow and zoom, and whether an announcement is actually useful all need manual testing with assistive technology.
+- **Everything automated rules cannot see.** axe detects only a subset of WCAG 2.1 AA failures. Screen reader output, focus order, reflow, and zoom inside a real host page, and whether an announcement is actually useful all need manual testing with assistive technology.
 
 ---
 
