@@ -25,6 +25,8 @@
  */
 
 import {
+    BaseEntity,
+    type BaseEntityEvent,
     CompositeKey,
     LogError,
     RunView,
@@ -38,6 +40,7 @@ import {
     GRAPH_FEDERATION_EDGE_TYPES,
     GraphContributorRegistry,
     GraphEngine,
+    InboxRejectionApplies,
     IsPersonalUserGraph,
     IsPrivatePersonalEntityName,
     SearchEngineBase,
@@ -71,7 +74,7 @@ import type { ChoiceAnswer, ChoiceOption, DecisionQuestion } from '@memberjuncti
 import { PIIProtectionEngine } from '@memberjunction/pii-protection';
 import { SearchEngine, type SearchParams, type SearchResult, type SearchResultItem } from '@memberjunction/search-engine';
 import { FileStorageEngine, StorageAccessEvaluator } from '@memberjunction/storage';
-import { BaseSingleton, EscapeSQLString, IndexByUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { BaseSingleton, MJEventType, MJGlobal, EscapeSQLString, IndexByUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
@@ -95,7 +98,9 @@ const USER_CACHE_TTL_MS = 60_000; // Short per-user memo window (invalidated imm
 const MAX_USER_CACHE_ENTRIES = 250; // Caps process memory for per-user Related Context cache
 const MAX_SNIPPET_CHARS = 280; // Keeps each candidate summary compact for narrow Decision Model state
 const MAX_SOURCE_EXCERPT_CHARS = 1200; // Keeps source context bounded for Decision Model forward pass
-const MAX_EDGE_SCAN_ROWS = 200; // Caps existing source-anchored federation edges scanned per request
+const EDGE_PAGE_SIZE = 200; // Bound the memory of each decision query while scanning to exhaustion.
+type SourceDecision = Pick<MJGraphEdgeEntity,
+    'ID' | 'SourceRecordID' | 'EdgeType' | 'TargetEntityID' | 'TargetEntity' | 'TargetRecordID' | 'Status' | 'Weight' | 'Description' | 'Attributes'>;
 const SUBGRAPH_HOP_DEPTH = 1; // Direct 1-hop personal memory neighborhood around source/seed nodes
 const SUBGRAPH_MAX_NODES = 25; // Bounds personal graph recall pool in Stage 1
 
@@ -322,6 +327,17 @@ export class GraphRelatedContextService extends BaseSingleton<GraphRelatedContex
 
     public constructor() {
         super();
+        // Other contributors (including Inbox feedback) write through UserScopedGraphService.
+        // Observe their committed edge changes too, including invalidating in-flight responses.
+        MJGlobal.Instance.GetEventListener().subscribe(event => {
+            if (event?.event !== MJEventType.ComponentEvent || event.eventCode !== BaseEntity.BaseEventCode) return;
+            const change = event.args as BaseEntityEvent;
+            if (change?.type !== 'save' && change?.type !== 'delete') return;
+            const entity = change.baseEntity;
+            if ((change.entityName ?? entity?.EntityInfo?.Name) === GRAPH_EDGES_ENTITY && entity?.ContextCurrentUser?.ID) {
+                this.InvalidateUserCache(entity.ContextCurrentUser.ID);
+            }
+        });
     }
 
     public static get Instance(): GraphRelatedContextService {
@@ -945,6 +961,11 @@ export class GraphRelatedContextService extends BaseSingleton<GraphRelatedContex
             ...sourceCtx.AlreadyLinkedKeys.map((k) => k.trim().toLowerCase()),
             ...(input.ExcludeLinkedKeys ?? []).map((k) => k.trim().toLowerCase()),
         ]);
+
+        // A connected pointer excludes the storage lane too, even when recall returns only the object.
+        for (const [key, edge] of edgeState.ApprovedByKey) {
+            if (excludedKeys.has(key)) excludedKeys.add(edge.TargetKey);
+        }
 
         const [searchCandidates, personalCandidates, privateCandidates] = await Promise.all([
             this.recallFromUniversalSearch(sourceCtx, provider, user),
@@ -1627,6 +1648,31 @@ export class GraphRelatedContextService extends BaseSingleton<GraphRelatedContex
         };
     }
 
+    /** Keep only applicable decisions as we page the reader's graph. Never return a partial decision set. */
+    private async readSourceDecisions(
+        provider: IMetadataProvider, user: UserInfo, filter: string, otherThreadsFor?: string,
+    ): Promise<SourceDecision[]> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const rows: SourceDecision[] = [];
+        let after: CompositeKey | undefined;
+        for (;;) {
+            const page = await rv.RunView<SourceDecision>({
+                EntityName: GRAPH_EDGES_ENTITY, ExtraFilter: filter, ResultType: 'simple', BypassCache: true,
+                Fields: ['ID', 'SourceRecordID', 'EdgeType', 'TargetEntityID', 'TargetEntity', 'TargetRecordID',
+                    'Status', 'Weight', 'Description', 'Attributes'],
+                AfterKey: after, OrderBy: 'ID ASC', MaxRows: EDGE_PAGE_SIZE, SkipTotalRowCount: true,
+            }, user);
+            if (!page.Success || !Array.isArray(page.Results)) throw new Error('Unable to read personal graph decisions.');
+            for (const edge of page.Results) {
+                if (otherThreadsFor && (edge.Status !== 'Rejected' || UUIDsEqual(edge.SourceRecordID, otherThreadsFor)
+                    || !InboxRejectionApplies(edge, otherThreadsFor))) continue;
+                rows.push(edge);
+            }
+            if (page.Results.length < EDGE_PAGE_SIZE) return rows;
+            after = CompositeKey.FromID(page.Results[page.Results.length - 1].ID); // first-pk-ok: MJ: Graph Edges uses ID
+        }
+    }
+
     private async loadSourceEdgeState(
         provider: IMetadataProvider,
         user: UserInfo,
@@ -1643,32 +1689,17 @@ export class GraphRelatedContextService extends BaseSingleton<GraphRelatedContex
         if (!sourceEntity || !provider.EntityByName(GRAPH_EDGES_ENTITY)) {
             return { ApprovedByKey: approvedByKey, RejectedKeys: rejectedKeys };
         }
-        const rv = RunView.FromMetadataProvider(provider);
-        const res = await rv.RunView<
-            Pick<
-                MJGraphEdgeEntity,
-                'ID' | 'EdgeType' | 'TargetEntityID' | 'TargetEntity' | 'TargetRecordID' | 'Status' | 'Weight' | 'Description' | 'Attributes'
-            >
-        >(
-            {
-                EntityName: GRAPH_EDGES_ENTITY,
-                ExtraFilter:
-                    `GraphID = '${EscapeSQLString(userGraphId)}' AND ` +
-                    `SourceEntityID = '${EscapeSQLString(sourceEntity.ID)}' AND ` +
-                    `LOWER(SourceRecordID) = LOWER('${EscapeSQLString(sourceRecordId)}') AND ` +
-                    `Status IN ('Approved', 'Rejected')`,
-                Fields: ['ID', 'EdgeType', 'TargetEntityID', 'TargetEntity', 'TargetRecordID', 'Status', 'Weight', 'Description', 'Attributes'],
-                MaxRows: MAX_EDGE_SCAN_ROWS,
-                ResultType: 'simple',
-            },
-            user,
-        );
-        if (!res.Success || !Array.isArray(res.Results)) {
-            return { ApprovedByKey: approvedByKey, RejectedKeys: rejectedKeys };
-        }
+        const base = `GraphID = '${EscapeSQLString(userGraphId)}' AND SourceEntityID = '${EscapeSQLString(sourceEntity.ID)}'`;
+        const sourceMatch = `LOWER(SourceRecordID) = LOWER('${EscapeSQLString(sourceRecordId)}')`;
+        const [local, global] = await Promise.all([
+            this.readSourceDecisions(provider, user, `${base} AND ${sourceMatch} AND Status IN ('Approved', 'Rejected')`),
+            sourceEntity.Name === 'MJ: Inbox Threads'
+                ? this.readSourceDecisions(provider, user, `${base} AND Status = 'Rejected' AND Attributes IS NOT NULL`, sourceRecordId)
+                : [],
+        ]);
 
         const entityById = IndexByUUID(provider.Entities);
-        for (const row of res.Results) {
+        for (const row of [...local, ...global]) {
             const attrs = this.parseJsonSafe(row.Attributes);
             let storageAccountId = this.readStringMeta(attrs, ['storageAccountId']);
             let storageObjectId = this.readStringMeta(attrs, ['storageObjectId']);
@@ -1962,7 +1993,7 @@ export class GraphRelatedContextService extends BaseSingleton<GraphRelatedContex
                     `LOWER(SourceRecordID) = LOWER('${EscapeSQLString(sourceRecordId)}') AND ` +
                     `TargetEntityID = '${EscapeSQLString(tgtEnt.ID)}' AND ` +
                     `LOWER(TargetRecordID) = LOWER('${EscapeSQLString(targetRecordId)}')`,
-                MaxRows: MAX_EDGE_SCAN_ROWS,
+                BypassCache: true,
                 ResultType: 'entity_object',
             },
             user,

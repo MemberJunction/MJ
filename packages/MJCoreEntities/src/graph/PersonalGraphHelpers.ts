@@ -521,3 +521,19 @@ export function IsCrossPersonalGraphBoundaryEdge(
     }
     return false;
 }
+
+/** Legacy semantic dismissals carry only SourceOrigin. All other Inbox feedback defaults to one thread. */
+export function IsInboxGlobalDismissal(attributes: string | null): boolean {
+    if (!attributes) return false;
+    try {
+        const scope: { SourceOrigin?: string; DismissalScope?: string } | null = JSON.parse(attributes);
+        return scope?.SourceOrigin === 'SemanticSpan' || scope?.DismissalScope === 'InboxGlobal';
+    } catch {
+        return false;
+    }
+}
+
+/** Caller restricts to rejected Inbox-thread edges in this reader's own graph. */
+export function InboxRejectionApplies(edge: { SourceRecordID: string; Attributes: string | null }, sourceThreadId: string): boolean {
+    return UUIDsEqual(edge.SourceRecordID, sourceThreadId) || IsInboxGlobalDismissal(edge.Attributes);
+}

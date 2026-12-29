@@ -3863,6 +3863,10 @@ importers:
         version: 5.9.3
 
   packages/AI/VideoStudio/Core:
+    dependencies:
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/artifacts-core
     devDependencies:
       '@types/node':
         specifier: 24.10.11
@@ -3906,6 +3910,9 @@ importers:
       '@memberjunction/aiengine':
         specifier: 6.3.0-edge.7
         version: link:../../Engine
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/artifacts-core
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../../../MJCore
@@ -16200,6 +16207,9 @@ importers:
       '@memberjunction/api-keys':
         specifier: 6.3.0-edge.7
         version: link:../APIKeys/Engine
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/artifacts-core
       '@memberjunction/auth-providers':
         specifier: 6.3.0-edge.7
         version: link:../AuthProviders
@@ -19188,6 +19198,9 @@ importers:
       '@memberjunction/ai-reranker':
         specifier: 6.3.0-edge.7
         version: link:../AI/Reranker
+      '@memberjunction/ai-segmentation':
+        specifier: 6.3.0-edge.7
+        version: link:../AI/Segmentation
       '@memberjunction/ai-siliconflow':
         specifier: 6.3.0-edge.7
         version: link:../AI/Providers/SiliconFlow
@@ -19230,6 +19243,9 @@ importers:
       '@memberjunction/content-autotagging':
         specifier: 6.3.0-edge.7
         version: link:../ContentAutotagging
+      '@memberjunction/content-pipeline':
+        specifier: 6.3.0-edge.7
+        version: link:../ContentPipeline/engine
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../MJCore
@@ -19266,6 +19282,9 @@ importers:
       '@memberjunction/health':
         specifier: 6.3.0-edge.7
         version: link:../Health
+      '@memberjunction/inbox-server':
+        specifier: 6.3.0-edge.7
+        version: link:../Communication/inbox-server
       '@memberjunction/integration-engine':
         specifier: 6.3.0-edge.7
         version: link:../Integration/engine
@@ -19957,6 +19976,9 @@ importers:
       '@memberjunction/archiving-engine':
         specifier: 6.3.0-edge.7
         version: link:../../Archiving/Engine
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/artifacts-core
       '@memberjunction/auth-providers':
         specifier: 6.3.0-edge.7
         version: link:../../AuthProviders

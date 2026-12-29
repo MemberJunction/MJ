@@ -1342,30 +1342,61 @@
   }
 
   .mj-inbox-inline-entity-btn {
+    --mj-inbox-mention-ink: var(--mj-text-link);
+    --mj-inbox-mention-stroke: var(--mj-inbox-mention-ink);
     appearance: none;
-    border: none;
-    background: transparent;
+    display: inline;
     max-width: 100%;
     overflow-wrap: anywhere;
     text-align: start;
-    padding: 0;
-    margin: 0 1px;
+    margin: 0;
+    padding: 0 0 1px;
+    border: 0;
+    border-bottom: 1.5px solid color-mix(in srgb, var(--mj-inbox-mention-stroke) 79%, transparent);
+    border-radius: 2px 2px 0 0;
+    background: transparent;
+    color: var(--mj-inbox-mention-ink);
     font: inherit;
     font-weight: 500;
-    color: var(--mj-text-link);
     cursor: pointer;
-    border-bottom: 1px dashed color-mix(in srgb, var(--mj-text-link) 58%, transparent);
-    border-radius: 0;
-    transition: background var(--mj-inbox-transition-ms) ease, border-color var(--mj-inbox-transition-ms) ease;
+    transition: color 180ms ease, background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
   }
 
-  .mj-inbox-inline-entity-btn i { font-size: 0.75em; margin-inline-end: 4px; }
+  .mj-inbox-inline-entity-btn[data-category='DocumentOrPolicy'] {
+    --mj-inbox-mention-ink: var(--mj-text-violet);
+  }
 
-  .mj-inbox-inline-entity-btn:hover,
-  .mj-inbox-inline-entity-btn:focus-visible {
-    background: color-mix(in srgb, var(--mj-inbox-accent) 8%, transparent);
-    border-bottom-color: var(--mj-text-link);
-    color: var(--mj-text-link);
+  .mj-inbox-inline-entity-btn[data-category='SimilarOrCommitment'] {
+    --mj-inbox-mention-ink: var(--mj-status-warning-text);
+    --mj-inbox-mention-stroke: var(--mj-status-warning);
+  }
+
+  .mj-inbox-inline-entity-btn[data-verification='suggested'] {
+    border-bottom: 1.5px dotted color-mix(in srgb, var(--mj-inbox-mention-stroke) 69%, transparent);
+  }
+
+  .mj-inbox-inline-entity-btn > i[aria-hidden] {
+    font-size: .82em;
+    margin-inline-end: 0.28em;
+    vertical-align: -.065em;
+    opacity: .78;
+    transition: opacity 180ms ease;
+  }
+
+  .mj-inbox-inline-entity-btn:is(:hover, :focus-visible, [aria-expanded='true']) {
+    --mj-inbox-mention-wash: color-mix(in srgb, var(--mj-inbox-mention-stroke) 10%, transparent);
+    background-color: var(--mj-inbox-mention-wash);
+    border-bottom-color: var(--mj-inbox-mention-stroke);
+    box-shadow: 0 0 0 2px var(--mj-inbox-mention-wash);
+  }
+
+  .mj-inbox-inline-entity-btn:is(:hover, :focus-visible, [aria-expanded='true']) > i { opacity: 1; }
+  .mj-inbox-inline-entity-btn:focus-visible { outline: 2px solid var(--mj-brand-primary); outline-offset: 2px; }
+  @media (forced-colors: active) {
+    .mj-inbox-inline-entity-btn[data-verification] { border-bottom-color: currentColor; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mj-inbox-inline-entity-btn, .mj-inbox-inline-entity-btn > i[aria-hidden] { transition: none; }
   }
 
   /* =========================================================================
@@ -2724,12 +2755,6 @@
   }
   .mj-inbox-timeline > :last-child::before { background: var(--mj-inbox-accent); }
   .mj-inbox-timeline .mj-inbox-thread-time { font-size: 12px; color: var(--mj-inbox-text-secondary); }
-  .mj-inbox-timeline .mj-inbox-inline-entity-btn {
-    border: 1px solid var(--mj-inbox-accent-border);
-    border-radius: var(--mj-inbox-radius-sm);
-    padding-inline: 4px;
-  }
-
   .mj-inbox-reply-dock {
     width: 100%;
     max-height: 44%;
@@ -2826,6 +2851,57 @@
     width: 100%;
     min-width: 0;
   }
+  .mj-inbox-related-mentions {
+    border-block-start: 1px solid var(--mj-inbox-border-hairline);
+    margin-inline: 14px;
+    padding-block-end: 14px;
+  }
+  .mj-inbox-rail-row {
+    box-sizing: border-box;
+    width: 100%;
+    display: grid;
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 10px;
+    cursor: pointer;
+    text-align: start;
+    border-radius: 10px;
+    border: 1px solid var(--mj-inbox-border-hairline);
+    background: var(--mj-bg-surface);
+    color: var(--mj-text-primary);
+    font: inherit;
+    list-style: none;
+  }
+  .mj-inbox-rail-row::-webkit-details-marker { display: none; }
+  .mj-inbox-rail-row:is(:hover, :focus-visible, [aria-expanded='true']) {
+    background: var(--mj-bg-surface-hover);
+  }
+  .mj-inbox-rail-row > i:first-child {
+    display: grid;
+    place-items: center;
+    height: 30px;
+    color: var(--mj-text-link);
+    background: color-mix(in srgb, currentColor 9%, transparent);
+    border-radius: 7px;
+  }
+  .mj-inbox-rail-row[data-category='DocumentOrPolicy'] > i:first-child { color: var(--mj-text-violet); }
+  .mj-inbox-rail-row[data-category='SimilarOrCommitment'] > i:first-child { color: var(--mj-status-warning-text); }
+  .mj-inbox-rail-row strong, .mj-inbox-rail-row small {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .mj-inbox-rail-row small, .mj-inbox-rail-row > i:last-child {
+    color: var(--mj-text-secondary);
+    font-size: 11px;
+  }
+  .mj-inbox-record-card-slot[open] > summary > i:last-child { transform: rotate(90deg); }
+  .mj-inbox-related-mentions .mj-inbox-rail-row { border-radius: 0; }
+  .mj-inbox-related-mentions .mj-inbox-rail-row + .mj-inbox-rail-row { border-block-start: 0; }
   .mj-inbox-record-empty {
     padding: 32px 14px;
     display: grid;
@@ -7337,4 +7413,15 @@
 
 .mj-inbox-reader-pane[data-composer-expanded='true'] .mj-inbox-composer-footer {
   flex-shrink: 0;
+}
+
+.mj-inbox-related-context-slot {
+  padding: 0 12px 14px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mj-inbox-related-context-slot[hidden] {
+  display: none;
 }

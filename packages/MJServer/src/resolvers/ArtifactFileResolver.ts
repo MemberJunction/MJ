@@ -1,4 +1,4 @@
-import { Resolver, Query, Arg, Ctx } from 'type-graphql';
+import { Resolver, Query, Mutation, Arg, Ctx, InputType, ObjectType, Field, Int, Float } from 'type-graphql';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
     ArtifactPermissionEngine,
@@ -12,6 +12,103 @@ import { AppContext } from '../types.js';
 import { GetReadWriteProvider } from '../util.js';
 import { AssertNotImpersonationSession } from '../auth/impersonationGuard.js';
 import { RefuseImpersonationSessions } from '../auth/scopeLimitedAccess.js';
+import {
+    ExecuteServerPublishMediaRendition,
+    type ServerMediaPublishTargetKind,
+} from './mediaRenditionPublishHelper.js';
+
+@InputType()
+export class PublishMediaRenditionInput {
+    @Field(() => String)
+    SourceArtifactID!: string;
+
+    @Field(() => String)
+    SourceArtifactVersionID!: string;
+
+    @Field(() => String)
+    SourceFileID!: string;
+
+    @Field(() => String, { nullable: true })
+    RenditionID?: string | null;
+
+    @Field(() => String)
+    RecipeKey!: string;
+
+    @Field(() => String)
+    TargetKind!: string;
+
+    @Field(() => String)
+    Format!: string;
+
+    @Field(() => String)
+    MimeType!: string;
+
+    @Field(() => String)
+    Title!: string;
+
+    @Field(() => String, { nullable: true })
+    Description?: string | null;
+
+    @Field(() => String, { nullable: true })
+    EnvironmentID?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Width?: number | null;
+
+    @Field(() => Int, { nullable: true })
+    Height?: number | null;
+
+    @Field(() => Float, { nullable: true })
+    DurationSeconds?: number | null;
+
+    @Field(() => Float, { nullable: true })
+    SizeBytes?: number | null;
+
+    @Field(() => Float, { nullable: true })
+    EstimatedCost?: number | null;
+
+    @Field(() => Boolean, { nullable: true })
+    ContainsRestrictedData?: boolean;
+
+    @Field(() => String, { nullable: true })
+    DataPolicyJSON?: string | null;
+
+    @Field(() => String, { nullable: true })
+    EvidenceJSON?: string | null;
+}
+
+@ObjectType()
+export class PublishMediaRenditionResult {
+    @Field(() => Boolean)
+    Success!: boolean;
+
+    @Field(() => String, { nullable: true })
+    ErrorMessage?: string;
+
+    @Field(() => String)
+    TargetKind!: string;
+
+    @Field(() => String)
+    Title!: string;
+
+    @Field(() => String, { nullable: true })
+    ChildArtifactID?: string;
+
+    @Field(() => String, { nullable: true })
+    ChildArtifactVersionID?: string;
+
+    @Field(() => Int, { nullable: true })
+    ChildVersionNumber?: number;
+
+    @Field(() => String, { nullable: true })
+    RenditionID?: string;
+
+    @Field(() => String, { nullable: true })
+    RecordLinkID?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    WasRepublish?: boolean;
+}
 
 export const ARTIFACT_FILE_ACCESS_DENIED_MESSAGE = 'You do not have permission to view this artifact file.';
 
@@ -135,4 +232,38 @@ export class ArtifactFileResolver extends ResolverBase {
         const resolved = await ResolveArtifactStorageFile(fileId, user, provider);
         return resolved.Driver.CreatePreAuthDownloadUrl(resolved.ObjectKey);
     }
+
+    /**
+     * Governed 1-click publish for a Media Production rendition (H3).
+     * Verifies caller edit permission on the source artifact and persists `MJ: Artifact Renditions`
+     * under the server system user with `RequestedByUserID` set to the caller so UI-only users
+     * can publish without granting broad client create/update permissions on `MJ: Artifact Renditions`.
+     */
+    @Mutation(() => PublishMediaRenditionResult)
+    async PublishMediaRendition(
+        @Arg('input', () => PublishMediaRenditionInput) input: PublishMediaRenditionInput,
+        @Ctx() context: AppContext,
+    ): Promise<PublishMediaRenditionResult> {
+        AssertNotImpersonationSession(context.userPayload, 'PublishMediaRendition');
+        const user = this.GetUserFromPayload(context.userPayload);
+        if (!user) {
+            throw new Error('Unauthorized');
+        }
+        if (user.IsMagicLinkAnonymous || user.MagicLinkScope) {
+            throw new Error(ARTIFACT_FILE_ACCESS_DENIED_MESSAGE);
+        }
+        await this.CheckAPIKeyScopeAuthorization('artifact:edit', input.SourceArtifactID, context.userPayload);
+        const provider = GetReadWriteProvider(context.providers);
+        return ExecuteServerPublishMediaRendition(
+            {
+                ...input,
+                TargetKind: (input.TargetKind === 'Video' || input.TargetKind === 'Audio'
+                    ? input.TargetKind
+                    : 'Image') as ServerMediaPublishTargetKind,
+            },
+            user,
+            provider,
+        );
+    }
+
 }

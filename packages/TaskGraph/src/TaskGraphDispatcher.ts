@@ -1323,9 +1323,10 @@ export class TaskGraphDispatcher implements IShutdownable {
      * abandoning one halfway is the crash window the unsettled sweep exists to rescue, and choosing
      * to open it on every clean shutdown would be perverse.
      *
-     * Deliberately does NOT release claims on the way out: an abandoned claim expires on its own,
-     * and releasing eagerly would hand a still-running task to another instance mid-execution.
-     * Letting the TTL do it is the safer failure mode.
+     * Deliberately does NOT release the claims of running tasks on the way out: an abandoned claim
+     * expires on its own, and releasing eagerly would hand a still-running task to another instance
+     * mid-execution. Letting the TTL do it is the safer failure mode. A task claimed just as the stop
+     * landed never started, so the pass that claimed it gives it back.
      */
     public async Stop(): Promise<void> {
         // Increment stopSeq synchronously on EVERY Stop() call (even when joining an active stopPromise)
@@ -1696,9 +1697,14 @@ export class TaskGraphDispatcher implements IShutdownable {
                     continue;
                 }
                 // Guard against a delayed TryClaim resolving after Stop() began (or after restart):
-                // never launch execution for a stale claim — let its lease expire cleanly via TTL.
+                // never launch execution for a stale claim. Nothing is running under it, so give it back
+                // rather than leave the task unavailable until the lease runs out.
                 if (!isCurrentPoll()) {
-                    LogStatus(`[TaskGraphDispatcher] Stopped while claiming task ${task.ID}; skipping execution so lease expires cleanly.`);
+                    const released = await this.claims.ReleaseUnstartedClaim(provider, task.ID, this.contextUser);
+                    LogStatus(
+                        `[TaskGraphDispatcher] Stopped while claiming task ${task.ID}; ` +
+                        (released ? 'returned it to Pending without running it.' : 'not running it, and its claim will expire.'),
+                    );
                     break;
                 }
                 const graphID = task.ParentID ?? task.ID;

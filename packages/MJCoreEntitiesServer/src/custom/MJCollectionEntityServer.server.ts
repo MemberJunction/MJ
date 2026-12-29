@@ -14,6 +14,7 @@ import {
 } from '@memberjunction/core';
 import {
     ArtifactPermissionEngine,
+    CheckRestrictedRenditionsWideningForCollection,
     MJCollectionEntity
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -751,6 +752,23 @@ export class MJCollectionEntityServer extends MJCollectionEntity {
                                 this,
                                 'update',
                                 `Permission denied: moving collection under '${newParentId}' would grant artifact permissions exceeding caller permissions.`
+                            );
+                        }
+                    }
+
+                    if (descendants.ArtifactIds.length > 0) {
+                        const restrictedGuard = await CheckRestrictedRenditionsWideningForCollection(
+                            provider,
+                            descendants.ArtifactIds,
+                            newParentId,
+                            actor
+                        );
+                        if (!restrictedGuard.Allowed) {
+                            return FailEntityOperation(
+                                this,
+                                'update',
+                                restrictedGuard.Reason ??
+                                    `Permission denied: reparenting collection under '${newParentId}' would expose restricted rendered output without entitlement.`
                             );
                         }
                     }

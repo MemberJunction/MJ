@@ -17,11 +17,11 @@ const DEFAULT_POPOVER_Z_INDEX = '10050';
 
 /** Prefer below. If neither side fits, scroll within the larger available space. */
 export function ComputePopoverPosition(
-    rect: RecordPreviewAnchorRect, viewportWidth: number, viewportHeight: number, measuredHeight = 200
+    rect: RecordPreviewAnchorRect, viewportWidth: number, viewportHeight: number, measuredHeight = 200, preferredWidth = 328
 ): RecordPreviewPositionResult {
     const margin = Math.min(12, viewportWidth / 4, viewportHeight / 4);
     const gap = 8;
-    const width = Math.min(328, viewportWidth - margin * 2);
+    const width = Math.min(preferredWidth, viewportWidth - margin * 2);
     const left = Math.max(margin, Math.min(rect.left, viewportWidth - width - margin));
     const below = viewportHeight - rect.bottom - gap - margin;
     const above = rect.top - gap - margin;

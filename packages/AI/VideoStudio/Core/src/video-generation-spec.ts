@@ -1027,6 +1027,133 @@ export interface VideoProductionManifest {
 }
 
 // ---------------------------------------------------------------------------
+// Per-Beat Slotted Visual Modules & Media Extensions
+// ---------------------------------------------------------------------------
+
+/** Supported primitive or array value assigned to a beat module slot. */
+export type BeatSlotValue = string | number | boolean | null | Array<string | number>;
+
+/** Declared data type for a single slot in {@link SlottedBeatModuleSpec.SlotSchema}. */
+export type BeatSlotType =
+    | 'text'
+    | 'number'
+    | 'color'
+    | 'asset'
+    | 'data-binding'
+    | 'boolean'
+    | 'enum';
+
+/** Declarative definition for one editable parameter exposed by a per-beat visual module. */
+export interface BeatSlotDefinition {
+    /** Stable slot identifier referenced in `SlotValues` and Suggesting View proposals. */
+    Key: string;
+    /** Human-readable inspector label for this slot. */
+    Label: string;
+    /** Data type controlling validation and UI editor rendering. */
+    Type: BeatSlotType;
+    /** Whether a non-null, non-empty value must be supplied before rendering. */
+    Required?: boolean;
+    /** Optional editorial guidance explaining how this slot affects the beat frame. */
+    Description?: string;
+    /** Optional fallback value used when `SlotValues[Key]` is omitted. */
+    DefaultValue?: BeatSlotValue;
+    /** Allowed choices when `Type === 'enum'`. */
+    AllowedValues?: Array<string | number>;
+    /** Inclusive lower bound when `Type === 'number'`. */
+    Min?: number;
+    /** Inclusive upper bound when `Type === 'number'`. */
+    Max?: number;
+    /** Maximum character count when `Type === 'text'`. */
+    MaxLength?: number;
+}
+
+/** Map from slot `Key` to its bound value for a single beat module instance. */
+export type BeatSlotValueMap = Record<string, BeatSlotValue>;
+
+/** Template fast-path category or custom frontier `MJVideo.OnFrame(t)` module identifier. */
+export type SlottedBeatTemplateKind = 'custom' | 'title' | 'statement' | 'kpi-chart' | 'slide';
+
+/**
+ * Per-beat slotted module specification binding a beat's runtime `MJVideo.OnFrame(t)` scene
+ * to a declarative `SlotSchema` and editable `SlotValues` (strictly zero inline HTML/base64).
+ */
+export interface SlottedBeatModuleSpec {
+    /** Stable unique identifier for this module instance. */
+    ModuleID: string;
+    /** Owning beat identifier (`VideoBeat.Key` / `MediaBeatSpec.BeatID`). */
+    BeatKey: string;
+    /** Human-readable name shown in the beat inspector. */
+    Name: string;
+    /** Optional summary of the visual module's layout and animation behavior. */
+    Description?: string;
+    /** Runtime animation hook contract (defaults to `'MJVideo.OnFrame'`). */
+    RuntimeHook?: 'MJVideo.OnFrame';
+    /** Distinguishes custom Loop Agent modules from deterministic fast-path templates. */
+    TemplateKind?: SlottedBeatTemplateKind;
+    /** Declarative list of editable slots exposed by this beat module. */
+    SlotSchema: BeatSlotDefinition[];
+    /** Current values assigned to the module's slots. */
+    SlotValues: BeatSlotValueMap;
+    /** Relative composition entry file path (never inline HTML source). */
+    EntryFile?: string;
+}
+
+/** Per-beat slot binding and notes metadata preserved across MediaProjectSpec round-trips. */
+export interface VideoMediaBeatSlotBinding {
+    /** Referenced `SlottedBeatModuleSpec.ModuleID` bound to this beat. */
+    SlotModuleID?: string;
+    /** Per-beat slot overrides mapped by slot key. */
+    SlotValues?: Record<string, unknown>;
+    /** Optional editorial beat notes. */
+    Notes?: string;
+}
+
+/** Brand Kit direction guardrails carried across MediaProjectSpec round-trips. */
+export interface VideoMediaBrandConstraints {
+    PaletteHexes?: string[];
+    LogoAssetIDs?: string[];
+    LogoPlacementRules?: string;
+    TypographyMood?: string;
+    HeadingFont?: string;
+    BodyFont?: string;
+    ProhibitedVisualMotifs?: string[];
+    NeverInvent?: string[];
+    VoiceTone?: string;
+}
+
+/** Lightweight rendition pointer carried across MediaProjectSpec round-trips. */
+export interface VideoMediaRenditionExtension {
+    RenditionID: string;
+    FileID?: string;
+    OutputArtifactVersionID?: string;
+    RecipeKey?: string;
+    Format?: string;
+    Width?: number;
+    Height?: number;
+    DurationTicks?: number;
+    SizeBytes?: number;
+    Status?: string;
+    CreatedAt?: string;
+}
+
+/**
+ * Optional Media-suite extension envelope preserved across `MediaProjectSpec` <->
+ * `VideoGenerationSpec` 1.0 round-trips. Omitted when empty so legacy 1.0 specs stay unchanged.
+ */
+export interface VideoMediaExtensions {
+    /** Optional `MJ: Brand Kit Versions` ID pinned on the parent `MediaProjectSpec`. */
+    BrandKitVersionID?: string;
+    /** Per-beat slotted `MJVideo.OnFrame(t)` visual modules keyed by `ModuleID`. */
+    SlottedModulesById?: Record<string, SlottedBeatModuleSpec>;
+    /** Per-beat slot bindings and notes keyed by deterministic re-import BeatID (equals `VideoBeat.Key` for unique keys, or `Key#2`/`Key#3` for duplicate keys in beat order). */
+    BeatSlotsByKey?: Record<string, VideoMediaBeatSlotBinding>;
+    /** Brand Kit constraints attached to `Video.Brief.BrandConstraints`. */
+    BrandConstraints?: VideoMediaBrandConstraints;
+    /** Lightweight `MJ: Artifact Renditions` pointers from `MediaProjectSpec.RenditionsById`. */
+    RenditionsById?: Record<string, VideoMediaRenditionExtension>;
+}
+
+// ---------------------------------------------------------------------------
 // Root Specification (`VideoGenerationSpec`, §3.1)
 // ---------------------------------------------------------------------------
 
@@ -1071,4 +1198,6 @@ export interface VideoGenerationSpec {
     Review: VideoReviewRecord;
     /** Packaged output manifest populated when deliverables are rendered and stored. */
     Output?: VideoProductionManifest;
+    /** Optional Media-suite extension envelope preserving slotted modules, beat slot values, and brand kit version. */
+    MediaExtensions?: VideoMediaExtensions;
 }

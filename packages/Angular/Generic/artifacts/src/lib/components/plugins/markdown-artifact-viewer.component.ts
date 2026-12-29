@@ -43,6 +43,7 @@ import {
   CompareSnapshotRows,
   ComposeDocumentSegments,
   EditDocumentFence,
+  IsMediaArtifactTypeName,
   type SnapshotComparison,
 } from '@memberjunction/artifacts-core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -55,7 +56,7 @@ import {
   IArtifactVersionDiffViewer,
   type ArtifactExportOption,
   type PreVerifiedFrozenSnapshotEntry,
-} from '../base-artifact-viewer.component';
+  type NavigationRequest } from '../base-artifact-viewer.component';
 import { ResolvePreVerifiedFrozenSnapshotState } from '../../utils/frozen-snapshot-verification.util';
 import {
   ApplyThreadResolvedState,
@@ -1961,15 +1962,13 @@ interface DocsInlineToken {
                               </button>
                               <i
                                 class="fa-solid"
-                                [ngClass]="
-                                  seg.Descriptor.ArtifactType === 'Whiteboard' ? 'fa-chalkboard' : 'fa-cube'
-                                "
+                                [ngClass]="GetEmbeddedArtifactIcon(seg.Descriptor)"
                               ></i>
                               <strong>{{
-                                seg.Descriptor.Title || seg.Descriptor.ArtifactType || 'Embedded Artifact'
+                                seg.Descriptor.Title || GetEmbeddedArtifactTypeName(seg.Descriptor) || 'Embedded Artifact'
                               }}</strong>
                               <span class="mj-docs-badge mj-docs-badge--brand">
-                                Embedded · {{ seg.Descriptor.ArtifactType || 'Artifact' }}
+                                {{ IsMediaEmbeddedArtifact(seg.Descriptor) ? 'Playable Media' : 'Embedded' }} · {{ GetEmbeddedArtifactTypeName(seg.Descriptor) }}
                               </span>
                               @if (GetEmbeddedArtifactVersion(seg.Descriptor); as embHeaderVer) {
                                 <span class="mj-docs-badge">
@@ -2076,7 +2075,9 @@ interface DocsInlineToken {
                             class="mj-docs-ole-block__viewport"
                             [hidden]="IsBlockCollapsed(seg.Descriptor)"
                             [style.height.px]="
-                              ExpandedOleBlockID === seg.Descriptor.BlockID ? 680 : seg.Descriptor.HeightPx || 420
+                              ExpandedOleBlockID === seg.Descriptor.BlockID
+                                ? 680
+                                : GetEmbeddedArtifactViewportHeight(seg.Descriptor)
                             "
                           >
                             @if (GetEmbeddedArtifactVersion(seg.Descriptor); as embeddedVer) {
@@ -2087,6 +2088,8 @@ interface DocsInlineToken {
                                 [AncestorArtifactIDs]="EffectiveAncestorArtifactIDs"
                                 [readonly]="!CanEditSegment(seg) || !IsInlineEditingBlock(seg.Descriptor.BlockID)"
                                 (ContentCommitted)="OnEmbeddedArtifactContentCommitted(seg.Descriptor, $event)"
+                                (navigationRequest)="navigationRequest.emit($event)"
+                                (OpenEntityRecord)="OpenEntityRecord.emit($event)"
                               ></mj-artifact-type-plugin-viewer>
                             } @else {
                               <div
@@ -2319,7 +2322,7 @@ interface DocsInlineToken {
                                   (ViewTypeOverrideChanged)="OnBlockViewTypeOverrideChanged(seg.Descriptor, $event)"
                                   (OpenInTabRequested)="OnDocsEmbedOpenInTab($event)"
                                   (OpenEntityRecord)="OpenEntityRecord.emit($event)"
-                                  (NavigationRequested)="navigationRequest?.emit($event)"
+                                  (NavigationRequested)="navigationRequest.emit($event)"
                                 ></mj-artifact-embed-frame>
                               }
                             </div>
@@ -7341,6 +7344,7 @@ export class MarkdownArtifactViewerComponent
    * Emitted when a user clicks a primary key, record name, or foreign key link inside an embedded Live View or Query block.
    * Picked up by `ArtifactTypePluginViewerComponent` and bubbled up to MJ Explorer to open the target entity record.
    */
+  @Output() public override navigationRequest = new EventEmitter<NavigationRequest>();
   @Output() public OpenEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
   @Output() public ToolbarPinChanged = new EventEmitter<{ Key: DocsToolbarItemKey; Pinned: boolean }>();
   @Output() public DraftContentChanged = new EventEmitter<string>();
@@ -15144,6 +15148,39 @@ export class MarkdownArtifactViewerComponent
       }
     }
     return 'Whiteboard';
+  }
+
+  public IsMediaEmbeddedArtifact(block: DocumentBlockSpec | null | undefined): boolean {
+    const typeName = this.GetEmbeddedArtifactTypeName(block);
+    const lower = typeName.trim().toLowerCase();
+    return IsMediaArtifactTypeName(typeName) || lower === 'image' || lower === 'video' || lower === 'audio';
+  }
+
+  public GetEmbeddedArtifactIcon(block: DocumentBlockSpec | null | undefined): string {
+    const lower = this.GetEmbeddedArtifactTypeName(block).trim().toLowerCase();
+    if (lower === 'image production') return 'fa-wand-magic-sparkles';
+    if (lower === 'video production') return 'fa-clapperboard';
+    if (lower === 'audio production') return 'fa-microphone-lines';
+    if (lower === 'media') return 'fa-photo-film';
+    if (lower === 'image') return 'fa-image';
+    if (lower === 'video') return 'fa-video';
+    if (lower === 'audio') return 'fa-volume-high';
+    if (lower === 'whiteboard') return 'fa-chalkboard';
+    return 'fa-cube';
+  }
+
+  public GetEmbeddedArtifactViewportHeight(block: DocumentBlockSpec | null | undefined): number {
+    if (block?.HeightPx && block.HeightPx > 0) {
+      return block.HeightPx;
+    }
+    const lower = this.GetEmbeddedArtifactTypeName(block).trim().toLowerCase();
+    if (lower === 'audio' || lower === 'audio production') {
+      return 340;
+    }
+    if (IsMediaArtifactTypeName(lower) || lower === 'video' || lower === 'image') {
+      return 480;
+    }
+    return 420;
   }
 
   private renderDocumentPrintableHtml(

@@ -171,16 +171,22 @@ describe('PR 2 — Stage 1 Universal Search Recall + Stage 2 Decision Model + 3-
                     const srcRecMatch = f.match(/SourceRecordID[^=]*=\s*(?:LOWER\()?'([^']+)'/i);
                     const tgtRecMatch = f.match(/TargetRecordID[^=]*=\s*(?:LOWER\()?'([^']+)'/i);
                     const etMatch = f.match(/EdgeTypeID\s*=\s*'([^']+)'/i);
+                    const cursor = String(params.AfterKey?.GetValueByFieldName('ID') ?? '');
                     const rows = storedEdges
                         .filter((e) => {
+                            if (cursor && e.ID <= cursor) return false;
+                            if (f.includes("AND Status = 'Rejected'") && e.Status !== 'Rejected') return false;
                             if (wantsRejectedOrApproved && e.Status !== 'Approved' && e.Status !== 'Rejected') return false;
                             if (srcEntMatch && e.SourceEntityID.toLowerCase() !== srcEntMatch[1].toLowerCase()) return false;
                             if (tgtEntMatch && e.TargetEntityID.toLowerCase() !== tgtEntMatch[1].toLowerCase()) return false;
-                            if (srcRecMatch && e.SourceRecordID.toLowerCase() !== srcRecMatch[1].toLowerCase()) return false;
+                            const inboxRejection = f.includes("OR Status = 'Rejected'") && e.Status === 'Rejected';
+                            if (srcRecMatch && !inboxRejection && e.SourceRecordID.toLowerCase() !== srcRecMatch[1].toLowerCase()) return false;
                             if (tgtRecMatch && e.TargetRecordID.toLowerCase() !== tgtRecMatch[1].toLowerCase()) return false;
                             if (etMatch && e.EdgeTypeID.toLowerCase() !== etMatch[1].toLowerCase()) return false;
                             return true;
                         })
+                        .sort((a, b) => a.ID < b.ID ? -1 : 1)
+                        .slice(0, params.MaxRows || undefined)
                         .map((e) => ({
                             ...e,
                             Save: vi.fn(async () => true),
@@ -297,6 +303,39 @@ describe('PR 2 — Stage 1 Universal Search Recall + Stage 2 Decision Model + 3-
         expect(MJGlobal.Instance.ClassFactory.GetRegistration(BaseRemotableOperation, GRAPH_CONFIRM_RELATED_CONTEXT_OP_KEY)).toBeDefined();
         expect(MJGlobal.Instance.ClassFactory.GetRegistration(BaseRemotableOperation, GRAPH_DISMISS_RELATED_CONTEXT_OP_KEY)).toBeDefined();
         expect(MJGlobal.Instance.ClassFactory.GetRegistration(BaseRemotableOperation, GRAPH_RECORD_CONTEXT_OP_KEY)).toBeDefined();
+    });
+
+    it('suppresses semantic feedback across Inbox threads but keeps other contributors local', async () => {
+        const source = provider.EntityByName('MJ: Inbox Threads')!;
+        const edge: StoredEdgeRow = {
+            ID: 'dismissal', GraphID: GRAPH_ALICE_ID, EdgeTypeID: 'candidate', EdgeType: 'CandidateRelated',
+            SourceEntityID: source.ID, SourceRecordID: 'other-thread', TargetEntityID: 'cases', TargetEntity: 'Support: Cases',
+            TargetRecordID: 'case-icf-42', Status: 'Rejected', Weight: 0, Attributes: JSON.stringify({ SourceOrigin: 'SemanticSpan' }),
+        };
+        storedEdges.push(edge, { ...edge, ID: 'local', Attributes: null, TargetRecordID: 'case-icf-43' });
+        const state = await GraphRelatedContextService.Instance['loadSourceEdgeState'](
+            provider, alice, GRAPH_ALICE_ID, source.Name, THR_SRC_ID,
+        );
+        expect([...state.RejectedKeys]).toEqual(['support: cases|case-icf-42']);
+    });
+
+    it('retains a source approval and global storage rejection after more than 200 unrelated decisions', async () => {
+        const source = provider.EntityByName('MJ: Inbox Threads')!;
+        const edge: StoredEdgeRow = {
+            ID: 'prior', GraphID: GRAPH_ALICE_ID, EdgeTypeID: 'candidate', EdgeType: 'CandidateRelated',
+            SourceEntityID: source.ID, SourceRecordID: 'another', TargetEntityID: 'cases', TargetEntity: 'Support: Cases',
+            TargetRecordID: 'case-icf-42', Status: 'Rejected', Weight: 0, Attributes: '{}',
+        };
+        for (let i = 0; i < 225; i++) storedEdges.push({ ...edge, ID: 'local-' + i, TargetRecordID: 'other-' + i });
+        storedEdges.push({ ...edge, ID: 'z-approved', SourceRecordID: THR_SRC_ID, Status: 'Approved', Attributes: null },
+            { ...edge, ID: 'z-global', TargetRecordID: 'pointer', Attributes: JSON.stringify({
+                DismissalScope: 'InboxGlobal', storageAccountId: STORAGE_ACCT_ID, storageObjectId: 'file-id',
+            }) });
+        const state = await GraphRelatedContextService.Instance['loadSourceEdgeState'](
+            provider, alice, GRAPH_ALICE_ID, source.Name, THR_SRC_ID,
+        );
+        expect(state.ApprovedByKey.get('support: cases|case-icf-42')?.EdgeID).toBe('z-approved');
+        expect(state.RejectedKeys).toEqual(new Set(['support: cases|pointer', `storage|${NormalizeUUID(STORAGE_ACCT_ID)}|file-id`]));
     });
 
     it('runs Stage 1 recall + Stage 2 Decision Model classification, drops Noise, and maps 3-Target sections accurately', async () => {

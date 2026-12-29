@@ -733,4 +733,38 @@ describe('RunNarrationPipeline and ResolveNarrationModelID', () => {
             }),
         );
     });
+
+    it('stops synthesizing before the second narration line when CancellationToken aborts during line 1 (F-4)', async () => {
+        const spec = makeBaseSpec();
+        const controller = new AbortController();
+        mockRunTextToSpeech.mockImplementationOnce(async (params: { CancellationToken?: AbortSignal }) => {
+            expect(params.CancellationToken).toBe(controller.signal);
+            controller.abort();
+            return {
+                Success: true,
+                PromptRunID: 'pr-cancel-line-1',
+                SpeechResult: {
+                    success: true,
+                    content: '',
+                    data: Buffer.alloc(16_000),
+                } satisfies SpeechResult,
+            };
+        });
+
+        const result = await RunNarrationPipeline(spec, {
+            ContextUser: fakeUser,
+            ModelID: 'model-eleven-v4',
+            BindingText: { 'kpi.revenue': '$10M' },
+            CancellationToken: controller.signal,
+        });
+
+        expect(mockRunTextToSpeech).toHaveBeenCalledTimes(1);
+        expect(result.Issues).toContainEqual(
+            expect.objectContaining({
+                Code: 'Cancelled',
+                Severity: 'Error',
+            }),
+        );
+        expect(result.CaptionsFileID).toBeUndefined();
+    });
 });

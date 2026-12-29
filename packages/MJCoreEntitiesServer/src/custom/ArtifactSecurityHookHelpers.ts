@@ -31,6 +31,7 @@ import {
     MJArtifactGuestShareLinkEntity,
     MJArtifactVersionAttributeEntity,
     MJMagicLinkInviteEntity,
+    RegisterRestrictedRenditionUserResolver,
     UserViewEngine,
     ViewInfo,
     type MJUserViewEntity
@@ -2098,3 +2099,16 @@ export function GetWorkingStateContentDeserializer(): WorkingStateContentDeseria
     const fn = store?.[GLOBAL_KEY_WORKING_STATE_DESERIALIZER];
     return typeof fn === 'function' ? (fn as WorkingStateContentDeserializer) : null;
 }
+
+/**
+ * Registers the server-side `UserCache`-backed user resolver for the Restricted-Data Entitlement
+ * Guard in `@memberjunction/core-entities`. Idempotent and automatically invoked at module load.
+ */
+export function RegisterRestrictedRenditionServerUserResolver(): void {
+    RegisterRestrictedRenditionUserResolver({
+        GetSystemUser: () => UserCache.Instance.GetSystemUser() ?? null,
+        UserByID: (userId: string) => UserCache.Instance.UserByID(userId) ?? null
+    });
+}
+
+RegisterRestrictedRenditionServerUserResolver();

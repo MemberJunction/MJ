@@ -1291,6 +1291,15 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      *********************************************************************/
     private static _providerInstances: Map<string, Map<Function, BaseEngine<unknown>>> = new Map();
 
+    /** The backend a provider writes to, or `''` when it cannot say. */
+    private static backendIdentifierOf(provider: object | null | undefined): string {
+        if (provider instanceof ProviderBase) {
+            return provider.BackendIdentifier.trim();
+        }
+        const connection = (provider as { InstanceConnectionString?: string | null } | null | undefined)?.InstanceConnectionString;
+        return typeof connection === 'string' ? connection.trim() : '';
+    }
+
     /**
      * Returns the cached engine instance for this engine subclass on the connection the given
      * provider points to, creating one if none exists yet. Lookup is keyed by the provider's
@@ -1488,11 +1497,10 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             if (event.type === 'delete' || event.type === 'save') {
                 // Opus R15-H6: Ignore save/delete events emitted on a different database connection so
                 // secondary-database mutations never leak rows into this engine singleton's primary cache.
-                const eventProv = event.baseEntity?.ProviderToUse as { InstanceConnectionString?: string | null } | null | undefined;
-                const engineProv = this.ProviderToUse as { InstanceConnectionString?: string | null } | null | undefined;
-                const eventConn = typeof eventProv?.InstanceConnectionString === 'string' ? eventProv.InstanceConnectionString.trim() : '';
-                const engineConn = typeof engineProv?.InstanceConnectionString === 'string' ? engineProv.InstanceConnectionString.trim() : '';
-                if (eventConn && engineConn && eventConn !== engineConn) {
+                // Another login on the SAME database is not a different database (see BackendIdentifier).
+                const eventBackend = BaseEngine.backendIdentifierOf(event.baseEntity?.ProviderToUse);
+                const engineBackend = BaseEngine.backendIdentifierOf(this.ProviderToUse);
+                if (eventBackend && engineBackend && eventBackend !== engineBackend) {
                     return true;
                 }
 

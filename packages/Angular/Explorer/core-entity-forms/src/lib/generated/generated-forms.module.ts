@@ -133,6 +133,7 @@ import { MJArchiveRunFormComponent } from "./Entities/MJArchiveRun/mjarchiverun.
 import { MJArtifactFormComponent } from "./Entities/MJArtifact/mjartifact.form.component";
 import { MJArtifactGuestShareLinkFormComponent } from "./Entities/MJArtifactGuestShareLink/mjartifactguestsharelink.form.component";
 import { MJArtifactPermissionFormComponent } from "./Entities/MJArtifactPermission/mjartifactpermission.form.component";
+import { MJArtifactRenditionFormComponent } from "./Entities/MJArtifactRendition/mjartifactrendition.form.component";
 import { MJArtifactTypeFormComponent } from "./Entities/MJArtifactType/mjartifacttype.form.component";
 import { MJArtifactUseFormComponent } from "./Entities/MJArtifactUse/mjartifactuse.form.component";
 import { MJArtifactVersionAttributeFormComponent } from "./Entities/MJArtifactVersionAttribute/mjartifactversionattribute.form.component";
@@ -929,6 +930,7 @@ export class GeneratedForms_SubModule_8 { }
 @NgModule({
 declarations: [
     MJApplicationFormComponent,
+    MJArtifactRenditionFormComponent,
     MJArtifactTypeFormComponent,
     MJCollectionArtifactFormComponent,
     MJCommunicationSenderPermissionFormComponent,

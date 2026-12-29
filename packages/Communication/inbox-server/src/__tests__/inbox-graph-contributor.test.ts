@@ -4,6 +4,8 @@ import { BaseGraphContributor, GraphContributorRegistry, IsPrivatePersonalEntity
 import { MJGlobal } from '@memberjunction/global';
 import { InboxGraphContributor, RegisterInboxGraphContributor } from '../graph/inbox-graph-contributor.js';
 
+import { SEMANTIC_SPAN_RESOLVER_ID } from '../registries/semantic-span-types.js';
+
 const ALICE_ID = 'AAAAAAAA-1111-4111-8111-000000000001';
 const THR_1_ID = '11111111-1111-4111-8111-000000000001';
 const THR_2_ID = '22222222-2222-4222-8222-000000000002';
@@ -63,9 +65,13 @@ function makeProvider(): IMetadataProvider {
       if (params.EntityName === 'MJ: Inbox Entity Links') {
         return {
           Success: true,
-          Results: [{ TargetEntity: 'CRM: Accounts', TargetRecordID: 'acct-icf-1', State: 'Confirmed' }],
-          RowCount: 1,
-          TotalRowCount: 1,
+          Results: [
+            { TargetEntity: 'CRM: Accounts', TargetRecordID: 'acct-icf-1', State: 'Active' },
+            { TargetEntity: 'MJ: Files', TargetRecordID: 'suggestion', State: 'Active', ResolverID: SEMANTIC_SPAN_RESOLVER_ID },
+            { TargetEntity: 'MJ: Files', TargetRecordID: 'verified', State: 'Confirmed', ResolverID: SEMANTIC_SPAN_RESOLVER_ID },
+          ],
+          RowCount: 3,
+          TotalRowCount: 3,
           ExecutionTime: 1,
           ErrorMessage: '',
         };
@@ -104,8 +110,8 @@ describe('Contributor #1 — InboxGraphContributor', () => {
     expect(ctx?.Excerpt).not.toContain('jane.doe@icf-member.org');
     expect(ctx?.Excerpt).not.toContain('123-45-6789');
     expect(ctx?.Excerpt).not.toContain('alice.private@example.com');
-    expect(ctx?.AlreadyLinkedKeys).toEqual(['crm: accounts|acct-icf-1']);
-    expect(ctx?.SeedNodes).toHaveLength(2);
+    expect(ctx?.AlreadyLinkedKeys).toEqual(['crm: accounts|acct-icf-1', 'mj: files|verified']);
+    expect(ctx?.SeedNodes).toHaveLength(3);
 
     // SearchOwnPrivateItems excludes source thread itself and returns prior related thread.
     const privateHits = await contributor.SearchOwnPrivateItems(ctx!, alice, provider, 5);

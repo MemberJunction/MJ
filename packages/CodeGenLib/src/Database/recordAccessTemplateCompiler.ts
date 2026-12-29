@@ -186,6 +186,37 @@ export interface PolymorphicSingleJoin {
     readonly PostgresFilterUUID?: string | null;
 }
 
+/** One table on a {@link PolymorphicLinkPath}. */
+export interface PolymorphicLinkHop {
+    readonly SchemaName: string;
+    readonly TableName: string;
+    readonly Alias: string;
+    /** Column matched to the outer row on the first hop, and to the previous hop's `NextColumns` after that. */
+    readonly MatchColumn: string;
+    /** Columns that hold the next hop's key; a match on any of them counts. The last hop has one: the target's key. */
+    readonly NextColumns: readonly string[];
+    readonly FilterColumn?: string | null;
+    readonly FilterUUID?: string | null;
+    readonly PostgresFilterUUID?: string | null;
+}
+
+/**
+ * Limits a link path to users whose roles read an entity through one row filter: the entity still uses
+ * `LegacyRowFilter`, no role denies the read, and a role allows it with exactly this filter. The same
+ * test `LegacyRowFilterTargets` makes, for a rule that is written as a link path instead.
+ */
+export interface PolymorphicLinkPathRoleGate {
+    readonly EntityID: string;
+    readonly PostgresEntityID?: string | null;
+    readonly ReadRLSFilterID: string;
+}
+
+/** One route from the outer row to the nested target, through one or more tables. */
+export interface PolymorphicLinkPath {
+    readonly Hops: readonly PolymorphicLinkHop[];
+    readonly RoleGate?: PolymorphicLinkPathRoleGate | null;
+}
+
 /** Nested attachment target branch inside {@link PolymorphicExtraAccessBranchSpec} (e.g. `File` via `ArtifactVersion -> Artifact` or `Conversation`). */
 export interface PolymorphicExtraNestedAttachmentBranch {
     readonly Kind: 'NestedAttachmentTarget';
@@ -198,11 +229,11 @@ export interface PolymorphicExtraNestedAttachmentBranch {
     readonly DirectMatchColumns?: readonly string[];
     readonly ViaSingleJoin?: PolymorphicSingleJoin | null;
     /**
-     * Further tables that link the same outer row to the same target. PostgreSQL writes the target rule
-     * once for all of them; SQL Server gets one branch per link (see `splitLinksForPlatform`). Requires
-     * `ViaSingleJoin`, and cannot be combined with `DirectMatchColumns` or `ViaTwoHopJoin`.
+     * Several routes from the outer row to the same target. PostgreSQL writes the target rule once for all
+     * of them; SQL Server gets one branch per route (see `splitLinkPathsForPlatform`). Cannot be combined
+     * with `DirectMatchColumns`, `ViaSingleJoin` or `ViaTwoHopJoin`.
      */
-    readonly AlternateSingleJoins?: readonly PolymorphicSingleJoin[] | null;
+    readonly LinkPaths?: readonly PolymorphicLinkPath[] | null;
     readonly ViaTwoHopJoin?: {
         readonly LeafSchema: string;
         readonly LeafTable: string;
@@ -770,11 +801,11 @@ function validatePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpec
             if (b.ViaSingleJoin) {
                 validateSingleJoin(b.ViaSingleJoin, `${prefix}.ViaSingleJoin`);
             }
-            const alternateJoins = b.AlternateSingleJoins ?? [];
-            alternateJoins.forEach((sj, sjIdx) => validateSingleJoin(sj, `${prefix}.AlternateSingleJoins[${sjIdx}]`));
-            if (alternateJoins.length > 0 && (!b.ViaSingleJoin || b.DirectMatchColumns?.length || b.ViaTwoHopJoin)) {
+            const linkPaths = b.LinkPaths ?? [];
+            linkPaths.forEach((path, pathIdx) => validateLinkPath(path, `${prefix}.LinkPaths[${pathIdx}]`));
+            if (linkPaths.length > 0 && (b.DirectMatchColumns?.length || b.ViaSingleJoin || b.ViaTwoHopJoin)) {
                 throw new Error(
-                    `GeneratePolymorphicAttachmentFilter: ${prefix}.AlternateSingleJoins requires ViaSingleJoin and cannot be combined with DirectMatchColumns or ViaTwoHopJoin.`
+                    `GeneratePolymorphicAttachmentFilter: ${prefix}.LinkPaths cannot be combined with DirectMatchColumns, ViaSingleJoin or ViaTwoHopJoin.`
                 );
             }
             if (b.ViaTwoHopJoin) {
@@ -790,7 +821,7 @@ function validatePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpec
                 ValidateSqlIdentifierOrThrow(th.ParentPKColumn, `${prefix}.ViaTwoHopJoin.ParentPKColumn`);
                 ValidateSqlIdentifierOrThrow(th.ParentTargetFKColumn, `${prefix}.ViaTwoHopJoin.ParentTargetFKColumn`);
             }
-            if (!b.DirectMatchColumns?.length && !b.ViaSingleJoin && !b.ViaTwoHopJoin) {
+            if (!b.DirectMatchColumns?.length && !b.ViaSingleJoin && !b.ViaTwoHopJoin && linkPaths.length === 0) {
                 throw new Error(`GeneratePolymorphicAttachmentFilter: ${prefix} requires at least one match/join path.`);
             }
             if (b.TargetSpec.RequiredReadableTargetSpec || (b.TargetSpec.ExtraAccessBranches && b.TargetSpec.ExtraAccessBranches.length > 0)) {
@@ -1109,24 +1140,74 @@ export function ExtractRLSTemplateHash(source: string | null | undefined): strin
     return null;
 }
 
+type EntityIDFilter = Pick<PolymorphicSingleJoin, 'FilterColumn' | 'FilterUUID' | 'PostgresFilterUUID'>;
+
+function validateEntityIDFilter(filter: EntityIDFilter, prefix: string): void {
+    if (!filter.FilterColumn && !filter.FilterUUID) {
+        return;
+    }
+    if (!filter.FilterColumn?.trim() || !filter.FilterUUID?.trim()) {
+        throw new Error(`GeneratePolymorphicAttachmentFilter: ${prefix} FilterColumn and FilterUUID must both be set.`);
+    }
+    ValidateSqlIdentifierOrThrow(filter.FilterColumn, `${prefix}.FilterColumn`);
+    requireUUID(filter.FilterUUID, `${prefix}.FilterUUID`);
+    if (filter.PostgresFilterUUID) {
+        requireUUID(filter.PostgresFilterUUID, `${prefix}.PostgresFilterUUID`);
+    }
+}
+
+function requireUUID(value: string, label: string): void {
+    if (!IsValidUUID(value)) {
+        throw new Error(`GeneratePolymorphicAttachmentFilter: invalid ${label} '${String(value)}'.`);
+    }
+}
+
 function validateSingleJoin(join: PolymorphicSingleJoin, prefix: string): void {
     ValidateSqlIdentifierOrThrow(join.SchemaName, `${prefix}.SchemaName`);
     ValidateSqlIdentifierOrThrow(join.TableName, `${prefix}.TableName`);
     ValidateSqlAliasOrThrow(join.Alias, `${prefix}.Alias`);
     ValidateSqlIdentifierOrThrow(join.OuterFKColumn, `${prefix}.OuterFKColumn`);
     ValidateSqlIdentifierOrThrow(join.TargetFKColumn, `${prefix}.TargetFKColumn`);
-    if (join.FilterColumn || join.FilterUUID) {
-        if (!join.FilterColumn?.trim() || !join.FilterUUID?.trim()) {
-            throw new Error(`GeneratePolymorphicAttachmentFilter: ${prefix} FilterColumn and FilterUUID must both be set.`);
+    validateEntityIDFilter(join, prefix);
+}
+
+function validateLinkPath(path: PolymorphicLinkPath, prefix: string): void {
+    if (path.Hops.length === 0) {
+        throw new Error(`GeneratePolymorphicAttachmentFilter: ${prefix}.Hops must contain at least one hop.`);
+    }
+    path.Hops.forEach((hop, hopIdx) => {
+        const hopPrefix = `${prefix}.Hops[${hopIdx}]`;
+        ValidateSqlIdentifierOrThrow(hop.SchemaName, `${hopPrefix}.SchemaName`);
+        ValidateSqlIdentifierOrThrow(hop.TableName, `${hopPrefix}.TableName`);
+        ValidateSqlAliasOrThrow(hop.Alias, `${hopPrefix}.Alias`);
+        ValidateSqlIdentifierOrThrow(hop.MatchColumn, `${hopPrefix}.MatchColumn`);
+        const isLast = hopIdx === path.Hops.length - 1;
+        if (hop.NextColumns.length === 0 || (isLast && hop.NextColumns.length > 1)) {
+            throw new Error(`GeneratePolymorphicAttachmentFilter: ${hopPrefix}.NextColumns must name ${isLast ? 'exactly' : 'at least'} one column.`);
         }
-        ValidateSqlIdentifierOrThrow(join.FilterColumn, `${prefix}.FilterColumn`);
-        if (!IsValidUUID(join.FilterUUID)) {
-            throw new Error(`GeneratePolymorphicAttachmentFilter: invalid ${prefix}.FilterUUID '${String(join.FilterUUID)}'.`);
-        }
-        if (join.PostgresFilterUUID && !IsValidUUID(join.PostgresFilterUUID)) {
-            throw new Error(`GeneratePolymorphicAttachmentFilter: invalid ${prefix}.PostgresFilterUUID '${String(join.PostgresFilterUUID)}'.`);
+        hop.NextColumns.forEach((c) => ValidateSqlIdentifierOrThrow(c, `${hopPrefix}.NextColumns`));
+        validateEntityIDFilter(hop, hopPrefix);
+    });
+    if (path.RoleGate) {
+        requireUUID(path.RoleGate.EntityID, `${prefix}.RoleGate.EntityID`);
+        requireUUID(path.RoleGate.ReadRLSFilterID, `${prefix}.RoleGate.ReadRLSFilterID`);
+        if (path.RoleGate.PostgresEntityID) {
+            requireUUID(path.RoleGate.PostgresEntityID, `${prefix}.RoleGate.PostgresEntityID`);
         }
     }
+}
+
+function normalizeEntityIDFilter(filter: EntityIDFilter): EntityIDFilter {
+    if (!filter.FilterColumn || !filter.FilterUUID) {
+        return {};
+    }
+    return {
+        FilterColumn: filter.FilterColumn,
+        FilterUUID: filter.FilterUUID.toUpperCase(),
+        ...(filter.PostgresFilterUUID && !UUIDsEqual(filter.PostgresFilterUUID, filter.FilterUUID)
+            ? { PostgresFilterUUID: filter.PostgresFilterUUID.toUpperCase() }
+            : {}),
+    };
 }
 
 function normalizeSingleJoin(join: PolymorphicSingleJoin): PolymorphicSingleJoin {
@@ -1136,13 +1217,30 @@ function normalizeSingleJoin(join: PolymorphicSingleJoin): PolymorphicSingleJoin
         Alias: join.Alias,
         OuterFKColumn: join.OuterFKColumn,
         TargetFKColumn: join.TargetFKColumn,
-        ...(join.FilterColumn && join.FilterUUID
+        ...normalizeEntityIDFilter(join),
+    };
+}
+
+function normalizeLinkPath(path: PolymorphicLinkPath): PolymorphicLinkPath {
+    const gate = path.RoleGate;
+    return {
+        Hops: path.Hops.map((hop) => ({
+            SchemaName: hop.SchemaName,
+            TableName: hop.TableName,
+            Alias: hop.Alias,
+            MatchColumn: hop.MatchColumn,
+            NextColumns: [...hop.NextColumns],
+            ...normalizeEntityIDFilter(hop),
+        })),
+        ...(gate
             ? {
-                  FilterColumn: join.FilterColumn,
-                  FilterUUID: join.FilterUUID.toUpperCase(),
-                  ...(join.PostgresFilterUUID && !UUIDsEqual(join.PostgresFilterUUID, join.FilterUUID)
-                      ? { PostgresFilterUUID: join.PostgresFilterUUID.toUpperCase() }
-                      : {}),
+                  RoleGate: {
+                      EntityID: gate.EntityID.toUpperCase(),
+                      ...(gate.PostgresEntityID && !UUIDsEqual(gate.PostgresEntityID, gate.EntityID)
+                          ? { PostgresEntityID: gate.PostgresEntityID.toUpperCase() }
+                          : {}),
+                      ReadRLSFilterID: gate.ReadRLSFilterID.toUpperCase(),
+                  },
               }
             : {}),
     };
@@ -1162,9 +1260,7 @@ function normalizeExtraAccessBranch(branch: PolymorphicExtraAccessBranchSpec): P
                 ? { DirectMatchColumns: [...branch.DirectMatchColumns] }
                 : {}),
             ...(branch.ViaSingleJoin ? { ViaSingleJoin: normalizeSingleJoin(branch.ViaSingleJoin) } : {}),
-            ...(branch.AlternateSingleJoins && branch.AlternateSingleJoins.length > 0
-                ? { AlternateSingleJoins: branch.AlternateSingleJoins.map(normalizeSingleJoin) }
-                : {}),
+            ...(branch.LinkPaths && branch.LinkPaths.length > 0 ? { LinkPaths: branch.LinkPaths.map(normalizeLinkPath) } : {}),
             ...(branch.ViaTwoHopJoin ? { ViaTwoHopJoin: { ...branch.ViaTwoHopJoin } } : {}),
             TargetSpec: normalizePolymorphicAttachmentSpec({
                 ...branch.TargetSpec,
@@ -1604,7 +1700,7 @@ function buildPolymorphicPredicateForPlatform(
         );
     }
 
-    for (const extraBranch of (spec.ExtraAccessBranches ?? []).flatMap((b) => splitLinksForPlatform(b, platform))) {
+    for (const extraBranch of (spec.ExtraAccessBranches ?? []).flatMap((b) => splitLinkPathsForPlatform(b, platform))) {
         branches.push(
             buildExtraAccessBranch(
                 extraBranch,
@@ -1639,59 +1735,108 @@ function buildPolymorphicPredicateForPlatform(
     return `(\n${indentLines(orBody, 4)}\n    AND ${indentLines(requiredExists, 4).trimStart()}\n)`;
 }
 
-/** The entity ID a join table is narrowed to on this platform, or null when the join has no filter. */
-function singleJoinFilterUUID(join: PolymorphicSingleJoin, platform: DatabasePlatform): string | null {
-    if (!join.FilterColumn || !join.FilterUUID) {
+/** The entity ID a link table is narrowed to on this platform, or null when it has no filter. */
+function entityIDFilterFor(filter: EntityIDFilter, platform: DatabasePlatform): string | null {
+    if (!filter.FilterColumn || !filter.FilterUUID) {
         return null;
     }
-    return (platform === 'postgresql' ? join.PostgresFilterUUID ?? join.FilterUUID : join.FilterUUID).toUpperCase();
+    return (platform === 'postgresql' ? filter.PostgresFilterUUID ?? filter.FilterUUID : filter.FilterUUID).toUpperCase();
 }
 
-/** `SELECT <outer key> AS OuterID, <target key> AS TargetID` over one link table. */
-function buildLinkSelect(join: PolymorphicSingleJoin, platform: DatabasePlatform): string {
-    const col = (c: string): string => qCol(platform, join.Alias, c.trim());
-    const filterUuid = singleJoinFilterUUID(join, platform);
+/** `SELECT <outer key> AS OuterID, <target key> AS TargetID` over one link path. */
+function buildLinkPathSelect(path: PolymorphicLinkPath, platform: DatabasePlatform, coreSchema: string): string {
+    const col = (hop: PolymorphicLinkHop, name: string): string => qCol(platform, hop.Alias, name.trim());
+    const table = (hop: PolymorphicLinkHop): string => qTbl(platform, hop.SchemaName, hop.TableName, hop.Alias);
+    const [first, ...rest] = path.Hops;
+    const last = path.Hops[path.Hops.length - 1];
+    const joins = rest.map((hop, index) => {
+        const keys = path.Hops[index].NextColumns.map((c) => col(path.Hops[index], c));
+        const match = keys.length === 1 ? `= ${keys[0]}` : `IN (${keys.join(', ')})`;
+        return `INNER JOIN ${table(hop)}\n    ON ${col(hop, hop.MatchColumn)} ${match}\n`;
+    });
+    const conditions = [`${col(first, first.MatchColumn)} IS NOT NULL`];
+    for (const hop of path.Hops) {
+        const filterUuid = entityIDFilterFor(hop, platform);
+        if (hop.FilterColumn && filterUuid) {
+            conditions.push(`${col(hop, hop.FilterColumn)} = '${filterUuid}'`);
+        }
+    }
+    if (path.RoleGate) {
+        conditions.push(...buildRoleGateConditions(path.RoleGate, platform, coreSchema));
+    }
     return (
-        `SELECT ${col(join.OuterFKColumn)} AS ${qIdent(platform, 'OuterID')}, ${col(join.TargetFKColumn)} AS ${qIdent(platform, 'TargetID')}\n` +
-        `FROM ${qTbl(platform, join.SchemaName, join.TableName, join.Alias)}\n` +
-        `WHERE ${col(join.OuterFKColumn)} IS NOT NULL` +
-        (join.FilterColumn && filterUuid ? ` AND ${col(join.FilterColumn)} = '${filterUuid}'` : '')
+        `SELECT ${col(first, first.MatchColumn)} AS ${qIdent(platform, 'OuterID')}, ${col(last, last.NextColumns[0])} AS ${qIdent(platform, 'TargetID')}\n` +
+        `FROM ${table(first)}\n` +
+        joins.join('') +
+        `WHERE ${conditions.join('\n  AND ')}`
     );
 }
 
-/**
- * One branch per link table on SQL Server, which plans the combined list badly: listing one user's
- * files out of 20,000 went from 4 seconds to over 40. SQL Server also compiles a long filter into
- * several small functions, so repeating the target rule costs it nothing. PostgreSQL compiles the
- * whole filter into one function and plans the combined list well, so its links stay together.
- */
-function splitLinksForPlatform(
-    branch: PolymorphicExtraAccessBranchSpec,
-    platform: DatabasePlatform
-): PolymorphicExtraAccessBranchSpec[] {
-    if (platform === 'postgresql' || branch.Kind !== 'NestedAttachmentTarget' || !branch.ViaSingleJoin || !branch.AlternateSingleJoins?.length) {
-        return [branch];
-    }
-    return [branch.ViaSingleJoin, ...branch.AlternateSingleJoins].map((join) => ({
-        ...branch,
-        ViaSingleJoin: join,
-        AlternateSingleJoins: undefined,
-    }));
+/** See {@link PolymorphicLinkPathRoleGate}. Must stay the same test as the `LegacyRowFilter` branch of `buildPolymorphicLinkPropagationBranch`. */
+function buildRoleGateConditions(gate: PolymorphicLinkPathRoleGate, platform: DatabasePlatform, coreSchema: string): string[] {
+    const entityId = `'${(platform === 'postgresql' && gate.PostgresEntityID ? gate.PostgresEntityID : gate.EntityID).toUpperCase()}'`;
+    const te = (c: string): string => qCol(platform, 'te_g', c);
+    const rolePermission = (ep: string, ur: string, condition: string): string =>
+        `EXISTS (\n` +
+        `    SELECT 1\n` +
+        `    FROM ${qTbl(platform, coreSchema, 'EntityPermission', ep)}\n` +
+        `    INNER JOIN ${qTbl(platform, coreSchema, 'UserRole', ur)}\n` +
+        `        ON ${qCol(platform, ur, 'RoleID')} = ${qCol(platform, ep, 'RoleID')}\n` +
+        `    WHERE ${qCol(platform, ep, 'EntityID')} = ${entityId}\n` +
+        `      AND ${qCol(platform, ur, 'UserID')} = '{{UserID}}'\n` +
+        `      AND ${qCol(platform, ep, 'CanRead')} = ${boolTrue(platform)}\n` +
+        `      AND ${condition}\n` +
+        `)`;
+    const type = (ep: string): string => qCol(platform, ep, 'Type');
+    const deny = strLit(platform, 'Deny');
+    return [
+        `EXISTS (\n` +
+            `    SELECT 1\n` +
+            `    FROM ${qTbl(platform, coreSchema, 'Entity', 'te_g')}\n` +
+            `    WHERE ${te('ID')} = ${entityId}\n` +
+            `      AND ${te('RecordAccessModel')} = ${strLit(platform, 'LegacyRowFilter')}\n` +
+            `)`,
+        `NOT ${rolePermission('epd_g', 'urd_g', `${type('epd_g')} = ${deny}`)}`,
+        rolePermission(
+            'ep_g',
+            'ur_g',
+            `(${type('ep_g')} IS NULL OR ${type('ep_g')} <> ${deny}) AND ${qCol(platform, 'ep_g', 'ReadRLSFilterID')} = '${gate.ReadRLSFilterID.toUpperCase()}'`
+        ),
+    ];
 }
 
 /**
- * All rows of several link tables as one `(OuterID, TargetID)` list. `FULL JOIN ... ON 1 = 0` never
+ * One branch per link path on SQL Server, which plans the combined list badly: listing one user's
+ * files out of 20,000 went from 4 seconds to over 40. SQL Server also compiles a long filter into
+ * several small functions, so repeating the target rule costs it nothing. PostgreSQL compiles the
+ * whole filter into one function and plans the combined list well, so its paths stay together.
+ */
+function splitLinkPathsForPlatform(
+    branch: PolymorphicExtraAccessBranchSpec,
+    platform: DatabasePlatform
+): PolymorphicExtraAccessBranchSpec[] {
+    if (platform === 'postgresql' || branch.Kind !== 'NestedAttachmentTarget' || !branch.LinkPaths?.length) {
+        return [branch];
+    }
+    return branch.LinkPaths.map((path) => ({ ...branch, LinkPaths: [path] }));
+}
+
+/**
+ * All rows of several link paths as one `(OuterID, TargetID)` list. `FULL JOIN ... ON 1 = 0` never
  * matches, so every link comes back on its own row, exactly as `UNION ALL` would return it. `UNION`
  * itself can't be used: `ScreenRoleRowFilterText` refuses it when the filter is saved. One `EXISTS`
- * per link table can, but it makes PostgreSQL test every target row for every outer row.
+ * per path can, but it makes PostgreSQL test every target row for every outer row.
  */
-function buildCombinedLinkSelect(joins: readonly PolymorphicSingleJoin[], platform: DatabasePlatform): string {
-    const rowsAlias = (join: PolymorphicSingleJoin): string => `${join.Alias}_rows`;
+function buildCombinedLinkSelect(paths: readonly PolymorphicLinkPath[], platform: DatabasePlatform, coreSchema: string): string {
+    if (paths.length === 1) {
+        return buildLinkPathSelect(paths[0], platform, coreSchema);
+    }
+    const rowsAlias = (path: PolymorphicLinkPath): string => `${path.Hops[0].Alias}_rows`;
     const firstNonNull = (column: string): string =>
-        `COALESCE(${joins.map((join) => qCol(platform, rowsAlias(join), column)).join(', ')}) AS ${qIdent(platform, column)}`;
-    const sources = joins.map(
-        (join, index) =>
-            `(\n${indentLines(buildLinkSelect(join, platform), 4)}\n) AS ${qAlias(platform, rowsAlias(join))}` +
+        `COALESCE(${paths.map((path) => qCol(platform, rowsAlias(path), column)).join(', ')}) AS ${qIdent(platform, column)}`;
+    const sources = paths.map(
+        (path, index) =>
+            `(\n${indentLines(buildLinkPathSelect(path, platform, coreSchema), 4)}\n) AS ${qAlias(platform, rowsAlias(path))}` +
             (index === 0 ? '' : ' ON 1 = 0')
     );
     return `SELECT ${firstNonNull('OuterID')}, ${firstNonNull('TargetID')}\nFROM ${sources.join('\nFULL JOIN ')}`;
@@ -1713,11 +1858,11 @@ function buildExtraAccessBranch(
             platform
         );
 
-        // Several link tables to one target: combine the links so the target rule is written once.
-        if (branch.ViaSingleJoin && branch.AlternateSingleJoins?.length) {
+        // Several routes to one target: combine them so the target rule is written once.
+        if (branch.LinkPaths?.length) {
             const linkAlias = `${branch.TargetAlias}_link`;
             const link = (c: string): string => qCol(platform, linkAlias, c);
-            const links = buildCombinedLinkSelect([branch.ViaSingleJoin, ...branch.AlternateSingleJoins], platform);
+            const links = buildCombinedLinkSelect(branch.LinkPaths, platform, defaultCoreSchema);
             return (
                 `${outerMatchExpr} IN (\n` +
                 `    SELECT ${link('OuterID')}\n` +
@@ -1736,7 +1881,7 @@ function buildExtraAccessBranch(
         if (branch.ViaSingleJoin && !branch.DirectMatchColumns?.length && !branch.ViaTwoHopJoin) {
             const sj = branch.ViaSingleJoin;
             const sjCol = (c: string): string => qCol(platform, sj.Alias, c);
-            const sjFilterUuid = singleJoinFilterUUID(sj, platform);
+            const sjFilterUuid = entityIDFilterFor(sj, platform);
             return (
                 `${outerMatchExpr} IN (\n` +
                 `    SELECT ${sjCol(sj.OuterFKColumn.trim())}\n` +
@@ -1765,7 +1910,7 @@ function buildExtraAccessBranch(
         if (branch.ViaSingleJoin) {
             const sj = branch.ViaSingleJoin;
             const sjCol = (c: string): string => qCol(platform, sj.Alias, c);
-            const sjFilterUuid = singleJoinFilterUUID(sj, platform);
+            const sjFilterUuid = entityIDFilterFor(sj, platform);
             matchParts.push(
                 `EXISTS (\n` +
                     `    SELECT 1\n` +
@@ -2927,13 +3072,70 @@ function parseSingleJoin(raw: unknown): PolymorphicSingleJoin | null {
         Alias: obj.Alias,
         OuterFKColumn: obj.OuterFKColumn,
         TargetFKColumn: obj.TargetFKColumn,
-        ...(typeof obj.FilterColumn === 'string' && typeof obj.FilterUUID === 'string'
-            ? {
-                  FilterColumn: obj.FilterColumn,
-                  FilterUUID: obj.FilterUUID,
-                  ...(typeof obj.PostgresFilterUUID === 'string' ? { PostgresFilterUUID: obj.PostgresFilterUUID } : {}),
-              }
-            : {}),
+        ...parseEntityIDFilter(obj),
+    };
+}
+
+function parseEntityIDFilter(obj: Record<string, unknown>): EntityIDFilter {
+    if (typeof obj.FilterColumn !== 'string' || typeof obj.FilterUUID !== 'string') {
+        return {};
+    }
+    return {
+        FilterColumn: obj.FilterColumn,
+        FilterUUID: obj.FilterUUID,
+        ...(typeof obj.PostgresFilterUUID === 'string' ? { PostgresFilterUUID: obj.PostgresFilterUUID } : {}),
+    };
+}
+
+function parseLinkHop(raw: unknown): PolymorphicLinkHop | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const obj = raw as Record<string, unknown>;
+    if (
+        typeof obj.SchemaName !== 'string' ||
+        typeof obj.TableName !== 'string' ||
+        typeof obj.Alias !== 'string' ||
+        typeof obj.MatchColumn !== 'string' ||
+        !Array.isArray(obj.NextColumns) ||
+        !obj.NextColumns.every((c): c is string => typeof c === 'string')
+    ) {
+        return null;
+    }
+    return {
+        SchemaName: obj.SchemaName,
+        TableName: obj.TableName,
+        Alias: obj.Alias,
+        MatchColumn: obj.MatchColumn,
+        NextColumns: obj.NextColumns,
+        ...parseEntityIDFilter(obj),
+    };
+}
+
+function parseLinkPath(raw: unknown): PolymorphicLinkPath | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const obj = raw as Record<string, unknown>;
+    const hops = Array.isArray(obj.Hops) ? obj.Hops.map(parseLinkHop) : [];
+    if (hops.length === 0 || !hops.every((hop): hop is PolymorphicLinkHop => hop !== null)) {
+        return null;
+    }
+    if (!obj.RoleGate) {
+        return { Hops: hops };
+    }
+    // An unreadable gate drops the whole path: a path without its gate would let more users through.
+    const gate = obj.RoleGate as Record<string, unknown>;
+    if (typeof gate.EntityID !== 'string' || typeof gate.ReadRLSFilterID !== 'string') {
+        return null;
+    }
+    return {
+        Hops: hops,
+        RoleGate: {
+            EntityID: gate.EntityID,
+            ReadRLSFilterID: gate.ReadRLSFilterID,
+            ...(typeof gate.PostgresEntityID === 'string' ? { PostgresEntityID: gate.PostgresEntityID } : {}),
+        },
     };
 }
 
@@ -2972,8 +3174,8 @@ function parseExtraAccessBranches(raw: unknown): PolymorphicExtraAccessBranchSpe
                     ? obj.DirectMatchColumns.filter((v): v is string => typeof v === 'string')
                     : undefined,
                 ViaSingleJoin: parseSingleJoin(obj.ViaSingleJoin),
-                AlternateSingleJoins: Array.isArray(obj.AlternateSingleJoins)
-                    ? obj.AlternateSingleJoins.map(parseSingleJoin).filter((sj): sj is PolymorphicSingleJoin => sj !== null)
+                LinkPaths: Array.isArray(obj.LinkPaths)
+                    ? obj.LinkPaths.map(parseLinkPath).filter((path): path is PolymorphicLinkPath => path !== null)
                     : undefined,
                 ViaTwoHopJoin:
                     thj &&

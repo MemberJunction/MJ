@@ -92,6 +92,8 @@ Inbox Core deliberately includes **zero LLM brief generation**. Every time a use
 
 ### What Renders in the Front Door
 
+Deterministic links take precedence in the message body. With AI enabled, a separate resolver can also link exact references to policies, documents and prior issues. See [Inbox semantic mentions](INBOX_SEMANTIC_MENTIONS_GUIDE.md) for the visual grammar and placement rules.
+
 - **1-Line Verified Sender Fact Strip** — Concise verified facts (capped at 3 items, 80 chars each, using an explicit external-safe label allowlist) directly under the sender header; suppressed automatically when the sender is ambiguous or unverified.
 - **Docked Universal Record Cards** — Universal `MJRecordPreviewCardController` cards docked in the Right Rail for every confirmed or matched `MJ: Inbox Entity Links` record on the thread (People, Organizations, Orders, Deals, Contracts, Cases).
 - **Inline Sender Disambiguation** — When `>1` distinct records match a sender (or a shared-role address such as `billing@`), the Front Door displays an inline disambiguation picker backed by `MetadataJSON.senderCandidates`. Confirming a choice persists `State = 'Confirmed'` and saves the resolution to `MJ: User Settings` (`Inbox/ConfirmedSenderResolutions`) so the user answers once.
@@ -166,6 +168,8 @@ Key architectural guarantees in `packages/Communication/inbox-server/src/registr
 ## 6. User-Scoped Personal Context Graph, Semantic Search & Revocation
 
 ### Strict User-Scoped Personal Context Graph
+
+Confirming an inline suggestion approves an outbound relation in the reader’s graph. Dismissing it suppresses the target for that reader’s Inbox. The workspace refreshes Related Context after either write. See [feedback and preview](INBOX_SEMANTIC_MENTIONS_GUIDE.md#human-feedback-and-document-preview).
 
 Unified Inbox projects personal communication relationships into a **user-scoped Personal Context Graph** governed by two hard database and runtime invariants:
 

@@ -207,7 +207,7 @@ export class EntitySearchProvider extends BaseSearchProvider {
             }
 
             // Debug: log scoped entities and their search fields
-            LogStatus(`EntitySearchProvider: Searching ${scoped.length} entities for "${effectiveQuery}"${scopeConstraints ? ' (scoped)' : ''}`);
+            LogStatus(`EntitySearchProvider: Searching ${scoped.length} entities${scopeConstraints ? ' (scoped)' : ''}`);
             for (const e of scoped.slice(0, 3)) {
                 const entity = md.EntityByName(e.EntityName);
                 if (entity) {
@@ -397,7 +397,7 @@ export class EntitySearchProvider extends BaseSearchProvider {
         };
 
         LogError(
-            `EntitySearchProvider: PARTIAL RESULTS for "${query}" — ` +
+            `EntitySearchProvider: PARTIAL RESULTS — ` +
             `${timedOut.length + failed.length} of ${outcomes.length} entities did not answer ` +
             `(${timedOut.length} timed out after ${EntitySearchProvider.PerEntityTimeoutMS}ms` +
             `${timedOut.length > 0 ? `: ${timedOut.join(', ')}` : ''}` +

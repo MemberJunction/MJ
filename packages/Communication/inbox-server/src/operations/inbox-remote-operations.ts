@@ -1,5 +1,5 @@
 import { StripSenderCandidatesFromMetadataJSON } from '../front-door/front-door-context.js';
-import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
+import { RegisterClass } from '@memberjunction/global';
 import {
   BaseRemotableOperation,
   ProjectEntityValueRowsForUser,
@@ -81,14 +81,12 @@ import {
   type InboxSyncAccountOutput,
   type InboxUpdateDraftInput,
   type InboxUpdateDraftOutput,
-  type MJInboxEntityLinkEntity,
   type MJInboxGovernancePolicyEntity,
   type MJInboxMessageEntity,
   type MJInboxRuleEntity,
 } from '@memberjunction/core-entities';
 import { LoadAndResolveEffectiveInboxPolicy } from '../governance/governance-policy-engine.js';
 import type { RedactionSpan } from '../promotion/promotion-service.js';
-import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
 import type { InboxUISlotName } from '../registries/base-agent-extension.js';
 import type {
   InboxCalendarRsvpResponse,
@@ -98,10 +96,6 @@ import type {
 } from '../registries/base-channel-provider.js';
 import { InboxService, ParseAndValidateSnoozeUntil } from '../engine/inbox-service.js';
 import type { InboxProposedRuleSpec } from '../engine/inbox-triage-workflow-helpers.js';
-import { TruncateToEntityFieldMaxLength } from '../registries/base-channel-provider.js';
-
-/** Fallback MaxLength for InboxEntityLink.TargetDisplayName (NVARCHAR(255)). */
-const DEFAULT_LINK_DISPLAY_NAME_MAX_LENGTH = 255; // Matches InboxEntityLink.TargetDisplayName NVARCHAR(255) schema column
 
 let cachedSharedInboxService: InboxService | null = null;
 
@@ -670,11 +664,13 @@ export class InboxArchiveOrSnoozeServerOperation extends InboxArchiveOrSnoozeOpe
 @RegisterClass(BaseRemotableOperation, 'Inbox.ResolveEntityHovercard')
 export class InboxResolveEntityHovercardServerOperation extends InboxResolveEntityHovercardOperation {
   protected async InternalExecute(
-    input: InboxResolveEntityHovercardInput,
+    input: InboxResolveEntityHovercardInput & { LinkID?: string },
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxResolveEntityHovercardOutput> {
-    const res = await getSharedInboxService().ResolveEntityHovercard(provider, user, input.TargetEntityID, input.TargetRecordID);
+    const linkId = input.LinkID;
+    if (linkId !== undefined && typeof linkId !== 'string') return { Allowed: false };
+    const res = await getSharedInboxService().ResolveEntityHovercard(provider, user, input.TargetEntityID, input.TargetRecordID, linkId);
     return {
       Allowed: res.Allowed,
       EntityName: res.EntityName,
@@ -693,53 +689,7 @@ export class InboxSubmitLinkFeedbackServerOperation extends InboxSubmitLinkFeedb
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSimpleActionOutput> {
-    const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<MJInboxEntityLinkEntity>(
-      {
-        EntityName: 'MJ: Inbox Entity Links',
-        ExtraFilter: `ID = '${EscapeSQLString(input.LinkID)}' AND ResolvedForUserID = '${EscapeSQLString(user.ID)}'`,
-        MaxRows: 1,
-        ResultType: 'entity_object',
-      },
-      user,
-    );
-    if (!res.Success || res.Results.length === 0) return { Success: false, ErrorMessage: 'Link not found.' };
-    const link = res.Results[0];
-    if (input.Feedback === 'Confirm') {
-      link.State = 'Confirmed';
-    } else if (input.Feedback === 'Dismiss') {
-      link.State = 'Dismissed';
-    } else {
-      const targetEntityId = input.CorrectedEntityID ?? link.TargetEntityID;
-      const targetRecordId = input.CorrectedRecordID ?? link.TargetRecordID;
-      // Enforce live RLS/FLS check before retargeting any link.
-      const access = await getSharedInboxService().ResolveEntityHovercard(
-        provider,
-        user,
-        targetEntityId,
-        targetRecordId,
-      );
-      if (!access.Allowed) {
-        return {
-          Success: false,
-          ErrorMessage: access.Reason || 'Caller lacks live read access to corrected target record.',
-        };
-      }
-      link.State = 'Corrected';
-      link.TargetEntityID = targetEntityId;
-      link.TargetRecordID = targetRecordId;
-      link.TargetDisplayName = access.ResolvedName
-        ? TruncateToEntityFieldMaxLength(
-            provider,
-            'MJ: Inbox Entity Links',
-            'TargetDisplayName',
-            access.ResolvedName,
-            DEFAULT_LINK_DISPLAY_NAME_MAX_LENGTH,
-          )
-        : null;
-    }
-    const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Entity Links'], () => link.Save());
-    return saved ? { Success: true } : { Success: false, ErrorMessage: link.LatestResult?.CompleteMessage };
+    return getSharedInboxService().SubmitEntityLinkFeedback(provider, user, input);
   }
 }
 

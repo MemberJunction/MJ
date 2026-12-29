@@ -56,7 +56,7 @@ function projectParticipants(
 
 function projectEntityLinks(
   links: ReadonlyArray<InboxEntityLinkModel> | undefined,
-): ReadonlyArray<readonly [string, string, string, string, string, string, string, string, number | null, number | null, string, number | null, string]> {
+) {
   if (!links || links.length === 0) return [];
   return links.map((l) => [
     normalizeIdKey(l.ID),
@@ -71,6 +71,9 @@ function projectEntityLinks(
     l.EndOffset ?? null,
     l.State,
     l.Confidence ?? null,
+    l.SourceOrigin, l.VisualCategory, l.TargetKind, l.RelationType, l.Rationale,
+    l.IsConfirmed, l.IsAIMatched, l.TargetTypeLabel, l.TargetIcon,
+    l.StorageAccountID, l.StorageObjectID, l.StoragePath,
     l.Preview ? hashTextPayload(JSON.stringify(l.Preview)) : '',
   ]);
 }
