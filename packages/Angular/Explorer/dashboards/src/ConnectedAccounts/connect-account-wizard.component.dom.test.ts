@@ -212,7 +212,7 @@ describe('ConnectAccountWizardComponent (DOM)', () => {
         expect(quickToggles).toEqual([{ Account: newAccount, Target: juanAgent }]);
 
         const actionButtons = QueryAll(fixture, 'mj-dialog-actions button[mjButton]');
-        expect(actionButtons[0]?.dataset['testid']).toBe('ca-wizard-save-enable-btn');
+        expect(actionButtons[0]?.getAttribute('data-testid')).toBe('ca-wizard-save-enable-btn');
         expect(actionButtons[0]?.textContent).toContain('Save & Enable');
         const openFullBtn = actionButtons.find((b) => b.textContent?.includes('Open Full Bindings'));
         const skipCloseBtn = actionButtons.find((b) => b.textContent?.includes('Skip / Close'));
