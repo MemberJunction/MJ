@@ -67,6 +67,7 @@ import {
   ResolveVendorIconKind,
 } from './dom-helpers.js';
 import {
+  BuildInboxFormatToggleButton,
   CreateInboxRichEditor,
   type InboxRichEditorHandle,
 } from './inbox-rich-editor.js';
@@ -169,6 +170,7 @@ export class MJInboxComposeModalController {
   private readonly pendingAttachmentReadsBySession = new Map<number, number>();
   private isPreviewingAudience = false;
   private editorHandle: InboxRichEditorHandle | null = null;
+  private showFormattingToolbar = false;
   private errorMessage: string | null = null;
   private attachmentErrorMessage: string | null = null;
   private sourceDraftMessageId: string | null = null;
@@ -382,6 +384,7 @@ export class MJInboxComposeModalController {
     };
     this.attachmentErrorMessage = null;
     this.errorMessage = null;
+    this.showFormattingToolbar = false;
     this.syncAttachmentValidationErrors();
     this.options.IsOpen = true;
     this.Render();
@@ -402,6 +405,7 @@ export class MJInboxComposeModalController {
     this.sendSessionSeq++;
     this.sendingSessionSeq = null;
     this.isPreviewingAudience = false;
+    this.showFormattingToolbar = false;
     this.options.IsOpen = false;
     this.Render();
     this.options.OnClose?.(abandonedSourceId);
@@ -437,8 +441,9 @@ export class MJInboxComposeModalController {
     modal.setAttribute('aria-label', 'Compose new message');
     const caps = this.getSelectedAccountCapabilities();
     modal.dataset['conversationModel'] = caps.ConversationModel;
+    modal.dataset['toolbarOpen'] = String(caps.SupportsRichFormatting && this.showFormattingToolbar);
 
-    modal.append(this.buildHeader(doc), this.buildBody(doc, caps), this.buildFooter(doc));
+    modal.append(this.buildHeader(doc), this.buildBody(doc, caps), this.buildFooter(doc, caps, modal));
     if (caps.SupportsOutboundAttachments) {
       modal.appendChild(BuildComposerDropOverlay(doc, 'Drop files to attach to message'));
       WireComposerDropZone(modal, this.listeners, {
@@ -516,6 +521,7 @@ export class MJInboxComposeModalController {
     this.errorMessage = null;
     this.attachmentErrorMessage = null;
     this.isPreviewingAudience = false;
+    this.showFormattingToolbar = false;
   }
 
   private hasUserAuthoredDraftContent(): boolean {
@@ -644,6 +650,8 @@ export class MJInboxComposeModalController {
     bodyField.appendChild(CreateEl(doc, 'span', undefined, 'Message'));
 
     const editorBox = CreateEl(doc, 'div', 'mj-inbox-compose-editor-box');
+    const supportsRichFormatting = caps.SupportsRichFormatting;
+    const showToolbar = supportsRichFormatting && this.showFormattingToolbar;
     this.editorHandle = CreateInboxRichEditor({
       Document: doc,
       Host: editorBox,
@@ -652,16 +660,17 @@ export class MJInboxComposeModalController {
       Placeholder: isChatModel ? 'Write a message...' : 'Write your message...',
       AriaLabel: 'Message',
       InitialPlainText: this.draft.BodyPlainText,
-      InitialHtml: caps.SupportsRichHtml ? (this.draft.BodyHTML ?? null) : null,
+      InitialHtml: supportsRichFormatting ? (this.draft.BodyHTML ?? null) : null,
       MinHeight: '7.5rem',
       MaxHeight: '18rem',
       Disabled: this.isSending,
-      InitialShowToolbar: caps.SupportsRichHtml,
+      AllowRichFormatting: supportsRichFormatting,
+      InitialShowToolbar: showToolbar,
       OnBodyChange: (nextPlain, nextHtml) => {
         this.draft = {
           ...this.draft,
           BodyPlainText: nextPlain,
-          BodyHTML: caps.SupportsRichHtml ? nextHtml : null,
+          BodyHTML: supportsRichFormatting ? nextHtml : null,
         };
         this.updateSubmitButton();
       },
@@ -806,6 +815,10 @@ export class MJInboxComposeModalController {
     };
     this.attachmentErrorMessage = null;
     this.errorMessage = null;
+    if (!nextCaps.SupportsRichFormatting) {
+      this.showFormattingToolbar = false;
+      this.draft = { ...this.draft, BodyHTML: null };
+    }
     this.syncAttachmentValidationErrors();
     // Always re-render so provider icon, dynamic CC/BCC/Subject fields, and attachment controls adapt immediately!
     this.Render();
@@ -1553,7 +1566,11 @@ export class MJInboxComposeModalController {
     return 'Recipients checked on send';
   }
 
-  private buildFooter(doc: Document): HTMLElement {
+  private buildFooter(
+    doc: Document,
+    caps: ResolvedInboxChannelCapabilities,
+    modal: HTMLElement,
+  ): HTMLElement {
     const validation = this.validateDraft(this.draft);
     const footer = CreateEl(doc, 'div', 'mj-inbox-modal-footer');
     const undoSec = this.getEffectiveUndoSeconds();
@@ -1581,6 +1598,25 @@ export class MJInboxComposeModalController {
     this.listeners.Add(cancelBtn, 'click', () => this.Close());
 
     actions.append(sendBtn, cancelBtn);
+
+    if (caps.SupportsRichFormatting) {
+      const divider = CreateEl(doc, 'span', 'mj-inbox-footer-divider');
+      divider.setAttribute('aria-hidden', 'true');
+      const formatBtn = BuildInboxFormatToggleButton(doc, this.listeners, {
+        TestId: 'inbox-compose-format-toggle',
+        IsOpen: this.showFormattingToolbar,
+        ToolbarId: this.editorHandle?.ToolbarId,
+        Disabled: this.isSending,
+        OnToggle: (nextOpen) => {
+          this.showFormattingToolbar = nextOpen;
+          modal.dataset['toolbarOpen'] = String(nextOpen);
+          this.editorHandle?.SetToolbarVisible(nextOpen);
+          this.editorHandle?.Focus();
+        },
+      });
+      actions.append(divider, formatBtn);
+    }
+
     const hashTag = CreateEl(doc, 'span', 'mj-inbox-verified-hint', this.formatAudienceHashLabel(validation));
     hashTag.dataset['testid'] = 'inbox-compose-audience-hash';
     this.audienceHashEl = hashTag;

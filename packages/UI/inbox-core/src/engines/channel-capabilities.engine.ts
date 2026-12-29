@@ -33,6 +33,13 @@ export interface ResolvedInboxChannelCapabilities {
   SupportsQuoteReply: boolean;
   SupportsCalendar: boolean;
   SupportsRichHtml: boolean;
+  SupportsRichFormatting: boolean;
+  SupportsArchive: boolean;
+  SupportsSnooze: boolean;
+  SupportsStar: boolean;
+  SupportsTags: boolean;
+  SupportsSourceTags: boolean;
+  ReadStateMode: InboxChannelCapabilitiesModel['ReadStateMode'];
   SupportsThreads: boolean;
   SupportsAttachments: boolean;
   SupportsOutboundAttachments: boolean;
@@ -181,6 +188,23 @@ export function ResolveChannelCapabilities(
       : DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT;
   const supportsNewConversation =
     typeof caps?.SupportsNewConversation === 'boolean' ? caps.SupportsNewConversation : true;
+  const supportsRichHtml = caps?.SupportsRichHtml ?? true;
+  const supportsRichFormatting =
+    typeof caps?.SupportsRichFormatting === 'boolean'
+      ? caps.SupportsRichFormatting
+      : supportsRichHtml;
+  const supportsArchive =
+    typeof caps?.SupportsArchive === 'boolean' ? caps.SupportsArchive : true;
+  const supportsSnooze =
+    typeof caps?.SupportsSnooze === 'boolean' ? caps.SupportsSnooze : true;
+  const supportsStar =
+    typeof caps?.SupportsStar === 'boolean' ? caps.SupportsStar : true;
+  const supportsTags =
+    typeof caps?.SupportsTags === 'boolean' ? caps.SupportsTags : true;
+  const readStateMode: InboxChannelCapabilitiesModel['ReadStateMode'] =
+    caps?.ReadStateMode === 'SourceToMJ' || caps?.ReadStateMode === 'LocalOnly'
+      ? caps.ReadStateMode
+      : 'Bidirectional';
 
   return {
     ConversationModel: conversationModel,
@@ -191,7 +215,14 @@ export function ResolveChannelCapabilities(
     ReactionPalette: reactionPalette,
     SupportsQuoteReply: supportsQuoteReply,
     SupportsCalendar: supportsCalendar,
-    SupportsRichHtml: caps?.SupportsRichHtml ?? true,
+    SupportsRichHtml: supportsRichHtml,
+    SupportsRichFormatting: supportsRichFormatting,
+    SupportsArchive: supportsArchive,
+    SupportsSnooze: supportsSnooze,
+    SupportsStar: supportsStar,
+    SupportsTags: supportsTags,
+    SupportsSourceTags: Boolean(caps?.SupportsSourceTags),
+    ReadStateMode: readStateMode,
     SupportsThreads: caps?.SupportsThreads ?? true,
     SupportsAttachments: supportsAttachments,
     SupportsOutboundAttachments: supportsOutboundAttachments,

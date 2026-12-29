@@ -173,6 +173,12 @@ const TEAMS_CHATS_PAGE_SIZE = 25; // keeps interactive delegated Graph /me/chats
 /** Default maximum number of messages fetched per Microsoft Teams chat during sync. */
 const TEAMS_CHAT_MESSAGES_PAGE_SIZE = 25; // bounds per-chat Graph message reads while capturing recent conversation history
 
+/** Maximum locally-unread Teams threads ranked outside the top-25 `/me/chats` page reconciled per sync. */
+const TEAMS_STALE_UNREAD_RECONCILE_LIMIT = 50; // bounds per-sync Graph chat lookup cost for older unread Teams threads
+
+/** Maximum concurrent Microsoft Graph `/me/chats/{chatId}` calls during stale-unread Teams reconciliation. */
+const TEAMS_STALE_UNREAD_RECONCILE_CONCURRENCY = 4; // avoids Graph throttling while keeping stale-unread reconciliation fast
+
 /** Overlap subtracted from incremental cursor when querying Outlook lastModifiedDateTime read-state deltas. */
 const OUTLOOK_READ_SYNC_LOOKBACK_MS = 5 * 60 * 1000; // 5-minute overlap to absorb Exchange lastModifiedDateTime indexing lag
 
@@ -266,6 +272,63 @@ export function ResolveTeamsChatMessageIsRead(params: {
     return false;
   }
   return createdMs <= watermarkMs;
+}
+
+/**
+ * Resolve the effective Microsoft Teams chat read watermark combining Graph's
+ * `viewpoint.lastMessageReadDateTime` with verified outbound latest-message evidence.
+ * When the newest message in a chat is verified `Outbound` ("You:") and Graph omits
+ * `viewpoint.lastMessageReadDateTime` or lags behind the user's own reply (without an
+ * explicit backward Mark-as-Unread transition), promotes the effective watermark to
+ * the outbound message timestamp so the thread reconciles to read (`UnreadCount = 0`).
+ */
+export function ResolveEffectiveTeamsChatReadWatermark(params: {
+  ViewpointLastMessageReadDateTime?: string | null;
+  LatestMessageDirection?: MJInboxMessageEntity['Direction'] | null;
+  LatestMessageTimestampMs?: number | null;
+  PreviousWatermarkMs?: number | null;
+}): { WatermarkIso: string | null; WatermarkMs: number | null; MovedBackward: boolean } {
+  const rawIso = params.ViewpointLastMessageReadDateTime?.trim() || null;
+  const rawMs = rawIso ? Date.parse(rawIso) : Number.NaN;
+  const hasRaw = Number.isFinite(rawMs);
+  const movedBackward =
+    hasRaw &&
+    typeof params.PreviousWatermarkMs === 'number' &&
+    Number.isFinite(params.PreviousWatermarkMs) &&
+    rawMs < params.PreviousWatermarkMs;
+
+  const latestMs =
+    typeof params.LatestMessageTimestampMs === 'number' &&
+    Number.isFinite(params.LatestMessageTimestampMs)
+      ? params.LatestMessageTimestampMs
+      : null;
+
+  if (
+    !movedBackward &&
+    params.LatestMessageDirection === 'Outbound' &&
+    latestMs !== null &&
+    (!hasRaw || rawMs < latestMs)
+  ) {
+    return {
+      WatermarkIso: new Date(latestMs).toISOString(),
+      WatermarkMs: latestMs,
+      MovedBackward: false,
+    };
+  }
+
+  if (hasRaw) {
+    return {
+      WatermarkIso: rawIso,
+      WatermarkMs: rawMs,
+      MovedBackward: movedBackward,
+    };
+  }
+
+  return {
+    WatermarkIso: null,
+    WatermarkMs: null,
+    MovedBackward: false,
+  };
 }
 
 /** Graph beta base URL used as a graceful fallback for preview Outlook mail actions when v1.0 returns 404/405/501. */
@@ -8407,6 +8470,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     let syncedMessages = 0;
     const newMessageIds: string[] = [];
     const handledTimestampsMs: number[] = [];
+    const seenChatIds = new Set<string>();
     let earliestFailedMs: number | null = null;
     let hasFailedWithoutTimestamp = false;
     let firstErrorMessage: string | undefined;
@@ -8414,16 +8478,24 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     for (const chat of chats) {
       const chatId = chat.id?.trim();
       if (!chatId) continue;
+      seenChatIds.add(chatId.toLowerCase());
 
       const chatReadWatermark = chat.viewpoint?.lastMessageReadDateTime?.trim() || null;
       const chatReadWatermarkMs = chatReadWatermark ? Date.parse(chatReadWatermark) : Number.NaN;
       const hasValidWatermark = Number.isFinite(chatReadWatermarkMs);
+      const previewInfo = this.extractTeamsChatPreviewInfo(chat, meProfile.UserId);
 
       const chatUpdatedRaw = chat.lastMessagePreview?.createdDateTime ?? chat.lastUpdatedDateTime;
       const chatUpdatedMs = chatUpdatedRaw ? Date.parse(chatUpdatedRaw) : Number.NaN;
       if (receivedAfter && Number.isFinite(chatUpdatedMs) && chatUpdatedMs < receivedAfter.getTime()) {
-        if (hasValidWatermark && chatReadWatermark) {
-          await this.reconcileTeamsChatReadWatermark(ctx, chatId, chatReadWatermark, chatReadWatermarkMs);
+        if (hasValidWatermark || previewInfo?.IsVerifiedOutbound) {
+          await this.reconcileTeamsChatReadWatermark(
+            ctx,
+            chatId,
+            chatReadWatermark,
+            hasValidWatermark ? chatReadWatermarkMs : null,
+            { PreviewInfo: previewInfo, SelfUserId: meProfile.UserId },
+          );
         }
         continue;
       }
@@ -8473,6 +8545,22 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           Role: 'To',
           IsExternal: true,
         }));
+
+      const effectiveSelfUserId = memberRoster.SelfUserId ?? meProfile.UserId;
+      const latestRawMsg = rawMessages.length > 0 ? rawMessages[rawMessages.length - 1] : undefined;
+      const latestRawDirection: MJInboxMessageEntity['Direction'] | null = latestRawMsg
+        ? this.isTeamsMessageFromSelf(latestRawMsg, memberRoster, effectiveSelfUserId)
+          ? 'Outbound'
+          : 'Inbound'
+        : null;
+      const latestRawCreatedMs = latestRawMsg?.createdDateTime
+        ? Date.parse(latestRawMsg.createdDateTime)
+        : Number.NaN;
+      const effectiveChatWatermark = ResolveEffectiveTeamsChatReadWatermark({
+        ViewpointLastMessageReadDateTime: chatReadWatermark,
+        LatestMessageDirection: latestRawDirection,
+        LatestMessageTimestampMs: Number.isFinite(latestRawCreatedMs) ? latestRawCreatedMs : null,
+      });
 
       for (const m of rawMessages) {
         const msgId = m.id?.trim();
@@ -8588,7 +8676,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         const messageIsRead = ResolveTeamsChatMessageIsRead({
           Direction: messageDirection,
           MessageCreatedDateTime: m.createdDateTime ?? null,
-          ChatLastMessageReadDateTime: chatReadWatermark,
+          ChatLastMessageReadDateTime: effectiveChatWatermark.WatermarkIso,
         });
 
         try {
@@ -8608,8 +8696,8 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
             SentAt: isSelf ? eventDate : null,
             ReceivedAt: eventDate,
             IsRead: messageIsRead,
-            HasExplicitReadState: isSelf || hasValidWatermark,
-            TeamsReadWatermarkMs: hasValidWatermark ? chatReadWatermarkMs : null,
+            HasExplicitReadState: isSelf || effectiveChatWatermark.WatermarkMs !== null,
+            TeamsReadWatermarkMs: effectiveChatWatermark.WatermarkMs,
             OutboundVerified: isSelf,
             AuthoritativeIsExternal: chatHasExternalMember || senderExternal,
             ThreadExternalParticipants: externalParticipants,
@@ -8617,7 +8705,9 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
               teamsChatId: chatId,
               teamsMessageId: msgId,
               chatType: chat.chatType ?? null,
-              ...(chatReadWatermark ? { teamsReadWatermark: chatReadWatermark } : {}),
+              ...(effectiveChatWatermark.WatermarkIso
+                ? { teamsReadWatermark: effectiveChatWatermark.WatermarkIso }
+                : {}),
               ...(senderId ? { teamsSenderUserId: senderId } : {}),
               ...(memberRoster.Participants.length > 0 ? { chatParticipants: memberRoster.Participants } : {}),
               reactions: reactions,
@@ -8643,11 +8733,25 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         }
       }
 
-      // Reconcile older messages in this chat (skipped by receivedAfter) against viewpoint.lastMessageReadDateTime.
-      if (hasValidWatermark && chatReadWatermark) {
-        await this.reconcileTeamsChatReadWatermark(ctx, chatId, chatReadWatermark, chatReadWatermarkMs);
+      // Reconcile older messages in this chat (skipped by receivedAfter) against viewpoint or verified outbound reply.
+      if (hasValidWatermark || latestRawDirection === 'Outbound') {
+        await this.reconcileTeamsChatReadWatermark(
+          ctx,
+          chatId,
+          chatReadWatermark,
+          hasValidWatermark ? chatReadWatermarkMs : null,
+          {
+            LatestMessageDirection: latestRawDirection,
+            LatestMessageTimestampMs: Number.isFinite(latestRawCreatedMs) ? latestRawCreatedMs : null,
+            PreviewInfo: previewInfo,
+            SelfUserId: effectiveSelfUserId,
+          },
+        );
       }
     }
+
+    // Reconcile locally-unread Teams threads ranked outside the top-25 page (or missed when viewpoint was omitted).
+    await this.reconcileStaleUnreadTeamsThreads(ctx, accessToken, seenChatIds, meProfile.UserId);
 
     const nextCursorJson = computeNextSyncCursorJson(
       ctx.Account.SyncCursorJSON,
@@ -8926,15 +9030,135 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     };
   }
 
+  private isTeamsMessageFromSelf(
+    message: GraphTeamsChatMessage,
+    memberRoster: ReturnType<typeof buildTeamsChatParticipants>,
+    effectiveSelfUserId: string | null,
+  ): boolean {
+    const isFederatedSender =
+      (message.from?.user?.userIdentityType ?? '').trim().toLowerCase() === 'federateduser';
+    if (isFederatedSender) {
+      return false;
+    }
+    const senderId = message.from?.user?.id?.trim() || '';
+    const rawSenderDisplayName = message.from?.user?.displayName?.trim() || '';
+    const matchedMember = senderId
+      ? memberRoster.ByUserId.get(senderId.toLowerCase())
+      : rawSenderDisplayName
+        ? memberRoster.ByNameLower.get(rawSenderDisplayName.toLowerCase())
+        : undefined;
+    if (matchedMember) {
+      return Boolean(matchedMember.IsSelf);
+    }
+    return Boolean(
+      effectiveSelfUserId !== null &&
+        senderId.length > 0 &&
+        senderId.toLowerCase() === effectiveSelfUserId.toLowerCase(),
+    );
+  }
+
+  private extractTeamsChatPreviewInfo(
+    chat: GraphTeamsChat,
+    selfUserId: string | null,
+  ): { TimestampMs: number; IsVerifiedOutbound: boolean; SenderUserId: string | null } | null {
+    const preview = chat.lastMessagePreview;
+    if (!preview?.createdDateTime) {
+      return null;
+    }
+    const tsMs = Date.parse(preview.createdDateTime);
+    if (!Number.isFinite(tsMs)) {
+      return null;
+    }
+    const isFederated =
+      (preview.from?.user?.userIdentityType ?? '').trim().toLowerCase() === 'federateduser';
+    const senderUserId = preview.from?.user?.id?.trim() || null;
+    const isVerifiedOutbound =
+      !isFederated &&
+      Boolean(selfUserId && senderUserId && senderUserId.toLowerCase() === selfUserId.toLowerCase());
+    return {
+      TimestampMs: tsMs,
+      IsVerifiedOutbound: isVerifiedOutbound,
+      SenderUserId: isFederated ? null : senderUserId,
+    };
+  }
+
+  private extractPersistedSelfUserId(messages: ReadonlyArray<MJInboxMessageEntity>): string | null {
+    for (const msg of messages) {
+      if (!msg.MetadataJSON) continue;
+      try {
+        const parsed = JSON.parse(msg.MetadataJSON) as { chatParticipants?: InboxThreadParticipantRecord[] };
+        const selfEntry = parsed.chatParticipants?.find((p) => p.IsSelf && p.ExternalUserID?.trim());
+        if (selfEntry?.ExternalUserID?.trim()) {
+          return selfEntry.ExternalUserID.trim();
+        }
+      } catch {
+        // ignore malformed metadata JSON
+      }
+    }
+    return null;
+  }
+
+  private resolveLatestDirectionAndTimestamp(
+    messages: ReadonlyArray<MJInboxMessageEntity>,
+    options?: {
+      LatestMessageDirection?: MJInboxMessageEntity['Direction'] | null;
+      LatestMessageTimestampMs?: number | null;
+      PreviewInfo?: { TimestampMs: number; IsVerifiedOutbound: boolean; SenderUserId: string | null } | null;
+      SelfUserId?: string | null;
+    },
+  ): { Direction: MJInboxMessageEntity['Direction'] | null; TimestampMs: number | null } {
+    let bestDir: MJInboxMessageEntity['Direction'] | null = null;
+    let bestMs: number | null = null;
+
+    for (const msg of messages) {
+      if (msg.IsDraft || msg.OutboxState === 'Cancelled' || msg.OutboxState === 'Failed') continue;
+      const msgTime = msg.ReceivedAt ?? msg.SentAt;
+      const msgMs = msgTime ? new Date(msgTime).getTime() : Number.NaN;
+      if (!Number.isFinite(msgMs)) continue;
+      if (bestMs === null || msgMs > bestMs) {
+        bestMs = msgMs;
+        bestDir = msg.Direction;
+      }
+    }
+
+    if (
+      options?.LatestMessageDirection &&
+      typeof options.LatestMessageTimestampMs === 'number' &&
+      Number.isFinite(options.LatestMessageTimestampMs) &&
+      (bestMs === null || options.LatestMessageTimestampMs >= bestMs)
+    ) {
+      bestMs = options.LatestMessageTimestampMs;
+      bestDir = options.LatestMessageDirection;
+    } else if (options?.PreviewInfo) {
+      const persistedSelfId = options.SelfUserId ?? this.extractPersistedSelfUserId(messages);
+      const previewOutbound =
+        options.PreviewInfo.IsVerifiedOutbound ||
+        Boolean(
+          persistedSelfId &&
+            options.PreviewInfo.SenderUserId &&
+            options.PreviewInfo.SenderUserId.toLowerCase() === persistedSelfId.toLowerCase(),
+        );
+      if (bestMs === null || options.PreviewInfo.TimestampMs > bestMs) {
+        bestMs = options.PreviewInfo.TimestampMs;
+        bestDir = previewOutbound ? 'Outbound' : 'Inbound';
+      } else if (options.PreviewInfo.TimestampMs === bestMs && previewOutbound) {
+        bestDir = 'Outbound';
+      }
+    }
+
+    return { Direction: bestDir, TimestampMs: bestMs };
+  }
+
   /**
-   * Reconcile existing ingested messages in a Teams chat against the chat's
-   * `viewpoint.lastMessageReadDateTime` watermark without re-triaging or reopening archived threads.
+   * Bounded reconciliation pass for locally-unread Teams threads ranked past `TEAMS_CHATS_PAGE_SIZE`
+   * (e.g., #26+) so stale unread badges clear when `viewpoint.lastMessageReadDateTime` has advanced
+   * or the user sent the latest message. Fails soft on 404/403/410/429/5xx without aborting sync.
    */
-  private async reconcileTeamsChatReadWatermark(
+  private async reconcileStaleUnreadTeamsThreads(
     ctx: InboxChannelProviderContext,
-    chatId: string,
-    watermarkIso: string,
-    watermarkMs: number,
+    accessToken: string,
+    seenChatIds: ReadonlySet<string>,
+    selfUserId: string | null,
   ): Promise<void> {
     try {
       const rv = RunView.FromMetadataProvider(ctx.Provider);
@@ -8942,17 +9166,168 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       const lookupUser = isOrgShared
         ? await WellKnownUserSource.Instance.GetSystemUserOr(ctx.Provider, ctx.Principal.ContextUser)
         : ctx.Principal.ContextUser;
-      const threadProviderId = `teams-${chatId}`;
-      const thrRes = await rv.RunView<MJInboxThreadEntity>(
+
+      const unreadRes = await rv.RunView<MJInboxThreadEntity>(
         {
           EntityName: 'MJ: Inbox Threads',
-          ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ProviderThreadID = '${EscapeSQLString(threadProviderId)}'`,
-          MaxRows: 1,
+          ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND (UnreadCount > 0 OR IsRead = 0)`,
+          OrderBy: 'LastMessageAt DESC',
+          MaxRows: TEAMS_STALE_UNREAD_RECONCILE_LIMIT,
+          BypassCache: true,
           ResultType: 'entity_object',
         },
         lookupUser,
       );
-      const thread = thrRes.Success ? thrRes.Results[0] : undefined;
+      if (!unreadRes.Success || unreadRes.Results.length === 0) {
+        return;
+      }
+
+      const remoteCandidates: Array<{ Thread: MJInboxThreadEntity; ChatId: string }> = [];
+      const localOnlyCandidates: Array<{ Thread: MJInboxThreadEntity; ChatId: string }> = [];
+      for (const thread of unreadRes.Results) {
+        if (HasPendingLocalReadStatePush(thread.ID)) continue;
+        const rawProviderThreadId = (thread.ProviderThreadID ?? '').trim();
+        if (!rawProviderThreadId.startsWith('teams-')) continue;
+        const chatId = rawProviderThreadId.slice('teams-'.length).trim();
+        if (!chatId) continue;
+        if (seenChatIds.has(chatId.toLowerCase())) {
+          localOnlyCandidates.push({ Thread: thread, ChatId: chatId });
+        } else {
+          remoteCandidates.push({ Thread: thread, ChatId: chatId });
+        }
+      }
+
+      for (const entry of localOnlyCandidates) {
+        await this.reconcileTeamsChatReadWatermark(ctx, entry.ChatId, null, null, {
+          PreloadedThread: entry.Thread,
+          SelfUserId: selfUserId,
+        });
+      }
+
+      if (remoteCandidates.length === 0) {
+        return;
+      }
+
+      let cursorIndex = 0;
+      let stopRemoteFetches = false;
+      const workerCount = Math.min(TEAMS_STALE_UNREAD_RECONCILE_CONCURRENCY, remoteCandidates.length);
+      const workers: Array<Promise<void>> = [];
+
+      for (let w = 0; w < workerCount; w++) {
+        workers.push(
+          (async () => {
+            while (!stopRemoteFetches) {
+              const idx = cursorIndex++;
+              const item = remoteCandidates[idx];
+              if (!item) return;
+
+              const fetched = await this.fetchSingleTeamsChatFailSoft(accessToken, item.ChatId);
+              if (fetched.Kind === 'rate_limited') {
+                stopRemoteFetches = true;
+                return;
+              }
+              if (fetched.Kind !== 'ok') {
+                continue;
+              }
+              const chat = fetched.Chat;
+              const watermarkIso = chat.viewpoint?.lastMessageReadDateTime?.trim() || null;
+              const watermarkMs = watermarkIso ? Date.parse(watermarkIso) : Number.NaN;
+              const previewInfo = this.extractTeamsChatPreviewInfo(chat, selfUserId);
+              await this.reconcileTeamsChatReadWatermark(
+                ctx,
+                item.ChatId,
+                watermarkIso,
+                Number.isFinite(watermarkMs) ? watermarkMs : null,
+                {
+                  PreloadedThread: item.Thread,
+                  PreviewInfo: previewInfo,
+                  SelfUserId: selfUserId,
+                },
+              );
+            }
+          })(),
+        );
+      }
+      await Promise.all(workers);
+    } catch (err) {
+      LogError(
+        `Teams stale-unread reconciliation warning for account '${ctx.Account.ID}' (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  private async fetchSingleTeamsChatFailSoft(
+    accessToken: string,
+    chatId: string,
+  ): Promise<{ Kind: 'ok'; Chat: GraphTeamsChat } | { Kind: 'skip' } | { Kind: 'rate_limited' }> {
+    try {
+      const url = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}?$expand=lastMessagePreview`;
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+        },
+      });
+      if (res.status === 429) {
+        LogError(`Teams stale-unread reconciliation hit Graph 429 throttling on chat '${chatId}'; stopping pass cleanly.`);
+        return { Kind: 'rate_limited' };
+      }
+      if (res.status === 404 || res.status === 403 || res.status === 410) {
+        return { Kind: 'skip' };
+      }
+      if (!res.ok) {
+        LogError(`Teams stale-unread reconciliation skipped chat '${chatId}' (HTTP ${res.status}).`);
+        return { Kind: 'skip' };
+      }
+      const chat = (await res.json()) as GraphTeamsChat;
+      return { Kind: 'ok', Chat: chat };
+    } catch (err) {
+      LogError(
+        `Teams stale-unread reconciliation failed soft on chat '${chatId}': ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return { Kind: 'skip' };
+    }
+  }
+
+  /**
+   * Reconcile existing ingested messages in a Teams chat against the chat's
+   * `viewpoint.lastMessageReadDateTime` watermark (and verified outbound latest-message evidence)
+   * without re-triaging or reopening archived threads.
+   */
+  private async reconcileTeamsChatReadWatermark(
+    ctx: InboxChannelProviderContext,
+    chatId: string,
+    watermarkIso: string | null,
+    _watermarkMs: number | null,
+    options?: {
+      PreloadedThread?: MJInboxThreadEntity;
+      LatestMessageDirection?: MJInboxMessageEntity['Direction'] | null;
+      LatestMessageTimestampMs?: number | null;
+      PreviewInfo?: { TimestampMs: number; IsVerifiedOutbound: boolean; SenderUserId: string | null } | null;
+      SelfUserId?: string | null;
+    },
+  ): Promise<void> {
+    try {
+      const rv = RunView.FromMetadataProvider(ctx.Provider);
+      const isOrgShared = ctx.Account.AccountScope === 'Org Shared';
+      const lookupUser = isOrgShared
+        ? await WellKnownUserSource.Instance.GetSystemUserOr(ctx.Provider, ctx.Principal.ContextUser)
+        : ctx.Principal.ContextUser;
+      let thread = options?.PreloadedThread;
+      if (!thread) {
+        const threadProviderId = `teams-${chatId}`;
+        const thrRes = await rv.RunView<MJInboxThreadEntity>(
+          {
+            EntityName: 'MJ: Inbox Threads',
+            ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ProviderThreadID = '${EscapeSQLString(threadProviderId)}'`,
+            MaxRows: 1,
+            ResultType: 'entity_object',
+          },
+          lookupUser,
+        );
+        thread = thrRes.Success ? thrRes.Results[0] : undefined;
+      }
       if (!thread || HasPendingLocalReadStatePush(thread.ID)) {
         return;
       }
@@ -8978,7 +9353,22 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           maxPrevWatermarkMs = prevMs;
         }
       }
-      const watermarkMovedBackward = maxPrevWatermarkMs !== null && watermarkMs < maxPrevWatermarkMs;
+
+      const latest = this.resolveLatestDirectionAndTimestamp(msgsRes.Results, options);
+      const effective = ResolveEffectiveTeamsChatReadWatermark({
+        ViewpointLastMessageReadDateTime: watermarkIso,
+        LatestMessageDirection: latest.Direction,
+        LatestMessageTimestampMs: latest.TimestampMs,
+        PreviousWatermarkMs: maxPrevWatermarkMs,
+      });
+      if (effective.WatermarkMs === null || !effective.WatermarkIso) {
+        return;
+      }
+      const effectiveWatermarkMs = effective.WatermarkMs;
+      const effectiveWatermarkIso = effective.WatermarkIso;
+      const watermarkMovedBackward = effective.MovedBackward;
+      const hasRawViewpoint = Boolean(watermarkIso && Number.isFinite(Date.parse(watermarkIso)));
+      let anyMessageReadStateChanged = false;
 
       for (const msg of msgsRes.Results) {
         if (msg.IsDraft || msg.OutboxState === 'Cancelled' || msg.OutboxState === 'Failed') continue;
@@ -8987,23 +9377,25 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         const msgMs = msgTime ? new Date(msgTime).getTime() : Number.NaN;
         if (!Number.isFinite(msgMs)) continue;
 
-        const isReadByWatermark = msgMs <= watermarkMs;
+        const isReadByWatermark = msgMs <= effectiveWatermarkMs;
         const prevMsgWatermarkMs = extractTeamsReadWatermarkMsFromMetadata(msg.MetadataJSON);
-        const watermarkMovedForward = prevMsgWatermarkMs === null || watermarkMs > prevMsgWatermarkMs;
+        const watermarkMovedForward = prevMsgWatermarkMs === null || effectiveWatermarkMs > prevMsgWatermarkMs;
         const shouldMarkRead = !msg.IsRead && isReadByWatermark && watermarkMovedForward;
         const shouldMarkUnread = msg.IsRead && !isReadByWatermark && watermarkMovedBackward;
-        const watermarkChanged = prevMsgWatermarkMs !== watermarkMs;
+        const watermarkChanged = prevMsgWatermarkMs !== effectiveWatermarkMs;
         if (!shouldMarkRead && !shouldMarkUnread && !watermarkChanged) {
           continue;
         }
         if (shouldMarkRead) {
           msg.IsRead = true;
+          anyMessageReadStateChanged = true;
         } else if (shouldMarkUnread) {
           msg.IsRead = false;
+          anyMessageReadStateChanged = true;
         }
         if (watermarkChanged) {
           msg.MetadataJSON = MergeInboxMetadataJson(msg.MetadataJSON, {
-            teamsReadWatermark: watermarkIso,
+            teamsReadWatermark: effectiveWatermarkIso,
           });
         }
         const saved = await RunInInboxServerWriteScope(
@@ -9018,7 +9410,11 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         }
       }
 
-      await recalculateThreadReadStateFromMessages(ctx, rv, lookupUser, thread.ID, thread);
+      const rawViewpointAdvanced =
+        hasRawViewpoint && (maxPrevWatermarkMs === null || effectiveWatermarkMs > maxPrevWatermarkMs);
+      if (anyMessageReadStateChanged || rawViewpointAdvanced) {
+        await recalculateThreadReadStateFromMessages(ctx, rv, lookupUser, thread.ID, thread);
+      }
     } catch (err) {
       LogError(
         `Teams read-watermark reconciliation warning for chat '${chatId}' (non-fatal): ${err instanceof Error ? err.message : String(err)}`,

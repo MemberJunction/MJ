@@ -15,6 +15,7 @@ import {
   OutlookGraphInboxProvider,
   PersistNormalizedSyncItems,
   ReconcileExistingMessagesReadState,
+  ResolveEffectiveTeamsChatReadWatermark,
   ResolveTeamsChatMessageIsRead,
   TeamsDelegatedChatInboxProvider,
   type InboxChannelProviderContext,
@@ -70,7 +71,18 @@ function matchesSimpleClause(row: MockRow, clause: string): boolean {
     if (typeof val === 'boolean') return (val ? 1 : 0) === expected;
     return Number(val ?? 0) === expected;
   }
-  const inMatch = /^(\w+)\s+IN\s*\((.+)\)$/i.exec(trimmed);
+  const stripped = trimmed.startsWith('(') && trimmed.endsWith(')')
+    ? trimmed.slice(1, -1).trim()
+    : trimmed;
+  if (/\s+OR\s+/i.test(stripped)) {
+    return stripped.split(/\s+OR\s+/i).some((part) => matchesSimpleClause(row, part));
+  }
+  const gtMatch = /^(\w+)\s*>\s*(\d+)$/i.exec(stripped);
+  if (gtMatch) {
+    const val = Number(row[gtMatch[1]!] ?? 0);
+    return val > Number(gtMatch[2]!);
+  }
+  const inMatch = /^(\w+)\s+IN\s*\((.+)\)$/i.exec(stripped);
   if (inMatch) {
     const field = inMatch[1]!;
     const rawValues = inMatch[2]!.split(',').map((s) => s.trim().replace(/^'|'$/g, '').replace(/''/g, "'").toLowerCase());
@@ -311,7 +323,7 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
                 {
                   id: 'm3',
                   messageType: 'message',
-                  createdDateTime: '2026-12-28T10:12:00Z',
+                  createdDateTime: '2026-12-28T10:03:00Z',
                   from: { user: { id: 'u-claire-entra', displayName: 'Claire Dubois' } },
                   body: { contentType: 'text', content: 'Outbound reply from Claire' },
                 },
@@ -446,6 +458,477 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
       expect(tables['MJ: Inbox Threads']![0]!.UnreadCount).toBe(1);
       expect(tables['MJ: Inbox Threads']![0]!.IsRead).toBe(false);
       expect(tables['MJ: Inbox Threads']![0]!.Status).toBe('Archived');
+    });
+
+    it('ResolveEffectiveTeamsChatReadWatermark promotes outbound latest message when viewpoint is omitted or lags, while preserving explicit backward Mark-as-Unread', () => {
+      const outboundMs = Date.parse('2026-12-28T11:00:00Z');
+      // Omitted viewpoint + verified outbound latest -> promoted to outbound timestamp
+      expect(
+        ResolveEffectiveTeamsChatReadWatermark({
+          ViewpointLastMessageReadDateTime: null,
+          LatestMessageDirection: 'Outbound',
+          LatestMessageTimestampMs: outboundMs,
+        }),
+      ).toEqual({
+        WatermarkIso: '2026-12-28T11:00:00.000Z',
+        WatermarkMs: outboundMs,
+        MovedBackward: false,
+      });
+
+      // Lagging viewpoint + verified outbound latest -> promoted to outbound timestamp
+      expect(
+        ResolveEffectiveTeamsChatReadWatermark({
+          ViewpointLastMessageReadDateTime: '2026-12-28T10:05:00Z',
+          LatestMessageDirection: 'Outbound',
+          LatestMessageTimestampMs: outboundMs,
+        }),
+      ).toEqual({
+        WatermarkIso: '2026-12-28T11:00:00.000Z',
+        WatermarkMs: outboundMs,
+        MovedBackward: false,
+      });
+
+      // Explicit backward watermark move (user clicked Mark as Unread in Teams) is NOT overridden
+      expect(
+        ResolveEffectiveTeamsChatReadWatermark({
+          ViewpointLastMessageReadDateTime: '2026-12-28T10:00:00Z',
+          LatestMessageDirection: 'Outbound',
+          LatestMessageTimestampMs: outboundMs,
+          PreviousWatermarkMs: Date.parse('2026-12-28T11:05:00Z'),
+        }),
+      ).toEqual({
+        WatermarkIso: '2026-12-28T10:00:00Z',
+        WatermarkMs: Date.parse('2026-12-28T10:00:00Z'),
+        MovedBackward: true,
+      });
+
+      // Inbound latest message after viewpoint stays strictly at viewpoint
+      expect(
+        ResolveEffectiveTeamsChatReadWatermark({
+          ViewpointLastMessageReadDateTime: '2026-12-28T10:05:00Z',
+          LatestMessageDirection: 'Inbound',
+          LatestMessageTimestampMs: outboundMs,
+        }),
+      ).toEqual({
+        WatermarkIso: '2026-12-28T10:05:00Z',
+        WatermarkMs: Date.parse('2026-12-28T10:05:00Z'),
+        MovedBackward: false,
+      });
+    });
+
+    it('reconciles locally-unread Teams chat ranked #26+ (absent from top-25 page) to read via viewpoint.lastMessageReadDateTime', async () => {
+      const oldThreadId = '72000000-0000-4000-8000-000000000026';
+      const tables: Record<string, MockRow[]> = {
+        'MJ: Inbox Threads': [
+          {
+            ID: oldThreadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderThreadID: 'teams-19:icf-ranked-26@thread.v2',
+            Subject: 'ICF Vintage Cellar Audit',
+            Status: 'Open',
+            IsArchived: false,
+            IsRead: false,
+            UnreadCount: 25,
+            MessageCount: 2,
+            LastMessageAt: new Date('2026-12-20T09:00:00Z'),
+          },
+        ],
+        'MJ: Inbox Messages': [
+          {
+            ID: '82000000-0000-4000-8000-000000000026',
+            ThreadID: oldThreadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderMessageID: 'teams-19:icf-ranked-26@thread.v2-m1',
+            Direction: 'Inbound',
+            IsDraft: false,
+            OutboxState: 'None',
+            IsRead: false,
+            ReceivedAt: new Date('2026-12-20T08:50:00Z'),
+            MetadataJSON: JSON.stringify({ teamsChatId: '19:icf-ranked-26@thread.v2' }),
+          },
+          {
+            ID: '82000000-0000-4000-8000-000000000027',
+            ThreadID: oldThreadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderMessageID: 'teams-19:icf-ranked-26@thread.v2-m2',
+            Direction: 'Inbound',
+            IsDraft: false,
+            OutboxState: 'None',
+            IsRead: false,
+            ReceivedAt: new Date('2026-12-20T09:00:00Z'),
+            MetadataJSON: JSON.stringify({ teamsChatId: '19:icf-ranked-26@thread.v2' }),
+          },
+        ],
+      };
+
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        AccessToken: 'fake-teams-token',
+        ConnectedAccountID: UCA_M365_ID,
+        ExternalEmail: 'claire@cheese-federation.org',
+      } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
+
+      const requestedUrls: string[] = [];
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.includes('/me?$select=')) {
+          return new Response(
+            JSON.stringify({ id: 'u-claire-entra', displayName: 'Claire Dubois', mail: 'claire@cheese-federation.org' }),
+            { status: 200 },
+          );
+        }
+        // Top-25 page contains only newer chats, NOT 19:icf-ranked-26@thread.v2
+        if (url.includes('/me/chats?$top=')) {
+          return new Response(
+            JSON.stringify({
+              value: [
+                {
+                  id: '19:icf-recent-1@thread.v2',
+                  chatType: 'oneOnOne',
+                  lastUpdatedDateTime: '2026-12-28T08:00:00Z',
+                  viewpoint: { lastMessageReadDateTime: '2026-12-28T08:05:00Z' },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        // Bounded stale-unread probe for chat ranked #26+
+        if (url.includes('/me/chats/19%3Aicf-ranked-26%40thread.v2')) {
+          return new Response(
+            JSON.stringify({
+              id: '19:icf-ranked-26@thread.v2',
+              chatType: 'group',
+              lastUpdatedDateTime: '2026-12-20T09:00:00Z',
+              viewpoint: { lastMessageReadDateTime: '2026-12-20T09:05:00Z' },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ value: [] }), { status: 200 });
+      }) as typeof fetch;
+
+      const provider = createInMemoryProvider(tables);
+      const driver = new TeamsDelegatedChatInboxProvider();
+      const res = await driver.SyncAccount(
+        makeCtx(provider, 'TeamsDelegatedChat', {
+          SyncCursorJSON: JSON.stringify({ syncedAt: '2026-12-28T10:00:00Z' }),
+        }),
+        false,
+      );
+
+      expect(res.ErrorMessage).toBeUndefined();
+      expect(requestedUrls.some((u) => u.includes('/me/chats/19%3Aicf-ranked-26%40thread.v2'))).toBe(true);
+      expect(tables['MJ: Inbox Messages']!.every((m) => m.IsRead === true)).toBe(true);
+      const thread = tables['MJ: Inbox Threads']![0]!;
+      expect(thread.UnreadCount).toBe(0);
+      expect(thread.IsRead).toBe(true);
+    });
+
+    it('marks Teams chat read when Graph omits viewpoint and latest message is verified Outbound ("You:")', async () => {
+      const tables: Record<string, MockRow[]> = {};
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        AccessToken: 'fake-teams-token',
+        ConnectedAccountID: UCA_M365_ID,
+        ExternalEmail: 'claire@cheese-federation.org',
+      } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/me?$select=')) {
+          return new Response(
+            JSON.stringify({ id: 'u-claire-entra', displayName: 'Claire Dubois', mail: 'claire@cheese-federation.org' }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/me/chats?$top=')) {
+          return new Response(
+            JSON.stringify({
+              value: [
+                {
+                  id: '19:icf-outbound-no-viewpoint@thread.v2',
+                  chatType: 'oneOnOne',
+                  lastUpdatedDateTime: '2026-12-28T11:15:00Z',
+                  // viewpoint deliberately omitted by Graph
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/members')) {
+          return new Response(
+            JSON.stringify({
+              value: [
+                { userId: 'u-claire-entra', displayName: 'Claire Dubois', email: 'claire@cheese-federation.org' },
+                { userId: 'u-henrik-entra', displayName: 'Henrik Lindqvist', email: 'henrik@nordic-dairy.org' },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/messages')) {
+          return new Response(
+            JSON.stringify({
+              value: [
+                {
+                  id: 'm1',
+                  messageType: 'message',
+                  createdDateTime: '2026-12-28T11:10:00Z',
+                  from: { user: { id: 'u-henrik-entra', displayName: 'Henrik Lindqvist' } },
+                  body: { contentType: 'text', content: 'Are the Gouda scores finalized?' },
+                },
+                {
+                  id: 'm2',
+                  messageType: 'message',
+                  createdDateTime: '2026-12-28T11:15:00Z',
+                  from: { user: { id: 'u-claire-entra', displayName: 'Claire Dubois' } },
+                  body: { contentType: 'text', content: 'Yes, published to the ICF portal!' },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ value: [] }), { status: 200 });
+      }) as typeof fetch;
+
+      const provider = createInMemoryProvider(tables);
+      const driver = new TeamsDelegatedChatInboxProvider();
+      await driver.SyncAccount(makeCtx(provider, 'TeamsDelegatedChat'), true);
+
+      const msgs = tables['MJ: Inbox Messages']!;
+      expect(msgs).toHaveLength(2);
+      expect(msgs.every((m) => m.IsRead === true)).toBe(true);
+      const thread = tables['MJ: Inbox Threads']![0]!;
+      expect(thread.UnreadCount).toBe(0);
+      expect(thread.IsRead).toBe(true);
+    });
+
+    it('keeps Teams chat ranked #26+ unread when latest message is Inbound strictly after lastMessageReadDateTime', async () => {
+      const unreadThreadId = '72000000-0000-4000-8000-000000000028';
+      const tables: Record<string, MockRow[]> = {
+        'MJ: Inbox Threads': [
+          {
+            ID: unreadThreadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderThreadID: 'teams-19:icf-still-unread@thread.v2',
+            Subject: 'ICF Cold Chain Logistics',
+            Status: 'Open',
+            IsArchived: false,
+            IsRead: false,
+            UnreadCount: 1,
+            MessageCount: 2,
+            LastMessageAt: new Date('2026-12-21T15:00:00Z'),
+          },
+        ],
+        'MJ: Inbox Messages': [
+          {
+            ID: '82000000-0000-4000-8000-000000000028',
+            ThreadID: unreadThreadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderMessageID: 'teams-19:icf-still-unread@thread.v2-m1',
+            Direction: 'Outbound',
+            IsDraft: false,
+            OutboxState: 'None',
+            IsRead: true,
+            SentAt: new Date('2026-12-21T14:00:00Z'),
+            ReceivedAt: new Date('2026-12-21T14:00:00Z'),
+          },
+          {
+            ID: '82000000-0000-4000-8000-000000000029',
+            ThreadID: unreadThreadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderMessageID: 'teams-19:icf-still-unread@thread.v2-m2',
+            Direction: 'Inbound',
+            IsDraft: false,
+            OutboxState: 'None',
+            IsRead: false,
+            ReceivedAt: new Date('2026-12-21T15:00:00Z'),
+          },
+        ],
+      };
+
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        AccessToken: 'fake-teams-token',
+        ConnectedAccountID: UCA_M365_ID,
+        ExternalEmail: 'claire@cheese-federation.org',
+      } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/me?$select=')) {
+          return new Response(
+            JSON.stringify({ id: 'u-claire-entra', displayName: 'Claire Dubois', mail: 'claire@cheese-federation.org' }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/me/chats?$top=')) {
+          return new Response(JSON.stringify({ value: [] }), { status: 200 });
+        }
+        if (url.includes('/me/chats/19%3Aicf-still-unread%40thread.v2')) {
+          return new Response(
+            JSON.stringify({
+              id: '19:icf-still-unread@thread.v2',
+              chatType: 'oneOnOne',
+              lastUpdatedDateTime: '2026-12-21T15:00:00Z',
+              viewpoint: { lastMessageReadDateTime: '2026-12-21T14:30:00Z' },
+              lastMessagePreview: {
+                id: 'm2',
+                createdDateTime: '2026-12-21T15:00:00Z',
+                from: { user: { id: 'u-marco-entra', displayName: 'Marco Bellini' } },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ value: [] }), { status: 200 });
+      }) as typeof fetch;
+
+      const provider = createInMemoryProvider(tables);
+      const driver = new TeamsDelegatedChatInboxProvider();
+      await driver.SyncAccount(
+        makeCtx(provider, 'TeamsDelegatedChat', {
+          SyncCursorJSON: JSON.stringify({ syncedAt: '2026-12-28T10:00:00Z' }),
+        }),
+        false,
+      );
+
+      const m2 = tables['MJ: Inbox Messages']!.find((m) => m.ID === '82000000-0000-4000-8000-000000000029')!;
+      expect(m2.IsRead).toBe(false);
+      const thread = tables['MJ: Inbox Threads']![0]!;
+      expect(thread.UnreadCount).toBe(1);
+      expect(thread.IsRead).toBe(false);
+    });
+
+    it('fails soft on 404/403 deleted or forbidden Teams chats during stale-unread reconciliation without aborting sync', async () => {
+      const deletedThreadId = '72000000-0000-4000-8000-000000000031';
+      const forbiddenThreadId = '72000000-0000-4000-8000-000000000032';
+      const healthyThreadId = '72000000-0000-4000-8000-000000000033';
+      const tables: Record<string, MockRow[]> = {
+        'MJ: Inbox Threads': [
+          {
+            ID: deletedThreadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderThreadID: 'teams-19:icf-deleted@thread.v2',
+            Subject: 'Deleted Chat',
+            Status: 'Open',
+            IsRead: false,
+            UnreadCount: 3,
+            LastMessageAt: new Date('2026-12-18T10:00:00Z'),
+          },
+          {
+            ID: forbiddenThreadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderThreadID: 'teams-19:icf-forbidden@thread.v2',
+            Subject: 'Left Chat',
+            Status: 'Open',
+            IsRead: false,
+            UnreadCount: 2,
+            LastMessageAt: new Date('2026-12-18T09:00:00Z'),
+          },
+          {
+            ID: healthyThreadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderThreadID: 'teams-19:icf-healthy-26@thread.v2',
+            Subject: 'ICF Jury Panel',
+            Status: 'Open',
+            IsRead: false,
+            UnreadCount: 4,
+            LastMessageAt: new Date('2026-12-18T08:00:00Z'),
+          },
+        ],
+        'MJ: Inbox Messages': [
+          {
+            ID: '82000000-0000-4000-8000-000000000033',
+            ThreadID: healthyThreadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderMessageID: 'teams-19:icf-healthy-26@thread.v2-m1',
+            Direction: 'Inbound',
+            IsDraft: false,
+            OutboxState: 'None',
+            IsRead: false,
+            ReceivedAt: new Date('2026-12-18T08:00:00Z'),
+          },
+        ],
+      };
+
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        AccessToken: 'fake-teams-token',
+        ConnectedAccountID: UCA_M365_ID,
+        ExternalEmail: 'claire@cheese-federation.org',
+      } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/me?$select=')) {
+          return new Response(
+            JSON.stringify({ id: 'u-claire-entra', displayName: 'Claire Dubois', mail: 'claire@cheese-federation.org' }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/me/chats?$top=')) {
+          return new Response(JSON.stringify({ value: [] }), { status: 200 });
+        }
+        if (url.includes('icf-deleted')) {
+          return new Response(JSON.stringify({ error: { code: 'NotFound' } }), { status: 404 });
+        }
+        if (url.includes('icf-forbidden')) {
+          return new Response(JSON.stringify({ error: { code: 'Forbidden' } }), { status: 403 });
+        }
+        if (url.includes('icf-healthy-26')) {
+          return new Response(
+            JSON.stringify({
+              id: '19:icf-healthy-26@thread.v2',
+              chatType: 'group',
+              lastUpdatedDateTime: '2026-12-18T08:00:00Z',
+              viewpoint: { lastMessageReadDateTime: '2026-12-18T08:30:00Z' },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ value: [] }), { status: 200 });
+      }) as typeof fetch;
+
+      const provider = createInMemoryProvider(tables);
+      const driver = new TeamsDelegatedChatInboxProvider();
+      const res = await driver.SyncAccount(
+        makeCtx(provider, 'TeamsDelegatedChat', {
+          SyncCursorJSON: JSON.stringify({ syncedAt: '2026-12-28T10:00:00Z' }),
+        }),
+        false,
+      );
+
+      expect(res.ErrorMessage).toBeUndefined();
+      expect(res.ErrorHealthStatus).toBeUndefined();
+      const healthyThread = tables['MJ: Inbox Threads']!.find((t) => t.ID === healthyThreadId)!;
+      expect(healthyThread.UnreadCount).toBe(0);
+      expect(healthyThread.IsRead).toBe(true);
+      // 404/403 chats left intact without crashing sync
+      expect(tables['MJ: Inbox Threads']!.find((t) => t.ID === deletedThreadId)!.UnreadCount).toBe(3);
+      expect(tables['MJ: Inbox Threads']!.find((t) => t.ID === forbiddenThreadId)!.UnreadCount).toBe(2);
     });
   });
 

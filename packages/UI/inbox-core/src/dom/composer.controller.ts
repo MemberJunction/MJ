@@ -77,6 +77,7 @@ import {
   ResolveVendorIconKind,
 } from './dom-helpers.js';
 import {
+  BuildInboxFormatToggleButton,
   CreateInboxRichEditor,
   type InboxRichEditorHandle,
 } from './inbox-rich-editor.js';
@@ -285,6 +286,7 @@ export class MJInboxComposerController {
   private pendingToInputValue = '';
   private pendingCcInputValue = '';
   private pendingForwardRawValue: string | null = null;
+  private emailToolbarOpen = false;
   private chatToolbarOpen = false;
   private restoreFocusAfterSendThreadId: string | null = null;
   private endResizeDrag?: () => void;
@@ -382,6 +384,7 @@ export class MJInboxComposerController {
       this.pendingCcInputValue = '';
       this.pendingForwardRawValue = null;
       this.resetAllRecipientAutocompleteState();
+      this.emailToolbarOpen = false;
       this.chatToolbarOpen = false;
       const syncOutcome = this.syncThread(
         nextThread,
@@ -871,6 +874,9 @@ export class MJInboxComposerController {
     const editorHost = CreateEl(doc, 'div', 'mj-inbox-composer-editor-slot');
     const ariaLabel = `Write your ${draft.Mode === 'forward' ? 'forward note' : 'reply'}`;
     const placeholder = `Write your ${draft.Mode === 'forward' ? 'forward note' : 'reply'}...`;
+    const supportsRichFormatting = caps.SupportsRichFormatting;
+    const showEmailToolbar = supportsRichFormatting && this.emailToolbarOpen;
+    card.dataset['toolbarOpen'] = String(showEmailToolbar);
 
     this.editorHandle = CreateInboxRichEditor({
       Document: doc,
@@ -880,12 +886,15 @@ export class MJInboxComposerController {
       Placeholder: placeholder,
       AriaLabel: ariaLabel,
       InitialPlainText: draft.BodyPlainText,
-      InitialHtml: draft.BodyHTML ?? null,
+      InitialHtml: supportsRichFormatting ? (draft.BodyHTML ?? null) : null,
       MinHeight: this.options.IsExpanded ? '12rem' : '4.5rem',
       MaxHeight: this.options.IsExpanded ? null : '14rem',
       Disabled: this.isActiveThreadSending(),
+      AllowRichFormatting: supportsRichFormatting,
+      InitialShowToolbar: showEmailToolbar,
       EnterToSubmit: false,
-      OnBodyChange: (nextPlain, nextHtml) => this.handleEditorBodyChange(nextPlain, nextHtml),
+      OnBodyChange: (nextPlain, nextHtml) =>
+        this.handleEditorBodyChange(nextPlain, supportsRichFormatting ? nextHtml : null),
       OnSendShortcut: () => {
         void this.handleSend();
       },
@@ -903,7 +912,7 @@ export class MJInboxComposerController {
       card.appendChild(notice);
     }
 
-    card.appendChild(this.buildFooter(doc, validation, caps));
+    card.appendChild(this.buildFooter(doc, validation, caps, card));
     if (caps.SupportsOutboundAttachments) {
       card.appendChild(BuildComposerDropOverlay(doc, 'Drop files to attach'));
       WireComposerDropZone(card, this.listeners, {
@@ -1016,7 +1025,8 @@ export class MJInboxComposerController {
     validation: ReturnType<typeof ValidateComposerDraft>,
   ): void {
     const isExpanded = Boolean(this.options.IsExpanded);
-    const showToolbar = isExpanded || this.chatToolbarOpen;
+    const supportsRichFormatting = caps.SupportsRichFormatting;
+    const showToolbar = supportsRichFormatting && this.chatToolbarOpen;
     card.dataset['channelMode'] = 'chat';
     card.dataset['chatCompact'] = isExpanded ? 'false' : 'true';
     card.dataset['toolbarOpen'] = String(showToolbar);
@@ -1049,15 +1059,17 @@ export class MJInboxComposerController {
       Placeholder: placeholder,
       AriaLabel: ariaLabel,
       InitialPlainText: draft.BodyPlainText,
-      InitialHtml: draft.BodyHTML ?? null,
+      InitialHtml: supportsRichFormatting ? (draft.BodyHTML ?? null) : null,
       MinHeight: isExpanded ? '12rem' : '1.45rem',
       MaxHeight: isExpanded ? null : '10rem',
       // Keep the chat editor enabled during in-flight sends so focus never drops to <body>
       // and single-key workspace shortcuts (`s` snooze, `e` archive) can never fire mid-typing.
       Disabled: false,
+      AllowRichFormatting: supportsRichFormatting,
       InitialShowToolbar: showToolbar,
       EnterToSubmit: true,
-      OnBodyChange: (nextPlain, nextHtml) => this.handleEditorBodyChange(nextPlain, nextHtml),
+      OnBodyChange: (nextPlain, nextHtml) =>
+        this.handleEditorBodyChange(nextPlain, supportsRichFormatting ? nextHtml : null),
       OnSendShortcut: () => {
         void this.handleSend();
       },
@@ -1135,28 +1147,19 @@ export class MJInboxComposerController {
       actions.appendChild(attachCtrl.Wrapper);
     }
 
-    if (!isExpanded) {
-      const formatBtn = CreateBtn(
-        doc,
-        'mj-inbox-icon-btn mj-inbox-chat-format-btn',
-        '',
-        'inbox-chat-format-toggle',
-      );
-      formatBtn.title = this.chatToolbarOpen ? 'Hide formatting toolbar' : 'Show formatting toolbar';
-      formatBtn.setAttribute('aria-label', formatBtn.title);
-      formatBtn.setAttribute('aria-pressed', String(this.chatToolbarOpen));
-      const fmtIcon = CreateEl(doc, 'i', 'fa-solid fa-font');
-      fmtIcon.setAttribute('aria-hidden', 'true');
-      formatBtn.appendChild(fmtIcon);
-      this.listeners.Add(formatBtn, 'click', () => {
-        this.chatToolbarOpen = !this.chatToolbarOpen;
-        const open = Boolean(this.options.IsExpanded) || this.chatToolbarOpen;
-        card.dataset['toolbarOpen'] = String(open);
-        this.editorHandle?.SetToolbarVisible(open);
-        formatBtn.setAttribute('aria-pressed', String(this.chatToolbarOpen));
-        formatBtn.title = this.chatToolbarOpen ? 'Hide formatting toolbar' : 'Show formatting toolbar';
-        formatBtn.setAttribute('aria-label', formatBtn.title);
-        this.editorHandle?.Focus();
+    if (caps.SupportsRichFormatting) {
+      const formatBtn = BuildInboxFormatToggleButton(doc, this.listeners, {
+        TestId: 'inbox-chat-format-toggle',
+        IsOpen: this.chatToolbarOpen,
+        ToolbarId: this.editorHandle?.ToolbarId,
+        Disabled: false,
+        Compact: true,
+        OnToggle: (nextOpen) => {
+          this.chatToolbarOpen = nextOpen;
+          card.dataset['toolbarOpen'] = String(nextOpen);
+          this.editorHandle?.SetToolbarVisible(nextOpen);
+          this.editorHandle?.Focus();
+        },
       });
       actions.appendChild(formatBtn);
     }
@@ -3042,6 +3045,7 @@ export class MJInboxComposerController {
     doc: Document,
     validation: ReturnType<typeof ValidateComposerDraft>,
     caps: ResolvedInboxChannelCapabilities,
+    card: HTMLElement,
   ): HTMLElement {
     const footer = CreateEl(doc, 'div', 'mj-inbox-composer-footer');
     const leftGroup = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
@@ -3097,6 +3101,22 @@ export class MJInboxComposerController {
         },
       });
       leftGroup.appendChild(attachCtrl.Wrapper);
+    }
+
+    if (caps.SupportsRichFormatting) {
+      const formatBtn = BuildInboxFormatToggleButton(doc, this.listeners, {
+        TestId: 'inbox-composer-format-toggle',
+        IsOpen: this.emailToolbarOpen,
+        ToolbarId: this.editorHandle?.ToolbarId,
+        Disabled: sending,
+        OnToggle: (nextOpen) => {
+          this.emailToolbarOpen = nextOpen;
+          card.dataset['toolbarOpen'] = String(nextOpen);
+          this.editorHandle?.SetToolbarVisible(nextOpen);
+          this.editorHandle?.Focus();
+        },
+      });
+      leftGroup.appendChild(formatBtn);
     }
 
     const hint = CreateEl(doc, 'span', 'mj-inbox-verified-hint');
