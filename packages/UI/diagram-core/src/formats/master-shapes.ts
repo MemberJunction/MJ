@@ -1,0 +1,262 @@
+/**
+ * Drawing package master inheritance, shape-cell parsing, 2D affine transforms,
+ * connection point mapping, and stencil classification for `.vsdx` packages (§3.2).
+ */
+import type { DiagramPoint, DiagramPort, DiagramShapeKind, DiagramSide } from '../types.js';
+import { FailFormat, RoundFormatPx, SanitizeImportedColor } from './contract.js';
+import { DRAWING_XML_NAMESPACE } from './opc-parts.js';
+import { CollectXmlText, FindXmlChild, FindXmlChildren, GetXmlAttribute, type StrictXmlElement } from './xml-reader.js';
+
+export const DRAWING_PX_PER_INCH = 96; // §3.2 standard 96 CSS pixels per drawing inch
+
+export interface DrawingConnectionPoint { Ix: string; Name?: string; X: number; Y: number; DirX?: number; DirY?: number; }
+export interface DrawingGeometryRow { Type: string; X: number; Y: number; Relative: boolean; }
+export interface DrawingAffineTransform { A: number; B: number; C: number; D: number; E: number; F: number; }
+
+export interface ParsedDrawingShape {
+    ID: string;
+    Name: string;
+    NameU: string;
+    Type: 'Shape' | 'Group' | 'Foreign' | 'Guide';
+    MasterID?: string;
+    MasterShapeID?: string;
+    Cells: Map<string, string>;
+    ConnectionPoints: DrawingConnectionPoint[];
+    GeometryRows: DrawingGeometryRow[];
+    HasApproximatedGeometry: boolean;
+    HasUnsupportedEffect: boolean;
+    Text: string;
+    Children: ParsedDrawingShape[];
+}
+
+export interface DrawingMasterDefinition {
+    ID: string;
+    Name: string;
+    NameU: string;
+    BaseMasterID?: string;
+    RootShapes: ParsedDrawingShape[];
+    ShapesByID: Map<string, ParsedDrawingShape>;
+}
+
+export const IDENTITY_DRAWING_TRANSFORM: Readonly<DrawingAffineTransform> = Object.freeze({ A: 1, B: 0, C: 0, D: 1, E: 0, F: 0 });
+
+const APPROX_GEOM_TYPES: ReadonlySet<string> = new Set(['NURBSTo', 'SplineStart', 'SplineKnot', 'EllipticalArcTo', 'ArcTo']);
+
+export function ParseDrawingShapeElement(element: StrictXmlElement, maxPathCommands: number, depth = 0, maxDepth = 64): ParsedDrawingShape {
+    if (depth > maxDepth) FailFormat('VSDX_SHAPE_DEPTH_EXCEEDED', `Nested shape depth exceeded ${maxDepth}.`, 'vsdx', element.Location);
+    const id = GetXmlAttribute(element, 'ID')?.trim() ?? '';
+    const name = GetXmlAttribute(element, 'Name')?.trim() ?? '';
+    const nameU = GetXmlAttribute(element, 'NameU')?.trim() ?? name;
+    const rawType = GetXmlAttribute(element, 'Type')?.trim() ?? 'Shape';
+    const type: ParsedDrawingShape['Type'] = rawType === 'Group' || rawType === 'Foreign' || rawType === 'Guide' ? rawType : 'Shape';
+    const cells = new Map<string, string>();
+    let hasUnsupportedEffect = false;
+    for (const c of FindXmlChildren(element, 'Cell', DRAWING_XML_NAMESPACE)) {
+        const n = GetXmlAttribute(c, 'N')?.trim(), v = GetXmlAttribute(c, 'V');
+        if (n && v !== undefined) {
+            cells.set(n, v);
+            if ((n === 'ShdwPattern' && Number(v) > 0) || (n === 'FillPattern' && Number(v) >= 25)) hasUnsupportedEffect = true;
+        }
+    }
+    const connectionPoints: DrawingConnectionPoint[] = [];
+    const geometryRows: DrawingGeometryRow[] = [];
+    let hasApproximatedGeometry = false;
+    for (const sec of FindXmlChildren(element, 'Section', DRAWING_XML_NAMESPACE)) {
+        const secName = GetXmlAttribute(sec, 'N')?.trim();
+        if (secName === 'Connection') {
+            for (const row of FindXmlChildren(sec, 'Row', DRAWING_XML_NAMESPACE)) {
+                const rc = readRowCells(row);
+                const x = parseFiniteNumber(rc.get('X')), y = parseFiniteNumber(rc.get('Y'));
+                if (x !== undefined && y !== undefined) {
+                    connectionPoints.push({
+                        Ix: GetXmlAttribute(row, 'IX')?.trim() ?? String(connectionPoints.length + 1),
+                        Name: GetXmlAttribute(row, 'N')?.trim() || undefined,
+                        X: x, Y: y, DirX: parseFiniteNumber(rc.get('DirX')), DirY: parseFiniteNumber(rc.get('DirY')),
+                    });
+                }
+            }
+        } else if (secName === 'Geometry') {
+            for (const row of FindXmlChildren(sec, 'Row', DRAWING_XML_NAMESPACE)) {
+                const rowType = GetXmlAttribute(row, 'T')?.trim() ?? '';
+                if (!rowType) continue;
+                if (geometryRows.length >= maxPathCommands) FailFormat('VSDX_PATH_LIMIT_EXCEEDED', `Shape geometry row count exceeded limit (${maxPathCommands}).`, 'vsdx', row.Location);
+                if (APPROX_GEOM_TYPES.has(rowType)) hasApproximatedGeometry = true;
+                const rc = readRowCells(row);
+                const x = parseFiniteNumber(rc.get('X')), y = parseFiniteNumber(rc.get('Y'));
+                if (x !== undefined && y !== undefined) geometryRows.push({ Type: rowType, X: x, Y: y, Relative: rowType.startsWith('Rel') });
+            }
+        }
+    }
+    const textEl = FindXmlChild(element, 'Text', DRAWING_XML_NAMESPACE);
+    const shapesEl = FindXmlChild(element, 'Shapes', DRAWING_XML_NAMESPACE);
+    const children = shapesEl ? FindXmlChildren(shapesEl, 'Shape', DRAWING_XML_NAMESPACE).map((c) => ParseDrawingShapeElement(c, maxPathCommands, depth + 1, maxDepth)) : [];
+    return {
+        ID: id, Name: name, NameU: nameU, Type: type,
+        MasterID: GetXmlAttribute(element, 'Master')?.trim() || undefined,
+        MasterShapeID: GetXmlAttribute(element, 'MasterShape')?.trim() || undefined,
+        Cells: cells, ConnectionPoints: connectionPoints, GeometryRows: geometryRows,
+        HasApproximatedGeometry: hasApproximatedGeometry, HasUnsupportedEffect: hasUnsupportedEffect,
+        Text: textEl ? CollectXmlText(textEl).replace(/\r\n?/g, '\n').trim() : '', Children: children,
+    };
+}
+
+function readRowCells(row: StrictXmlElement): Map<string, string> {
+    const map = new Map<string, string>();
+    for (const c of FindXmlChildren(row, 'Cell', DRAWING_XML_NAMESPACE)) {
+        const n = GetXmlAttribute(c, 'N')?.trim(), v = GetXmlAttribute(c, 'V');
+        if (n && v !== undefined) map.set(n, v);
+    }
+    return map;
+}
+
+export function IndexMasterShapes(rootShapes: readonly ParsedDrawingShape[]): Map<string, ParsedDrawingShape> {
+    const map = new Map<string, ParsedDrawingShape>();
+    const stack = [...rootShapes];
+    while (stack.length > 0) {
+        const s = stack.pop()!;
+        if (s.ID) map.set(s.ID, s);
+        for (const c of s.Children) stack.push(c);
+    }
+    return map;
+}
+
+export function ResolveShapeWithMaster(
+    shape: ParsedDrawingShape,
+    masters: ReadonlyMap<string, DrawingMasterDefinition>,
+    maxDepth: number,
+    inheritedMasterId?: string,
+): { Resolved: ParsedDrawingShape; MasterName: string } {
+    const effectiveMasterId = shape.MasterID ?? inheritedMasterId;
+    if (!effectiveMasterId) return { Resolved: shape, MasterName: shape.NameU || shape.Name };
+    const chain: ParsedDrawingShape[] = [];
+    const visited = new Set<string>();
+    let curMasterId: string | undefined = effectiveMasterId;
+    let curShapeId: string | undefined = shape.MasterShapeID;
+    let masterName = '';
+    while (curMasterId) {
+        if (visited.has(curMasterId)) FailFormat('VSDX_MASTER_CYCLE', `Cyclic master inheritance detected at Master='${curMasterId}'.`, 'vsdx');
+        if (visited.size >= maxDepth) FailFormat('VSDX_MASTER_DEPTH_EXCEEDED', `Master inheritance chain exceeded limit (${maxDepth}).`, 'vsdx');
+        visited.add(curMasterId);
+        const master = masters.get(curMasterId);
+        if (!master) break;
+        if (!masterName) masterName = master.NameU || master.Name;
+        const mShape = curShapeId ? master.ShapesByID.get(curShapeId) : master.RootShapes[0];
+        if (mShape) { chain.push(mShape); curMasterId = mShape.MasterID ?? master.BaseMasterID; curShapeId = mShape.MasterShapeID; }
+        else { curMasterId = master.BaseMasterID; curShapeId = undefined; }
+    }
+    if (chain.length === 0) return { Resolved: shape, MasterName: masterName || shape.NameU || shape.Name };
+    const mergedCells = new Map<string, string>();
+    const connByIx = new Map<string, DrawingConnectionPoint>();
+    let mergedGeom: DrawingGeometryRow[] = [], mergedText = '', hasApprox = false, hasEffect = false;
+    for (const layer of [...chain.reverse(), shape]) {
+        for (const [k, v] of layer.Cells.entries()) mergedCells.set(k, v);
+        for (const cp of layer.ConnectionPoints) connByIx.set(cp.Ix, cp);
+        if (layer.GeometryRows.length > 0) mergedGeom = layer.GeometryRows;
+        if (layer.Text) mergedText = layer.Text;
+        hasApprox ||= layer.HasApproximatedGeometry;
+        hasEffect ||= layer.HasUnsupportedEffect;
+    }
+    return {
+        Resolved: {
+            ...shape, MasterID: effectiveMasterId, Cells: mergedCells, ConnectionPoints: [...connByIx.values()],
+            GeometryRows: mergedGeom, HasApproximatedGeometry: hasApprox, HasUnsupportedEffect: hasEffect, Text: mergedText,
+        },
+        MasterName: masterName || shape.NameU || shape.Name,
+    };
+}
+
+export function ReadDrawingNumericCell(cells: ReadonlyMap<string, string>, name: string, fallback = 0): number {
+    return parseFiniteNumber(cells.get(name)) ?? fallback;
+}
+
+function parseFiniteNumber(raw: string | undefined): number | undefined {
+    const trimmed = raw?.trim();
+    if (!trimmed) return undefined;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : undefined;
+}
+
+export function ComposeShapeLocalTransform(parent: Readonly<DrawingAffineTransform>, cells: ReadonlyMap<string, string>): DrawingAffineTransform {
+    const w = Math.max(0.01, ReadDrawingNumericCell(cells, 'Width', 1));
+    const h = Math.max(0.01, ReadDrawingNumericCell(cells, 'Height', 0.5));
+    const pinX = ReadDrawingNumericCell(cells, 'PinX', w / 2), pinY = ReadDrawingNumericCell(cells, 'PinY', h / 2);
+    const locPinX = ReadDrawingNumericCell(cells, 'LocPinX', w / 2), locPinY = ReadDrawingNumericCell(cells, 'LocPinY', h / 2);
+    const angle = ReadDrawingNumericCell(cells, 'Angle', 0);
+    const flipX = ReadDrawingNumericCell(cells, 'FlipX', 0) !== 0 ? -1 : 1;
+    const flipY = ReadDrawingNumericCell(cells, 'FlipY', 0) !== 0 ? -1 : 1;
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const a = cos * flipX, b = sin * flipX, c = -sin * flipY, d = cos * flipY;
+    const e = pinX - (a * locPinX + c * locPinY), f = pinY - (b * locPinX + d * locPinY);
+    return {
+        A: parent.A * a + parent.C * b, B: parent.B * a + parent.D * b,
+        C: parent.A * c + parent.C * d, D: parent.B * c + parent.D * d,
+        E: parent.A * e + parent.C * f + parent.E, F: parent.B * e + parent.D * f + parent.F,
+    };
+}
+
+export function ApplyDrawingTransform(t: Readonly<DrawingAffineTransform>, x: number, y: number): DiagramPoint {
+    return { X: t.A * x + t.C * y + t.E, Y: t.B * x + t.D * y + t.F };
+}
+
+export function DrawingInchesToCanvasPoint(xInches: number, yInches: number, pageHeightInches: number): DiagramPoint {
+    return { X: RoundFormatPx(xInches * DRAWING_PX_PER_INCH), Y: RoundFormatPx((pageHeightInches - yInches) * DRAWING_PX_PER_INCH) };
+}
+
+export function ComputeShapeCanvasRect(t: Readonly<DrawingAffineTransform>, wIn: number, hIn: number, pageHIn: number): { X: number; Y: number; Width: number; Height: number } {
+    const corners = [
+        ApplyDrawingTransform(t, 0, 0), ApplyDrawingTransform(t, wIn, 0),
+        ApplyDrawingTransform(t, wIn, hIn), ApplyDrawingTransform(t, 0, hIn),
+    ].map((pt) => DrawingInchesToCanvasPoint(pt.X, pt.Y, pageHIn));
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const c of corners) {
+        if (c.X < minX) minX = c.X;
+        if (c.Y < minY) minY = c.Y;
+        if (c.X > maxX) maxX = c.X;
+        if (c.Y > maxY) maxY = c.Y;
+    }
+    return { X: RoundFormatPx(minX), Y: RoundFormatPx(minY), Width: Math.max(1, RoundFormatPx(maxX - minX)), Height: Math.max(1, RoundFormatPx(maxY - minY)) };
+}
+
+export function BuildPortsFromConnectionPoints(nodeId: string, points: readonly DrawingConnectionPoint[], wIn: number, hIn: number): DiagramPort[] {
+    const safeW = Math.max(0.01, wIn), safeH = Math.max(0.01, hIn);
+    return points.map((pt) => {
+        const rx = clamp01(pt.X / safeW), ry = clamp01(1 - pt.Y / safeH);
+        const min = Math.min(rx, 1 - rx, ry, 1 - ry);
+        const side: DiagramSide = min === rx ? 'left' : min === 1 - rx ? 'right' : min === ry ? 'top' : 'bottom';
+        return {
+            ID: `${nodeId}-conn-${pt.Ix}`, Direction: 'both', Side: side,
+            OffsetRatio: RoundFormatPx(side === 'left' || side === 'right' ? ry : rx),
+            ...(pt.Name ? { Label: pt.Name } : {}),
+        };
+    });
+}
+
+function clamp01(n: number): number { return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0.5; }
+
+const KIND_PATTERNS: ReadonlyArray<[RegExp, DiagramShapeKind]> = [
+    [/\b(?:decision|diamond|gateway|branch)\b/, 'decision'],
+    [/\b(?:start|end|terminator|terminal|pill)\b/, 'start-end'],
+    [/\b(?:database|cylinder|datastore|storage)\b/, 'database'],
+    [/\b(?:subprocess|sub-process|predefined)\b/, 'subprocess'],
+    [/\b(?:parallelogram|data|input\/output)\b/, 'data'],
+    [/\b(?:document|report|page)\b/, 'document'],
+    [/\b(?:actor|person|user|role)\b/, 'actor'],
+    [/\b(?:manual|trapezoid)\b/, 'manual-operation'],
+    [/\b(?:callout|annotation)\b/, 'callout'],
+    [/\b(?:sticky)\b/, 'sticky'],
+    [/\b(?:note)\b/, 'note'],
+    [/\b(?:lifeline|participant)\b/, 'lifeline'],
+    [/\b(?:table|entity|class)\b/, 'table'],
+    [/\b(?:swimlane|lane|pool)\b/, 'swimlane'],
+    [/\b(?:group|container|phase)\b/, 'group'],
+];
+
+export function ClassifyDrawingShapeKind(shape: ParsedDrawingShape, masterName: string): DiagramShapeKind {
+    const token = `${masterName} ${shape.NameU} ${shape.Name}`.toLowerCase();
+    return KIND_PATTERNS.find(([re]) => re.test(token))?.[1] ?? 'process';
+}
+
+export function ReadSafeDrawingColor(cells: ReadonlyMap<string, string>, cellName: string): string | undefined {
+    const raw = cells.get(cellName)?.trim();
+    return !raw || /^\d+$/.test(raw) || raw.toUpperCase() === 'THEMEGUARD' ? undefined : SanitizeImportedColor(raw);
+}

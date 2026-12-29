@@ -1,0 +1,320 @@
+/**
+ * OPC `.vsdx` drawing package reader (§3.2, PR1-S10).
+ */
+import { DiagramIdsEqual } from '../ids.js';
+import { NormalizeDiagramDocument } from '../model-validation.js';
+import {
+    DIAGRAM_SCHEMA_VERSION,
+    type DiagramDocument,
+    type DiagramEdge,
+    type DiagramEdgeLineStyle,
+    type DiagramGroup,
+    type DiagramLayer,
+    type DiagramMarkerKind,
+    type DiagramNode,
+    type DiagramPage,
+    type DiagramPoint,
+} from '../types.js';
+import {
+    AssertFormatNotAborted,
+    BumpImportedElements,
+    FailFormat,
+    SanitizeFormatId,
+    type DiagramFormatDiagnostic,
+    type DiagramImportOptions,
+    type DiagramImportResult,
+} from './contract.js';
+import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits, type DiagramFormatLimits } from './limits.js';
+import {
+    ApplyDrawingTransform,
+    BuildPortsFromConnectionPoints,
+    ClassifyDrawingShapeKind,
+    ComposeShapeLocalTransform,
+    ComputeShapeCanvasRect,
+    DRAWING_PX_PER_INCH,
+    DrawingInchesToCanvasPoint,
+    IDENTITY_DRAWING_TRANSFORM,
+    IndexMasterShapes,
+    ParseDrawingShapeElement,
+    ReadDrawingNumericCell,
+    ReadSafeDrawingColor,
+    ResolveShapeWithMaster,
+    type DrawingAffineTransform,
+    type DrawingMasterDefinition,
+    type ParsedDrawingShape,
+} from './master-shapes.js';
+import { DRAWING_REL_TYPES, DRAWING_XML_NAMESPACE, OFFICE_DOC_RELS_NAMESPACE, OpcPackageReader } from './opc-parts.js';
+import { FindXmlChild, FindXmlChildren, GetXmlAttribute, type StrictXmlElement } from './xml-reader.js';
+
+const DRAWING_NS: ReadonlySet<string> = new Set([DRAWING_XML_NAMESPACE, OFFICE_DOC_RELS_NAMESPACE]);
+const DEFAULT_PAGE_WIDTH_INCHES = 8.5; // US Letter default width in inches when PageWidth is omitted
+const DEFAULT_PAGE_HEIGHT_INCHES = 11; // US Letter default height in inches when PageHeight is omitted
+
+interface ConnectRecord { FromSheet: string; FromCell: string; ToSheet: string; ToCell: string; }
+
+interface PageState {
+    PageID: string; PageHeightInches: number; LayerByIx: Map<string, string>; DefaultLayerID: string;
+    NodeByShapeId: Map<string, DiagramNode>;
+    Connectors: Array<{ Shape: ParsedDrawingShape; Transform: DrawingAffineTransform; LayerID: string }>;
+    Nodes: DiagramNode[]; Groups: DiagramGroup[]; Edges: DiagramEdge[];
+    Warnings: DiagramFormatDiagnostic[]; Losses: DiagramFormatDiagnostic[];
+    TotalElements: { Count: number }; Masters: ReadonlyMap<string, DrawingMasterDefinition>; Limits: Readonly<DiagramFormatLimits>;
+}
+
+export function ImportVsdxDiagram(bytes: Uint8Array, options: DiagramImportOptions = {}): DiagramImportResult {
+    AssertFormatNotAborted(options.Signal, 'vsdx');
+    if (!options.Archive) FailFormat('ARCHIVE_PORT_REQUIRED', 'Importing .vsdx archives requires a DiagramArchivePort instance.', 'vsdx');
+    const limits = ResolveDiagramFormatLimits(options.Limits, DEFAULT_DIAGRAM_FORMAT_LIMITS);
+    const pkg = new OpcPackageReader(bytes, options.Archive, limits, options.Signal);
+
+    const documentPart = pkg.ResolveTargetByType('', DRAWING_REL_TYPES.Document);
+    if (!documentPart) FailFormat('VSDX_MISSING_DOCUMENT', 'Package _rels/.rels does not contain a drawing document relationship.', 'vsdx', { File: '_rels/.rels' });
+    const docXml = pkg.ReadPartXml(documentPart, DRAWING_NS, false, 'skip');
+    const title = extractDocumentTitle(docXml, options.FileName);
+    const masters = loadMasters(pkg, documentPart, limits);
+
+    const pagesPart = pkg.ResolveTargetByType(documentPart, DRAWING_REL_TYPES.Pages);
+    if (!pagesPart) FailFormat('VSDX_MISSING_PAGES', 'Drawing document relationships do not reference a pages index part.', 'vsdx', { File: documentPart });
+    const pagesXml = pkg.ReadPartXml(pagesPart, DRAWING_NS, false, 'skip');
+    const pageEls = FindXmlChildren(pagesXml, 'Page', DRAWING_XML_NAMESPACE);
+    if (pageEls.length === 0) FailFormat('VSDX_EMPTY_PAGES', 'Drawing pages part contains no <Page> definitions.', 'vsdx', { File: pagesPart });
+
+    const pages: DiagramPage[] = [], layers: DiagramLayer[] = [], allNodes: DiagramNode[] = [], allGroups: DiagramGroup[] = [], allEdges: DiagramEdge[] = [];
+    const warnings: DiagramFormatDiagnostic[] = [], losses: DiagramFormatDiagnostic[] = [];
+    const totalElements = { Count: 0 };
+
+    for (let idx = 0; idx < pageEls.length; idx++) {
+        AssertFormatNotAborted(options.Signal, 'vsdx');
+        const pageEl = pageEls[idx]!;
+        const pageId = `page-${GetXmlAttribute(pageEl, 'ID')?.trim() || String(idx + 1)}`;
+        const pageName = GetXmlAttribute(pageEl, 'Name')?.trim() || GetXmlAttribute(pageEl, 'NameU')?.trim() || `Page ${idx + 1}`;
+        const pageSheet = FindXmlChild(pageEl, 'PageSheet', DRAWING_XML_NAMESPACE);
+        const pageCells = readDirectCells(pageSheet);
+        const pageW = Math.max(1, ReadDrawingNumericCell(pageCells, 'PageWidth', DEFAULT_PAGE_WIDTH_INCHES));
+        const pageH = Math.max(1, ReadDrawingNumericCell(pageCells, 'PageHeight', DEFAULT_PAGE_HEIGHT_INCHES));
+        pages.push({ ID: pageId, Name: pageName, Order: idx, Size: { Width: Math.round(pageW * DRAWING_PX_PER_INCH), Height: Math.round(pageH * DRAWING_PX_PER_INCH) } });
+
+        const pageLayerRes = parsePageLayers(pageSheet, pageId);
+        layers.push(...pageLayerRes.Layers);
+        const relEl = FindXmlChild(pageEl, 'Rel', DRAWING_XML_NAMESPACE);
+        const relId = relEl ? GetXmlAttribute(relEl, 'id', OFFICE_DOC_RELS_NAMESPACE)?.trim() : undefined;
+        const pagePartPath = relId ? pkg.ResolveTargetById(pagesPart, relId) : undefined;
+        if (!pagePartPath) {
+            warnings.push({ Code: 'VSDX_PAGE_PART_MISSING', Message: `Page '${pageName}' has no resolvable content relationship.`, PageID: pageId });
+            continue;
+        }
+        const pageContentXml = pkg.ReadPartXml(pagePartPath, DRAWING_NS, false, 'skip');
+        const state: PageState = {
+            PageID: pageId, PageHeightInches: pageH, LayerByIx: pageLayerRes.LayerByIx, DefaultLayerID: pageLayerRes.DefaultLayerID,
+            NodeByShapeId: new Map(), Connectors: [], Nodes: [], Groups: [], Edges: [],
+            Warnings: warnings, Losses: losses, TotalElements: totalElements, Masters: masters, Limits: limits,
+        };
+        extractPageContents(pageContentXml, state);
+        allNodes.push(...state.Nodes);
+        allGroups.push(...state.Groups);
+        allEdges.push(...state.Edges);
+    }
+
+    const rawDoc: DiagramDocument = {
+        SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: `vsdx-${SanitizeFormatId(title.toLowerCase(), 'drawing').slice(0, 48)}`,
+        Title: title, Direction: 'horizontal', DefaultRouting: 'orthogonal',
+        Pages: pages, Layers: layers, Nodes: allNodes, Edges: allEdges, Groups: allGroups,
+    };
+    return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'vsdx', Warnings: warnings, Losses: losses };
+}
+
+function extractDocumentTitle(docXml: StrictXmlElement, fileName?: string): string {
+    const props = FindXmlChild(docXml, 'DocumentProperties', DRAWING_XML_NAMESPACE);
+    const fromXml = props ? FindXmlChild(props, 'Title', DRAWING_XML_NAMESPACE)?.Text.trim() : undefined;
+    if (fromXml) return fromXml;
+    const stem = fileName?.replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '').trim();
+    return stem || 'Imported Drawing';
+}
+
+function loadMasters(pkg: OpcPackageReader, docPart: string, limits: Readonly<DiagramFormatLimits>): Map<string, DrawingMasterDefinition> {
+    const masters = new Map<string, DrawingMasterDefinition>();
+    const mastersPart = pkg.ResolveTargetByType(docPart, DRAWING_REL_TYPES.Masters);
+    if (!mastersPart || !pkg.HasPart(mastersPart)) return masters;
+    const mastersXml = pkg.ReadPartXml(mastersPart, DRAWING_NS, false, 'skip');
+    for (const mEl of FindXmlChildren(mastersXml, 'Master', DRAWING_XML_NAMESPACE)) {
+        const id = GetXmlAttribute(mEl, 'ID')?.trim();
+        if (!id) continue;
+        const relId = FindXmlChild(mEl, 'Rel', DRAWING_XML_NAMESPACE) ? GetXmlAttribute(FindXmlChild(mEl, 'Rel', DRAWING_XML_NAMESPACE)!, 'id', OFFICE_DOC_RELS_NAMESPACE)?.trim() : undefined;
+        const partPath = relId ? pkg.ResolveTargetById(mastersPart, relId) : undefined;
+        if (!partPath || !pkg.HasPart(partPath)) continue;
+        const shapesEl = FindXmlChild(pkg.ReadPartXml(partPath, DRAWING_NS, false, 'skip'), 'Shapes', DRAWING_XML_NAMESPACE);
+        const rootShapes = shapesEl ? FindXmlChildren(shapesEl, 'Shape', DRAWING_XML_NAMESPACE).map((s) => ParseDrawingShapeElement(s, limits.MaxPathCommands)) : [];
+        const name = GetXmlAttribute(mEl, 'Name')?.trim() ?? '';
+        masters.set(id, {
+            ID: id, Name: name, NameU: GetXmlAttribute(mEl, 'NameU')?.trim() ?? name,
+            BaseMasterID: GetXmlAttribute(mEl, 'BaseID')?.trim() || undefined,
+            RootShapes: rootShapes, ShapesByID: IndexMasterShapes(rootShapes),
+        });
+    }
+    return masters;
+}
+
+function readDirectCells(container: StrictXmlElement | undefined): Map<string, string> {
+    const map = new Map<string, string>();
+    if (!container) return map;
+    for (const c of FindXmlChildren(container, 'Cell', DRAWING_XML_NAMESPACE)) {
+        const n = GetXmlAttribute(c, 'N')?.trim(), v = GetXmlAttribute(c, 'V');
+        if (n && v !== undefined) map.set(n, v);
+    }
+    return map;
+}
+
+function parsePageLayers(pageSheet: StrictXmlElement | undefined, pageId: string): { Layers: DiagramLayer[]; LayerByIx: Map<string, string>; DefaultLayerID: string } {
+    const out: DiagramLayer[] = [], layerByIx = new Map<string, string>();
+    if (pageSheet) {
+        for (const sec of FindXmlChildren(pageSheet, 'Section', DRAWING_XML_NAMESPACE)) {
+            if (GetXmlAttribute(sec, 'N')?.trim() !== 'Layer') continue;
+            for (const row of FindXmlChildren(sec, 'Row', DRAWING_XML_NAMESPACE)) {
+                const ix = GetXmlAttribute(row, 'IX')?.trim() ?? String(out.length);
+                const rc = readDirectCells(row);
+                const layerId = `${pageId}-layer-${ix}`;
+                layerByIx.set(ix, layerId);
+                out.push({ ID: layerId, PageID: pageId, Name: rc.get('Name')?.trim() || `Layer ${out.length + 1}`, Order: out.length, Visible: rc.get('Visible') !== '0', Locked: rc.get('Lock') === '1' });
+            }
+        }
+    }
+    if (out.length === 0) {
+        const defaultId = `${pageId}-layer-0`;
+        layerByIx.set('0', defaultId);
+        out.push({ ID: defaultId, PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false });
+    }
+    return { Layers: out, LayerByIx: layerByIx, DefaultLayerID: out[0]!.ID };
+}
+
+function extractPageContents(pageXml: StrictXmlElement, state: PageState): void {
+    const connectsEl = FindXmlChild(pageXml, 'Connects', DRAWING_XML_NAMESPACE);
+    const connects: ConnectRecord[] = connectsEl
+        ? FindXmlChildren(connectsEl, 'Connect', DRAWING_XML_NAMESPACE)
+              .map((el) => ({
+                  FromSheet: GetXmlAttribute(el, 'FromSheet')?.trim() ?? '',
+                  FromCell: GetXmlAttribute(el, 'FromCell')?.trim() ?? '',
+                  ToSheet: GetXmlAttribute(el, 'ToSheet')?.trim() ?? '',
+                  ToCell: GetXmlAttribute(el, 'ToCell')?.trim() ?? '',
+              }))
+              .filter((c) => c.FromSheet && c.FromCell && c.ToSheet)
+        : [];
+    const connectedFrom = new Set(connects.map((c) => c.FromSheet));
+    const shapesEl = FindXmlChild(pageXml, 'Shapes', DRAWING_XML_NAMESPACE);
+    if (shapesEl) {
+        for (const sEl of FindXmlChildren(shapesEl, 'Shape', DRAWING_XML_NAMESPACE)) {
+            processShape(ParseDrawingShapeElement(sEl, state.Limits.MaxPathCommands), IDENTITY_DRAWING_TRANSFORM, undefined, undefined, connectedFrom, state);
+        }
+    }
+    buildConnectors(connects, state);
+}
+
+function processShape(
+    rawShape: ParsedDrawingShape, parentTransform: Readonly<DrawingAffineTransform>, parentGroupId: string | undefined,
+    parentLayerId: string | undefined, connectedFrom: ReadonlySet<string>, state: PageState, inheritedMasterId?: string,
+): void {
+    const { Resolved: shape, MasterName: masterName } = ResolveShapeWithMaster(rawShape, state.Masters, state.Limits.MaxMasterInheritanceDepth, inheritedMasterId);
+    if (shape.Type === 'Guide') return;
+    if (shape.Type === 'Foreign') {
+        state.Losses.push({ Code: 'VSDX_FOREIGN_OBJECT_OMITTED', Message: `Embedded foreign object shape '${shape.ID}' was omitted.`, PageID: state.PageID, ElementID: shape.ID });
+        return;
+    }
+    const firstIx = shape.Cells.get('LayerMember')?.split(';')[0]?.trim();
+    const layerId = parentLayerId ?? (firstIx ? state.LayerByIx.get(firstIx) : undefined) ?? state.DefaultLayerID;
+    const isConn = !(shape.Type === 'Group' && shape.Children.length > 0) && (connectedFrom.has(shape.ID) || shape.Cells.get('ObjType') === '2' || (shape.Cells.has('BeginX') && shape.Cells.has('EndX')));
+    if (isConn) { state.Connectors.push({ Shape: shape, Transform: parentTransform, LayerID: layerId }); return; }
+
+    BumpImportedElements(state.TotalElements, state.Limits, 'vsdx');
+    const localTransform = ComposeShapeLocalTransform(parentTransform, shape.Cells);
+    const widthIn = Math.max(0.05, ReadDrawingNumericCell(shape.Cells, 'Width', 1.5));
+    const heightIn = Math.max(0.05, ReadDrawingNumericCell(shape.Cells, 'Height', 0.75));
+    const rect = ComputeShapeCanvasRect(localTransform, widthIn, heightIn, state.PageHeightInches);
+    const elementId = `${state.PageID}-s-${shape.ID || String(state.TotalElements.Count)}`;
+    const accent = ReadSafeDrawingColor(shape.Cells, 'LineColor') ?? ReadSafeDrawingColor(shape.Cells, 'FillForegnd');
+
+    if (shape.HasApproximatedGeometry) state.Warnings.push({ Code: 'VSDX_APPROXIMATED_GEOMETRY', Message: `Shape '${elementId}' uses curved/NURBS geometry approximated to standard stencil bounds.`, PageID: state.PageID, ElementID: elementId });
+    if (shape.HasUnsupportedEffect) state.Warnings.push({ Code: 'VSDX_UNSUPPORTED_EFFECT', Message: `Shape '${elementId}' shadow or gradient effect was omitted.`, PageID: state.PageID, ElementID: elementId });
+
+    if (shape.Type === 'Group' && shape.Children.length > 0) {
+        const kind = ClassifyDrawingShapeKind(shape, masterName) === 'swimlane' ? 'swimlane' : 'group';
+        state.Groups.push({
+            ID: elementId, PageID: state.PageID, LayerID: layerId, Kind: kind, Label: shape.Text || shape.Name || 'Group',
+            Position: { X: rect.X, Y: rect.Y }, Size: { Width: rect.Width, Height: rect.Height },
+            ...(parentGroupId ? { ParentGroupID: parentGroupId } : {}), ...(accent ? { AccentColor: accent } : {}),
+        });
+        for (const child of shape.Children) processShape(child, localTransform, elementId, layerId, connectedFrom, state, shape.MasterID);
+        return;
+    }
+
+    const node: DiagramNode = {
+        ID: elementId, PageID: state.PageID, LayerID: layerId, Kind: ClassifyDrawingShapeKind(shape, masterName),
+        Label: shape.Text || shape.Name || 'Shape', Position: { X: rect.X, Y: rect.Y }, Size: { Width: rect.Width, Height: rect.Height },
+        Ports: BuildPortsFromConnectionPoints(elementId, shape.ConnectionPoints, widthIn, heightIn),
+        ...(parentGroupId ? { GroupID: parentGroupId } : {}), ...(accent ? { AccentColor: accent } : {}),
+    };
+    state.Nodes.push(node);
+    if (shape.ID) state.NodeByShapeId.set(shape.ID, node);
+}
+
+function buildConnectors(connects: readonly ConnectRecord[], state: PageState): void {
+    const byFrom = new Map<string, ConnectRecord[]>();
+    for (const c of connects) {
+        const list = byFrom.get(c.FromSheet) ?? [];
+        list.push(c);
+        byFrom.set(c.FromSheet, list);
+    }
+    for (const item of state.Connectors) {
+        const shape = item.Shape;
+        const list = byFrom.get(shape.ID) ?? [];
+        const beginConn = list.find((c) => c.FromCell === 'BeginX' || c.FromCell === 'BeginY');
+        const endConn = list.find((c) => c.FromCell === 'EndX' || c.FromCell === 'EndY');
+        const src = beginConn ? state.NodeByShapeId.get(beginConn.ToSheet) : undefined;
+        const tgt = endConn ? state.NodeByShapeId.get(endConn.ToSheet) : undefined;
+        if (!src || !tgt) {
+            state.Losses.push({ Code: 'VSDX_UNGLUED_CONNECTOR', Message: `Connector '${shape.ID}' is missing a glued source or target node and was omitted.`, PageID: state.PageID, ElementID: shape.ID });
+            continue;
+        }
+        BumpImportedElements(state.TotalElements, state.Limits, 'vsdx');
+        const edgeId = `${state.PageID}-e-${shape.ID || String(state.TotalElements.Count)}`;
+        const sourcePortId = resolveGluedPortId(src, beginConn?.ToCell);
+        const targetPortId = resolveGluedPortId(tgt, endConn?.ToCell);
+        const waypoints = extractConnectorWaypoints(shape, item.Transform, state.PageHeightInches);
+        const color = ReadSafeDrawingColor(shape.Cells, 'LineColor');
+        const lineStyle = mapDrawingLinePattern(shape.Cells.get('LinePattern'));
+        const startMarker = mapDrawingArrow(shape.Cells.get('BeginArrow'));
+        const endMarker = mapDrawingArrow(shape.Cells.get('EndArrow')) ?? 'arrow';
+        state.Edges.push({
+            ID: edgeId, PageID: state.PageID, LayerID: item.LayerID, SourceNodeID: src.ID, TargetNodeID: tgt.ID,
+            ...(sourcePortId ? { SourcePortID: sourcePortId } : {}), ...(targetPortId ? { TargetPortID: targetPortId } : {}),
+            ...(shape.Text ? { Label: shape.Text } : {}), ...(lineStyle ? { LineStyle: lineStyle } : {}),
+            ...(color ? { Color: color } : {}), ...(startMarker ? { StartMarker: startMarker } : {}), EndMarker: endMarker,
+            ...(waypoints.length > 0 ? { Waypoints: waypoints } : {}),
+        });
+    }
+}
+
+function resolveGluedPortId(node: DiagramNode, toCell: string | undefined): string | undefined {
+    const m = toCell ? /^Connections\.[XY](\d+)$/i.exec(toCell.trim()) : null;
+    if (!m) return undefined;
+    const candidateId = `${node.ID}-conn-${m[1]}`;
+    return node.Ports.some((p) => DiagramIdsEqual(p.ID, candidateId)) ? candidateId : undefined;
+}
+
+function extractConnectorWaypoints(shape: ParsedDrawingShape, parentTransform: Readonly<DrawingAffineTransform>, pageH: number): DiagramPoint[] {
+    if (shape.GeometryRows.length <= 2) return [];
+    const beginX = ReadDrawingNumericCell(shape.Cells, 'BeginX', 0), beginY = ReadDrawingNumericCell(shape.Cells, 'BeginY', 0);
+    const w = ReadDrawingNumericCell(shape.Cells, 'Width', 1), h = ReadDrawingNumericCell(shape.Cells, 'Height', 1);
+    return shape.GeometryRows.slice(1, -1).map((r) => {
+        const pt = ApplyDrawingTransform(parentTransform, beginX + (r.Relative ? r.X * w : r.X), beginY + (r.Relative ? r.Y * h : r.Y));
+        return DrawingInchesToCanvasPoint(pt.X, pt.Y, pageH);
+    });
+}
+
+function mapDrawingLinePattern(raw: string | undefined): DiagramEdgeLineStyle | undefined {
+    const v = raw?.trim();
+    return v === '2' || v === '4' || v === '9' ? 'dashed' : v === '3' || v === '10' ? 'dotted' : v === '1' ? 'solid' : undefined;
+}
+
+function mapDrawingArrow(raw: string | undefined): DiagramMarkerKind | undefined {
+    const map: Record<string, DiagramMarkerKind> = { '0': 'none', '1': 'arrow', '2': 'arrow', '3': 'open-arrow', '4': 'arrow', '5': 'arrow', '10': 'circle', '11': 'diamond', '12': 'open-arrow', '13': 'arrow', '22': 'open-diamond' };
+    return raw ? map[raw.trim()] : undefined;
+}

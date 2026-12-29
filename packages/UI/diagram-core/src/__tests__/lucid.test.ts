@@ -1,0 +1,293 @@
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import { describe, expect, it } from 'vitest';
+import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument } from '../types.js';
+import {
+    DecodeDiagramBase64Strict,
+    DecodeDiagramUtf8,
+    EncodeDiagramBase64,
+    EncodeDiagramUtf8,
+    ExportLucidDiagram,
+    ImportLucidDiagram,
+    NormalizeDiagramArchivePath,
+    type DiagramArchiveEntry,
+    type DiagramArchivePort,
+} from '../formats/index.js';
+
+function createZipPort(): DiagramArchivePort {
+    const crcTable = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let j = 0; j < 8; j++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        crcTable[i] = c >>> 0;
+    }
+    const crc32 = (data: Uint8Array): number => {
+        let c = 0xffffffff;
+        for (let i = 0; i < data.length; i++) c = crcTable[(c ^ data[i]!) & 0xff]! ^ (c >>> 8);
+        return (c ^ 0xffffffff) >>> 0;
+    };
+    return {
+        ReadZip(bytes: Uint8Array): Map<string, Uint8Array> {
+            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            let eocd = -1;
+            for (let i = bytes.byteLength - 22; i >= Math.max(0, bytes.byteLength - 65557); i--) {
+                if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+            }
+            const total = view.getUint16(eocd + 10, true);
+            let cd = view.getUint32(eocd + 16, true);
+            const map = new Map<string, Uint8Array>();
+            for (let i = 0; i < total; i++) {
+                const method = view.getUint16(cd + 10, true);
+                const compSize = view.getUint32(cd + 20, true);
+                const nameLen = view.getUint16(cd + 28, true);
+                const extraLen = view.getUint16(cd + 30, true);
+                const commentLen = view.getUint16(cd + 32, true);
+                const lfhOff = view.getUint32(cd + 42, true);
+                const rawName = DecodeDiagramUtf8(bytes.subarray(cd + 46, cd + 46 + nameLen));
+                cd += 46 + nameLen + extraLen + commentLen;
+                const safeName = NormalizeDiagramArchivePath(rawName);
+                const lNameLen = view.getUint16(lfhOff + 26, true);
+                const lExtraLen = view.getUint16(lfhOff + 28, true);
+                const start = lfhOff + 30 + lNameLen + lExtraLen;
+                const slice = bytes.subarray(start, start + compSize);
+                map.set(safeName, method === 0 ? slice.slice() : new Uint8Array(inflateRawSync(slice)));
+            }
+            return map;
+        },
+        WriteZip(entries: readonly DiagramArchiveEntry[]): Uint8Array {
+            const localParts: Uint8Array[] = [];
+            const centralParts: Uint8Array[] = [];
+            let offset = 0;
+            for (const entry of entries) {
+                const nameBytes = EncodeDiagramUtf8(NormalizeDiagramArchivePath(entry.Name));
+                const crc = crc32(entry.Data);
+                const deflated = new Uint8Array(deflateRawSync(entry.Data));
+                const lfh = new Uint8Array(30 + nameBytes.byteLength);
+                const lv = new DataView(lfh.buffer);
+                lv.setUint32(0, 0x04034b50, true);
+                lv.setUint16(4, 20, true);
+                lv.setUint16(6, 0x0800, true);
+                lv.setUint16(8, 8, true);
+                lv.setUint32(14, crc, true);
+                lv.setUint32(18, deflated.byteLength, true);
+                lv.setUint32(22, entry.Data.byteLength, true);
+                lv.setUint16(26, nameBytes.byteLength, true);
+                lfh.set(nameBytes, 30);
+
+                const cdh = new Uint8Array(46 + nameBytes.byteLength);
+                const cv = new DataView(cdh.buffer);
+                cv.setUint32(0, 0x02014b50, true);
+                cv.setUint16(4, 20, true);
+                cv.setUint16(6, 20, true);
+                cv.setUint16(8, 0x0800, true);
+                cv.setUint16(10, 8, true);
+                cv.setUint32(16, crc, true);
+                cv.setUint32(20, deflated.byteLength, true);
+                cv.setUint32(24, entry.Data.byteLength, true);
+                cv.setUint16(28, nameBytes.byteLength, true);
+                cv.setUint32(42, offset, true);
+                cdh.set(nameBytes, 46);
+                localParts.push(lfh, deflated);
+                centralParts.push(cdh);
+                offset += lfh.byteLength + deflated.byteLength;
+            }
+            const centralSize = centralParts.reduce((s, p) => s + p.byteLength, 0);
+            const eocd = new Uint8Array(22);
+            const ev = new DataView(eocd.buffer);
+            ev.setUint32(0, 0x06054b50, true);
+            ev.setUint16(8, entries.length, true);
+            ev.setUint16(10, entries.length, true);
+            ev.setUint32(12, centralSize, true);
+            ev.setUint32(16, offset, true);
+            const out = new Uint8Array(offset + centralSize + 22);
+            let cur = 0;
+            for (const p of localParts) { out.set(p, cur); cur += p.byteLength; }
+            for (const p of centralParts) { out.set(p, cur); cur += p.byteLength; }
+            out.set(eocd, cur);
+            return out;
+        },
+        InflateRaw: (b, max) => new Uint8Array(inflateRawSync(b, { maxOutputLength: max })),
+        DeflateRaw: (b) => new Uint8Array(deflateRawSync(b)),
+        NormalizePath: NormalizeDiagramArchivePath,
+        EncodeUtf8: EncodeDiagramUtf8,
+        DecodeUtf8: DecodeDiagramUtf8,
+        EncodeBase64: EncodeDiagramBase64,
+        DecodeBase64: DecodeDiagramBase64Strict,
+    };
+}
+
+describe('PR1-S13: Standard Import (.lucid) codec and budgets', () => {
+    it('imports Standard Import v1 JSON with endpoint variants, groups, layers, and loss markers', () => {
+        const standardJson = JSON.stringify({
+            version: 1,
+            title: 'ICF Member Renewal — Claire Dubois',
+            pages: [
+                {
+                    id: 'p1',
+                    title: 'Renewal Signals',
+                    layers: [
+                        { id: 'lay-main', name: 'Main', visible: true, locked: false, itemIds: ['s1', 's2', 'g1', 'l1'] },
+                        { id: 'lay-audit', name: 'Audit', visible: false, locked: true, itemIds: ['s3'] },
+                    ],
+                    shapes: [
+                        {
+                            id: 's1',
+                            type: 'terminator',
+                            boundingBox: { x: 40, y: 80, w: 160, h: 64 },
+                            text: 'Renewal Intake',
+                            style: { stroke: { color: '#0076b6' } },
+                        },
+                        {
+                            id: 's2',
+                            type: 'decision',
+                            boundingBox: { x: 280, y: 70, w: 140, h: 84, rotation: 0.2 },
+                            text: 'Engagement Tier?',
+                        },
+                        {
+                            id: 's3',
+                            type: 'exoticCustomWidget',
+                            boundingBox: { x: 500, y: 80, w: 140, h: 64 },
+                            text: 'Audit Stamp',
+                        },
+                    ],
+                    groups: [{ id: 'g1', title: 'Triage Phase', members: ['s1', 's2'] }],
+                    lines: [
+                        {
+                            id: 'l1',
+                            lineType: 'orthogonal',
+                            endpoint1: { type: 'shapeEndpoint', shapeId: 's1', position: { x: 1, y: 0.5 }, style: 'none' },
+                            endpoint2: { type: 'shapeEndpoint', shapeId: 's2', position: { x: 0, y: 0.5 }, style: 'arrow' },
+                            text: [{ text: 'Score', position: 0.5, side: 'middle' }],
+                            style: { stroke: { color: '#475569', style: 'dashed' } },
+                        },
+                        {
+                            id: 'l-line-to-line',
+                            endpoint1: { type: 'lineEndpoint', lineId: 'l1', position: 0.5 },
+                            endpoint2: { type: 'shapeEndpoint', shapeId: 's3' },
+                        },
+                        {
+                            id: 'l-detached',
+                            endpoint1: { type: 'positionEndpoint', position: { x: 10, y: 10 } },
+                            endpoint2: { type: 'shapeEndpoint', shapeId: 's2' },
+                        },
+                    ],
+                },
+            ],
+        });
+
+        const res = ImportLucidDiagram(standardJson);
+        expect(res.Format).toBe('lucid');
+        expect(res.Document.Title).toBe('ICF Member Renewal — Claire Dubois');
+        expect(res.Document.Layers).toHaveLength(2);
+        expect(res.Document.Layers?.[1]?.Visible).toBe(false);
+        expect(res.Document.Groups).toHaveLength(1);
+        expect(res.Document.Nodes).toHaveLength(3);
+        expect(res.Document.Edges).toHaveLength(1);
+
+        const edge = res.Document.Edges[0]!;
+        expect(edge.Label).toBe('Score');
+        expect(edge.LineStyle).toBe('dashed');
+        expect(edge.SourceSide).toBe('right');
+        expect(edge.TargetSide).toBe('left');
+
+        expect(res.Warnings.some((w) => w.Code === 'LUCID_SHAPE_ROTATION_APPROXIMATED')).toBe(true);
+        expect(res.Losses.some((l) => l.Code === 'LUCID_UNSUPPORTED_SHAPE')).toBe(true);
+        expect(res.Losses.some((l) => l.Code === 'LUCID_LINE_TO_LINE_ATTACHMENT')).toBe(true);
+        expect(res.Losses.some((l) => l.Code === 'LUCID_DETACHED_LINE_ENDPOINT')).toBe(true);
+    });
+
+    it('round-trips Standard Import ZIP archive with root document.json and enforces limits & external asset rejection', () => {
+        const archive = createZipPort();
+        const doc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-cert-review',
+            Title: 'ICF Certification Renewal',
+            Pages: [{ ID: 'p1', Name: 'Review', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Default', Order: 0, Visible: true, Locked: false }],
+            Groups: [
+                {
+                    ID: 'g1',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Kind: 'group',
+                    Label: 'Evidence Check',
+                    Position: { X: 20, Y: 20 },
+                    Size: { Width: 420, Height: 180 },
+                },
+            ],
+            Nodes: [
+                {
+                    ID: 'n1',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    GroupID: 'g1',
+                    Kind: 'start-end',
+                    Label: 'Evidence Intake',
+                    Position: { X: 40, Y: 60 },
+                    Size: { Width: 150, Height: 60 },
+                    Ports: [],
+                },
+                {
+                    ID: 'n2',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    GroupID: 'g1',
+                    Kind: 'process',
+                    Label: 'Completion Check',
+                    Position: { X: 250, Y: 60 },
+                    Size: { Width: 160, Height: 60 },
+                    Ports: [],
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e1',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    SourceNodeID: 'n1',
+                    TargetNodeID: 'n2',
+                    SourceSide: 'right',
+                    TargetSide: 'left',
+                    Label: 'Verified',
+                    EndMarker: 'arrow',
+                },
+            ],
+        };
+
+        const exported = ExportLucidDiagram(doc, { Format: 'lucid', Archive: archive });
+        expect(exported.FileName).toMatch(/\.lucid$/);
+        const reopened = ImportLucidDiagram(exported.Bytes, { Archive: archive });
+        expect(reopened.Document.Nodes).toHaveLength(2);
+        expect(reopened.Document.Groups).toHaveLength(1);
+        expect(reopened.Document.Edges).toHaveLength(1);
+        expect(reopened.Document.Edges[0]?.Label).toBe('Verified');
+
+        // Reject external asset URL
+        const externalAsset = JSON.stringify({
+            version: 1,
+            pages: [
+                {
+                    id: 'p1',
+                    shapes: [
+                        { id: 's1', type: 'process', boundingBox: { x: 0, y: 0, w: 100, h: 50 }, imageUrl: 'https://evil.example/a.png' },
+                    ],
+                },
+            ],
+        });
+        expect(() => ImportLucidDiagram(externalAsset)).toThrow(/LUCID_EXTERNAL_ASSET_REJECTED/);
+
+        // Reject unsupported version
+        expect(() => ImportLucidDiagram(JSON.stringify({ version: 99, pages: [] }))).toThrow(/LUCID_UNSUPPORTED_VERSION/);
+
+        // Reject oversize data entry in ZIP
+        const bigDataZip = archive.WriteZip([
+            { Name: 'document.json', Data: EncodeDiagramUtf8(JSON.stringify({ version: 1, pages: [{ id: 'p1', shapes: [] }] })) },
+            { Name: 'data/rows.csv', Data: EncodeDiagramUtf8('x'.repeat(2048)) },
+        ]);
+        expect(() =>
+            ImportLucidDiagram(bigDataZip, {
+                Archive: archive,
+                Limits: { StandardImportMaxDataBytes: 512 },
+            }),
+        ).toThrow(/LUCID_DATA_LIMIT_EXCEEDED/);
+    });
+});

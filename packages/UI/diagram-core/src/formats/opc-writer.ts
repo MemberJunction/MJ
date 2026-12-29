@@ -1,0 +1,123 @@
+/**
+ * Deterministic OPC package writer for `.vsdx` drawing archives (§3.2, PR1-S11).
+ *
+ * Generates `[Content_Types].xml`, package/part `.rels` files, and ordered PKZIP entries
+ * via `DiagramArchivePort.WriteZip`.
+ */
+import {
+    GetOpcRelsPathForPart,
+    NormalizeDiagramArchivePath,
+    type DiagramArchiveEntry,
+    type DiagramArchivePort,
+} from './archive-port.js';
+import { EncodeDiagramUtf8, EscapeFormatXml } from './contract.js';
+import {
+    DRAWING_CONTENT_TYPES,
+    OPC_CONTENT_TYPES_NAMESPACE,
+    OPC_RELS_NAMESPACE,
+} from './opc-parts.js';
+
+interface PendingRel {
+    Id: string;
+    Type: string;
+    Target: string;
+}
+
+/** Deterministic OPC archive builder collecting XML parts, content types, and relationships. */
+export class OpcPackageBuilder {
+    private readonly parts = new Map<string, Uint8Array>();
+    private readonly overrides = new Map<string, string>();
+    private readonly relsBySource = new Map<string, PendingRel[]>();
+
+    /** Adds a UTF-8 XML part with an explicit OPC content-type override. */
+    public AddXmlPart(partPath: string, xml: string, contentType: string): void {
+        const normalized = NormalizeDiagramArchivePath(partPath);
+        this.parts.set(normalized, EncodeDiagramUtf8(xml));
+        this.overrides.set(normalized, contentType);
+    }
+
+    /** Registers a relative internal OPC relationship from `sourcePart` (`''` for package root) to `targetPart`. */
+    public AddRelationship(sourcePart: string, relType: string, targetPart: string): string {
+        const normalizedSource = sourcePart ? NormalizeDiagramArchivePath(sourcePart) : '';
+        const normalizedTarget = NormalizeDiagramArchivePath(targetPart);
+        const list = this.relsBySource.get(normalizedSource) ?? [];
+        const relId = `rId${list.length + 1}`;
+        const relTarget = computeRelativeOpcTarget(normalizedSource, normalizedTarget);
+        list.push({ Id: relId, Type: relType, Target: relTarget });
+        this.relsBySource.set(normalizedSource, list);
+        return relId;
+    }
+
+    /** Finalizes `[Content_Types].xml` and all `.rels` parts, returning PKZIP archive bytes. */
+    public Build(archive: DiagramArchivePort): Uint8Array {
+        const entries: DiagramArchiveEntry[] = [];
+        entries.push({
+            Name: '[Content_Types].xml',
+            Data: EncodeDiagramUtf8(this.renderContentTypesXml()),
+        });
+
+        const relSources = [...this.relsBySource.keys()].sort();
+        for (const source of relSources) {
+            const rels = this.relsBySource.get(source)!;
+            if (rels.length === 0) continue;
+            entries.push({
+                Name: GetOpcRelsPathForPart(source),
+                Data: EncodeDiagramUtf8(renderRelationshipsXml(rels)),
+            });
+        }
+
+        const partNames = [...this.parts.keys()].sort();
+        for (const name of partNames) {
+            entries.push({
+                Name: name,
+                Data: this.parts.get(name)!,
+            });
+        }
+
+        return archive.WriteZip(entries);
+    }
+
+    private renderContentTypesXml(): string {
+        const lines: string[] = [
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+            `<Types xmlns="${OPC_CONTENT_TYPES_NAMESPACE}">`,
+            `<Default Extension="rels" ContentType="${DRAWING_CONTENT_TYPES.Relationships}"/>`,
+            '<Default Extension="xml" ContentType="application/xml"/>',
+        ];
+        const sortedPaths = [...this.overrides.keys()].sort();
+        for (const path of sortedPaths) {
+            const ct = this.overrides.get(path)!;
+            lines.push(`<Override PartName="/${EscapeFormatXml(path)}" ContentType="${EscapeFormatXml(ct)}"/>`);
+        }
+        lines.push('</Types>');
+        return lines.join('\n');
+    }
+}
+
+function renderRelationshipsXml(rels: readonly PendingRel[]): string {
+    const lines: string[] = [
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+        `<Relationships xmlns="${OPC_RELS_NAMESPACE}">`,
+    ];
+    for (const rel of rels) {
+        lines.push(
+            `<Relationship Id="${EscapeFormatXml(rel.Id)}" Type="${EscapeFormatXml(rel.Type)}" Target="${EscapeFormatXml(rel.Target)}"/>`,
+        );
+    }
+    lines.push('</Relationships>');
+    return lines.join('\n');
+}
+
+function computeRelativeOpcTarget(sourcePart: string, targetPart: string): string {
+    if (!sourcePart) {
+        return targetPart;
+    }
+    const sourceDir = sourcePart.split('/').slice(0, -1);
+    const targetParts = targetPart.split('/');
+    let common = 0;
+    while (common < sourceDir.length && common < targetParts.length - 1 && sourceDir[common] === targetParts[common]) {
+        common++;
+    }
+    const up = new Array<string>(sourceDir.length - common).fill('..');
+    return [...up, ...targetParts.slice(common)].join('/');
+}
