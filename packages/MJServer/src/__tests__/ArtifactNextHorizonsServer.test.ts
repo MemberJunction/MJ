@@ -1655,5 +1655,149 @@ describe('MJServer Next Horizons Operations & Lock Enforcement', () => {
         const deniedNoHost = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(frozenSpec, EDITOR_USER, serverProvider);
         expect(deniedNoHost.Allowed).toBe(false);
         expect(deniedNoHost.Snapshot?.ArtifactContentSnapshot).toBe('');
+
+        // Direct DocumentLiveBlockEngine.ExecuteBlock enforces trusted hostArtifactId (correct / wrong / missing)
+        const execOk = await DocumentLiveBlockEngine.Instance.ExecuteBlock(frozenSpec, EDITOR_USER, serverProvider, undefined, ARTIFACT_ID);
+        expect(execOk.Success).toBe(true);
+        expect(execOk.AccessDenied).toBeFalsy();
+        expect(execOk.ArtifactContent).toContain('Motion Intake');
+        expect(execOk.ArtifactContent).not.toContain('SENTINEL_SERVER_');
+
+        const execWrongHost = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+            frozenSpec,
+            EDITOR_USER,
+            serverProvider,
+            undefined,
+            '99999999-9999-4999-8999-999999999999',
+        );
+        expect(execWrongHost.Success).toBe(false);
+        expect(execWrongHost.AccessDenied).toBe(true);
+
+        const execNoHost = await DocumentLiveBlockEngine.Instance.ExecuteBlock(frozenSpec, EDITOR_USER, serverProvider);
+        expect(execNoHost.Success).toBe(false);
+        expect(execNoHost.AccessDenied).toBe(true);
+
+        // Real DocumentCollaborationResolver: FreezeDocumentLiveBlock, VerifyFrozenBlockSnapshot,
+        // live ExecuteDocumentLiveBlock (projected scene, zero sentinels), and wrong/no-host denial!
+        const collabResolver = new DocumentCollaborationResolver();
+        vi.spyOn(collabResolver as unknown as { GetUserFromPayload: () => UserInfo }, 'GetUserFromPayload').mockReturnValue(OWNER_USER);
+        vi.spyOn(
+            collabResolver as unknown as { CheckAPIKeyScopeAuthorization: () => Promise<void> },
+            'CheckAPIKeyScopeAuthorization',
+        ).mockResolvedValue(undefined);
+        vi.spyOn(
+            collabResolver as unknown as { resolveProvider: () => IMetadataProvider },
+            'resolveProvider',
+        ).mockReturnValue(serverProvider);
+
+        const mockCtx = { userPayload: { email: OWNER_USER.Email } } as unknown as AppContext;
+
+        // 1. FreezeDocumentLiveBlock produces a scene passing VerifyProtectedFrozenBlockSpec (aligned root allowlist!)
+        const resolverFreeze = await collabResolver.FreezeDocumentLiveBlock(
+            JSON.stringify({
+                BlockID: 'resolver-wf-blk',
+                Kind: 'Artifact',
+                Mode: 'Live',
+                ArtifactID: wfId,
+                ArtifactType: 'Workflow',
+                EmbedMode: 'Link',
+            }),
+            true,
+            mockCtx,
+            ARTIFACT_ID,
+        );
+        expect(resolverFreeze.Success).toBe(true);
+        expect(resolverFreeze.UpdatedSpecJSON).toBeTruthy();
+        expect(resolverFreeze.UpdatedSpecJSON!).toContain('Motion Intake');
+        expect(resolverFreeze.UpdatedSpecJSON!).not.toContain('SENTINEL_SERVER_');
+
+        // 2. VerifyFrozenBlockSnapshot succeeds with matching host, fails with wrong host / missing host / tampered PageID
+        const verifyOk = await collabResolver.VerifyFrozenBlockSnapshot(resolverFreeze.UpdatedSpecJSON!, ARTIFACT_ID, mockCtx);
+        expect(verifyOk.Valid).toBe(true);
+        expect(verifyOk.SnapshotVerified).toBe(true);
+
+        const verifyWrongHost = await collabResolver.VerifyFrozenBlockSnapshot(
+            resolverFreeze.UpdatedSpecJSON!,
+            '99999999-9999-4999-8999-999999999999',
+            mockCtx,
+        );
+        expect(verifyWrongHost.Valid).toBe(false);
+        expect(verifyWrongHost.SnapshotVerified).toBe(false);
+
+        const verifyNoHost = await collabResolver.VerifyFrozenBlockSnapshot(resolverFreeze.UpdatedSpecJSON!, '', mockCtx);
+        expect(verifyNoHost.Valid).toBe(false);
+
+        // 3. ExecuteDocumentLiveBlock for LIVE Workflow returns projected closed scene with ZERO sentinels (F-5)
+        const liveExec = await collabResolver.ExecuteDocumentLiveBlock(
+            JSON.stringify({
+                BlockID: 'resolver-live-wf',
+                Kind: 'Artifact',
+                Mode: 'Live',
+                ArtifactID: wfId,
+                ArtifactType: 'Workflow',
+                PageID: 'flow',
+                EmbedMode: 'Link',
+            }),
+            mockCtx,
+            ARTIFACT_ID,
+        );
+        expect(liveExec.Success).toBe(true);
+        expect(liveExec.ResultJSON).toContain('Motion Intake');
+        expect(liveExec.ResultJSON).not.toContain('SENTINEL_SERVER_');
+
+        // 4. ExecuteDocumentLiveBlock for frozen block with wrong host or no host fails closed
+        const frozenWrongHostExec = await collabResolver.ExecuteDocumentLiveBlock(
+            resolverFreeze.UpdatedSpecJSON!,
+            mockCtx,
+            '99999999-9999-4999-8999-999999999999',
+        );
+        expect(frozenWrongHostExec.Success).toBe(false);
+        expect(frozenWrongHostExec.AccessDenied).toBe(true);
+
+        const frozenNoHostExec = await collabResolver.ExecuteDocumentLiveBlock(resolverFreeze.UpdatedSpecJSON!, mockCtx, '');
+        expect(frozenNoHostExec.Success).toBe(false);
+        expect(frozenNoHostExec.AccessDenied).toBe(true);
+
+        // 5. Sheet EmbeddedArtifacts with Kind:'EmbeddedArtifact' validation passes against Artifact-signed snapshot (F-2)
+        const frozenSpecObj = JSON.parse(resolverFreeze.UpdatedSpecJSON!) as {
+            BlockID: string;
+            ArtifactID: string;
+            VersionID: string;
+            PageID: string;
+            FrozenSnapshot: FrozenBlockSnapshot;
+        };
+        const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('ICF Guest Share Sheet');
+        wb.Worksheets[0].EmbeddedArtifacts.push({
+            EmbedID: frozenSpecObj.BlockID,
+            Title: 'ICF Board Motion Review',
+            ArtifactID: frozenSpecObj.ArtifactID,
+            ArtifactVersionID: frozenSpecObj.VersionID,
+            VersionID: frozenSpecObj.VersionID,
+            Mode: 'Frozen',
+            ArtifactTypeName: 'Workflow',
+            AnchorCell: 'F2',
+            WidthPx: 480,
+            HeightPx: 300,
+            AllowInlineEdit: false,
+            PageID: frozenSpecObj.PageID,
+            EmbedMode: 'Link',
+            DisplayMode: 'snapshot',
+            FrozenSnapshot: frozenSpecObj.FrozenSnapshot,
+        });
+        const guestInspect = InspectFrozenGuestShareContent(
+            SpreadsheetEngine.Instance.SerializeWorkbook(wb),
+            null,
+            null,
+            ARTIFACT_ID,
+        );
+        expect(guestInspect.UnfrozenReason).toBeNull();
+        expect(
+            guestInspect.FrozenProvenance.some(
+                (p) =>
+                    p.TargetType === 'EmbeddedArtifact' &&
+                    p.TargetID === frozenSpecObj.BlockID &&
+                    p.SnapshotVerified === true,
+            ),
+        ).toBe(true);
     });
 });

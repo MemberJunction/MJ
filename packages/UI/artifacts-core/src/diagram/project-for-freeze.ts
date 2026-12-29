@@ -152,25 +152,35 @@ export interface ProjectedFrozenPaintItem {
     Index: number;
 }
 
-/** Closed, viewer-safe DTO signed inside `FrozenBlockSnapshot.ArtifactContentSnapshot` (§2.7.2). */
+/** Closed metadata container inside `ProjectedFrozenDiagramScene.Primitives`. */
+export interface ProjectedFrozenScenePrimitives {
+    PageName: string;
+}
+
+/**
+ * Closed, viewer-safe DTO signed inside `FrozenBlockSnapshot.ArtifactContentSnapshot` (§2.7.2).
+ * Root keys align strictly with the server-enforced frozen scene allowlist (`SceneSchema`,
+ * `SourceType`, `SourceArtifactID`, `SourceVersionID`, `PageID`, `Title`, `Bounds`, `Width`,
+ * `Height`, `Theme`, `Groups`, `Nodes`, `Edges`, `Annotations`, `Cards`, `Elements`, `Primitives`).
+ */
 export interface ProjectedFrozenDiagramScene {
     SceneSchema: 1;
     SourceType: ProtectedDiagramLeafType;
     SourceArtifactID: string;
     SourceVersionID: string;
     PageID: string;
-    PageName: string;
     Title: string;
-    Appearance: DiagramAppearance;
     Bounds: DiagramRect;
-    Background: string;
+    Width: number;
+    Height: number;
     Theme: ProjectedFrozenSceneTheme;
     Groups: readonly ProjectedFrozenSceneGroup[];
     Nodes: readonly ProjectedFrozenSceneNode[];
     Edges: readonly ProjectedFrozenSceneEdge[];
     Annotations: readonly ProjectedFrozenSceneAnnotation[];
-    CardMasks: readonly ProjectedFrozenCardMask[];
-    PaintOrder: readonly ProjectedFrozenPaintItem[];
+    Cards: readonly ProjectedFrozenCardMask[];
+    Elements: readonly ProjectedFrozenPaintItem[];
+    Primitives: ProjectedFrozenScenePrimitives;
 }
 
 /** Validation options for `ValidateProjectedFrozenDiagramScene`. */
@@ -189,10 +199,11 @@ export interface ProjectedFrozenSceneValidationResult {
 }
 
 const ALLOWED_SCENE_ROOT_KEYS: ReadonlySet<string> = new Set([
-    'SceneSchema', 'SourceType', 'SourceArtifactID', 'SourceVersionID', 'PageID', 'PageName',
-    'Title', 'Appearance', 'Bounds', 'Background', 'Theme', 'Groups', 'Nodes', 'Edges',
-    'Annotations', 'CardMasks', 'PaintOrder',
+    'SceneSchema', 'SourceType', 'SourceArtifactID', 'SourceVersionID', 'PageID',
+    'Title', 'Bounds', 'Width', 'Height', 'Theme', 'Groups', 'Nodes', 'Edges',
+    'Annotations', 'Cards', 'Elements', 'Primitives',
 ]);
+const ALLOWED_PRIMITIVES_KEYS: ReadonlySet<string> = new Set(['PageName']);
 
 const ALLOWED_RECT_KEYS: ReadonlySet<string> = new Set(['X', 'Y', 'Width', 'Height']);
 const ALLOWED_THEME_KEYS: ReadonlySet<string> = new Set([
@@ -871,13 +882,16 @@ function sanitizeNativeDiagramForFreeze(rawDoc: DiagramDocument, titleOverride?:
         Nodes: normalized.Nodes.map((n) => {
             const hasCard = Boolean(n.Card);
             const badges = sanitizeBadges(n.Badges, hasCard);
+            // Card-bearing nodes unconditionally replace authored labels with the constant
+            // mask placeholder and strip Subtitle, Badges, Status, and AccentColor so neither
+            // card text nor metric-derived styling can survive into the signed frozen scene (§2.7.2).
             return {
                 ID: n.ID,
                 Kind: n.Kind,
-                Label: sanitizePlainLabel(n.Label, hasCard ? RESTRICTED_CARD_PLACEHOLDER_LABEL : ''),
+                Label: hasCard ? RESTRICTED_CARD_PLACEHOLDER_LABEL : sanitizePlainLabel(n.Label),
                 ...(!hasCard && n.Subtitle ? { Subtitle: sanitizePlainLabel(n.Subtitle) } : {}),
-                ...(n.AccentColor ? { AccentColor: n.AccentColor } : {}),
-                ...(n.Status ? { Status: n.Status } : {}),
+                ...(!hasCard && n.AccentColor ? { AccentColor: n.AccentColor } : {}),
+                ...(!hasCard && n.Status ? { Status: n.Status } : {}),
                 Position: { X: r2(n.Position.X), Y: r2(n.Position.Y) },
                 Size: { Width: r2(n.Size.Width), Height: r2(n.Size.Height) },
                 Ports: n.Ports.map((p) => ({
@@ -920,18 +934,21 @@ function sanitizeNativeDiagramForFreeze(rawDoc: DiagramDocument, titleOverride?:
             LayerID: e.LayerID,
             ZIndex: e.ZIndex,
         })),
-        Annotations: (normalized.Annotations ?? []).map((a) => ({
-            ID: a.ID,
-            Kind: a.Kind,
-            Text: a.Card ? RESTRICTED_CARD_PLACEHOLDER_LABEL : sanitizePlainLabel(a.Text),
-            Position: { X: r2(a.Position.X), Y: r2(a.Position.Y) },
-            Size: { Width: r2(a.Size.Width), Height: r2(a.Size.Height) },
-            ...(a.Tone ? { Tone: a.Tone } : {}),
-            ...(a.Card ? { Card: maskedCardStub(a.Card) } : {}),
-            PageID: a.PageID,
-            LayerID: a.LayerID,
-            ZIndex: a.ZIndex,
-        })),
+        Annotations: (normalized.Annotations ?? []).map((a) => {
+            const hasCard = Boolean(a.Card);
+            return {
+                ID: a.ID,
+                Kind: a.Kind,
+                Text: hasCard ? RESTRICTED_CARD_PLACEHOLDER_LABEL : sanitizePlainLabel(a.Text),
+                Position: { X: r2(a.Position.X), Y: r2(a.Position.Y) },
+                Size: { Width: r2(a.Size.Width), Height: r2(a.Size.Height) },
+                ...(!hasCard && a.Tone ? { Tone: a.Tone } : {}),
+                ...(a.Card ? { Card: maskedCardStub(a.Card) } : {}),
+                PageID: a.PageID,
+                LayerID: a.LayerID,
+                ZIndex: a.ZIndex,
+            };
+        }),
     };
 }
 
@@ -975,16 +992,19 @@ function convertSceneToClosedFrozenDto(
 
     const nodes: ProjectedFrozenSceneNode[] = scene.Nodes.map((n, idx) => {
         const sceneId = `n-${idx}`;
+        const hasCard = Boolean(n.CardSlot);
         nodeOrdinalById.Set(n.ID, sceneId);
         return {
             SceneID: sceneId,
             Kind: n.Kind,
-            Label: sanitizePlainLabel(n.Label),
+            Label: hasCard ? RESTRICTED_CARD_PLACEHOLDER_LABEL : sanitizePlainLabel(n.Label),
             Bounds: cloneRect(n.Bounds),
             Paths: n.Paths.map(clonePath),
-            TextRuns: n.TextRuns.map(cloneTextRun),
-            SubtitleRuns: n.CardSlot ? [] : n.SubtitleRuns.map(cloneTextRun),
-            HasMaskedCard: Boolean(n.CardSlot),
+            TextRuns: hasCard
+                ? n.TextRuns.map((run) => ({ ...cloneTextRun(run), Text: RESTRICTED_CARD_PLACEHOLDER_LABEL }))
+                : n.TextRuns.map(cloneTextRun),
+            SubtitleRuns: hasCard ? [] : n.SubtitleRuns.map(cloneTextRun),
+            HasMaskedCard: hasCard,
         };
     });
 
@@ -1006,19 +1026,22 @@ function convertSceneToClosedFrozenDto(
 
     const annotations: ProjectedFrozenSceneAnnotation[] = scene.Annotations.map((a, idx) => {
         const sceneId = `a-${idx}`;
+        const hasCard = Boolean(a.CardSlot);
         annotationOrdinalById.Set(a.ID, sceneId);
         return {
             SceneID: sceneId,
             Kind: a.Kind,
-            Text: a.CardSlot ? RESTRICTED_CARD_PLACEHOLDER_LABEL : sanitizePlainLabel(a.Text),
+            Text: hasCard ? RESTRICTED_CARD_PLACEHOLDER_LABEL : sanitizePlainLabel(a.Text),
             Bounds: cloneRect(a.Bounds),
             Paths: a.Paths.map(clonePath),
-            TextRuns: a.TextRuns.map(cloneTextRun),
-            HasMaskedCard: Boolean(a.CardSlot),
+            TextRuns: hasCard
+                ? a.TextRuns.map((run) => ({ ...cloneTextRun(run), Text: RESTRICTED_CARD_PLACEHOLDER_LABEL }))
+                : a.TextRuns.map(cloneTextRun),
+            HasMaskedCard: hasCard,
         };
     });
 
-    const cardMasks: ProjectedFrozenCardMask[] = scene.CardSlots.map((slot, idx) => {
+    const cards: ProjectedFrozenCardMask[] = scene.CardSlots.map((slot, idx) => {
         const sceneElementId =
             slot.OwnerKind === 'node'
                 ? (nodeOrdinalById.Get(slot.OwnerID) ?? `n-${idx}`)
@@ -1039,22 +1062,22 @@ function convertSceneToClosedFrozenDto(
         };
     });
 
-    const paintOrder: ProjectedFrozenPaintItem[] = scene.PaintOrder.map((item) => ({
+    const elements: ProjectedFrozenPaintItem[] = scene.PaintOrder.map((item) => ({
         Kind: item.Kind,
         Index: item.Index,
     }));
 
+    const viewBounds = cloneRect(scene.ViewBox);
     return {
         SceneSchema: FROZEN_DIAGRAM_SCENE_SCHEMA_VERSION,
         SourceType: identity.SourceType,
         SourceArtifactID: identity.SourceArtifactID,
         SourceVersionID: identity.SourceVersionID,
         PageID: identity.PageID,
-        PageName: sanitizePlainLabel(identity.PageName, identity.PageID),
         Title: sanitizePlainLabel(scene.Title, identity.SourceType),
-        Appearance: scene.Appearance,
-        Bounds: cloneRect(scene.ViewBox),
-        Background: scene.Background,
+        Bounds: viewBounds,
+        Width: viewBounds.Width,
+        Height: viewBounds.Height,
         Theme: {
             Appearance: scene.Theme.Appearance,
             Background: scene.Theme.Background,
@@ -1073,8 +1096,11 @@ function convertSceneToClosedFrozenDto(
         Nodes: nodes,
         Edges: edges,
         Annotations: annotations,
-        CardMasks: cardMasks,
-        PaintOrder: paintOrder,
+        Cards: cards,
+        Elements: elements,
+        Primitives: {
+            PageName: sanitizePlainLabel(identity.PageName, identity.PageID),
+        },
     };
 }
 
@@ -1271,29 +1297,26 @@ export function ValidateProjectedFrozenDiagramScene(
     if (sourceType === 'Workflow' && parsed.PageID !== WORKFLOW_CANONICAL_PAGE_ID) {
         return { Valid: false, ErrorMessage: `Workflow frozen scene must use PageID '${WORKFLOW_CANONICAL_PAGE_ID}'.` };
     }
-    if (typeof parsed.PageName !== 'string' || typeof parsed.Title !== 'string') {
-        return { Valid: false, ErrorMessage: 'Frozen diagram scene PageName and Title must be strings.' };
-    }
-    if (parsed.Appearance !== 'light' && parsed.Appearance !== 'dark') {
-        return { Valid: false, ErrorMessage: 'Frozen diagram scene Appearance must be light or dark.' };
+    if (typeof parsed.Title !== 'string') {
+        return { Valid: false, ErrorMessage: 'Frozen diagram scene Title must be a string.' };
     }
     if (!isValidRect(parsed.Bounds)) {
         return { Valid: false, ErrorMessage: 'Frozen diagram scene Bounds are invalid.' };
     }
-    if (typeof parsed.Background !== 'string') {
-        return { Valid: false, ErrorMessage: 'Frozen diagram scene Background is missing.' };
+    if (!isFiniteNumber(parsed.Width) || !isFiniteNumber(parsed.Height)
+        || parsed.Width !== parsed.Bounds.Width || parsed.Height !== parsed.Bounds.Height) {
+        return { Valid: false, ErrorMessage: 'Frozen diagram scene Width/Height must match Bounds.' };
     }
-    try {
-        AssertConcreteCssColor(parsed.Background, 'Scene.Background');
-    } catch {
-        return { Valid: false, ErrorMessage: 'Frozen diagram scene Background is not a concrete color.' };
+    if (!isPlainRecord(parsed.Primitives) || !hasOnlyAllowedKeys(parsed.Primitives, ALLOWED_PRIMITIVES_KEYS)
+        || typeof parsed.Primitives.PageName !== 'string') {
+        return { Valid: false, ErrorMessage: 'Frozen diagram scene Primitives metadata is invalid.' };
     }
 
     if (!isPlainRecord(parsed.Theme) || !hasOnlyAllowedKeys(parsed.Theme, ALLOWED_THEME_KEYS)) {
         return { Valid: false, ErrorMessage: 'Frozen diagram scene Theme is invalid or contains extra keys.' };
     }
-    if (parsed.Theme.Appearance !== parsed.Appearance) {
-        return { Valid: false, ErrorMessage: 'Frozen diagram scene Theme.Appearance mismatch.' };
+    if (parsed.Theme.Appearance !== 'light' && parsed.Theme.Appearance !== 'dark') {
+        return { Valid: false, ErrorMessage: 'Frozen diagram scene Theme.Appearance must be light or dark.' };
     }
     for (const colorField of ['Background', 'Surface', 'SurfaceCard', 'Border', 'BorderStrong', 'TextPrimary', 'TextSecondary', 'Accent', 'EdgeStroke'] as const) {
         const val = parsed.Theme[colorField];
@@ -1315,7 +1338,7 @@ export function ValidateProjectedFrozenDiagramScene(
     }
 
     if (!Array.isArray(parsed.Groups) || !Array.isArray(parsed.Nodes) || !Array.isArray(parsed.Edges)
-        || !Array.isArray(parsed.Annotations) || !Array.isArray(parsed.CardMasks) || !Array.isArray(parsed.PaintOrder)) {
+        || !Array.isArray(parsed.Annotations) || !Array.isArray(parsed.Cards) || !Array.isArray(parsed.Elements)) {
         return { Valid: false, ErrorMessage: 'Frozen diagram scene arrays are missing or malformed.' };
     }
     if (sourceType === 'Workflow' && parsed.Annotations.length > 0) {
@@ -1335,6 +1358,16 @@ export function ValidateProjectedFrozenDiagramScene(
             || !isValidRect(n.Bounds) || !isValidScenePaths(n.Paths) || !isValidSceneTextRuns(n.TextRuns)
             || !isValidSceneTextRuns(n.SubtitleRuns)) {
             return { Valid: false, ErrorMessage: 'Frozen diagram scene contains an invalid Node entry.' };
+        }
+        if (n.HasMaskedCard) {
+            if (n.Label !== RESTRICTED_CARD_PLACEHOLDER_LABEL || n.SubtitleRuns.length > 0) {
+                return { Valid: false, ErrorMessage: 'Frozen diagram scene card-bearing node label or subtitle was not masked.' };
+            }
+            for (const run of n.TextRuns) {
+                if (run.Text !== RESTRICTED_CARD_PLACEHOLDER_LABEL) {
+                    return { Valid: false, ErrorMessage: 'Frozen diagram scene card-bearing node text run was tampered.' };
+                }
+            }
         }
     }
     for (const e of parsed.Edges) {
@@ -1356,8 +1389,18 @@ export function ValidateProjectedFrozenDiagramScene(
             || !isValidScenePaths(a.Paths) || !isValidSceneTextRuns(a.TextRuns)) {
             return { Valid: false, ErrorMessage: 'Frozen diagram scene contains an invalid Annotation entry.' };
         }
+        if (a.HasMaskedCard) {
+            if (a.Text !== RESTRICTED_CARD_PLACEHOLDER_LABEL) {
+                return { Valid: false, ErrorMessage: 'Frozen diagram scene card-bearing annotation text was not masked.' };
+            }
+            for (const run of a.TextRuns) {
+                if (run.Text !== RESTRICTED_CARD_PLACEHOLDER_LABEL) {
+                    return { Valid: false, ErrorMessage: 'Frozen diagram scene card-bearing annotation text run was tampered.' };
+                }
+            }
+        }
     }
-    for (const mask of parsed.CardMasks) {
+    for (const mask of parsed.Cards) {
         if (!isPlainRecord(mask) || !hasOnlyAllowedKeys(mask, ALLOWED_CARD_MASK_KEYS)
             || typeof mask.SceneElementID !== 'string'
             || (mask.OwnerKind !== 'node' && mask.OwnerKind !== 'annotation')
@@ -1374,11 +1417,11 @@ export function ValidateProjectedFrozenDiagramScene(
             }
         }
     }
-    for (const item of parsed.PaintOrder) {
+    for (const item of parsed.Elements) {
         if (!isPlainRecord(item) || !hasOnlyAllowedKeys(item, ALLOWED_PAINT_ITEM_KEYS)
             || (item.Kind !== 'group' && item.Kind !== 'edge' && item.Kind !== 'node' && item.Kind !== 'annotation')
             || typeof item.Index !== 'number' || !Number.isInteger(item.Index) || item.Index < 0) {
-            return { Valid: false, ErrorMessage: 'Frozen diagram scene PaintOrder contains an invalid entry.' };
+            return { Valid: false, ErrorMessage: 'Frozen diagram scene Elements paint order contains an invalid entry.' };
         }
     }
 
@@ -1454,7 +1497,7 @@ export function RenderProjectedFrozenSceneToSvg(
     const dimAttrs = includeDims ? ` width="${r2(vb.Width)}" height="${r2(vb.Height)}"` : '';
 
     const masksByElement = new Map<string, ProjectedFrozenCardMask>();
-    for (const mask of scene.CardMasks) {
+    for (const mask of scene.Cards) {
         masksByElement.set(mask.SceneElementID, mask);
     }
 
@@ -1472,12 +1515,12 @@ export function RenderProjectedFrozenSceneToSvg(
     const parts: string[] = [
         `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${r2(vb.X)} ${r2(vb.Y)} ${r2(vb.Width)} ${r2(vb.Height)}"${dimAttrs} ` +
             `role="img" aria-label="${escapeSvgXml(scene.Title)}" data-source-type="${escapeSvgXml(scene.SourceType)}" ` +
-            `data-page-id="${escapeSvgXml(scene.PageID)}" data-appearance="${scene.Appearance}">`,
+            `data-page-id="${escapeSvgXml(scene.PageID)}" data-appearance="${scene.Theme.Appearance}">`,
         `<title>${escapeSvgXml(scene.Title)}</title>`,
-        `<rect x="${r2(vb.X)}" y="${r2(vb.Y)}" width="${r2(vb.Width)}" height="${r2(vb.Height)}" fill="${escapeSvgXml(scene.Background)}"/>`,
+        `<rect x="${r2(vb.X)}" y="${r2(vb.Y)}" width="${r2(vb.Width)}" height="${r2(vb.Height)}" fill="${escapeSvgXml(scene.Theme.Background)}"/>`,
     ];
 
-    for (const item of scene.PaintOrder) {
+    for (const item of scene.Elements) {
         if (item.Kind === 'group') {
             const g = scene.Groups[item.Index];
             if (!g) continue;

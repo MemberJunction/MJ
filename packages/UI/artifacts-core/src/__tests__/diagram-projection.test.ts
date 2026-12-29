@@ -25,6 +25,7 @@ import {
     SpreadsheetEngine,
     ValidateDiagramCardSpec,
     ValidateDiagramReviewSlice,
+    ValidateFrozenBlockSnapshot,
     ValidateProjectedFrozenDiagramScene,
     VerifyDiagramAnchorMetadataMatch,
     VerifyProtectedDiagramFrozenBlock,
@@ -92,8 +93,10 @@ function buildIcfDiagram(): DiagramDocument {
             {
                 ID: 'node-kpi',
                 Kind: 'card',
-                Label: 'Sponsorship Summary',
+                Label: 'SENTINEL_CARD_LABEL_998877',
                 Subtitle: 'SENTINEL_CARD_SUBTITLE_998877',
+                Status: 'error',
+                AccentColor: '#ef4444',
                 Position: { X: 80, Y: 280 },
                 Size: { Width: 260, Height: 140 },
                 Ports: [
@@ -258,13 +261,28 @@ describe('ProjectDiagramForFreeze & strict verification (§2.7.2–2.7.4)', () =
         expect(scene.SourceVersionID).toBe(SOURCE_VERSION_ID);
         expect(scene.PageID).toBe('page-overview');
         expect(scene.Nodes.map((n) => n.SceneID)).toEqual(['n-0', 'n-1']);
-        expect(scene.CardMasks).toHaveLength(1);
-        expect(scene.CardMasks[0].Label).toBe('Restricted card');
+        const maskedNode = scene.Nodes.find((n) => n.HasMaskedCard)!;
+        expect(maskedNode.Label).toBe('Restricted card');
+        expect(maskedNode.TextRuns.every((r) => r.Text === 'Restricted card')).toBe(true);
+        expect(maskedNode.SubtitleRuns).toHaveLength(0);
+        expect(scene.Cards).toHaveLength(1);
+        expect(scene.Cards[0].Label).toBe('Restricted card');
+
+        // Verify every scene root key conforms to the server frozen-scene allowlist
+        const serverAllowedRootKeys = new Set([
+            'SceneSchema', 'SourceType', 'SourceArtifactID', 'SourceVersionID', 'PageID',
+            'Bounds', 'Width', 'Height', 'Theme', 'Elements', 'Primitives', 'Groups',
+            'Nodes', 'Edges', 'Annotations', 'Cards', 'Title',
+        ]);
+        for (const key of Object.keys(scene)) {
+            expect(serverAllowedRootKeys.has(key)).toBe(true);
+        }
 
         const serialized = JSON.stringify(scene);
         expect(serialized).toContain('Claire Dubois Flight Intake');
         expect(serialized).toContain('Restricted card');
         expect(serialized).not.toContain('SENTINEL_');
+        expect(serialized).not.toContain('#ef4444');
         expect(serialized).not.toContain('ConfidentialAmount');
         expect(serialized).not.toContain('99999999-9999-4999-8999-999999999999');
         expect(serialized).not.toContain('ICF: Confidential Sponsorship Grants');
@@ -367,9 +385,32 @@ describe('ProjectDiagramForFreeze & strict verification (§2.7.2–2.7.4)', () =
         // Tampered card mask label rejected
         const tamperedMask = {
             ...scene,
-            CardMasks: [{ ...scene.CardMasks[0], Label: 'Leaked $100k' }],
+            Cards: [{ ...scene.Cards[0], Label: 'Leaked $100k' }],
         };
         expect(ValidateProjectedFrozenDiagramScene(JSON.stringify(tamperedMask)).Valid).toBe(false);
+        // Tampered masked node label rejected
+        const tamperedNode = {
+            ...scene,
+            Nodes: scene.Nodes.map((n) => (n.HasMaskedCard ? { ...n, Label: 'Leaked Card Title' } : n)),
+        };
+        expect(ValidateProjectedFrozenDiagramScene(JSON.stringify(tamperedNode)).Valid).toBe(false);
+        // Sheet EmbeddedArtifact binding Kind alias matches Artifact-signed snapshot one-way only
+        expect(
+            ValidateFrozenBlockSnapshot(signedSnap, TEST_HMAC_SECRET, {
+                ArtifactID: HOST_ARTIFACT_ID,
+                BlockID: baseSpec.BlockID,
+                Kind: 'EmbeddedArtifact',
+                SourceTargetID: SOURCE_DIAGRAM_ID,
+            }).Valid,
+        ).toBe(true);
+        expect(
+            ValidateFrozenBlockSnapshot(signedSnap, TEST_HMAC_SECRET, {
+                ArtifactID: HOST_ARTIFACT_ID,
+                BlockID: baseSpec.BlockID,
+                Kind: 'EntityView',
+                SourceTargetID: SOURCE_DIAGRAM_ID,
+            }).Valid,
+        ).toBe(false);
         // Cache key changes when viewer/epoch/page/version change
         const key1 = BuildFrozenSnapshotCacheKey({ ...signedSpec, ViewerUserID: 'user-a', AuthorizationEpoch: 1 }, HOST_ARTIFACT_ID);
         const key2 = BuildFrozenSnapshotCacheKey({ ...signedSpec, ViewerUserID: 'user-b', AuthorizationEpoch: 1 }, HOST_ARTIFACT_ID);

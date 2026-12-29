@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
     ComputeFrozenSnapshotHash,
+    ExtractSafeZipArchive,
+    ValidateFrozenBlockSnapshot,
     ValidateProjectedFrozenDiagramScene,
     type DocumentBlockSpec,
     type FrozenBlockSnapshot,
@@ -80,8 +82,10 @@ function createIcfDiagramFixture() {
             {
                 ID: 'node-kpi',
                 Kind: 'card',
-                Label: 'Deal Value Card',
+                Label: 'SENTINEL_CARD_LABEL_88420',
                 Subtitle: 'SENTINEL_TOOLTIP_AMOUNT_88420',
+                Status: 'error',
+                AccentColor: '#dc2626',
                 Position: { X: 64, Y: 280 },
                 Size: { Width: 260, Height: 140 },
                 Ports: [{ ID: 'node-kpi:in', Direction: 'input', Side: 'top' }],
@@ -96,6 +100,16 @@ function createIcfDiagramFixture() {
                 PageID: 'page-summary',
                 LayerID: 'layer-1',
                 Data: { DisplayValue: 'SENTINEL_CARD_RESULT_88420' },
+            },
+            {
+                ID: 'node-audit',
+                Kind: 'process',
+                Label: 'Audit Sign-Off Step',
+                Position: { X: 64, Y: 80 },
+                Size: { Width: 240, Height: 84 },
+                Ports: [],
+                PageID: 'page-audit',
+                LayerID: 'layer-2',
             },
         ],
         Edges: [
@@ -614,5 +628,74 @@ describe('PR1-S22 Frozen Diagram & Workflow FLS Server Boundaries (§2.7.4)', ()
         const sheetAdapter = SpreadsheetEngine.Instance.GetHostAdapter()!;
         expect(sheetAdapter.ProjectFrozenSnapshotForViewer!(validSpec, RESTRICTED_READER, provider).Allowed).toBe(false);
         expect(sheetAdapter.ProjectFrozenSnapshotForViewer!(validSpec, RESTRICTED_READER, provider, HOST_DOC_ID).Allowed).toBe(true);
+
+        // Card-bearing node Label sentinel + Status/AccentColor never survive into signed scene (F-4)
+        const serializedValid = JSON.stringify(validSpec);
+        expect(serializedValid).not.toContain('SENTINEL_CARD_LABEL_88420');
+        expect(serializedValid).not.toContain('#dc2626');
+        expect(serializedValid).toContain('Restricted card');
+
+        // Sheet EmbeddedArtifact binding Kind compatibility & production ExportToXlsxBytes vector drawing parts (F-2, F-7)
+        const auditFreeze = await DocumentLiveBlockEngine.Instance.FreezeBlock(
+            {
+                BlockID: 'emb-sheet-audit',
+                Kind: 'Artifact',
+                Mode: 'Live',
+                ArtifactID: DIAGRAM_ART_ID,
+                ArtifactType: 'Diagram',
+                EmbedMode: 'Link',
+                PageID: 'page-audit',
+            },
+            ICF_OWNER,
+            true,
+            provider,
+            SIGNING_SECRET,
+            HOST_DOC_ID,
+        );
+        expect(auditFreeze.Success).toBe(true);
+        const auditSpec = auditFreeze.UpdatedSpec!;
+        expect(auditSpec.PageID).toBe('page-audit');
+        expect(auditSpec.VersionID).toBe(DIAGRAM_VER_ID);
+
+        // Sheet validator expects Kind:'EmbeddedArtifact' while FreezeBlock signed Kind:'Artifact'
+        expect(
+            ValidateFrozenBlockSnapshot(auditSpec.FrozenSnapshot, SIGNING_SECRET, {
+                ArtifactID: HOST_DOC_ID,
+                BlockID: 'emb-sheet-audit',
+                Kind: 'EmbeddedArtifact',
+                SourceTargetID: DIAGRAM_ART_ID,
+            }).Valid,
+        ).toBe(true);
+
+        const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('ICF Audit Sheet');
+        wb.Worksheets[0].EmbeddedArtifacts.push({
+            EmbedID: 'emb-sheet-audit',
+            Title: 'Audit Trail Diagram',
+            ArtifactID: DIAGRAM_ART_ID,
+            ArtifactVersionID: auditSpec.VersionID ?? null,
+            VersionID: auditSpec.VersionID ?? null,
+            Mode: 'Frozen',
+            ArtifactTypeName: 'Diagram',
+            AnchorCell: 'E3',
+            WidthPx: 480,
+            HeightPx: 300,
+            AllowInlineEdit: false,
+            PageID: auditSpec.PageID ?? undefined,
+            EmbedMode: 'Link',
+            DisplayMode: 'snapshot',
+            FrozenSnapshot: auditSpec.FrozenSnapshot ?? null,
+        });
+        const xlsxBytes = SpreadsheetEngine.Instance.ExportToXlsxBytes(wb, true, {
+            ContextUser: RESTRICTED_READER,
+            Provider: provider,
+            HostArtifactID: HOST_DOC_ID,
+            Strict: true,
+        });
+        const xlsxEntries = ExtractSafeZipArchive(xlsxBytes);
+        expect(xlsxEntries.has('xl/drawings/drawing1.xml')).toBe(true);
+        expect(xlsxEntries.has('xl/media/diagram-vector-1.svg')).toBe(true);
+        const sheetSvg = new TextDecoder().decode(xlsxEntries.get('xl/media/diagram-vector-1.svg')!);
+        expect(sheetSvg).toContain('Audit Sign-Off Step');
+        expect(sheetSvg).not.toContain('SENTINEL_CARD_LABEL_88420');
     });
 });

@@ -137,7 +137,7 @@ async function buildBlockChildren(docx: Docx, block: DocumentBlockSpec, resolve:
     });
     if (resolved.SvgMarkup && docx.ImageRun) {
       const svgBytes = new TextEncoder().encode(resolved.SvgMarkup);
-      const fallbackPng = BuildOoxmlSvgFallbackPng();
+      const fallbackPng = BuildOoxmlSvgFallbackPng(resolved.Scene);
       children.push(
         new Paragraph({
           children: [

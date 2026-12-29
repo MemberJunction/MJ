@@ -15,9 +15,12 @@ import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
 import {
   IsProtectedDiagramArtifactBlock,
   IsProtectedDiagramLeafType,
+  NormalizeProtectedDiagramLeafType,
   RenderProjectedFrozenSceneToSvg,
   ValidateProjectedFrozenDiagramScene,
+  WORKFLOW_CANONICAL_PAGE_ID,
   type ProjectedFrozenDiagramScene,
+  type ProtectedDiagramLeafType,
 } from '@memberjunction/artifacts-core';
 import { SanitizeSvgForSandboxedFrame } from '@memberjunction/artifacts-core/dom';
 import { PivotAggregatorEngine as DisplayPivotAggregator } from '@memberjunction/display-core';
@@ -32,6 +35,8 @@ import {
   MJUserViewEntityExtended,
   QueryEngine,
   type BlockRecord,
+  type DocumentBlockExecutionResult,
+  type DocumentBlockSpec,
   type FrozenBlockSnapshot,
 } from '@memberjunction/core-entities';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
@@ -135,6 +140,37 @@ const MAX_FROZEN_PIVOT_ROWS = 10; // Bounds DOM size for compact frozen pivot th
 const DEFAULT_EMBED_LIVE_TIMEOUT_MS = 15_000; // 15s fallback live embed timeout before surfacing a retryable error
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const EXECUTE_DOCUMENT_LIVE_BLOCK_EMBED_QUERY = `
+  query ExecuteDocumentLiveBlock($specJson: String!, $hostArtifactId: String) {
+    ExecuteDocumentLiveBlock(specJson: $specJson, hostArtifactId: $hostArtifactId) {
+      Success
+      AccessDenied
+      ErrorMessage
+      ResultJSON
+    }
+  }
+`;
+
+interface GraphQLProviderWithExecuteGQL extends IMetadataProvider {
+  ExecuteGQL: (
+    query: string,
+    variables?: Record<string, unknown>,
+  ) => Promise<{
+    ExecuteDocumentLiveBlock?: {
+      Success: boolean;
+      AccessDenied?: boolean;
+      ErrorMessage?: string;
+      ResultJSON?: string;
+    } | null;
+  }>;
+}
+
+function isGraphQLEmbedProvider(
+  provider: IMetadataProvider | null | undefined,
+): provider is GraphQLProviderWithExecuteGQL {
+  return Boolean(provider && typeof (provider as Partial<GraphQLProviderWithExecuteGQL>).ExecuteGQL === 'function');
+}
 
 type RawDisplayStateRecord = Record<string, unknown>;
 
@@ -289,6 +325,10 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   public ResolvedArtifactTypeName: string = '';
   public ResolvedTitle: string = '';
   public ResolvedVersionNumber: number | null = null;
+  /** Viewer-authorized server-projected closed scene for live Diagram/Workflow embeds (zero raw Content, §2.7.1). */
+  public LiveProjectedDiagramScene: ProjectedFrozenDiagramScene | null = null;
+  /** Sanitized standalone SVG markup for live Diagram/Workflow embeds rendered read-only inside the embed frame. */
+  public LiveProjectedDiagramSvgHtml: SafeHtml | null = null;
 
   private viewTypeIdByName = new Map<string, string>();
   private viewTypeNameById = new Map<string, BuiltInViewTypeName>();
@@ -361,11 +401,14 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     return this._artifactTypeName;
   }
   set ArtifactTypeName(value: string | null) {
-    this._artifactTypeName = value;
-    if (value) {
-      this.ResolvedArtifactTypeName = value;
+    if (this._artifactTypeName !== value) {
+      this._artifactTypeName = value;
+      if (value) {
+        this.ResolvedArtifactTypeName = value;
+      }
+      this.invalidateSnapshotProjectionCache();
+      this.cdr.markForCheck();
     }
-    this.cdr.markForCheck();
   }
 
   @Input()
@@ -400,6 +443,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   set SnapshotVerified(value: boolean | null) {
     if (this._snapshotVerified !== value) {
       this._snapshotVerified = value;
+      this.invalidateSnapshotProjectionCache();
       this.cdr.markForCheck();
     }
   }
@@ -1192,6 +1236,8 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       this.IsLoading = false;
       this.ErrorMessage = null;
       this.AccessDenied = false;
+      this.LiveProjectedDiagramScene = null;
+      this.LiveProjectedDiagramSvgHtml = null;
       this.cdr.markForCheck();
       return;
     }
@@ -1214,6 +1260,8 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       s?.DashboardPartID ?? '',
       (s?.TargetId ?? '').trim().toLowerCase(),
       (s?.VersionId ?? '').trim().toLowerCase(),
+      (this._pageID ?? '').trim().toLowerCase(),
+      (this._hostArtifactID ?? '').trim().toLowerCase(),
       this.EffectiveDisplayMode,
       s?.ViewTypeOverride ?? '',
       (this._entityName ?? '').trim().toLowerCase(),
@@ -1444,7 +1492,13 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     if (!this._spec) {
       return;
     }
-    if (this._artifactVersion) {
+    this.LiveProjectedDiagramScene = null;
+    this.LiveProjectedDiagramSvgHtml = null;
+
+    // Never hand raw Workflow or Diagram MJArtifactVersionEntity content into a live plugin viewer;
+    // always render protected leaf embeds through a viewer-authorized projected scene (§2.7.1).
+    const hintProtectedLeaf = NormalizeProtectedDiagramLeafType(this._artifactTypeName);
+    if (this._artifactVersion && !hintProtectedLeaf) {
       this.ResolvedArtifactVersion = this._artifactVersion;
       this.ResolvedArtifactTypeName = this._artifactTypeName || 'Artifact';
       this.ResolvedVersionNumber = this._artifactVersion.VersionNumber ?? null;
@@ -1471,28 +1525,53 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
 
     const rv = RunView.FromMetadataProvider(provider);
     const safeId = EscapeSQLString(this._spec.TargetId);
+
+    // Query ONLY non-content artifact metadata first so raw `MJ: Artifact Versions.Content`
+    // is NEVER requested over the network for protected Diagram or Workflow embeds (§2.7.1).
+    const artRes = await this.raceWithTimeout(
+      rv.RunView<{ ID: string; Name?: string; Type?: string }>(
+        {
+          EntityName: 'MJ: Artifacts',
+          ExtraFilter: `ID='${safeId}'`,
+          Fields: ['ID', 'Name', 'Type'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        user,
+      ),
+      'Timed out loading embedded artifact metadata.',
+    );
+    if (gen !== this.loadGeneration || this.destroyed) {
+      return;
+    }
+
+    const artRow = artRes.Success ? artRes.Results?.[0] : undefined;
+    if (!artRow) {
+      this.ResolvedArtifactVersion = null;
+      this.ErrorMessage = 'Embedded artifact was not found.';
+      return;
+    }
+
+    const resolvedType = artRow.Type || this._artifactTypeName || 'Artifact';
+    const protectedLeaf = NormalizeProtectedDiagramLeafType(resolvedType);
+    if (protectedLeaf) {
+      await this.loadProtectedDiagramOrWorkflowScene(gen, protectedLeaf, provider, user, artRow.Name);
+      return;
+    }
+
     const versionFilter = this._spec.VersionId
       ? `ArtifactID='${safeId}' AND ID='${EscapeSQLString(this._spec.VersionId)}'`
       : `ArtifactID='${safeId}'`;
 
-    const [artRes, verRes] = await this.raceWithTimeout(
-      rv.RunViews(
-        [
-          {
-            EntityName: 'MJ: Artifacts',
-            ExtraFilter: `ID='${safeId}'`,
-            Fields: ['ID', 'Name', 'Type'],
-            MaxRows: 1,
-            ResultType: 'simple',
-          },
-          {
-            EntityName: 'MJ: Artifact Versions',
-            ExtraFilter: versionFilter,
-            OrderBy: 'VersionNumber DESC',
-            MaxRows: 1,
-            ResultType: 'entity_object',
-          },
-        ],
+    const verRes = await this.raceWithTimeout(
+      rv.RunView<MJArtifactVersionEntity>(
+        {
+          EntityName: 'MJ: Artifact Versions',
+          ExtraFilter: versionFilter,
+          OrderBy: 'VersionNumber DESC',
+          MaxRows: 1,
+          ResultType: 'entity_object',
+        },
         user,
       ),
       'Timed out loading embedded artifact content.',
@@ -1501,18 +1580,131 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       return;
     }
 
-    const artRow = artRes.Results?.[0] as { ID: string; Name?: string; Type?: string } | undefined;
-    const verEntity = verRes.Results?.[0] as MJArtifactVersionEntity | undefined;
-    if (!artRow || !verEntity) {
+    const verEntity = verRes.Success ? verRes.Results?.[0] : undefined;
+    if (!verEntity) {
       this.ResolvedArtifactVersion = null;
       this.ErrorMessage = 'Embedded artifact or version was not found.';
       return;
     }
 
     this.ResolvedTitle = artRow.Name || verEntity.Name || 'Embedded Artifact';
-    this.ResolvedArtifactTypeName = artRow.Type || this._artifactTypeName || 'Artifact';
+    this.ResolvedArtifactTypeName = resolvedType;
     this.ResolvedVersionNumber = verEntity.VersionNumber ?? null;
     this.ResolvedArtifactVersion = verEntity;
+  }
+
+  /**
+   * Loads a viewer-authorized server-projected closed scene for live Diagram and Workflow embeds
+   * without ever requesting raw `MJ: Artifact Versions.Content` from the browser (§2.7.1).
+   */
+  private async loadProtectedDiagramOrWorkflowScene(
+    gen: number,
+    leaf: ProtectedDiagramLeafType,
+    provider: IMetadataProvider,
+    user: UserInfo,
+    artifactName?: string,
+  ): Promise<void> {
+    if (!this._spec?.TargetId) {
+      return;
+    }
+    this.ResolvedArtifactVersion = null;
+    const requestedPageId =
+      leaf === 'Workflow' ? WORKFLOW_CANONICAL_PAGE_ID : (this._pageID ?? undefined);
+    const liveBlockSpec: DocumentBlockSpec = {
+      BlockID: `embed-${this._spec.TargetId}`,
+      Kind: 'Artifact',
+      Mode: 'Live',
+      Title: this._spec.TitleOverride || artifactName || leaf,
+      ArtifactID: this._spec.TargetId,
+      ArtifactType: leaf,
+      VersionID: this._spec.VersionId ?? null,
+      ...(requestedPageId ? { PageID: requestedPageId } : {}),
+      EmbedMode: 'Link',
+    };
+
+    let execResult: DocumentBlockExecutionResult | null = null;
+    if (isGraphQLEmbedProvider(provider)) {
+      if (!this._hostArtifactID) {
+        this.ErrorMessage = `Host artifact binding is required to load live ${leaf} preview from server.`;
+        return;
+      }
+      const gqlRes = await this.raceWithTimeout(
+        provider.ExecuteGQL(EXECUTE_DOCUMENT_LIVE_BLOCK_EMBED_QUERY, {
+          specJson: JSON.stringify(liveBlockSpec),
+          hostArtifactId: this._hostArtifactID,
+        }),
+        `Timed out loading projected ${leaf} preview from server.`,
+      );
+      if (gen !== this.loadGeneration || this.destroyed) {
+        return;
+      }
+      const payload = gqlRes?.ExecuteDocumentLiveBlock;
+      if (!payload) {
+        this.ErrorMessage = `Server did not return a projected ${leaf} preview.`;
+        return;
+      }
+      if (payload.AccessDenied) {
+        this.AccessDenied = true;
+        this.ErrorMessage = payload.ErrorMessage || `Access denied reading embedded ${leaf}.`;
+        return;
+      }
+      if (!payload.Success) {
+        this.ErrorMessage = payload.ErrorMessage || `Failed to load projected ${leaf} preview.`;
+        return;
+      }
+      execResult = payload.ResultJSON ? SafeJSONParse<DocumentBlockExecutionResult>(payload.ResultJSON) : null;
+    } else {
+      execResult = await this.raceWithTimeout(
+        DocumentLiveBlockEngine.Instance.ExecuteBlock(
+          liveBlockSpec,
+          user,
+          provider,
+          undefined,
+          this._hostArtifactID,
+        ),
+        `Timed out projecting embedded ${leaf} preview.`,
+      );
+      if (gen !== this.loadGeneration || this.destroyed) {
+        return;
+      }
+    }
+
+    if (!execResult) {
+      this.ErrorMessage = `Projected ${leaf} preview payload was empty.`;
+      return;
+    }
+    if (execResult.AccessDenied) {
+      this.AccessDenied = true;
+      this.ErrorMessage = execResult.ErrorMessage || `You do not have permission to view this embedded ${leaf}.`;
+      return;
+    }
+    if (!execResult.Success || !execResult.ArtifactContent) {
+      this.ErrorMessage = execResult.ErrorMessage || `Unable to project embedded ${leaf} preview.`;
+      return;
+    }
+
+    const sceneCheck = ValidateProjectedFrozenDiagramScene(execResult.ArtifactContent, {
+      SourceType: leaf,
+      SourceArtifactID: this._spec.TargetId,
+      ...(this._spec.VersionId ? { SourceVersionID: this._spec.VersionId } : {}),
+      ...(requestedPageId ? { PageID: requestedPageId } : {}),
+    });
+    if (!sceneCheck.Valid || !sceneCheck.Scene) {
+      this.ErrorMessage =
+        sceneCheck.ErrorMessage || `Embedded ${leaf} projection failed closed scene validation.`;
+      return;
+    }
+
+    this.ResolvedTitle =
+      this._spec.TitleOverride || execResult.ArtifactName || artifactName || sceneCheck.Scene.Title || leaf;
+    this.ResolvedArtifactTypeName = sceneCheck.Scene.SourceType;
+    this.ResolvedVersionNumber = execResult.ArtifactVersionNumber ?? null;
+    this.LiveProjectedDiagramScene = sceneCheck.Scene;
+    const safeSvg = SanitizeSvgForSandboxedFrame(
+      RenderProjectedFrozenSceneToSvg(sceneCheck.Scene, { IncludeDimensions: false }),
+    );
+    this.LiveProjectedDiagramSvgHtml = this.sanitizer.bypassSecurityTrustHtml(safeSvg);
+    this.OnViewerCompleted(gen, sceneCheck.Scene.Nodes.length);
   }
 
   private raceWithTimeout<T>(promise: Promise<T>, message: string): Promise<T> {
@@ -1692,8 +1884,27 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
           'Host artifact binding is required to display a frozen Diagram or Workflow snapshot.';
         return;
       }
+      if (snap.Binding?.ArtifactID && !UUIDsEqual(snap.Binding.ArtifactID, this._hostArtifactID)) {
+        this.cachedProjectedSnap = null;
+        this.cachedSnapshotProjectionError =
+          'Frozen Diagram/Workflow snapshot host binding does not match the current host artifact.';
+        return;
+      }
+      if (snap.Columns.length > 0 || snap.Rows.length > 0 || snap.TotalRowCount !== 0) {
+        this.cachedProjectedSnap = null;
+        this.cachedSnapshotProjectionError =
+          'Frozen Diagram/Workflow snapshot carries unexpected tabular data and requires refreeze.';
+        return;
+      }
+      const expectedLeaf = NormalizeProtectedDiagramLeafType(snap.ArtifactTypeSnapshot ?? this._artifactTypeName);
+      if (!expectedLeaf) {
+        this.cachedProjectedSnap = null;
+        this.cachedSnapshotProjectionError =
+          'Frozen Diagram/Workflow snapshot is missing authoritative type metadata.';
+        return;
+      }
       const sceneValidation = ValidateProjectedFrozenDiagramScene(snap.ArtifactContentSnapshot, {
-        SourceType: snap.ArtifactTypeSnapshot === 'Workflow' ? 'Workflow' : 'Diagram',
+        SourceType: expectedLeaf,
         SourceArtifactID: this._spec?.TargetId || undefined,
         SourceVersionID: this._spec?.VersionId || undefined,
         PageID: this._pageID || undefined,

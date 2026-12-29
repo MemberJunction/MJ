@@ -21,7 +21,18 @@ import type { BarOrientation, ChartValueFormatter, DonutSlice } from '@memberjun
 import { Subscription } from 'rxjs';
 import { EscapeSQLString, IsValidUUID, RegisterClass, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, LogError, RunView, UserInfo, type DataSnapshot, type IMetadataProvider } from '@memberjunction/core';
-import { CompareSnapshotRows, IdentifyCalculatedColumns, ParseSpreadsheetScalarInput, StripViewerExecutionStateFromLiveTable, type FrozenBlockSnapshot, type RefreshLiveTablesOptions } from '@memberjunction/artifacts-core';
+import {
+  BuildEmbeddedArtifactBlockSpec,
+  BuildEmbeddedArtifactFrozenSnapshotCacheKey,
+  CompareSnapshotRows,
+  IdentifyCalculatedColumns,
+  IsProtectedDiagramArtifactBlock,
+  IsProtectedDiagramLeafType,
+  ParseSpreadsheetScalarInput,
+  StripViewerExecutionStateFromLiveTable,
+  type FrozenBlockSnapshot,
+  type RefreshLiveTablesOptions,
+} from '@memberjunction/artifacts-core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { CreateJsonSnapshot } from '../../snapshot-helpers';
 import {
@@ -1716,6 +1727,7 @@ export interface ResolvedSheetsToolbarItem {
                               [ArtifactTypeName]="emb.ArtifactTypeName || null"
                               [DriverClass]="emb.DriverClass || null"
                               [FrozenSnapshot]="emb.FrozenSnapshot || null"
+                              [SnapshotVerified]="IsSheetEmbedSnapshotVerified(emb)"
                               [Editable]="CanEdit"
                               [ShowHeader]="false"
                               [Compact]="true"
@@ -10303,8 +10315,35 @@ export class SpreadsheetArtifactViewerComponent
           return true;
         }
       }
+      for (const emb of sheet.EmbeddedArtifacts ?? []) {
+        if (this.isFrozenSheetEmbed(emb) && emb.FrozenSnapshot) {
+          return true;
+        }
+      }
     }
     return false;
+  }
+
+  public IsSheetEmbedSnapshotVerified(emb: SpreadsheetEmbeddedArtifactSpec | null | undefined): boolean {
+    if (!emb || !this.isFrozenSheetEmbed(emb) || !emb.FrozenSnapshot) {
+      return false;
+    }
+    const frozenSpec = this.sheetEmbedToBlockSpec(emb, 'Frozen');
+    if (this.isGuestSnapshotMode && IsProtectedDiagramArtifactBlock(frozenSpec)) {
+      return false;
+    }
+    const preVerified = ResolvePreVerifiedFrozenSnapshotState(this.PreVerifiedFrozenSnapshots, [
+      emb.EmbedID,
+      emb.ArtifactID,
+    ]);
+    if (preVerified !== null) {
+      return preVerified.Verified;
+    }
+    return this.collaborationService.IsFrozenSnapshotVerified(
+      frozenSpec,
+      undefined,
+      this.artifactVersion?.ArtifactID,
+    );
   }
 
   private collectVerifiedFrozenSnapshotKeys(workbook: WorkbookSpec): ReadonlySet<string> {
@@ -10322,6 +10361,14 @@ export class SpreadsheetArtifactViewerComponent
           }
         }
       }
+      for (const emb of sheet.EmbeddedArtifacts ?? []) {
+        if (this.isFrozenSheetEmbed(emb) && emb.FrozenSnapshot && this.IsSheetEmbedSnapshotVerified(emb)) {
+          const key = BuildEmbeddedArtifactFrozenSnapshotCacheKey(emb, hostArtifactId);
+          if (key) {
+            keys.add(key);
+          }
+        }
+      }
     }
     return keys;
   }
@@ -10331,6 +10378,7 @@ export class SpreadsheetArtifactViewerComponent
       return;
     }
     const provider = this.getSafeProvider();
+    const hostArtifactId = this.artifactVersion?.ArtifactID ?? '';
     const pending: Array<Promise<boolean>> = [];
     for (const sheet of workbook.Worksheets ?? []) {
       for (const table of sheet.LiveTables ?? []) {
@@ -10338,7 +10386,18 @@ export class SpreadsheetArtifactViewerComponent
           pending.push(
             this.collaborationService.VerifyFrozenSnapshotOnServer(
               this.liveTableToBlockSpec(table),
-              this.artifactVersion?.ArtifactID ?? '',
+              hostArtifactId,
+              provider,
+            ),
+          );
+        }
+      }
+      for (const emb of sheet.EmbeddedArtifacts ?? []) {
+        if (this.isFrozenSheetEmbed(emb) && emb.FrozenSnapshot) {
+          pending.push(
+            this.collaborationService.VerifyFrozenSnapshotOnServer(
+              this.sheetEmbedToBlockSpec(emb, 'Frozen'),
+              hostArtifactId,
               provider,
             ),
           );
@@ -11701,10 +11760,17 @@ export class SpreadsheetArtifactViewerComponent
       }
 
       target.DisplayMode = 'snapshot';
+      target.Mode = 'Frozen';
       target.FrozenSnapshot = res.UpdatedSpec.FrozenSnapshot;
-      const targetWithLegacyMode = target as SpreadsheetEmbeddedArtifactSpec & { Mode?: 'Live' | 'Frozen' };
-      if ('Mode' in targetWithLegacyMode) {
-        targetWithLegacyMode.Mode = 'Frozen';
+      if (res.UpdatedSpec.VersionID) {
+        target.ArtifactVersionID = res.UpdatedSpec.VersionID;
+        target.VersionID = res.UpdatedSpec.VersionID;
+      }
+      if (res.UpdatedSpec.PageID) {
+        target.PageID = res.UpdatedSpec.PageID;
+      }
+      if (res.UpdatedSpec.ArtifactType) {
+        target.ArtifactTypeName = res.UpdatedSpec.ArtifactType;
       }
       this.sheetEmbedSpecCache?.delete(target.EmbedID);
       if (this.EmbeddedArtifactVersions) {
@@ -11725,7 +11791,10 @@ export class SpreadsheetArtifactViewerComponent
     }
   }
 
-  private sheetEmbedToBlockSpec(emb: SpreadsheetEmbeddedArtifactSpec): DocumentBlockSpec {
+  private sheetEmbedToBlockSpec(
+    emb: SpreadsheetEmbeddedArtifactSpec,
+    mode: 'Live' | 'Frozen' = 'Live',
+  ): DocumentBlockSpec {
     const kind = emb.SourceKind ?? 'artifact';
     const targetId = emb.TargetID || emb.ArtifactID || '';
     if (kind === 'user_view' || kind === 'entity_records') {
@@ -11733,11 +11802,12 @@ export class SpreadsheetArtifactViewerComponent
         BlockID: emb.EmbedID,
         Kind: 'EntityView',
         Title: emb.Title,
-        Mode: 'Live',
+        Mode: mode,
         EntityName: emb.EntityName,
         ViewID: kind === 'user_view' ? targetId : undefined,
         ViewTypeOverride: emb.ViewTypeOverride ?? null,
         EmbedDisplayMode: 'snapshot',
+        ...(mode === 'Frozen' && emb.FrozenSnapshot ? { FrozenSnapshot: emb.FrozenSnapshot } : {}),
       };
     }
     if (kind === 'saved_query') {
@@ -11745,9 +11815,10 @@ export class SpreadsheetArtifactViewerComponent
         BlockID: emb.EmbedID,
         Kind: 'SavedQuery',
         Title: emb.Title,
-        Mode: 'Live',
+        Mode: mode,
         QueryID: targetId,
         EmbedDisplayMode: 'snapshot',
+        ...(mode === 'Frozen' && emb.FrozenSnapshot ? { FrozenSnapshot: emb.FrozenSnapshot } : {}),
       };
     }
     if (kind === 'component_spec') {
@@ -11755,35 +11826,28 @@ export class SpreadsheetArtifactViewerComponent
         BlockID: emb.EmbedID,
         Kind: 'InteractiveComponent',
         Title: emb.Title,
-        Mode: 'Live',
+        Mode: mode,
         ComponentID: targetId,
         ComponentName: emb.Title,
         EmbedDisplayMode: 'snapshot',
+        ...(mode === 'Frozen' && emb.FrozenSnapshot ? { FrozenSnapshot: emb.FrozenSnapshot } : {}),
       };
     }
-    return {
-      BlockID: emb.EmbedID,
-      Kind: 'Artifact',
-      Title: emb.Title,
-      Mode: 'Live',
-      ArtifactID: targetId,
-      ArtifactType: emb.ArtifactTypeName || 'Artifact',
-      VersionID: emb.ArtifactVersionID ?? null,
-      EmbedMode: 'Link',
-      EmbedDisplayMode: 'snapshot',
-    };
+    return BuildEmbeddedArtifactBlockSpec(emb, mode);
   }
 
   private isFrozenSheetEmbed(emb: SpreadsheetEmbeddedArtifactSpec): boolean {
     if (emb.DisplayMode === 'live' || emb.DisplayMode === 'card') {
       return false;
     }
-    const modeField = (emb as SpreadsheetEmbeddedArtifactSpec & { Mode?: string }).Mode;
-    return emb.DisplayMode === 'snapshot' || modeField === 'Frozen' || Boolean(emb.FrozenSnapshot);
+    return emb.DisplayMode === 'snapshot' || emb.Mode === 'Frozen' || Boolean(emb.FrozenSnapshot);
   }
 
   public IsUniversalFrameEmbed(emb: SpreadsheetEmbeddedArtifactSpec): boolean {
     if (this.isFrozenSheetEmbed(emb)) {
+      return true;
+    }
+    if (IsProtectedDiagramLeafType(emb.ArtifactTypeName)) {
       return true;
     }
     if (emb.SourceKind && emb.SourceKind !== 'artifact') {
@@ -11802,7 +11866,8 @@ export class SpreadsheetArtifactViewerComponent
       ? 'snapshot'
       : (emb.DisplayMode ?? 'live');
     const viewTypeOverride = NormalizeBuiltInViewTypeName(emb.ViewTypeOverride ?? null);
-    const key = `${sourceKind}|${targetId}|${emb.ArtifactVersionID ?? ''}|${displayMode}|${viewTypeOverride ?? ''}|${emb.Title}|${emb.HeightPx}`;
+    const pinnedVersionId = emb.VersionID ?? emb.ArtifactVersionID ?? null;
+    const key = `${sourceKind}|${targetId}|${pinnedVersionId ?? ''}|${emb.PageID ?? ''}|${displayMode}|${viewTypeOverride ?? ''}|${emb.Title}|${emb.HeightPx}`;
     const cached = this.sheetEmbedSpecCache.get(emb.EmbedID);
     if (cached && cached.key === key) {
       return cached.spec;
@@ -11810,7 +11875,7 @@ export class SpreadsheetArtifactViewerComponent
     const spec: EmbedContractSpec = {
       SourceKind: sourceKind,
       TargetId: targetId,
-      VersionId: emb.ArtifactVersionID ?? null,
+      VersionId: pinnedVersionId,
       DisplayMode: displayMode,
       ViewTypeOverride: viewTypeOverride,
       TitleOverride: emb.Title,
@@ -11826,20 +11891,20 @@ export class SpreadsheetArtifactViewerComponent
       return;
     }
     emb.DisplayMode = mode;
-    const embWithLegacyMode = emb as SpreadsheetEmbeddedArtifactSpec & { Mode?: 'Live' | 'Frozen' };
     if (mode === 'snapshot') {
-      if ('Mode' in embWithLegacyMode) {
-        embWithLegacyMode.Mode = 'Frozen';
-      }
+      emb.Mode = 'Frozen';
       if (this.EmbeddedArtifactVersions) {
         delete this.EmbeddedArtifactVersions[emb.EmbedID];
       }
     } else {
       delete emb.FrozenSnapshot;
-      if ('Mode' in embWithLegacyMode) {
-        embWithLegacyMode.Mode = 'Live';
-      }
-      if (mode === 'live' && emb.ArtifactID && !this.EmbeddedArtifactVersions?.[emb.EmbedID]) {
+      emb.Mode = 'Live';
+      if (
+        mode === 'live' &&
+        emb.ArtifactID &&
+        !IsProtectedDiagramLeafType(emb.ArtifactTypeName) &&
+        !this.EmbeddedArtifactVersions?.[emb.EmbedID]
+      ) {
         void this.hydrateEmbeddedArtifactVersions();
       }
     }
@@ -12035,7 +12100,7 @@ export class SpreadsheetArtifactViewerComponent
     const embeds: SpreadsheetEmbeddedArtifactSpec[] = [];
     for (const ws of this.Workbook.Worksheets) {
       for (const emb of ws.EmbeddedArtifacts ?? []) {
-        if (this.isFrozenSheetEmbed(emb)) {
+        if (this.isFrozenSheetEmbed(emb) || IsProtectedDiagramLeafType(emb.ArtifactTypeName)) {
           if (this.EmbeddedArtifactVersions) {
             delete this.EmbeddedArtifactVersions[emb.EmbedID];
           }

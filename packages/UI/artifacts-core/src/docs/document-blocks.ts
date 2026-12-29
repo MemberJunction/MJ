@@ -1396,7 +1396,14 @@ export function ValidateFrozenBlockSnapshot(
                     ErrorMessage: 'FrozenSnapshot BlockID binding mismatch.'
                 };
             }
-            if (normExpected.Kind && normActual.Kind !== normExpected.Kind) {
+            // Sheets version-save & guest-share validators pass `Kind: 'EmbeddedArtifact'` for
+            // worksheet `EmbeddedArtifacts` whose snapshots are signed through `FreezeBlock`
+            // with canonical block `Kind: 'Artifact'`. Allow ONLY that one-way sheet alias while
+            // still enforcing exact host `ArtifactID`, `BlockID`, `SourceTargetID`, and HMAC.
+            const kindMatches =
+                normActual.Kind === normExpected.Kind ||
+                (normExpected.Kind === 'EmbeddedArtifact' && normActual.Kind === 'Artifact');
+            if (normExpected.Kind && !kindMatches) {
                 return {
                     Valid: false,
                     SnapshotVerified: false,

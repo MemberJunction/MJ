@@ -13,11 +13,16 @@
 
 import {
   BuildSafeZipArchive,
+  ComputeSlideGeometry,
   ExtractSafeZipArchive,
   IsProtectedDiagramArtifactBlock,
+  LogicalPxToEmu,
   NormalizeProtectedDiagramLeafType,
   ProjectDiagramForFreeze,
+  RenderProjectedFrozenSceneToFallbackPng,
   RenderProjectedFrozenSceneToSvg,
+  ResolveSlideTokens,
+  SlideBlockOccurrenceKey,
   ValidateProjectedFrozenDiagramScene,
   VerifyProtectedDiagramFrozenBlock,
   type DocumentBlockExecutionResult,
@@ -25,9 +30,9 @@ import {
   type ProjectedFrozenDiagramScene,
   type ProtectedDiagramLeafType,
   type SlideDeckSpec,
+  type SlideRegionSpec,
   type SlideSpec,
 } from '@memberjunction/artifacts-core';
-import { EncodeRgbaToPng } from './diagram-png-encoder.js';
 
 /** Resolution status of a protected Diagram or Workflow embed during export. */
 export type DiagramEmbedExportStatus =
@@ -54,6 +59,12 @@ export interface DiagramEmbedExportOptions {
   VerifyFrozenSnapshot?: (spec: DocumentBlockSpec) => boolean;
   /** Refuse export when verification fails or vector fidelity is lost without fallback opt-in. */
   Strict?: boolean;
+  /**
+   * Authored `Mode: 'Live'` protected Diagram/Workflow blocks captured from the original slide deck
+   * BEFORE `PrepareSlideDeckForExport` converts live blocks into unsigned presentation snapshots.
+   * Never populated for blocks authored as `Mode: 'Frozen'`.
+   */
+  OriginalLiveDiagramBlocks?: ReadonlyMap<string, DocumentBlockSpec>;
 }
 
 /** Output of resolving a single block for Diagram/Workflow export. */
@@ -77,12 +88,11 @@ export interface DiagramStructuralFallback {
   Loss: DiagramEmbedFidelityLoss;
 }
 
-/** Dimensions (px) of the lightweight structural PNG fallback required alongside OOXML SVG blips. */
-const OOXML_SVG_FALLBACK_WIDTH_PX = 24;
-const OOXML_SVG_FALLBACK_HEIGHT_PX = 16;
+/** Minimum width/height (EMU) for an embedded slide diagram picture shape. */
+const MIN_SLIDE_DIAGRAM_EXT_EMU = 457200; // 0.5 in floor prevents degenerate zero-size OOXML transforms
 
 /** Maximum number of node labels listed in an explicit structural text summary. */
-const MAX_SUMMARY_LABEL_COUNT = 12;
+const MAX_SUMMARY_LABEL_COUNT = 12; // Keeps structural fallback captions scannable without bloating exports
 
 /**
  * Verifies frozen Diagram/Workflow snapshots (failing closed without a trusted `HostArtifactID`)
@@ -306,7 +316,7 @@ export function BuildLabeledDiagramStructuralFallback(
 ): DiagramStructuralFallback {
   const leaf = resolution.LeafType ?? 'Diagram';
   const scene = resolution.Scene;
-  const heading = `${block?.Title || scene?.PageName || leaf} (${leaf} · Page: ${scene?.PageID ?? block?.PageID ?? 'default'})`;
+  const heading = `${block?.Title || scene?.Primitives.PageName || leaf} (${leaf} · Page: ${scene?.PageID ?? block?.PageID ?? 'default'})`;
   const warning = `Explicit labeled fallback (${targetFormat.toUpperCase()}): vector ${leaf} artwork exported with structural summary.`;
   const loss: DiagramEmbedFidelityLoss = {
     Code: `${targetFormat.toUpperCase()}_DIAGRAM_STRUCTURAL_FALLBACK`,
@@ -324,36 +334,67 @@ export function BuildLabeledDiagramStructuralFallback(
 }
 
 /**
- * Generates a compact neutral PNG placeholder used strictly as the OOXML `<a:blip>` raster
- * companion required by Word/PowerPoint alongside an `<asvg:svgBlip>` vector SVG part.
+ * Generates a legible structural PNG preview (480x300 showing rendered groups, connectors, shapes,
+ * card masks, and labels) used as the OOXML `<a:blip>` raster companion alongside `<asvg:svgBlip>`.
  */
-export function BuildOoxmlSvgFallbackPng(): Uint8Array {
-  const width = OOXML_SVG_FALLBACK_WIDTH_PX;
-  const height = OOXML_SVG_FALLBACK_HEIGHT_PX;
-  const rgba = new Uint8Array(width * height * 4);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const idx = (y * width + x) * 4;
-      const isBorder = x === 0 || y === 0 || x === width - 1 || y === height - 1;
-      rgba[idx] = isBorder ? 148 : 248;
-      rgba[idx + 1] = isBorder ? 163 : 250;
-      rgba[idx + 2] = isBorder ? 184 : 252;
-      rgba[idx + 3] = 255;
-    }
-  }
-  return EncodeRgbaToPng(width, height, rgba);
+export function BuildOoxmlSvgFallbackPng(scene?: ProjectedFrozenDiagramScene | null): Uint8Array {
+  return RenderProjectedFrozenSceneToFallbackPng(scene ?? null);
 }
 
 /**
- * Augments an exported `.pptx` archive with verified OOXML vector SVG media (`ppt/media/diagram-N.svg`
- * + `<asvg:svgBlip>` relationship) for protected Diagram and Workflow slide regions.
+ * Looks up an authored `Mode: 'Live'` protected Diagram/Workflow block captured prior to
+ * `PrepareSlideDeckForExport` conversion. Authored `Mode: 'Frozen'` blocks never appear in this map.
+ */
+export function ResolveOriginalLiveSlideDiagramBlock(
+  slide: SlideSpec,
+  region: SlideRegionSpec,
+  block: DocumentBlockSpec,
+  originalLiveBlocks?: ReadonlyMap<string, DocumentBlockSpec>,
+): DocumentBlockSpec | undefined {
+  if (!originalLiveBlocks || originalLiveBlocks.size === 0) {
+    return undefined;
+  }
+  const occKey = SlideBlockOccurrenceKey(slide, region, block);
+  const direct =
+    originalLiveBlocks.get(occKey) ??
+    originalLiveBlocks.get(`${slide.SlideID}::${region.RegionID}::${block.BlockID}`);
+  if (direct) {
+    return direct;
+  }
+  // Handle overflow-split continuation slides (`<origSlideId>-cont-N`) using unique region+block key.
+  return originalLiveBlocks.get(`region::${region.RegionID}::${block.BlockID}`);
+}
+
+function fitSceneBoundsInsideRegionEmu(
+  regionX: number,
+  regionY: number,
+  regionCx: number,
+  regionCy: number,
+  scene: ProjectedFrozenDiagramScene,
+): { x: number; y: number; cx: number; cy: number } {
+  const safeRegionCx = Math.max(MIN_SLIDE_DIAGRAM_EXT_EMU, Math.round(regionCx));
+  const safeRegionCy = Math.max(MIN_SLIDE_DIAGRAM_EXT_EMU, Math.round(regionCy));
+  const sceneW = Math.max(1, scene.Bounds.Width);
+  const sceneH = Math.max(1, scene.Bounds.Height);
+  const scale = Math.min(safeRegionCx / sceneW, safeRegionCy / sceneH);
+  const fittedCx = Math.max(MIN_SLIDE_DIAGRAM_EXT_EMU, Math.min(safeRegionCx, Math.round(sceneW * scale)));
+  const fittedCy = Math.max(MIN_SLIDE_DIAGRAM_EXT_EMU, Math.min(safeRegionCy, Math.round(sceneH * scale)));
+  const centeredX = Math.round(regionX + (safeRegionCx - fittedCx) / 2);
+  const centeredY = Math.round(regionY + (safeRegionCy - fittedCy) / 2);
+  return { x: centeredX, y: centeredY, cx: fittedCx, cy: fittedCy };
+}
+
+/**
+ * Augments an exported `.pptx` archive with verified OOXML vector SVG media (`ppt/media/diagram-vector-N.svg`
+ * + `<asvg:svgBlip>` relationship + legible structural PNG fallback) positioned strictly within each
+ * slide region's computed bounds (replacing placeholder shapes in-place so multiple diagrams never overlap).
  * Unverified frozen Diagram/Workflow blocks are never embedded and produce explicit warnings
  * (or throw when `Strict: true`).
  */
 export function AugmentPptxWithVerifiedDiagramVectors(
   pptxBytes: Uint8Array,
   slides: ReadonlyArray<SlideSpec>,
-  _frozenDeck: SlideDeckSpec,
+  frozenDeck: SlideDeckSpec,
   blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
   options?: DiagramEmbedExportOptions,
 ): { Bytes: Uint8Array; Warnings: string[]; Losses: DiagramEmbedFidelityLoss[] } {
@@ -371,7 +412,6 @@ export function AugmentPptxWithVerifiedDiagramVectors(
   const encoder = new TextEncoder();
   let svgCounter = 0;
   let mutated = false;
-  const fallbackPng = BuildOoxmlSvgFallbackPng();
 
   slides.forEach((slide, slideIdx) => {
     const slidePath = `ppt/slides/slide${slideIdx + 1}.xml`;
@@ -381,18 +421,28 @@ export function AugmentPptxWithVerifiedDiagramVectors(
     if (!slideRaw || !relsRaw) {
       return;
     }
-    const slideXml = decoder.decode(slideRaw);
+    let slideXml = decoder.decode(slideRaw);
     const relsXml = decoder.decode(relsRaw);
+    const tokens = ResolveSlideTokens(slide, frozenDeck.Theme, frozenDeck.Master, { StrictOffline: true });
+    const geometry = ComputeSlideGeometry(slide, frozenDeck.AspectRatio, { Motif: tokens.Motif });
     const newRels: string[] = [];
-    const newShapes: string[] = [];
+    const appendedShapes: string[] = [];
 
     slide.Regions.forEach((region, regionIdx) => {
       if (region.Kind !== 'mj-block' || !region.BlockSpec || !IsProtectedDiagramArtifactBlock(region.BlockSpec)) {
         return;
       }
-      const block = region.BlockSpec;
-      const result = blockResultsByBlockId.get(block.BlockID);
-      const resolution = ResolveProtectedDiagramEmbedForExport(block, result, options);
+      const frozenBlock = region.BlockSpec;
+      const originalLive = ResolveOriginalLiveSlideDiagramBlock(
+        slide,
+        region,
+        frozenBlock,
+        options?.OriginalLiveDiagramBlocks,
+      );
+      const effectiveBlock = originalLive ?? frozenBlock;
+      const occKey = SlideBlockOccurrenceKey(slide, region, effectiveBlock);
+      const result = blockResultsByBlockId.get(occKey) ?? blockResultsByBlockId.get(effectiveBlock.BlockID);
+      const resolution = ResolveProtectedDiagramEmbedForExport(effectiveBlock, result, options);
       warnings.push(...resolution.Warnings);
       losses.push(...resolution.Losses);
 
@@ -413,38 +463,78 @@ export function AugmentPptxWithVerifiedDiagramVectors(
       const pngRelId = `rIdDiagPng${slideIdx + 1}_${svgCounter}`;
 
       entries.set(`ppt/media/${svgFileName}`, encoder.encode(resolution.SvgMarkup));
-      entries.set(`ppt/media/${pngFileName}`, fallbackPng);
+      entries.set(`ppt/media/${pngFileName}`, BuildOoxmlSvgFallbackPng(resolution.Scene));
       newRels.push(
         `<Relationship Id="${svgRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${svgFileName}"/>`,
         `<Relationship Id="${pngRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${pngFileName}"/>`,
       );
 
       const descr = escapeXmlAttr(
-        `${resolution.Scene.SourceType} (${resolution.Scene.PageName || resolution.Scene.PageID}): ${resolution.SummaryLines.join(' | ')}`,
+        `${resolution.Scene.SourceType} (${resolution.Scene.Primitives.PageName || resolution.Scene.PageID}): ${resolution.SummaryLines.join(' | ')}`,
       );
-      const shapeId = 7000 + slideIdx * 100 + regionIdx;
-      const widthEmu = Math.max(914400, Math.round(resolution.Scene.Bounds.Width * 9525));
-      const heightEmu = Math.max(914400, Math.round(resolution.Scene.Bounds.Height * 9525));
-      const clampedW = Math.min(widthEmu, 8229600);
-      const clampedH = Math.min(heightEmu, 4572000);
-      newShapes.push(
-        buildOoxmlSvgPictureXml(
+      const fallbackRect = geometry.Regions[regionIdx]?.ContentBounds ?? { X: 48, Y: 144, Width: 864, Height: 480 };
+      let regionX = LogicalPxToEmu(fallbackRect.X);
+      let regionY = LogicalPxToEmu(fallbackRect.Y);
+      let regionCx = LogicalPxToEmu(fallbackRect.Width);
+      let regionCy = LogicalPxToEmu(fallbackRect.Height);
+      let shapeId = 7000 + slideIdx * 100 + regionIdx;
+
+      // Replace the native placeholder shape for this exact region slot in-place when present so
+      // bounds match the slide layout exactly and no stale placeholder text remains behind the SVG.
+      let replacedInPlace = false;
+      const slotPattern = new RegExp(
+        `<p:(sp|graphicFrame)>([\\s\\S]*?<p:cNvPr id="(\\d+)" name="MJBlock-${regionIdx}(?:-0)?"\\s*\\/>[\\s\\S]*?)<\\/p:\\1>`,
+      );
+      const slotMatch = slotPattern.exec(slideXml);
+      if (slotMatch) {
+        shapeId = Number(slotMatch[3]) || shapeId;
+        const xfrmMatch = /<a:off x="(\d+)" y="(\d+)"\s*\/>\s*<a:ext cx="(\d+)" cy="(\d+)"\s*\/>/.exec(slotMatch[2]);
+        if (xfrmMatch) {
+          regionX = Number(xfrmMatch[1]);
+          regionY = Number(xfrmMatch[2]);
+          regionCx = Number(xfrmMatch[3]);
+          regionCy = Number(xfrmMatch[4]);
+        }
+        const fitted = fitSceneBoundsInsideRegionEmu(regionX, regionY, regionCx, regionCy, resolution.Scene);
+        const picXml = buildOoxmlSvgPictureXml(
           shapeId,
-          escapeXmlAttr(block.Title || region.Label || resolution.Scene.SourceType),
+          escapeXmlAttr(effectiveBlock.Title || region.Label || resolution.Scene.SourceType),
           descr,
           pngRelId,
           svgRelId,
-          457200,
-          1371600,
-          clampedW,
-          clampedH,
-        ),
-      );
+          fitted.x,
+          fitted.y,
+          fitted.cx,
+          fitted.cy,
+        );
+        slideXml = slideXml.replace(slotMatch[0], () => picXml);
+        replacedInPlace = true;
+      }
+
+      if (!replacedInPlace) {
+        const fitted = fitSceneBoundsInsideRegionEmu(regionX, regionY, regionCx, regionCy, resolution.Scene);
+        appendedShapes.push(
+          buildOoxmlSvgPictureXml(
+            shapeId,
+            escapeXmlAttr(effectiveBlock.Title || region.Label || resolution.Scene.SourceType),
+            descr,
+            pngRelId,
+            svgRelId,
+            fitted.x,
+            fitted.y,
+            fitted.cx,
+            fitted.cy,
+          ),
+        );
+      }
       mutated = true;
     });
 
-    if (newShapes.length > 0) {
-      const updatedSlide = slideXml.replace('</p:spTree>', () => `${newShapes.join('')}</p:spTree>`);
+    if (newRels.length > 0) {
+      const updatedSlide =
+        appendedShapes.length > 0
+          ? slideXml.replace('</p:spTree>', () => `${appendedShapes.join('')}</p:spTree>`)
+          : slideXml;
       const updatedRels = relsXml.replace('</Relationships>', () => `${newRels.join('')}</Relationships>`);
       entries.set(slidePath, encoder.encode(updatedSlide));
       entries.set(relsPath, encoder.encode(updatedRels));
@@ -492,7 +582,7 @@ function parseAndValidateScene(
 
 function buildSceneSummaryLines(scene: ProjectedFrozenDiagramScene, title?: string): string[] {
   const lines: string[] = [
-    `${scene.SourceType}: ${title || scene.PageName || scene.PageID} (Page: ${scene.PageID}, Version: ${scene.SourceVersionID})`,
+    `${scene.SourceType}: ${title || scene.Primitives.PageName || scene.PageID} (Page: ${scene.PageID}, Version: ${scene.SourceVersionID})`,
     `Elements: ${scene.Nodes.length} shapes, ${scene.Edges.length} connectors, ${scene.Groups.length} groups`,
   ];
   const nodeLabels = scene.Nodes.map((n) => n.Label)
@@ -501,7 +591,7 @@ function buildSceneSummaryLines(scene: ProjectedFrozenDiagramScene, title?: stri
   if (nodeLabels.length > 0) {
     lines.push(`Labels: ${nodeLabels.join(', ')}`);
   }
-  const maskedCount = scene.CardMasks.length;
+  const maskedCount = scene.Cards.length;
   if (maskedCount > 0) {
     lines.push(`Cards: ${maskedCount} Restricted card placeholder(s)`);
   }

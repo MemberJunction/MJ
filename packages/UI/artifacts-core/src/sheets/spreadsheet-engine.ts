@@ -13,8 +13,18 @@ import {
     DocumentBlockSpec,
     FrozenBlockSnapshot,
     FrozenSnapshotIdentityBinding,
-    ValidateFrozenBlockSnapshot
+    IsProtectedDiagramArtifactBlock,
+    ValidateFrozenBlockSnapshot,
+    VerifyProtectedDiagramFrozenBlock
 } from '../docs/document-blocks.js';
+import {
+    NormalizeProtectedDiagramLeafType,
+    ProjectDiagramForFreeze,
+    RenderProjectedFrozenSceneToSvg,
+    ValidateProjectedFrozenDiagramScene,
+    type ProjectedFrozenDiagramScene
+} from '../diagram/project-for-freeze.js';
+import { RenderProjectedFrozenSceneToFallbackPng } from '../diagram/scene-fallback-png.js';
 import {
     DefaultProjectFrozenSnapshotForViewer,
     MAX_AI_FORMULA_BATCH_CELLS_DEFAULT,
@@ -1922,6 +1932,10 @@ export interface SpreadsheetEmbeddedArtifactSpec {
     ArtifactID: string;
     /** Optional pinned `MJ: Artifact Versions` ID. */
     ArtifactVersionID?: string | null;
+    /** Optional canonical pinned `MJ: Artifact Versions` ID alias used by server save/guest validators. */
+    VersionID?: string | null;
+    /** Optional explicit execution mode (`'Live' | 'Frozen'`) synced with `DisplayMode` for frozen snapshots. */
+    Mode?: 'Live' | 'Frozen';
     /** Target artifact type name (e.g. `'Whiteboard'`, `'User View'`, `'Saved Query'`). */
     ArtifactTypeName: string;
     /** Viewer plugin driver class (e.g. `'WhiteboardArtifactViewerPlugin'`). */
@@ -2225,6 +2239,50 @@ export function BuildLiveTableFrozenSnapshotCacheKey(
 }
 
 /**
+ * Converts a worksheet {@link SpreadsheetEmbeddedArtifactSpec} into the canonical
+ * {@link DocumentBlockSpec} shape used for host-bound frozen snapshot cache keys and verification.
+ */
+export function BuildEmbeddedArtifactBlockSpec(
+    embed: SpreadsheetEmbeddedArtifactSpec,
+    modeOverride?: DocumentBlockMode
+): DocumentBlockSpec {
+    const isFrozen =
+        modeOverride === 'Frozen' ||
+        (modeOverride !== 'Live' &&
+            (embed.Mode === 'Frozen' || embed.DisplayMode === 'snapshot' || Boolean(embed.FrozenSnapshot)));
+    const targetId = embed.ArtifactID || embed.TargetID || '';
+    const pinnedVersionId = embed.VersionID ?? embed.ArtifactVersionID ?? null;
+    return {
+        BlockID: embed.EmbedID,
+        Kind: 'Artifact',
+        Title: embed.Title,
+        Mode: isFrozen ? 'Frozen' : 'Live',
+        ArtifactID: targetId,
+        ArtifactType: embed.ArtifactTypeName || 'Artifact',
+        VersionID: pinnedVersionId,
+        ...(embed.PageID ? { PageID: embed.PageID } : {}),
+        EmbedMode: embed.EmbedMode ?? (embed.AllowInlineEdit ? 'Inline' : 'Link'),
+        EmbedDisplayMode: isFrozen ? 'snapshot' : (embed.DisplayMode ?? 'live'),
+        ...(isFrozen && embed.FrozenSnapshot ? { FrozenSnapshot: embed.FrozenSnapshot } : {})
+    };
+}
+
+/**
+ * Builds the canonical SHA-256 verification cache key for a frozen worksheet embedded artifact,
+ * bound to `hostArtifactId`, `VersionID`, and `PageID` so selector or host mutations invalidate verification.
+ */
+export function BuildEmbeddedArtifactFrozenSnapshotCacheKey(
+    embed: SpreadsheetEmbeddedArtifactSpec,
+    hostArtifactId?: string | null
+): string {
+    if (!embed.FrozenSnapshot) {
+        return '';
+    }
+    const spec = BuildEmbeddedArtifactBlockSpec(embed, 'Frozen');
+    return BuildFrozenSnapshotCacheKey(spec, hostArtifactId, embed.FrozenSnapshot);
+}
+
+/**
  * Options controlling {@link SpreadsheetEngine.RefreshLiveTables}.
  */
 export interface RefreshLiveTablesOptions {
@@ -2277,6 +2335,10 @@ export interface SpreadsheetXlsxExportOptions {
     AnchoredComments?: readonly OfficeAnchoredCommentItem[];
     /** Optional pending suggestions exported as notes/comments when `ExportMode === 'markup'`. */
     PendingSuggestions?: readonly OfficeTrackedChangeItem[];
+    /** Authorized viewer live execution results keyed by `SpreadsheetEmbeddedArtifactSpec.EmbedID`. */
+    LiveEmbedResultsByEmbedId?: ReadonlyMap<string, DocumentBlockExecutionResult>;
+    /** Refuse export when a frozen protected Diagram/Workflow embed fails host-bound verification. */
+    Strict?: boolean;
 }
 
 /**
@@ -3652,7 +3714,13 @@ export class SpreadsheetEngine {
                         ConditionalFormats: ws.ConditionalFormats.map((cf) => ({ ...cf })),
                         LiveTables: ws.LiveTables.map(StripViewerExecutionStateFromLiveTable),
                         Charts: ws.Charts.map((c) => ({ ...c })),
-                        EmbeddedArtifacts: ws.EmbeddedArtifacts.map((e) => ({ ...e })),
+                        EmbeddedArtifacts: ws.EmbeddedArtifacts.map((e) => {
+                            const clonedEmb = { ...e };
+                            if (IsProtectedDiagramArtifactBlock(BuildEmbeddedArtifactBlockSpec(clonedEmb))) {
+                                delete clonedEmb.InlineContentJSON;
+                            }
+                            return clonedEmb;
+                        }),
                         ProtectedRanges: (ws.ProtectedRanges ?? []).map((p) => ({ ...p }))
                     };
                 })
@@ -15207,10 +15275,172 @@ export class SpreadsheetEngine {
      *   whenever frozen verification fails, viewer context is missing for an entity-backed table,
      *   or FLS projection fails.
      */
+    private verifyAndCollectSheetDiagramDrawings(
+        workbook: WorkbookSpec,
+        options?: SpreadsheetXlsxExportOptions
+    ): Map<string, Array<{ Embed: SpreadsheetEmbeddedArtifactSpec; Scene: ProjectedFrozenDiagramScene; SvgMarkup: string }>> {
+        const drawingsBySheetId = new Map<
+            string,
+            Array<{ Embed: SpreadsheetEmbeddedArtifactSpec; Scene: ProjectedFrozenDiagramScene; SvgMarkup: string }>
+        >();
+        const hostId = (options?.HostArtifactID ?? '').trim();
+
+        for (const ws of workbook.Worksheets) {
+            const sheetDrawings: Array<{
+                Embed: SpreadsheetEmbeddedArtifactSpec;
+                Scene: ProjectedFrozenDiagramScene;
+                SvgMarkup: string;
+            }> = [];
+
+            for (const emb of ws.EmbeddedArtifacts ?? []) {
+                const blockSpec = BuildEmbeddedArtifactBlockSpec(emb);
+                if (!IsProtectedDiagramArtifactBlock(blockSpec)) {
+                    continue;
+                }
+                const leafType =
+                    NormalizeProtectedDiagramLeafType(emb.FrozenSnapshot?.ArtifactTypeSnapshot ?? emb.ArtifactTypeName) ??
+                    'Diagram';
+                const isFrozen =
+                    emb.Mode === 'Frozen' || emb.DisplayMode === 'snapshot' || Boolean(emb.FrozenSnapshot);
+
+                if (isFrozen) {
+                    const origSnap = emb.FrozenSnapshot;
+                    const redactEmbedSnapshot = (): void => {
+                        if (!origSnap) return;
+                        emb.FrozenSnapshot = {
+                            FrozenAt: origSnap.FrozenAt,
+                            FrozenByUserID: origSnap.FrozenByUserID,
+                            FrozenByUserName: origSnap.FrozenByUserName,
+                            Columns: [],
+                            Rows: [],
+                            TotalRowCount: 0,
+                            ArtifactContentSnapshot: '',
+                            SecurityWarningAcknowledged: origSnap.SecurityWarningAcknowledged === true
+                        };
+                    };
+
+                    if (!origSnap || !hostId) {
+                        redactEmbedSnapshot();
+                        if (options?.Strict) {
+                            throw new Error(
+                                `Protected frozen ${leafType} embed '${emb.EmbedID}' requires a trusted HostArtifactID and verified snapshot for XLSX export.`
+                            );
+                        }
+                        continue;
+                    }
+
+                    let verifiedScene: ProjectedFrozenDiagramScene | null = null;
+                    const expectedCacheKey = BuildEmbeddedArtifactFrozenSnapshotCacheKey(emb, hostId);
+                    const hasServerVerifiedKey =
+                        Boolean(expectedCacheKey) &&
+                        Boolean(options?.VerifiedFrozenSnapshotKeys?.has(expectedCacheKey)) &&
+                        origSnap.SecurityWarningAcknowledged === true &&
+                        typeof origSnap.SnapshotContentHash === 'string' &&
+                        origSnap.SnapshotContentHash.startsWith('hmac-sha256:') &&
+                        Boolean(origSnap.Binding?.ArtifactID && UuidsEqual(origSnap.Binding.ArtifactID, hostId)) &&
+                        origSnap.Columns.length === 0 &&
+                        origSnap.Rows.length === 0 &&
+                        origSnap.TotalRowCount === 0 &&
+                        Boolean(blockSpec.ArtifactID?.trim()) &&
+                        Boolean(typeof blockSpec.VersionID === 'string' && blockSpec.VersionID.trim()) &&
+                        Boolean(typeof blockSpec.PageID === 'string' && blockSpec.PageID.trim());
+
+                    if (hasServerVerifiedKey) {
+                        const sceneCheck = ValidateProjectedFrozenDiagramScene(origSnap.ArtifactContentSnapshot, {
+                            SourceType: leafType,
+                            SourceArtifactID: blockSpec.ArtifactID,
+                            SourceVersionID: blockSpec.VersionID,
+                            PageID: blockSpec.PageID
+                        });
+                        if (sceneCheck.Valid && sceneCheck.Scene) {
+                            verifiedScene = sceneCheck.Scene;
+                        }
+                    } else {
+                        const directCheck = VerifyProtectedDiagramFrozenBlock(blockSpec, hostId);
+                        if (directCheck.Valid && directCheck.SnapshotVerified && directCheck.Scene) {
+                            verifiedScene = directCheck.Scene;
+                        }
+                    }
+
+                    if (!verifiedScene) {
+                        redactEmbedSnapshot();
+                        if (options?.Strict) {
+                            throw new Error(
+                                `Unverified or tampered frozen ${leafType} embed '${emb.EmbedID}' blocked in strict XLSX export.`
+                            );
+                        }
+                        continue;
+                    }
+
+                    emb.FrozenSnapshot = {
+                        ...origSnap,
+                        Columns: [],
+                        Rows: [],
+                        TotalRowCount: 0,
+                        ArtifactContentSnapshot: JSON.stringify(verifiedScene),
+                        ArtifactTypeSnapshot: verifiedScene.SourceType
+                    };
+                    sheetDrawings.push({
+                        Embed: emb,
+                        Scene: verifiedScene,
+                        SvgMarkup: RenderProjectedFrozenSceneToSvg(verifiedScene)
+                    });
+                    continue;
+                }
+
+                // Live protected Diagram/Workflow embed: project authorized viewer result through ProjectDiagramForFreeze().
+                const liveRes = options?.LiveEmbedResultsByEmbedId?.get(emb.EmbedID);
+                if (!liveRes || liveRes.AccessDenied || !liveRes.Success || !liveRes.ArtifactContent?.trim()) {
+                    continue;
+                }
+                let liveScene: ProjectedFrozenDiagramScene | null = null;
+                const preProjected = ValidateProjectedFrozenDiagramScene(liveRes.ArtifactContent, {
+                    SourceType: leafType,
+                    SourceArtifactID: emb.ArtifactID || undefined,
+                    PageID: emb.PageID ?? undefined
+                });
+                if (preProjected.Valid && preProjected.Scene) {
+                    liveScene = preProjected.Scene;
+                } else {
+                    try {
+                        liveScene = ProjectDiagramForFreeze(liveRes.ArtifactContent, {
+                            SourceType: leafType,
+                            SourceArtifactID: emb.ArtifactID || emb.EmbedID,
+                            SourceVersionID: emb.VersionID || emb.ArtifactVersionID || 'live-viewer-version',
+                            PageID: emb.PageID ?? null,
+                            Appearance: 'light',
+                            Title: emb.Title
+                        });
+                    } catch {
+                        liveScene = null;
+                    }
+                }
+                if (liveScene) {
+                    sheetDrawings.push({
+                        Embed: emb,
+                        Scene: liveScene,
+                        SvgMarkup: RenderProjectedFrozenSceneToSvg(liveScene)
+                    });
+                }
+            }
+
+            if (sheetDrawings.length > 0) {
+                drawingsBySheetId.set(ws.SheetID, sheetDrawings);
+            }
+        }
+        return drawingsBySheetId;
+    }
+
     private prepareWorkbookForXlsxExport(
         workbook: WorkbookSpec,
         options?: SpreadsheetXlsxExportOptions
-    ): WorkbookSpec {
+    ): {
+        Workbook: WorkbookSpec;
+        DiagramDrawingsBySheetId: Map<
+            string,
+            Array<{ Embed: SpreadsheetEmbeddedArtifactSpec; Scene: ProjectedFrozenDiagramScene; SvgMarkup: string }>
+        >;
+    } {
         const sanitized = this.cloneWorkbookWithoutViewerScopedData(workbook);
         let populatedAnyProjectedFrozenTable = false;
 
@@ -15272,13 +15502,15 @@ export class SpreadsheetEngine {
             }
         }
 
+        const diagramDrawings = this.verifyAndCollectSheetDiagramDrawings(sanitized, options);
+
         if (populatedAnyProjectedFrozenTable && !options?.SkipEvaluate) {
             this.EvaluateWorkbook(sanitized);
         }
 
         const missing = this.ValidateNamedReferences(sanitized);
         if (missing.length) throw new Error(missing.join('\n'));
-        return sanitized;
+        return { Workbook: sanitized, DiagramDrawingsBySheetId: diagramDrawings };
     }
 
     public ExportToXlsxBytes(
@@ -15290,13 +15522,17 @@ export class SpreadsheetEngine {
             this.EvaluateWorkbook(workbook);
         }
         const prepared = this.prepareWorkbookForXlsxExport(workbook, options);
-        return this.writePreparedXlsx(prepared, includeMjMetadataSheet, options);
+        return this.writePreparedXlsx(prepared.Workbook, includeMjMetadataSheet, options, prepared.DiagramDrawingsBySheetId);
     }
 
     private writePreparedXlsx(
         sanitizedWorkbook: WorkbookSpec,
         includeMjMetadataSheet: boolean,
-        options?: SpreadsheetXlsxExportOptions
+        options?: SpreadsheetXlsxExportOptions,
+        diagramDrawingsBySheetId?: Map<
+            string,
+            Array<{ Embed: SpreadsheetEmbeddedArtifactSpec; Scene: ProjectedFrozenDiagramScene; SvgMarkup: string }>
+        >
     ): Uint8Array {
         // Build custom numFmt + font + fill + xf style table
         const numFmts: Array<{ Id: number; FormatCode: string }> = [];
@@ -15387,7 +15623,10 @@ export class SpreadsheetEngine {
         const extraContentTypeOverrides: string[] = [];
 
         let hasDynamicArrayCm = false;
+        let hasSvgMedia = false;
+        let hasPngMedia = false;
         let globalChartNum = 1;
+        let globalDiagramMediaNum = 1;
         const usedExcelSheetNamesLower = new Set<string>([HIDDEN_META_SHEET_NAME.toLowerCase()]);
         sanitizedWorkbook.Worksheets.forEach((ws, idx) => {
             const sheetNum = idx + 1;
@@ -15465,9 +15704,11 @@ export class SpreadsheetEngine {
                 zipEntries.push({ Name: commentsPath, Data: this.encodeUtf8(commentsXml) });
             }
 
-            // 3. Native DrawingML charts (xl/drawings/drawing*.xml + xl/charts/chart*.xml)
+            // 3. Native DrawingML charts + verified embedded Diagram/Workflow vector drawings
+            // (xl/drawings/drawing*.xml + xl/charts/chart*.xml + xl/media/diagram-vector-*.{svg,png})
+            const sheetDiagramDrawings = diagramDrawingsBySheetId?.get(ws.SheetID) ?? [];
             let drawingRelId: string | undefined;
-            if (Array.isArray(ws.Charts) && ws.Charts.length > 0) {
+            if ((Array.isArray(ws.Charts) && ws.Charts.length > 0) || sheetDiagramDrawings.length > 0) {
                 const drawingFileName = `drawing${sheetNum}.xml`;
                 const drawingPath = `xl/drawings/${drawingFileName}`;
                 drawingRelId = `rId${nextWsRelIdx++}`;
@@ -15482,12 +15723,16 @@ export class SpreadsheetEngine {
 
                 const drawingRels: string[] = [];
                 const anchorsXml: string[] = [];
-                for (let cIdx = 0; cIdx < ws.Charts.length; cIdx++) {
+                let nextDrawingRelIdx = 1;
+                let nextDrawingShapeId = 2;
+
+                for (let cIdx = 0; cIdx < (ws.Charts?.length ?? 0); cIdx++) {
                     const chart = ws.Charts[cIdx];
                     const chartNum = globalChartNum++;
                     const chartFileName = `chart${chartNum}.xml`;
                     const chartPath = `xl/charts/${chartFileName}`;
-                    const cRelId = `rId${cIdx + 1}`;
+                    const cRelId = `rId${nextDrawingRelIdx++}`;
+                    const shapeId = nextDrawingShapeId++;
                     drawingRels.push(
                         `<Relationship Id="${cRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/${chartFileName}"/>`
                     );
@@ -15509,7 +15754,7 @@ export class SpreadsheetEngine {
                             `<xdr:from><xdr:col>${fromCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${fromRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>` +
                             `<xdr:to><xdr:col>${toCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${toRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>` +
                             `<xdr:graphicFrame macro="">` +
-                            `<xdr:nvGraphicFramePr><xdr:cNvPr id="${cIdx + 2}" name="${this.escapeXml(chart.Title || chart.ChartID)}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>` +
+                            `<xdr:nvGraphicFramePr><xdr:cNvPr id="${shapeId}" name="${this.escapeXml(chart.Title || chart.ChartID)}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>` +
                             `<xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>` +
                             `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">` +
                             `<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="${cRelId}"/>` +
@@ -15517,6 +15762,68 @@ export class SpreadsheetEngine {
                             `</xdr:twoCellAnchor>`
                     );
                 }
+
+                for (const diag of sheetDiagramDrawings) {
+                    const mediaNum = globalDiagramMediaNum++;
+                    const svgFileName = `diagram-vector-${mediaNum}.svg`;
+                    const pngFileName = `diagram-vector-${mediaNum}.png`;
+                    const pngRelId = `rId${nextDrawingRelIdx++}`;
+                    const svgRelId = `rId${nextDrawingRelIdx++}`;
+                    const shapeId = nextDrawingShapeId++;
+
+                    zipEntries.push({ Name: `xl/media/${svgFileName}`, Data: this.encodeUtf8(diag.SvgMarkup) });
+                    zipEntries.push({
+                        Name: `xl/media/${pngFileName}`,
+                        Data: RenderProjectedFrozenSceneToFallbackPng(diag.Scene)
+                    });
+                    hasSvgMedia = true;
+                    hasPngMedia = true;
+
+                    drawingRels.push(
+                        `<Relationship Id="${pngRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${pngFileName}"/>`,
+                        `<Relationship Id="${svgRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${svgFileName}"/>`
+                    );
+
+                    const pos = ParseCellAddress(diag.Embed.AnchorCell || 'F2') ?? { row: 2, col: 6 };
+                    const fromCol = Math.max(0, pos.col - 1);
+                    const fromRow = Math.max(0, pos.row - 1);
+                    const colSpan = Math.max(4, Math.min(24, Math.round((diag.Embed.WidthPx || 560) / 64)));
+                    const rowSpan = Math.max(8, Math.min(48, Math.round((diag.Embed.HeightPx || 380) / 20)));
+                    const toCol = fromCol + colSpan;
+                    const toRow = fromRow + rowSpan;
+                    const picName = this.escapeXml(diag.Embed.Title || diag.Scene.Title || diag.Scene.SourceType);
+                    const picDescr = this.escapeXml(
+                        `${diag.Scene.SourceType} (${diag.Scene.Primitives.PageName || diag.Scene.PageID} · Version ${diag.Scene.SourceVersionID})`
+                    );
+
+                    anchorsXml.push(
+                        `<xdr:twoCellAnchor>` +
+                            `<xdr:from><xdr:col>${fromCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${fromRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>` +
+                            `<xdr:to><xdr:col>${toCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${toRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>` +
+                            `<xdr:pic>` +
+                            `<xdr:nvPicPr>` +
+                            `<xdr:cNvPr id="${shapeId}" name="${picName}" descr="${picDescr}"/>` +
+                            `<xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr>` +
+                            `</xdr:nvPicPr>` +
+                            `<xdr:blipFill>` +
+                            `<a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="${pngRelId}">` +
+                            `<a:extLst>` +
+                            `<a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">` +
+                            `<asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="${svgRelId}"/>` +
+                            `</a:ext>` +
+                            `</a:extLst>` +
+                            `</a:blip>` +
+                            `<a:stretch><a:fillRect/></a:stretch>` +
+                            `</xdr:blipFill>` +
+                            `<xdr:spPr>` +
+                            `<a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm>` +
+                            `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>` +
+                            `</xdr:spPr>` +
+                            `</xdr:pic><xdr:clientData/>` +
+                            `</xdr:twoCellAnchor>`
+                    );
+                }
+
                 const drawingXml = [
                     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
                     '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">',
@@ -15587,7 +15894,10 @@ export class SpreadsheetEngine {
             {
                 Name: '[Content_Types].xml',
                 Data: this.encodeUtf8(
-                    this.buildContentTypesXml(sheetDefs.length, hasDynamicArrayCm, extraContentTypeOverrides)
+                    this.buildContentTypesXml(sheetDefs.length, hasDynamicArrayCm, extraContentTypeOverrides, {
+                        includeSvg: hasSvgMedia,
+                        includePng: hasPngMedia
+                    })
                 )
             },
             { Name: '_rels/.rels', Data: this.encodeUtf8(this.buildRootRelsXml()) },
@@ -15629,8 +15939,17 @@ export class SpreadsheetEngine {
         const names = workbook.NamedRanges.map(spec =>
             [spec.Name, NormalizeUuid(spec.ScopeSheetID), NormalizeUuid(spec.SheetID), spec.Range, spec.Description]
         );
-        const tabs = charts.length || names.length ? workbook.Worksheets.map(sheet => [sheet.SheetID, sheet.Name]) : [];
-        return JSON.stringify([charts, names, tabs]);
+        const embeds = workbook.Worksheets.flatMap(sheet =>
+            (sheet.EmbeddedArtifacts ?? [])
+                .filter(emb => IsProtectedDiagramArtifactBlock(BuildEmbeddedArtifactBlockSpec(emb)))
+                .map(emb => [
+                    sheet.Name, emb.EmbedID, emb.ArtifactID, emb.VersionID ?? emb.ArtifactVersionID ?? '',
+                    emb.PageID ?? '', emb.AnchorCell, emb.WidthPx, emb.HeightPx,
+                    emb.FrozenSnapshot?.SnapshotContentHash ?? ''
+                ])
+        );
+        const tabs = charts.length || names.length || embeds.length ? workbook.Worksheets.map(sheet => [sheet.SheetID, sheet.Name]) : [];
+        return JSON.stringify([charts, names, embeds, tabs]);
     }
 
     /**
@@ -15650,10 +15969,11 @@ export class SpreadsheetEngine {
         const baselineWb = this.ImportFromXlsxBytes(u8, undefined, { SkipEvaluate: true });
         const hasBindings = (book: WorkbookSpec) => book.NamedRanges.length > 0 || book.Worksheets.some(sheet => sheet.Charts.length);
         if (!options?.SkipEvaluate && (hasBindings(workbook) || hasBindings(baselineWb))) this.EvaluateWorkbook(workbook);
-        const sanitized = this.prepareWorkbookForXlsxExport(workbook, options);
-        if (this.xlsxBindingSignature(baselineWb) !== this.xlsxBindingSignature(sanitized)) {
-            const regenerated = this.writePreparedXlsx(sanitized, true, options);
-            options?.OnRegenerated?.('Chart data, chart settings or named ranges changed. Regenerated XLSX, so unsupported archive parts may be lost.');
+        const prepared = this.prepareWorkbookForXlsxExport(workbook, options);
+        const sanitized = prepared.Workbook;
+        if (prepared.DiagramDrawingsBySheetId.size > 0 || this.xlsxBindingSignature(baselineWb) !== this.xlsxBindingSignature(sanitized)) {
+            const regenerated = this.writePreparedXlsx(sanitized, true, options, prepared.DiagramDrawingsBySheetId);
+            options?.OnRegenerated?.('Chart data, embedded diagram drawings, chart settings or named ranges changed. Regenerated XLSX, so unsupported archive parts may be lost.');
             return regenerated;
         }
         const files = this.extractZipArchive(u8);
@@ -18014,7 +18334,8 @@ export class SpreadsheetEngine {
     private buildContentTypesXml(
         sheetCount: number,
         includeCellMetadata = false,
-        extraOverrides: string[] = []
+        extraOverrides: string[] = [],
+        mediaDefaults?: { includeSvg?: boolean; includePng?: boolean }
     ): string {
         const sheetOverrides: string[] = [];
         for (let i = 1; i <= sheetCount; i++) {
@@ -18027,6 +18348,8 @@ export class SpreadsheetEngine {
             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
             '<Default Extension="xml" ContentType="application/xml"/>',
+            ...(mediaDefaults?.includePng ? ['<Default Extension="png" ContentType="image/png"/>'] : []),
+            ...(mediaDefaults?.includeSvg ? ['<Default Extension="svg" ContentType="image/svg+xml"/>'] : []),
             '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
             '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>',
             ...(includeCellMetadata

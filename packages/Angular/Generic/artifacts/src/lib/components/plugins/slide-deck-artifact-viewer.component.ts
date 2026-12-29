@@ -120,11 +120,11 @@ import {
 import type { SlideDeckPptxPackage } from '@memberjunction/export-engine';
 import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
 import {
-  BuildFrozenSnapshotCacheKey, ExpandSlidesForOverflowSafeOutput, GetSlideRegionBlocks, MapSlideRegionBlocks, PrepareSlideDeckForExport,
+  BuildFrozenSnapshotCacheKey, ExpandSlidesForOverflowSafeOutput, GetSlideRegionBlocks, IsProtectedDiagramArtifactBlock, MapSlideRegionBlocks, NormalizeProtectedDiagramLeafType, PrepareSlideDeckForExport,
   SlideBlockOccurrenceKey, ResolveSlideAxisLabels, ComputeImageFrames, type SlideSceneOptions,
   BuildSlideRenderPlan, BuildSlideChartModel, ComputeMetricFrames, PlanSlideRepairs,
   RenderSlideChartHtml, RenderSlideDecoration, RenderSlideMarkdownHtml, SlideCssTokens,
-  GetSlideMarkdownTableSources, GetSlideMarkdownBreaks, RestoreSlideMarkdownDefinitions, ValidateSlideDeckJsonInput, type SlideRect, type SlideRenderPlan, type SlideRepairPlan,
+  GetSlideMarkdownTableSources, GetSlideMarkdownBreaks, RestoreSlideMarkdownDefinitions, ValidateProjectedFrozenDiagramScene, ValidateSlideDeckJsonInput, type SlideRect, type SlideRenderPlan, type SlideRepairPlan,
 } from '@memberjunction/artifacts-core';
 import { FitSlideSceneGroups, ObserveStage, ToLogicalCoordinates, type SlideFitResult } from '@memberjunction/artifacts-core/dom';
 import { EnsureSlideSceneStyles } from '../slides/slide-miniature.component';
@@ -8565,7 +8565,11 @@ export class SlideDeckArtifactViewerComponent
     return spec;
   }
 
-  private projectFrozenSlideBlockForViewer(block: DocumentBlockSpec): {
+  private projectFrozenSlideBlockForViewer(
+    block: DocumentBlockSpec,
+    regionId = this.regionFor(block),
+    slideId = this.DisplayedSlide?.SlideID,
+  ): {
     Allowed: boolean;
     Snapshot: FrozenBlockSnapshot | null;
     Columns: DocumentBlockColumn[];
@@ -8581,6 +8585,105 @@ export class SlideDeckArtifactViewerComponent
         ErrorMessage: 'Frozen block is missing a valid FrozenSnapshot payload.',
       };
     }
+    const snap = block.FrozenSnapshot;
+    const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim();
+
+    if (IsProtectedDiagramArtifactBlock(block)) {
+      if (this.isGuestSnapshotMode) {
+        return {
+          Allowed: false,
+          Snapshot: null,
+          Columns: [],
+          Rows: [],
+          ErrorMessage: 'Frozen Diagram and Workflow embeds are closed in guest snapshot mode.',
+        };
+      }
+      if (!hostArtifactId) {
+        return {
+          Allowed: false,
+          Snapshot: null,
+          Columns: [],
+          Rows: [],
+          ErrorMessage: 'Host artifact ID is required to render a frozen Diagram or Workflow snapshot.',
+        };
+      }
+      if (!this.IsSnapshotVerified(block, regionId, slideId)) {
+        return {
+          Allowed: false,
+          Snapshot: null,
+          Columns: [],
+          Rows: [],
+          ErrorMessage: 'Frozen Diagram/Workflow snapshot requires host-bound server verification.',
+        };
+      }
+      if (snap.Binding?.ArtifactID && !UUIDsEqual(snap.Binding.ArtifactID, hostArtifactId)) {
+        return {
+          Allowed: false,
+          Snapshot: null,
+          Columns: [],
+          Rows: [],
+          ErrorMessage: 'Frozen Diagram/Workflow snapshot host binding mismatch.',
+        };
+      }
+      if (snap.Columns.length > 0 || snap.Rows.length > 0 || snap.TotalRowCount !== 0) {
+        return {
+          Allowed: false,
+          Snapshot: null,
+          Columns: [],
+          Rows: [],
+          ErrorMessage: 'Frozen Diagram/Workflow snapshot carries unexpected tabular data.',
+        };
+      }
+      const snapLeaf = NormalizeProtectedDiagramLeafType(snap.ArtifactTypeSnapshot);
+      const outerLeaf = block.ArtifactType ? NormalizeProtectedDiagramLeafType(block.ArtifactType) : snapLeaf;
+      if (!snapLeaf || outerLeaf !== snapLeaf) {
+        return {
+          Allowed: false,
+          Snapshot: null,
+          Columns: [],
+          Rows: [],
+          ErrorMessage: 'Frozen Diagram/Workflow snapshot type metadata mismatch.',
+        };
+      }
+      if (!block.ArtifactID?.trim() || typeof block.VersionID !== 'string' || !block.VersionID.trim() || typeof block.PageID !== 'string' || !block.PageID.trim()) {
+        return {
+          Allowed: false,
+          Snapshot: null,
+          Columns: [],
+          Rows: [],
+          ErrorMessage: 'Frozen Diagram/Workflow snapshot requires pinned ArtifactID, VersionID, and PageID.',
+        };
+      }
+      const sceneCheck = ValidateProjectedFrozenDiagramScene(snap.ArtifactContentSnapshot, {
+        SourceType: snapLeaf,
+        SourceArtifactID: block.ArtifactID,
+        SourceVersionID: block.VersionID,
+        PageID: block.PageID,
+      });
+      if (!sceneCheck.Valid || !sceneCheck.Scene) {
+        return {
+          Allowed: false,
+          Snapshot: null,
+          Columns: [],
+          Rows: [],
+          ErrorMessage: sceneCheck.ErrorMessage ?? 'Frozen Diagram/Workflow scene validation failed.',
+        };
+      }
+      return {
+        Allowed: true,
+        Snapshot: {
+          ...snap,
+          Columns: [],
+          Rows: [],
+          TotalRowCount: 0,
+          ArtifactContentSnapshot: JSON.stringify(sceneCheck.Scene),
+          ArtifactTypeSnapshot: sceneCheck.Scene.SourceType,
+        },
+        Columns: [],
+        Rows: [],
+      };
+    }
+
     if (this.isGuestSnapshotMode) {
       return {
         Allowed: true,
@@ -8593,6 +8696,7 @@ export class SlideDeckArtifactViewerComponent
       block,
       this.getSafeCurrentUser(),
       this.getSafeProvider(),
+      hostArtifactId || undefined,
     );
   }
 
@@ -8600,7 +8704,7 @@ export class SlideDeckArtifactViewerComponent
     if (!this.CanDisplay) return null;
     if (block.FrozenSnapshot) {
       if (!this.IsSnapshotVerified(block, regionId, this.DisplayedSlide.SlideID)) return null;
-      return this.projectFrozenSlideBlockForViewer(block).Snapshot;
+      return this.projectFrozenSlideBlockForViewer(block, regionId, this.DisplayedSlide.SlideID).Snapshot;
     }
     const liveResult = this.currentResult(block, regionId);
     const displayData = this.GetDisplayRowsForBlock(block, regionId);
@@ -9143,7 +9247,7 @@ export class SlideDeckArtifactViewerComponent
         });
         return;
       }
-      const projected = this.projectFrozenSlideBlockForViewer(block);
+      const projected = this.projectFrozenSlideBlockForViewer(block, _region.RegionID, slideId);
       if (!projected.Allowed) {
         this.blockResultsByBlockId.set(id, {
           Success: false,
@@ -9181,6 +9285,10 @@ export class SlideDeckArtifactViewerComponent
         Columns: projected.Columns,
         Rows: projected.Rows,
         TotalRowCount: block.FrozenSnapshot.TotalRowCount,
+        ...(projected.Snapshot?.ArtifactContentSnapshot ? { ArtifactContent: projected.Snapshot.ArtifactContentSnapshot } : {}),
+        ...(projected.Snapshot?.ArtifactTypeSnapshot || block.ArtifactType
+          ? { ArtifactType: projected.Snapshot?.ArtifactTypeSnapshot ?? block.ArtifactType }
+          : {}),
         FrozenMetadata: {
           FrozenAt: block.FrozenSnapshot.FrozenAt,
           FrozenByUserID: verified ? block.FrozenSnapshot.FrozenByUserID : '',
@@ -9223,11 +9331,43 @@ export class SlideDeckArtifactViewerComponent
     }
 
     try {
-      const execResult = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
-        block,
-        currentUser,
-        provider,
-      );
+      const gqlProvider = provider as IMetadataProvider & {
+        ExecuteGQL?: (q: string, vars?: Record<string, unknown>) => Promise<{
+          ExecuteDocumentLiveBlock?: { Success: boolean; AccessDenied?: boolean; ErrorMessage?: string; ResultJSON?: string } | null;
+        }>;
+      };
+      let execResult: DocumentBlockExecutionResult;
+      if (IsProtectedDiagramArtifactBlock(block) && typeof gqlProvider.ExecuteGQL === 'function') {
+        const gqlRes = await gqlProvider.ExecuteGQL(
+          `query ExecuteDocumentLiveBlock($specJson: String!, $hostArtifactId: String) {
+            ExecuteDocumentLiveBlock(specJson: $specJson, hostArtifactId: $hostArtifactId) {
+              Success AccessDenied ErrorMessage ResultJSON
+            }
+          }`,
+          { specJson: JSON.stringify(block), hostArtifactId: this.artifactVersion?.ArtifactID ?? '' },
+        );
+        const payload = gqlRes?.ExecuteDocumentLiveBlock;
+        const parsed = payload?.ResultJSON ? SafeJSONParse<DocumentBlockExecutionResult>(payload.ResultJSON) : null;
+        execResult = parsed ?? {
+          Success: Boolean(payload?.Success),
+          AccessDenied: Boolean(payload?.AccessDenied),
+          BlockID: block.BlockID,
+          Kind: block.Kind,
+          Mode: block.Mode,
+          ErrorMessage: payload?.ErrorMessage,
+          Columns: [],
+          Rows: [],
+          TotalRowCount: 0,
+        };
+      } else {
+        execResult = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+          block,
+          currentUser,
+          provider,
+          undefined,
+          this.artifactVersion?.ArtifactID,
+        );
+      }
       if (isStale()) return;
       this.blockResultsByBlockId.set(id, execResult);
     } catch (err) {
@@ -9265,7 +9405,7 @@ export class SlideDeckArtifactViewerComponent
     if (!this.CanDisplay) return { Columns: [], Rows: [] };
     if (block.Mode === 'Frozen' && block.FrozenSnapshot) {
       if (!this.IsSnapshotVerified(block, regionId, this.DisplayedSlide.SlideID)) return { Columns: [], Rows: [] };
-      const projected = this.projectFrozenSlideBlockForViewer(block);
+      const projected = this.projectFrozenSlideBlockForViewer(block, regionId, this.DisplayedSlide.SlideID);
       return {
         Columns: projected.Columns,
         Rows: projected.Rows,
@@ -11895,6 +12035,9 @@ export class SlideDeckArtifactViewerComponent
       return false;
     }
     if (block.SheetChartID || block.SheetRange) {
+      return false;
+    }
+    if (block.Mode === 'Frozen' || IsProtectedDiagramArtifactBlock(block)) {
       return false;
     }
     return true;

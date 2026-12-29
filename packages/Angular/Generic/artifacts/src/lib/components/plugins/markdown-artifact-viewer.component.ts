@@ -43,6 +43,9 @@ import {
   CompareSnapshotRows,
   ComposeDocumentSegments,
   EditDocumentFence,
+  IsProtectedDiagramArtifactBlock,
+  NormalizeProtectedDiagramLeafType,
+  ValidateProjectedFrozenDiagramScene,
   type SnapshotComparison,
 } from '@memberjunction/artifacts-core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -14745,6 +14748,105 @@ export class MarkdownArtifactViewerComponent
         ErrorMessage: 'Frozen block is missing a valid FrozenSnapshot payload.',
       };
     }
+    const snap = block.FrozenSnapshot;
+    const provider = this.getSafeProvider();
+    const user = this.getSafeCurrentUser();
+    const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim();
+
+    if (IsProtectedDiagramArtifactBlock(block)) {
+      if (this.isGuestSnapshotMode) {
+        return {
+          Allowed: false,
+          Snapshot: null,
+          Columns: [],
+          Rows: [],
+          ErrorMessage: 'Frozen Diagram and Workflow embeds are closed in guest snapshot mode.',
+        };
+      }
+      const verified = this.IsSnapshotVerified(block);
+      const protectedKey = UserScopedCacheKey(user?.ID, JSON.stringify([
+        'protected-diagram',
+        hostArtifactId,
+        block.BlockID,
+        block.Mode,
+        block.Kind,
+        block.ArtifactID,
+        block.ArtifactType,
+        block.VersionID,
+        block.PageID,
+        verified,
+        snap.FrozenAt,
+        snap.SnapshotContentHash,
+        snap.ArtifactTypeSnapshot,
+      ]));
+      const cachedProtected = this.frozenProjections.get(block.BlockID);
+      if (
+        protectedKey &&
+        cachedProtected?.provider === provider &&
+        cachedProtected.key === protectedKey &&
+        (cachedProtected.source === snap || JSON.stringify(cachedProtected.source) === JSON.stringify(snap))
+      ) {
+        cachedProtected.source = snap;
+        return cachedProtected.projection;
+      }
+
+      const failProtected = (ErrorMessage: string) => {
+        this.frozenProjections.delete(block.BlockID);
+        return { Allowed: false, Snapshot: null, Columns: [], Rows: [], ErrorMessage };
+      };
+      if (!hostArtifactId) {
+        return failProtected('Host artifact ID is required to render a frozen Diagram or Workflow snapshot.');
+      }
+      if (!verified) {
+        return failProtected('Frozen Diagram/Workflow snapshot requires host-bound server verification.');
+      }
+      if (snap.Binding?.ArtifactID && !UUIDsEqual(snap.Binding.ArtifactID, hostArtifactId)) {
+        return failProtected('Frozen Diagram/Workflow snapshot host binding mismatch.');
+      }
+      if (snap.Columns.length > 0 || snap.Rows.length > 0 || snap.TotalRowCount !== 0) {
+        return failProtected('Frozen Diagram/Workflow snapshot carries unexpected tabular data.');
+      }
+      const snapLeaf = NormalizeProtectedDiagramLeafType(snap.ArtifactTypeSnapshot);
+      const outerLeaf = block.ArtifactType ? NormalizeProtectedDiagramLeafType(block.ArtifactType) : snapLeaf;
+      if (!snapLeaf || outerLeaf !== snapLeaf) {
+        return failProtected('Frozen Diagram/Workflow snapshot type metadata mismatch.');
+      }
+      if (!block.ArtifactID?.trim() || typeof block.VersionID !== 'string' || !block.VersionID.trim() || typeof block.PageID !== 'string' || !block.PageID.trim()) {
+        return failProtected('Frozen Diagram/Workflow snapshot requires pinned ArtifactID, VersionID, and PageID.');
+      }
+      const sceneCheck = ValidateProjectedFrozenDiagramScene(snap.ArtifactContentSnapshot, {
+        SourceType: snapLeaf,
+        SourceArtifactID: block.ArtifactID,
+        SourceVersionID: block.VersionID,
+        PageID: block.PageID,
+      });
+      if (!sceneCheck.Valid || !sceneCheck.Scene) {
+        return failProtected(sceneCheck.ErrorMessage ?? 'Frozen Diagram/Workflow scene validation failed.');
+      }
+      const projectedResult = {
+        Allowed: true,
+        Snapshot: {
+          ...snap,
+          Columns: [],
+          Rows: [],
+          TotalRowCount: 0,
+          ArtifactContentSnapshot: JSON.stringify(sceneCheck.Scene),
+          ArtifactTypeSnapshot: sceneCheck.Scene.SourceType,
+        },
+        Columns: [],
+        Rows: [],
+      };
+      if (protectedKey) {
+        this.frozenProjections.set(block.BlockID, {
+          source: snap,
+          key: protectedKey,
+          provider,
+          projection: projectedResult,
+        });
+      }
+      return projectedResult;
+    }
+
     if (this.isGuestSnapshotMode) {
       return {
         Allowed: true,
@@ -14753,14 +14855,12 @@ export class MarkdownArtifactViewerComponent
         Rows: block.FrozenSnapshot.Rows,
       };
     }
-    const snap = block.FrozenSnapshot;
-    const provider = this.getSafeProvider();
-    const user = this.getSafeCurrentUser();
     const entityName = snap.EntityName || block.EntityName;
     const entity = entityName ? provider?.EntityByName?.(entityName) : undefined;
     const denied = entity?.FieldLevelSecurityApplies && user ? [...entity.GetDeniedReadFields(user)] : [];
     const key = UserScopedCacheKey(user?.ID, JSON.stringify([
-      block.BlockID, block.Mode, block.Kind, block.EntityName, block.ViewID, block.ViewTypeOverride, block.DisplayState,
+      hostArtifactId, block.BlockID, block.Mode, block.Kind, block.EntityName, block.ViewID, block.ViewTypeOverride,
+      block.VersionID, block.PageID, block.DisplayState,
       snap.FrozenAt, snap.SnapshotContentHash, snap.DisplayState, snap.EntityName, snap.ViewID,
       snap.ViewTypeID, snap.ViewTypeName, snap.ViewTypeOverride, snap.TotalRowCount,
       entity?.Name, denied,
@@ -14772,7 +14872,12 @@ export class MarkdownArtifactViewerComponent
       return cached.projection;
     }
 
-    const projection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(block, user, provider);
+    const projection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+      block,
+      user,
+      provider,
+      hostArtifactId || undefined,
+    );
     if (key && projection.Allowed) this.frozenProjections.set(block.BlockID, { source: snap, key, provider, projection });
     else this.frozenProjections.delete(block.BlockID);
     return projection;
@@ -16370,7 +16475,42 @@ export class MarkdownArtifactViewerComponent
     const sessionGeneration = this.sessionInitGeneration;
     let result: DocumentBlockExecutionResult;
     try {
-      result = await DocumentLiveBlockEngine.Instance.ExecuteBlock(structuredClone(block), user, provider);
+      const gqlProvider = provider as IMetadataProvider & {
+        ExecuteGQL?: (q: string, vars?: Record<string, unknown>) => Promise<{
+          ExecuteDocumentLiveBlock?: { Success: boolean; AccessDenied?: boolean; ErrorMessage?: string; ResultJSON?: string } | null;
+        }>;
+      };
+      if (IsProtectedDiagramArtifactBlock(block) && typeof gqlProvider.ExecuteGQL === 'function') {
+        const gqlRes = await gqlProvider.ExecuteGQL(
+          `query ExecuteDocumentLiveBlock($specJson: String!, $hostArtifactId: String) {
+            ExecuteDocumentLiveBlock(specJson: $specJson, hostArtifactId: $hostArtifactId) {
+              Success AccessDenied ErrorMessage ResultJSON
+            }
+          }`,
+          { specJson: JSON.stringify(block), hostArtifactId: this.artifactVersion?.ArtifactID ?? '' },
+        );
+        const payload = gqlRes?.ExecuteDocumentLiveBlock;
+        const parsed = payload?.ResultJSON ? SafeJSONParse<DocumentBlockExecutionResult>(payload.ResultJSON) : null;
+        result = parsed ?? {
+          BlockID: block.BlockID,
+          Kind: block.Kind,
+          Mode: block.Mode,
+          Success: Boolean(payload?.Success),
+          AccessDenied: Boolean(payload?.AccessDenied),
+          ErrorMessage: payload?.ErrorMessage,
+          Columns: [],
+          Rows: [],
+          TotalRowCount: 0,
+        };
+      } else {
+        result = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+          structuredClone(block),
+          user,
+          provider,
+          undefined,
+          this.artifactVersion?.ArtifactID,
+        );
+      }
     } catch (err) {
       if (this.isComponentDestroyed || sessionGeneration !== this.sessionInitGeneration || this.blockResults.get(block.BlockID) !== request) {
         return;
@@ -16452,6 +16592,10 @@ export class MarkdownArtifactViewerComponent
         Columns: projected.Columns,
         Rows: projected.Rows,
         TotalRowCount: block.FrozenSnapshot.TotalRowCount,
+        ...(projected.Snapshot?.ArtifactContentSnapshot ? { ArtifactContent: projected.Snapshot.ArtifactContentSnapshot } : {}),
+        ...(projected.Snapshot?.ArtifactTypeSnapshot || block.ArtifactType
+          ? { ArtifactType: projected.Snapshot?.ArtifactTypeSnapshot ?? block.ArtifactType }
+          : {}),
         FrozenMetadata: {
           FrozenAt: frozenAt,
           FrozenByUserID: frozenByUserId,
@@ -18948,7 +19092,9 @@ export class MarkdownArtifactViewerComponent
       if (block.Mode === 'Frozen') {
         void this.verifyFrozenBlockOnServer(block);
       } else if (block.Kind === 'Artifact') {
-        this.GetEmbeddedArtifactVersion(block);
+        if (!IsProtectedDiagramArtifactBlock(block)) {
+          this.GetEmbeddedArtifactVersion(block);
+        }
       } else if (!this.blockResults.has(block.BlockID)) {
         void this.RefreshLiveBlock(block);
       }

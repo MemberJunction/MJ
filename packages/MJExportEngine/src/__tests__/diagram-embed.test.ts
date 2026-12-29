@@ -9,9 +9,10 @@ import {
   type DocumentBlockSpec,
   type FrozenBlockSnapshot,
 } from '@memberjunction/artifacts-core';
-import { DocumentLiveBlockEngine, SlideDeckEngine, type SlideDeckSpec } from '@memberjunction/core-entities';
+import { DocumentLiveBlockEngine, SlideDeckEngine, SpreadsheetEngine, type SlideDeckSpec } from '@memberjunction/core-entities';
 import type { DiagramDocument } from '@memberjunction/diagram-core';
 import { CreateWorkflowDraft } from '@memberjunction/workflow-studio-core';
+import { BuildOoxmlSvgFallbackPng } from '../diagram-embed-export.js';
 import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from '../diagram-png-encoder.js';
 import { ExportWorkbookWithDiagramEmbeds } from '../excel-exporter.js';
 import { ConvertMarkdownToDocxBytes } from '../markdown-to-docx.js';
@@ -24,6 +25,7 @@ const HOST_DECK_ID = 'deck-icf-board-host-002';
 const HOST_SHEET_ID = 'sheet-icf-cup-host-003';
 
 const KPI_SECRET_SENTINEL = 'ICF_RESTRICTED_KPI_AMOUNT_948210';
+const CARD_LABEL_SENTINEL = 'ICF_CARD_NODE_LABEL_SECRET_7741';
 const WORKFLOW_PROMPT_SENTINEL = 'SECRET_ICF_SYSTEM_PROMPT_DO_NOT_EXPORT';
 const WORKFLOW_MAPPING_SENTINEL = 'SECRET_API_CREDENTIAL_MAPPING_TOKEN';
 
@@ -41,7 +43,9 @@ function buildIcfDiagramJson(): string {
       {
         ID: 'n-intake',
         Kind: 'card',
-        Label: 'Claire Dubois Submission',
+        Label: CARD_LABEL_SENTINEL,
+        Status: 'error',
+        AccentColor: '#dc2626',
         Position: { X: 40, Y: 60 },
         Size: { Width: 240, Height: 120 },
         Ports: [{ ID: 'n-intake:out', Direction: 'output', Side: 'right' }],
@@ -61,7 +65,7 @@ function buildIcfDiagramJson(): string {
       {
         ID: 'n-vault',
         Kind: 'process',
-        Label: 'ICF Blind Vault',
+        Label: 'Claire Dubois Blind Vault',
         Position: { X: 360, Y: 60 },
         Size: { Width: 200, Height: 80 },
         Ports: [{ ID: 'n-vault:in', Direction: 'input', Side: 'left' }],
@@ -219,10 +223,10 @@ describe('PR1-S44 Verified Vector Diagram & Workflow Suite Exports (§3.3)', () 
       Strict: true,
     });
     expect(html).toContain('<svg');
-    expect(html).toContain('Claire Dubois Submission');
-    expect(html).toContain('ICF Blind Vault');
+    expect(html).toContain('Claire Dubois Blind Vault');
     expect(html).toContain('Restricted card');
     expect(html).toContain('Verify Lot Seal');
+    expect(html).not.toContain(CARD_LABEL_SENTINEL);
     expect(html).not.toContain(KPI_SECRET_SENTINEL);
     expect(html).not.toContain(WORKFLOW_PROMPT_SENTINEL);
     expect(html).not.toContain(WORKFLOW_MAPPING_SENTINEL);
@@ -243,9 +247,10 @@ describe('PR1-S44 Verified Vector Diagram & Workflow Suite Exports (§3.3)', () 
       .map((name) => new TextDecoder().decode(docxEntries.get(name)))
       .join('\n');
     expect(combinedSvgs).toContain('<svg');
-    expect(combinedSvgs).toContain('Claire Dubois Submission');
+    expect(combinedSvgs).toContain('Claire Dubois Blind Vault');
     expect(combinedSvgs).toContain('Restricted card');
     expect(combinedSvgs).toContain('Verify Lot Seal');
+    expect(combinedSvgs).not.toContain(CARD_LABEL_SENTINEL);
     expect(combinedSvgs).not.toContain(KPI_SECRET_SENTINEL);
     expect(combinedSvgs).not.toContain(WORKFLOW_PROMPT_SENTINEL);
     expect(combinedSvgs).not.toContain(WORKFLOW_MAPPING_SENTINEL);
@@ -260,7 +265,7 @@ describe('PR1-S44 Verified Vector Diagram & Workflow Suite Exports (§3.3)', () 
 
     const unverifiedHtml = await ConvertMarkdownToPrintableHtml(markdown, 'ICF Briefing');
     expect(unverifiedHtml).not.toContain('<svg');
-    expect(unverifiedHtml).not.toContain('Claire Dubois Submission');
+    expect(unverifiedHtml).not.toContain('Claire Dubois Blind Vault');
     expect(unverifiedHtml).not.toContain('Verify Lot Seal');
   });
 
@@ -337,21 +342,33 @@ describe('PR1-S44 Verified Vector Diagram & Workflow Suite Exports (§3.3)', () 
     expect(svgEntry).toBeDefined();
     const svgText = new TextDecoder().decode(svgEntry!);
     expect(svgText).toContain('<svg');
-    expect(svgText).toContain('Claire Dubois Submission');
+    expect(svgText).toContain('Claire Dubois Blind Vault');
     expect(svgText).toContain('Restricted card');
+    expect(svgText).not.toContain(CARD_LABEL_SENTINEL);
     expect(svgText).not.toContain(KPI_SECRET_SENTINEL);
+
+    // Legible 480x300 PNG fallback accompanies SVG blip (F-8)
+    const pngEntry = pptxEntries.get('ppt/media/diagram-vector-1.png')!;
+    expect(pngEntry).toBeDefined();
+    const pngView = new DataView(pngEntry.buffer, pngEntry.byteOffset, pngEntry.byteLength);
+    expect(pngView.getUint32(16, false)).toBe(480);
+    expect(pngView.getUint32(20, false)).toBe(300);
 
     const contentTypes = new TextDecoder().decode(pptxEntries.get('[Content_Types].xml'));
     expect(contentTypes).toContain('image/svg+xml');
     const slide2Xml = new TextDecoder().decode(pptxEntries.get('ppt/slides/slide2.xml'));
     expect(slide2Xml).toContain('asvg:svgBlip');
 
-    // Printable slide deck HTML contains inline verified SVG
+    // Printable slide deck HTML contains inline verified SVG INSIDE its slide section (F-8)
     const slideHtml = BuildPrintableSlideDeckHtml(deck, new Map(), {
       HostArtifactID: HOST_DECK_ID,
     });
     expect(slideHtml).toContain('<svg');
-    expect(slideHtml).toContain('Claire Dubois Submission');
+    expect(slideHtml).toContain('Claire Dubois Blind Vault');
+    expect(slideHtml).not.toContain('mj-slide-diagram-vectors');
+    const slide2Section = slideHtml.match(/<section class="print-slide-page"[^>]*>[\s\S]*?<\/section>/g)?.[1] ?? '';
+    expect(slide2Section).toContain('<figure class="mj-slide-diagram-vector"');
+    expect(slide2Section).toContain('Claire Dubois Blind Vault');
 
     // Without HostArtifactID, strict PPTX export rejects and non-strict omits vector SVG
     expect(() => BuildSlideDeckPptx(deck, new Map(), { Strict: true })).toThrow(/host|unverified/i);
@@ -457,10 +474,17 @@ describe('PR1-S44 Verified Vector Diagram & Workflow Suite Exports (§3.3)', () 
       });
     });
     const joined = allCellText.join('\n');
-    expect(joined).toContain('Claire Dubois Submission');
+    expect(joined).toContain('Claire Dubois Blind Vault');
     expect(joined).toContain('Restricted card');
+    expect(joined).not.toContain(CARD_LABEL_SENTINEL);
     expect(joined).not.toContain(KPI_SECRET_SENTINEL);
     expect(joined).not.toContain(WORKFLOW_PROMPT_SENTINEL);
+
+    // ExportWorkbookWithDiagramEmbeds ALSO embeds OOXML vector drawing parts (xl/drawings + xl/media/*.svg) (F-7)
+    const excelEntries = ExtractSafeZipArchive(result.Bytes);
+    expect(excelEntries.has('xl/drawings/drawing-diagram-1.xml')).toBe(true);
+    expect(excelEntries.has('xl/media/diagram-vector-1.svg')).toBe(true);
+    expect(new TextDecoder().decode(excelEntries.get('xl/drawings/drawing-diagram-1.xml')!)).toContain('asvg:svgBlip');
 
     // Strict mode without AllowLabeledFallback refuses lossy fallback and unverified snapshots
     await expect(
@@ -469,5 +493,254 @@ describe('PR1-S44 Verified Vector Diagram & Workflow Suite Exports (§3.3)', () 
         Strict: true,
       }),
     ).rejects.toThrow(/strict|unverified|fallback/i);
+  });
+
+  it('exports LIVE Diagram & Workflow blocks in PPTX (including Strict mode) and Printable HTML without relaxing authored-Frozen verification (F-6)', () => {
+    const liveDiagramBlock: DocumentBlockSpec = {
+      BlockID: 'blk-live-slide-diag',
+      Kind: 'Artifact',
+      Mode: 'Live',
+      Title: 'Live ICF Architecture',
+      ArtifactID: 'art-live-diag-1',
+      ArtifactType: 'Diagram',
+      PageID: 'page-main',
+      EmbedMode: 'Link',
+    };
+    const liveWorkflowBlock: DocumentBlockSpec = {
+      BlockID: 'blk-live-slide-wf',
+      Kind: 'Artifact',
+      Mode: 'Live',
+      Title: 'Live ICF Workflow',
+      ArtifactID: 'art-live-wf-1',
+      ArtifactType: 'Workflow',
+      PageID: 'flow',
+      EmbedMode: 'Link',
+    };
+    const liveResults = new Map<string, DocumentBlockExecutionResult>([
+      [
+        'blk-live-slide-diag',
+        {
+          BlockID: 'blk-live-slide-diag',
+          Kind: 'Artifact',
+          Mode: 'Live',
+          Success: true,
+          Columns: [],
+          Rows: [],
+          TotalRowCount: 0,
+          ArtifactContent: buildIcfDiagramJson(),
+          ArtifactType: 'Diagram',
+        },
+      ],
+      [
+        'blk-live-slide-wf',
+        {
+          BlockID: 'blk-live-slide-wf',
+          Kind: 'Artifact',
+          Mode: 'Live',
+          Success: true,
+          Columns: [],
+          Rows: [],
+          TotalRowCount: 0,
+          ArtifactContent: buildIcfWorkflowDraftJson(),
+          ArtifactType: 'Workflow',
+        },
+      ],
+    ]);
+
+    const deckBase = SlideDeckEngine.Instance.CreateDefaultDeck('ICF Live Deck', HOST_DECK_ID);
+    const deck: SlideDeckSpec = {
+      ...deckBase,
+      Slides: deckBase.Slides.map((slide, idx) =>
+        idx === 1
+          ? {
+              ...slide,
+              Layout: 'Comparison',
+              Regions: [
+                {
+                  RegionID: 'reg-live-left',
+                  Label: 'Live Diagram',
+                  Kind: 'mj-block',
+                  MarkdownContent: '',
+                  BlockSpec: liveDiagramBlock,
+                },
+                {
+                  RegionID: 'reg-live-right',
+                  Label: 'Live Workflow',
+                  Kind: 'mj-block',
+                  MarkdownContent: '',
+                  BlockSpec: liveWorkflowBlock,
+                },
+              ],
+            }
+          : slide,
+      ),
+    };
+
+    // 1. Live PPTX export succeeds even with Strict: true and embeds BOTH vector SVGs with zero warnings
+    const pkg = BuildSlideDeckPptx(deck, liveResults, {
+      HostArtifactID: HOST_DECK_ID,
+      Strict: true,
+    });
+    expect(pkg.Warnings).toEqual([]);
+    const entries = ExtractSafeZipArchive(pkg.Bytes);
+    const svg1 = new TextDecoder().decode(entries.get('ppt/media/diagram-vector-1.svg')!);
+    const svg2 = new TextDecoder().decode(entries.get('ppt/media/diagram-vector-2.svg')!);
+    expect(svg1).toContain('Claire Dubois Blind Vault');
+    expect(svg1).toContain('Restricted card');
+    expect(svg1).not.toContain(CARD_LABEL_SENTINEL);
+    expect(svg1).not.toContain(KPI_SECRET_SENTINEL);
+    expect(svg2).toContain('Verify Lot Seal');
+    expect(svg2).toContain('Assign Blind Jury');
+    expect(svg2).not.toContain(WORKFLOW_PROMPT_SENTINEL);
+    expect(svg2).not.toContain(WORKFLOW_MAPPING_SENTINEL);
+
+    // 2. Live Printable HTML embeds BOTH figures inline inside slide 2 (not after last slide)
+    const html = BuildPrintableSlideDeckHtml(deck, liveResults, {
+      HostArtifactID: HOST_DECK_ID,
+      Strict: true,
+    });
+    expect(html).not.toContain('mj-slide-diagram-vectors');
+    const sections = html.match(/<section class="print-slide-page"[^>]*>[\s\S]*?<\/section>/g) ?? [];
+    expect(sections.length).toBeGreaterThanOrEqual(2);
+    expect(sections[1]).toContain('data-block-id="blk-live-slide-diag"');
+    expect(sections[1]).toContain('data-block-id="blk-live-slide-wf"');
+    expect(sections[1]).toContain('Claire Dubois Blind Vault');
+    expect(sections[1]).toContain('Verify Lot Seal');
+    expect(sections[1]).not.toContain(WORKFLOW_PROMPT_SENTINEL);
+    expect(sections[1]).not.toContain(KPI_SECRET_SENTINEL);
+
+    // 3. Authored-Frozen unsigned block is STILL rejected in Strict mode
+    const unsignedFrozenDeck: SlideDeckSpec = {
+      ...deck,
+      Slides: deck.Slides.map((slide, idx) =>
+        idx === 1
+          ? {
+              ...slide,
+              Regions: [
+                {
+                  RegionID: 'reg-bad-frozen',
+                  Label: 'Unsigned Frozen',
+                  Kind: 'mj-block',
+                  MarkdownContent: '',
+                  BlockSpec: { ...liveDiagramBlock, Mode: 'Frozen', BlockID: 'blk-unsigned-frozen' },
+                },
+              ],
+            }
+          : slide,
+      ),
+    };
+    expect(() => BuildSlideDeckPptx(unsignedFrozenDeck, new Map(), { HostArtifactID: HOST_DECK_ID, Strict: true })).toThrow(/unverified|missing/i);
+    expect(() => BuildPrintableSlideDeckHtml(unsignedFrozenDeck, new Map(), { HostArtifactID: HOST_DECK_ID, Strict: true })).toThrow(/unverified|missing/i);
+  });
+
+  it('places two diagrams on one PPTX slide at distinct non-overlapping region bounds and produces legible PNG fallbacks (F-8)', () => {
+    vi.stubEnv('MJ_FROZEN_BLOCK_HMAC_SECRET', TEST_HMAC_SECRET);
+    const frozenLeft = buildSignedFrozenBlock(
+      'Diagram',
+      'blk-left-diag',
+      HOST_DECK_ID,
+      'art-diag-left',
+      'ver-diag-left',
+      'page-main',
+    );
+    const frozenRight = buildSignedFrozenBlock(
+      'Workflow',
+      'blk-right-wf',
+      HOST_DECK_ID,
+      'art-wf-right',
+      'ver-wf-right',
+      'flow',
+    );
+    const deckBase = SlideDeckEngine.Instance.CreateDefaultDeck('Two-Diagram Slide', HOST_DECK_ID);
+    const deck: SlideDeckSpec = {
+      ...deckBase,
+      Slides: deckBase.Slides.map((slide, idx) =>
+        idx === 1
+          ? {
+              ...slide,
+              Layout: 'Comparison',
+              Regions: [
+                { RegionID: 'reg-left', Label: 'Left Diagram', Kind: 'mj-block', MarkdownContent: '', BlockSpec: frozenLeft },
+                { RegionID: 'reg-right', Label: 'Right Workflow', Kind: 'mj-block', MarkdownContent: '', BlockSpec: frozenRight },
+              ],
+            }
+          : slide,
+      ),
+    };
+
+    const pkg = BuildSlideDeckPptx(deck, new Map(), { HostArtifactID: HOST_DECK_ID, Strict: true });
+    const entries = ExtractSafeZipArchive(pkg.Bytes);
+    const slide2Xml = new TextDecoder().decode(entries.get('ppt/slides/slide2.xml')!);
+
+    const picMatches = Array.from(slide2Xml.matchAll(/<p:pic>[\s\S]*?<\/p:pic>/g)).map((m) => m[0]);
+    expect(picMatches.length).toBe(2);
+
+    const bounds = picMatches.map((pic) => {
+      const m = /<a:off x="(\d+)" y="(\d+)"\/>\s*<a:ext cx="(\d+)" cy="(\d+)"\/>/.exec(pic);
+      expect(m).not.toBeNull();
+      return { x: Number(m![1]), y: Number(m![2]), cx: Number(m![3]), cy: Number(m![4]) };
+    });
+
+    // Must NOT use hardcoded (457200, 1371600) or overlap each other!
+    expect(bounds[0].x).not.toBe(bounds[1].x);
+    expect(bounds[0].x + bounds[0].cx).toBeLessThanOrEqual(bounds[1].x);
+
+    // Fallback PNG helper returns a legible 480x300 PNG (not 24x16)
+    const fallbackPng = BuildOoxmlSvgFallbackPng(
+      ProjectDiagramForFreeze(buildIcfDiagramJson(), {
+        SourceType: 'Diagram',
+        SourceArtifactID: 'art-diag-left',
+        SourceVersionID: 'ver-diag-left',
+        PageID: 'page-main',
+      }),
+    );
+    const view = new DataView(fallbackPng.buffer, fallbackPng.byteOffset, fallbackPng.byteLength);
+    expect(view.getUint32(16, false)).toBe(480);
+    expect(view.getUint32(20, false)).toBe(300);
+  });
+
+  it('routes production SpreadsheetEngine.Instance.ExportToXlsxBytes through verified vector drawing emission (F-7)', () => {
+    vi.stubEnv('MJ_FROZEN_BLOCK_HMAC_SECRET', TEST_HMAC_SECRET);
+    const frozenDiagram = buildSignedFrozenBlock(
+      'Diagram',
+      'emb-prod-sheet-1',
+      HOST_SHEET_ID,
+      'art-diag-prod',
+      'ver-diag-prod',
+      'page-main',
+    );
+    const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('ICF Production Sheet');
+    wb.Worksheets[0].EmbeddedArtifacts.push({
+      EmbedID: 'emb-prod-sheet-1',
+      Title: 'ICF Cup Architecture',
+      ArtifactID: 'art-diag-prod',
+      ArtifactVersionID: 'ver-diag-prod',
+      VersionID: 'ver-diag-prod',
+      Mode: 'Frozen',
+      ArtifactTypeName: 'Diagram',
+      AnchorCell: 'G4',
+      WidthPx: 500,
+      HeightPx: 320,
+      AllowInlineEdit: false,
+      PageID: 'page-main',
+      EmbedMode: 'Link',
+      DisplayMode: 'snapshot',
+      FrozenSnapshot: frozenDiagram.FrozenSnapshot,
+    });
+
+    const bytes = SpreadsheetEngine.Instance.ExportToXlsxBytes(wb, true, {
+      HostArtifactID: HOST_SHEET_ID,
+      Strict: true,
+    });
+    const entries = ExtractSafeZipArchive(bytes);
+    expect(entries.has('xl/drawings/drawing1.xml')).toBe(true);
+    expect(entries.has('xl/drawings/_rels/drawing1.xml.rels')).toBe(true);
+    expect(entries.has('xl/media/diagram-vector-1.svg')).toBe(true);
+    expect(entries.has('xl/media/diagram-vector-1.png')).toBe(true);
+    const svg = new TextDecoder().decode(entries.get('xl/media/diagram-vector-1.svg')!);
+    expect(svg).toContain('Claire Dubois Blind Vault');
+    expect(svg).toContain('Restricted card');
+    expect(svg).not.toContain(CARD_LABEL_SENTINEL);
+    expect(svg).not.toContain(KPI_SECRET_SENTINEL);
   });
 });

@@ -194,6 +194,6 @@ export function CompareDiagramFrozenScenes(
         RemovedEdges: Math.max(0, f.Edges.length - l.Edges.length),
         AddedGroups: Math.max(0, l.Groups.length - f.Groups.length),
         RemovedGroups: Math.max(0, f.Groups.length - l.Groups.length),
-        CardMaskDelta: l.CardMasks.length - f.CardMasks.length,
+        CardMaskDelta: l.Cards.length - f.Cards.length,
     };
 }

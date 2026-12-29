@@ -271,11 +271,12 @@ describe('PR1-S43 Diagram & Workflow embeds across Docs, Sheets, and Slides (§2
     expect(runViewsSpy).not.toHaveBeenCalled();
     expect(resolvePermsSpy).not.toHaveBeenCalled();
     expect(frame.SnapshotProjectionError).toBeNull();
-    expect(frame.FrozenDiagramScene?.CardMasks).toHaveLength(1);
+    expect(frame.FrozenDiagramScene?.Cards).toHaveLength(1);
     const renderedSvg = String(frame.FrozenDiagramSvgHtml ?? '');
     expect(renderedSvg).toContain('<svg');
     expect(renderedSvg).toContain('Restricted card');
     expect(renderedSvg).not.toContain('SENTINEL_DOM_EMBED_9911');
+    expect(renderedSvg).not.toContain('Renewal Metric'); // Card-bearing node label masked!
 
     // Unverified snapshot fails closed!
     frame.SnapshotVerified = false;
@@ -336,5 +337,171 @@ describe('PR1-S43 Diagram & Workflow embeds across Docs, Sheets, and Slides (§2
     expect(frame.AccessDenied).toBe(true);
     expect(frame.ResolvedArtifactVersion).toBeNull();
     expect(frame.ErrorMessage).toContain('Revoked');
+  });
+
+  it('loads live Workflow & Diagram embeds via server-projected scene without fetching raw MJ: Artifact Versions Content or leaking Workflow sentinels (F-5)', async () => {
+    const WF_PROMPT_SENTINEL = 'SENTINEL_LIVE_WF_PROMPT_NEVER_TO_BROWSER';
+    const WF_INPUT_MAP_SENTINEL = 'SENTINEL_LIVE_WF_INPUT_MAPPING_TOKEN';
+    const WF_OUTPUT_MAP_SENTINEL = 'SENTINEL_LIVE_WF_OUTPUT_MAPPING_TOKEN';
+    const WF_COND_SENTINEL = 'SENTINEL_LIVE_WF_CONDITION_SECRET';
+
+    const rawWorkflowDraft = {
+      SchemaVersion: 1 as const,
+      Kind: 'Flow' as const,
+      Revision: 2,
+      Agent: { Name: 'ICF Blind Tasting Workflow', Description: 'SENTINEL_WF_DESC_F5' },
+      Base: {},
+      ActionsByID: {},
+      PromptsByID: {},
+      SubAgentsByID: {},
+      TriggersByID: {},
+      Notifications: null,
+      FixtureRefsByStepID: {},
+      StepsByID: {
+        'step-1': {
+          Name: 'Verify Lot Seal',
+          StepType: 'Prompt',
+          StartingStep: true,
+          Sequence: 1,
+          PositionX: 80,
+          PositionY: 60,
+          Width: 220,
+          Height: 80,
+          PromptText: WF_PROMPT_SENTINEL,
+          ActionInputMapping: { secret: WF_INPUT_MAP_SENTINEL },
+          ActionOutputMapping: { out: WF_OUTPUT_MAP_SENTINEL },
+        },
+        'step-2': {
+          Name: 'Assign Blind Jury',
+          StepType: 'Human',
+          StartingStep: false,
+          Sequence: 2,
+          PositionX: 80,
+          PositionY: 220,
+          Width: 220,
+          Height: 80,
+        },
+      },
+      PathsByID: {
+        'path-1': {
+          OriginStepID: 'step-1',
+          DestinationStepID: 'step-2',
+          Priority: 1,
+          Sequence: 1,
+          Condition: WF_COND_SENTINEL,
+        },
+      },
+    };
+
+    const serverProjectedScene = ProjectDiagramForFreeze(rawWorkflowDraft, {
+      SourceType: 'Workflow',
+      SourceArtifactID: WF_ID,
+      SourceVersionID: WF_VER_ID,
+      PageID: 'flow',
+      Title: 'ICF Blind Tasting Workflow',
+    });
+
+    vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+      ArtifactID: WF_ID,
+      CanRead: true,
+      CanEdit: true,
+      CanDelete: false,
+      CanShare: false,
+      Source: 'Owner',
+    });
+
+    const requestedEntities: Array<{ EntityName: string; Fields?: string[]; ResultType?: string }> = [];
+    const networkPayloads: string[] = [];
+
+    const executeGqlSpy = vi.fn(async (_query: string, vars: Record<string, unknown>) => {
+      expect(vars['hostArtifactId']).toBe(HOST_ID);
+      const response = {
+        ExecuteDocumentLiveBlock: {
+          Success: true,
+          AccessDenied: false,
+          ResultJSON: JSON.stringify({
+            BlockID: `embed-${WF_ID}`,
+            Kind: 'Artifact',
+            Mode: 'Live',
+            Success: true,
+            Columns: [],
+            Rows: [],
+            TotalRowCount: 0,
+            ArtifactContent: JSON.stringify(serverProjectedScene),
+            ArtifactType: 'Workflow',
+            ArtifactName: 'ICF Blind Tasting Workflow',
+            ArtifactVersionNumber: 2,
+            CanEditArtifact: false,
+          }),
+        },
+      };
+      networkPayloads.push(JSON.stringify(response));
+      return response;
+    });
+
+    const runViewSpy = vi.fn(async (params: { EntityName: string; Fields?: string[]; ResultType?: string }) => {
+      requestedEntities.push(params);
+      if (params.EntityName === 'MJ: Artifacts') {
+        const res = {
+          Success: true,
+          Results: [{ ID: WF_ID, Name: 'ICF Blind Tasting Workflow', Type: 'Workflow' }],
+        };
+        networkPayloads.push(JSON.stringify(res));
+        return res;
+      }
+      throw new Error(`Unexpected RunView for entity '${params.EntityName}' — raw Artifact Versions must NEVER be fetched for live Workflow embeds!`);
+    });
+
+    const mockGqlProvider = {
+      CurrentUser: Object.assign(new UserInfo(), { ID: 'u-reader', Name: 'Claire Reader' }),
+      RunView: runViewSpy,
+      RunViews: vi.fn(() => {
+        throw new Error('RunViews must not fetch raw MJ: Artifact Versions for Workflow embeds.');
+      }),
+      ExecuteGQL: executeGqlSpy,
+      EntityByName: () => undefined,
+    } as unknown as IMetadataProvider;
+
+    const frame = createEmbedFrameInstance();
+    frame.Provider = mockGqlProvider;
+    frame.HostArtifactID = HOST_ID;
+    frame.PageID = 'flow';
+    frame.Editable = true;
+    frame.ArtifactTypeName = 'Workflow';
+    frame.Spec = {
+      SourceKind: 'artifact',
+      TargetId: WF_ID,
+      VersionId: WF_VER_ID,
+      DisplayMode: 'live',
+      RefreshPolicy: 'on_open',
+    };
+
+    frame.ngOnInit();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    // Only non-content metadata (`MJ: Artifacts`, simple) was requested — NEVER `MJ: Artifact Versions`
+    expect(requestedEntities).toHaveLength(1);
+    expect(requestedEntities[0].EntityName).toBe('MJ: Artifacts');
+    expect(requestedEntities[0].ResultType).toBe('simple');
+    expect(requestedEntities[0].Fields).not.toContain('Content');
+    expect(executeGqlSpy).toHaveBeenCalledTimes(1);
+
+    // No raw MJArtifactVersionEntity was hydrated (prevents instantiating an executable editor)
+    expect(frame.ResolvedArtifactVersion).toBeNull();
+    expect(frame.ErrorMessage).toBeNull();
+    expect(frame.AccessDenied).toBe(false);
+    expect(frame.LiveProjectedDiagramScene?.SourceType).toBe('Workflow');
+
+    const renderedSvg = String(frame.LiveProjectedDiagramSvgHtml ?? '');
+    expect(renderedSvg).toContain('<svg');
+    expect(renderedSvg).toContain('Verify Lot Seal');
+    expect(renderedSvg).toContain('Assign Blind Jury');
+
+    const combinedWireAndDom = `${networkPayloads.join('\n')}\n${renderedSvg}`;
+    expect(combinedWireAndDom).not.toContain(WF_PROMPT_SENTINEL);
+    expect(combinedWireAndDom).not.toContain(WF_INPUT_MAP_SENTINEL);
+    expect(combinedWireAndDom).not.toContain(WF_OUTPUT_MAP_SENTINEL);
+    expect(combinedWireAndDom).not.toContain(WF_COND_SENTINEL);
+    expect(combinedWireAndDom).not.toContain('SENTINEL_WF_DESC_F5');
   });
 });

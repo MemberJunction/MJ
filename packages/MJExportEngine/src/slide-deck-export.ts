@@ -12,16 +12,19 @@ import {
 import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from './diagram-png-encoder';
 import {
   AugmentPptxWithVerifiedDiagramVectors,
+  ResolveOriginalLiveSlideDiagramBlock,
   ResolveProtectedDiagramEmbedForExport,
 } from './diagram-embed-export.js';
 import {
   AugmentPptxWithRasterMedia,
+  GetSlideRegionBlocks,
   IsProtectedDiagramArtifactBlock,
   PrepareSlideDeckForExport,
   ResolveDeckAssetsForPptx, UnresolvedPptxAssetWarnings, type SlideDeckAssetOptions,
-  IndexSlideBlockOccurrences, MapSlideRegionBlocks, SlideBlockResult,
+  IndexSlideBlockOccurrences, MapSlideRegionBlocks, SlideBlockOccurrenceKey, SlideBlockResult,
   ExpandSlidesForOverflowSafeOutput,
   BuildPrintableSlideDeckParts as BuildScenePrintParts,
+  type DocumentBlockSpec,
 } from '@memberjunction/artifacts-core';
 
 /** The user recorded as the person who froze live blocks during an export. */
@@ -127,10 +130,49 @@ export async function BuildSlideDeckPptxAsync(
   return packageSlides(Deck, blockResultsByBlockId, Warnings, options);
 }
 
+function collectOriginalLiveDiagramBlocks(deck: SlideDeckSpec): Map<string, DocumentBlockSpec> {
+  const map = new Map<string, DocumentBlockSpec>();
+  const regionBlockAuthoredModes = new Map<string, Set<string>>();
+  for (const slide of deck.Slides) {
+    for (const region of slide.Regions) {
+      for (const block of GetSlideRegionBlocks(region)) {
+        if (!IsProtectedDiagramArtifactBlock(block)) continue;
+        const rbKey = `region::${region.RegionID}::${block.BlockID}`;
+        let modes = regionBlockAuthoredModes.get(rbKey);
+        if (!modes) {
+          modes = new Set<string>();
+          regionBlockAuthoredModes.set(rbKey, modes);
+        }
+        modes.add(block.Mode);
+        if (block.Mode === 'Live') {
+          map.set(SlideBlockOccurrenceKey(slide, region, block), block);
+          map.set(`${slide.SlideID}::${region.RegionID}::${block.BlockID}`, block);
+        }
+      }
+    }
+  }
+  // Register continuation-slide fallback keys ONLY when every authored occurrence of
+  // (regionId, blockId) was Live so an authored-Frozen block can never match a live entry.
+  for (const slide of deck.Slides) {
+    for (const region of slide.Regions) {
+      for (const block of GetSlideRegionBlocks(region)) {
+        if (block.Mode !== 'Live' || !IsProtectedDiagramArtifactBlock(block)) continue;
+        const rbKey = `region::${region.RegionID}::${block.BlockID}`;
+        const modes = regionBlockAuthoredModes.get(rbKey);
+        if (modes && modes.size === 1 && modes.has('Live')) {
+          map.set(rbKey, block);
+        }
+      }
+    }
+  }
+  return map;
+}
+
 function packageSlides(
   deck: SlideDeckSpec, blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
   warnings: string[], options?: SlideDeckPptxOptions,
 ): SlideDeckPptxPackage {
+  const originalLiveDiagramBlocks = collectOriginalLiveDiagramBlocks(deck);
   const { frozenDeck, frozenBlockCount, verification } = prepareExport(deck, blockResultsByBlockId, options);
   const includeHidden = Boolean(options?.IncludeHiddenSlides);
   const expanded = ExpandSlidesForOverflowSafeOutput(frozenDeck, { ...verification, IncludeHiddenSlides: includeHidden });
@@ -153,6 +195,7 @@ function packageSlides(
     {
       HostArtifactID: options?.HostArtifactID,
       Strict: options?.Strict,
+      OriginalLiveDiagramBlocks: originalLiveDiagramBlocks,
     },
   );
   return {
@@ -206,37 +249,92 @@ export function BuildPrintableSlideDeckParts(
   blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
   options?: PrintableSlideDeckOptions,
 ): PrintableSlideDeckParts {
+  const originalLiveDiagramBlocks = collectOriginalLiveDiagramBlocks(deck);
   const { frozenDeck, verification } = prepareExport(deck, blockResultsByBlockId, options);
+  const expandedDeck = ExpandSlidesForOverflowSafeOutput(frozenDeck, verification);
   const parts = BuildScenePrintParts(frozenDeck, options?.IncludeSpeakerNotes ?? false, verification.PreProjectedBlockIds, verification);
-  const vectorFigures: string[] = [];
-  for (const slide of frozenDeck.Slides) {
+
+  let bodyHtml = parts.BodyHtml;
+  let injectedAnyFigure = false;
+
+  for (const slide of expandedDeck.Slides) {
     if (slide.Hidden) continue;
+    const escapedSlideId = escapeRegExp(escapeHtml(slide.SlideID));
+    const slideSectionRegex = new RegExp(
+      `<section class="print-slide-page" data-slide-id="${escapedSlideId}">[\\s\\S]*?<\\/section>`,
+    );
+    const slideSectionMatch = slideSectionRegex.exec(bodyHtml);
+    if (!slideSectionMatch) continue;
+    let slideSectionHtml = slideSectionMatch[0];
+    let slideMutated = false;
+
     for (const region of slide.Regions) {
       if (region.Kind !== 'mj-block' || !region.BlockSpec || !IsProtectedDiagramArtifactBlock(region.BlockSpec)) {
         continue;
       }
-      const result = blockResultsByBlockId.get(region.BlockSpec.BlockID);
-      const resolved = ResolveProtectedDiagramEmbedForExport(region.BlockSpec, result, {
+      const frozenBlock = region.BlockSpec;
+      const originalLive = ResolveOriginalLiveSlideDiagramBlock(
+        slide,
+        region,
+        frozenBlock,
+        originalLiveDiagramBlocks,
+      );
+      const effectiveBlock = originalLive ?? frozenBlock;
+      const occKey = SlideBlockOccurrenceKey(slide, region, effectiveBlock);
+      const result = blockResultsByBlockId.get(occKey) ?? blockResultsByBlockId.get(effectiveBlock.BlockID);
+      const resolved = ResolveProtectedDiagramEmbedForExport(effectiveBlock, result, {
         HostArtifactID: options?.HostArtifactID,
+        Strict: options?.Strict,
       });
-      if (resolved.SvgMarkup) {
-        const caption = escapeHtml(resolved.SummaryLines.join(' · '));
-        vectorFigures.push(
-          `<figure class="mj-slide-diagram-vector" data-block-id="${escapeHtml(region.BlockSpec.BlockID)}" role="img" aria-label="${escapeHtml(region.BlockSpec.Title || region.Label)}">` +
-          `${resolved.SvgMarkup}` +
-          (caption ? `<figcaption>${caption}</figcaption>` : '') +
-          `</figure>`,
+
+      if (resolved.Status === 'unverified-blocked' && options?.Strict) {
+        throw new Error(
+          resolved.BlockedReason || `Unverified frozen Diagram/Workflow snapshot on slide '${slide.SlideID}'.`,
         );
       }
+      if (!resolved.SvgMarkup) {
+        continue;
+      }
+
+      const caption = escapeHtml(resolved.SummaryLines.join(' · '));
+      const figureHtml =
+        `<figure class="mj-slide-diagram-vector" data-block-id="${escapeHtml(effectiveBlock.BlockID)}" data-region-id="${escapeHtml(region.RegionID)}" role="img" aria-label="${escapeHtml(effectiveBlock.Title || region.Label)}">` +
+        `${resolved.SvgMarkup}` +
+        (caption ? `<figcaption>${caption}</figcaption>` : '') +
+        `</figure>`;
+
+      const escapedBlockId = escapeRegExp(escapeHtml(String(effectiveBlock.BlockID)));
+      const blockDivRegex = new RegExp(
+        `<div class="deck-block" data-block-id="${escapedBlockId}"[^>]*>[\\s\\S]*?<\\/div>`,
+      );
+      if (blockDivRegex.test(slideSectionHtml)) {
+        slideSectionHtml = slideSectionHtml.replace(blockDivRegex, () => figureHtml);
+        slideMutated = true;
+        injectedAnyFigure = true;
+      }
+    }
+
+    if (slideMutated) {
+      bodyHtml = bodyHtml.replace(slideSectionMatch[0], () => slideSectionHtml);
     }
   }
-  if (vectorFigures.length === 0) {
+
+  if (!injectedAnyFigure) {
     return parts;
   }
+  const figureCss = `
+.mj-slide-scene .mj-slide-diagram-vector{margin:0;width:100%;height:100%;display:flex;flex-direction:column;gap:4px;overflow:hidden}
+.mj-slide-scene .mj-slide-diagram-vector svg{flex:1;min-height:0;width:100%;height:100%;display:block}
+.mj-slide-scene .mj-slide-diagram-vector figcaption{font-size:11px;line-height:1.25;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}`;
   return {
     ...parts,
-    BodyHtml: `${parts.BodyHtml}\n<section class="mj-slide-diagram-vectors">${vectorFigures.join('\n')}</section>`,
+    Css: `${parts.Css}\n${figureCss}`,
+    BodyHtml: bodyHtml,
   };
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function escapeHtml(text: string): string {
